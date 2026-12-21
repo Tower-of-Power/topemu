@@ -76,6 +76,10 @@
 //! | channels 4, 5: noise counter | 11 (1..=1984) | 1 |
 //! | channels 4, 5: noise output bit | 1 | 0 |
 //!
+//! What the reset pin clears is not established (U-1623). The PSG offers only
+//! the power-on state above; until a reset path is specified, the board treats
+//! a reset as power-on.
+//!
 //! ## One tick
 //!
 //! 1. **Order.** Process channels 0 to 5 in ascending order. Channel 0 therefore
@@ -141,8 +145,9 @@
 //! 11. **LFSR.** 18 bits, shifting right. The new bit 17 is the XOR of the old
 //!     bits 0, 1, 11, 12 and 17 ([`LFSR_TAPS`]). The sample for a step is the old
 //!     bit 0: 0 is level 0, 1 is level 31. After reset the state is 1. The
-//!     sequence from that state repeats every 131,071 steps. Nothing but reset
-//!     changes the state; the same on both revisions (hw-measured \[8]).
+//!     sequence from that state repeats every 131,071 steps. No register write
+//!     changes the state; only the noise steps and reset do. The same on both
+//!     revisions (hw-measured \[8]).
 //!
 //! ## LFO
 //!
@@ -172,8 +177,9 @@
 //! 14. **LFO control write** (`$9`). Store `data & $83`. The LFO is **held** while
 //!     `TRG` = 1 and `CTL` ≠ 0. After a write:
 //!     - if now held: channel 1's wave address := 0 and its counter := its
-//!       period. It does not count while held, and channel 0 is modulated by the
-//!       fixed value of channel 1 (entry 0) (official \[1] PB-6, U-1615);
+//!       period. It does not count while held, and channel 0 is modulated by
+//!       channel 1's current value as note 12 defines it: entry 0, or the DDA
+//!       latch if channel 1's `DDA` is set (official \[1] PB-6, U-1615);
 //!     - else if held before this write: channel 1's counter := its period,
 //!       using the new `CTL`;
 //!     - otherwise nothing is reloaded.
