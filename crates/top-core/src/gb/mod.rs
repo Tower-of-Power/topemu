@@ -2292,6 +2292,7 @@ impl Machine {
         if self.ppu.next_dot_at != start_at
             || self.board.next_div_tick_at != start_at
             || self.cpu.granted().is_some_and(|(t, _)| t.end != start_at)
+            || self.board.events[0].at.is_some_and(|ev| ev <= start_at)
         {
             return;
         }
@@ -3303,9 +3304,7 @@ impl Machine {
             // Invalid VRAM/high sources use the CPU data-bus latch (R-PPU §9).
             _ => self.board.sample_open_bus(at),
         };
-        if matches!(src, 0x0000..=0x7fff | 0xa000..=0xbfff) {
-            self.cart.observe_bus(src, true);
-        }
+        self.cart.observe_bus(src, true);
 
         let dst_addr = 0x8000 | (self.dma.vram.dst & 0x1fff);
         let bank = self.dma.vram.latched_vbk & 1;

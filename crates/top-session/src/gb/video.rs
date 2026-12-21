@@ -209,9 +209,7 @@ impl Picture {
             // The PPU supplies pixels in FIFO output order. Fetch stalls
             // change their timestamps without adding panel pixels.
             let mut x = if i == 0 { opening_x } else { 0 };
-            if skip_prefill && x > 0 {
-                self.codes[y * WIDTH..y * WIDTH + x.min(WIDTH)].fill(GB_PIXEL_BLANK);
-            }
+            debug_assert!(!skip_prefill || x == 0);
             let first = line.first_span as usize;
             for span in &field.spans[first..first + line.span_count as usize] {
                 let first = span.first as usize;

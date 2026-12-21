@@ -1649,3 +1649,79 @@ fn cgb_split_bus_oam_dma_and_serial_fast_clock() {
         CpuAccessDecision::ReadAt(0xd123)
     );
 }
+
+#[test]
+fn fast_path_matches_slow_path_on_boundary_button_event() {
+    let setup: &[u8] = &[
+        0x3e, 0x10, 0xe0, 0x00, // ld a, $10; ldh [$ff00], a (select buttons: P15=0, P14=1)
+        0xaf, 0xe0, 0x0f, // xor a; ldh [$ff0f], a (clear pending IF)
+        0x3e, 0x10, 0xe0, 0xff, // ld a, $10; ldh [$ffff], a (IE = Joypad)
+        0xfb, // ei
+        0x00, // nop (IME becomes active; remaining bytes are $00 NOP sled)
+    ];
+    let mut rom = make_rom(setup, 0x00, 0x00, 0x01);
+    // Joypad ISR at $0060: `ld a, $77; jr -2`.
+    rom[0x0060..0x0064].copy_from_slice(&[0x3e, 0x77, 0x18, 0xfe]);
+
+    let mut fast = System::gb_power_on(GbConfig::dmg_handover(), rom.clone(), None, INSTANCE)
+        .expect("fast power on");
+    let mut slow =
+        System::gb_power_on(GbConfig::dmg_handover(), rom, None, INSTANCE).expect("slow power on");
+
+    let press_at = 20 * M_CYCLE;
+    let at_entry = Time::gb(press_at + 5 * M_CYCLE + 1);
+    let after_load = Time::gb(press_at + 8 * M_CYCLE + 1);
+
+    run_to(&mut fast, press_at);
+    run_to(&mut slow, press_at);
+    fast.gb_submit_input(Time::gb(press_at), GbInput::Buttons(gb_buttons::A))
+        .expect("submit fast button");
+    slow.gb_submit_input(Time::gb(press_at), GbInput::Buttons(gb_buttons::A))
+        .expect("submit slow button");
+
+    let mut observer = GbSharedObserver::new();
+    observer.set_collectors(GbCollectorFlags::INTERRUPTS);
+    let mut recovery = slow.slot();
+    let mut equality = slow.slot();
+    let mut workspace = GbFrameWorkspace {
+        recovery: &mut recovery,
+        equality: &mut equality,
+    };
+
+    // Fast path enters `run_fast_m_cycles` at `press_at` and must yield before its prelude so
+    // Step 0b applies the button press before Step 1 completes the M-cycle.
+    run_to(&mut fast, at_entry.edge);
+    assert_eq!(
+        slow.gb_run_frame_debug(
+            &mut observer,
+            at_entry,
+            &mut workspace,
+            None::<&mut FieldWriter<'_>>
+        )
+        .outcome,
+        GbDebugOutcome::Reached(at_entry)
+    );
+    assert_eq!(fast.gb_registers().pc, 0x0060);
+    assert_eq!(slow.gb_registers().pc, 0x0060);
+    assert_eq!(fast.gb_board().if_reg, slow.gb_board().if_reg);
+    assert_eq!(fast.gb_registers().sp, slow.gb_registers().sp);
+    assert_eq!(hash_state(&mut fast), hash_state(&mut slow));
+
+    run_to(&mut fast, after_load.edge);
+    assert_eq!(
+        slow.gb_run_frame_debug(
+            &mut observer,
+            after_load,
+            &mut workspace,
+            None::<&mut FieldWriter<'_>>
+        )
+        .outcome,
+        GbDebugOutcome::Reached(after_load)
+    );
+    assert_eq!(fast.gb_registers().a, 0x77);
+    assert_eq!(fast.gb_registers().pc, 0x0063);
+    assert_eq!(slow.gb_registers().pc, 0x0063);
+    assert_eq!(fast.gb_board().if_reg, slow.gb_board().if_reg);
+    assert_eq!(fast.gb_registers().sp, slow.gb_registers().sp);
+    assert_eq!(hash_state(&mut fast), hash_state(&mut slow));
+}

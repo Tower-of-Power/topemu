@@ -111,12 +111,6 @@ impl PpuModel {
         self.is_dmg_family()
     }
 
-    /// DMG-family silicon spends one additional startup dot after LCD enable (R-PPU §6).
-    #[must_use]
-    pub const fn has_dmg_startup_dot(self) -> bool {
-        self.is_dmg_family()
-    }
-
     /// Through `CGB-C` at normal speed, `STAT.2` clears while the LY comparator is unavailable (R-PPU §5).
     #[must_use]
     pub const fn clears_lyc_when_unavailable(self, double_speed: bool) -> bool {
