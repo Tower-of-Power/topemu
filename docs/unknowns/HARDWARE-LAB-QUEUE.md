@@ -401,6 +401,16 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2848, A1 clip timing and destination masks](U-2848-jag-blitter-clip-timing.md). Sweep both sides of each clip boundary with DSTA2, unaligned clip widths, CLIP_A1 clear, DDA jumps and DSTWRZ. Record colour and Z separately.
 - **Blocked** — [U-2849, Counter sign transitions and hung transfers](U-2849-jag-blitter-counter-hang.md). Capture counts zero, 1, $7FFF, $8000 and $FFFF with even and odd starts in sub-byte phrase mode. Trace continued writes, active count writes and reset.
 
+## Atari Jaguar Jerry
+
+- **Blocked** — [U-2850, Jerry pending latches for disabled sources](U-2850-jag-pending-latch-enables.md). A console ROM that runs a timer with its enable clear, reads `$F10020`, then repeats with Tom's enable in both states.
+- **Blocked** — [U-2851, Serial port reset values and word-strobe phase](U-2851-jag-ssi-reset-strobe-phase.md). A console ROM that reads `SSTAT` around the serial interrupt with `RISING` and `FALLING`.
+- **Blocked** — [U-2852, Which speaker `$F1A148` drives](U-2852-jag-dac-channel-wiring.md). A console ROM that writes a tone to `$F1A148` only, recorded from the line outputs.
+- **Blocked** — [U-2854, PWM DACs and the joystick audio-enable bit](U-2854-jag-pwm-dac-audio-enable.md). A console ROM that plays a tone with bit 8 in both states, and one that drives only the PWM DACs.
+- **Blocked** — [U-2855, Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md). Dump the window from consoles of several revisions and compare hashes.
+- **Blocked** — [U-2856, Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md). A console ROM that samples the readback registers against the GPU after each kind of write.
+- **Blocked** — [U-2857, UART transmit interrupt and start-bit phase](U-2857-jag-uart-interrupt-start-bit.md). A two-console or loopback ROM.
+
 ## Atari Jaguar CD (M-JAG)
 
 - **Blocked** — [U-2860, Butch bus decode and FIFO phase](U-2860-butch-decode-and-fifo.md). On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full.
@@ -431,3 +441,21 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 Suggested order once hardware exists: E1.7 template first, then the `32x` contention /
 framebuffer pair, the `mcd` seek + Word RAM pair, and the `md` VDP-slot + arbiter pair;
 low-impact and pin-fixture items batch onto shared probe ROMs where the `U-` file says so.
+
+## Game Boy Advance (`gba`)
+
+- [U-2610 — Video memory](U-2610-gba-vram-hole.md). Sweep reads and writes across 06017FFE–0601C000 in each mode with known residue and timed visible-line and forced-blank probes.
+- [U-2611 — Open bus](U-2611-gba-open-bus-lanes.md). Use distinct halfwords for instruction beats and previous LDR results, then sample aligned and unaligned reads across unused and mixed MMIO words.
+- [U-2612 — BIOS protection](U-2612-gba-bios-latch.md). Compare protected reads after verified BIOS paths with distinct final instruction and data reads; use a boot fixture if available.
+- [U-2613 — Internal WRAM control](U-2613-gba-wram-control.md). Use cartridge-resident code to sweep bits 0/5 and fields D–F with separately identified AGB, AGS and OXY boards. Recover lock probes by power cycle.
+- [U-2614 — Undocumented MMIO](U-2614-gba-unknown-mmio.md). Probe bytes and wide reads around the port on cold and warm starts, then compare visible hardware behavior before and after writes.
+- [U-2615 — Prefetch capacity](U-2615-gba-prefetch-full.md). Time bursts after enough internal work to fill the queue, then cross a boundary or change instruction width with buffered words present.
+- [U-2616 — Prefetch turnaround](U-2616-gba-prefetch-turnaround.md). Perform ROM data reads and WAITCNT writes at every halfword phase in all three windows and compare subsequent timed code fetches.
+- [U-2617 — Game Pak strobes](U-2617-gba-cart-strobes.md). Use a programmable cartridge to log address, data and strobes during a width and DMA-channel sweep.
+- [U-2618 — DMA residue](U-2618-gba-dma-residue.md). Probe an invalid first read after cold reset, then vary DMA channel, CPU idle, CPU data/execute traffic and a preemption using distinct words.
+- [U-2619 — DMA control races](U-2619-gba-dma-control-races.md). Sweep byte versus halfword enable, cancellation clocks and writes by the active DMA to its own control. Record committed units and IRQ.
+- [U-2620 — DMA3 capture and DRQ](U-2620-gba-dma3-special.md). Vary enable relative to line 162 and repeat across frames. Use a controllable cartridge pin to timestamp DRQ and observe beats.
+- [U-2621 — Timer enable edge](U-2621-gba-timer-enable-edge.md). Stop at FFFF, re-arm on every phase and capture adjacent reads and IF while a predecessor overflows before, on and after enable.
+- [U-2622 — IRQ request race](U-2622-gba-irq-race.md). Acknowledge IF on each cycle around an artificial timer event, sampling readback and exception entry with independently varied IE, IME and CPSR.I.
+- [U-2623 — Keypad compare](U-2623-gba-keypad-reassertion.md). Use a programmable button fixture to press extra keys, clear IF on a held match and rewrite KEYCNT with unchanged and partial masks.
+- [U-2624 — STOP wake](U-2624-gba-stop-wake.md). Capture clocks and first post-STOP instruction timing using independently timed keypad, Game Pak and serial edges, sweeping IE/IME.

@@ -3462,6 +3462,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-hucpsg"
+version = "0.1.0"
+
+[[package]]
 name = "top-i18n"
 version = "0.1.0"
 dependencies = [
@@ -3479,6 +3483,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-jerry"
+version = "0.1.0"
 
 [[package]]
 name = "top-jrisc"
@@ -4010,6 +4018,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-ym2151"
+version = "0.1.0"
 
 [[package]]
 name = "top-ym2413"
