@@ -39,9 +39,10 @@
 //!    timer pops and new refill requests, and PSG control writes through 081.
 //!    H, BIAS and the Wave RAM window remain writable. On the falling master
 //!    edge clear the PSG controls and both FIFO queues, preserve Wave RAM,
-//!    BIAS and H routing/timer selections. Keep the #462 rule that H's low
-//!    byte resets on that edge. NanoBoyAdvance and Mesen2 retain it instead
-//!    (U-2648). Power-off freezes the FIFO pipe and held value in the selected
+//!    BIAS and H routing/timer selections. The #462 contract clears the low
+//!    byte of H on that edge. This contract takes precedence over the agreement
+//!    between NanoBoyAdvance and Mesen2 that the byte is retained (U-2648).
+//!    Power-off freezes the FIFO pipe and held value in the selected
 //!    model (U-2647). The mixer emits canonical silence while master is off.
 //!    Consensus for masks and gating [1, 2, 3], #462 for the low byte [5].
 //!
@@ -141,8 +142,9 @@
 //!    zero. After a PWM latch, each side's held signed PCM unit is
 //!    `((duty << (r + 1)) - 512) * 64`, or zero with master disabled.
 //!    Integrate held signed values over half-open `[B(n-1), B(n))` for
-//!    `n >= 1`. Multiply each constant value by its integer overlap in
-//!    master ticks, sum in signed wide area, divide by the interval width
+//!    `n >= 1`. The output index in ADR-0025 is zero-based (`i = n - 1`).
+//!    Multiply each constant value by its integer overlap in master ticks,
+//!    sum in signed wide area, divide by the interval width
 //!    with truncation toward zero, and clamp to signed i16. Emit at `B(n)`;
 //!    a PWM latch at the boundary contributes to the next interval. Retain
 //!    index, partial area, PWM phase and held sample across run cuts and

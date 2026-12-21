@@ -772,7 +772,7 @@
 //! CH3 75% volume            Not available (NR32.7 reads 1)   SOUND3CNT_H bit 15 forces 75% (sample * 3 / 4)
 //! CH3 polarity              Inverted (v ^ $F, SameBoy [1])   Standard unsigned/centered digital into GBA mixer
 //! Per-ch analog DACs / VIN  None (digital mix) / no VIN      None (digital mix) / no VIN
-//! SOUNDCNT_H ($0400_0082)   Inaccessible to SM83             Bits [1:0] scale PSG sum: 00=25%, 01=50%, 10=100%
+//! SOUNDCNT_H ($0400_0082)   Inaccessible to SM83             Bits [1:0] scale PSG sum: 00=25%, 01=50%, 10=100%, 11=mute (U-2650)
 //! Direct Sound FIFOs A/B    Inactive                         Mixed digitally alongside scaled PSG in GBA audio layer
 //! SOUNDBIAS ($0400_0088)    Inaccessible (fixed GB stage)    Adds 9-bit bias ($200 def), clamps [0,$3FF], PWM quant
 //! PWM output rate           Fixed GB-mode output path        32768 Hz (9b) / 65536 (8b) / 131072 (7b) / 262144 (6b)
