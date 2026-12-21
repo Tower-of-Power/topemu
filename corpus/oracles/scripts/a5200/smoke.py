@@ -31,7 +31,7 @@ def main():
 
         session = call(
             "session.load", driver="a5200", cart=str(cart), rompath=[str(bios)],
-            mame_path=str(launcher), timeout_seconds=10,
+            mame_path=str(launcher), timeout_seconds=25,
         )["session"]
         try:
             step = call("run.step_frames", session=session, frames=3)
