@@ -959,9 +959,8 @@ impl Huc6261 {
         if !(1..=ACTIVE_CLOCKS).contains(&self.line_clock()) || n >= MAX_VDC_DOTS {
             return;
         }
-        let [a, b] = lower.bits().to_be_bytes();
-        let [c, d] = upper.bits().to_be_bytes();
-        self.put_line(VDC_OFFSET + n * 4, [a, b, c, d]);
+        let [lower, upper] = [lower, upper].map(|pixel| pixel.bits().to_be_bytes());
+        self.put_line(VDC_OFFSET + n * 4, [lower[0], lower[1], upper[0], upper[1]]);
         self.s.vdc_dots += 1;
     }
 
