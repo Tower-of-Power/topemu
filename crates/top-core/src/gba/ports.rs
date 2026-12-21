@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board-facing DMA, timer, Game Pak and serial seams (ADR-0034).
 
+pub use top_agb_ppu::ports::{CaptureControl, Mmio, MmioReply};
 use top_bus::Size;
 use top_time::GbaCut;
 

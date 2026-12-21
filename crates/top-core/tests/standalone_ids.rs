@@ -143,6 +143,46 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 }
 
 #[test]
+fn jaguar_core_state_identity() {
+    use top_core::jag::{AUDIO_CHUNK, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_state::{Stateful, file::locked_layout};
+    use top_time::DomainId;
+
+    assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
+    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
+    assert_eq!(
+        DEVICE_CHUNKS,
+        [
+            (*b"JAGB", [0; 4]),
+            (*b"JBUS", [1, 0, 0, 0]),
+            (*b"JG68", [2, 0, 0, 0]),
+            (*b"JTOM", [3, 0, 0, 0]),
+            (*b"JRIS", [3, 1, 0, 0]),
+            (*b"JOPR", [3, 2, 0, 0]),
+            (*b"JBLT", [3, 3, 0, 0]),
+            (*b"JJRY", [4, 0, 0, 0]),
+            (*b"JRIS", [4, 1, 0, 0]),
+            (*b"JPRT", [5, 0, 0, 0]),
+            (*b"JCRT", [6, 0, 0, 0]),
+            (*b"JBUT", [7, 0, 0, 0]),
+            (*b"JDRV", [7, 1, 0, 0]),
+            (*b"JNVM", [7, 2, 0, 0]),
+        ]
+    );
+    assert_eq!(AUDIO_CHUNK, (*b"JAUD", [8, 0, 0, 0]));
+    for (tag, digest) in [
+        (*b"JAGB", 0xd1cb_c3e3_8548_1429),
+        (*b"JBUS", 0x7f2e_8aa9_7490_e732),
+        (*b"JG68", 0x686e_e6c0_6b07_9e5d),
+        (*b"JTOM", 0x4315_4564_94f6_ace5),
+        (*b"JRIS", 0x3fb5_7584_32a6_0a16),
+        (*b"JPRT", 0x2d68_ac50_cbae_e2df),
+    ] {
+        assert_eq!(locked_layout(tag, 1), Some(digest));
+    }
+}
+
+#[test]
 fn md_tables_files_and_probes() {
     let md = KINDS.map(|kind| {
         let mut system = System::<Md>::power_on(
@@ -1577,6 +1617,25 @@ fn gba_shared_tags_are_append_only() {
 }
 
 #[test]
+fn gba_standalone_board_identity() {
+    use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
+    use top_state::file;
+
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    let layouts = gba_file_layouts();
+    assert_eq!(
+        layouts[1..]
+            .iter()
+            .map(|(tag, version, _)| (*tag, *version))
+            .collect::<Vec<_>>(),
+        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn king_chip_chunk_identity() {
     use top_huc6272::{CHUNK, KRAM_ID, KingState, SCHEMA, VERSION};
     use top_state::file;
@@ -1584,7 +1643,7 @@ fn king_chip_chunk_identity() {
     let digest = file::layout::<KingState>();
     assert_eq!(
         (CHUNK, VERSION, digest),
-        (*b"KING", 1, 0x4f43_8dda_8be1_2df1)
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43)
     );
     assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
     assert_eq!((KRAM_ID.path, KRAM_ID.key), (CHUNK, 1));
@@ -1642,4 +1701,18 @@ fn pce_core1_identity() {
             "missing PCE instance {expected:?}"
         );
     }
+}
+
+#[test]
+fn pcfx_cd_target_chunk_identity() {
+    use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
+    use top_state::file;
+
+    let digest = file::layout::<DriveState>();
+    assert_eq!(
+        (SCHEMA.tag, SCHEMA.version, digest),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe)
+    );
+    assert_eq!((BUFFER_ID.path, BUFFER_ID.key), (SCHEMA.tag, 1));
+    file::assert_locked_layout(SCHEMA.tag, SCHEMA.version, digest);
 }

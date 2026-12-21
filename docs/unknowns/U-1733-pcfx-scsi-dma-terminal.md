@@ -18,4 +18,4 @@ Record count, END, ACK/REQ, phase and memory on one-word, exact-length, short an
 
 **Current implementation choice**
 
-Use documented per-byte counting, little-endian pairs and an independent phase IRQ. Do not model a title- or timer-threshold-triggered failure as an established hardware rule.
+Use documented per-byte counting, little-endian pairs and an independent phase IRQ. The first byte is acknowledged when latched. KING holds back the second ACK until the paired KRAM write is granted, then decrements the final byte and latches END if the count reaches zero. The timing of this ACK relative to KRAM visibility on the console still needs a capture.

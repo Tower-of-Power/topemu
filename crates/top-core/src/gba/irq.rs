@@ -132,3 +132,189 @@
 //!
 //! \[NBA\] [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)
 //! revision `55b5cf0ae3d929582ac5bfd486558173502b8354`.
+
+use top_state::Pod;
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Registers {
+    #[id(1)]
+    ie: u16,
+    #[id(2)]
+    flags: u16,
+    #[id(3)]
+    ime: bool,
+}
+
+impl Registers {
+    fn enabled(self) -> bool {
+        self.ie & self.flags != 0
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Irq {
+    #[id(1)]
+    visible: Registers,
+    #[id(2)]
+    pending: Registers,
+    #[id(3)]
+    publish: bool,
+    #[id(4)]
+    wake_due: Option<bool>,
+    #[id(5)]
+    pin_due: [Option<bool>; 2],
+    #[id(6)]
+    pub(super) wake: bool,
+    #[id(7)]
+    pub(super) pin: bool,
+    #[id(8)]
+    pub(super) pin_since: u64,
+    #[id(9)]
+    keys: u16,
+    #[id(10)]
+    keycnt: u16,
+    #[id(11)]
+    key_request: bool,
+}
+
+impl Irq {
+    pub(super) fn request(&mut self, bits: u16) {
+        self.pending.flags |= bits;
+        self.publish |= bits != 0;
+    }
+
+    pub(super) fn step(&mut self, at: u64) {
+        if let Some(pin) = self.pin_due[0].take() {
+            if pin != self.pin {
+                self.pin_since = at;
+                self.pin = pin;
+            }
+        }
+        self.pin_due[0] = self.pin_due[1].take();
+        if let Some(wake) = self.wake_due.take() {
+            self.wake = wake;
+        }
+        // A request at this edge is folded only after this step.
+        if self.publish {
+            self.publish = false;
+            self.visible = self.pending;
+            self.wake_due = Some(self.visible.enabled());
+            self.pin_due[1] = Some(self.visible.ime && self.visible.enabled());
+        }
+    }
+
+    pub(super) fn read(&self, offset: u16) -> Option<u8> {
+        let word = match offset & !1 {
+            0x130 => self.keys ^ 0x03ff,
+            0x132 => self.keycnt,
+            0x200 => self.visible.ie,
+            0x202 => self.visible.flags,
+            0x208 => u16::from(self.visible.ime),
+            _ => return None,
+        };
+        Some(word.to_le_bytes()[usize::from(offset & 1)])
+    }
+
+    pub(super) fn set_keys(&mut self, bits: u16) {
+        self.keys = bits;
+        self.key_request |= self.keys_match();
+    }
+
+    pub(super) fn queue_key_compare(&mut self) {
+        if core::mem::take(&mut self.key_request) {
+            self.request(1 << 12);
+        }
+    }
+
+    pub(super) fn key_control(&mut self, lane: u16, size: top_bus::Size, value: u32) {
+        self.keycnt =
+            super::board::merge_bytes(u32::from(self.keycnt), lane, size, value) as u16 & 0xc3ff;
+        if self.keys_match() {
+            self.request(1 << 12);
+        }
+    }
+
+    fn keys_match(&self) -> bool {
+        let mask = self.keycnt & 0x03ff;
+        let matches = if self.keycnt & 0x8000 != 0 {
+            self.keys == mask
+        } else {
+            self.keys & mask != 0
+        };
+        self.keycnt & 0x4000 != 0 && matches
+    }
+
+    pub(super) fn write_byte(&mut self, offset: u16, value: u8) {
+        let shift = 8 * (offset & 1);
+        let data = u16::from(value) << shift;
+        match offset {
+            0x200..=0x201 => {
+                self.pending.ie = ((self.pending.ie & !(0xff << shift)) | data) & 0x3fff;
+            }
+            0x202..=0x203 => self.pending.flags &= !data,
+            0x208 => self.pending.ime = value & 1 != 0,
+            _ => return,
+        }
+        self.publish = true;
+    }
+
+    pub(super) fn valid(&self, tick: u64) -> bool {
+        self.pending.ie | self.pending.flags | self.visible.ie | self.visible.flags <= 0x3fff
+            && self.keys <= 0x03ff
+            && self.keycnt & !0xc3ff == 0
+            && self.pin_since <= tick
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Irq;
+    use top_bus::Size;
+
+    #[test]
+    fn independent_publication_wake_pin_and_w1c() {
+        let mut irq = Irq::default();
+        irq.write_byte(0x200, 8);
+        irq.write_byte(0x208, 1);
+        for at in 1..=10 {
+            irq.step(at);
+        }
+        irq.request(8);
+        irq.step(11);
+        assert_eq!(
+            (irq.read(0x202), irq.wake, irq.pin),
+            (Some(8), false, false)
+        );
+        irq.step(12);
+        assert_eq!((irq.wake, irq.pin), (true, false));
+        irq.step(13);
+        assert!(irq.pin);
+        for at in 14..=20 {
+            irq.step(at);
+        }
+        // Device request and CPU acknowledgment in that dispatch order.
+        irq.request(8);
+        irq.write_byte(0x202, 8);
+        irq.step(21);
+        assert_eq!((irq.read(0x202), irq.wake, irq.pin), (Some(0), true, true));
+        irq.step(22);
+        assert_eq!((irq.wake, irq.pin), (false, true));
+        irq.step(23);
+        assert!(!irq.pin);
+    }
+
+    #[test]
+    fn keypad_and_requires_exact_match() {
+        let mut irq = Irq::default();
+        irq.set_keys(3);
+        irq.key_control(0, Size::Word, 0xc001);
+        irq.queue_key_compare();
+        irq.step(1);
+        assert_eq!(irq.read(0x203), Some(0));
+        irq.set_keys(1);
+        irq.queue_key_compare();
+        irq.step(2);
+        assert_eq!(irq.read(0x130), Some(0xfe));
+        assert_eq!(irq.read(0x203), Some(0x10));
+    }
+}
