@@ -4,7 +4,7 @@
 use core::num::NonZeroU64;
 
 use top_bus::{
-    Limit, Master,
+    CycleKind, CycleStatus, Event, Limit, Master,
     arbitration::{Deadline, DmaChannel},
 };
 use top_m68000::{Config, Inputs, M68000};
@@ -236,10 +236,10 @@ impl JagMachine {
             }
         }
 
-        self.post_and_grant(at);
+        self.post_and_grant(at, run);
     }
 
-    fn post_and_grant(&mut self, at: u64) {
+    fn post_and_grant<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
@@ -264,6 +264,26 @@ impl JagMachine {
             hold,
         ) {
             self.bus.grant(at, owner, board);
+            if owner == REFRESH {
+                // Refresh has no data effect. Report its hold to observers,
+                // identified by the master.
+                let end = self.bus.release();
+                run.event(
+                    REFRESH,
+                    &Event::Cycle {
+                        seq: 0,
+                        target: Resource::Global as u16,
+                        kind: CycleKind::Read,
+                        addr: 0,
+                        data: 0,
+                        status: CycleStatus::Ok,
+                        request: at,
+                        grant: at,
+                        effect: at,
+                        end,
+                    },
+                );
+            }
         }
     }
 }

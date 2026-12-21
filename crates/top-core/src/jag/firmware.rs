@@ -177,6 +177,25 @@ pub struct Firmware {
 }
 
 impl Firmware {
+    /// An NTSC cartridge board with project-authored console bytes and a
+    /// blank wave ROM, for benchmarks and fixtures. `console` is loaded at
+    /// the start of the 128 KiB socket and the rest reads all ones. No
+    /// catalogue identity is checked, and user content never takes this path.
+    #[must_use]
+    pub fn synthetic(console: &[u8]) -> Self {
+        let mut rom = alloc::vec![0xff; 0x2_0000];
+        let len = console.len().min(rom.len());
+        rom[..len].copy_from_slice(&console[..len]);
+        Self {
+            profile: Profile::default(),
+            console: Image::new(&rom),
+            wave: Image::new(&[0; 0x1000]),
+            expansion: None,
+            console_class: Console::Open,
+            expansion_class: Expansion::Retail,
+        }
+    }
+
     /// Resolve the explicitly selected image per socket. Callers with a
     /// directory of candidates must identify a unique file for each role first.
     ///

@@ -267,12 +267,14 @@ mod firmware;
 mod gpu;
 mod jerry;
 mod machine;
+mod occupancy;
 mod op;
 mod state;
 mod tom;
 
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{Jag, JagBootError, JagMachine};
+pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
 
