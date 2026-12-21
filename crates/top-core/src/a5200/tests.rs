@@ -316,6 +316,9 @@ fn a5200_wsync_strobe_and_release_ties() {
         let mut sys = boot(Config::default());
         run(&mut sys, g(8, strobe));
         arm_store(&mut sys, 0xd40a, 0);
+        run(&mut sys, e(8, strobe) - 1);
+        run(&mut sys, e(8, strobe));
+        run(&mut sys, e(8, strobe) + 1);
         run(&mut sys, g(8, strobe + 1) + 1);
         assert_eq!(sys.machine.sys.board.phase, SlotPhase::Granted); // grace
         run(&mut sys, g(8, 107) + 1);
@@ -337,6 +340,9 @@ fn a5200_wsync_strobe_and_release_ties() {
     let held = sys.machine.sys.board.held_read;
     let id = sys.machine.sys.cpu.proposal().unwrap().id;
     assert!(held.is_some());
+    run(&mut sys, g(8, 105) - 1);
+    run(&mut sys, g(8, 105));
+    assert_eq!(sys.machine.sys.cpu.proposal().unwrap().id, id);
     run(&mut sys, g(8, 105) + 1);
     assert_eq!(sys.machine.sys.board.phase, SlotPhase::Dma);
     assert_eq!(sys.machine.sys.board.held_read, held);
@@ -347,21 +353,46 @@ fn a5200_wsync_strobe_and_release_ties() {
 
 #[test]
 fn a5200_nmien_nmires_and_sally_entry_ties() {
-    for (strobe, pulse) in [(6, Some(8)), (7, Some(9)), (8, None)] {
-        let mut sys = boot(Config::default());
-        run(&mut sys, g(248, strobe));
-        arm_store(&mut sys, 0xd40e, 0x40);
-        for cycle in strobe..=9 {
-            run(&mut sys, e(248, cycle));
-            assert_eq!(sys.machine.sys.antic.nmi(), pulse == Some(cycle));
+    for (line, source) in [(8, 0x80), (248, 0x40)] {
+        let setup = || {
+            let mut sys = boot(Config::default());
+            if line == 8 {
+                let m = &mut sys.machine.sys;
+                m.bus_write(0x0200, 0x80); // one-line blank with DLI
+                m.bus_write(0xd402, 0x00);
+                m.bus_write(0xd403, 0x02);
+                m.bus_write(0xd400, 0x20);
+            }
+            sys
+        };
+        for (initial, write, expected) in [
+            (0, source, [Some(8), Some(9), None]),
+            (source, 0, [None, Some(8), Some(8)]),
+        ] {
+            for (strobe, pulse) in (6..=8).zip(expected) {
+                let mut sys = setup();
+                sys.machine.sys.bus_write(0xd40e, initial);
+                run(&mut sys, g(line, strobe));
+                arm_store(&mut sys, 0xd40e, write);
+                for cycle in strobe..=9 {
+                    run(&mut sys, e(line, cycle) - 1);
+                    assert_eq!(sys.machine.sys.antic.nmi(), pulse == Some(cycle));
+                    run(&mut sys, e(line, cycle));
+                    assert_eq!(sys.machine.sys.antic.nmi(), pulse == Some(cycle));
+                    run(&mut sys, e(line, cycle) + 1);
+                }
+            }
         }
-    }
-    for strobe in [6, 7, 8] {
-        let mut sys = boot(Config::default());
-        run(&mut sys, g(248, strobe));
-        arm_store(&mut sys, 0xd40f, 0);
-        run(&mut sys, e(248, 8) + 1);
-        assert_eq!(sys.a5200_peek(0xd40f) & 0x40 != 0, strobe != 8);
+        for strobe in [6, 7, 8] {
+            let mut sys = setup();
+            run(&mut sys, g(line, strobe));
+            arm_store(&mut sys, 0xd40f, 0);
+            run(&mut sys, e(line, strobe) - 1);
+            run(&mut sys, e(line, strobe));
+            run(&mut sys, e(line, strobe) + 1);
+            run(&mut sys, e(line, 8) + 1);
+            assert_eq!(sys.a5200_peek(0xd40f) & source != 0, strobe != 8);
+        }
     }
     for (first, vector) in [(3, 0xfffe), (4, 0xfffe), (5, 0xfffa)] {
         let mut sys = boot(Config::default());
