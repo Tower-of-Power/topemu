@@ -341,7 +341,7 @@ Generalizing the `System<GgPair>` precedent ([ADR-0015], [`gg_pair.rs`][gg-pair]
 
 Follow [ADR-0003]. Compatibility identity binds:
 
-- **Standalone `System<Lynx>`:** `LynxModel` (`LynxI`/`LynxII`, fixing CPU profile, `MIKEYHREV`, `MAPCTL` readback, mono/stereo mixer, `REST` blanking), boot mode (`StockBootRom(sha256)` vs registered BLL/HLE hack ID), cartridge normalized payload SHA-256 + resolved `BoardProfile` (bank page sizes, `AUDIN`, Bank-1 NVRAM / `LNX2` RAM geometry, EEPROM chip/org), durable cold seed + seed policy, `tie_rev = 1`, `frame_cut = 1`, `mixer_rev = 1`, active hacks, schema version, and `behaviour_epoch = 1`.
+- **Standalone `System<Lynx>`:** `LynxModel` (`LynxI`/`LynxII`, fixing CPU profile, `MIKEYHREV`, `MAPCTL` readback, mono/stereo mixer, `REST` blanking), boot mode (`StockBootRom(sha256)` vs optional HLE boot vs registered BLL hack ID), cartridge normalized payload SHA-256 + resolved `BoardProfile` (bank page sizes, `AUDIN`, Bank-1 NVRAM / `LNX2` RAM geometry, EEPROM chip/org), durable cold seed + seed policy, `tie_rev = 1`, `frame_cut = 1`, `mixer_rev = 1`, active hacks, schema version, and `behaviour_epoch = 1`.
 - **Linked `System<LynxLink>`:** Distinct link machine tag, `seat_count` (`2..=8`), `anchor_seat`, and the ordered vector of per-seat identities `[0..N]`.
 
 | Chunk tag | Initial ver | Owner / cut | Persisted state |
@@ -381,7 +381,7 @@ Power is the only machine reset (`ResetKind::PowerOn`; `ResetKind::Soft` returns
 
 ---
 
-## 9. Firmware (`lynx-boot`) and BLL `.o` / HLE hack boundaries
+## 9. Firmware (`lynx-boot`), optional HLE boot, and BLL `.o` boundaries
 
 ### 9.1 `lynx-boot` firmware slot (`#389`, `#393`, `#407`, `#446`)
 
@@ -390,7 +390,7 @@ Power is the only machine reset (`ResetKind::PowerOn`; `ResetKind::Soft` returns
   - Primary stock boot ROM: `e4ed47fae31693e016b081c6bda48da5b70d7ccb` (`$FFF9 = $80`).
   - Alternate stock boot ROM (differing only at byte `$1F9`): `de60f2263851bbe10e5801ef8f6c357a4bc077e6`.
 - **Mandatory for stock cartridge boot (D7):** Stock `.lnx`, `LNX2`, and `.lyx` cartridges boot exclusively through the verified 512-byte boot ROM at `$FE00–$FFFF`. Missing, wrong-length, or unknown-digest firmware fails preflight with a typed diagnostic pointing desktop users to Settings -> Firmware (`#407`) without mutating any running session.
-- **Optional HLE boot (deferred to `#446`, D7):** When implemented in `#446`, register an explicit `HACK-NNNN` entry in [`docs/process/HACKS.md`][hacks] and [`docs/hacks/REGISTRY.toml`][hack-registry] (`default = false` whenever a verified `lynx-boot` image is available), bind it into machine/File identity, display it in UI/logs, and **refuse it under all integrity claims**.
+- **Optional HLE boot (deferred to `#446`, D7):** When implemented in `#446`, expose it as an explicit boot-time `MachineAltering` alternative (following `ngp.hle_bios` and [ADR-0005](0005-presentation-enhancement-integrity.md) §8.2 — **not** a `HACK-NNNN` entry in [`docs/process/HACKS.md`][hacks] or [`docs/hacks/REGISTRY.toml`][hack-registry]), off by default whenever a verified `lynx-boot` image is available, bound into machine/File identity, displayed visibly in UI/logs/`IntegrityReport`, and **refused under all integrity claims**.
 
 ### 9.2 BLL `.o` direct load (`#401`, D8)
 
@@ -409,7 +409,7 @@ BLL `.o` (`BS93`) executables carry no encrypted cartridge bootstrap and cannot 
 - `lynx_firmware_slot_sha1_and_missing_refusal` (`#389`, `#393`): accepts both stock SHA-1 digests regardless of filename; rejects missing, wrong-size, and unknown-512 B placeholders.
 - `lynx_bll_validation_rejects_before_mutation` (`#401`): rejects bad magic, `total_len <= 10`, truncated file, `$FFFF` wraparound, and `>= $FC00` overlap while leaving live DRAM/registers untouched; validates `mailbox.o` matches `mailbox.lnx` (`54 4F 50 01 42` at `$0080–$0084`).
 - `lynx_bll_hack_registered_and_refused_under_claims` (`#401`, `#405`): verifies `HackId` visibility, disable-able strict refusal, and unconditional refusal under `Hardcore`/`Ranked`/`Verify`.
-- `lynx_hle_boot_hack_refused_under_claims` (`#446`): verifies HLE boot matches stock post-boot state digest on test ROMs, never overrides an available verified `lynx-boot`, and is refused under claims.
+- `lynx_hle_boot_refused_under_claims` (`#446`): verifies HLE boot matches stock post-boot state digest on test ROMs, never overrides an available verified `lynx-boot`, and is refused under claims.
 
 ---
 
@@ -475,7 +475,7 @@ Enforce one dispatch-time integrity gate in `LynxSession` and `LynxLinkSession` 
 | **Configuration** | Stock `LynxI` / `LynxII` model (forcing an incompatible model on a model-restricted title refused in `Ranked`/`Verify`), stock cold-seed policy, `LynxLink` seat topology | **Admitted** under claim's configuration rules; recorded in identity. |
 | **Final presentation** | RGB DAC profile, integer fixed-point LCD ghosting, pixel grid, scaling, display rotation (`None`/`Cw90`/`Ccw90`) + directional input remap / follow-flip, Lynx II backlight toggle, fixed-60 Hz drop/repeat presenter or VRR | **Admitted** (downstream of `VID2`/`AUD1`, zero core reach). |
 | **Informed presentation** | SCB/sprite inspector overlays, collision-buffer viewer, raw audio stems, Mikey/Suzy raster event overlays (`#417`..`#426`) | **Refused** under all claims (requires leaving claims mode). |
-| **Machine-altering / hacks** | BLL `.o` direct load (`#401`, D8), optional HLE boot (`#446`, D7), `top-cheats` RAM/ROM cheats (`#405`; RAM applied at defined boundary, ROM addressed by physical bank/page/offset), debugger attach or memory/register writes (`#414`+), user `load_state` / rewind / stale mutation handles, overclock or guest speed lock | **Refused** under all claims (`Hardcore`, `Ranked`, `Verify`). |
+| **Machine-altering** | BLL `.o` direct load (`#401`, D8), optional HLE boot (`#446`, D7), `top-cheats` RAM/ROM cheats (`#405`; RAM applied at defined boundary, ROM addressed by physical bank/page/offset), debugger attach or memory/register writes (`#414`+), user `load_state` / rewind / stale mutation handles, overclock or guest speed lock | **Refused** under all claims (`Hardcore`, `Ranked`, `Verify`). |
 | **Speculative run-ahead / rollback** | Authorized private driver only on exact same-epoch private slots with staged/suppressed external effects | `Hardcore` run-ahead off pending driver qualification; `Ranked` confirmed rollback only; `Verify` sealed log only. |
 
 **RetroAchievements memory map (`#727`):** `AchievementMemory` exposes Lynx's 64 KiB physical DRAM (`$0000–$FFFF`, bypassing `MAPCTL` hardware/ROM overlays per the published RetroAchievements Atari Lynx memory map convention), sampled exclusively at confirmed cuts.
@@ -537,7 +537,7 @@ Every decision in Sections 1–12 maps to an explicit owning M-LYNX issue and te
 | §7, §12.1 Scale ComLynx to 8 seats, per-seat saves/claims/focus, 4-seat perf | `#410` | `lynx_link_eight_seat_split_restore_and_isolated_saves`, 4-seat single-thread perf budget |
 | §7 ComLynx desktop UI | `#412` | Multi-seat UI seat-layout, audio-focus, and link-session integration checks |
 | §12.2 Zero-cost `LynxSharedObserver` & debugger workspace | `#414`..`#443` | `lynx_play_zero_cost_vs_observer_off`, `lynx_observer_on_preserves_canonical_digests`, `lynx_debug_peek_side_effect_free`, `lynx_scheduler_instantiation_budget_guard`, plus per-panel tests (`#415`–`#443`) |
-| §9.1, §11.3 Optional HLE boot registered hack | `#446` | `lynx_hle_boot_hack_refused_under_claims` + post-boot state digest parity with real boot ROM |
+| §9.1, §11.3 Optional HLE boot alternative | `#446` | `lynx_hle_boot_refused_under_claims` + post-boot state digest parity with real boot ROM |
 | §10 Per-system libretro core (`tower_lynx`, gated on `#275`) | `#449` | Shared `top_cart::lynx` resolver and `LynxSession` + `#275` libretro checks |
 | §7, §12 Optional networked ComLynx & Lynx music editor target | `#452`, `#455` | Reuse `System<LynxLink>` wire snapshot (`#452`) and `top-mikey`/`top-audio::lynx` LFSR stems (`#455`) |
 | §11.3 RetroAchievements Lynx memory map | `#727` | `lynx_ra_memory_map_reads_confirmed_dram` |
@@ -570,7 +570,7 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 - **Amending ADR-0005 §2.1 to a detected frame cut (like A2600/GB):** Unlike TIA software VSYNC or GB LCDC power-toggling, Mikey's Timer 0 -> Timer 2 chain is a hardware countdown generator whose next VBlank line-0 edge is directly predictable from register state, with `FIELD_MAX = 400,000` cleanly bounding stopped/stalled timers under standard `frame_cut = 1`.
 - **Expanding `top-6502`'s frozen bus trait for Lynx-only internal cycles or mid-cycle grant revocation:** Breaks cross-family freeze guarantees with M-A26, M-NES, M-A52, and M-A78 without silicon evidence demanding it; atomic granted cycles and board-owned `DummyRead` decode satisfy every Stage-1 hardware test.
 - **Bulk sprite rendering (`LegacySpriteRendering=true`):** Breaks mid-sprite IRQ wake, LCD DMA bus stealing, and collision/video RAM visibility races; incremental FSM transitions with strictly unobservable span batching (§3.3) preserve accuracy while meeting the ≥ 10× throughput target.
-- **Silent guessing on unlisted `512 KiB` `.lyx` images or silent HLE boot fallback:** Silently mis-banked *Alpine Games* dumps or unrequested boot-ROM bypasses violate D6, D7, and ADR-0005 integrity; explicit ambiguity reporting and registered hack gates make every assumption visible and auditable.
+- **Silent guessing on unlisted `512 KiB` `.lyx` images or silent HLE boot fallback:** Silently mis-banked *Alpine Games* dumps or unrequested boot-ROM bypasses violate D6, D7, and ADR-0005 integrity; explicit ambiguity reporting, explicit HLE boot selection, and registered BLL/Epyx hack gates make every assumption visible and auditable.
 
 ---
 
