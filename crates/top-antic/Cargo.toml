@@ -9,3 +9,6 @@ description = "Atari ANTIC display processor for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

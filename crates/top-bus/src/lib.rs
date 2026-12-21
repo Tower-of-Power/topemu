@@ -42,6 +42,7 @@ pub mod diagnostic;
 pub mod guest;
 mod line;
 pub mod observe;
+pub mod pce_observe;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
@@ -770,6 +771,7 @@ impl AdapterObservation {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
+    Pce(pce_observe::PceObservation),
     PwmPulse {
         widths: [Option<u16>; 2],
         at: u64,
@@ -1557,6 +1559,10 @@ pub trait Observer {
     /// A fact about the bus cycle that follows (its `cycle_backing`, then its
     /// `ProbeEvent::After`).
     fn cycle_fact(&mut self, _master: MasterId, _fact: CycleFact) {}
+    /// Optional PC-FX device-edge rule, evaluated after the application.
+    fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}

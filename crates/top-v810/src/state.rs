@@ -96,6 +96,26 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    /// Whether a reset has been requested and is waiting for its CPU phase.
+    #[must_use]
+    pub const fn reset_pending(&self) -> bool {
+        self.reset_pending
+    }
+
+    /// Whether a granted `CAXI` still holds the board bus. The final write
+    /// releases the lock on its effect edge, even if the core has not retired.
+    #[must_use]
+    pub const fn caxi_bus_locked(&self) -> bool {
+        let Some(transfer) = self.transfer else {
+            return false;
+        };
+        match transfer.use_ {
+            Use::CaxiRead => transfer.high || transfer.grant.is_some(),
+            Use::CaxiWrite => (transfer.split && !transfer.high) || transfer.delivered.is_none(),
+            _ => false,
+        }
+    }
+
     pub(crate) const RESET: Self = Self {
         revision: BEHAVIOUR_REV,
         gpr: [0; 32],
@@ -403,6 +423,12 @@ pod_enum!(Halt: u8 { Running = 0, Normal = 1, Fatal = 2 });
 pod_enum!(ExceptionKind: u8 { Regular = 0, Duplex = 1, Fatal = 2, Interrupt = 3, Nmi = 4, Reset = 5 });
 pod_enum!(Space: u8 { Fetch = 0, Memory = 1, Io = 2 });
 pod_enum!(Width: u8 { Byte = 1, Half = 2, Word = 4 });
+pod_enum!(crate::Lock: u8 { None = 0, Held = 1, Release = 2 });
+pod_struct!(crate::Beat {
+    1 => sequence: u64, 2 => instruction_pc: u32, 3 => space: Space, 4 => address: u32,
+    5 => width: Width, 6 => logical_address: u32, 7 => logical_width: Width,
+    8 => write: Option<u32>, 9 => lock: crate::Lock,
+});
 pod_enum!(Use: u8 {
     First = 0, Tail = 1, FillFirst = 2, FillTail = 3, Load = 4, Store = 5,
     CaxiRead = 6, CaxiWrite = 7, StringSource = 8, StringDestination = 9,

@@ -719,3 +719,6 @@ fn base_and_matrix_changes_wait_for_hsync_but_mode_and_size_apply_immediately() 
     king.step(LINE);
     assert_eq!(pixel(&king, 0, 0), yuv(0x96, 0x70, 0x80));
 }
+
+#[path = "transfer_tests.rs"]
+mod transfers;

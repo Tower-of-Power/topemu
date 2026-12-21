@@ -45,8 +45,10 @@ The FXGA card BIOS selected as a console BIOS gets the same refusal.
 
 CORE1 (#680) lands a machine that boots the synthetic mailbox ROM of
 `testroms/pcfx`: CPU, DRAM, ROM, I/O, interrupts, timer, pads and mouse, the
-video timing generator, blank video and timed silence. Devices not yet landed
-read as their reset values and take writes with no effect. Such builds are
+video timing generator, blank video and timed silence. Unattached read/write chips drive no data, and the CPU reads open bus.
+The write-only ports read zero. Accesses retain the board wait even while
+the chip is absent. The video timing generator exposes its status and control
+register and emits blank spans until composition lands. Such builds are
 admitted for synthetic fixtures only and carry their own behaviour identity.
 
 ## 2. Where specifications disagree
@@ -111,8 +113,9 @@ contract.
 `H = u64::MAX - 26,460,000,000`, over 22 years from cold power. There is no
 rebase or wrap. Every addition, multiplication, alignment and deadline is
 checked; an operation that would schedule a live deadline at or past `H`
-returns a deterministic horizon error before it commits. Every period and
-countdown in the table fits `u32`; absolute times are `u64`; products are
+returns a deterministic horizon error before it commits. CORE1 reserves one maximum board countdown of lookahead at execution and
+event ingress, so an admitted tick cannot partially commit a horizon-crossing
+deadline. Every period and countdown in the table fits `u32`; absolute times are `u64`; products are
 built in `u128` before narrowing. A CPU or chip budget is never an unchecked
 cast of a tick difference.
 
@@ -139,7 +142,7 @@ keeps every other family's goldens byte-identical:
 | `top-state/src/snapshot.rs` | Accept it in `get_cut`; check domain and live edge before loading. |
 | `top-bus/src/observe.rs` | `domain_from_u8` and the tag tests. Events, pins, stops and probes carry it. |
 | `top-host-api` | Exhaustive domain, guest CPU and source matches. Foreign or past input is refused before any queue changes. |
-| `top-bus` | `GuestCpu::V810` and `av::SourceId::PcfxMixer` at the next free values (14 and 20 on this date's ledger). |
+| `top-bus` | `GuestCpu::V810` and `av::SourceId::PcfxMixer` at wire tags 15 and 21. Atari 5200 landed first with guest CPU tag 14 and AV source tag 20. |
 
 ## 4. Scheduling and bus
 
@@ -336,6 +339,7 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `KING` | `KING` | Registers, BG, Rainbow and ADPCM transport, SCSI host, DMA. Key 1 KRAM (1 MiB). |
 | `FXCD` | `CD00` | Drive target: phase, buffer, timers, position, CD-DA and subcode. Key 1 staged sector buffer. Kept apart from `KING` so the target can be shared later. |
 | `6270` | `VDC0`, `VDC1` | Shared VDC layout. Key 1 VRAM, key 2 SATB. |
+| `FXVT` | `VCE0` | CORE1 timing-only encoder state and timing controls. |
 | `6261` | `VCE0` | HuC6261 registers, latches, line position, raster, field, dot remainder. Key 1 palette. |
 | `6271` | `RBW0` | Registers, quantisers, schedule. Keys 1 and 2 the strip buffers. |
 | `6230` | `SND0` | ADPCM channels, gain filters, and any PC-FX-only PSG latch. |
@@ -346,8 +350,11 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `FXBM` | `BMP0` | FX-BMP write generation. Key 1 card cells. Present only when fitted. |
 
 A chip crate supplies `Pod` scalars and stamped blocks; the board owns
-traversal, chunk IDs and paths. A chunk appears when its cut lands, and the
-CORE1 profile without it has a separate behaviour identity. A device that is
+traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE1 profile without it
+has a separate behaviour identity. CORE1's `FXVT` chunk holds timing and
+its controls. Mounting the full #682 encoder replaces it with `6261` in a new
+composition identity;
+the fixture `FXMX` chunk carries the anchored silence sample ordinal. A device that is
 added must not be inserted silently into an older identity's manifest.
 
 Lock rows are append-only: `schemas/pcfx.lock` (new) for PC-FX chunks,

@@ -19,3 +19,8 @@ Use authored multi-index and multisession discs, capture 42/43/DD/DE for each mo
 **Current implementation choice**
 
 Use the header's deterministic reply layouts for available TOC and Q. Report unsupported metadata as in the reference until the medium API and hardware captures establish it.
+
+The Part A adapter derives track control bit 2 from the normalized track type
+and obtains pre-emphasis from CRC-valid position Q. The audio path uses a
+fixed-point first-order 50/15 µs filter at the nominal pair rate. The drive
+filter's exact coefficients and response under pitch adjustment are unmeasured.
