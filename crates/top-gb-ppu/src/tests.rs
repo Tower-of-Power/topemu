@@ -1071,7 +1071,7 @@ fn step_many_dots_matches_step_dot_exactly() {
         (
             PpuModel::DmgC,
             false,
-            LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE | crate::LCDC_WIN_ENABLE,
+            LCDC_ENABLE | LCDC_TILE_UNSIGNED | LCDC_BG_ENABLE | LCDC_WIN_ENABLE,
             &empty_oam,
         ),
     ];
@@ -1094,7 +1094,7 @@ fn step_many_dots_matches_step_dot_exactly() {
             );
             slow.scx = 0x18 | fine;
             slow.scy = 0x25;
-            if lcdc & crate::LCDC_WIN_ENABLE != 0 {
+            if lcdc & LCDC_WIN_ENABLE != 0 {
                 slow.wy = 16;
                 slow.wx = 24;
             }

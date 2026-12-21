@@ -273,27 +273,23 @@ impl GbSession {
     }
 
     /// Mark a fresh official-firmware boot as operating under the supplied
-    /// claim. Ranked and Verify require a qualified authority and sealed log.
+    /// ADR-0005 integrity claim (`Hardcore`, `Ranked`, or `Verify`).
     ///
     /// # Errors
-    /// Refuses unsupported claim authority, unqualified firmware, active
-    /// cheats, run-ahead, or a tainted launch.
+    /// Refuses unqualified firmware, active cheats, run-ahead, custom RTC
+    /// start, or a tainted launch.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
         if self.debug.attached() {
             return Err(DebugError::IntegrityRequiresColdBoot);
         }
         self.gate.check_entry(self.cut().edge)?;
         let (_, class, _) = self.system.gb_firmware();
-        if class != BootClass::Official || claim != IntegrityClaim::Hardcore {
-            return Err(DebugError::IntegrityOption(
-                "Game Boy firmware or claim authority is unqualified.",
-            ));
-        }
-        if !self.cheats.is_empty() || self.run_ahead.is_some() || self.rtc.start.is_some() {
-            return Err(DebugError::IntegrityOption(
-                "Game Boy claim requires stock launch inputs.",
-            ));
-        }
+        check_claim_eligibility(
+            class,
+            !self.cheats.is_empty(),
+            self.run_ahead.is_some(),
+            self.rtc.start.is_some(),
+        )?;
         self.movie = None;
         self.debug.apu = crate::debug::gb_apu::ApuMonitor::default();
         self.gate.enter(claim);
@@ -622,4 +618,23 @@ fn simulate(
         }
     }
     Ok(true)
+}
+
+const fn check_claim_eligibility(
+    class: BootClass,
+    has_cheats: bool,
+    has_run_ahead: bool,
+    has_rtc_start: bool,
+) -> Result<(), DebugError> {
+    if !class.claim_eligible() {
+        return Err(DebugError::IntegrityOption(
+            "Game Boy integrity claims require an official boot ROM.",
+        ));
+    }
+    if has_cheats || has_run_ahead || has_rtc_start {
+        return Err(DebugError::IntegrityOption(
+            "Game Boy claim requires stock launch inputs.",
+        ));
+    }
+    Ok(())
 }

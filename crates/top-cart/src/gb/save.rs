@@ -147,7 +147,7 @@ pub fn encode_huc3_rtc(registers: &[u8; 256], epoch: u64) -> [u8; 136] {
     encode_packed_rtc(registers, epoch)
 }
 
-/// Read the canonical TAMA5 RTC suffix. The caller supplies the default calendar.
+/// Read the canonical 40-byte TAMA5 RTC suffix or ares's 15-byte split `.rtc` payload.
 #[must_use]
 pub fn decode_tama5_rtc(
     footer: &[u8],
@@ -155,11 +155,71 @@ pub fn decode_tama5_rtc(
     default: [u8; 64],
 ) -> Tier2RtcImport<64> {
     let mut import = decode_packed_rtc(footer, host_epoch)
+        .or_else(|| decode_ares_tama5_rtc(footer, host_epoch, default))
         .unwrap_or_else(|| absent_clock(default, footer, host_epoch));
     if import.registers[13] & 8 == 0 {
         import.elapsed_seconds = 0;
     }
     import
+}
+
+fn decode_ares_tama5_rtc(
+    footer: &[u8],
+    host_epoch: Option<u64>,
+    default: [u8; 64],
+) -> Option<Tier2RtcImport<64>> {
+    if footer.len() != 15 {
+        return None;
+    }
+    let (yr_lo, yr_hi, _) = decode_bcd(footer[0])?;
+    let (month_lo, month_hi, month) = decode_bcd(footer[1])?;
+    let (day_lo, day_hi, day) = decode_bcd(footer[2])?;
+    let (hr_lo, hr_hi, hour) = decode_bcd(footer[3])?;
+    let (minute_lo, minute_hi, minute) = decode_bcd(footer[4])?;
+    let (sec_lo, sec_hi, second) = decode_bcd(footer[5])?;
+    let flags = footer[6];
+    let hour_24 = (flags & 0x08) != 0;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > if hour_24 { 23 } else { 12 }
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let saved = u64::from_le_bytes(*footer.last_chunk()?);
+    let mut pages = default;
+    pages[0] = sec_lo;
+    pages[1] = sec_hi & 7;
+    pages[2] = minute_lo;
+    pages[3] = minute_hi & 7;
+    pages[4] = hr_lo;
+    pages[5] = if hour_24 {
+        hr_hi & 3
+    } else {
+        (hr_hi & 1) | ((flags & 1) << 1)
+    };
+    pages[7] = day_lo;
+    pages[8] = day_hi & 3;
+    pages[9] = month_lo;
+    pages[10] = month_hi & 1;
+    pages[11] = yr_lo;
+    pages[12] = yr_hi;
+    pages[13] |= 8;
+    pages[14] = flags >> 4;
+    pages[0x1a] = u8::from(hour_24);
+    pages[0x1b] = (flags >> 1) & 3;
+    restore_clock(pages, saved, host_epoch)
+}
+
+const fn decode_bcd(byte: u8) -> Option<(u8, u8, u8)> {
+    let lo = byte & 0x0f;
+    let hi = byte >> 4;
+    if lo <= 9 && hi <= 9 {
+        Some((lo, hi, hi * 10 + lo))
+    } else {
+        None
+    }
 }
 
 /// Encode the four packed TC8521AM pages and the confirmed epoch.
