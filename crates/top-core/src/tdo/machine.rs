@@ -39,8 +39,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-12/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 12;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-13/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 13;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -307,10 +307,10 @@ impl TdoMachine {
                 Dma::Pbus => self.next_pbus_dma_tick(cursor, serial),
                 Dma::Audio => self.next_audio_dma_tick(cursor),
                 Dma::Cel => self.next_cel_tick(cursor),
-                Dma::Xbus => {
-                    let dipir_ok = self.bus.clio.dipir_allows_dma(self.bus.clio.xbus_dev_sel());
-                    self.bus.xbus.next_dma_beat(&self.bus.drive, dipir_ok)
-                }
+                Dma::Xbus => self
+                    .bus
+                    .xbus
+                    .next_dma_beat(&self.bus.drive, self.bus.clio.xbus_dma_allowed()),
             });
         }
         next.include(self.next_arm_tick());
@@ -1013,6 +1013,7 @@ impl TdoMachine {
     /// Step 1: apply deferred soft reset (after its requesting bus cycle ended)
     /// or cold-like watchdog reset before autonomous work.
     fn apply_reset_at(&mut self, at: u64, watchdog: bool) {
+        let xbus_was_in_reset = self.bus.clio.xbus_in_reset();
         if watchdog {
             // CORE1 reuses MADAM/XBUS soft-reset scope pending board.rs note 8 and U-1008/U-1009.
             self.bus.clio.watchdog_reset();
@@ -1031,6 +1032,9 @@ impl TdoMachine {
             self.bus.xbus.soft_reset();
             self.bus.board.pending_soft_reset = false;
             self.bus.board.soft_reset_clear_dipir = false;
+        }
+        if xbus_was_in_reset {
+            self.bus.drive.latch_media_access();
         }
         self.bus.sync_dspp_to_clio();
         self.bus.pbus.reset_link();

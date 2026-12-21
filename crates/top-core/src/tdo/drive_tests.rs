@@ -9,7 +9,7 @@
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::num::NonZeroU64;
 
-use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
+use top_bus::{Apply, CycleKind, CycleStatus, Event, Flow, Observer, ProbeEvent, Size};
 use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, xxh64};
 use top_time::{TdoStandard, TdoTimebase, Time};
 
@@ -17,6 +17,7 @@ use super::{
     DRIVE_BUF_KEY, DRIVE_BUF_LEN, DriveMotion, DriveTiming, MeiDrive, MeiDriveState, PREGAP_FRAMES,
     ROM_LEN, Tdo, TdoConfig, TdoDisc, TdoDiscError, TdoFirmware, TdoFirmwareClass, TdoMachine,
     TdoProfile, XBUS_DMA_MASTER_ID, XBUS_DMA_MIN_BEAT_B_TICKS, XbusFabric, XbusFabricState,
+    bus::CpuTransfer,
     frame_to_msf, msf_to_frame,
     xbus::{
         SENSE_ADDRESS, SENSE_CMD_FIELD, SENSE_DISC_ABSENT, SENSE_END_OF_RANGE, SENSE_ILLEGAL_REQ,
@@ -75,7 +76,7 @@ const ROM_MEI_TOC_SUBQ_SEEK_AND_DMA: &[(u32, u32)] = &[
     (0x00B4, 0xE59F_00C0), // ldr r0, =0x0000_1000 ; 4096
     (0x00B8, 0xE581_040C), // str r0, [r1, #0x40c] ; CLIO XFRCNT
     (0x00BC, 0xE3A0_0B02), // mov r0, #0x800       ; DMAON
-    (0x00C0, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x00C0, 0xEA00_0FCE), // b release_xbus_and_enable_dma
     (0x00C4, 0xE3A0_0601), // mov r0, #0x100000    ; DMAREQEN bit 20
     (0x00C8, 0xE581_0304), // str r0, [r1, #0x304]
     (0x00CC, 0xE59F_40C0), // ldr r4, =cmd_10
@@ -141,6 +142,10 @@ const ROM_MEI_TOC_SUBQ_SEEK_AND_DMA: &[(u32, u32)] = &[
     (0x0224, 0x0000_0000),
     (0x0228, 0x1000_0200),
     (0x022C, 0x0000_0200),
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F02C), // b back to DMA setup
 ];
 
 const ROM_CDDA_DMA_READ: &[(u32, u32)] = &[
@@ -165,7 +170,7 @@ const ROM_CDDA_DMA_READ: &[(u32, u32)] = &[
     (0x0064, 0xE59F_0070), // ldr r0, =0x0000_1260 (4704)
     (0x0068, 0xE581_040C), // str r0, [r1, #0x40c]
     (0x006C, 0xE3A0_0B02), // mov r0, #0x800
-    (0x0070, 0xE581_0400), // str r0, [r1, #0x400]
+    (0x0070, 0xEA00_0FE2), // b release_xbus_and_enable_dma
     (0x0074, 0xE3A0_0601), // mov r0, #0x100000
     (0x0078, 0xE581_0304), // str r0, [r1, #0x304]
     (0x007C, 0xE59F_4060), // ldr r4, =cmd_10
@@ -197,6 +202,10 @@ const ROM_CDDA_DMA_READ: &[(u32, u32)] = &[
     (0x00E4, 0x0300_0120),
     (0x0120, 0x1000_0200),
     (0x0124, 0x0000_0200),
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F018), // b back to DMA setup
 ];
 
 const ROM_XBUS_ABORT_TIE: &[(u32, u32)] = &[
@@ -221,7 +230,7 @@ const ROM_XBUS_ABORT_TIE: &[(u32, u32)] = &[
     (0x0064, 0xE59F_0060), // ldr r0, =0x0000_0800
     (0x0068, 0xE581_040C), // str r0, [r1, #0x40c]
     (0x006C, 0xE3A0_0B02), // mov r0, #0x800
-    (0x0070, 0xE581_0400), // str r0, [r1, #0x400]
+    (0x0070, 0xEA00_0FE2), // b release_xbus_and_enable_dma
     (0x0074, 0xE3A0_0601), // mov r0, #0x100000
     (0x0078, 0xE581_0304), // str r0, [r1, #0x304]
     (0x007C, 0xE59F_404C), // ldr r4, =cmd_10
@@ -248,6 +257,10 @@ const ROM_XBUS_ABORT_TIE: &[(u32, u32)] = &[
     (0x00D0, 0x0300_0100),
     (0x0100, 0x1000_0200),
     (0x0104, 0x0000_0100),
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F018), // b back to DMA setup
 ];
 
 fn build_rom(words: &[(u32, u32)]) -> Box<[u8]> {
@@ -373,13 +386,16 @@ fn make_audio_only_disc(track1_sectors: u32, track2_sectors: u32) -> TdoDisc {
 
 fn boot_with_disc(words: &[(u32, u32)], disc: TdoDisc) -> System<Tdo> {
     let firmware = TdoFirmware::synthetic(build_rom(words), None).unwrap();
-    System::<Tdo>::tdo_power_on_with_disc(
+    let mut system = System::<Tdo>::tdo_power_on_with_disc(
         TdoConfig::stock(TdoProfile::Fz1Usa),
         firmware,
         disc,
         INSTANCE,
     )
-    .unwrap()
+    .unwrap();
+    // These firmware fragments start after cold-boot media acknowledgement.
+    system.machine.sys.bus.drive.write_poll(0x80);
+    system
 }
 
 fn run_to(sys: &mut System<Tdo>, edge: u64) {
@@ -412,6 +428,318 @@ fn send_mei_cmd(drive: &mut MeiDrive, cmd: [u8; 7], timing: DriveTiming) {
     }
 }
 
+fn xbus_cpu_strobe(sys: &mut System<Tdo>, at: u64, offset: u32, write: Option<u32>) -> u32 {
+    let (value, status, _) = sys.machine.sys.bus.apply_cpu_transfer(CpuTransfer {
+        kind: if write.is_some() {
+            CycleKind::Write
+        } else {
+            CycleKind::Read
+        },
+        size: Size::Long,
+        addr: 0x0340_0000 + offset,
+        data: write.unwrap_or_default(),
+        privileged: true,
+        effect_tick: at,
+        cycle_end: at + u64::from(sys.tdo_timebase().dspp()),
+    });
+    assert_eq!(status, CycleStatus::Ok);
+    value
+}
+
+#[test]
+fn xbus_expansion_reset_edges_and_cold_media_ack() {
+    let mut system = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &[(0, 0xEAFF_FFFE)]);
+    let bus_period = u64::from(system.tdo_timebase().dspp());
+    assert_eq!(xbus_cpu_strobe(&mut system, 0, 0x0540, None), 0x80);
+    xbus_cpu_strobe(&mut system, 0, 0x0540, Some(0x80));
+    assert_eq!(system.tdo_clio().peek_word(0x0410), 0x8000);
+    assert_eq!(xbus_cpu_strobe(&mut system, 0, 0x0540, None), 0);
+
+    xbus_cpu_strobe(&mut system, 0, 0x0028, Some(0x30));
+    run_to(&mut system, bus_period);
+    assert_eq!(system.tdo_clio().peek_word(0x0410), 0x8000);
+    run_to(&mut system, bus_period + 1);
+    assert_eq!(system.tdo_clio().peek_word(0x0410), 0x4000);
+    assert_eq!(system.tdo_clio().peek_word(0x0060) & 2, 0);
+
+    let at = system.cut().edge;
+    xbus_cpu_strobe(&mut system, at, 0x0580, Some(0x83));
+    assert_eq!(system.tdo_drive().state().cmd_len, 1);
+    xbus_cpu_strobe(&mut system, at, 0x0400, Some(0x8000));
+    assert_eq!(system.tdo_drive().state().cmd_len, 0);
+    assert!(!system.tdo_drive().peek_media_access());
+    xbus_cpu_strobe(&mut system, at, 0x0580, Some(0x83));
+    assert_eq!(xbus_cpu_strobe(&mut system, at, 0x0580, None), 0);
+    assert_eq!(xbus_cpu_strobe(&mut system, at, 0x05c0, None), 0);
+    assert_eq!(system.tdo_drive().state().cmd_len, 0);
+    assert_eq!(xbus_cpu_strobe(&mut system, at, 0x0404, None), 0xc080);
+    xbus_cpu_strobe(&mut system, at, 0x0404, Some(0x8000));
+    assert_eq!(xbus_cpu_strobe(&mut system, at, 0x0540, None), 0x80);
+    assert_eq!(xbus_cpu_strobe(&mut system, at, 0x0400, None), 0x0080);
+}
+
+const ARM_NOP: u32 = 0xE1A0_0000;
+
+fn xbus_witness_rom(value: u32, operations: [u32; 5]) -> [(u32, u32); 10] {
+    [
+        (0, 0xE59F_1018), // ldr r1, =0x0340_0000
+        (4, 0xE59F_0018), // ldr r0, =value
+        (8, operations[0]),
+        (12, operations[1]),
+        (16, operations[2]),
+        (20, operations[3]),
+        (24, operations[4]),
+        (28, 0xEAFF_FFFE), // b .
+        (32, 0x0340_0000),
+        (36, value),
+    ]
+}
+
+fn granted_xbus_tick(sys: &mut System<Tdo>, offset: u32) -> u64 {
+    let period = u64::from(sys.tdo_timebase().dspp());
+    let start = sys.cut().edge.div_ceil(period) * period;
+    (0..300)
+        .find_map(|step| {
+            run_to(sys, start + step * period);
+            let board = &sys.machine.sys.bus.board;
+            (board.in_flight_active && board.in_flight_addr == 0x0340_0000 + offset)
+                .then_some(board.in_flight_effect)
+        })
+        .expect("granted ARM MMIO cycle")
+}
+
+fn arm_xbus_write_dma(sys: &mut System<Tdo>, words: u32, first_beat: u64, arm_owns_bus: bool) {
+    assert!(first_beat >= sys.cut().edge);
+    let bus = &mut sys.machine.sys.bus;
+    bus.madam.write_word(0x0540, 0x1000);
+    bus.madam.write_word(0x0544, 4 * (words - 1));
+    let _ = bus.clio.write_word(0x040c, 4 * words);
+    let _ = bus.clio.write_word(0x0400, 0x0a00);
+    let _ = bus.clio.write_word(0x0304, 1 << 20);
+    assert!(
+        bus.clio.arm_ctl(),
+        "arming DMA leaves ARM bus ownership intact"
+    );
+    if !arm_owns_bus {
+        let _ = bus.clio.write_word(0x0404, 0x80);
+    }
+    bus.xbus
+        .arm_dma(true, true, bus.drive.peek_media_generation(), first_beat);
+}
+
+fn assert_xbus_dma_completed(sys: &System<Tdo>, beats: u32) {
+    assert_eq!(sys.tdo_xbus().state().dma_seq, beats);
+    assert!(!sys.tdo_xbus().state().dma_armed);
+    assert_eq!(sys.tdo_clio().xbus_xfrcnt(), 0);
+    assert_eq!(sys.tdo_clio().peek_word(0x0304) & (1 << 20), 0);
+    assert_eq!(sys.tdo_clio().exp_ctl(), 0x0e80); // DMAON | DMAACT | DMAWR | ARMCTL
+    assert_ne!(sys.tdo_clio().peek_word(0x0040) & (1 << 29), 0);
+}
+
+#[test]
+fn xbus_cpu_grant_pauses_dma_at_beat_boundaries() {
+    for offset in [0x0500, 0x0400] {
+        let rom = xbus_witness_rom(
+            0x80,
+            [0xE581_0000 | offset, ARM_NOP, 0xE581_0404, ARM_NOP, ARM_NOP],
+        ); // str r0, [r1, #offset]; nop; str r0, [r1, #0x404]
+        for (delta, committed) in [(-1, 1), (0, 1), (1, 0)] {
+            let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
+            let period = u64::from(sys.tdo_timebase().dspp());
+            let t = granted_xbus_tick(&mut sys, offset);
+            arm_xbus_write_dma(&mut sys, 2, t.checked_add_signed(delta).unwrap(), false);
+
+            // The granted CPU strobe runs in step 5, after the tied beat in step 4.
+            run_to(&mut sys, t + 2);
+            assert_eq!(sys.tdo_clio().exp_ctl(), 0x0e80);
+            assert!(sys.tdo_xbus().state().dma_armed);
+            assert_eq!(sys.tdo_xbus().state().dma_seq, committed);
+            assert_eq!(sys.tdo_clio().xbus_xfrcnt(), 8 - 4 * committed);
+            assert_eq!(sys.tdo_madam().peek_word(0x0540), 0x1000 + 4 * committed);
+
+            let paused_file = file_bytes(&sys);
+            let mut tools = sys.tdo_file_tools().unwrap();
+            sys.tdo_load_file(&paused_file, &mut tools).unwrap();
+            let resume = granted_xbus_tick(&mut sys, 0x0404);
+            assert_eq!(sys.tdo_xbus().state().dma_seq, committed);
+            run_to(&mut sys, resume + 100 * period);
+            assert_xbus_dma_completed(&sys, 2);
+        }
+    }
+}
+
+#[test]
+fn xbus_cpu_release_resumes_dma_after_the_strobe() {
+    let rom = xbus_witness_rom(0x80, [0xE581_0404, ARM_NOP, ARM_NOP, ARM_NOP, ARM_NOP]);
+    for delta in [-1, 0, 1] {
+        let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
+        let t = granted_xbus_tick(&mut sys, 0x0404);
+        arm_xbus_write_dma(&mut sys, 1, t.checked_add_signed(delta).unwrap(), true);
+        run_to(&mut sys, t + 1);
+        assert!(!sys.tdo_clio().arm_ctl());
+        assert_eq!(sys.tdo_clio().xbus_xfrcnt(), 4);
+        assert_eq!(sys.tdo_xbus().state().dma_seq, 0);
+        run_to(&mut sys, t + 2);
+        assert_xbus_dma_completed(&sys, 1);
+    }
+}
+
+#[test]
+fn xbus_eod_and_cpu_expctl_read_ties() {
+    // ldr r2, [r1, #0x400]; ldr r3, [r1, #0x304]; ldr r4, [r1, #0x40]
+    let rom = xbus_witness_rom(0, [0xE591_2400, 0xE591_3304, 0xE591_4040, ARM_NOP, ARM_NOP]);
+    for (delta, sampled) in [(-1, 0x0e80), (0, 0x0e80), (1, 0x0e00)] {
+        let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
+        let period = u64::from(sys.tdo_timebase().dspp());
+        let t = granted_xbus_tick(&mut sys, 0x0400);
+        arm_xbus_write_dma(&mut sys, 1, t.checked_add_signed(delta).unwrap(), false);
+        let int0_read = granted_xbus_tick(&mut sys, 0x0040);
+        run_to(&mut sys, int0_read + 2 * period);
+        let regs = sys.tdo_registers().r;
+        assert_eq!(regs[2], sampled);
+        assert_eq!(regs[3] & (1 << 20), 0);
+        assert_ne!(regs[4] & (1 << 29), 0);
+        assert_xbus_dma_completed(&sys, 1);
+    }
+}
+
+#[test]
+fn xbus_dipir_reset_applies_at_the_deferred_cycle_end() {
+    let rom = xbus_witness_rom(0x30, [0xE581_0028, ARM_NOP, ARM_NOP, ARM_NOP, ARM_NOP]);
+    let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
+    let strobe = granted_xbus_tick(&mut sys, 0x0028);
+    let clio = &mut sys.machine.sys.bus.clio;
+    assert!(clio.record_dipir(0x80));
+    assert!(clio.record_dipir(0x81));
+    clio.soft_reset(true);
+    assert!(clio.record_dipir(0));
+    let _ = clio.write_word(0x0304, (1 << 20) | 1);
+
+    run_to(&mut sys, strobe + 1);
+    assert!(sys.machine.sys.bus.board.pending_soft_reset);
+    let t = sys.machine.sys.bus.board.soft_reset_at;
+    assert!(t > strobe + 1);
+    for cut in [t - 1, t] {
+        run_to(&mut sys, cut);
+        assert!(sys.machine.sys.bus.board.pending_soft_reset);
+        assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x8000);
+        assert_eq!(sys.tdo_clio().peek_word(0x0414), 0x4081);
+        assert_ne!(sys.tdo_clio().peek_word(0x0060) & 2, 0);
+        assert_eq!(sys.tdo_clio().peek_word(0x0304), (1 << 20) | 1);
+    }
+    run_to(&mut sys, t + 1);
+    assert!(!sys.machine.sys.bus.board.pending_soft_reset);
+    assert_eq!(sys.tdo_clio().peek_word(0x0410), 0x4000);
+    assert_eq!(sys.tdo_clio().peek_word(0x0414), 0);
+    assert_eq!(sys.tdo_clio().peek_word(0x0060) & 2, 0);
+    assert_eq!(sys.tdo_clio().peek_word(0x0304), 1);
+}
+
+#[test]
+fn xbus_reset_release_latches_media_access_between_live_poll_reads() {
+    for (release, value, before_poll) in
+        [(0x0404, 0x8000, 0), (0x0540, 0x80, 8), (0x0540, 0x80, 0x88)]
+    {
+        // Read POLL before and after the release, acknowledge, and read DIPIR1.
+        let rom = xbus_witness_rom(
+            value,
+            [
+                0xE591_2540,
+                0xE581_0000 | release,
+                0xE591_3540,
+                0xE581_3540,
+                0xE591_4410,
+            ],
+        );
+        let mut sys = super::tests::boot_synthetic(TdoProfile::Fz1Usa, &rom);
+        let period = u64::from(sys.tdo_timebase().dspp());
+        if release == 0x0404 {
+            sys.machine.sys.bus.drive.write_poll(0x80);
+            xbus_cpu_strobe(&mut sys, 0, 0x0400, Some(0x8000));
+        } else {
+            // Enter local reset, with or without acknowledging the old MDAFF.
+            let reset_poll = if before_poll == 0x88 { 0x08 } else { 0x88 };
+            sys.machine.sys.bus.drive.write_poll(reset_poll);
+        }
+
+        // The first POLL read and the release can share an address, so first
+        // locate the read and cross it before looking for the write.
+        let first_poll = granted_xbus_tick(&mut sys, 0x0540);
+        run_to(&mut sys, first_poll + 1);
+        let t = granted_xbus_tick(&mut sys, release);
+        for cut in [t - 1, t] {
+            run_to(&mut sys, cut);
+            assert_eq!(sys.tdo_drive().peek_media_access(), before_poll == 0x88);
+            assert_eq!(sys.tdo_clio().peek_word(0x0410), 0);
+        }
+        run_to(&mut sys, t + 1);
+        assert!(sys.tdo_drive().peek_media_access());
+        assert_eq!(
+            sys.tdo_clio().peek_word(0x0410),
+            if before_poll == 0x88 { 0x8000 } else { 0 }
+        );
+        let dipir_read = granted_xbus_tick(&mut sys, 0x0410);
+        run_to(&mut sys, dipir_read + 2 * period);
+        let regs = sys.tdo_registers().r;
+        assert_eq!(regs[2], before_poll);
+        assert_eq!(regs[3], 0x80);
+        assert_eq!(regs[4], 0x8000);
+        assert!(!sys.tdo_drive().peek_media_access());
+    }
+}
+
+#[test]
+fn mei_reply_publication_precedes_tied_arm_reads() {
+    for cmd in [
+        [0x8d, 0, 0, 0, 0, 0, 0],
+        [0x83, 0, 0, 0, 0, 0, 0],
+        [0x09, 3, 0, 0, 0, 0, 0],
+    ] {
+        for (offset, published) in [(0x0540, 0x10), (0x0580, u32::from(cmd[0]))] {
+            // The second read checks the opcode or status byte after publication.
+            let rom = xbus_witness_rom(
+                0,
+                [0xE591_2000 | offset, 0xE591_3580, ARM_NOP, ARM_NOP, ARM_NOP],
+            );
+            for delta in [-1, 0, 1] {
+                let mut sys = boot_with_disc(&rom, make_mixed_disc(4, 2));
+                let period = u64::from(sys.tdo_timebase().dspp());
+                let t = granted_xbus_tick(&mut sys, offset);
+                let publication = t.checked_add_signed(delta).unwrap();
+                assert!(publication >= sys.cut().edge);
+                let timing = DriveTiming {
+                    now: sys.cut().edge,
+                    bus_period: period,
+                    timebase: sys.tdo_timebase(),
+                };
+                let drive = &mut sys.machine.sys.bus.drive;
+                send_mei_cmd(drive, cmd, timing);
+                let mut state = *drive.state();
+                assert!(state.status_len >= 2 && !state.status_published);
+                state.reply_ready_at = publication;
+                drive.load_state(state).unwrap();
+
+                run_to(&mut sys, t + 50 * period);
+                let regs = sys.tdo_registers().r;
+                assert_eq!(regs[2], if delta <= 0 { published } else { 0 });
+                let opcode_consumed = offset == 0x0580 && delta <= 0;
+                let expected_next = match cmd[0] {
+                    0x09 => 0xe1,
+                    _ => 0,
+                };
+                assert_eq!(
+                    regs[3],
+                    if opcode_consumed {
+                        expected_next
+                    } else {
+                        u32::from(cmd[0])
+                    }
+                );
+            }
+        }
+    }
+}
+
 fn drain_reply(drive: &mut MeiDrive, buf: &mut MemBlock, at: u64, tb: TdoTimebase) -> Vec<u8> {
     drive.publish_due(at, buf, tb);
     let mut out = Vec::new();
@@ -419,6 +747,79 @@ fn drain_reply(drive: &mut MeiDrive, buf: &mut MemBlock, at: u64, tb: TdoTimebas
         out.push(drive.read_status());
     }
     out
+}
+
+#[test]
+fn mei_local_reset_holds_and_latches_media_access() {
+    let t = DriveTiming {
+        now: 0,
+        bus_period: 1,
+        timebase: TdoTimebase::new(TdoStandard::Ntsc),
+    };
+    let mut drive = MeiDrive::power_on_with_disc(make_mixed_disc(4, 2));
+    assert_eq!(drive.read_poll(), 0x80);
+    drive.write_poll(0x04);
+    assert_eq!(drive.read_poll(), 0x84);
+    assert!(!drive.irq_asserted());
+
+    send_mei_cmd(&mut drive, [0x09, 3, 0, 0, 0, 0, 0], t);
+    assert!(!drive.peek_double_speed());
+    send_mei_cmd(&mut drive, [0x10, 0, 2, 0, 0, 0, 1], t);
+    assert_eq!(drive.peek_motion(), DriveMotion::Reading);
+    drive.write_command(0x83, t);
+    drive.write_poll(0x0f);
+    assert_eq!(drive.read_poll(), 0x8f);
+    assert_eq!(drive.peek_motion(), DriveMotion::Ready);
+    assert!(drive.peek_disc_present());
+    assert_eq!(drive.peek_last_sense(), SENSE_OK);
+    assert_eq!(
+        drive.state().mode_pages,
+        MeiDriveState::power_on(true).mode_pages
+    );
+    assert_eq!(drive.state().cmd_len, 0);
+    assert_eq!(drive.state().status_len, 0);
+    assert_eq!(drive.state().data_len, 0);
+    assert_eq!(drive.next_publication(), None);
+
+    drive.write_poll(0x8f);
+    send_mei_cmd(&mut drive, [0x83, 0, 0, 0, 0, 0, 0], t);
+    assert_eq!(drive.read_status(), 0);
+    assert_eq!(drive.read_poll(), 0x0f);
+    assert_eq!(drive.next_publication(), None);
+    drive.write_poll(0x04);
+    assert_eq!(drive.read_poll(), 0x84);
+    drive.write_poll(0x84);
+    assert_eq!(drive.read_poll(), 0x04);
+    drive.open_tray_now();
+    assert_eq!(drive.read_poll(), 0x84);
+    assert!(!drive.irq_asserted());
+}
+
+#[test]
+fn mei_mode_set_cancels_data_but_page_three_preserves_cdda() {
+    let t = DriveTiming {
+        now: 0,
+        bus_period: 1,
+        timebase: TdoTimebase::new(TdoStandard::Ntsc),
+    };
+    let mut drive = MeiDrive::power_on_with_disc(make_mixed_disc(4, 2));
+    send_mei_cmd(&mut drive, [0x10, 0, 2, 0, 0, 0, 2], t);
+    assert_eq!(drive.peek_motion(), DriveMotion::Reading);
+    send_mei_cmd(&mut drive, [0x09, 3, 0, 0, 0, 0, 0], t);
+    assert_eq!(drive.peek_motion(), DriveMotion::Ready);
+    assert!(!drive.state().read_active);
+    assert_eq!(drive.peek_data_len(), 0);
+
+    send_mei_cmd(&mut drive, [0x10, 0, 2, 4, 0, 0, 2], t);
+    assert!(drive.state().read_is_audio);
+    let cdda_next = drive.state().next_sector_at;
+    send_mei_cmd(&mut drive, [0x09, 3, 0x80, 0, 0, 0, 0], t);
+    assert!(drive.state().read_active);
+    assert_eq!(drive.state().next_sector_at, cdda_next);
+    assert_eq!(drive.state().read_remaining, 2);
+    send_mei_cmd(&mut drive, [0x09, 5, 0, 1, 0, 2, 0], t);
+    assert!(!drive.state().read_active);
+    assert_eq!(drive.peek_motion(), DriveMotion::Ready);
 }
 
 #[derive(Default)]
@@ -507,7 +908,7 @@ fn mei_toc_session_subq_seek_and_xbus_dma_end_to_end() {
         &dram[0x0410..0x041A],
         &[0x8C, 0x00, 0x14, 1, 0x00, 0, 2, 0, 0x00, 0xE3]
     );
-    assert_eq!(&dram[0x0420..0x0428], &[0x8D, 0x80, 0, 2, 0, 0, 0, 0xE3]);
+    assert_eq!(&dram[0x0420..0x0428], &[0x8D, 0, 0, 0, 0, 0, 0, 0xE3]);
     assert_eq!(&dram[0x0430..0x0432], &[0x01, 0xE3]);
     assert_eq!(
         &dram[0x0440..0x044C],
@@ -1458,7 +1859,7 @@ const ROM_OPERA_FS_BOOT_AND_HANDOFF: &[(u32, u32)] = &[
     (0x0138, 0xE3A0_0B02), // mov r0, #0x800 ; 2048
     (0x013C, 0xE581_040C), // str r0, [r1, #0x40C] ; XFRCNT
     (0x0140, 0xE3A0_0B02), // mov r0, #0x800 ; DMAON
-    (0x0144, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x0144, 0xEA00_0FAD), // b release_xbus_and_enable_dma
     (0x0148, 0xE3A0_0601), // mov r0, #0x100000 ; DMAREQEN[20]
     (0x014C, 0xE581_0304), // str r0, [r1, #0x304] ; enable DMA
     (0x0150, 0xE3A0_0010), // mov r0, #0x10 ; ReadData
@@ -1523,7 +1924,7 @@ const ROM_OPERA_FS_BOOT_AND_HANDOFF: &[(u32, u32)] = &[
     (0x023C, 0xE588_0544), // str r0, [r8, #0x544] ; MADAM len
     (0x0240, 0xE581_440C), // str r4, [r1, #0x40C] ; XFRCNT
     (0x0244, 0xE3A0_0B02), // mov r0, #0x800 ; DMAON
-    (0x0248, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x0248, 0xEA00_0F70), // b release_xbus_and_enable_dma
     (0x024C, 0xE3A0_0601), // mov r0, #0x100000 ; DMAREQEN[20]
     (0x0250, 0xE581_0304), // str r0, [r1, #0x304] ; enable DMA
     (0x0254, 0xE3A0_0010), // mov r0, #0x10 ; ReadData
@@ -1606,6 +2007,14 @@ const ROM_OPERA_FS_BOOT_AND_HANDOFF: &[(u32, u32)] = &[
     (0x0388, 0x0000_0000), // pad
     (0x038C, 0x1000_0200), // 10 00:02:00
     (0x0390, 0x0000_0100), // cnt 1
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F04D), // b back to DMA setup
+    (0x4010, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4014, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4018, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x401C, 0xEAFF_F08A), // b back to DMA setup
 ];
 
 const ROM_MULTI_SECTOR_PIO_TIE: &[(u32, u32)] = &[
@@ -1678,7 +2087,7 @@ const ROM_DIPIR_DMA_FENCE_TIE: &[(u32, u32)] = &[
     (0x0060, 0xE588_0544), // str r0, [r8, #0x544] ; MADAM len
     (0x0064, 0xE3A0_0B02), // mov r0, #0x800 ; 2048
     (0x0068, 0xE581_040C), // str r0, [r1, #0x40C] ; XFRCNT
-    (0x006C, 0xE581_0400), // str r0, [r1, #0x400] ; DMAON
+    (0x006C, 0xEA00_0FE3), // b release_xbus_and_enable_dma
     (0x0070, 0xE3A0_0601), // mov r0, #0x100000 ; DMAREQEN[20]
     (0x0074, 0xE581_0304), // str r0, [r1, #0x304] ; enable DMA
     (0x0078, 0xE3A0_0010), // mov r0, #0x10 ; op
@@ -1706,6 +2115,10 @@ const ROM_DIPIR_DMA_FENCE_TIE: &[(u32, u32)] = &[
     (0x00D0, 0x0330_0000), // MADAM
     (0x00D4, 0x0000_1000), // dst
     (0x00D8, 0x0000_07FC), // 2048 - 4
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F017), // b back to DMA setup
 ];
 
 const ROM_DIPIR_ABORT_AND_SOFTRES_RECOVERY: &[(u32, u32)] = &[
@@ -1808,7 +2221,7 @@ const ROM_DMA_COMPLETION_VS_CPU_READ_TIE: &[(u32, u32)] = &[
     (0x0060, 0xE3A0_0004), // mov r0, #4 ; 4
     (0x0064, 0xE581_040C), // str r0, [r1, #0x40C] ; XFRCNT = 4
     (0x0068, 0xE3A0_0B02), // mov r0, #0x800 ; DMAON
-    (0x006C, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x006C, 0xEA00_0FE3), // b release_xbus_and_enable_dma
     (0x0070, 0xE3A0_0601), // mov r0, #0x100000 ; DMAREQEN[20]
     (0x0074, 0xE581_0304), // str r0, [r1, #0x304] ; enable DMA
     (0x0078, 0xE3A0_0010), // mov r0, #0x10 ; op
@@ -1838,6 +2251,10 @@ const ROM_DMA_COMPLETION_VS_CPU_READ_TIE: &[(u32, u32)] = &[
     (0x00D8, 0x0340_0000), // CLIO
     (0x00DC, 0x0330_0000), // MADAM
     (0x00E0, 0x0000_1000), // dst
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F017), // b back to DMA setup
 ];
 
 const ROM_CHAINED_XBUS_DMA: &[(u32, u32)] = &[
@@ -1866,7 +2283,7 @@ const ROM_CHAINED_XBUS_DMA: &[(u32, u32)] = &[
     (0x0074, 0xE3A0_0A01), // mov r0, #0x1000 ; 4096
     (0x0078, 0xE581_040C), // str r0, [r1, #0x40C] ; XFRCNT = 4096
     (0x007C, 0xE3A0_0B02), // mov r0, #0x800 ; DMAON
-    (0x0080, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x0080, 0xEA00_0FDE), // b release_xbus_and_enable_dma
     (0x0084, 0xE3A0_0601), // mov r0, #0x100000 ; DMAREQEN[20]
     (0x0088, 0xE581_0304), // str r0, [r1, #0x304] ; enable DMA
     (0x008C, 0xE3A0_0010), // mov r0, #0x10 ; op
@@ -1905,6 +2322,10 @@ const ROM_CHAINED_XBUS_DMA: &[(u32, u32)] = &[
     (0x0110, 0x0000_1000), // dst1
     (0x0114, 0x0000_3000), // dst2
     (0x0118, 0x0000_07FC), // 2048 - 4
+    (0x4000, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+    (0x4004, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+    (0x4008, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+    (0x400C, 0xEAFF_F01C), // b back to DMA setup
 ];
 
 struct OperaEntrySpec<'a> {
@@ -2768,7 +3189,7 @@ fn fz1_usa_stock_bios_cd2_data_disc_milestone_c_smoke() {
     );
 }
 
-fn load_cd2_data_disc_from_path(path_str: &str) -> (TdoDisc, String) {
+pub(super) fn load_cd2_data_disc_from_path(path_str: &str) -> (TdoDisc, String) {
     extern crate std;
     let path = std::path::Path::new(path_str);
     let ext = path

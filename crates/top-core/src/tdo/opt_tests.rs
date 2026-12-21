@@ -76,7 +76,7 @@ fn build_dma_read_rom(byte_len: u32, start_frame: u32, sector_count: u8) -> Box<
         (0x0064, 0xE59F_0084), // ldr r0, [pc, #132]  ; 0x00F0 -> xfrcnt
         (0x0068, 0xE581_040C), // str r0, [r1, #0x40c]
         (0x006C, 0xE3A0_0B02), // mov r0, #0x800       ; DMAON
-        (0x0070, 0xE581_0400), // str r0, [r1, #0x400]
+        (0x0070, 0xEA00_0026), // b release_xbus_and_enable_dma
         (0x0074, 0xE3A0_0601), // mov r0, #0x100000    ; DMAREQEN bit 20
         (0x0078, 0xE581_0304), // str r0, [r1, #0x304]
         (0x007C, 0xE59F_4070), // ldr r4, [pc, #112]  ; 0x00F4 -> cmd_10
@@ -106,6 +106,10 @@ fn build_dma_read_rom(byte_len: u32, start_frame: u32, sector_count: u8) -> Box<
         (0x00F4, 0x0300_0100), // cmd_10 ptr
         (0x0100, cmd_hi),
         (0x0104, cmd_lo),
+        (0x0110, 0xE3A0_C080), // mov r12, #0x80 ; ARMCTL
+        (0x0114, 0xE581_C404), // str r12, [r1, #0x404] ; release XBUS
+        (0x0118, 0xE581_0400), // str r0, [r1, #0x400] ; SetExpCtl
+        (0x011C, 0xEAFF_FFD4), // b 0x0074
     ];
     build_rom(words)
 }
@@ -812,6 +816,8 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
     )
     .unwrap();
 
+    native_sys.machine.sys.bus.drive.write_poll(0x80);
+    fast_sys.machine.sys.bus.drive.write_poll(0x80);
     let early_cut = 3_000_000_000u64;
     run_to(&mut fast_sys, early_cut);
     run_to(&mut native_sys, early_cut);
@@ -836,6 +842,7 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
         INSTANCE,
     )
     .unwrap();
+    max_sys.machine.sys.bus.drive.write_poll(0x80);
     run_to(&mut max_sys, 4_000_000_000);
     assert_eq!(max_sys.tdo_registers().r[6], 0x55);
     assert_eq!(max_sys.tdo_registers().r[8], 0x10);
@@ -869,6 +876,8 @@ fn fast_cd_sustained_xbus_dma_and_cdda_invariance() {
         INSTANCE,
     )
     .unwrap();
+    audio_native.machine.sys.bus.drive.write_poll(0x80);
+    audio_max.machine.sys.bus.drive.write_poll(0x80);
     let audio_end = 8_000_000_000u64;
     run_to(&mut audio_native, audio_end);
     run_to(&mut audio_max, audio_end);
@@ -896,6 +905,7 @@ fn fast_cd_mid_transfer_slot_positional_file_round_trips() {
     let mut straight =
         System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw_4sec.clone(), disc.clone(), INSTANCE)
             .unwrap();
+    straight.machine.sys.bus.drive.write_poll(0x80);
     run_to(&mut straight, mid_cut);
     assert!(straight.tdo_drive().state().read_active);
     let mut slot = straight.slot();
@@ -941,6 +951,7 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
     let mut probe =
         System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
             .unwrap();
+    probe.machine.sys.bus.drive.write_poll(0x80);
     let s0_done_cut = super::drive_tests::drain_first_pio_sector(&mut probe);
 
     let mut trace = Inspect::trace(CycleTrace::default(), TableKind::Exact);
@@ -970,6 +981,7 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
         let mut run_sys =
             System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
                 .unwrap();
+        run_sys.machine.sys.bus.drive.write_poll(0x80);
         super::drive_tests::defer_second_pio_sector(&mut run_sys);
         run_to(&mut run_sys, s0_done_cut);
         let mut st = *run_sys.tdo_drive().state();

@@ -27,6 +27,8 @@ mod cel_tests;
 #[cfg(test)]
 mod drive_tests;
 #[cfg(test)]
+mod gameplay_tests;
+#[cfg(test)]
 mod opt_tests;
 #[cfg(test)]
 mod tests;

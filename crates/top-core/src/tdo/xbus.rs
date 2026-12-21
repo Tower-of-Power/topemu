@@ -179,11 +179,11 @@ impl XbusFabric {
     }
 
     /// Computes the next eligible XBUS DMA beat tick, or `None` when DMA is
-    /// idle, blocked by DIPIR, fenced by a generation change, or awaiting more
+    /// idle, blocked by CLIO, fenced by a generation change, or awaiting more
     /// optical bytes in the drive's 32 KiB buffer.
     #[must_use]
-    pub const fn next_dma_beat(&self, drive: &MeiDrive, dipir_allowed: bool) -> Option<u64> {
-        if !self.state.dma_armed || !self.state.dma_active || !dipir_allowed {
+    pub const fn next_dma_beat(&self, drive: &MeiDrive, bus_allowed: bool) -> Option<u64> {
+        if !self.state.dma_armed || !self.state.dma_active || !bus_allowed {
             return None;
         }
         if !self.state.dma_write {

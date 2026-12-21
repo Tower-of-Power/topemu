@@ -4,11 +4,14 @@
 use crate::Clio;
 
 pub(crate) const ARMCTL: u32 = 1 << 7;
-const ARMCTLRQ: u32 = 1 << 6;
+pub(crate) const ARMCTLRQ: u32 = 1 << 6;
 const DMAWR: u32 = 1 << 9;
-const DMAACT: u32 = 1 << 10;
+pub(crate) const DMAACT: u32 = 1 << 10;
 const DMAON: u32 = 1 << 11;
-const EXP_RW: u32 = DMAON | DMAWR;
+const DMARST: u32 = 1 << 14;
+const EXPRST: u32 = 1 << 15;
+const EXP_RW: u32 = EXPRST | DMAON | DMAWR | ARMCTL;
+pub(crate) const XBUS_DMA_REQUEST: u32 = 1 << 20;
 const DPR: u16 = 1 << 15;
 const OLD_DPR: u16 = 1 << 14;
 
@@ -32,31 +35,72 @@ pub enum XbusCpuWriteOp {
 impl Clio {
     pub(crate) fn select_xbus(&mut self, dev_sel: u8) {
         self.state.dev_sel = dev_sel;
-        self.state.exp_ctl |= ARMCTLRQ;
+        // CPU writes take effect between atomic DMA beats.
+        self.set_arm_ctl(true);
     }
 
     pub(crate) fn set_exp_ctl(&mut self, value: u32) {
-        // EXPRST and DMARST are strobes. The board can consume these bits
-        // from the original write, and neither bit is retained for readback.
+        if value & DMARST != 0 {
+            self.reset_xbus_dma();
+        }
         self.state.exp_ctl |= value & EXP_RW;
+        if value & ARMCTL != 0 {
+            self.set_arm_ctl(true);
+        }
+        if self.xbus_in_reset() {
+            self.reset_xbus_dma();
+        }
     }
 
     pub(crate) fn clear_exp_ctl(&mut self, value: u32) {
-        self.state.exp_ctl &= !(value & (EXP_RW | ARMCTL));
+        self.state.exp_ctl &= !(value & EXP_RW);
     }
 
-    pub(crate) fn reset_xbus_host(&mut self) {
+    fn reset_xbus_dma(&mut self) {
+        self.state.exp_ctl &= !(DMAON | DMAACT | ARMCTLRQ);
+        self.state.dma_req_en &= !XBUS_DMA_REQUEST;
+    }
+
+    pub(crate) fn reset_xbus_host(&mut self, clear_dipir: bool) {
+        if clear_dipir {
+            self.state.dma_req_en &= !XBUS_DMA_REQUEST;
+        }
         self.state.exp_ctl = ARMCTL;
         self.state.dev_sel = 0;
         self.state.xfrcnt = 0;
         self.state.type0_4 = 0;
     }
 
-    /// Returns whether XBUS DMA is enabled in both `EXPCTL.DMAON` (bit 11) and
-    /// `DMAREQEN` bit 20 (`CLIO` §4 note 13).
+    /// Current `ExpCtl` readback, including the derived `DMAACT` and `DMARST` bits.
+    #[must_use]
+    pub const fn exp_ctl(&self) -> u32 {
+        if self.xbus_in_reset() {
+            (self.state.exp_ctl & !DMAACT) | DMARST
+        } else if self.state.exp_ctl & DMAON != 0 {
+            self.state.exp_ctl | DMAACT
+        } else {
+            self.state.exp_ctl
+        }
+    }
+
+    /// Reports whether CLIO is holding XBUS in reset.
+    #[must_use]
+    pub const fn xbus_in_reset(&self) -> bool {
+        self.state.exp_ctl & EXPRST != 0
+    }
+
+    /// Returns whether both DMA enables are set and the bus is out of reset.
     #[must_use]
     pub const fn xbus_dma_requested(&self) -> bool {
-        (self.state.exp_ctl & DMAON) != 0 && (self.state.dma_req_en & (1 << 20)) != 0
+        !self.xbus_in_reset()
+            && self.state.exp_ctl & DMAON != 0
+            && self.state.dma_req_en & XBUS_DMA_REQUEST != 0
+    }
+
+    /// Returns whether a DMA beat can take the bus under CLIO and DIPIR arbitration.
+    #[must_use]
+    pub fn xbus_dma_allowed(&self) -> bool {
+        self.xbus_dma_requested() && !self.arm_ctl() && self.dipir_allows_dma(self.xbus_dev_sel())
     }
 
     /// Returns whether XBUS DMA direction is RAM-to-XBUS (`EXPCTL.DMAWR` bit 9).
@@ -88,24 +132,11 @@ impl Clio {
         self.state.xfrcnt = count & crate::state::XFRCNT_MASK;
     }
 
-    /// Updates CLIO's `DMAACT` (bit 10) and `ARMCTL`/`ARMCTLRQ` (bits 7..=6)
-    /// when board-level XBUS DMA takes or releases bus ownership.
-    pub fn set_xbus_dma_active(&mut self, active: bool) {
-        if active {
-            self.state.exp_ctl |= DMAACT;
-            self.state.exp_ctl &= !ARMCTL;
-        } else {
-            self.state.exp_ctl &= !(DMAACT | ARMCTLRQ);
-            self.state.exp_ctl |= ARMCTL;
-        }
-    }
-
-    /// Completes or cancels XBUS DMA by clearing `DMAON`, `DMAACT`, `ARMCTLRQ`,
-    /// and `DMAREQEN` bit 20 while restoring `ARMCTL`.
+    /// Completes XBUS DMA, returning ownership to ARM and clearing its request enable.
     pub fn finish_xbus_dma(&mut self) {
-        self.state.exp_ctl &= !(DMAON | DMAACT | ARMCTLRQ);
-        self.state.exp_ctl |= ARMCTL;
-        self.state.dma_req_en &= !(1 << 20);
+        self.set_dma_active(false);
+        self.set_arm_ctl(true);
+        self.state.dma_req_en &= !XBUS_DMA_REQUEST;
     }
 
     /// Captures a media-change device address. Returns true if a latch was
@@ -161,10 +192,13 @@ impl Clio {
 
     pub(crate) fn clear_dipir(&mut self) {
         for latch in [&mut self.state.dipir1, &mut self.state.dipir2] {
-            if *latch & DPR != 0 {
-                *latch = (*latch & !DPR) | OLD_DPR;
-            }
+            *latch = if *latch & DPR != 0 {
+                OLD_DPR | (*latch & 0x00ff)
+            } else {
+                0
+            };
         }
+        self.clear_int1(1 << 1);
     }
 
     fn dipir_allows_poll(&self, dev_sel: u8) -> bool {

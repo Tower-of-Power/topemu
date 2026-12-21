@@ -207,6 +207,7 @@
 //!    - **`WR_POL` bit 7 (`XBUS_POLL_MEDIA_ACCESS`):** Write-1-to-clear
 //!      `MDAFF` (only after CLIO has sampled `MDAFF` during `WR_POL` to latch
 //!      `DIPIR1`/`DIPIR2`).
+//!
 //!    The actual edge ordering and DMA grant timing remain [U-1060]. \[4]\[5]
 //!
 //! 3. **Command completion and sense** (`official`). The FZ-1 guide specifies

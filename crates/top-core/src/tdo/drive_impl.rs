@@ -54,12 +54,12 @@ pub const TRAY_OP_CLOSE_EMPTY: u8 = 3;
 
 const POLL_STAT_EN: u8 = 1 << 0;
 const POLL_DATA_EN: u8 = 1 << 1;
-const POLL_ATTN_EN: u8 = 1 << 2;
 const POLL_RESET_CTL: u8 = 1 << 3;
 const POLL_STAT_VALID: u8 = 1 << 4;
 const POLL_DATA_VALID: u8 = 1 << 5;
-const POLL_ATTN: u8 = 1 << 6;
 const POLL_MEDIA_ACCESS: u8 = 1 << 7;
+const DEFAULT_MODE_PAGES: [[u8; 5]; 6] =
+    [[0; 5], [0; 5], [0; 5], [0x80, 0, 0, 0, 0], [0; 5], [0; 5]];
 
 const MEI_DOOR_CLOSED: u8 = 0x80;
 const MEI_DISC_PRESENT: u8 = 0x40;
@@ -424,14 +424,14 @@ impl MeiDriveState {
             double_speed: true,
             poll_ctrl: 0,
             attention: false,
-            media_access: false,
+            media_access: true,
             last_sense: SENSE_OK,
             cmd_buf: [0; 7],
             cmd_len: 0,
             status_fifo: [0; 32],
             status_head: 0,
             status_len: 0,
-            mode_pages: [[0; 5], [0; 5], [0; 5], [0x80, 0, 0, 0, 0], [0; 5], [0; 5]],
+            mode_pages: DEFAULT_MODE_PAGES,
             media_generation: 0,
             reply_ready_at: 0,
             status_published: false,
@@ -823,15 +823,27 @@ impl MeiDrive {
         }
     }
 
-    /// Resets the drive's transport on CLIO `EXPRST` pulse while preserving
+    /// Resets the drive's transport on CLIO `EXPRST` assertion while preserving
     /// physical door and mounted media state.
     pub fn bus_reset(&mut self) {
+        self.reset_transport();
+        self.state.last_sense = SENSE_RESET;
+    }
+
+    fn reset_transport(&mut self) {
         self.cancel_transfer();
         self.clear_status();
         self.state.cmd_len = 0;
         self.state.attention = false;
-        self.state.last_sense = SENSE_RESET;
+        self.state.last_sense = SENSE_OK;
+        self.state.mode_pages = DEFAULT_MODE_PAGES;
+        self.state.double_speed = true;
         self.state.read_overruns = 0;
+    }
+
+    /// Latches media access when XBUS or local reset releases the drive.
+    pub fn latch_media_access(&mut self) {
+        self.state.media_access = true;
     }
 
     /// Deadline of the next scheduled host tray event, if any (ADR-0026 step 1).
@@ -1053,7 +1065,8 @@ impl MeiDrive {
     /// `expected_gen`. Returns `0` if `expected_gen` was fenced by a media change.
     #[must_use]
     pub const fn dma_ready_bytes(&self, expected_gen: u32) -> u16 {
-        if expected_gen != self.state.media_generation
+        if self.local_reset_held()
+            || expected_gen != self.state.media_generation
             || self.state.data_generation != self.state.media_generation
         {
             return 0;
@@ -1071,9 +1084,6 @@ impl MeiDrive {
         if self.data_valid() {
             poll |= POLL_DATA_VALID;
         }
-        if self.state.attention {
-            poll |= POLL_ATTN;
-        }
         if self.state.media_access {
             poll |= POLL_MEDIA_ACCESS;
         }
@@ -1086,17 +1096,24 @@ impl MeiDrive {
         self.peek_poll()
     }
 
-    /// Writes the poll control register (low nibble enables/reset; bit 3 or
-    /// bit 7 clears `media_access`, bit 3 clears `attention`).
+    /// Writes poll enables and the local reset level. Bit 7 acknowledges
+    /// the prior media-access latch before a falling edge on bit 3 latches
+    /// a fresh media-access event, even when both occur in one write.
     pub fn write_poll(&mut self, value: u8) {
+        let was_in_reset = self.local_reset_held();
         self.state.poll_ctrl = value & 0x0F;
-        if value & POLL_RESET_CTL != 0 {
-            self.state.attention = false;
-            self.state.media_access = false;
-        }
         if value & POLL_MEDIA_ACCESS != 0 {
             self.state.media_access = false;
         }
+        match (was_in_reset, self.local_reset_held()) {
+            (false, true) => self.reset_transport(),
+            (true, false) => self.latch_media_access(),
+            _ => {}
+        }
+    }
+
+    const fn local_reset_held(&self) -> bool {
+        self.state.poll_ctrl & POLL_RESET_CTL != 0
     }
 
     /// Returns whether the drive asserts XBUS `EXINT`.
@@ -1105,15 +1122,14 @@ impl MeiDrive {
         let stat_ready = self.state.status_published && self.state.status_len > 0;
         let stat_irq = (self.state.poll_ctrl & POLL_STAT_EN != 0) && stat_ready;
         let data_irq = (self.state.poll_ctrl & POLL_DATA_EN != 0) && self.data_valid();
-        let attn_irq = (self.state.poll_ctrl & POLL_ATTN_EN != 0) && self.state.attention;
-        stat_irq || data_irq || attn_irq
+        !self.local_reset_held() && (stat_irq || data_irq)
     }
 
     /// Pops one published reply byte from the status FIFO (`drive.rs` note 2).
     /// Empty FIFO reads return `0` and leave device state unchanged.
     #[must_use]
     pub fn read_status(&mut self) -> u8 {
-        if !self.state.status_published || self.state.status_len == 0 {
+        if self.local_reset_held() || !self.state.status_published || self.state.status_len == 0 {
             return 0;
         }
         let head = usize::from(self.state.status_head);
@@ -1131,7 +1147,7 @@ impl MeiDrive {
     /// Empty FIFO reads return `0` and leave device state unchanged.
     #[must_use]
     pub fn read_data_pio(&mut self, buf: &MemBlock, timing: DriveTiming) -> u8 {
-        if self.state.data_len == 0 || self.state.data_generation != self.state.media_generation {
+        if self.dma_ready_bytes(self.state.media_generation) == 0 {
             return 0;
         }
         let head = usize::from(self.state.data_head);
@@ -1202,6 +1218,9 @@ impl MeiDrive {
     /// Single-byte abort (`0x08`) executes immediately; all other MEI commands
     /// execute once 7 bytes (opcode + 6 arguments) have been collected.
     pub fn write_command(&mut self, byte: u8, timing: DriveTiming) {
+        if self.local_reset_held() {
+            return;
+        }
         if self.state.cmd_len == 0 && byte == 0x08 {
             self.cancel_transfer();
             self.clear_status();
@@ -1322,6 +1341,11 @@ impl MeiDrive {
                 self.stage_error(0x09, SENSE_CMD_FIELD, ready_at);
                 return;
             }
+        }
+        let streaming_cdda = self.state.motion == DriveMotion::Playing
+            || (self.state.read_active && self.state.read_is_audio);
+        if page != 3 || !streaming_cdda {
+            self.cancel_transfer();
         }
         self.state.mode_pages[page].copy_from_slice(&cmd[2..7]);
         if page == 3 {
@@ -1520,7 +1544,7 @@ impl MeiDrive {
                 let s = self.status_byte(false);
                 self.stage_reply(
                     &[
-                        0x83, 0x00, 0x10, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, s,
+                        0x83, 0x00, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, s,
                     ],
                     ready_at,
                 );
@@ -1659,14 +1683,8 @@ impl MeiDrive {
         if self.require_spinning_lead_out(0x8D, ready_at).is_none() {
             return;
         }
-        let start = self
-            .disc
-            .as_ref()
-            .and_then(|disc| disc.tracks().first())
-            .map_or(PREGAP_FRAMES, |track| track.index_one);
-        let (m, s_sec, f) = frame_to_msf(start);
         let status = self.status_byte(false);
-        self.stage_reply(&[0x8D, 0x80, m, s_sec, f, 0x00, 0x00, status], ready_at);
+        self.stage_reply(&[0x8D, 0, 0, 0, 0, 0, 0, status], ready_at);
     }
 
     fn require_spinning_lead_out(&mut self, op: u8, ready_at: u64) -> Option<u32> {
