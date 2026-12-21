@@ -40,6 +40,9 @@ impl JagSession {
             bytes
         };
         sink.write(MAGIC)?;
+        for save in &self.saves {
+            sink.write(&save.as_ref().map_or([0; 32], |save| save.initial_digest))?;
+        }
         let count = u16::try_from(self.events.len()).map_err(|_| StateError::Invalid)?;
         sink.write(&count.to_le_bytes())?;
         for (at, event) in &self.events {
@@ -60,7 +63,14 @@ impl JagSession {
         bytes: &[u8],
     ) -> Result<(), StateError> {
         let is_file = file(context)?;
-        let bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        let mut bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
+        for save in &self.saves {
+            let (digest, remaining) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
+            if *digest != save.as_ref().map_or([0; 32], |save| save.initial_digest) {
+                return Err(StateError::Incompatible);
+            }
+            bytes = remaining;
+        }
         let (count, bytes) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
         let count = usize::from(u16::from_le_bytes(*count));
         if count > INPUT_LIMIT {

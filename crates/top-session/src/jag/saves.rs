@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
+use sha2::{Digest, Sha256};
 use top_core::jag::SaveImage;
 use top_host_api::ExecutionPhase;
 
@@ -9,6 +10,7 @@ use crate::WriteAck;
 /// the session confirms a completed field, and submits it against the durable
 /// generation observed when that store opened (ADR-0035).
 pub(super) struct Journal {
+    pub initial_digest: [u8; 32],
     generation: u64,
     confirmed: Vec<u8>,
     durable: Vec<u8>,
@@ -19,6 +21,7 @@ pub(super) struct Journal {
 impl Journal {
     pub fn new(image: SaveImage<'_>) -> Self {
         Self {
+            initial_digest: Sha256::digest(image.bytes).into(),
             generation: image.generation,
             confirmed: image.bytes.to_vec(),
             durable: image.bytes.to_vec(),

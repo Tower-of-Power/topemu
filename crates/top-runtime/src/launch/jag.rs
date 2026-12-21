@@ -3,7 +3,7 @@
 
 use std::{io, num::NonZeroU64, path::PathBuf};
 use top_core::jag::{Firmware, SaveKind};
-use top_host_api::{CoreSession, Time};
+use top_host_api::{CoreSession, PortSet, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
 
 use crate::{
@@ -137,6 +137,14 @@ impl RuntimeSession for JagRuntime {
         Some(self.session.pause_handle())
     }
 
+    fn port_one_device(&self) -> Option<u32> {
+        self.session.device(0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        self.session.device(1)
+    }
+
     fn poll_durable(&mut self) {
         for store in &mut self.stores {
             if let Ok(reply) = store.worker.replies.try_recv() {
@@ -163,5 +171,29 @@ impl RuntimeSession for JagRuntime {
 
     fn finish_console(&mut self) -> io::Result<()> {
         self.commit_durable()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn stale_jaguar_save_worker_cannot_replace_the_newer_generation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("jag-cart-test-eeprom.srm");
+        let (first, initial) = SaveWorker::start_jag(path.clone(), 2).unwrap();
+        let (stale, _) = SaveWorker::start_jag(path.clone(), 2).unwrap();
+        assert!(initial.is_none());
+
+        first.write((1, vec![1, 2])).unwrap();
+        first.replies.recv().unwrap().1.unwrap();
+        stale.write((1, vec![3, 4])).unwrap();
+        assert!(card_conflict(&stale.replies.recv().unwrap().1.unwrap_err()));
+        assert_eq!(fs::read(path).unwrap(), [1, 2]);
+
+        stale.close().unwrap();
+        first.close().unwrap();
     }
 }
