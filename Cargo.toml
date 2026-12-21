@@ -59,6 +59,7 @@ members = [
     "crates/top-tlcs900",
     "crates/top-opn2",
     "crates/top-opnb",
+    "crates/top-ym2151",
     "crates/top-ym2413",
     "crates/top-6502",
     "crates/top-huc6280",

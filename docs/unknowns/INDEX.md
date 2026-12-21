@@ -54,7 +54,7 @@ U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/t
 
 U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
 
-U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675..U-1679 remain available for CD implementation questions.
+U-1660 through U-1674 were filed from the [PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493). U-1675 tracks [CD-DA sample cadence versus interface service](U-1675-pce-cdda-service-cadence.md) (#500); U-1676..U-1679 remain available for CD implementation questions.
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
@@ -66,7 +66,13 @@ U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx
 
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
 
+U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
+
+U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
+
 U-1848 through U-1853 were filed from the [HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21.
+
+U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598).
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
@@ -981,6 +987,29 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1757](U-1757-lighting-and-raster-rules.md) | pcfx | HuC6273 lighting and rasteriser rules | What are the lighting and specular curves, intensity rounding, pixel coverage, interpolation and Z compare rules? | medium — picture fidelity in the card composition. |
 | [U-1758](U-1758-card-software-set.md) | pcfx | PC-FXGA software coverage | Which commands do the in-scope titles use, do the uploaded programs need host data, and what does the second N-nyuu disc hold? | low — acceptance set only. |
 | [U-1759](U-1759-register-offsets.md) | pcfx | HuC6273 register offsets and reset values | Are the offsets and reset values taken from PCFXemu the ones in the manual figures? | low — settled by reading the figures during S-HuC6273. |
+| [U-1804](U-1804-maria-colour-ram-access.md) | a7800 | MARIA colour RAM access | Which bits does a retail MARIA drive when the CPU reads a palette address, and which active dots does a CPU colour access disturb? | medium — Raster effects and dummy reads can change otherwise unrelated dots. |
+| [U-1805](U-1805-maria-offset-slot.md) | a7800 | MARIA former OFFSET slot | Does CPU address `$38` have any effect on a retail or earlier MARIA revision? | low — A live zone-offset write would change both pattern addresses and zone transition timing. |
+| [U-1806](U-1806-maria-dma-test-control.md) | a7800 | MARIA CTRL DMA test encodings | What do DM=00 and DM=01 do on retail parts, and when do normal mid-field enable and disable changes reach the sequencer? | medium — Test encodings and late writes may change when the bus first belongs to SALLY. |
+| [U-1807](U-1807-maria-raster-edges.md) | a7800 | MARIA raster and VBLANK phase | Where do the physical HBLANK, active, border and MSTAT edges fall on NTSC and PAL boards? | medium — Border kernels and the final displayed row depend on edge position and phase. |
+| [U-1808](U-1808-maria-frame-start-dma.md) | a7800 | MARIA frame-start DMA | Which clocks belong to the first DLL fetch and does that fetch include a DL pass or a repeated first OFFSET? | medium — The top row, first DLI and CPU budget at the VBLANK-to-display transition depend on the exact sequence. |
+| [U-1809](U-1809-maria-dma-strobes.md) | a7800 | MARIA DMA bus strobes | What are the per-dot read strobes and HALT handoff phases within startup, list termination and shutdown? | medium — Accurate bus traces and reads near slow I/O require timing beyond the total cost. |
+| [U-1810](U-1810-maria-holey-dma.md) | a7800 | MARIA Holey DMA suppression and cost | Does a graphics hole end an object, or merely skip the addressed byte or character, and how much do direct and indirect holes cost? | medium — A wrong hole policy changes both visible overlap and the remaining time on busy scanlines. |
+| [U-1811](U-1811-maria-overrun.md) | a7800 | MARIA DMA cutoff | Which bus slot or Line RAM write is the last one admitted at an overrun, and can the CPU wait extend into the next line? | medium — Overrun controls how many objects drop out and whether the following CPU kernel has time to run. |
+| [U-1812](U-1812-maria-dli-phase.md) | a7800 | MARIA DLI pulse and overhead | How far is the NMI edge from the end of the DLL fetch and CPU release, including a DLI on the first entry? | medium — A one-cycle change can move a raster write past a palette deadline or into the next WSYNC interval. |
+| [U-1813](U-1813-maria-dma-address-carry.md) | a7800 | MARIA DMA address carry | Does a double-wide character at low byte `$FF` cross into the next page, and which check applies to its second byte? | low — Wide character edges can cross a hole or mapper bank boundary. |
+| [U-1814](U-1814-maria-read-mode-and-transparency.md) | a7800 | MARIA read mode and pair transparency | Do retail parts alias RM=01 to RM=00, and which cell bit patterns still cover an older object in each WM/RM pairing? | medium — Layered high-resolution objects expose differences from pixel-level transparency. |
+| [U-1815](U-1815-maria-wsync-release.md) | a7800 | MARIA WSYNC release and NMI | When is WAIT sampled or cleared relative to PHI2 and the buffer swap, and what happens to back-to-back writes or an NMI edge while held? | medium — DLI raster kernels can shift a line when the final WSYNC cycle crosses a boundary. |
+| [U-1816](U-1816-maria-reset-and-line-buffers.md) | a7800 | MARIA reset and Line RAM phase | Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking? | medium — Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels. |
+| [U-1817](U-1817-maria-dma-low-bus-and-terminator.md) | a7800 | MARIA low-address DMA and DL terminators | Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header? | low — Mapper and I/O side effects can expose extra reads in pathological display lists. |
+| [U-1818](U-1818-maria-palette-calibration.md) | a7800 | MARIA palette calibration | What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units? | low — Presentation colours vary even with an identical digital raster. |
+| [U-1828](U-1828-a7800-small-cart-ram-decode.md) | a7800 | Small cartridge RAM decode | Which other PCB revisions mirror or partially decode their 8 KiB SRAM, and does the 2 KiB Rescue on Fractalus circuit decode beyond $4fff? | medium |
+| [U-1829](U-1829-a7800-cart-power-on-and-hotspots.md) | a7800 | Bank latch power-on state and write decode | What state do the period cartridge latches assume before the first hotspot write, and what are the exact Absolute and Activision hotspot response boundaries on the hardware? | medium |
+| [U-1830](U-1830-a7800-bankset-halt-phase.md) | a7800 | BankSet bus handoff at HALT and Φ2 | Does every BankSet hardware revision select the MARIA view on the second falling Φ2 edge after HALT, and which read sees the transition on handoff and release? | medium |
+| [U-1831](U-1831-a7800-cart-irq-and-mix-revisions.md) | a7800 | Dual-POKEY and XM IRQ/audio wiring | Which PAL retail revisions retain the traced NTSC POKEY wiring, and which dual-POKEY or XM revisions connect IRQ, expose separate outputs or change the mono sums and gains? | medium |
+| [U-1832](U-1832-a7800-cart-battery-ram.md) | a7800 | Inline battery RAM metadata and wiring | Which specific 8 KiB and 16 KiB cartridge variants have battery-backed RAM, how are their chips decoded, and is there a producer-defined A78 v3/v4 extension that announces it? | medium |
+| [U-1833](U-1833-a7800-souper-hardware.md) | a7800 | Souper board and BupChip hardware boundaries | What are the measured Souper cold-start and reset values, undocumented register aliases and timing at the independent BupChip interface? | medium |
+| [U-1834](U-1834-a7800-development-monitor-media.md) | a7800 | Development and monitor media revisions | Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump? | medium |
+| [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue gaps and raw BIN collisions | Which unreviewed No-Intro payloads can be matched to evidenced boards, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
 
 
 | [U-1848](U-1848-a78-xm-revision-and-clocks.md) | a7800 | XM registers and clocks | Which register map and sound clocks does a real XM have? | high — read the XM schematic or CPLD equations from the maker. |
@@ -989,6 +1018,16 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1851](U-1851-a78-xm-write-protect-and-pal-hsc.md) | a7800 | XM write protect, HSC region | How far does XM write protect reach, and does the HSC work on PAL? | low — write cart and XM RAM with the bit set on hardware. |
 | [U-1852](U-1852-a78-xm-ram-power-on.md) | a7800 | XM 128 KiB RAM | What does XM RAM hold at power-on, and is any of it retained? | low — inspect the board for a backup cell. |
 | [U-1853](U-1853-a78-xm-audio-and-irq.md) | a7800 | XM audio and IRQ | How loud are the XM chips, and is any interrupt connected? | medium — record a level test ROM on hardware. |
+| [U-1854](U-1854-ym2151-busy-bus.md) | ym2151 | BUSY and host bus timing | Which writes commit while BUSY, and which read data pins are driven? | medium — Fast patch loads and XM detection can diverge. |
+| [U-1855](U-1855-ym2151-test-readout.md) | ym2151 | Diagnostic readout | Which internal data and timing changes do the test bits select? | low — Diagnostic use. |
+| [U-1856](U-1856-ym2151-noise-latches.md) | ym2151 | Noise latches | How do the two noise uses sample the LFSR and reset? | medium — Percussion and random vibrato diverge. |
+| [U-1857](U-1857-ym2151-timer-csm-order.md) | ym2151 | Timers and CSM | Which slot sees overflow, clear, reset and CSM edges? | medium — Rapid CSM and cycle-exact status depend on ordering. |
+| [U-1858](U-1858-ym2151-dac-overload.md) | ym2151 | Serial DAC and XM mix | What are the exact serial overload codes and XM analog headroom? | medium — Peak levels and physical captures can differ. |
+| [U-1859](U-1859-ym2151-pitch-extremes.md) | ym2151 | Pitch extremes | How do unused KC values, detune and PM interact at range limits? | low — Extreme register sweeps. |
+| [U-1900](U-1900-sally-halt-sample-point.md) | a5200, a7800 | SALLY `/HALT` sample point | At which edge and with what setup time does the SALLY die sample `/HALT`? | low — ownership is by whole CPU cycle |
+| [U-1901](U-1901-sally-nmi-pulse-inside-halt.md) | a5200, a7800 | NMI pulse inside halted cycles | Is an NMI pulse that starts and ends while SALLY has no clock still taken? | low — the edge is latched |
+| [U-1902](U-1902-sally-nmi-lost-at-status-push.md) | a5200, a7800 | NMI lost at the IRQ/BRK status push | Is the loss unconditional, or does it depend on the source's pulse width? Does MARIA trigger it? | medium — SALLY discards the edge |
+| [U-1903](U-1903-sally-unstable-stores-under-holds.md) | a5200, a7800 | SALLY unstable stores under holds | Does a `/HALT` or RDY hold remove the high-byte mask of SHA, SHX, SHY or TAS? | low — the mask is kept |
 | [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-2001](U-2001-sm83-cgb-speed-switch.md) | gb | CGB speed switch | How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including... | medium — Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or... |
 | [U-2002](U-2002-sm83-illegal-opcode-lockup.md) | gb | Illegal opcodes | What do the address, data and control pins do while the SM83 is locked after an illegal opcode, do IF bits and interrupts keep changing, and is there anything other... | low — Only crash behaviour of broken ROMs and test ROMs that deliberately execute an illegal opcode depend on it |

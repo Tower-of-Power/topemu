@@ -3487,6 +3487,9 @@ version = "0.1.0"
 [[package]]
 name = "top-jrisc"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-k2ge"
@@ -4014,6 +4017,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-ym2151"
+version = "0.1.0"
 
 [[package]]
 name = "top-ym2413"
