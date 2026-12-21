@@ -77,7 +77,7 @@ U-1820 through U-1827 were filed from the [Atari 7800 board specification](../..
 
 U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
 
-U-1836 through U-1839 were filed from the [S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585). U-1840 and U-1841 are unused.
+U-1836 through U-1839 were filed from the [S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585). U-1840 and U-1841 record chip implementation timing choices from #673.
 
 U-1842 through U-1847 were filed from the [Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21.
 
@@ -89,7 +89,7 @@ U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1
 
 U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top-antic/src/lib.rs) for #450. U-1918 through U-1924 remain available for ANTIC implementation questions.
 
-U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1959 remain available for #469 and later implementation questions.
+U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1957 were filed from the [open BIOS contract](../../firmware/a5200-open/README.md) (#469). U-1958..U-1959 remain available.
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
@@ -955,6 +955,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1649](U-1649-pce-memory-base-tail.md) | pce | Memory Base 128 trailer and identification | Exactly when do Memory Base 128 and Save-Kun restore downstream input after read and write, and how do their identification bits and upper-end addresses differ? | medium |
 | [U-1650](U-1650-pce-board-cold-state.md) | pce | Board revisions and cold state | Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values? | medium |
 | [U-1651](U-1651-pce-expansion-id-and-firmware.md) | pce | CD expansion signatures and firmware | Which CD and backup parts assert the presence strap, what is the real BRAM gate state at power-on, and which System Card and Arcade signature addresses and mirrors are driven by each revision? | medium |
+| [U-1652](U-1652-pce-card-mapper-identification.md) | pce | HuCard identification | Which hashes identify Populous, Tennokoe Bank and the bit-reversed TurboGrafx-16 dumps? | medium |
 | [U-1660](U-1660-pce-cd-bus-timing.md) | pce | CD bus | Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo? | high — command selection and reset recovery. |
 | [U-1661](U-1661-pce-cd-irq-qualification.md) | pce | CD IRQ2 | At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects? | high — data-transfer and status handlers. |
 | [U-1662](U-1662-pce-cdda-meter-latch.md) | pce | CD-DA meter | Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned? | low — sample displays and polling. |
@@ -1073,6 +1074,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1837](U-1837-a7800-cart-phi2.md) | a7800 | Connector Φ2 through slow cycles and HALT | Does connector pin 32 keep pulsing while MARIA holds SALLY halted, and how is its phase aligned on resume? | medium |
 | [U-1838](U-1838-a7800-pokey-apertures.md) | a7800 | POKEY apertures on untraced boards | How wide are the `$0440`, `$0450` and `$0800` apertures, and which `$4000` boards are write-only? | low |
 | [U-1839](U-1839-a7800-pokey-open-pins.md) | a7800 | Unconnected POKEY pins on cartridge boards | Do other boards leave the pot, keyboard and serial pins open, and what do the read registers return? | low |
+| [U-1840](U-1840-pokey-serial-mode-handoff.md) | a5200 / a7800 | POKEY serial mode handoff | How do shifter, clock and two-tone phases interact across mode changes? | medium — serial pin and IRQ timing |
+| [U-1841](U-1841-pokey-overlapping-reloads.md) | a5200 / a7800 | POKEY overlapping reloads | Which stages win coincident STIMER and two-tone reloads or successive fast-pot changes? | medium — closely timed IRQ and pot reads |
 | [U-1842](U-1842-a78-button-mode-edges.md) | a7800 | ProLine button-mode edge cases | Does the two-button mode follow the PB2/PB4 pin level (returning to one-button when the pin becomes an input), do INPT0–3 follow the buttons in one-button mode, and does the VBLANK D7 dump ground a ProLine button line? | low |
 | [U-1843](U-1843-a78-light-gun-sensor.md) | a7800 | XG-1 sensor latency, aperture and threshold | What are the XG-1 sensor's delay from pixel emission, the size and shape of its sensitive area, the luminance it needs, its pulse length, and the same values in 2600 mode? | high |
 | [U-1844](U-1844-a78-light-gun-titles.md) | a7800 | Which titles require the XG-1, and its trigger circuit | Which of Alien Brigade, Crossbow, Barnyard Blaster, Meltdown and Sentinel require the gun rather than merely support it, and what is the XG-1 trigger circuit behind the 0-at-rest reading? | low |
@@ -1126,6 +1129,9 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1942](U-1942-pokey-pot-transition.md) | a5200 / a7800 | POKEY Pot transitions | Which count latches on a comparator crossing during an increment? | medium — analog control and fast scans |
 | [U-1943](U-1943-pokey-serial-pin-timing.md) | a5200 / a7800 | POKEY Serial timing | What are the shift and IRQ phases across clock and reset changes? | medium — expansion pins and two-tone resync |
 | [U-1944](U-1944-pokey-dac-load.md) | a5200 / a7800 | POKEY DAC load | How do chip revision and load change the four DAC weights and compression? | medium — multi-channel audio levels |
+| [U-1955](U-1955-a5200-revised-bios-delta.md) | a5200 | What C019156A changes | What does the revised monitor's region check refuse, and which addresses move? | low — the open BIOS follows C019156 |
+| [U-1956](U-1956-a5200-bios-unseen-dependencies.md) | a5200 | BIOS dependencies a static scan cannot see | Which other monitor addresses does software reach through computed pointers or data reads? | medium — a miss breaks a title on the open BIOS |
+| [U-1957](U-1957-a5200-bios-incidental-state.md) | a5200 | Reliance on title-screen state | Does software depend on incidental state left by the original screen? | low — documented addresses are kept |
 | [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-2001](U-2001-sm83-cgb-speed-switch.md) | gb | CGB speed switch | How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including... | medium — Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or... |
 | [U-2002](U-2002-sm83-illegal-opcode-lockup.md) | gb | Illegal opcodes | What do the address, data and control pins do while the SM83 is locked after an illegal opcode, do IF bits and interrupts keep changing, and is there anything other... | low — Only crash behaviour of broken ROMs and test ROMs that deliberately execute an illegal opcode depend on it |

@@ -1,3 +1,6 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# HuC6272 KING graphics and K-BUS continuation (#687 Part A).
+4b494e47 1 4f438dda8be12df1
 # Append only. PC-FX console CORE1 (ADR-0037).
 36323631 1 756125468135db2e
 46584249 1 da8529273d448dbc

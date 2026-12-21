@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Game Boy Advance interrupt controller, keypad and low-power gates (AGB SoC).
+//! Game Boy Advance interrupt controller, keypad and low-power gates (AGB `SoC`).
 //!
 //! **Used in** AGB-001, AGS-001/101 and OXY-001 GBA mode.
 //!

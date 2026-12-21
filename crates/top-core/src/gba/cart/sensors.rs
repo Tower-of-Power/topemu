@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! Boktai (solar plus RTC), WarioWare: Twisted! (Z gyro plus rumble),
+//! Boktai (solar plus RTC), `WarioWare`: Twisted! (Z gyro plus rumble),
 //! Drill Dozer (rumble), and Yoshi Topsy-Turvy (X/Y tilt).
 //!
 //! ## Overview
@@ -52,20 +52,20 @@
 //!    000h–FFFh, centered at measured 6C0h (mGBA host centering is 700h).
 //!    Example codes: 354h/64Dh/6A3h are shock/fast/slow counterclockwise,
 //!    6DAh/73Ah/9E3h slow/fast/shock clockwise. Software can interpret 000h
-//!    or FFFh as absent sensor. The physical axle orientation is invariant
+//!    or `FFFh` as absent sensor. The physical axle orientation is invariant
 //!    across front- and back-loading slots.
 //! 3. **Tilt (documented, mGBA/Mesen2 consensus for valid sequence,
 //!    \[1]\[3]\[4]).** The normal hardware sequence assumes software
 //!    has set WAITCNT to 4 MHz PHI and eight backup-bus wait clocks.
 //!    Write 55h to arm/reset
-//!    the sample latch then AAh to commit both axes together. Expose one
+//!    the sample latch then `AAh` to commit both axes together. Expose one
 //!    12-bit reading per axis (000h–FFFh). Low registers hold eight bits,
 //!    high registers hold the top four in bits 3:0. X high bit 7 is ADC
 //!    ready, and other high-register bits read zero. Software polls it
 //!    before reading. The valid-sequence reference model has immediate
-//!    completion and always reads ready. Ignore an AAh without a preceding
+//!    completion and always reads ready. Ignore an `AAh` without a preceding
 //!    arm. Mesen2 decodes a wider range using the register page nibble,
-//!    while mGBA decodes the six exact offsets and returns FFh elsewhere.
+//!    while mGBA decodes the six exact offsets and returns `FFh` elsewhere.
 //!    Use exact offsets and no synthetic conversion delay as baseline.
 //!    GBATEK measures X around 2AFh–477h (center 392h) and Y around
 //!    2C3h–480h (center 3A0h). Distinguish representable codes from typical
@@ -78,7 +78,7 @@
 //!
 //! ## Independent test vectors
 //!
-//! 1. With direction 7h, select brightness FDh (threshold 2) and reset
+//! 1. With direction 7h, select brightness `FDh` (threshold 2) and reset
 //!    via data 2h then 0h. The third falling edge is the first with bit
 //!    3 high, and the next reset clears it. At brightness 0, bit 3 stays
 //!    low through 256 pulses, including wrap to zero. GPIO 0 held high adds no count.
@@ -88,7 +88,7 @@
 //!    session input halfway through and expect the latched bits to survive.
 //! 3. Arm/trigger tilt with inputs X=392h and Y=3A0h. Read four result
 //!    addresses in order and get 92 83 A0 03h. Set new inputs X=477h,
-//!    Y=2C3h and write a lone AAh. Results stay the same. A fresh valid
+//!    Y=2C3h and write a lone `AAh`. Results stay the same. A fresh valid
 //!    pair gives 77 84 C3 02h.
 //! 4. With GPIO 3 output, write data 08h, then 0Bh, then 09h, then 01h.
 //!    Expect one motor-on transition and one motor-off transition. Re-drive

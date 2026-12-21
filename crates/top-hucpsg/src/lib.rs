@@ -2,8 +2,8 @@
 //! `HuC6280` PSG — the six-channel wavetable sound generator inside the Hudson
 //! `HuC6280` / `HuC6280A`, and the PSG core of the PC-FX `HuC6230`.
 //!
-//! This module is the specification and the hardware constants. It holds no
-//! implementation yet (issue #536 writes it from this text).
+//! This module is the specification, the hardware constants and the chip
+//! ([`Psg`], issue #536). The implementation was written from this text.
 //!
 //! # Used in
 //!
@@ -290,6 +290,12 @@
 //!    `rtl/HUC6280/psg.vhd:101-178,181-295,305-358`.
 
 #![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+mod chip;
+
+pub use chip::{ChannelState, ChannelView, NoiseState, NoiseView, Psg, PsgScalars, Revision};
 
 /// Master clocks per PSG tick \[1].
 pub const CLOCK_DIVIDER: u32 = 6;

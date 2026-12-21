@@ -628,3 +628,442 @@ fn games_express_needs_specific_marker_or_corroborating_sector() {
     sectors[0].fill(0);
     assert_eq!(probe(&sectors), Unidentified);
 }
+
+#[path = "../../../testroms/disc/chd_fixture.rs"]
+mod chd_fixture;
+
+use serde_json::{Value, json};
+use sha1::{Digest, Sha1};
+use std::path::Path;
+use top_content::{ResidentDisc, SessionCatalogue, SessionDiagnostic, import_cue};
+use top_core::{CdRawStatus, Frame};
+
+const BIN: usize = 2352;
+const MARKER: &[u8; 32] = b"ATARI APPROVED DATA HEADER ATRI ";
+const AUDIO_1: &str =
+    "TRACK:1 TYPE:AUDIO SUBTYPE:NONE FRAMES:3 PREGAP:0 PGTYPE:AUDIO PGSUB:NONE POSTGAP:0";
+const AUDIO_2: &str =
+    "TRACK:2 TYPE:AUDIO SUBTYPE:NONE FRAMES:3 PREGAP:1 PGTYPE:VAUDIO PGSUB:NONE POSTGAP:0";
+const CUE: &str = concat!(
+    "REM SESSION 1\nFILE \"one.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
+    "REM SESSION 2\nFILE \"two.bin\" BINARY\nTRACK 02 AUDIO\n",
+    "INDEX 00 00:00:00\nINDEX 01 00:00:01\nINDEX 02 00:00:02\n"
+);
+
+fn track_record(raw: &[u8], indices: &[(u8, u32)], pregap: u32) -> Value {
+    json!({
+        "bytes": raw.len(), "sha1": format!("{:x}", Sha1::digest(raw)),
+        "indices": indices, "virtual_pregap": pregap, "postgap": 0
+    })
+}
+
+fn layout_row(one: &[u8], two: &[u8], indices: &[(u8, u32)], gap_end: i32) -> Value {
+    let count = i32::try_from(two.len() / BIN).unwrap();
+    json!({
+        "pressing": "synthetic",
+        "source": {
+            "dat_revision": "synthetic-v1", "cue_revision": "synthetic-v1",
+            "disc_id": "synthetic-1", "disc_page": "synthetic", "captured": "2026-12-21", "confidence": "authored"
+        },
+        "tracks": [track_record(one, &[(1, 0)], 150), track_record(two, indices, 0)],
+        "sessions": [
+            {"first_track": 1, "start_lba": -150, "lead_out_lba": one.len() / BIN},
+            {"first_track": 2, "start_lba": gap_end, "lead_out_lba": gap_end + count}
+        ]
+    })
+}
+
+fn catalogue(rows: &[Value]) -> SessionCatalogue {
+    let json = json!({"version": 1, "layouts": rows}).to_string();
+    SessionCatalogue::load(json.as_bytes()).unwrap()
+}
+
+fn marker_at(raw: &mut [u8], offset: usize) {
+    for (out, input) in raw[offset..offset + MARKER.len()]
+        .chunks_exact_mut(2)
+        .zip(MARKER.chunks_exact(2))
+    {
+        out.copy_from_slice(&[input[1], input[0]]);
+    }
+}
+
+fn write_chd(path: &Path, one: &[u8], two: &[u8], tags: &[&str]) {
+    const UNIT: usize = BIN + 96;
+    let mut units = vec![0x99; UNIT * 8];
+    for (start, raw) in [(0, one), (4, two)] {
+        for (index, sector) in raw.chunks_exact(BIN).enumerate() {
+            let at = (start + index) * UNIT;
+            for (dest, source) in units[at..at + BIN]
+                .chunks_exact_mut(2)
+                .zip(sector.chunks_exact(2))
+            {
+                dest.copy_from_slice(&[source[1], source[0]]);
+            }
+        }
+    }
+    chd_fixture::synthetic_with_data(path, tags, &units);
+}
+
+fn open_and_scan(
+    path: &Path,
+    options: &ImportOptions<'_>,
+) -> (ResidentDisc, top_content::DiscEvidence) {
+    let disc = stream_disc(path, options, &StreamOptions::default()).unwrap();
+    let scanned = probe_disc_file(path, options).unwrap();
+    assert_eq!(scanned.fingerprint, Some(disc.fingerprint()));
+    assert_eq!(scanned.evidence, identify_disc(Some(&disc)).unwrap());
+    (disc, scanned.evidence)
+}
+
+#[test]
+fn restores_hash_bound_sessions_and_preserves_a_split_raw_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("two.cue");
+    let tagged = dir.path().join("tagged.chd");
+    let flat = dir.path().join("flat.chd");
+    let one = [0x2a; 3 * BIN];
+    let mut two = [0x31; 3 * BIN];
+    marker_at(&mut two, BIN - 16);
+    std::fs::write(&cue, CUE).unwrap();
+    std::fs::write(dir.path().join("one.bin"), one).unwrap();
+    std::fs::write(dir.path().join("two.bin"), two).unwrap();
+    write_chd(
+        &tagged,
+        &one,
+        &two,
+        &["SESSION:1", AUDIO_1, "SESSION:2", AUDIO_2],
+    );
+    write_chd(&flat, &one, &two, &[AUDIO_1, AUDIO_2]);
+
+    let row = layout_row(&one, &two, &[(0, 0), (1, 1), (2, 2)], 12);
+    let records = catalogue(&[row]);
+    let options = ImportOptions::new().with_session_catalogue(&records);
+    let (streamed, evidence) = open_and_scan(&cue, &options);
+    let (tagged_disc, tagged_evidence) = open_and_scan(&tagged, &options);
+    let (flat_disc, flat_evidence) = open_and_scan(&flat, &options);
+    let resident = import_cue(&cue, &options).unwrap();
+    assert_eq!(
+        evidence.identification,
+        DiscIdentification::Identified(DiscFamily::JaguarCd)
+    );
+    assert_eq!(tagged_evidence, evidence);
+    assert_eq!(flat_evidence, evidence);
+    for disc in [&tagged_disc, &flat_disc, &resident] {
+        assert_eq!(disc.fingerprint(), streamed.fingerprint());
+        assert_eq!(disc.manifest().layout, streamed.manifest().layout);
+    }
+    assert_eq!(
+        streamed.manifest().provenance.schema,
+        top_content::SESSION_SCHEMA
+    );
+    let layout = streamed.toc().layout().unwrap();
+    assert_eq!(layout.session(1).unwrap().lead_out, 153);
+    let session = layout.session(2).unwrap();
+    assert_eq!(
+        (session.start, session.first_track, session.lead_out),
+        (162, 2, 165)
+    );
+    let track = layout.track(2).unwrap();
+    assert_eq!(track.index_extent(0), Some(162..163));
+    assert_eq!(track.index_extent(1), Some(163..164));
+    assert_eq!(track.index_extent(2), Some(164..165));
+    let mut frame = Frame::default();
+    for disc in [&streamed, &tagged_disc, &flat_disc, &resident] {
+        let media = disc.toc();
+        assert_eq!(
+            media.read_raw(162, &mut frame).unwrap(),
+            CdRawStatus::Stored
+        );
+        assert_eq!(frame.raw, two[..BIN]);
+        assert!(layout.track_at(153).is_none());
+        assert_eq!(
+            media.read_raw(153, &mut frame).unwrap(),
+            CdRawStatus::Synthesized
+        );
+        assert_eq!(frame.raw, [0; BIN]);
+        assert_eq!(frame.subcode, [0; 96]);
+        assert!(media.read_raw(165, &mut frame).is_err());
+    }
+}
+
+#[test]
+fn refuses_missing_ambiguous_and_contradictory_session_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let tagged = dir.path().join("tagged.chd");
+    let flat = dir.path().join("flat.chd");
+    let cue = dir.path().join("two.cue");
+    let one = [0; 3 * BIN];
+    let two = [1; 3 * BIN];
+    std::fs::write(dir.path().join("one.bin"), one).unwrap();
+    std::fs::write(dir.path().join("two.bin"), two).unwrap();
+    std::fs::write(&cue, CUE).unwrap();
+    write_chd(
+        &tagged,
+        &one,
+        &two,
+        &["SESSION:1", AUDIO_1, "SESSION:2", AUDIO_2],
+    );
+    write_chd(&flat, &one, &two, &[AUDIO_1, AUDIO_2]);
+    let row = layout_row(&one, &two, &[(0, 0), (1, 1), (2, 2)], 12);
+
+    let refusal = |path, options: &ImportOptions<'_>, expected| {
+        let err = stream_disc(path, options, &StreamOptions::default())
+            .err()
+            .unwrap();
+        assert!(err.detail().contains(expected), "{err}");
+        assert!(probe_disc_file(path, options).is_err());
+    };
+    refusal(&cue, &ImportOptions::new(), "unresolved session geometry");
+    refusal(
+        &tagged,
+        &ImportOptions::new(),
+        "unresolved session geometry",
+    );
+
+    let records = catalogue(&[row.clone(), row.clone()]);
+    let options = ImportOptions::new().with_session_catalogue(&records);
+    refusal(&tagged, &options, "ambiguous");
+    let result = probe_disc_file(&flat, &options).unwrap();
+    assert_eq!(
+        result.evidence.session_diagnostic,
+        SessionDiagnostic::AmbiguousLayout
+    );
+    assert_eq!(result.fingerprint, None);
+
+    let mut conflict = row.clone();
+    conflict["sessions"][1]["start_lba"] = json!(2);
+    let records = catalogue(&[conflict]);
+    let options = ImportOptions::new().with_session_catalogue(&records);
+    refusal(&cue, &options, "contradictory");
+    assert_eq!(
+        probe_disc_file(&flat, &options)
+            .unwrap()
+            .evidence
+            .session_diagnostic,
+        SessionDiagnostic::ContradictoryLayout
+    );
+
+    let mut altered = two;
+    altered[0] ^= 1;
+    write_chd(&flat, &one, &altered, &[AUDIO_1, AUDIO_2]);
+    let records = catalogue(&[row]);
+    let options = ImportOptions::new().with_session_catalogue(&records);
+    assert_eq!(
+        probe_disc_file(&flat, &options)
+            .unwrap()
+            .evidence
+            .session_diagnostic,
+        SessionDiagnostic::MissingLayout
+    );
+
+    for tags in [
+        vec!["SESSION:1", AUDIO_1, "SESSION:3", AUDIO_2],
+        vec!["SESSION:1", AUDIO_1, "SESSION:2", "SESSION:2", AUDIO_2],
+        vec![AUDIO_1, AUDIO_2, "SESSION:2"],
+    ] {
+        write_chd(&tagged, &one, &two, &tags);
+        refusal(&tagged, &options, "session declaration");
+    }
+    for text in [
+        CUE.replace("SESSION 2", "SESSION 4"),
+        CUE.replace("SESSION 2", "SESSION 2\nREM SESSION 2"),
+        format!("{CUE}REM SESSION 3\n"),
+    ] {
+        std::fs::write(&cue, text).unwrap();
+        refusal(&cue, &options, "session declaration");
+    }
+}
+
+#[test]
+fn jaguar_probe_preserves_all_candidates_and_is_bounded_and_word_aligned() {
+    use DiscFamily::{JaguarCd, NeoGeoCd, Sega, Tdo};
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("overlap.cue");
+    let mut sectors = boot_volume();
+    sectors.resize(240, [0; BLOCK]);
+    sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    write_opera_label(&mut sectors[225], 240, 1, &[226]);
+    write_opera_root_with_file(&mut sectors[226], 227, 512, 1);
+    let mut raw = vec![0; BIN * sectors.len()];
+    for (frame, user) in raw.chunks_exact_mut(BIN).zip(sectors) {
+        frame[16..2064].copy_from_slice(&user);
+    }
+    let text = CUE.replace("TRACK 01 AUDIO", "TRACK 01 MODE1/2352");
+    std::fs::write(&cue, text).unwrap();
+    std::fs::write(dir.path().join("one.bin"), &raw).unwrap();
+    for (offset, marker) in [(BIN + 4, true), (BIN + 1, false), (33 * BIN, false)] {
+        let mut two = vec![0; 36 * BIN];
+        marker_at(&mut two, offset);
+        std::fs::write(dir.path().join("two.bin"), &two).unwrap();
+        let records = catalogue(&[layout_row(&raw, &two, &[(0, 0), (1, 1), (2, 2)], 250)]);
+        let (_, evidence) =
+            open_and_scan(&cue, &ImportOptions::new().with_session_catalogue(&records));
+        let expected = if marker {
+            &[Sega, NeoGeoCd, Tdo, JaguarCd][..]
+        } else {
+            &[Sega, NeoGeoCd, Tdo][..]
+        };
+        assert_eq!(
+            evidence.identification,
+            DiscIdentification::Ambiguous {
+                candidates: DiscCandidates::from_slice(expected),
+            }
+        );
+        assert_eq!(
+            evidence.identification.select(Some(JaguarCd)),
+            Some(JaguarCd)
+        );
+    }
+    assert_eq!(
+        identify_disc(None)
+            .unwrap()
+            .identification
+            .select(Some(JaguarCd)),
+        Some(JaguarCd)
+    );
+    let audio = cue.with_file_name("single.cue");
+    std::fs::write(
+        &audio,
+        "FILE \"two.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n",
+    )
+    .unwrap();
+    let audio = import_cue(&audio, &ImportOptions::new()).unwrap();
+    let evidence = identify_disc(Some(&audio)).unwrap();
+    assert_eq!(evidence.identification, DiscIdentification::AudioOnly);
+    assert_eq!(
+        evidence.identification.select(Some(JaguarCd)),
+        Some(JaguarCd)
+    );
+}
+
+#[test]
+fn legacy_families_keep_the_v1_toc_fingerprint_and_scan_results() {
+    use DiscFamily::{NeoGeoCd, PceCd, Sega, Tdo};
+    use sha2::Sha256;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut sega = vec![[0; BLOCK]; 2];
+    sega[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    let mut pce = vec![[0; BLOCK]; 17];
+    pce[16][8..28].copy_from_slice(b"HACKER CD ROM SYSTEM");
+
+    for (family, sectors) in [
+        (Sega, sega),
+        (NeoGeoCd, boot_volume()),
+        (Tdo, synthetic_opera_volume(16)),
+        (PceCd, pce),
+    ] {
+        let options = ImportOptions::new();
+        let image = dir.path().join("legacy.iso");
+        let cue = dir.path().join("legacy.cue");
+        std::fs::write(&image, sectors.as_flattened()).unwrap();
+        std::fs::write(
+            &cue,
+            "FILE \"legacy.iso\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n",
+        )
+        .unwrap();
+        let resident = import_cue(&cue, &options).unwrap();
+        let streamed = stream_disc(&image, &options, &StreamOptions::default()).unwrap();
+        let expected = DiscIdentification::Identified(family);
+        assert_eq!(
+            identify_disc(Some(&resident)).unwrap().identification,
+            expected
+        );
+        let scan = probe_disc_file(&image, &options).unwrap();
+        assert_eq!(scan.evidence.identification, expected);
+        assert_eq!(scan.evidence, identify_disc(Some(&streamed)).unwrap());
+        assert_eq!(scan.fingerprint, None);
+
+        let lead_out = 150 + u32::try_from(sectors.len()).unwrap();
+        let mut v1 = Sha256::new();
+        v1.update(b"TOP-CD-CANON\0");
+        for value in [1u32, 0, lead_out, 1] {
+            v1.update(value.to_le_bytes());
+        }
+        v1.update([1, 4]);
+        for value in [0u32, 150, 2] {
+            v1.update(value.to_le_bytes());
+        }
+        v1.update([0]);
+        v1.update(0u32.to_le_bytes());
+        v1.update([1]);
+        v1.update(150u32.to_le_bytes());
+        v1.update(lead_out.to_le_bytes());
+        let mut frame = Frame::default();
+        for (absolute, sector) in (0..lead_out).zip(resident.toc().sectors()) {
+            streamed
+                .toc()
+                .read_normalized(absolute, &mut frame)
+                .unwrap();
+            assert_eq!(frame.raw, sector.raw);
+            assert_eq!(frame.subcode, sector.subcode);
+            v1.update([1]);
+            v1.update(sector.raw);
+            v1.update(sector.subcode);
+        }
+        let v1: [u8; 32] = v1.finalize().into();
+        for disc in [&resident, &streamed] {
+            assert_eq!(disc.fingerprint(), v1);
+            assert_eq!(disc.manifest().provenance.schema, top_content::CANON_SCHEMA);
+            assert_eq!(disc.toc().lead_out(), lead_out);
+            let [track] = disc.toc().tracks() else {
+                panic!("expected one track")
+            };
+            assert_eq!((track.start, track.index_one, track.data), (0, 150, true));
+            assert_eq!(
+                disc.toc().layout().unwrap().session(1).unwrap().lead_out,
+                lead_out
+            );
+            assert_eq!(
+                disc.toc().read_raw(150, &mut frame).unwrap(),
+                CdRawStatus::Unavailable
+            );
+            assert_eq!(frame.raw, [0; BIN]);
+        }
+    }
+}
+
+#[test]
+fn restoration_handles_negative_lba_and_binds_geometry_to_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let cue = dir.path().join("offset.cue");
+    let one = [0x12; 3 * BIN];
+    let two = [0x43; 3 * BIN];
+    std::fs::write(&cue, CUE).unwrap();
+    std::fs::write(dir.path().join("one.bin"), one).unwrap();
+    std::fs::write(dir.path().join("two.bin"), two).unwrap();
+
+    let mut row = layout_row(&one, &two, &[(0, 0), (1, 1), (2, 2)], 12);
+    row["sessions"][0] = json!({"first_track": 1, "start_lba": -1, "lead_out_lba": 2});
+    row["tracks"][0]["virtual_pregap"] = json!(0);
+    row["tracks"][1]["virtual_pregap"] = json!(2);
+    row["tracks"][1]["missing_pregap"] = json!(true);
+    row["sessions"][1]["lead_out_lba"] = json!(17);
+    let records = catalogue(&[row.clone()]);
+    let (a, _) = open_and_scan(&cue, &ImportOptions::new().with_session_catalogue(&records));
+    assert_eq!(a.toc().layout().unwrap().session(1).unwrap().start, 149);
+    assert_eq!(a.toc().tracks()[0].index_one, 149);
+    let mut frame = Frame::default();
+    assert_eq!(
+        a.toc().read_raw(162, &mut frame).unwrap(),
+        CdRawStatus::Unavailable
+    );
+    assert_eq!(
+        a.toc().read_raw(164, &mut frame).unwrap(),
+        CdRawStatus::Stored
+    );
+    assert_eq!(
+        a.toc().read_raw(148, &mut frame).unwrap(),
+        CdRawStatus::Synthesized
+    );
+    assert_eq!(
+        a.toc().read_raw(149, &mut frame).unwrap(),
+        CdRawStatus::Stored
+    );
+
+    row["sessions"][1]["start_lba"] = json!(13);
+    row["sessions"][1]["lead_out_lba"] = json!(18);
+    let records = catalogue(&[row]);
+    let (b, _) = open_and_scan(&cue, &ImportOptions::new().with_session_catalogue(&records));
+    assert_ne!(a.fingerprint(), b.fingerprint());
+}
