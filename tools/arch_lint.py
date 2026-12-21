@@ -123,6 +123,8 @@ CHIP_CRATES = {
     "top-lspc",
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
+    # Atari 7800 and 5200 chips (M-A78 and M-A52), including shared POKEY.
+    "top-maria", "top-antic", "top-gtia", "top-pokey",
     # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
     # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
     "top-arm",
@@ -137,10 +139,14 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu", "top-agb-ppu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
+    "top-tom",
     # Atari Jaguar CD (M-JAG): foundation deps only.
     "top-butch",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
+    # PC Engine CPU (M-PCE): foundation deps only.
+    "top-huc6280",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
 }
