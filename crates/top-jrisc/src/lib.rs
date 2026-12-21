@@ -796,3 +796,18 @@
 //!    `docs/jtrm-clocks-timing.md:11–24`.
 //! 10. [Best Electronics, Atari parts catalog addendum](https://best-electronics-ca.com/addendum.htm),
 //!     p. 198 entries for the Jaguar ASICs (package markings).
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![deny(clippy::float_arithmetic)]
+
+mod alu;
+mod bus;
+mod cpu;
+mod decode;
+mod state;
+
+pub use bus::{Bus, Kind, Request, Width};
+pub use cpu::{Commit, Cpu, Issue, Tick, Transfer};
+pub use decode::{Decoded, Op, decode};
+pub use state::{State, Variant};

@@ -9,3 +9,8 @@
 **How to settle it.** Probe a DSP external load then store, sweeping consumption of the load, grant spacing, arbitration with OP/blitter and DMAEN. Capture bus request/grant and data. Sweep host reads of Jerry space at all IOSPEED settings. Record the board, CTRL version, clock region and test configuration.
 
 **Implementation choice.** Route traffic through the stock arbiter and retain the documented scope of the anomalies without inventing their outputs.
+
+The initial core passes DSP DMAEN through on operand requests as specified
+by the Jaguar bus contract. It completes those transfers normally, using
+the JRISC header's functional fallback for undocumented lockup and bad data.
+BUS_HOG applies to instruction fetch requests.
