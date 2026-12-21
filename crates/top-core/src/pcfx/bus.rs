@@ -6,7 +6,7 @@ use alloc::boxed::Box;
 
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
-use top_v810::{Beat, Bus, BusResult, BusState, Grant, Lock, Space, Width, WordBus};
+use top_v810::{Beat, Bus, BusResult, BusState, Grant, Space, Width, WordBus};
 
 use super::{
     backup::Backup,
@@ -340,7 +340,7 @@ impl BoardBus {
             }
             Target::Internal => u32::from(self.internal.read(address, width)),
             Target::Card => u32::from(self.card.as_ref()?.read(address, width)),
-            Target::Part => self.part.peek(space, address, width),
+            Target::Part => self.part.peek_access(space, address, width),
         };
         Some(value)
     }
@@ -373,7 +373,7 @@ impl BoardBus {
                         .and_then(|device| device.read(chip_port(chip, port, width), width, at));
                     chip_value(chip, port, width, raw)
                 }
-                Target::Part => Some(self.part.read(beat.space, beat.address, beat.width, at)),
+                Target::Part => Some(self.part.read_access(beat.space, beat.address, beat.width, at)),
                 _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
             };
             if let Target::KPort(port) = target {
@@ -431,7 +431,7 @@ impl BoardBus {
             }
             Target::Part => self
                 .part
-                .write(beat.space, beat.address, beat.width, data, at),
+                .write_access(beat.space, beat.address, beat.width, data, at),
             _ => {}
         }
     }

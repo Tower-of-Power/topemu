@@ -20,7 +20,6 @@ use super::{
     backup::{CARD_PATH, INTERNAL_PATH},
     board::{PCFX_FXBMP_SIZE, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_RAM_SIZE},
     bus::{BoardBus, Gates, Receipt},
-    host,
     huc6261::Timing,
     input::KPort,
     machine::{ClockState, POLICY},

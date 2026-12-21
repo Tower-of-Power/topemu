@@ -35,7 +35,7 @@ use crate::{
 
 register_masters!(PcfxMaster { Cpu, Video, King });
 pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
-pub(super) const VIDEO: u8 = PcfxMaster::Video as u8;
+const VIDEO: u8 = PcfxMaster::Video as u8;
 
 pub(super) const POLICY: &[u8] = b"pcfx/core1/epoch-1/tie-1/video-1/silence-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<

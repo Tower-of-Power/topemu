@@ -17,7 +17,7 @@ use top_v810::{Beat, BusState, Exception, ExceptionKind, Retirement, Space, Widt
 use super::{
     Pcfx, PcfxMachine, PcfxOutput, PcfxSaveStore,
     bus::Receipt,
-    machine::{CPU, TABLE, VIDEO},
+    machine::{CPU, TABLE},
 };
 use crate::{
     Composition, Exec, Execution, Inspect, Rewind, RuleMatch, RunOutcome, System,

@@ -478,13 +478,13 @@ impl Timing {
         ((at - self.reset) / CLOCK + u64::from(RASTER_STEP_CLOCK - 1)) % u64::from(LINE_CLOCKS)
     }
 
-    pub fn peek(self, port: u32, width: Width, at: u64) -> u16 {
+    pub fn peek(self, port: u32, width: Width, _at: u64) -> u16 {
         let data = if port & 4 == 0 {
             u16::from(self.ar)
                 | (self.raster << 5)
                 | (u16::from(self.odd) << 14)
                 | (u16::from(
-                    self.position(at) < u64::from(ACTIVE_CLOCKS)
+                    matches!(self.edge, Edge::Mix)
                         && (22..262).contains(&self.raster),
                 ) << 15)
         } else {
@@ -579,6 +579,7 @@ impl Timing {
         if self.reset > self.opened
             || self.opened > cut
             || self.ar >= 32
+            || self.index > cut / (u64::from(SHORT_FIELD_LINES) * LINE) + 1
             || !self.reset.is_multiple_of(CLOCK)
             || !self.opened.is_multiple_of(CLOCK)
             || !super::valid_clock_deadline(self.next, cut, LINE)
