@@ -252,7 +252,7 @@ pub use rewind::{RewindCapture, RewindResult};
 pub use state::{GuardError, SlotInfo, guarded_load, inspect_slot};
 mod run_ahead;
 mod sealed;
-pub use sealed::SealedField;
+pub use sealed::{SealedField, SealedFieldResolver};
 mod settings;
 mod system;
 mod video;

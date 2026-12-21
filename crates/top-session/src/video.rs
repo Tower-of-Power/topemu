@@ -6,9 +6,10 @@ pub(crate) use mars::{MarsPicture, MarsSnapshot};
 pub use ti::{TI_COMPONENT, TI_COMPOSITE};
 
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU16;
+use core::{num::NonZeroU16, ops::Range};
 use top_host_api::{
-    Field, FieldCut, FrameRef, Line, PixelCode, PixelFormat, Ratio, SourceId, Span,
+    Field, FieldCut, FieldInfo, FrameLayout, FrameRef, Line, PixelCode, PixelFormat, Ratio,
+    SourceId, Span,
 };
 
 /// One source's RGB table. Each gain has one block of `1 << colour_bits`
@@ -595,13 +596,18 @@ impl Surface {
         self.period = period;
     }
 
-    #[must_use]
-    pub fn frame<'a>(&'a self, info: &'a top_host_api::FieldInfo) -> FrameRef<'a> {
+    fn frame_view(&self) -> (Range<usize>, usize, usize, usize) {
         let pitch = self.width * PIXEL_BYTES;
         let (x, y, width, height) = self.bounds();
         let start = y * pitch + x * PIXEL_BYTES;
+        (start..start + pitch * height, width, height, pitch)
+    }
+
+    #[must_use]
+    pub fn frame<'a>(&'a self, info: &'a FieldInfo) -> FrameRef<'a> {
+        let (view, width, height, pitch) = self.frame_view();
         FrameRef {
-            pixels: &self.pixels[start..start + pitch * height],
+            pixels: &self.pixels[view],
             width: u32::try_from(width).unwrap_or_default(),
             height: u32::try_from(height).unwrap_or_default(),
             pitch: u32::try_from(pitch).unwrap_or_default(),
@@ -609,6 +615,46 @@ impl Surface {
             aspect: self.aspect,
             field: Some(info),
         }
+    }
+
+    /// Return a pixel allocation from a released presenter frame for reuse.
+    pub(crate) fn recycle_pixels(&mut self, pixels: Vec<u8>) {
+        self.pixels = pixels;
+    }
+
+    pub(crate) fn resolve_sealed(
+        &mut self,
+        field: &Field<'_>,
+        profile: DacProfile,
+        period: usize,
+        rows: (u16, u16),
+        active: Option<(Range<u16>, u16)>,
+    ) -> (Vec<u8>, Range<usize>, FrameLayout) {
+        // Sealing supplies every displayed row, including retained rows.
+        // Set the layout directly because the returned allocation may have
+        // held any earlier field, and all raster bytes will be overwritten.
+        self.order = RasterOrder {
+            first: usize::from(rows.1),
+            counter_end: 512,
+            bottom_rows: usize::from(rows.0) + 1,
+        };
+        self.start_grid(period);
+        self.set_active_area(active);
+        let raster_end = self.width * PIXEL_BYTES * self.order.height();
+        let (view, ..) = self.frame_view();
+        let needed = raster_end.max(view.end);
+        if self.pixels.len() < needed {
+            self.pixels.resize(needed, 0);
+        }
+        // A pitched crop can include bytes beyond the last raster row.
+        self.pixels[raster_end..needed].fill(0);
+        self.profile = profile.id;
+        if profile.tables.is_empty() {
+            self.pixels[..raster_end].fill(0);
+        }
+        self.resolve_grid(field, profile, period);
+        let layout = self.frame(&field.info).into();
+        (core::mem::take(&mut self.pixels), view, layout)
     }
 
     /// On-demand presenter digest, separate from canonical VID2.

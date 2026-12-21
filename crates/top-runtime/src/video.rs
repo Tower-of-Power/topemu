@@ -7,7 +7,7 @@ use std::sync::{
 use top_gfx::{FramePacket, Mailbox, MailboxPacket, OwnedFrame};
 use top_host_api::{FrameRef, Parity};
 
-use top_session::{SealedField, Surface};
+use top_session::{SealedField, SealedFieldResolver};
 
 pub(crate) enum Picture {
     Frame(FramePacket),
@@ -34,8 +34,7 @@ pub struct FrameReceiver {
     woken: Arc<AtomicBool>,
     buffers: mpsc::SyncSender<OwnedFrame>,
     codes: mpsc::SyncSender<Arc<SealedField>>,
-    surface: Option<Surface>,
-    pixels: Option<OwnedFrame>,
+    resolver: Option<SealedFieldResolver>,
     pub timing: Option<crate::performance::FieldTiming>,
 }
 
@@ -67,8 +66,8 @@ impl FrameReceiver {
         let frame = match picture {
             Picture::Frame(frame) => frame,
             Picture::Native(field, lines) => {
-                let frame = field.resolve(self.surface.get_or_insert_with(Surface::md));
-                let mut pixels = refill(self.pixels.take(), frame);
+                let (storage, view, layout) = self.resolver.get_or_insert_default().resolve(&field);
+                let mut pixels = OwnedFrame::from_raster(storage, view, layout);
                 pixels.gun_geometry = field.gun_geometry();
                 pixels.palette = field.palette_pixels();
                 set_lines(&mut pixels, lines);
@@ -81,8 +80,10 @@ impl FrameReceiver {
 
     /// Return a picture after the presenter has finished using its bytes.
     pub fn recycle(&mut self, frame: OwnedFrame) {
-        if self.surface.is_some() {
-            self.pixels = Some(frame);
+        if frame.is_raster_backed() {
+            self.resolver
+                .get_or_insert_default()
+                .recycle(frame.into_pixel_storage());
         } else {
             let _ = self.buffers.try_send(frame);
         }
@@ -136,8 +137,7 @@ pub(crate) fn frames_with_wake(
             woken,
             buffers,
             codes: send_codes,
-            surface: None,
-            pixels: None,
+            resolver: None,
         },
     )
 }

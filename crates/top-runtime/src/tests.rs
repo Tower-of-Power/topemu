@@ -532,6 +532,13 @@ const NATIVE_PROFILE: top_session::DacProfile = top_session::DacProfile {
 };
 
 pub(crate) fn native(initial: Option<&[u8]>) -> top_session::DebugSession {
+    native_with_video_registers(initial, &[])
+}
+
+fn native_with_video_registers(
+    initial: Option<&[u8]>,
+    registers: &[u16],
+) -> top_session::DebugSession {
     use top_core::{Board, MdOptions, System, cartridge::Format};
     use top_session::DebugSession;
 
@@ -539,7 +546,14 @@ pub(crate) fn native(initial: Option<&[u8]>) -> top_session::DebugSession {
     rom[..8].copy_from_slice(&[0x00, 0xff, 0x10, 0x00, 0, 0, 2, 0]);
     rom[0x100..0x104].copy_from_slice(b"SEGA");
     rom[0x1b0..0x1bc].copy_from_slice(b"RA\xe0\x20\x00\x20\x00\x00\x00\x20\x2f\xff");
-    rom[0x200..0x216].copy_from_slice(&[
+    let mut pc = 0x200;
+    for &command in registers {
+        // move.w #command,$c00004
+        let [hi, lo] = command.to_be_bytes();
+        rom[pc..pc + 8].copy_from_slice(&[0x33, 0xfc, hi, lo, 0, 0xc0, 0, 4]);
+        pc += 8;
+    }
+    rom[pc..pc + 0x16].copy_from_slice(&[
         0x13, 0xfc, 0x00, 0x01, 0x00, 0xa1, 0x30, 0xf1, // move.b #1,$a130f1
         0x13, 0xfc, 0x00, 0xa5, 0x00, 0x20, 0x00, 0x00, // move.b #$a5,$200000
         0x4e, 0x72, 0x27, 0x00, // stop #$2700
@@ -689,6 +703,181 @@ fn dropped_complete_fields_before_a_pause_keep_the_newest_missing_rows() {
         }
     }
     assert_eq!(receiver.dropped(), 2);
+}
+
+fn run_deferred_fixture(session: &mut top_session::DebugSession) {
+    session.defer_video(None);
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut TestSinks,
+        effects: &mut TestSinks,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: false,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out
+        ),
+        RunOutcome::FrameDone
+    );
+}
+
+fn deferred_fixture_fields(mode: u16) -> Vec<Arc<top_session::SealedField>> {
+    let mut session = native_with_video_registers(None, &[0x8144, mode, 0x8721]);
+    session.capture_palette_pixels(true).unwrap();
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: "md_aperture".into(),
+                value: "active".into(),
+            },
+        })
+        .unwrap();
+    (0..4)
+        .map(|_| {
+            run_deferred_fixture(&mut session);
+            session.sealed_video().unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn deferred_video_preserves_pitched_fields_and_pinned_pictures() {
+    use crate::video::{Picture, frames};
+    use top_session::Surface;
+
+    let progressive = deferred_fixture_fields(0x8c00);
+    let interlaced = deferred_fixture_fields(0x8c87);
+    let (mut sender, mut receiver) = frames();
+    sender.post(Picture::Native(progressive[3].clone(), 224), None, Some(1));
+    let Some((FramePacket::Software(previous), Some(1))) = receiver.take_for_present() else {
+        panic!("missing progressive delivery");
+    };
+    let mut baseline = Surface::md();
+    let expected = progressive[3].resolve(&mut baseline);
+    assert_eq!(expected.field.unwrap().parity, Parity::Progressive);
+    assert!(expected.pitch > expected.width * 4);
+    assert_eq!(previous.as_frame(), expected);
+    assert_eq!(previous.integer_lines(), 224);
+
+    sender.post(Picture::Native(interlaced[2].clone(), 224), None, None);
+    sender.post(Picture::Native(interlaced[3].clone(), 224), None, Some(2));
+    sender.post(Picture::Frame(FramePacket::Duplicate), None, None);
+    let Some((FramePacket::Software(current), Some(2))) = receiver.take_for_present() else {
+        panic!("missing interlaced delivery");
+    };
+    let mut baseline = Surface::md();
+    let expected_current = interlaced[3].resolve(&mut baseline);
+    assert_ne!(expected_current.field.unwrap().parity, Parity::Progressive);
+    assert_ne!(
+        interlaced[2]
+            .resolve(&mut Surface::md())
+            .field
+            .unwrap()
+            .parity,
+        expected_current.field.unwrap().parity
+    );
+    assert_ne!(expected_current.pitch, expected.pitch);
+    assert_eq!(current.as_frame(), expected_current);
+    assert_eq!(current.integer_lines(), 448);
+    assert_eq!(current.gun_geometry, interlaced[3].gun_geometry());
+    assert!(Arc::ptr_eq(
+        current.palette.as_ref().unwrap(),
+        &interlaced[3].palette_pixels().unwrap()
+    ));
+    assert_eq!(receiver.dropped(), 2);
+
+    sender.post(Picture::Frame(FramePacket::Duplicate), None, Some(3));
+    assert!(matches!(
+        receiver.take_for_present(),
+        Some((FramePacket::Duplicate, Some(3)))
+    ));
+    assert_eq!(previous.as_frame(), expected);
+    assert_eq!(current.as_frame(), expected_current);
+    receiver.recycle(previous);
+
+    let software = sender.copy(expected_current);
+    let allocation = software.as_frame().pixels.as_ptr();
+    sender.post(Picture::Frame(FramePacket::Software(software)), None, None);
+    let Some(FramePacket::Software(software)) = receiver.take() else {
+        panic!("missing software delivery");
+    };
+    assert_eq!(software.as_frame(), expected_current);
+    receiver.recycle(software);
+    assert_eq!(
+        sender.copy(expected_current).as_frame().pixels.as_ptr(),
+        allocation
+    );
+    assert_eq!(current.as_frame(), expected_current);
+}
+
+#[test]
+fn deferred_video_reuses_two_pixel_allocations_after_warmup() {
+    use crate::video::{Picture, frames};
+
+    let fields = deferred_fixture_fields(0x8c00);
+    let (mut sender, mut receiver) = frames();
+    let mut previous = None;
+    let mut allocations = [None; 2];
+    for index in 0..32 {
+        sender.post(Picture::Native(fields[3].clone(), 224), None, None);
+        let Some(FramePacket::Software(frame)) = receiver.take() else {
+            panic!("missing picture");
+        };
+        let address = frame.as_frame().pixels.as_ptr();
+        assert_eq!(*allocations[index % 2].get_or_insert(address), address);
+        if let Some(old) = previous.replace(frame) {
+            receiver.recycle(old);
+        }
+    }
+    assert_ne!(allocations[0], allocations[1]);
+}
+
+#[test]
+#[ignore = "release conversion timing fixture"]
+fn deferred_video_conversion_benchmark() {
+    use crate::video::{Picture, frames};
+    use std::{hint::black_box, time::Instant};
+
+    const SAMPLES: u32 = 2000;
+    let mut session = native(None);
+    run_deferred_fixture(&mut session);
+    let packet = session.sealed_video().unwrap();
+    let (mut sender, mut receiver) = frames();
+    let mut previous = None;
+    let mut elapsed = Duration::ZERO;
+    let mut delivered = 0;
+    let mut copied = 0;
+    for sample in 0..SAMPLES + 8 {
+        sender.post(Picture::Native(packet.clone(), 224), None, None);
+        let start = Instant::now();
+        let Some(FramePacket::Software(frame)) = receiver.take() else {
+            panic!("missing picture");
+        };
+        let duration = start.elapsed();
+        black_box(frame.as_frame());
+        if sample >= 8 {
+            elapsed += duration;
+            let bytes = frame.as_frame().pixels.len();
+            delivered += bytes;
+            if !frame.is_raster_backed() {
+                copied += bytes;
+            }
+        }
+        if let Some(old) = previous.replace(frame) {
+            receiver.recycle(old);
+        }
+    }
+    assert_eq!(copied, 0);
+    println!(
+        "mean {:?}, {copied} copied / {delivered} delivered bytes across {SAMPLES} deliveries",
+        elapsed / SAMPLES
+    );
 }
 
 #[test]
