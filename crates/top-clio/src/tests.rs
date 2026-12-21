@@ -162,20 +162,18 @@ fn advance_field(clio: &mut Clio) -> bool {
     }
 }
 
-#[test]
-fn reset_causes_watchdog_and_software_reset_order() {
-    let mut clio = ntsc();
-    write(&mut clio, 0x0028, 1);
+fn exercise_watchdog_counter(clio: &mut Clio) {
+    write(clio, 0x0028, 1);
     assert_eq!(clio.peek_word(0x0028), 1);
-    write(&mut clio, 0x0028, 0);
+    write(clio, 0x0028, 0);
     assert_eq!(clio.peek_word(0x0028), 0);
-    write(&mut clio, 0x0004, 0x1234_0e00);
+    write(clio, 0x0004, 0x1234_0e00);
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
-    write(&mut clio, 0x002c, 0x0a);
+    write(clio, 0x002c, 0x0a);
     for _ in 0..10 {
-        assert!(!advance_field(&mut clio));
+        assert!(!advance_field(clio));
     }
-    write(&mut clio, 0x002c, 0x7b);
+    write(clio, 0x002c, 0x7b);
     for _ in 0..10 {
         // Lines within a field do not clock the vertical watchdog counter.
         assert!(!clio.advance_line().watchdog_reset);
@@ -183,18 +181,24 @@ fn reset_causes_watchdog_and_software_reset_order() {
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
     clio.set_vcnt(0);
     for _ in 0..8 {
-        assert!(!advance_field(&mut clio));
+        assert!(!advance_field(clio));
     }
     assert_eq!(clio.peek_word(0x0028), 0x0e08);
-    assert!(!advance_field(&mut clio));
-    write(&mut clio, 0x002c, 0x0b);
+    assert!(!advance_field(clio));
+    write(clio, 0x002c, 0x0b);
     assert_eq!(clio.peek_word(0x0028), 0x0e00);
     for _ in 0..9 {
-        assert!(!advance_field(&mut clio));
+        assert!(!advance_field(clio));
     }
-    assert!(advance_field(&mut clio));
+    assert!(advance_field(clio));
     assert_eq!(clio.peek_word(0x0028), 0x0e04);
-    assert!(!advance_field(&mut clio));
+    assert!(!advance_field(clio));
+}
+
+#[test]
+fn reset_causes_watchdog_and_software_reset_order() {
+    let mut clio = ntsc();
+    exercise_watchdog_counter(&mut clio);
 
     write(&mut clio, 0x0040, 1 << 30);
     write(&mut clio, 0x0048, 1 << 30);
@@ -607,7 +611,7 @@ fn positional_and_file_round_trip_at_partial_cut() {
     assert_eq!(CHUNK, *b"CLIO");
     assert_eq!(VERSION, 2);
     let mut source = Clio::power_on(ClioRevision::Anvil, ClioStandard::Pal);
-    write(&mut source, 0x0200, 0x57);
+    write(&mut source, 0x0200, 0x53);
     write(&mut source, 0x0104, 0xabcd);
     write(&mut source, 0x0048, 1 << 10);
     source.advance_b_ticks(5);

@@ -69,7 +69,7 @@ fn run_to_frame_cut(sys: &mut System<Nes>) -> Time {
 
 fn save_file(sys: &System<Nes>) -> Vec<u8> {
     let mut tools = sys.nes_file_tools().unwrap();
-    let mut bytes = vec![0u8; sys.nes_file_len()];
+    let mut bytes = vec![0u8; tools.size_bound()];
     let written = sys.nes_save_file(&mut bytes, &mut tools).unwrap();
     bytes.truncate(written);
     bytes
@@ -361,7 +361,9 @@ fn power_pad_and_family_trainer_end_to_end_tables_and_out_hold() {
 #[test]
 fn rf_famicom_microphone_cadence_direct_level_pad2_mask_and_non_rf_refusal() {
     let rom = make_rom(IDLE_CODE);
-    let mut rf = System::<Nes>::nes_power_on(NesConfig::famicom(), &rom, INSTANCE).unwrap();
+    let mut rf =
+        System::<Nes>::nes_power_on(NesConfig::new(NesConsoleProfile::FamicomRf), &rom, INSTANCE)
+            .unwrap();
     let cut0 = run_to_frame_cut(&mut rf);
 
     // Push-to-talk held: pulses high on frame_ordinal % 3 == 0, low on 1 and 2.
@@ -476,7 +478,9 @@ fn connector_matrix_and_family_basic_da15_exclusion_enforced() {
     let rom = make_rom(IDLE_CODE);
 
     // FamicomRf refuses all non-StandardPad port devices on J1/J2.
-    let mut rf = System::<Nes>::nes_power_on(NesConfig::famicom(), &rom, INSTANCE).unwrap();
+    let mut rf =
+        System::<Nes>::nes_power_on(NesConfig::new(NesConsoleProfile::FamicomRf), &rom, INSTANCE)
+            .unwrap();
     let rf_cut = rf.cut();
     for dev in [
         NesPortDevice::Unplugged,
@@ -549,7 +553,7 @@ fn connector_matrix_and_family_basic_da15_exclusion_enforced() {
     }
 
     // Family BASIC keyboard reserves DA-15 on FamicomRf and refuses all DA-15 peripherals.
-    let mut fb_cfg = NesConfig::famicom();
+    let mut fb_cfg = NesConfig::new(NesConsoleProfile::FamicomRf);
     fb_cfg.family_basic = true;
     let mut fb = System::<Nes>::nes_power_on(fb_cfg, &rom, INSTANCE).unwrap();
     let fb_cut = fb.cut();
@@ -692,7 +696,12 @@ fn dpcm_dma_oe_interaction_shifts_serial_and_mouse_sensitivity_but_not_parallel_
         0x4c, 0x0f, 0xc0, // JMP $C00F
     ];
     let ft_rom = make_rom(ft_code);
-    let mut ft = System::<Nes>::nes_power_on(NesConfig::famicom(), &ft_rom, INSTANCE).unwrap();
+    let mut ft = System::<Nes>::nes_power_on(
+        NesConfig::new(NesConsoleProfile::FamicomRf),
+        &ft_rom,
+        INSTANCE,
+    )
+    .unwrap();
     ft.machine.sys.joy.attach_expansion(
         NesExpansionDevice::FamilyTrainerSideB,
         0,

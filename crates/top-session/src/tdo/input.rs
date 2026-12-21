@@ -189,8 +189,12 @@ impl TdoSession {
         )
     }
 
-    pub(super) fn host_input(&self, at: Time, kind: HostEventKind) -> Result<TdoInput, EventError> {
-        let (slot, state) = match kind {
+    pub(super) fn host_input(
+        &self,
+        at: Time,
+        kind: &HostEventKind,
+    ) -> Result<TdoInput, EventError> {
+        let (slot, state) = match *kind {
             HostEventKind::Pad { port, buttons } => {
                 let slot = port_slot(port)?;
                 let state = match self.requested_port(at, slot) {

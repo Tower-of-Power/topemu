@@ -41,8 +41,9 @@ impl MadamState {
     pub(crate) const fn valid_pbus(&self) -> bool {
         let stack = &self.dma_stack;
         let aligned =
-            (stack[DMA_PBUS_DST_INDEX] | stack[DMA_PBUS_SRC_INDEX] | stack[DMA_PBUS_LEN_INDEX]) & 3
-                == 0;
+            (stack[DMA_PBUS_DST_INDEX] | stack[DMA_PBUS_SRC_INDEX] | stack[DMA_PBUS_LEN_INDEX])
+                .trailing_zeros()
+                >= 2;
         aligned
             && match self.pbus_effect {
                 Some(effect) => self.pbus_requested() && effect != u64::MAX,

@@ -574,6 +574,7 @@ fn stage_fds_with_expected(
         crop: settings.crop,
         filter: settings.filter,
         aspect: settings.aspect,
+        stereo: settings.stereo,
         run_ahead: settings.run_ahead,
         port_devices: settings.port_devices,
         machine_altering_options: settings.machine_altering_options,

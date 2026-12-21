@@ -103,7 +103,8 @@ fn observing_and_toggling_controls_preserves_canonical_state_and_audio() {
     let period = u64::from(observed.tdo_timebase().cdda_pair());
     let mut mix = TdoAudioMixControl::default();
 
-    for frame in 1..=16 {
+    // Leave time for the ARM upload, FIFO overflow and steady-state DAC output.
+    for frame in 1..=24 {
         let target = Time::tdo(frame * period);
         assert_eq!(
             observed.tdo_run_until_audio(&mut Play, target, &mut observed_slot, &mut observed_pcm),
@@ -135,7 +136,7 @@ fn observing_and_toggling_controls_preserves_canonical_state_and_audio() {
 #[test]
 fn snapshot_reads_live_fifos_and_projects_dac_and_fifo_monitoring() {
     let mut system = synthetic_system();
-    let end = Time::tdo(16 * u64::from(system.tdo_timebase().cdda_pair()));
+    let end = Time::tdo(24 * u64::from(system.tdo_timebase().cdda_pair()));
     let mut slot = system.slot();
     assert_eq!(
         system.tdo_run_until_audio(&mut Play, end, &mut slot, &mut Pcm::default()),

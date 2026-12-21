@@ -153,7 +153,7 @@ fn asd_fixture(version: u8) -> Vec<u8> {
         36,
         36 + info_size,
         0,
-        info_size << 16 | 10,
+        info_size << 16 | 0xA,
         file_size,
         0,
     ] {

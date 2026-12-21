@@ -89,6 +89,13 @@ fn tdo_ram_rejects_misaligned_crossing_and_non_ram_patches() {
 
 #[test]
 fn lynx_ram_and_physical_rom_codes() {
+    struct Ram(Vec<u8>);
+    impl Memory for Ram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            self.0[address as usize] = value;
+        }
+    }
+
     let system = System::Lynx;
     let word = decode(system, Kind::Ram, "FFFE:1234").unwrap();
     let byte = decode(system, Kind::Ram, "0000:A").unwrap();
@@ -101,12 +108,6 @@ fn lynx_ram_and_physical_rom_codes() {
         patches.lynx_rom_writes().collect::<Vec<_>>(),
         [(3, 254, 2047, 0x42)]
     );
-    struct Ram(Vec<u8>);
-    impl Memory for Ram {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            self.0[address as usize] = value;
-        }
-    }
     let mut ram = Ram(vec![0; 65536]);
     apply_ram(system, &patches, &mut ram);
     assert_eq!(ram.0[0], 10);
@@ -950,6 +951,18 @@ fn snes_game_genie_decodes_known_example_and_round_trips_all_24_address_bits() {
 
 #[test]
 fn snes_par_and_raw_ram_decode_validate_and_write_little_endian() {
+    struct SnesWram([u8; 0x200]);
+    impl Memory for SnesWram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Some(off) = address.checked_sub(0x7E_0000)
+                && let Ok(idx) = usize::try_from(off)
+                && let Some(cell) = self.0.get_mut(idx)
+            {
+                *cell = value;
+            }
+        }
+    }
+
     assert_eq!(
         decode(System::Snes, Kind::Par, "7E0DBE09"),
         Ok(Patch::RamByte {
@@ -1032,17 +1045,6 @@ fn snes_par_and_raw_ram_decode_validate_and_write_little_endian() {
         )
         .is_err()
     );
-    struct SnesWram([u8; 0x200]);
-    impl Memory for SnesWram {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            if let Some(off) = address.checked_sub(0x7E_0000)
-                && let Ok(idx) = usize::try_from(off)
-                && let Some(cell) = self.0.get_mut(idx)
-            {
-                *cell = value;
-            }
-        }
-    }
     let mut mem = SnesWram([0; 0x200]);
     let patches = Patches::from_patches([word]);
     apply_ram(System::Snes, &patches, &mut mem);
@@ -1313,6 +1315,17 @@ fn nes_par_decodes_and_validates_address_window() {
 
 #[test]
 fn nes_raw_ram_validates_mirrors_words_and_little_endian_writes() {
+    struct NesWram([u8; 0x800]);
+    impl Memory for NesWram {
+        fn write_byte(&mut self, address: u32, value: u8) {
+            if let Some(off) = top_cheats::nes_canonical_wram(address)
+                && let Ok(idx) = usize::try_from(off)
+            {
+                self.0[idx] = value;
+            }
+        }
+    }
+
     // Raw RAM byte and little-endian word, plus 2 KiB mirror boundary refusal.
     let word = decode(System::Nes, Kind::Ram, "0010:1234").unwrap();
     assert_eq!(
@@ -1339,16 +1352,6 @@ fn nes_raw_ram_validates_mirrors_words_and_little_endian_writes() {
             .is_err(),
             "boundary {boundary:#x}"
         );
-    }
-    struct NesWram([u8; 0x800]);
-    impl Memory for NesWram {
-        fn write_byte(&mut self, address: u32, value: u8) {
-            if let Some(off) = top_cheats::nes_canonical_wram(address)
-                && let Ok(idx) = usize::try_from(off)
-            {
-                self.0[idx] = value;
-            }
-        }
     }
     let mut mem = NesWram([0; 0x800]);
     let patches = Patches::from_patches([word]);

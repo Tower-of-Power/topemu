@@ -1252,6 +1252,10 @@ fn identify_input(
     Ok(entry)
 }
 
+#[expect(
+    clippy::chunks_exact_to_as_chunks,
+    reason = "Slice as_chunks_mut requires Rust 1.88."
+)]
 fn normalize(entry: TdoEntry, mut bytes: Vec<u8>) -> Box<[u8]> {
     match entry.transform {
         TdoTransform::Identity => {}
@@ -1470,6 +1474,10 @@ mod tests {
         bytes
     }
 
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "Slice as_chunks_mut requires Rust 1.88."
+    )]
     fn swap16(bytes: &[u8]) -> Vec<u8> {
         let mut out = bytes.to_vec();
         for pair in out.chunks_exact_mut(2) {
@@ -1478,6 +1486,10 @@ mod tests {
         out
     }
 
+    #[expect(
+        clippy::chunks_exact_to_as_chunks,
+        reason = "Slice as_chunks_mut requires Rust 1.88."
+    )]
     fn swap32(bytes: &[u8]) -> Vec<u8> {
         let mut out = bytes.to_vec();
         for word in out.chunks_exact_mut(4) {
@@ -1491,6 +1503,7 @@ mod tests {
         hex_32(digest).leak()
     }
 
+    #[derive(Clone, Copy)]
     struct RowSpec {
         label: &'static str,
         model: TdoModel,

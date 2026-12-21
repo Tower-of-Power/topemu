@@ -105,7 +105,7 @@ impl System {
                 "3do.tdo",
                 "3DO",
                 "3DO",
-                Color32::from_rgb(221, 175, 85),
+                Color32::from_rgb(214, 159, 73),
                 "3DO",
             ),
             Self::Atari2600 => info(

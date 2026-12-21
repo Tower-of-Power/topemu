@@ -1500,16 +1500,15 @@ impl Madam {
         let (vd_x, vd_y) = unpack_q16_pair(self.state.cel_geom[2], self.state.cel_geom[3]);
         let dd_x = i64::from(bits_to_i32(self.state.cel_geom[6]));
         let dd_y = i64::from(bits_to_i32(self.state.cel_geom[7]));
-        let vdx_20 = i64::from(vd_x) << 4;
-        let vdy_20 = i64::from(vd_y) << 4;
+        let [x_drift, y_drift] = [vd_x, vd_y].map(|step| i64::from(step) << 4);
         let ox = self.state.cel_row_ox;
         let oy = self.state.cel_row_oy;
         let dx = self.state.cel_row_dx;
         let dy = self.state.cel_row_dy;
-        let super_x = (ox < 0 && dx <= 0 && vdx_20 <= 0 && dd_x <= 0)
-            || ((ox >> 20) > i64::from(clip_x) && dx >= 0 && vdx_20 >= 0 && dd_x >= 0);
-        let super_y = (oy < 0 && dy <= 0 && vdy_20 <= 0 && dd_y <= 0)
-            || ((oy >> 20) > i64::from(clip_y) && dy >= 0 && vdy_20 >= 0 && dd_y >= 0);
+        let super_x = (ox < 0 && dx <= 0 && x_drift <= 0 && dd_x <= 0)
+            || ((ox >> 20) > i64::from(clip_x) && dx >= 0 && x_drift >= 0 && dd_x >= 0);
+        let super_y = (oy < 0 && dy <= 0 && y_drift <= 0 && dd_y <= 0)
+            || ((oy >> 20) > i64::from(clip_y) && dy >= 0 && y_drift >= 0 && dd_y >= 0);
         super_x || super_y
     }
 
@@ -1519,20 +1518,26 @@ impl Madam {
         if !ascall || lrform || (self.state.cel_flags & ccb_flags::ALSC) == 0 {
             return false;
         }
-        let next_dx = self.state.cel_row_dx + i64::from(bits_to_i32(self.state.cel_geom[6]));
-        let next_dy = self.state.cel_row_dy + i64::from(bits_to_i32(self.state.cel_geom[7]));
-        let out_left =
-            corners[0].0 < 0 && corners[3].0 < 0 && self.state.cel_row_dx <= 0 && next_dx <= 0;
+        let next_horizontal_step =
+            self.state.cel_row_dx + i64::from(bits_to_i32(self.state.cel_geom[6]));
+        let next_vertical_step =
+            self.state.cel_row_dy + i64::from(bits_to_i32(self.state.cel_geom[7]));
+        let out_left = corners[0].0 < 0
+            && corners[3].0 < 0
+            && self.state.cel_row_dx <= 0
+            && next_horizontal_step <= 0;
         let out_right = (corners[0].0 >> 20) > i64::from(clip_x)
             && (corners[3].0 >> 20) > i64::from(clip_x)
             && self.state.cel_row_dx >= 0
-            && next_dx >= 0;
-        let out_top =
-            corners[0].1 < 0 && corners[3].1 < 0 && self.state.cel_row_dy <= 0 && next_dy <= 0;
+            && next_horizontal_step >= 0;
+        let out_top = corners[0].1 < 0
+            && corners[3].1 < 0
+            && self.state.cel_row_dy <= 0
+            && next_vertical_step <= 0;
         let out_bottom = (corners[0].1 >> 20) > i64::from(clip_y)
             && (corners[3].1 >> 20) > i64::from(clip_y)
             && self.state.cel_row_dy >= 0
-            && next_dy >= 0;
+            && next_vertical_step >= 0;
         out_left || out_right || out_top || out_bottom
     }
 
@@ -1541,27 +1546,23 @@ impl Madam {
         if (flags & ccb_flags::MARIA) != 0 {
             return WindingResult::Drawable;
         }
-        let cross_tl = corner_cross(corners[0], corners[1], corners[3]);
-        let cross_br = corner_cross(corners[2], corners[3], corners[1]);
-        let cross_tr = corner_cross(corners[1], corners[2], corners[0]);
-        let cross_bl = corner_cross(corners[3], corners[0], corners[2]);
-
-        let primary = if cross_tl != 0 {
-            cross_tl
-        } else if cross_br != 0 {
-            cross_br
-        } else if cross_tr != 0 {
-            cross_tr
-        } else {
-            cross_bl
-        };
-        if primary == 0 {
+        let crosses = [
+            corner_cross(corners[0], corners[1], corners[3]),
+            corner_cross(corners[2], corners[3], corners[1]),
+            corner_cross(corners[1], corners[2], corners[0]),
+            corner_cross(corners[3], corners[0], corners[2]),
+        ];
+        let Some(primary) = crosses.into_iter().find(|&cross| cross != 0) else {
             return WindingResult::SkipSample;
-        }
+        };
 
-        let acw = (flags & ccb_flags::ACW) != 0;
-        let accw = (flags & ccb_flags::ACCW) != 0;
-        let primary_allowed = if primary > 0 { acw } else { accw };
+        let allow_clockwise = (flags & ccb_flags::ACW) != 0;
+        let allow_counterclockwise = (flags & ccb_flags::ACCW) != 0;
+        let primary_allowed = if primary > 0 {
+            allow_clockwise
+        } else {
+            allow_counterclockwise
+        };
         if primary_allowed {
             return WindingResult::Drawable;
         }
@@ -1573,9 +1574,9 @@ impl Madam {
 
         // A self-intersecting bowtie quad can contain a secondary lobe of opposite
         // winding; admit it to scan conversion so only allowed-winding spans draw.
-        let has_cw = cross_tl > 0 || cross_br > 0 || cross_tr > 0 || cross_bl > 0;
-        let has_ccw = cross_tl < 0 || cross_br < 0 || cross_tr < 0 || cross_bl < 0;
-        if (has_cw && acw) || (has_ccw && accw) {
+        let has_clockwise = crosses.into_iter().any(|cross| cross > 0);
+        let has_counterclockwise = crosses.into_iter().any(|cross| cross < 0);
+        if (has_clockwise && allow_clockwise) || (has_counterclockwise && allow_counterclockwise) {
             WindingResult::Drawable
         } else {
             WindingResult::SkipSample
@@ -1983,15 +1984,21 @@ impl Madam {
         let dx = self.state.cel_row_dx;
         let dy = self.state.cel_row_dy;
 
-        let next_ox = ox.wrapping_add(i64::from(vd_x) << 4);
-        let next_oy = oy.wrapping_add(i64::from(vd_y) << 4);
-        let next_dx = dx.wrapping_add(dd_x);
-        let next_dy = dy.wrapping_add(dd_y);
+        let next_origin_x = ox.wrapping_add(i64::from(vd_x) << 4);
+        let next_origin_y = oy.wrapping_add(i64::from(vd_y) << 4);
+        let next_step_x = dx.wrapping_add(dd_x);
+        let next_step_y = dy.wrapping_add(dd_y);
 
         let p00 = (ox + col * dx, oy + col * dy);
         let p10 = (ox + (col + 1) * dx, oy + (col + 1) * dy);
-        let p11 = (next_ox + (col + 1) * next_dx, next_oy + (col + 1) * next_dy);
-        let p01 = (next_ox + col * next_dx, next_oy + col * next_dy);
+        let p11 = (
+            next_origin_x + (col + 1) * next_step_x,
+            next_origin_y + (col + 1) * next_step_y,
+        );
+        let p01 = (
+            next_origin_x + col * next_step_x,
+            next_origin_y + col * next_step_y,
+        );
         [p00, p10, p11, p01]
     }
 
@@ -2510,12 +2517,10 @@ fn scanline_next_span(
     for edge in 0..4usize {
         let a = corners[edge];
         let b = corners[(edge + 1) & 3];
-        let (top, bot, going_down) = if a.1 < b.1 {
-            (a, b, true)
-        } else if b.1 < a.1 {
-            (b, a, false)
-        } else {
-            continue;
+        let (top, bot, going_down) = match a.1.cmp(&b.1) {
+            core::cmp::Ordering::Less => (a, b, true),
+            core::cmp::Ordering::Greater => (b, a, false),
+            core::cmp::Ordering::Equal => continue,
         };
         if y_fp < top.1 || y_fp >= bot.1 {
             continue;
@@ -2542,8 +2547,8 @@ fn scanline_next_span(
         crossings[j] = key;
     }
 
-    let acw = (flags & ccb_flags::ACW) != 0;
-    let accw = (flags & ccb_flags::ACCW) != 0;
+    let allow_clockwise = (flags & ccb_flags::ACW) != 0;
+    let allow_counterclockwise = (flags & ccb_flags::ACCW) != 0;
     let clip_hi = i64::from(clip_x) + 1;
     let min_x_i64 = i64::from(min_x);
 
@@ -2555,9 +2560,11 @@ fn scanline_next_span(
         if left.x_fp >= right.x_fp {
             continue;
         }
-        let span_cw = !left.going_down && right.going_down;
-        let span_ccw = left.going_down && !right.going_down;
-        if !((span_cw && acw) || (span_ccw && accw)) {
+        let clockwise_span = !left.going_down && right.going_down;
+        let counterclockwise_span = left.going_down && !right.going_down;
+        if !((clockwise_span && allow_clockwise)
+            || (counterclockwise_span && allow_counterclockwise))
+        {
             continue;
         }
         let x_lo = ceil_q20(left.x_fp).max(0);

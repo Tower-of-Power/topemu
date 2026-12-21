@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Filtered ARM60 architectural comparisons against the pinned ARM7TDMI vectors.
-//! File layout follows the repository's ARMv4T vector runner. ARMv3 note 14
+//! File layout follows the repository's `ARMv4T` vector runner. `ARMv3` note 14
 //! describes the partition and filters. Cycle timing and ARM60-only behavior
 //! are exercised by the synthetic unit tests.
 

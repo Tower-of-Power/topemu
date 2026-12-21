@@ -6,7 +6,7 @@
 //! `File` mid-CCB and mid-pixel round-trips, `MADAM_CEL_MASTER_ID` observation,
 //! and the ignored Milestone A FZ-1 USA BIOS no-disc boot-screen smoke test.
 //!
-//! All inline ARMv3 big-endian instruction words below were assembled with
+//! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -358,6 +358,7 @@ fn install_vid2_golden_ccb_list(sys: &mut System<Tdo>) {
 #[test]
 fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
     let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
+    super::tests::park_vint_comparators(&mut sys);
     install_vid2_golden_ccb_list(&mut sys);
     install_bypass_vdl(&mut sys, 0x10_2030, false);
 
@@ -621,9 +622,7 @@ fn tie_witness_b_cel_vram_write_vs_cpu_read() {
 
         let mut code = Vec::with_capacity(nops + 3);
         code.push(0xE581_0100); // str r0, [r1, #0x100] ; SPRSTRT
-        for _ in 0..nops {
-            code.push(0xE1A0_0000); // mov r0, r0 (NOP, 2 B-ticks in DRAM)
-        }
+        code.resize(nops + 1, 0xE1A0_0000); // NOP, 2 B-ticks in DRAM.
         code.push(0xE593_7000); // ldr r7, [r3] ; read VRAM 0x0020_0000
         code.push(0xEAFF_FFFE); // b .
         write_dram_words(&mut sys, 0x0400, &code);
@@ -691,6 +690,7 @@ fn tie_witness_b_cel_vram_write_vs_cpu_read() {
 fn tie_witness_c_cel_spr_irq_vs_arm60_fiq_sample() {
     // Discover exact tick `t_irq` where the 1-pixel CEL completes and raises CLIO INT0 bit 9.
     let mut probe = boot_cel_rom(ROM_CEL_SPR_FIQ);
+    super::tests::park_vint_comparators(&mut probe);
     setup_single_pixel_cel(&mut probe, 0x7C00);
     let line = u64::from(probe.tdo_timebase().line());
     let mut inspect = Inspect::trace(CelTrace::default(), TableKind::Exact);
@@ -711,6 +711,7 @@ fn tie_witness_c_cel_spr_irq_vs_arm60_fiq_sample() {
 
     // t-1 (cut at t_irq): before Step 4 raises SPR IRQ -> FIQ not asserted, r5 == 0.
     let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
+    super::tests::park_vint_comparators(&mut sys);
     setup_single_pixel_cel(&mut sys, 0x7C00);
     run_to(&mut sys, t_irq);
     assert!(!sys.tdo_clio().fiq_asserted());
@@ -725,7 +726,7 @@ fn tie_witness_c_cel_spr_irq_vs_arm60_fiq_sample() {
     assert_eq!(sys.tdo_registers().r[5], 0);
 
     // t+1 and onward: next legal ARM60 sample edge accepts FIQ and runs W1C ack.
-    run_to(&mut sys, line);
+    run_to(&mut sys, 2 * line);
     assert_eq!(sys.tdo_registers().r[5], 1);
     assert_eq!(sys.tdo_registers().r[6], 1 << 9);
     assert_eq!(sys.tdo_clio().int0_pending_effective() & (1 << 9), 0);
@@ -1157,6 +1158,7 @@ fn install_cel2_vid2_packed_ccbs(sys: &mut System<Tdo>) {
 fn synthetic_cel2_coded_packed_plut_lrform_golden_through_vid2() {
     // Patch ROM_CEL_SPR_FIQ literal CCOBCTL0 at 0x00A4 to 0x6010_0000 (BIT15=1, BIT0=math, IPNLSB=bit0).
     let mut sys = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6010_0000);
+    super::tests::park_vint_comparators(&mut sys);
     install_cel2_vid2_ccb_list(&mut sys);
     install_bypass_vdl(&mut sys, 0x10_2030, false);
 
@@ -1313,9 +1315,7 @@ fn tie_witness_packed_row_transparent_cost_vs_cpu_vram_read() {
 
         let mut code = Vec::with_capacity(nops + 3);
         code.push(0xE581_0100); // str r0, [r1, #0x100] ; SPRSTRT
-        for _ in 0..nops {
-            code.push(0xE1A0_0000); // nop
-        }
+        code.resize(nops + 1, 0xE1A0_0000); // NOP, 2 B-ticks in DRAM.
         code.push(0xE593_7008); // ldr r7, [r3, #8] ; read VRAM 0x0020_0008 (col 2)
         code.push(0xEAFF_FFFE); // b .
         write_dram_words(&mut sys, 0x0400, &code);
@@ -1382,12 +1382,12 @@ fn tie_witness_packed_row_transparent_cost_vs_cpu_vram_read() {
 fn install_2row_packed_4bpp_ccb(sys: &mut System<Tdo>) {
     // 16-entry PLUT at DRAM 0x0800 (non-zero distinct RGB555 entries 1..=15).
     let mut plut = [0u32; 8];
-    for i in 0..8usize {
+    for (i, pair) in plut.iter_mut().enumerate() {
         let a = u16::try_from(i * 2).unwrap();
         let b = u16::try_from(i * 2 + 1).unwrap();
         let pa = if a == 0 { 0 } else { (a << 10) | (a << 5) | a };
         let pb = (b << 10) | (b << 5) | b;
-        plut[i] = (u32::from(pa) << 16) | u32::from(pb);
+        *pair = (u32::from(pa) << 16) | u32::from(pb);
     }
     write_dram_words(sys, 0x0800, &plut);
 
@@ -1555,7 +1555,7 @@ fn install_cel3_pixc_row0_ccbs(sys: &mut System<Tdo>) {
         (0x7C00 << 16) | 0x532A, // col 0: r0=red,   r1=(20,25,10)
         (0x03E0 << 16) | 0x2A88, // col 1: r0=green, r1=(10,20,8)
         (0x001F << 16) | 0x3FEF, // col 2: r0=blue,  r1=(15,31,15)
-        (0x7FFF << 16) | 0x0000, // col 3: r0=white, r1=black
+        0x7FFF_0000,             // col 3: r0=white, r1=black
         (0x7C00 << 16) | 0x7C00, // col 4: r0=red,   r1=red
         (0x03E0 << 16) | 0x7C00, // col 5: r0=green, r1=red
     ];
@@ -1609,6 +1609,8 @@ fn install_cel3_pixc_row0_ccbs(sys: &mut System<Tdo>) {
 }
 
 fn install_cel3_pixc_row1_ccbs(sys: &mut System<Tdo>) {
+    type CcbRow = (usize, u32, u32, u32, u32, u32, u32, u32);
+
     write_dram_words(sys, 0x1040, &[0x5145_0000, 0]);
     write_dram_words(sys, 0x1050, &[0x6548_0000, 0]);
     write_dram_words(sys, 0x1060, &[0x7C0F_0000, 0]);
@@ -1624,7 +1626,7 @@ fn install_cel3_pixc_row1_ccbs(sys: &mut System<Tdo>) {
     let pre0_16 = (1 << 4) | 6;
     let pre1_1px = 1 << 12;
 
-    let rows: [(usize, u32, u32, u32, u32, u32, u32, u32); 5] = [
+    let rows: [CcbRow; 5] = [
         (0x0280, 0, 0x02C0, 0x1040, 0, 0x1F80_1F80, pre0_16, pre1_1px),
         (
             0x02C0,
@@ -2420,18 +2422,23 @@ fn synthetic_cel4_matrix_perspective_shared_edge_scene_play_vs_exact_vid2_aud1()
     let mut aud_play_sys = make_cel4_matrix_scene(false);
     let end_aud = Time::tdo(20 * u64::from(aud_play_sys.tdo_timebase().cdda_pair()));
     let mut play_pcm = Cel4PcmCollector::default();
-    let mut ap_slot = aud_play_sys.slot();
+    let mut play_audio_slot = aud_play_sys.slot();
     assert_eq!(
-        aud_play_sys.tdo_run_until_audio(&mut Play, end_aud, &mut ap_slot, &mut play_pcm),
+        aud_play_sys.tdo_run_until_audio(&mut Play, end_aud, &mut play_audio_slot, &mut play_pcm),
         RunOutcome::Reached(end_aud)
     );
 
     let mut aud_exact_sys = make_cel4_matrix_scene(false);
     let mut exact_pcm = Cel4PcmCollector::default();
-    let mut ae_slot = aud_exact_sys.slot();
+    let mut exact_audio_slot = aud_exact_sys.slot();
     let mut aud_trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
     assert_eq!(
-        aud_exact_sys.tdo_run_until_audio(&mut aud_trace, end_aud, &mut ae_slot, &mut exact_pcm),
+        aud_exact_sys.tdo_run_until_audio(
+            &mut aud_trace,
+            end_aud,
+            &mut exact_audio_slot,
+            &mut exact_pcm
+        ),
         RunOutcome::Reached(end_aud)
     );
     assert!(!play_pcm.frames.is_empty());
@@ -2492,17 +2499,21 @@ fn tie_witness_matrix_commit_vs_cpu_status_and_output_read() {
             if t_out < t_commit {
                 assert_eq!(out_x, 0xDEAD_BEEF, "pre-commit output unchanged");
             }
-            if t_poll < t_commit {
-                assert_ne!(status & matrix_status::ACTUAL_BUSY, 0, "t-1 busy");
-                saw_before = true;
-            } else if t_poll == t_commit {
-                assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t tie idle");
-                assert_eq!(out_x, 0x0007_0000, "t tie committed output");
-                saw_tie = true;
-            } else {
-                assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t+1 idle");
-                assert_eq!(out_x, 0x0007_0000, "t+1 committed output");
-                saw_after = true;
+            match t_poll.cmp(&t_commit) {
+                core::cmp::Ordering::Less => {
+                    assert_ne!(status & matrix_status::ACTUAL_BUSY, 0, "t-1 busy");
+                    saw_before = true;
+                }
+                core::cmp::Ordering::Equal => {
+                    assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t tie idle");
+                    assert_eq!(out_x, 0x0007_0000, "t tie committed output");
+                    saw_tie = true;
+                }
+                core::cmp::Ordering::Greater => {
+                    assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t+1 idle");
+                    assert_eq!(out_x, 0x0007_0000, "t+1 committed output");
+                    saw_after = true;
+                }
             }
         }
     }

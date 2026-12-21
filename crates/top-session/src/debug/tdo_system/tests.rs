@@ -131,8 +131,8 @@ fn observed_and_unobserved_play_keep_digests_and_savestate_bytes() {
         RunOutcome::Reached(target)
     );
     assert_eq!(state_hash(&mut observed), state_hash(&mut baseline));
-    assert!(positional(&observed) == positional(&baseline));
-    assert!(file_state(&observed) == file_state(&baseline));
+    assert_eq!(positional(&observed), positional(&baseline));
+    assert_eq!(file_state(&observed), file_state(&baseline));
     assert_eq!(
         audio_digest(observed_pcm.first.unwrap(), &observed_pcm.samples),
         audio_digest(baseline_pcm.first.unwrap(), &baseline_pcm.samples),
@@ -224,8 +224,8 @@ fn all_views_preserve_an_exclusive_stopped_cut() {
         command.stamp.tick + system.tdo_timebase().sector_150()
     );
     assert_eq!(capture.obs.cd(&system), cd);
-    assert!(positional(&system) == before);
-    assert!(file_state(&system) == file_before);
+    assert_eq!(positional(&system), before);
+    assert_eq!(file_state(&system), file_before);
     assert_eq!(state_hash(&mut system), digest);
 }
 
@@ -254,7 +254,7 @@ fn inspecting_pbus_while_shifting_keeps_the_next_bit_pending() {
     assert_eq!(view.incoming_bit, 1);
     assert!(view.next_edge.is_some());
     assert_eq!(view.slots[0].latched, view.slots[0].live);
-    assert!(positional(&system) == before);
+    assert_eq!(positional(&system), before);
 }
 
 fn word(bytes: &mut [u8], at: usize, value: u32) {

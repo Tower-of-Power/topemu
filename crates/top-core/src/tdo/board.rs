@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! Panasonic FZ-1 and early FZ-10, GoldStar GDO-101M and Sanyo TRY IMP-21J
+//! Panasonic FZ-1 and early FZ-10, `GoldStar` GDO-101M and Sanyo TRY IMP-21J
 //! are the discrete-chip profiles under study. The GDO-101P association is
 //! open. Later FZ-10 boards, including FZ-10E, use Anvil. The chip numbers above identify documented specimens,
 //! with alternate part markings and revisions discussed in note 10. Board
@@ -143,7 +143,7 @@
 //!    lane readback and side effects remain open (official \[1]\[3]\[5],
 //!    single-source per model \[6]\[7], U-1002).
 //!
-//! 3. **SlowBus and SPORT.** A SlowBus word uses only D7:0, with zeros in
+//! 3. **`SlowBus` and SPORT.** A `SlowBus` word uses only D7:0, with zeros in
 //!    the upper bits per the period specification. The 32 KiB NVRAM indexes
 //!    one byte per word. The second aperture repeats the same bytes
 //!    (official \[1]\[3], consensus \[6]\[7]\[9]). Opera's separate byte
@@ -152,7 +152,7 @@
 //!    word SRAM windows. MAME applies only the low byte mask and models
 //!    slot 0 as RAM and slot 2 as a separate serial/diagnostic peripheral.
 //!    Opera uses a diagnostic read/write path across the upper half of
-//!    the SlowBus word range. SPORT uses the page address and special
+//!    the `SlowBus` word range. SPORT uses the page address and special
 //!    function selection to perform VRAM transfers, latch a fill word or
 //!    fill masked pixels. Opera dispatches writes across 1 MiB and accepts
 //!    source reads in the first 8 KiB. MAME maps 64 KiB for both directions
@@ -462,7 +462,7 @@
 //!     identifies 1048576 bytes. No image was read for this spec.
 //!     The maintainer's six system ROM hashes (and K1/K2) match
 //!     `crates/top-content/src/firmware/tdo.rs`. The two rows marked `†`
-//!     are catalogue-only (absent from the verified local pool). GoldStar's M/P marks remain a provenance
+//!     are catalogue-only (absent from the verified local pool). `GoldStar`'s M/P marks remain a provenance
 //!     ambiguity. JP denotes market, not a different NTSC clock.
 //!
 //!     ```text
@@ -488,7 +488,7 @@
 //!     The community catalogue associates K1 with early Panasonic JP
 //!     boards and K2 with FZ-10JA Anvil. MAME pairs the unresolved early
 //!     JP FZ-10 ROM1 with K2 and uses K1 as a provisional stand-in for
-//!     TRY. Its GoldStar digest is labeled GDO-101M, while the community
+//!     TRY. Its `GoldStar` digest is labeled GDO-101M, while the community
 //!     catalogue labels that digest GDO-101P. Do not equate the two
 //!     physical boards on a shared hash label. Region strap, ASIC
 //!     population and a verified firmware pairing are required to
@@ -496,12 +496,12 @@
 //!     U-1004 and U-1013).
 //!
 //!     Anvil advertises a different revision family and includes CLIO
-//!     encoder control at offset 0x10, sampled SlowBus state at 0x14 and
+//!     encoder control at offset 0x10, sampled `SlowBus` state at 0x14 and
 //!     MADAM feature bits at 0x44. The period headers expose additional
 //!     audio input polarity/sync and CD DMA flags. FZ-10E firmware
 //!     branches into the high ROM window early. The later FZ-10 board
-//!     survey and GoldStar board parts record identify Anvil rev. 4.
-//!     The latter GoldStar specimen is from the GDO-202 family, outside
+//!     survey and `GoldStar` board parts record identify Anvil rev. 4.
+//!     The latter `GoldStar` specimen is from the GDO-202 family, outside
 //!     the GDO-101 rows. TRY has a reported MADAM ID `01022000`.
 //!     These distinctions are insufficient to infer all reset readback
 //!     values or to identify an ASIC from the ROM alone. Pinned Opera
@@ -533,8 +533,8 @@
 //!       components from the verified disc when present. Portfolio
 //!       startup initializes RAM vectors and kernel state, starts the
 //!       operator and filesystem services, mounts the boot volume and
-//!       starts the disc's LaunchMe task under the shell. Disc-dependent
-//!       files include LaunchMe, title assets and the disc's supplied
+//!       starts the disc's `LaunchMe` task under the shell. Disc-dependent
+//!       files include `LaunchMe`, title assets and the disc's supplied
 //!       System modules and drivers. The exact ROM-vs-disc ownership of
 //!       the running modules depends on the BIOS and the disc. Developer
 //!       builds support separate ROM-application and disc boot contexts
@@ -547,7 +547,7 @@
 //!     qualified module inventory for that exact board and firmware.
 //!     D names the ROM kernel (Sherry), operator, filesystem, Event
 //!     Broker and audio folio. All rows use the disc for the application's
-//!     LaunchMe and title content. For A, B and C, the full ROM kernel,
+//!     `LaunchMe` and title content. For A, B and C, the full ROM kernel,
 //!     filesystem, operator and driver sets, and for all rows, the
 //!     exact selection of disc replacements, remain open. The SDK
 //!     documents ROM Red Book playback across retail boards. A period
@@ -559,7 +559,7 @@
 //!
 //! - [U-1000] — Reset overlay boundaries, bank and first-write visibility.
 //! - [U-1001] — Transient DRAM/VRAM decoding and sizing aliases.
-//! - [U-1002] — Subword MMIO and SlowBus lanes, waits and side effects.
+//! - [U-1002] — Subword MMIO and `SlowBus` lanes, waits and side effects.
 //! - [U-1003] — Physical mirrors, SPORT and unclaimed bus/abort behavior.
 //! - [U-1004] — ROM2 population, absent-bank readback and Anvil alias.
 //! - [U-1005] — Oscillator/divider inventory and phase by model and region.
@@ -583,7 +583,7 @@
 //!    block explanation, Anvil pin functions and oscillator parts. Official.
 //! 3. The 3DO Company, [Opera Hardware Specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf),
 //!    surviving scan with 1993-11-16 footer. Printed pp. 15–16 (clocks),
-//!    20–24 (decode), 30–31 (SlowBus), 69–74 (FIQ/timers/audio),
+//!    20–24 (decode), 30–31 (`SlowBus`), 69–74 (FIQ/timers/audio),
 //!    97–104 (peripherals and expansion), 110–116 (reset/watchdog).
 //!    Official design intent with unfinished and preproduction details.
 //! 4. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
@@ -632,15 +632,15 @@
 //! 11. The Visual Archive, [FZ-10 board survey](https://archive3do.com/retail-panasonic-fz-10/)
 //!     and [TRY board survey](https://archive3do.com/sanyo-try-imp-21j-2/),
 //!     3DO Development Repo [Anvil NTSC/PAL Region Mod](https://3dodev.com/documentation/hardware_mods/anvil_ntsc_pal_conversion)
-//!     and RetroTechCollection [TRY revision notes](https://retrotechwiki.com/Sanyo_IMP-21J_TRY_3DO).
+//!     and `RetroTechCollection` [TRY revision notes](https://retrotechwiki.com/Sanyo_IMP-21J_TRY_3DO).
 //!     Single-source board observations for the named specimens.
 //! 12. The 3DO Company, Portfolio SDK, [Audio Hardware](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/mgsfldr/mpgfldr/audio_hardware),
 //!     [Audio Software](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/mgsfldr/mpgfldr/audio_software),
 //!     [Starting and Ending Tasks](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/pgsfldr/spg/starting_and_ending_tasks)
 //!     [CD-ROM Mastering Guide](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/smmfldr/cdmfldr/cd_rom_mastering_guide)
-//!    and [File System Interface](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs.backup/ppgfldr/pgsfldr/spg/11spg001.html).
+//!     and [File System Interface](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs.backup/ppgfldr/pgsfldr/spg/11spg001.html).
 //!     Official software-visible behavior.
-//! 13. TopEmu [#451], `crates/top-time/src/lib.rs:412–417,941–1112` and
+//! 13. `TopEmu` [#451], `crates/top-time/src/lib.rs:412–417,941–1112` and
 //!     `crates/top-bus/src/av.rs:90–119,193–205,311–360`. Clock and
 //!     output range constraints. [Epic #422](https://github.com/Tower-of-Power/topemu/issues/422)
 //!     supplies D1 (reference hierarchy) and D13 (hardware availability)

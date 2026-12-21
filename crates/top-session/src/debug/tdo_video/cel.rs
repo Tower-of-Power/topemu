@@ -123,11 +123,19 @@ impl CelShadow {
     fn unpack_geom(&self) -> ([i32; 2], [i32; 2], [i32; 2], [i32; 2]) {
         let (xpos, ypos) = unpack_q16_pair(self.cel_geom[0], self.cel_geom[1]);
         let (vdx, vdy) = unpack_q16_pair(self.cel_geom[2], self.cel_geom[3]);
-        let hdx = bits_to_i32(self.cel_geom[4]);
-        let hdy = bits_to_i32(self.cel_geom[5]);
-        let hddx = bits_to_i32(self.cel_geom[6]);
-        let hddy = bits_to_i32(self.cel_geom[7]);
-        ([xpos, ypos], [hdx, hdy], [vdx, vdy], [hddx, hddy])
+        let [hdx, hdy, perspective_x, perspective_y] = [
+            self.cel_geom[4],
+            self.cel_geom[5],
+            self.cel_geom[6],
+            self.cel_geom[7],
+        ]
+        .map(bits_to_i32);
+        (
+            [xpos, ypos],
+            [hdx, hdy],
+            [vdx, vdy],
+            [perspective_x, perspective_y],
+        )
     }
 }
 
@@ -196,7 +204,8 @@ impl CelCapture {
             return;
         }
         let index = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
-        let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [hddx, hddy]) = self.shadow.unpack_geom();
+        let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [perspective_x, perspective_y]) =
+            self.shadow.unpack_geom();
         let (clip_x, clip_y) = self.shadow.clip_bounds();
         self.entries.push(TdoCelEntry {
             index,
@@ -219,8 +228,8 @@ impl CelCapture {
             hdy,
             vdx,
             vdy,
-            hddx,
-            hddy,
+            hddx: perspective_x,
+            hddy: perspective_y,
             cel_ctl0: self.shadow.cel_ctl0,
             write_base: self.shadow.write_base(),
             write_width: self.shadow.write_width(),
@@ -428,7 +437,8 @@ pub(super) fn walk_passive_ccbs(system: &System<Tdo>) -> (Vec<TdoCelEntry>, u32)
             break;
         };
         let flags = words[0].1;
-        let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [hddx, hddy]) = shadow.unpack_geom();
+        let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [perspective_x, perspective_y]) =
+            shadow.unpack_geom();
         let (clip_x, clip_y) = shadow.clip_bounds();
         let mut entry = TdoCelEntry {
             index: u32::try_from(entries.len()).unwrap_or(u32::MAX),
@@ -451,8 +461,8 @@ pub(super) fn walk_passive_ccbs(system: &System<Tdo>) -> (Vec<TdoCelEntry>, u32)
             hdy,
             vdx,
             vdy,
-            hddx,
-            hddy,
+            hddx: perspective_x,
+            hddy: perspective_y,
             cel_ctl0: shadow.cel_ctl0,
             write_base: shadow.write_base(),
             write_width: shadow.write_width(),
@@ -635,7 +645,8 @@ fn apply_fetched_words(entry: &mut TdoCelEntry, shadow: &mut CelShadow, words: &
         &mut pos,
     );
 
-    let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [hddx, hddy]) = shadow.unpack_geom();
+    let ([xpos, ypos], [hdx, hdy], [vdx, vdy], [perspective_x, perspective_y]) =
+        shadow.unpack_geom();
     entry.flags = flags;
     entry.raw_next_ptr = raw_next;
     entry.next_ptr = next_ptr;
@@ -654,8 +665,8 @@ fn apply_fetched_words(entry: &mut TdoCelEntry, shadow: &mut CelShadow, words: &
     entry.hdy = hdy;
     entry.vdx = vdx;
     entry.vdy = vdy;
-    entry.hddx = hddx;
-    entry.hddy = hddy;
+    entry.hddx = perspective_x;
+    entry.hddy = perspective_y;
 }
 
 fn apply_optional_ccb_words(
@@ -760,13 +771,13 @@ fn compute_quad_corners(entry: &TdoCelEntry, width: u16, height: u16) -> [[i32; 
     let hdy = i64::from(entry.hdy);
     let vdx = i64::from(entry.vdx) << 4;
     let vdy = i64::from(entry.vdy) << 4;
-    let hddx = i64::from(entry.hddx);
-    let hddy = i64::from(entry.hddy);
+    let perspective_x = i64::from(entry.hddx);
+    let perspective_y = i64::from(entry.hddy);
 
     let bottom_origin_x = ox.saturating_add(h.saturating_mul(vdx));
     let bottom_origin_y = oy.saturating_add(h.saturating_mul(vdy));
-    let bottom_step_x = hdx.saturating_add(h.saturating_mul(hddx));
-    let bottom_step_y = hdy.saturating_add(h.saturating_mul(hddy));
+    let bottom_step_x = hdx.saturating_add(h.saturating_mul(perspective_x));
+    let bottom_step_y = hdy.saturating_add(h.saturating_mul(perspective_y));
 
     let corners = [
         (ox, oy),

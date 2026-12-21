@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Side-effect-free ARMv3 disassembly using the execution decoder.
+//! Side-effect-free `ARMv3` disassembly using the execution decoder.
 
 use ::core::fmt;
 
 use super::{Armv3Class, class_of};
 
-/// An ARMv3 instruction and its logical byte address.
+/// An `ARMv3` instruction and its logical byte address.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArmInstruction {
     pub opcode: u32,

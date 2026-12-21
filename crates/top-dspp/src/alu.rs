@@ -153,7 +153,7 @@ fn alu(asel: u16, a: i32, b: i32) -> (i32, u8) {
         (!(MIN..=MAX).contains(&full), V),
         (carry, C),
         (y >> 4 == 0, Z),
-        (y & 15 == 0, X),
+        (y.trailing_zeros() >= 4, X),
     ] {
         if set {
             flags |= flag;
@@ -193,29 +193,33 @@ pub(crate) fn branch(word: u16, flags: u8) -> bool {
     let mode = (word >> 13) & 3;
     let select = word & 0x1000 != 0;
     let mask = (word >> 10) & 3;
-    let n = flags & N != 0;
-    let v = flags & V != 0;
-    let c = flags & C != 0;
-    let z = flags & Z != 0;
-    let x = flags & X != 0;
+    let negative = flags & N != 0;
+    let overflow = flags & V != 0;
+    let carry = flags & C != 0;
+    let zero = flags & Z != 0;
+    let guard_zero = flags & X != 0;
     match mode {
         // Really_Dcare suppresses Md12_Success for mask zero. The two
         // Super_Duper terms can succeed only in mode 01.
-        1 | 2 if mask == 0 => mode == 1 && ((z && x) != select),
+        1 | 2 if mask == 0 => mode == 1 && ((zero && guard_zero) != select),
         1 | 2 => {
-            let (high, low) = if select { (c, z) } else { (n, v) };
+            let (high, low) = if select {
+                (carry, zero)
+            } else {
+                (negative, overflow)
+            };
             let polarity = mode == 1;
             (mask & 2 == 0 || high == polarity) && (mask & 1 == 0 || low == polarity)
         }
         3 if !select => {
-            let success = (n ^ v) || (mask & 1 != 0 && z);
+            let success = (negative ^ overflow) || (mask & 1 != 0 && zero);
             success ^ (mask & 2 != 0)
         }
         3 => match mask {
-            0 => c && !z,
-            1 => !c || z,
-            2 => x,
-            _ => !x,
+            0 => carry && !zero,
+            1 => !carry || zero,
+            2 => guard_zero,
+            _ => !guard_zero,
         },
         _ => false,
     }

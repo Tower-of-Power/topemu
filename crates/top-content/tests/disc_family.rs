@@ -244,7 +244,7 @@ fn raw_cue_with_a_virtual_pregap_uses_track_ones_program() {
     let mut sectors = boot_volume();
     sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
     let mut raw = vec![0; 2352 * sectors.len()];
-    for (frame, user) in raw.chunks_exact_mut(2352).zip(sectors) {
+    for (frame, user) in raw.chunks_mut(2352).zip(sectors) {
         frame[16..2064].copy_from_slice(&user);
     }
     std::fs::write(&bin, raw).unwrap();
@@ -293,7 +293,7 @@ fn identifies_valid_3do_opera_volume_with_scan_open_and_raw_cue_parity() {
     let cue = dir.path().join("opera.cue");
     let bin = dir.path().join("opera.bin");
     let mut raw = vec![0u8; 2352 * sectors.len()];
-    for (frame, user) in raw.chunks_exact_mut(2352).zip(&sectors) {
+    for (frame, user) in raw.chunks_mut(2352).zip(&sectors) {
         frame[16..2064].copy_from_slice(user);
     }
     std::fs::write(&bin, raw).unwrap();

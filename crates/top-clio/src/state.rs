@@ -69,7 +69,7 @@ impl ClioStandard {
         }
     }
 
-    /// Baseline HBlank dot offset before active pixels when `HDELAY == 0`.
+    /// Baseline `HBlank` dot offset before active pixels when `HDELAY == 0`.
     #[must_use]
     pub const fn base_h_start(self) -> u16 {
         match self {

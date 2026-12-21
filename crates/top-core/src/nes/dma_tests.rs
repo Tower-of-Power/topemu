@@ -770,6 +770,7 @@ fn pal_rp2a07_logical_sync_gating_and_dma_get_controller_suppression() {
         expansion: [0; 2],
         profile: NesConsoleProfile::PalNes,
         is_put: false, // GET cycle
+        at: 20 * PAL_CPU,
         m2_cycle: 20,
         wram: &pal_sys.machine.sys.wram,
         ppu: &mut pal_sys.machine.sys.ppu,

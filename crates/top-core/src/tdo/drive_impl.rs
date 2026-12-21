@@ -837,10 +837,10 @@ impl MeiDrive {
     /// Deadline of the next scheduled host tray event, if any (ADR-0026 step 1).
     #[must_use]
     pub const fn next_tray_event(&self) -> Option<u64> {
-        if self.state.pending_tray_op != TRAY_OP_NONE {
-            Some(self.state.pending_tray_at)
-        } else {
+        if self.state.pending_tray_op == TRAY_OP_NONE {
             None
+        } else {
+            Some(self.state.pending_tray_at)
         }
     }
 
@@ -871,10 +871,10 @@ impl MeiDrive {
             earliest = Some(self.state.reply_ready_at);
         }
         if self.state.read_active && !self.state.read_stalled && self.state.read_remaining > 0 {
-            earliest = min_opt(earliest, self.state.next_sector_at);
+            earliest = Some(min_deadline(earliest, self.state.next_sector_at));
         }
         if matches!(self.state.motion, DriveMotion::Playing) {
-            earliest = min_opt(earliest, self.state.play_next_sector_at);
+            earliest = Some(min_deadline(earliest, self.state.play_next_sector_at));
         }
         earliest
     }
@@ -1776,9 +1776,9 @@ impl MeiDrive {
     }
 }
 
-const fn min_opt(current: Option<u64>, candidate: u64) -> Option<u64> {
+const fn min_deadline(current: Option<u64>, candidate: u64) -> u64 {
     match current {
-        Some(existing) if existing <= candidate => Some(existing),
-        Some(_) | None => Some(candidate),
+        Some(existing) if existing <= candidate => existing,
+        Some(_) | None => candidate,
     }
 }

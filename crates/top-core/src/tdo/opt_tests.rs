@@ -3,7 +3,7 @@
 //! ADR-0026 ARM60 clock multipliers, Fast CEL timing, identity separation,
 //! mid-transfer/mid-CEL savestate round-trips, and `t-1`/`t`/`t+1` tie witnesses.
 //!
-//! All inline ARMv3 big-endian instruction words below were assembled with
+//! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -354,6 +354,7 @@ fn send_mei_cmd(drive: &mut MeiDrive, cmd: [u8; 7], timing: DriveTiming) {
 #[derive(Default)]
 struct CycleTrace {
     cycles: Vec<(u8, Event)>,
+    cel_end_at: Option<u64>,
 }
 
 impl Observer for CycleTrace {
@@ -364,7 +365,14 @@ impl Observer for CycleTrace {
         self.cycles.push((master, *event));
     }
 
-    fn apply(&mut self, _resource: u16, _event: &Apply) {}
+    fn apply(&mut self, _resource: u16, event: &Apply) {
+        if event.source == top_bus::SourceId::Master(MADAM_CEL_MASTER_ID)
+            && event.class == top_bus::Class::Sample
+            && event.written & cel_status::SPREND != 0
+        {
+            self.cel_end_at = Some(event.at.edge);
+        }
+    }
 
     fn probe(&mut self, _event: &ProbeEvent, _resumed: bool) -> Flow<Self::Reason> {
         Flow::Continue
@@ -372,14 +380,16 @@ impl Observer for CycleTrace {
 }
 
 impl Rewind for CycleTrace {
-    type Mark = usize;
+    type Mark = (usize, Option<u64>);
 
     fn mark(&mut self) -> Self::Mark {
-        self.cycles.len()
+        (self.cycles.len(), self.cel_end_at)
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
-        self.cycles.truncate(*mark);
+        let (cycles, cel_end_at) = *mark;
+        self.cycles.truncate(cycles);
+        self.cel_end_at = cel_end_at;
     }
 }
 
@@ -924,7 +934,6 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
     let disc = make_mixed_disc(6, 2);
     let expected_s1_b0 = synthetic_data_sector(1).raw[16];
     let tb = TdoTimebase::new(TdoStandard::Ntsc);
-    let bus_period = u64::from(tb.dspp());
     let line = u64::from(tb.line());
     let fast_cfg = TdoConfig::stock(TdoProfile::Fz1Usa).with_cd_speed(TdoCdSpeed::Fast4x);
     let fw = TdoFirmware::synthetic(build_rom(ROM_FAST_CD_PIO_TIE), None).unwrap();
@@ -932,23 +941,7 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
     let mut probe =
         System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
             .unwrap();
-    let mut s0_done_cut = 0u64;
-    for _ in 0..120 {
-        s0_done_cut += line;
-        run_to(&mut probe, s0_done_cut);
-        let drive = probe.tdo_drive();
-        if drive.state().read_remaining == 1 && drive.peek_data_len() <= 128 {
-            break;
-        }
-    }
-    for _ in 0..10_000 {
-        if probe.tdo_registers().r[5] == 1 {
-            break;
-        }
-        s0_done_cut += bus_period;
-        run_to(&mut probe, s0_done_cut);
-    }
-    assert_eq!(probe.tdo_registers().r[5], 1);
+    let s0_done_cut = super::drive_tests::drain_first_pio_sector(&mut probe);
 
     let mut trace = Inspect::trace(CycleTrace::default(), TableKind::Exact);
     let mut probe_slot = probe.slot();
@@ -971,12 +964,13 @@ fn fast_cd_tie_witness_t_minus_1_t_t_plus_1() {
             _ => None,
         })
         .expect("tied RD_POL strobe observed under Fast4x");
-    let final_cut = t_poll + 200_000;
+    let final_cut = t_poll + 2 * line;
 
     for (pub_at, expect_valid) in [(t_poll - 1, true), (t_poll, true), (t_poll + 1, false)] {
         let mut run_sys =
             System::<Tdo>::tdo_power_on_with_disc(fast_cfg, fw.clone(), disc.clone(), INSTANCE)
                 .unwrap();
+        super::drive_tests::defer_second_pio_sector(&mut run_sys);
         run_to(&mut run_sys, s0_done_cut);
         let mut st = *run_sys.tdo_drive().state();
         st.next_sector_at = pub_at;
@@ -1071,20 +1065,29 @@ fn fast_cel_latency_reduction_pixel_equivalence_and_round_trips() {
     install_blended_32x2_ccb(&mut exact);
     install_blended_32x2_ccb(&mut fast);
 
-    let end_cut = 12_000_000u64;
-    run_to(&mut exact, end_cut);
-    run_to(&mut fast, end_cut);
+    let end_cut = 4 * u64::from(exact.tdo_timebase().line());
+    let run_to_cel_end = |sys: &mut System<Tdo>| {
+        let mut inspect = Inspect::trace(CycleTrace::default(), TableKind::Exact);
+        let mut slot = sys.slot();
+        let target = Time::tdo(end_cut);
+        assert_eq!(
+            sys.run_until(&mut inspect, target, &mut slot),
+            RunOutcome::Reached(target)
+        );
+        inspect.obs.cel_end_at.expect("CEL completed")
+    };
+    let exact_end = run_to_cel_end(&mut exact);
+    let fast_end = run_to_cel_end(&mut fast);
 
     assert_eq!(exact.tdo_registers().r[8], 0x55);
     assert_eq!(fast.tdo_registers().r[8], 0x55);
     assert_ne!(exact.tdo_registers().r[9] & cel_status::SPREND, 0);
     assert_ne!(fast.tdo_registers().r[9] & cel_status::SPREND, 0);
-    // Guest observes strictly fewer SPRON busy polls under Fast CEL.
+    // Shared-bus contention can allow the same number of ARM polls even
+    // when the CEL completes earlier. Compare the observed completion edges.
     assert!(
-        fast.tdo_registers().r[6] < exact.tdo_registers().r[6],
-        "expected Fast CEL poll count ({}) < Exact ({})",
-        fast.tdo_registers().r[6],
-        exact.tdo_registers().r[6]
+        fast_end < exact_end,
+        "Fast CEL {fast_end}, Exact CEL {exact_end}"
     );
     // Final rendered VRAM is byte-for-byte identical.
     assert_eq!(exact.tdo_vram(), fast.tdo_vram());
@@ -1096,9 +1099,14 @@ fn fast_cel_latency_reduction_pixel_equivalence_and_round_trips() {
     install_blended_32x2_ccb(&mut mid_sys);
     let bus_period = u64::from(mid_sys.tdo_timebase().dspp());
     let mut cut = 0u64;
-    for _ in 0..400 {
+    let mut search_slot = mid_sys.slot();
+    while cut < end_cut {
         cut += bus_period;
-        run_to(&mut mid_sys, cut);
+        let target = Time::tdo(cut);
+        assert_eq!(
+            mid_sys.run_until(&mut crate::Play, target, &mut search_slot),
+            RunOutcome::Reached(target)
+        );
         if mid_sys.tdo_peek_cel_state().phase == CelPhase::ScanPixel
             && mid_sys.tdo_peek_cel_state().active_effect.is_some()
         {

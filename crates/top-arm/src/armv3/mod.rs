@@ -9,7 +9,7 @@
 //!   - Panasonic REAL FZ-1 (`DA86C06020XV`, discrete MADAM `MN7A020UDA` + CLIO, NTSC and PAL)
 //!     \[5]\[6].
 //!   - Panasonic REAL FZ-10 (`DA86C06020XV`, integrated ANVIL ASIC, NTSC and PAL) \[7].
-//!   - GoldStar GDO-101M / GDO-202M (`P60ARMCP`, MADAM + CLIO / ANVIL) \[9].
+//!   - `GoldStar` GDO-101M / GDO-202M (`P60ARMCP`, MADAM + CLIO / ANVIL) \[9].
 //!   - Sanyo TRY IMP-21J and Creative 3DO Blaster (ARM60 at 12.5 MHz, same Opera architecture)
 //!     \[3]\[9].
 //! - **SNES ST018** (*Hayazashi Nidan Morita Shogi 2*, epic #353): uses an `ARMv3`-class core
@@ -56,7 +56,7 @@
 //! switches exposed, fixed `opera_random_seed` required for any trace) and MAME at pinned
 //! commit `043dda967f580d5d926124c2f866b9e5ce46f663` \[9]\[10]. No source code, comments,
 //! identifiers, tables, ROM bytes, or BIOS dumps were copied. **The author of this
-//! specification will NOT implement this component** (`top-arm` ARMv3 / I-ARM60 #582 must be
+//! specification will NOT implement this component** (`top-arm` `ARMv3` / I-ARM60 #582 must be
 //! implemented by a separate agent working solely from this header, `armv4t.rs`, and tests).
 //!
 //! # Register / port map
@@ -319,7 +319,7 @@
 //!    - *Divergences*: Opera masks CPSR/SPSR writes to `0xF000_00DF`, forces bit 4 = `1`
 //!      (`0x10`) in `CPSR` (disallowing 26-bit modes), and accesses an unused `SPSR[0]` slot if
 //!      User mode executes `MRS`/`MSR` on `SPSR` \[8] (`opera_arm.c:695-715, 1278-1293`). MAME
-//!      implements all four ARMv4 field-mask bits `19:16` (`f/s/x/c`), writes bit 27 (`Q`) on
+//!      implements all four `ARMv4` field-mask bits `19:16` (`f/s/x/c`), writes bit 27 (`Q`) on
 //!      `f` (flagged as a TODO in MAME), returns `CPSR` on User-mode `MRS SPSR`, ignores
 //!      User-mode `MSR SPSR`, and permits `MSR CPSR_c` to clear `M[4]` into a 26-bit mode \[10]
 //!      (`arm7ops.cpp:976-1046`). See U-1017 and U-1022.
@@ -389,8 +389,8 @@
 //!    - Normal reads of `R15` (data processing without register shift, `B`/`BL`, `LDR`/`STR`
 //!      base, `LDC`/`STC` base) see `instruction_address + 8` \[1] (official, §4.3, §4.4.5,
 //!      §4.7.4, §4.12.4).
-//!    - Data processing with a **register-specified shift** reads `R15` as `instruction_address
-//!      + 12` because the shift-latch cycle advances prefetch \[1] (official, §4.4.5 p.28).
+//!    - Data processing with a **register-specified shift** reads `R15` as
+//!      `instruction_address + 12` because the shift-latch cycle advances prefetch \[1] (official, §4.4.5 p.28).
 //!    - **`STR R15`**, **`STM {..., R15}`**, and **`MCR` with `Rd = R15`** officially store
 //!      **`instruction_address + 12`** on ARM60 (not implementation-defined as in `ARMv4T`) \[1]
 //!      (official, §4.7.4 p.38, §4.8.1 p.41, §4.13.3 p.58).
@@ -414,7 +414,7 @@
 //!      `PROG32 = 1`.
 //!    - On Panasonic FZ-1 \[6] and FZ-10 \[7] schematics, `PROG32`, `DATA32`, `BIGEND`,
 //!      `LATEABT`, `nWAIT`, `nIRQ`, `ALE`, and `ABE` are all hard-wired HIGH (`+5V`), and JTAG
-//!      inputs (`TCK`, `TMS`, `nTRST`, `TDI`) are tied LOW (`GND`) (official). GoldStar
+//!      inputs (`TCK`, `TMS`, `nTRST`, `TDI`) are tied LOW (`GND`) (official). `GoldStar`
 //!      GDO-101M/202M, Sanyo TRY IMP-21J, and Creative 3DO Blaster follow the same Opera
 //!      architecture (`PROG32 = DATA32 = BIGEND = 1`, `LATEABT = 1` inferred; see U-1019).
 //!      Notice FZ-10 routes `A[25:0]` and `A[31]` to ANVIL while leaving `A[30:26]` unconnected
@@ -423,7 +423,7 @@
 //!
 //! 10. **Exceptions, priorities, `LATEABT = 1`, and 3DO soft reset.**
 //!     - Priority order (highest first): **Reset > Data Abort (or 26-bit Address Exception) > FIQ
-//!       > IRQ > Prefetch Abort > Undefined / SWI** (mutually exclusive) \[1] (official, §3.4.7
+//!       \> IRQ > Prefetch Abort > Undefined / SWI** (mutually exclusive) \[1] (official, §3.4.7
 //!       p.16). If Data Abort and an enabled FIQ coincide, ARM60 enters Data Abort first and
 //!       immediately vectors to FIQ so the fault is not lost \[1] (official, §3.4.7 p.16).
 //!     - **Prefetch Abort** marks the prefetched word invalid and traps only if that instruction
@@ -452,7 +452,7 @@
 //!       single-source Opera; tracked in U-1021).
 //!     - **Rejected Opera hack**: Opera skips execution whenever opcode `0xE510_1810`
 //!       (`LDR R1, [R0, #-0x810]`) is encountered with `CPSR == 0x8000_0093` \[8]
-//!       (`opera_arm.c:1671-1672`). That is a legacy FreeDO workaround for unmodelled aborts and
+//!       (`opera_arm.c:1671-1672`). That is a legacy `FreeDO` workaround for unmodelled aborts and
 //!       is **not** part of the ARM60 contract.
 //!
 //! 11. **Unaligned accesses in big-endian mode (CPU rotation vs MADAM `BWACC`).**
@@ -466,6 +466,7 @@
 //!       - `A[1:0] = 01`: `ROR 8`  -> `[B3, B0, B1, B2]` (`B1` in `15:8`)
 //!       - `A[1:0] = 10`: `ROR 16` -> `[B2, B3, B0, B1]` (`B2` in `31:24`, halfword `B2:B3` in `31:16`)
 //!       - `A[1:0] = 11`: `ROR 24` -> `[B1, B2, B3, B0]` (`B3` in `15:8`)
+//!
 //!       Word `STR`, `LDM`, and `STM` do **not** rotate data (`Rd[31]` always maps to `D[31]`)
 //!       \[1] (official, §4.7.3 p.38, §4.8.3 p.42).
 //!     - **3DO MADAM divergence (`BWACC`)**: The 1993 Opera Hardware Specification forbids
@@ -528,7 +529,7 @@
 //!          extracts the lane selected by `lanes_be` (`(word >> (8 * (3 - (addr & 3)))) & 0xFF`)
 //!          \[1] (official, §5.2 p.66). Byte writes to MADAM/CLIO registers are illegal (trigger
 //!          `BITE` abort per \[3] §2.4.1 p.27; see U-1019).
-//!       6. **SlowBus / NVRAM (`0x0310_0000..=0x031F_FFFF`)**: Wired to the 8-bit low lane
+//!       6. **`SlowBus` / NVRAM (`0x0310_0000..=0x031F_FFFF`)**: Wired to the 8-bit low lane
 //!          `D[7:0]` (lane 0 in D-index numbering here — the same physical wire as big-endian
 //!          byte lane 3, `A[1:0] = 11`, in byte-offset numbering in `tdo::pbus`). Word reads
 //!          return the byte in bits `7:0` with bits `31:8` zeroed \[3] (official, §2.3.1 p.21);
@@ -585,12 +586,12 @@
 //! - U-1015: Exact `CPSR.C` flag value left by `MULS` and `MLAS` on ARM60 2-bit Booth silicon.
 //! - U-1016: Whether retail MADAM (RED/GREEN) and ANVIL silicon assert `ABORT` (`BWACC`,
 //!   `AbortBits` bit 12) on unaligned word accesses or allow ARM60 big-endian `LDR` rotation.
-//! - U-1017: ARM60 silicon behaviour on unallocated `000`-space / ARMv4 encodings (multiply
+//! - U-1017: ARM60 silicon behaviour on unallocated `000`-space / `ARMv4` encodings (multiply
 //!   holes, `BX`, `System` mode), empty `LDM`/`STM` lists, `MLA` with `Rd == Rm`, User-mode
 //!   `SPSR` and `TEQP`, and `MSR` `s`/`x` field bits.
 //! - U-1018: Undefined instruction / absent-coprocessor trap cycle count (`2S + 1N + 1I` in
 //!   datasheet Table 21 vs `2S + 1N` in Table 23 and Opera).
-//! - U-1019: `LATEABT` pin strapping on non-Panasonic 3DO boards (GoldStar, Sanyo, Creative)
+//! - U-1019: `LATEABT` pin strapping on non-Panasonic 3DO boards (`GoldStar`, Sanyo, Creative)
 //!   and MADAM `BITE` byte-write-to-hardware abort enforcement.
 //! - U-1020: Exact `M25M` tick lengths of MADAM/ANVIL-stretched `N`, `S`, `I`, and `SWP`
 //!   cycles, merged `I-S` optimization, odd-tick phase alignment, and `nFIQ` synchroniser edges.

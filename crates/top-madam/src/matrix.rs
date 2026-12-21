@@ -171,7 +171,7 @@ impl MadamState {
                     && self.matrix_pending_status == 0
                     && self.matrix_pending_out_mask == 0
                     && self.matrix_pending_ext_mask == 0
-                    && (self.matrix_status & 0x03) == 0
+                    && self.matrix_status.trailing_zeros() >= 2
             }
             MatrixPhase::Running => {
                 self.matrix_early_at != u64::MAX
@@ -486,9 +486,11 @@ fn eval_mac_3x3_nz(
         s
     };
     let scale_q16 = i32_from_bits(scale_bits);
-    let (sx, sx_ovf) = narrow_signed_q16((i128::from(x_q16) * i128::from(scale_q16)) >> 16, bignum);
-    let (sy, sy_ovf) = narrow_signed_q16((i128::from(y_q16) * i128::from(scale_q16)) >> 16, bignum);
-    overflow |= sx_ovf || sy_ovf;
+    let (sx, x_overflow) =
+        narrow_signed_q16((i128::from(x_q16) * i128::from(scale_q16)) >> 16, bignum);
+    let (sy, y_overflow) =
+        narrow_signed_q16((i128::from(y_q16) * i128::from(scale_q16)) >> 16, bignum);
+    overflow |= x_overflow || y_overflow;
 
     MatrixOpResult {
         out_mask: 0x07,
@@ -624,9 +626,9 @@ fn eval_ccb_conv_prediv(vec_in: [u32; 4], ext_in: [u32; 4], bignum: bool) -> Mat
     let horiz_y = narrow((i128::from(top_y) * i128::from(inv_w)) >> 12);
     let vert_x = narrow((i128::from(left_x) * i128::from(inv_h)) >> 16);
     let vert_y = narrow((i128::from(left_y) * i128::from(inv_h)) >> 16);
-    let inv_wh = i128::from(inv_w) * i128::from(inv_h);
-    let persp_x = narrow((i128::from(diff_x) * inv_wh) >> 28);
-    let persp_y = narrow((i128::from(diff_y) * inv_wh) >> 28);
+    let inverse_area = i128::from(inv_w) * i128::from(inv_h);
+    let persp_x = narrow((i128::from(diff_x) * inverse_area) >> 28);
+    let persp_y = narrow((i128::from(diff_y) * inverse_area) >> 28);
 
     MatrixOpResult {
         out_mask: 0x0F,
@@ -752,7 +754,7 @@ fn narrow_signed_q16(q16: i128, bignum: bool) -> (u32, bool) {
             (low_u32_i128(q16), false)
         }
     } else {
-        let overflow = q16 > I32_MAX_I128 || q16 < I32_MIN_I128;
+        let overflow = !(I32_MIN_I128..=I32_MAX_I128).contains(&q16);
         (low_u32_i128(q16), overflow)
     }
 }

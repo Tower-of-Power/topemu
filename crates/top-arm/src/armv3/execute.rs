@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ARM60 instruction execution (ARMv3 notes 1–11).
+//! ARM60 instruction execution (`ARMv3` notes 1–11).
 //!
 //! Dispatch follows the instruction's pipeline advance. A register-controlled
 //! shift adds its latch cycle before the advance. Multi-beat data operations
@@ -432,7 +432,7 @@ impl Arm60 {
             }
             Transfer::SwapWrite => self.internal(1),
             Transfer::BlockFirst | Transfer::BlockRest => {
-                self.finish_block_beat(bus, value, fault, commit)
+                self.finish_block_beat(bus, value, fault, commit);
             }
         }
     }

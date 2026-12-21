@@ -162,7 +162,7 @@ fn emit_cels(arm: &mut Vec<u32>) {
     emit_store(arm, MADAM + 0x0100, 1);
 }
 
-/// Builds a deterministic synthetic ARMv3 big-endian ROM exercising SPORT,
+/// Builds a deterministic synthetic `ARMv3` big-endian ROM exercising SPORT,
 /// a 2-entry VDL display list, and a 2-CCB overlapping CEL chain.
 fn synthetic_video_system() -> System<Tdo> {
     let mut arm: Vec<u32> = vec![
@@ -258,14 +258,14 @@ fn observing_and_snapshotting_preserves_canonical_video_audio_and_state() {
             .unwrap();
     }
 
-    let (observer, obs_digest) = run_two_fields_observed(&mut observed);
+    let (capture, obs_digest) = run_two_fields_observed(&mut observed);
     assert_eq!(obs_digest, base_digest);
     let baseline_pos = positional(&baseline);
     assert_eq!(positional(&observed), baseline_pos);
 
     // Repeated snapshots (both observed and pure passive) leave System<Tdo> untouched.
-    let snap_a = observer.snapshot(&observed);
-    let snap_b = observer.snapshot(&observed);
+    let snap_a = capture.snapshot(&observed);
+    let snap_b = capture.snapshot(&observed);
     assert_eq!(snap_a, snap_b);
     let passive_a = tdo_video_view(&observed);
     let passive_b = tdo_video_view(&observed);

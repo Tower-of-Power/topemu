@@ -3,7 +3,7 @@
 //!
 //! # Used in
 //!
-//! 3DO Interactive Multiplayer discs on Panasonic FZ-1/FZ-10, GoldStar and
+//! 3DO Interactive Multiplayer discs on Panasonic FZ-1/FZ-10, `GoldStar` and
 //! Sanyo TRY, including Anvil revisions. The host disc-family probe (#674)
 //! and sector debugger (#895) consume the same parsed geometry.
 //!
@@ -120,7 +120,7 @@
 //!    Treat identities and type tags as metadata. Interpret the type field
 //!    as a BE32 or display its four bytes in stored order, as supported by
 //!    the Portfolio layout code and type constants. The survey describes
-//!    a little-endian FourCC conversion for its own reader. \[1]\[2]\[3]\[7]
+//!    a little-endian `FourCC` conversion for its own reader. \[1]\[2]\[3]\[7]
 //!
 //! 3. **Directory walk** (`official (vendor source)`). Use the first
 //!    entry offset for each block and step by the fixed part plus the
@@ -221,7 +221,7 @@
 //! 4. The 3DO Company, Portfolio SDK,
 //!    [3DO File System Interface](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/pgsfldr/spg/3do_file_system_interface)
 //!    and [CD-ROM Mastering Guide, Background and Overview](https://3dodev.com/documentation/development/opera/pf25/ppgfldr/smmfldr/cdmfldr/background_and_overview).
-//! 5. TopEmu, [I-3DO-DISC #674](https://github.com/Tower-of-Power/topemu/issues/674)
+//! 5. `TopEmu`, [I-3DO-DISC #674](https://github.com/Tower-of-Power/topemu/issues/674)
 //!    and [T-3DO-DBG2c #895](https://github.com/Tower-of-Power/topemu/issues/895).
 //!    The current shared resolver is in `crates/top-content/src/disc/family.rs`.
 //! 6. Ecma International, [ECMA-130, 2nd edition](https://ecma-international.org/publications-and-standards/standards/ecma-130/),
@@ -1183,8 +1183,8 @@ fn looks_like_label(sector: &[u8; DEVICE_BLOCK_LEN]) -> bool {
     if sector[0x00] == LABEL_RECORD_TYPE && sector[0x06] == LABEL_VERSION {
         let sync_matches = sector[0x01..0x06]
             .iter()
-            .filter(|&&byte| byte == 0x5A)
-            .count();
+            .map(|&byte| usize::from(byte == 0x5A))
+            .sum::<usize>();
         if sync_matches >= 3 {
             return true;
         }

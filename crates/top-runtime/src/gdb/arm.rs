@@ -80,7 +80,7 @@ const XML: &str = r#"<?xml version="1.0"?>
 </target>
 "#;
 
-/// ARMv3 register, address and stop-rule semantics for GDB.
+/// `ARMv3` register, address and stop-rule semantics for GDB.
 pub struct Arm;
 
 impl GdbArch for Arm {
@@ -205,7 +205,7 @@ impl ArmSession {
         };
         Ok(Some(StopReason {
             cut,
-            stops: stops.into_iter().map(host_stop).collect(),
+            stops: stops.iter().map(host_stop).collect(),
             device_errors: Vec::new(),
             step_pending: self.debug.step_pending(),
             field_target,
@@ -264,7 +264,7 @@ impl Probe for ArmSession {
             return Err(DebugError::InvalidTarget);
         }
         let rule = match rule.selector {
-            RuleSelector::Instruction { pc } if pc & 3 == 0 => debug::Rule {
+            RuleSelector::Instruction { pc } if pc.trailing_zeros() >= 2 => debug::Rule {
                 space: Space::Arm,
                 access: debug::Access::Execute,
                 addresses: pc..=pc,
@@ -295,10 +295,10 @@ impl Probe for ArmSession {
             },
             _ => return Err(DebugError::Unsupported),
         };
-        self.debug.set_rule(rule).map_err(map_error)
+        self.debug.set_rule(rule).map_err(|error| map_error(&error))
     }
     fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
-        self.debug.clear_rule(id).map_err(map_error)
+        self.debug.clear_rule(id).map_err(|error| map_error(&error))
     }
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         self.permit()?;
@@ -308,7 +308,9 @@ impl Probe for ArmSession {
             StepUnit::Out { master: ARM60 } => Step::Out,
             _ => return Err(DebugError::Unsupported),
         };
-        self.debug.step(debug::Cpu::Arm, mode).map_err(map_error)
+        self.debug
+            .step(debug::Cpu::Arm, mode)
+            .map_err(|error| map_error(&error))
     }
     fn pause(&mut self) -> Result<Time, DebugError> {
         self.permit()?;
@@ -322,8 +324,12 @@ impl Probe for ArmSession {
         let mut cursor = word(address)?;
         let mut iter = out.iter_mut().peekable();
         while let Some(byte) = iter.next() {
-            *byte = u8::try_from(self.debug.peek(Space::Arm, cursor).map_err(map_error)?)
-                .map_err(|_| DebugError::Unavailable)?;
+            *byte = u8::try_from(
+                self.debug
+                    .peek(Space::Arm, cursor)
+                    .map_err(|error| map_error(&error))?,
+            )
+            .map_err(|_| DebugError::Unavailable)?;
             if iter.peek().is_some() {
                 cursor = cursor.checked_add(1).ok_or(DebugError::InvalidTarget)?;
             }
@@ -335,7 +341,10 @@ impl Probe for ArmSession {
         if master != ARM60 {
             return Err(DebugError::InvalidTarget);
         }
-        let (regs, cpsr) = self.debug.arm_registers().map_err(map_error)?;
+        let (regs, cpsr) = self
+            .debug
+            .arm_registers()
+            .map_err(|error| map_error(&error))?;
         Ok(REGISTERS
             .iter()
             .zip(regs.into_iter().chain([cpsr]))
@@ -365,7 +374,9 @@ impl Probe for ArmSession {
                 Ok((index, word(poke.value)?))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        self.debug.poke_arm(&values).map_err(map_error)
+        self.debug
+            .poke_arm(&values)
+            .map_err(|error| map_error(&error))
     }
     fn write(
         &mut self,
@@ -391,7 +402,7 @@ impl Probe for ArmSession {
         }
         self.debug
             .write_arm_ram(word(address)?, bytes)
-            .map_err(map_error)
+            .map_err(|error| map_error(&error))
     }
 }
 
@@ -407,7 +418,7 @@ fn permission(kind: AccessKind) -> debug::Access {
     }
 }
 
-fn map_error(error: debug::Error) -> DebugError {
+fn map_error(error: &debug::Error) -> DebugError {
     match error {
         debug::Error::Integrity => DebugError::Refused,
         debug::Error::InvalidRule | debug::Error::InvalidTarget => DebugError::InvalidTarget,
@@ -416,11 +427,11 @@ fn map_error(error: debug::Error) -> DebugError {
     }
 }
 
-fn host_stop(stop: debug::Stop) -> DebugStop {
+fn host_stop(stop: &debug::Stop) -> DebugStop {
     let source = ARM60;
     let event = stop.event;
     let detail = match (stop.step, event.access) {
-        (Some(step), _) => StopDetail::Step(match step {
+        (Some(step_mode), _) => StopDetail::Step(match step_mode {
             Step::Into => StepUnit::Instruction { master: source },
             Step::Over => StepUnit::Over { master: source },
             Step::Out => StepUnit::Out { master: source },

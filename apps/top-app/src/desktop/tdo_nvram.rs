@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Desktop management of the confirmed per-profile LinkedMem volume (ADR-0026 D6).
+//! Desktop management of the confirmed per-profile `LinkedMem` volume (ADR-0026 D6).
 
 use std::{
     io::{self, Write as _},

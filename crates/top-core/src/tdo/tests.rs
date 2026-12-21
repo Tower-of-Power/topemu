@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Synthetic big-endian ARMv3 test ROMs, tie-order witnesses, savestate
+//! Synthetic big-endian `ARMv3` test ROMs, tie-order witnesses, savestate
 //! continuity tests, and ignored stock FZ-1 USA BIOS smoke test for `System<Tdo>`.
 //!
-//! All inline ARMv3 big-endian instruction words below were assembled with
+//! All inline `ARMv3` big-endian instruction words below were assembled with
 //! `/usr/bin/llvm-mc --triple=armeb-none-eabi --show-encoding`.
 
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -323,6 +323,13 @@ pub(super) fn boot_synthetic(profile: TdoProfile, words: &[(u32, u32)]) -> Syste
     System::<Tdo>::tdo_power_on(TdoConfig::stock(profile), firmware, INSTANCE).unwrap()
 }
 
+pub(super) fn park_vint_comparators(sys: &mut System<Tdo>) {
+    // Program both comparators to a raster beyond the end of the field.
+    let clio = &mut sys.machine.sys.bus.clio;
+    let _ = clio.write_word(0x0008, 0x01FF);
+    let _ = clio.write_word(0x000C, 0x01FF);
+}
+
 pub(super) fn run_to(sys: &mut System<Tdo>, edge: u64) {
     let mut slot = sys.slot();
     let target = Time::tdo(edge);
@@ -393,6 +400,7 @@ fn rom_write_mmio_bite_and_user_mmio_trigger_data_aborts() {
 #[test]
 fn clio_timer_cascade_slack_and_odd_timer_fiq() {
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, ROM_TIMER_CASCADE_FIQ);
+    park_vint_comparators(&mut sys);
     let budget = 2 * u64::from(sys.tdo_timebase().line());
     run_to(&mut sys, budget);
 

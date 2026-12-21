@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ARM60 decode and multiply timing (ARMv3 notes 1, 2 and 4).
+//! ARM60 decode and multiply timing (`ARMv3` notes 1, 2 and 4).
 
 /// Instruction families selected by opcode bits 27:20 and 7:4.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

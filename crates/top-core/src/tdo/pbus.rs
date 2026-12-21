@@ -14,8 +14,8 @@
 //!   integrate MADAM + CLIO into the Anvil ASIC; `FZ-10JA` carries a 1 MiB Kanji ROM
 //!   accessible via Anvil Big Trace space (`0x0380_0000`) when enabled in MADAM's feature
 //!   register (`0x0330_0044`).
-//! - **GoldStar GDO-101M / GDO-202M / GDO-203** — Anvil or discrete MADAM/CLIO with
-//!   32 KiB SRAM (`GM76C256ALLFW70`), Control Port, and GoldStar Digital Video Module
+//! - **`GoldStar` GDO-101M / GDO-202M / GDO-203** — Anvil or discrete MADAM/CLIO with
+//!   32 KiB SRAM (`GM76C256ALLFW70`), Control Port, and `GoldStar` Digital Video Module
 //!   (FMV) slot.
 //! - **Sanyo TRY IMP-21J** (NTSC-J) — Preen MADAM/CLIO, Control Port, 32 KiB SRAM, and
 //!   Japanese Kanji ROM.
@@ -208,7 +208,7 @@
 //!   Byte 8: [ 7:P    | 6:X | 5:LT| 4:RT| 3:0 = 0 (unused) ]
 //! ```
 //!
-//! ## 6. NVRAM CPU bus map and LinkedMem filesystem layout
+//! ## 6. NVRAM CPU bus map and `LinkedMem` filesystem layout
 //!
 //! ```text
 //! CPU Address            Size      Access  Mapping
@@ -344,13 +344,13 @@
 //!    ("sludge"), and Portfolio OS sets `PBUS_LEN = cpDMASize - 4` and begins parsing Pod 1
 //!    at byte offset `+4` of the receive buffer (`official (vendor source)` \[5]
 //!    `ControlPort.c:170-177`, `EventBroker.c:1609,1630`; `consensus` \[1]\[2]\[5]).
-//! 2. **VBlank setup and completion interrupt:** Portfolio OS's `ControlPort` driver hooks
-//!    VBlank (`INT_V1`), aborts setup if `(VCNT & 0xFF) > 20` (too late in blanking),
+//! 2. **`VBlank` setup and completion interrupt:** Portfolio OS's `ControlPort` driver hooks
+//!    `VBlank` (`INT_V1`), aborts setup if `(VCNT & 0xFF) > 20` (too late in blanking),
 //!    writes `PBUS_DST`, `PBUS_SRC`, `PBUS_LEN`, and sets `MCTL` bit 15 (`PLAYXEN`). When
 //!    `PBUS_LEN` decrements past zero (sign bit set, sentinel `0xFFFF_FFFC`), MADAM clears
 //!    `PLAYXEN` and asserts CLIO `INT1` bit 0 (`INT1_PLYINT`). Titles built against
 //!    Portfolio OS < 1.3 (e.g. *Who Shot Johnny Rock*) consume the receive buffer on the
-//!    *following* VBlank rather than immediately on `INT1_PLYINT` (`official (vendor
+//!    *following* `VBlank` rather than immediately on `INT1_PLYINT` (`official (vendor
 //!    source)` \[5] `ControlPort.c:195-210,367-395`).
 //! 3. **Short frames and debounce:** Portfolio OS allocates a **200-byte** (50-word)
 //!    Control Port DMA buffer. Once the bus is stable and every online pod sets
@@ -445,12 +445,12 @@
 //!    tracked in `U-1073`). Hardware saturation vs wrap-around beyond `-512..+511` is also
 //!    unmeasured (`U-1073`).
 //!
-//! ## 6. Light Gun (`0x4D` — GameGun / ALG Arcade Gun) and comparison with U-0014
+//! ## 6. Light Gun (`0x4D` — `GameGun` / ALG Arcade Gun) and comparison with U-0014
 //!
 //! 1. **Autonomous scan-time counter architecture:** Unlike console-latched light guns, the
 //!    3DO Light Gun (`0x4D`, 5 bytes in / 8 bits out) does **not** return `(X, Y)` screen
 //!    coordinates and does **not** latch a console VDP H/V counter. Instead, the gun houses
-//!    an internal 20-bit timer reset at the start of each video field by the PBUS VBlank
+//!    an internal 20-bit timer reset at the start of each video field by the PBUS `VBlank`
 //!    framing pulse (`PBCLK`). When the CRT scan beam sweeps across the photodiode's field
 //!    of view, the gun captures the 20-bit elapsed counter value (top-center of hit) and
 //!    increments a 5-bit `LinePulseCount` (`0..31`) counting successive horizontal lines on
@@ -463,11 +463,11 @@
 //!    - **PAL (388 px):** `XSCANTIME = 1051`, `YSCANTIME = 12796` (1279.6 ticks/line over
 //!      64.0 us likewise implies ~20.0 MHz), `TIMEOFFSET = -58995`.
 //!    - Forward synthesis: `counter = (y * YSCANTIME + (x * XSCANTIME * 10) / WIDTH) / 10 - TIMEOFFSET`
-//!      masked to 20 bits (`0x000F_FFFF`). Adding a Control Port splitter shifts the VBlank
+//!      masked to 20 bits (`0x000F_FFFF`). Adding a Control Port splitter shifts the `VBlank`
 //!      reset point by a constant offset compensated by in-game calibration (`lightgun.c:60-66`).
 //! 3. **Buttons, LEDs, and reload / off-screen signaling:** Byte 1 bit 7 is Trigger; bits
 //!    `6:3` serve as Service, Coin, Start, and Holster on ALG arcade cabinets, with bit 3
-//!    serving as the Option/Calibration button on the retail GameGun. Outgoing bits `7:6`
+//!    serving as the Option/Calibration button on the retail `GameGun`. Outgoing bits `7:6`
 //!    control up to two gun LEDs (`0x80`, `0x40`). On trigger pull, games flash the screen
 //!    (e.g., ramping CLUT to bright blue/white) across multiple fields; a `LinePulseCount`
 //!    of `0` indicates no CRT hit (off-screen reload).
@@ -493,7 +493,7 @@
 //!      `TL`/`TR` acquisition control.
 //!    - On **3DO (`U-1072`)**, MADAM and CLIO have **no `/HL` counter-latch pin and no
 //!      optical external interrupt**. Optical timing lives entirely inside the gun pod,
-//!      decoupled from MADAM's raster pipeline except for the VBlank `PBCLK` reset and the
+//!      decoupled from MADAM's raster pipeline except for the `VBlank` `PBCLK` reset and the
 //!      luminance of the displayed CRT frame at the aim point. Emulation therefore computes
 //!      a 20-bit elapsed-time counter and 5-bit `LinePulseCount` delivered once per field
 //!      in the PBUS DMA reply, avoiding per-dot VDP interrupt latches — while retaining
@@ -537,7 +537,7 @@
 //!    Coin 2 (bit 4), Start 2 (bit 2), Start 1 (bit 1), and Service (bit 0) (`consensus`
 //!    \[1]\[2]\[5]). See `U-1073`.
 //!
-//! ## 9. NVRAM (32 KiB battery-backed SRAM) and LinkedMem filesystem
+//! ## 9. NVRAM (32 KiB battery-backed SRAM) and `LinkedMem` filesystem
 //!
 //! 1. **Bus mapping and word-stride quirk:** The 32 KiB SRAM sits on MADAM's 8-bit Slow Bus
 //!    and is decoded across `0x0314_0000..0x0317_FFFF` (128 KiB base at `0x0314_0000`
@@ -553,7 +553,7 @@
 //!    Opera returns `0xBADACCE5` for byte reads at lanes `0..2`. Real silicon behavior for
 //!    8-bit accesses to lanes `0..2` (including whether MADAM raises `ABT_BITE`) is tracked
 //!    in `U-1074`.
-//! 3. **LinkedMem filesystem contract (for desktop manager #796 and debugger browser #895):**
+//! 3. **`LinkedMem` filesystem contract (for desktop manager #796 and debugger browser #895):**
 //!    Portfolio OS formats NVRAM as a flat `LinkedMemDisk` (`structure_version = 2`,
 //!    block size = 1 byte, big-endian integers):
 //!    - A valid volume has `record_type == 1`, `sync_bytes == "ZZZZZ"` (`0x5A` × 5), and
@@ -580,12 +580,12 @@
 //!      noting that not all games auto-format corrupt NVRAM.
 //!    - **MAME \[2]** (`3do.cpp:573,597`) initializes unbacked NVRAM to `0xFF`, leaving
 //!      formatting to the BIOS / Storage Manager.
-//!    - **TopEmu contract:** Persist the raw 32 KiB logical NVRAM byte image across
-//!      sessions. On fresh creation (no saved image), initialize a valid empty LinkedMem
+//!    - **`TopEmu` contract:** Persist the raw 32 KiB logical NVRAM byte image across
+//!      sessions. On fresh creation (no saved image), initialize a valid empty `LinkedMem`
 //!      volume (matching Opera \[1] so titles that assume formatted NVRAM succeed immediately),
 //!      while allowing the desktop NVRAM manager (#796) and debugger (#895) to inspect,
 //!      export, import, delete, defragment, or re-format entries directly via the
-//!      LinkedMem structures above.
+//!      `LinkedMem` structures above.
 //!
 //! ## 10. Kanji ROM models, CPU access paths, and font layout
 //!
@@ -598,7 +598,7 @@
 //!    - **Sanyo TRY IMP-21J** (NTSC-J): carries a Japanese Kanji ROM; MAME marks its
 //!      entry `BAD_DUMP` and substitutes `panafz1j-kanji.bin` pending a verified native
 //!      dump (`3do.cpp:778`; see `U-1075`).
-//!    - Non-Japanese consoles (FZ-1 US/EU, FZ-10 US/EU, GoldStar GDO-101M, ALG arcade)
+//!    - Non-Japanese consoles (FZ-1 US/EU, FZ-10 US/EU, `GoldStar` GDO-101M, ALG arcade)
 //!      have no Kanji ROM populated (`consensus` \[1]\[2]).
 //! 2. **Two distinct CPU access paths (Green vs Anvil):**
 //!    - **Green / pre-Anvil (`FZ-1J`):** Kanji ROM (`ROM2`, 1 MiB) shares the main BIOS
@@ -616,7 +616,7 @@
 //!    and MAME (`3do.cpp:159,179,526`, `3do_clio.cpp:451,465`) implement **only** the
 //!    CLIO `ADBIO` bit-2 bank-switch at `0x0300_0000`; Opera additionally aliases the
 //!    currently selected `ROM1`/`ROM2` bank at `0x0600_0000` (labeled "ANVIL ROM") instead
-//!    of decoding `0x0380_0000` via `AnvilFeature` bit 5. TopEmu should implement the
+//!    of decoding `0x0380_0000` via `AnvilFeature` bit 5. `TopEmu` should implement the
 //!    `ADBIO` switch on Green profiles (matching Opera/MAME consensus) and verify the
 //!    Anvil `0x0380_0000` vs `0x0600_0000` decode in `U-1075`.
 //! 4. **Font format and Shift-JIS layout:** Portfolio OS exposes the Kanji ROM as `ram`
@@ -633,7 +633,7 @@
 //!    - **Panasonic FZ-FV1** (and `FZ-FV1A`): external MPEG-1 Video CD adapter for the
 //!      FZ-1 68-pin rear AV expansion slot (uses external power supply `FZ-AA103`).
 //!    - **Panasonic FZ-FV10**: compact FMV cartridge for the FZ-10.
-//!    - **GoldStar Digital Video Module (`GDO-101M` DVM / `GPA-511M`)**: GoldStar's
+//!    - **`GoldStar` Digital Video Module (`GDO-101M` DVM / `GPA-511M`)**: `GoldStar`'s
 //!      cartridge for the GDO-101M.
 //!    - **Panasonic N-1005 "Robo" 3DO**: FZ-1-based kiosk with built-in VCD adapter and
 //!      5-disc changer (`3do.cpp:111`).
@@ -683,7 +683,7 @@
 //! | PBUS outgoing (`0x0578`) | Ignored (used as progress counter) | Overwritten with fake inputs, copied to DST | Active serial output stream (audio, LEDs, glasses, splitter) |
 //! | PBUS buffer cap | 256 B staging | 12 B (3 words) hardcoded stub | 200 B Portfolio buffer (4 B sludge + 196 B stream) |
 //! | Light gun PAL / reload | NTSC constants only; retail reload forces `counter=0` | Approximate offset `4947`; P2 before P1 for ALG | Separate NTSC/PAL SDK constants; `LinePulseCount == 0` no-hit |
-//! | NVRAM uninitialized | Auto-formats LinkedMem (`"opera formatted"`) | `0xFF`-filled (`DEFAULT_ALL_1`) | Battery-backed SRAM; BIOS/tool formats LinkedMem |
+//! | NVRAM uninitialized | Auto-formats `LinkedMem` (`"opera formatted"`) | `0xFF`-filled (`DEFAULT_ALL_1`) | Battery-backed SRAM; BIOS/tool formats `LinkedMem` |
 //! | Kanji ROM on Anvil | `ADBIO` bit 2 only; mirrors active ROM at `0x0600_0000` | `ADBIO` bit 2 at `0x0300_0000` only | `0x0380_0000` gated by MADAM `0x0330_0044` bit 5 |
 //! | FMV slot (`0x0340_C000`) | Unmapped (`0xBADACCE5` / no Woody) | Stub returns `0x0380_0000` (`UNC_NOROM`) | Empty slot aborts (`ABT_CLIOT`); Woody returns `0x03xx_xxxx` |
 //!
@@ -750,6 +750,6 @@
 //! 7. Matsushita Electric Industrial Co., *Panasonic FZ-1 Main Schematic Diagram (Sheet 2 of 2)*,
 //!    archived at [3dodev.com](https://3dodev.com/_media/documentation/schematics/panasonic_fz-1_-_schematic_2_of_2.png)
 //!    (`CN540`, `R542`–`R544`, `R555`, `CN901`, `CN900` Controller Port PCB).
-//! 8. TopEmu Mega Drive light-gun ledger entry
+//! 8. `TopEmu` Mega Drive light-gun ledger entry
 //!    `docs/unknowns/U-0014-md-light-gun-latch-timing.md`, Epic #422, and sibling issues
 //!    #427, #433, #448, #796, #895, #903.

@@ -229,11 +229,11 @@
 //!   through `neogeo_debug_write_memory`, canonical `$100000..=$10FFFF`,
 //!   no Game Genie/PAR/ROM code forms, refused under any integrity claim)
 //!   (high: this project's own specs).
-//! * Galoob NES Game Genie patent (US 5,112,051) and NESdev wiki "Game Genie":
+//! * Galoob NES Game Genie patent (US 5,112,051) and `NESdev` wiki "Game Genie":
 //!   the 16-letter alphabet `APZLGITYEOXUKSVN`, 6- and 8-letter bit
 //!   permutations, `/ROMSEL` (`$8000..=$FFFF`) bus interception, and worked
 //!   examples `SXIOPO` (`$91D9` = `$AD`) and `SLXPLOVS` (`$9123` = `$BD`,
-//!   compare `$DE`) (high: primary patent and NESdev consensus, verified
+//!   compare `$DE`) (high: primary patent and `NESdev` consensus, verified
 //!   bit-for-bit).
 //! * Tower-of-Power/games, `cheats/README.md` and
 //!   `schema/cheats-v1.schema.json`: the index code kinds
@@ -274,7 +274,7 @@ pub enum System {
     /// word is little-endian. The cartridge is flash, so no ROM, Game Genie
     /// or PAR form exists.
     NeoGeoPocket,
-    /// Game Boy and Game Boy Color. GameShark uses the RAM code path.
+    /// Game Boy and Game Boy Color. `GameShark` uses the RAM code path.
     GameBoy,
     /// Super Nintendo / Super Famicom. Game Genie codes (`XXXX-XXXX`) patch
     /// 24-bit logical cartridge ROM reads (including mirrors and DMA). PAR
@@ -824,8 +824,13 @@ fn decode_gb_game_shark(code: &str) -> Result<Patch, DecodeError> {
     if count != bytes.len() {
         return Err(DecodeError::WrongLength);
     }
-    let [a, b, c, d, e, f, g, h] = bytes;
-    let [selector, value, low, high] = [a << 4 | b, c << 4 | d, e << 4 | f, g << 4 | h];
+    let [sel_hi, sel_lo, val_hi, val_lo, lo_hi, lo_lo, hi_hi, hi_lo] = bytes;
+    let [selector, value, low, high] = [
+        sel_hi << 4 | sel_lo,
+        val_hi << 4 | val_lo,
+        lo_hi << 4 | lo_lo,
+        hi_hi << 4 | hi_lo,
+    ];
     let patch = Patch::RamByte {
         address: u32::from_le_bytes([low, high, selector, 0]),
         value,
