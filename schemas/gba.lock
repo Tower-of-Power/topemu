@@ -1,2 +1,3 @@
 # GBA File schema layouts (ADR-0034).
 # Layout rows are registered when their state chunks are introduced.
+# GBAC v1 (cartridge, #501) is not composed into a File yet. Pin its digest in the consolidated M-GBA check (#458).

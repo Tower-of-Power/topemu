@@ -27,7 +27,7 @@
 //! | 0D000000–0DFFFFFF or 0DFFFF00–0DFFFFFF | WS2 EEPROM, see [eeprom] |
 //! | 0E000000–0FFFFFFF | Parallel backup and optional tilt, see [backup] and [sensors] |
 //! | 080000C4, 080000C6, 080000C8 | Optional ROM GPIO, see [gpio] |
-//! | 08800100–0880010F | Matrix mapper registers on equipped boards, see [video_pak] |
+//! | 08800100–0880010F | Matrix mapper registers on equipped boards, see [`video_pak`] |
 //!
 //! ## Behaviour and quirks
 //!
@@ -86,22 +86,38 @@
 //!    BIOS handoff are system/SIO responsibilities. C4h here is an EWRAM
 //!    byte offset independent of Game Pak GPIO.
 //!
+//! ## Implementation
+//!
+//! [`Cartridge`] implements the ADR-0034 cartridge seam and saves the `GBAC`
+//! chunk. The board owns the address latch, so every ROM-space decode here
+//! (data, EEPROM, GPIO) uses `PakBeat::halfword_addr`, which carries no
+//! window bits. The backup bus uses the raw byte address. The board selects
+//! byte lanes for wide accesses. No cartridge event needs the scheduler: the
+//! RTC is a function of the cut and EEPROM completion is settled on access.
+//! The resolver and header reader are in `top_cart::gba`.
+//!
+//! Extension points: sensors (#515) add fields to [`GpioWiring`], drive and
+//! sample pins beside the RTC, take `apply_input` samples and decode tilt
+//! before the backup chip. The e-Reader (#527) overlays both buses at the
+//! same two places. The Video Pak (#532) lifts the 32 MiB limit and remaps
+//! the ROM offset.
+//!
 //! ## Independent test vectors
 //!
 //! Use synthetic fixtures, fresh device state between cases, and only the
 //! named bus operations. Each device header adds its own numbered vectors.
 //!
 //! 1. Header of C0h bytes with A0h='A', B2h=96h, BCh=01h and the other
-//!    checksum inputs zero has BDh=0Fh. Changing BCh to 02h invalidates it.
+//!    checksum inputs zero has BDh=0Fh. Changing `BCh` to 02h invalidates it.
 //!    Changing A0h in a C0h-1-byte image must never trigger an out-of-range read.
 //! 2. A cart with bytes 34 12 78 56 at offsets 40h–43h reads 56781234h
 //!    from 08000040h, 0A000040h and 0C000040h on separate nonsequential reads.
-//! 3. A 1 MiB image with halfword BEEFh at offset 4h returns 0002h from
-//!    08100004h by default, BEEFh with mirroring. With mirroring disabled,
+//! 3. A 1 MiB image with halfword `BEEFh` at offset 4h returns 0002h from
+//!    08100004h by default, `BEEFh` with mirroring. With mirroring disabled,
 //!    a word at 08100004h is 00030002h and a byte at 08100007h is 00h.
 //! 4. With a linear image filled through offset 20001h, put 1234h at 1FFFEh
-//!    and ABCDh at 20000h. A burst ending at the former and continuing at
-//!    the latter re-latches at the 128 KiB boundary and returns ABCDh.
+//!    and `ABCDh` at 20000h. A burst ending at the former and continuing at
+//!    the latter re-latches at the 128 KiB boundary and returns `ABCDh`.
 //! 5. A synthetic multiboot header with distinct C0h/E0h ARM entry words
 //!    uses C0h for Multiplay slave 2 and sets C4h/C5h to 03h/02h. Joybus uses
 //!    E0h, sets C4h to 01h and preserves the uploaded C5h byte.
@@ -139,3 +155,444 @@ pub mod gpio;
 pub mod rtc;
 pub mod sensors;
 pub mod video_pak;
+
+#[cfg(test)]
+mod tests;
+
+use alloc::boxed::Box;
+
+use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+
+use self::{
+    eeprom::Eeprom,
+    flash::Flash,
+    gpio::{Gpio, GpioRegister},
+    rtc::Rtc,
+};
+use super::{
+    ByteOp, CartAccess, CartInput, CartSignals, DmaChannel, GbaCut, PakBeat, PakInitiator, RomOp,
+};
+
+pub use self::{gpio::GpioReadback, rtc::RtcSeed};
+pub use top_cart::gba::{
+    BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
+    SaveResolution, SaveSource, SaveStatus, header, resolve, scan_markers,
+};
+
+/// Largest image without a mapper.
+pub const ROM_MAX: usize = 32 << 20;
+/// Images above this size leave only the top of the window to the EEPROM.
+const EEPROM_SMALL_ROM_MAX: usize = 16 << 20;
+const WINDOW_MASK: u32 = 0x01ff_ffff;
+
+/// Devices behind the GPIO overlay.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GpioWiring {
+    pub rtc: bool,
+    pub readback: GpioReadback,
+}
+
+/// Resolved board wiring, fixed for the life of the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CartWiring {
+    pub save: SaveHardware,
+    /// Repeat the image through the window at its next power of two.
+    pub mirroring: bool,
+    /// `None` leaves the overlay addresses as ordinary ROM.
+    pub gpio: Option<GpioWiring>,
+}
+
+impl From<&BoardProfile> for CartWiring {
+    fn from(profile: &BoardProfile) -> Self {
+        Self {
+            save: profile.save.hardware,
+            mirroring: profile.mirroring,
+            gpio: profile.rtc.then_some(GpioWiring {
+                rtc: true,
+                readback: GpioReadback::Device,
+            }),
+        }
+    }
+}
+
+/// Cold inputs a session captures before construction, for movies and peers.
+#[derive(Clone, Copy, Debug)]
+pub struct CartCold<'a> {
+    /// Canonical backup payload. `None` starts from an erased chip.
+    pub save: Option<&'a [u8]>,
+    /// Used by boards with an RTC.
+    pub rtc: RtcSeed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CartError {
+    EmptyRom,
+    RomTooLarge(usize),
+    /// A save was supplied for a board without writable backing.
+    SaveNotWritable,
+    SaveLength {
+        expected: usize,
+        found: usize,
+    },
+    UnsupportedFlashChip(FlashId),
+    InvalidRtcSeed,
+}
+
+/// The `GBAC` scalar record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct CartScalars {
+    #[id(1)]
+    gpio: Gpio,
+    #[id(2)]
+    flash: Flash,
+    #[id(3)]
+    eeprom: Eeprom,
+    #[id(4)]
+    rtc: Rtc,
+}
+
+/// A mounted Game Pak.
+pub struct Cartridge {
+    rom: Box<[u8]>,
+    mask: u32,
+    wiring: CartWiring,
+    backup: Option<MemBlock>,
+    scalars: CartScalars,
+    /// Loader diagnostic, outside the machine state.
+    eeprom_hint: Option<SaveHardware>,
+}
+
+/// Byte offset in a wait-state window of a latched halfword address.
+const fn bus_offset(halfword_addr: u32) -> u32 {
+    (halfword_addr << 1) & WINDOW_MASK
+}
+
+const fn flash_chip(save: SaveHardware) -> Option<(FlashId, u8)> {
+    match save {
+        SaveHardware::Flash64K(id) => Some((id, 1)),
+        SaveHardware::Flash128K(id) => Some((id, 2)),
+        _ => None,
+    }
+}
+
+const fn eeprom_width(save: SaveHardware) -> Option<u8> {
+    match save {
+        SaveHardware::Eeprom512B => Some(6),
+        SaveHardware::Eeprom8K => Some(14),
+        _ => None,
+    }
+}
+
+impl Cartridge {
+    /// Mount an image on a resolved board. `backup_id` names the backup chip's
+    /// memory block in the composition.
+    ///
+    /// # Errors
+    /// Rejects unusable images, a save that does not fit the chip, a Flash
+    /// part outside the model and an impossible RTC seed.
+    pub fn new(
+        rom: Box<[u8]>,
+        wiring: CartWiring,
+        cold: CartCold<'_>,
+        backup_id: MemId,
+    ) -> Result<Self, CartError> {
+        if rom.is_empty() {
+            return Err(CartError::EmptyRom);
+        }
+        if rom.len() > ROM_MAX {
+            return Err(CartError::RomTooLarge(rom.len()));
+        }
+        if let Some((id, _)) = flash_chip(wiring.save)
+            && id == FlashId::ATMEL_512K
+        {
+            return Err(CartError::UnsupportedFlashChip(id));
+        }
+        let has_rtc = wiring.gpio.is_some_and(|gpio| gpio.rtc);
+        if has_rtc && !cold.rtc.is_valid() {
+            return Err(CartError::InvalidRtcSeed);
+        }
+        let len = wiring.save.payload_len();
+        if let Some(bytes) = cold.save {
+            let expected = len.ok_or(CartError::SaveNotWritable)?;
+            if bytes.len() != expected {
+                return Err(CartError::SaveLength {
+                    expected,
+                    found: bytes.len(),
+                });
+            }
+        }
+        let backup = len.map(|len| {
+            let mut block = MemBlock::new(backup_id, MemClass::Durable, len);
+            // Both ranges match the block length checked above.
+            let _ = match cold.save {
+                Some(bytes) => block.write(0, bytes),
+                None => block.fill(0, len, 0xff),
+            };
+            block
+        });
+        let mask = if wiring.mirroring {
+            u32::try_from(rom.len().next_power_of_two() - 1).unwrap_or(WINDOW_MASK)
+        } else {
+            WINDOW_MASK
+        };
+        Ok(Self {
+            rom,
+            mask,
+            wiring,
+            backup,
+            scalars: CartScalars {
+                gpio: Gpio::COLD,
+                flash: Flash::COLD,
+                eeprom: Eeprom::COLD,
+                rtc: if has_rtc {
+                    Rtc::new(cold.rtc)
+                } else {
+                    Rtc::default()
+                },
+            },
+            eeprom_hint: None,
+        })
+    }
+
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        &self.rom
+    }
+
+    #[must_use]
+    pub const fn wiring(&self) -> CartWiring {
+        self.wiring
+    }
+
+    /// The canonical backup payload, empty without writable backing.
+    #[must_use]
+    pub fn backup_bytes(&self) -> &[u8] {
+        self.backup.as_ref().map_or(&[], MemBlock::bytes)
+    }
+
+    /// The running calendar, on boards with an RTC.
+    #[must_use]
+    pub fn rtc_at(&self, at: GbaCut) -> Option<RtcSeed> {
+        self.wiring
+            .gpio
+            .filter(|gpio| gpio.rtc)
+            .map(|_| self.scalars.rtc.now(at))
+    }
+
+    /// EEPROM size suggested by the last DMA3 command frame. It can
+    /// corroborate or contradict the configured size and never changes it.
+    #[must_use]
+    pub const fn eeprom_hint(&self) -> Option<SaveHardware> {
+        self.eeprom_hint
+    }
+
+    /// Console reset. Backup contents and the battery calendar survive.
+    pub fn reset(&mut self) {
+        self.scalars.gpio = Gpio::COLD;
+        self.scalars.flash = Flash::COLD;
+        self.scalars.eeprom.reset();
+        self.scalars.rtc.deselect();
+    }
+
+    /// The next cut at which the cartridge changes state by itself.
+    #[must_use]
+    pub const fn next_deadline(&self) -> Option<GbaCut> {
+        self.scalars.eeprom.deadline()
+    }
+
+    pub fn advance(&mut self, at: GbaCut) -> CartSignals {
+        self.scalars.eeprom.settle(at);
+        CartSignals::default()
+    }
+
+    /// Host samples. No device on the supported boards takes one yet.
+    pub fn apply_input(&mut self, at: GbaCut, input: &CartInput) -> CartSignals {
+        match input {
+            CartInput::Sensors(_) | CartInput::CardScan(_) => self.advance(at),
+        }
+    }
+
+    fn eeprom_selected(&self, offset: u32) -> bool {
+        let first = if self.rom.len() > EEPROM_SMALL_ROM_MAX {
+            0x01ff_ff00
+        } else {
+            0x0100_0000
+        };
+        matches!(
+            self.wiring.save,
+            SaveHardware::Eeprom512B | SaveHardware::Eeprom8K | SaveHardware::EepromUnresolved
+        ) && offset >= first
+    }
+
+    fn gpio_register(&self, offset: u32) -> Option<(GpioRegister, GpioWiring)> {
+        self.wiring
+            .gpio
+            .zip(GpioRegister::decode(offset))
+            .map(|(wiring, register)| (register, wiring))
+    }
+
+    fn gpio_drive(&self) -> u8 {
+        self.scalars.rtc.drive()
+    }
+
+    /// ROM data, or the address pattern where no chip drives the bus.
+    fn rom_halfword(&self, offset: u32) -> u16 {
+        let offset = offset & self.mask;
+        let [a, b, ..] = (offset >> 1).to_le_bytes();
+        let index = offset as usize;
+        u16::from_le_bytes([
+            self.rom.get(index).copied().unwrap_or(a),
+            self.rom.get(index + 1).copied().unwrap_or(b),
+        ])
+    }
+
+    fn note_eeprom_frame(&mut self, beat: PakBeat) {
+        if beat.initiator != PakInitiator::Dma(DmaChannel::Dma3) {
+            return;
+        }
+        if let Some(dma) = beat.dma
+            && dma.first_unit
+        {
+            self.eeprom_hint = match dma.burst_count {
+                9 | 73 => Some(SaveHardware::Eeprom512B),
+                17 | 81 => Some(SaveHardware::Eeprom8K),
+                _ => self.eeprom_hint,
+            };
+        }
+    }
+
+    /// One committed 16-bit ROM-space beat.
+    pub fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
+        let mut signals = self.advance(at);
+        let offset = bus_offset(beat.halfword_addr);
+        let data = match op {
+            RomOp::Read if self.eeprom_selected(offset) => match &self.backup {
+                Some(blocks) => self.scalars.eeprom.read(blocks),
+                None => 1,
+            },
+            RomOp::Read => match self.gpio_register(offset) {
+                Some((register, wiring)) if self.scalars.gpio.read_enabled() => {
+                    let driven = self.gpio_drive();
+                    self.scalars.gpio.read(register, driven, wiring.readback)
+                }
+                _ => self.rom_halfword(offset),
+            },
+            RomOp::Write(value) => {
+                if self.eeprom_selected(offset) {
+                    self.note_eeprom_frame(beat);
+                    if let Some((width, blocks)) =
+                        eeprom_width(self.wiring.save).zip(self.backup.as_mut())
+                    {
+                        self.scalars.eeprom.write(at, value & 1 != 0, width, blocks);
+                    }
+                } else if let Some((register, wiring)) = self.gpio_register(offset) {
+                    self.scalars.gpio.write(register, value);
+                    if register != GpioRegister::Control && wiring.rtc {
+                        signals.game_pak_irq |= self.scalars.rtc.pins(at, self.scalars.gpio.pins());
+                    }
+                }
+                value
+            }
+        };
+        CartAccess { data, signals }
+    }
+
+    /// One byte-bus access in `0E000000–0FFFFFFF`.
+    pub fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> CartAccess<u8> {
+        let signals = self.advance(at);
+        // The 0F region mirrors 0E.
+        let address = raw_addr & 0x0eff_ffff;
+        let data = match op {
+            ByteOp::Read => self.peek_backup(address),
+            ByteOp::Write(value) => {
+                if let Some(array) = &mut self.backup {
+                    if let Some((_, banks)) = flash_chip(self.wiring.save) {
+                        self.scalars.flash.write(address, value, banks, array);
+                    } else if self.wiring.save == SaveHardware::Sram32K {
+                        let _ = array.set((address & 0x7fff) as usize, value);
+                    }
+                }
+                value
+            }
+        };
+        CartAccess { data, signals }
+    }
+
+    /// The byte a backup read returns, without side effects.
+    #[must_use]
+    pub fn peek_backup(&self, raw_addr: u32) -> u8 {
+        let address = raw_addr & 0x0eff_ffff;
+        let Some(array) = &self.backup else {
+            return 0xff;
+        };
+        if let Some((id, _)) = flash_chip(self.wiring.save) {
+            self.scalars.flash.read(address, id, array)
+        } else if self.wiring.save == SaveHardware::Sram32K {
+            array.get((address & 0x7fff) as usize).unwrap_or(0xff)
+        } else {
+            0xff
+        }
+    }
+
+    /// The halfword a ROM-space read would return, without consuming a serial
+    /// bit, sampling pins or settling a write.
+    #[must_use]
+    pub fn peek_rom(&self, at: GbaCut, halfword_addr: u32) -> u16 {
+        let offset = bus_offset(halfword_addr);
+        if self.eeprom_selected(offset) {
+            let finished = self.scalars.eeprom.deadline().is_some_and(|end| at >= end);
+            return match &self.backup {
+                Some(blocks) if !finished => self.scalars.eeprom.peek(blocks),
+                _ => 1,
+            };
+        }
+        match self.gpio_register(offset) {
+            Some((register, wiring)) if self.scalars.gpio.read_enabled() => {
+                self.scalars
+                    .gpio
+                    .peek(register, self.gpio_drive(), wiring.readback)
+            }
+            _ => self.rom_halfword(offset),
+        }
+    }
+}
+
+impl Stateful for Cartridge {
+    type Scalars = CartScalars;
+    type Config = CartWiring;
+    const CHUNK: [u8; 4] = *b"GBAC";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &CartWiring {
+        &self.wiring
+    }
+
+    fn save_scalars(&self, out: &mut CartScalars) {
+        *out = self.scalars;
+    }
+
+    fn load_scalars(&mut self, src: &CartScalars) {
+        self.scalars = *src;
+    }
+
+    fn validate(s: &CartScalars, config: &CartWiring) -> Result<(), StateError> {
+        let banks = flash_chip(config.save).map_or(1, |(_, banks)| banks);
+        if s.gpio.valid() && s.flash.valid(banks) && s.eeprom.valid() && s.rtc.valid() {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        if let Some(backup) = &self.backup {
+            f(backup);
+        }
+    }
+
+    fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Some(backup) = &mut self.backup {
+            f(backup);
+        }
+    }
+}

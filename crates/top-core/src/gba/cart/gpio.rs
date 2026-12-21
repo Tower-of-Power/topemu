@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! GPIO-capable mask-ROM boards, including Boktai (RTC/solar) and WarioWare:
+//! GPIO-capable mask-ROM boards, including Boktai (RTC/solar) and `WarioWare`:
 //! Twisted! (gyro/rumble). Population and wiring are board metadata. \[1]
 //!
 //! ## Overview
@@ -82,3 +82,106 @@
 //!
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
+
+use top_state::Pod;
+
+/// How the data and direction registers read back (quirk 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpioReadback {
+    /// RTC and solar boards: device drivers and the inverted direction mask.
+    #[default]
+    Device,
+    /// Gyro and rumble boards: outputs merged with inputs, written direction.
+    Merged,
+}
+
+/// The three overlay registers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Gpio {
+    #[id(1)]
+    latch: u8,
+    #[id(2)]
+    direction: u8,
+    #[id(3)]
+    read_enabled: bool,
+}
+
+/// Canonical WS0 offsets of the overlay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GpioRegister {
+    Data,
+    Direction,
+    Control,
+}
+
+impl GpioRegister {
+    pub(super) const fn decode(offset: u32) -> Option<Self> {
+        match offset {
+            0xc4 => Some(Self::Data),
+            0xc6 => Some(Self::Direction),
+            0xc8 => Some(Self::Control),
+            _ => None,
+        }
+    }
+}
+
+impl Gpio {
+    pub(super) const COLD: Self = Self {
+        latch: 0,
+        direction: 0,
+        read_enabled: false,
+    };
+
+    pub(super) const fn valid(self) -> bool {
+        self.latch < 16 && self.direction < 16
+    }
+
+    pub(super) const fn read_enabled(self) -> bool {
+        self.read_enabled
+    }
+
+    /// Levels the console drives, one bit per output pin.
+    pub(super) const fn pins(self) -> u8 {
+        self.latch & self.direction
+    }
+
+    pub(super) fn write(&mut self, register: GpioRegister, value: u16) {
+        let low = value.to_le_bytes()[0] & 0x0f;
+        match register {
+            GpioRegister::Data => {
+                self.latch = self.latch & !self.direction | low & self.direction;
+            }
+            GpioRegister::Direction => self.direction = low,
+            GpioRegister::Control => self.read_enabled = low & 1 != 0,
+        }
+    }
+
+    const fn sample(self, driven: u8) -> u8 {
+        self.latch & self.direction | driven & !self.direction & 0x0f
+    }
+
+    /// A register value without the data read's effect on the latch.
+    pub(super) fn peek(self, register: GpioRegister, driven: u8, readback: GpioReadback) -> u16 {
+        let value = match (register, readback) {
+            (GpioRegister::Data, GpioReadback::Device) => driven & 0x0f,
+            (GpioRegister::Data, GpioReadback::Merged) => self.sample(driven),
+            (GpioRegister::Direction, GpioReadback::Device) => !self.direction & 0x0f,
+            (GpioRegister::Direction, GpioReadback::Merged) => self.direction,
+            (GpioRegister::Control, _) => u8::from(self.read_enabled),
+        };
+        u16::from(value)
+    }
+
+    pub(super) fn read(
+        &mut self,
+        register: GpioRegister,
+        driven: u8,
+        readback: GpioReadback,
+    ) -> u16 {
+        let value = self.peek(register, driven, readback);
+        if register == GpioRegister::Data {
+            self.latch = self.sample(driven);
+        }
+        value
+    }
+}

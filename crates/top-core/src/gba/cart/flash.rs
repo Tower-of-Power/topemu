@@ -10,7 +10,7 @@
 //! Flash is an asynchronous byte-wide device. The host sees one 64 KiB bank
 //! at a time. Unlock sequences distinguish commands from data. The command
 //! parser, ID mode, erase arm and selected bank are volatile. A fresh array
-//! and an erased array contain FFh. \[1]\[2]
+//! and an erased array contain `FFh`. \[1]\[2]
 //!
 //! ## Register / port map
 //!
@@ -83,8 +83,8 @@
 //!    replacement semantics for the baseline. Its program, sector erase and
 //!    chip erase all commit immediately (zero extra cycles after the last
 //!    bus write, no busy status). Real software polls the target byte for
-//!    programmed data, a sector address for FFh after erase, or offset zero
-//!    for FFh after chip erase. Hardware data polling complements DQ7 while
+//!    programmed data, a sector address for `FFh` after erase, or offset zero
+//!    for `FFh` after chip erase. Hardware data polling complements DQ7 while
 //!    busy and can toggle DQ6 on successive reads. DQ5 indicates a timeout
 //!    on relevant chips. mGBA's approximation schedules 650 master cycles
 //!    for byte program and 30,000 for sector erase, returns complemented
@@ -116,8 +116,8 @@
 //!    there, giving 0Fh on the baseline and 00h on an AND-only model.
 //! 3. Seed bank 1 offsets 0FFFh, 1000h, 1FFFh, 2000h and bank 0 offset
 //!    1000h to 00h. Select bank 1 and issue unlock/80, then unlock and
-//!    0E001000:30. Read 00h, FFh, FFh, 00h in bank 1 and 00h in bank 0.
-//!    Issue unlock/80, unlock/10 and expect FFh at all five locations.
+//!    0E001000:30. Read 00h, `FFh`, `FFh`, 00h in bank 1 and 00h in bank 0.
+//!    Issue unlock/80, unlock/10 and expect `FFh` at all five locations.
 //! 4. From Idle, a lone 30h at a sector address leaves data intact.
 //!    U1:AA, U2:00, U2:55, U1:A0, then target:69 programs 69h on the
 //!    reference parser. Unlock/B0 has no effect on a 64 KiB array.
@@ -144,3 +144,123 @@
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
+
+use top_state::{MemBlock, Pod};
+
+use super::FlashId;
+
+/// First unlock address, also the command address.
+const U1: u32 = 0x0e00_5555;
+/// Second unlock address.
+const U2: u32 = 0x0e00_2aaa;
+const BASE: u32 = 0x0e00_0000;
+const BANK: usize = 0x1_0000;
+const SECTOR: usize = 0x1000;
+
+/// Command parser position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub enum FlashStage {
+    #[default]
+    Idle = 0,
+    Unlock = 1,
+    Command = 2,
+    Program = 3,
+    Bank = 4,
+}
+
+/// Volatile chip state. The array lives in the cartridge's backup block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Flash {
+    #[id(1)]
+    stage: FlashStage,
+    #[id(2)]
+    bank: u8,
+    #[id(3)]
+    id_mode: bool,
+    #[id(4)]
+    erase_armed: bool,
+}
+
+impl Flash {
+    pub(super) const COLD: Self = Self {
+        stage: FlashStage::Idle,
+        bank: 0,
+        id_mode: false,
+        erase_armed: false,
+    };
+
+    pub(super) const fn valid(self, banks: u8) -> bool {
+        self.bank < banks
+    }
+
+    fn index(self, address: u32) -> usize {
+        usize::from(self.bank) * BANK + (address & 0xffff) as usize
+    }
+
+    /// Read a normalized `0E00xxxx` address. Reads leave the parser alone.
+    pub(super) fn read(self, address: u32, id: FlashId, array: &MemBlock) -> u8 {
+        match address & 0xffff {
+            0 if self.id_mode => id.manufacturer,
+            1 if self.id_mode => id.device,
+            _ => array.get(self.index(address)).unwrap_or(0xff),
+        }
+    }
+
+    /// Feed one write. Program and erase commit immediately (U-2657).
+    pub(super) fn write(&mut self, address: u32, value: u8, banks: u8, array: &mut MemBlock) {
+        match self.stage {
+            FlashStage::Idle => {
+                if address == U1 && value == 0xaa {
+                    self.stage = FlashStage::Unlock;
+                }
+            }
+            FlashStage::Unlock => {
+                if address == U2 && value == 0x55 {
+                    self.stage = FlashStage::Command;
+                }
+            }
+            FlashStage::Command => self.command(address, value, banks, array),
+            FlashStage::Program => {
+                let _ = array.set(self.index(address), value);
+                self.stage = FlashStage::Idle;
+            }
+            FlashStage::Bank => {
+                if address == BASE {
+                    self.bank = value & 1;
+                }
+                self.stage = FlashStage::Idle;
+            }
+        }
+    }
+
+    fn command(&mut self, address: u32, value: u8, banks: u8, array: &mut MemBlock) {
+        let sector = address & !0xf000 == BASE;
+        if self.erase_armed && value == 0x30 && sector {
+            let _ = array.fill(self.index(address), SECTOR, 0xff);
+            self.erase_armed = false;
+            self.stage = FlashStage::Idle;
+            return;
+        }
+        // A write elsewhere keeps the chip waiting for its command.
+        if address != U1 {
+            return;
+        }
+        self.stage = FlashStage::Idle;
+        match value {
+            0x90 => self.id_mode = true,
+            0xf0 => self.id_mode = false,
+            0x80 => self.erase_armed = true,
+            0x10 => {
+                if self.erase_armed {
+                    let _ = array.fill(0, array.len(), 0xff);
+                    self.erase_armed = false;
+                }
+            }
+            0xa0 => self.stage = FlashStage::Program,
+            0xb0 if banks > 1 => self.stage = FlashStage::Bank,
+            // Unsupported opcodes change nothing (U-2656).
+            _ => {}
+        }
+    }
+}
