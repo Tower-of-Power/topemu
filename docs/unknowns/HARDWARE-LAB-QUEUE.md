@@ -402,6 +402,19 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2868, Frog Feast and Robinson's Requiem session-2 addresses](U-2868-jaguar-cd-session-two-start.md). Capture full TOC and sub-Q across the session boundary from both original pressings.
 - **Blocked** — [U-2869, Missing pregap and lead-in bytes during boot](U-2869-jaguar-cd-missing-pregap-boot.md). Capture complete media from the identified pressings and unmodified BIOS boot traces on a retail Jaguar CD.
 
+## Atari POKEY
+
+- [U-1935, Cold state](U-1935-pokey-cold-latches.md). Capture initial registers before the first write across identified chips.
+- [U-1936, Prescaler phase](U-1936-pokey-prescaler-init-phase.md). Sweep INIT width and compare prescaler and IRQ phases.
+- [U-1937, Timer writes](U-1937-pokey-timer-write-overlap.md). Sweep AUDF, AUDCTL and STIMER around a pending borrow.
+- [U-1938, Polynomial phase](U-1938-pokey-polynomial-phase.md). Switch width or pulse INIT while tracing RANDOM and audio.
+- [U-1939, Audio edges](U-1939-pokey-audio-edge-order.md). Capture half-clock pulses across audio control writes.
+- [U-1940, IRQ aperture](U-1940-pokey-irqen-aperture.md). Sweep IRQEN relative to a timer pulse and sample the IRQ pin.
+- [U-1941, Key sampling](U-1941-pokey-key-sample-edges.md). Drive KR1/KR2 either side of a scan boundary.
+- [U-1942, Pot transitions](U-1942-pokey-pot-transition.md). Drive threshold crossings around counter steps and mode switches.
+- [U-1943, Serial timing](U-1943-pokey-serial-pin-timing.md). Capture serial and audio edges across framing and mode changes.
+- [U-1944, DAC load](U-1944-pokey-dac-load.md). Measure the raw pin transfer across DAC codes and loads.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
