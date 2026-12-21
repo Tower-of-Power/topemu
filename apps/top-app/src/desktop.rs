@@ -921,12 +921,7 @@ struct Desktop<I = SdlInput> {
     gdb: Option<crate::GdbLaunch>,
 }
 fn save_lspc_png(window: &Window, name: &str, bytes: Vec<u8>) -> io::Result<()> {
-    let suggested = format!("{name}.png");
-    top_platform_sdl::choose_export(window, &suggested, "png", move |path| {
-        if let Ok(Some(path)) = path {
-            let _ = top_runtime::atomic_replace(&path, &bytes);
-        }
-    })
+    save_debug_export(window, name, bytes, "png")
 }
 
 fn save_ym2610_vgm(
@@ -935,7 +930,10 @@ fn save_ym2610_vgm(
     bytes: Vec<u8>,
     compressed: bool,
 ) -> io::Result<()> {
-    let ext = if compressed { "vgz" } else { "vgm" };
+    save_debug_export(window, name, bytes, if compressed { "vgz" } else { "vgm" })
+}
+
+fn save_debug_export(window: &Window, name: &str, bytes: Vec<u8>, ext: &str) -> io::Result<()> {
     let suggested = format!("{name}.{ext}");
     top_platform_sdl::choose_export(window, &suggested, ext, move |path| {
         if let Ok(Some(path)) = path {
@@ -1487,6 +1485,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     compressed,
                 } => {
                     if let Err(error) = save_ym2610_vgm(window, &name, bytes, compressed) {
+                        self.report(error);
+                    }
+                }
+                top_ui::debugger::Command::SaveSnesAudio {
+                    name,
+                    bytes,
+                    format,
+                } => {
+                    let ext = match format {
+                        top_ui::debugger::SnesAudioFormat::Wav => "wav",
+                        top_ui::debugger::SnesAudioFormat::Pcm => "pcm",
+                        top_ui::debugger::SnesAudioFormat::Spc => "spc",
+                    };
+                    if let Err(error) = save_debug_export(window, &name, bytes, ext) {
                         self.report(error);
                     }
                 }

@@ -115,6 +115,7 @@ impl SnesDebugSession {
     pub fn restore_snes_slot(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError> {
         self.system.load(slot)?;
         self.resume = None;
+        self.audio_tools.clear_capture();
         if let Some(events) = &mut self.events {
             events.clear();
         }
@@ -133,6 +134,7 @@ impl SnesDebugSession {
     ) -> Result<(), StateError> {
         self.system.load_snes_positional(input, scratch)?;
         self.resume = None;
+        self.audio_tools.clear_capture();
         if let Some(events) = &mut self.events {
             events.clear();
         }

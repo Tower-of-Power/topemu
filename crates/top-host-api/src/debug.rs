@@ -30,6 +30,7 @@ mod neo_system;
 mod ngp;
 mod profiler;
 mod snes_events;
+mod snes_hw;
 mod snes_ppu;
 mod tdo_audio;
 mod tdo_system;
@@ -57,6 +58,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
 pub use snes_events::*;
+pub use snes_hw::*;
 pub use snes_ppu::*;
 pub use tdo_audio::*;
 pub use tdo_system::*;
@@ -2438,6 +2440,55 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
     fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether SNES register and audio inspection is available.
+    fn snes_hw_supported(&self) -> bool {
+        false
+    }
+
+    /// # Errors
+    /// Returns an error when the SNES register view is unavailable.
+    fn snes_register_view(&self) -> Result<SnesRegisterView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the S-DSP view is unavailable.
+    fn snes_audio_view(&self) -> Result<SnesAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when voice monitoring is unavailable.
+    fn set_snes_voice_mix(&mut self, _mix: SnesVoiceMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the BRR directory is unavailable.
+    fn snes_brr_sample(&self, _source: u8) -> Result<SnesBrrSample, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Arm one capture at the next supported cut, or clear the request and its result.
+    ///
+    /// # Errors
+    /// Returns an error when armed capture is unavailable.
+    fn set_snes_spc_capture(&mut self, _tags: Option<SnesSpcTags>) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error if no armed capture has completed.
+    fn snes_spc_download(&self) -> Result<Vec<u8>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Refuses cuts outside the supported capture window.
+    fn snes_capture_spc(&self, _tags: &SnesSpcTags) -> Result<Vec<u8>, DebugError> {
         Err(DebugError::Unsupported)
     }
 

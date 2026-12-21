@@ -22,6 +22,7 @@ mod debug;
 mod dma;
 mod events;
 mod fault_probe;
+mod hw_debug;
 mod io;
 mod ipl;
 mod machine;
@@ -42,6 +43,9 @@ pub use chips::sa1::Sa1Cycle;
 pub use dma::DmaChannel;
 pub use events::{EventAccess, EventBeam, EventOrigin, LatchSource, RasterEvent, RasterEventKind};
 pub use fault_probe::{FaultCell, FaultEvent, FaultProbe};
+pub use hw_debug::{ApuPorts, CpuIoView, SpcCaptureError, SpcSnapshot};
+pub use top_sdsp::{EnvelopeMode, VoiceView, decode_brr_block};
+pub use top_sppu::PpuPortLatches;
 
 #[cfg(test)]
 mod apu_tests;

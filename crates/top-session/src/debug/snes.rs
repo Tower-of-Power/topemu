@@ -54,6 +54,7 @@ use super::snes_capture::{SnesProfiler, SnesTrace, trace_entry};
 use super::snes_cdl::{SnesCdl, SnesWidthHint};
 use super::snes_events::SnesEventsLog;
 use super::snes_faults::{Collector as FaultCollector, Faults};
+use super::snes_hw::{self, AudioTools, HardwareObserver};
 use super::snes_mutation::{SnesMutations, region_for, space_for};
 use super::snes_ppu;
 use super::snes_stack::{
@@ -134,6 +135,7 @@ pub struct SnesDebugSession {
     cpu_pending_hw_irq: Option<(u32, u16)>,
     smp_pending_fetch: Option<SpcFetch>,
     ppu_layer_mask: SnesPpuLayerMask,
+    pub(super) audio_tools: AudioTools,
 }
 
 impl SnesDebugSession {
@@ -159,6 +161,7 @@ impl SnesDebugSession {
             cpu_pending_hw_irq: None,
             smp_pending_fetch: None,
             ppu_layer_mask: SnesPpuLayerMask::ALL,
+            audio_tools: AudioTools::default(),
         }
     }
 
@@ -205,6 +208,7 @@ impl SnesDebugSession {
             || self.tools.profiler.is_some()
             || self.faults.is_some()
             || self.events.is_some()
+            || self.audio_tools.armed()
     }
 
     /// Whether opt-in observed call-stack tracking is currently enabled.
@@ -563,7 +567,11 @@ impl SnesDebugSession {
             smp_pending_fetch: &mut self.smp_pending_fetch,
             has_smp_data_watch,
             faults,
-            events: self.events.as_deref_mut(),
+            hardware: HardwareObserver {
+                tools: &mut self.audio_tools,
+                events: self.events.as_deref_mut(),
+                monitor: None,
+            },
         };
         if !observer.wants_trace() {
             *observer.cpu_pending_fetch = None;
@@ -1281,18 +1289,24 @@ struct SnesObserver<'a> {
     writers: Option<&'a mut PhysicalWriters>,
     wram_port: u32,
     faults: Option<&'a mut FaultCollector>,
-    events: Option<&'a mut SnesEventsLog>,
+    hardware: HardwareObserver<'a>,
 }
 
 impl DebugObserver for SnesObserver<'_> {
     fn wants_raster_events(&self) -> bool {
-        self.events.is_some()
+        self.hardware.wants_raster_events()
     }
 
     fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
-        if let Some(events) = self.events.as_deref_mut() {
-            events.record(event);
-        }
+        self.hardware.raster_event(event);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.hardware.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
+        self.hardware.spc_capture(snapshot);
     }
 
     fn wants_trace(&self) -> bool {
@@ -1933,7 +1947,7 @@ fn memory(space: AddressSpace) -> Option<Memory> {
     }
 }
 
-static SA1_CPUS: [DebugCpu; 3] = [
+pub(crate) static SA1_CPUS: [DebugCpu; 3] = [
     DebugCpu {
         source: CPU,
         name: "S-CPU",
@@ -2329,6 +2343,47 @@ const XBAND_NEC_SPACES: &[(AddressSpace, &str)] = &[
 ];
 
 impl Probe for SnesDebugSession {
+    fn snes_hw_supported(&self) -> bool {
+        true
+    }
+
+    fn snes_register_view(&self) -> Result<top_host_api::SnesRegisterView, DebugError> {
+        Ok(snes_hw::registers(&self.system, self.events.as_deref()))
+    }
+
+    fn snes_audio_view(&self) -> Result<top_host_api::SnesAudioView, DebugError> {
+        Ok(snes_hw::audio(
+            &self.system,
+            self.events.as_deref(),
+            &self.audio_tools,
+        ))
+    }
+
+    fn set_snes_voice_mix(&mut self, mix: top_host_api::SnesVoiceMix) -> Result<(), DebugError> {
+        self.audio_tools.mix = mix;
+        Ok(())
+    }
+
+    fn snes_brr_sample(&self, source: u8) -> Result<top_host_api::SnesBrrSample, DebugError> {
+        Ok(snes_hw::brr(&self.system, source))
+    }
+
+    fn snes_capture_spc(&self, tags: &top_host_api::SnesSpcTags) -> Result<Vec<u8>, DebugError> {
+        snes_hw::spc(&self.system, tags)
+    }
+
+    fn set_snes_spc_capture(
+        &mut self,
+        tags: Option<top_host_api::SnesSpcTags>,
+    ) -> Result<(), DebugError> {
+        self.audio_tools.set_capture(&self.system, tags);
+        Ok(())
+    }
+
+    fn snes_spc_download(&self) -> Result<Vec<u8>, DebugError> {
+        self.audio_tools.download()
+    }
+
     fn snes_events_tracking(&self) -> Option<bool> {
         Some(self.events.is_some())
     }
@@ -2650,18 +2705,7 @@ impl Probe for SnesDebugSession {
             return self.st018_registers();
         }
         if master == SMP {
-            let reg = self.system.snes_spc_registers();
-            return Ok([
-                ("PC", u64::from(reg.pc), 16),
-                ("A", reg.a.into(), 8),
-                ("X", reg.x.into(), 8),
-                ("Y", reg.y.into(), 8),
-                ("SP", reg.sp.into(), 8),
-                ("PSW", reg.psw.into(), 8),
-            ]
-            .into_iter()
-            .map(|(name, value, bits)| Register { name, value, bits })
-            .collect());
+            return Ok(spc_registers(&self.system));
         }
         if master == GSU {
             const NAMES: [&str; 16] = [
@@ -2693,38 +2737,8 @@ impl Probe for SnesDebugSession {
                 .ok_or(DebugError::Unavailable)?,
             _ => return Err(DebugError::InvalidTarget),
         };
-        let mut registers: Vec<Register> = [
-            ("PC", u64::from(reg.k) << 16 | u64::from(reg.pc), 24),
-            ("A", reg.a.into(), 16),
-            ("X", reg.x.into(), 16),
-            ("Y", reg.y.into(), 16),
-            ("S", reg.s.into(), 16),
-            ("D", reg.d.into(), 16),
-            ("DBR", reg.dbr.into(), 8),
-            ("P", reg.p.into(), 8),
-            ("E", reg.e.into(), 1),
-            ("M", u64::from(reg.p & 0x20 != 0), 1),
-            ("XF", u64::from(reg.p & 0x10 != 0), 1),
-        ]
-        .into_iter()
-        .map(|(name, value, bits)| Register { name, value, bits })
-        .collect();
-        if master == CPU {
-            let beam = self.system.snes_beam();
-            registers.extend([
-                Register {
-                    name: "V",
-                    value: beam.v.into(),
-                    bits: 9,
-                },
-                Register {
-                    name: "H",
-                    value: beam.h.into(),
-                    bits: 9,
-                },
-            ]);
-        }
-        Ok(registers)
+        let beam = (master == CPU).then(|| self.system.snes_beam());
+        Ok(cpu_registers(reg, beam))
     }
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
@@ -3372,4 +3386,56 @@ impl Probe for SnesDebugSession {
     fn snes_ppu_edit_cgram(&mut self, index: u8, bgr555: u16) -> Result<(), DebugError> {
         self.edit_cgram_color(index, bgr555)
     }
+}
+
+pub(crate) fn spc_registers(system: &System<Snes>) -> Vec<Register> {
+    let reg = system.snes_spc_registers();
+    [
+        ("PC", u64::from(reg.pc), 16),
+        ("A", reg.a.into(), 8),
+        ("X", reg.x.into(), 8),
+        ("Y", reg.y.into(), 8),
+        ("SP", reg.sp.into(), 8),
+        ("PSW", reg.psw.into(), 8),
+    ]
+    .into_iter()
+    .map(|(name, value, bits)| Register { name, value, bits })
+    .collect()
+}
+
+pub(crate) fn cpu_registers(
+    reg: CpuRegisters,
+    beam: Option<top_core::snes::Beam>,
+) -> Vec<Register> {
+    let mut registers: Vec<Register> = [
+        ("PC", u64::from(reg.k) << 16 | u64::from(reg.pc), 24),
+        ("A", reg.a.into(), 16),
+        ("X", reg.x.into(), 16),
+        ("Y", reg.y.into(), 16),
+        ("S", reg.s.into(), 16),
+        ("D", reg.d.into(), 16),
+        ("DBR", reg.dbr.into(), 8),
+        ("P", reg.p.into(), 8),
+        ("E", reg.e.into(), 1),
+        ("M", u64::from(reg.p & 0x20 != 0), 1),
+        ("XF", u64::from(reg.p & 0x10 != 0), 1),
+    ]
+    .into_iter()
+    .map(|(name, value, bits)| Register { name, value, bits })
+    .collect();
+    if let Some(beam) = beam {
+        registers.extend([
+            Register {
+                name: "V",
+                value: beam.v.into(),
+                bits: 9,
+            },
+            Register {
+                name: "H",
+                value: beam.h.into(),
+                bits: 9,
+            },
+        ]);
+    }
+    registers
 }

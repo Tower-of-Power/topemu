@@ -212,6 +212,22 @@ impl DebugObserver for BusObserver<'_, '_> {
         self.debugger.apu_sample(at, stems);
     }
 
+    fn audio_voice_mask(&self) -> u8 {
+        self.debugger.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.debugger.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.debugger.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
+        self.debugger.spc_capture(snapshot);
+    }
+
     fn pcm(&mut self, sample: SnesSample) {
         self.debugger.pcm(sample);
     }

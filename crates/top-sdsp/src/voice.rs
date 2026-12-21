@@ -131,7 +131,43 @@ impl Voice {
     }
 }
 
+/// Live voice registers and internal envelope/decoder state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceView {
+    pub registers: [u8; 10],
+    pub envelope: EnvelopeMode,
+    pub level: u16,
+    pub brr_address: u16,
+    pub brr_offset: u16,
+    pub key_delay: u8,
+}
+
 impl Dsp {
+    /// Inspect all voices without reading the guest bus.
+    #[must_use]
+    pub fn voice_views(&self) -> [VoiceView; 8] {
+        core::array::from_fn(|index| {
+            let base = index * 16;
+            let voice = self.voice[index];
+            VoiceView {
+                registers: core::array::from_fn(|offset| self.registers[base + offset]),
+                envelope: voice.envelope.mode,
+                level: u16::try_from(voice.envelope.level).unwrap_or_default(),
+                brr_address: voice.brr_address,
+                brr_offset: voice.brr_offset,
+                key_delay: voice.key_delay,
+            }
+        })
+    }
+
+    pub(super) fn voices_at_rest(&self) -> bool {
+        self.voice.iter().all(|voice| {
+            voice.key_delay == 0
+                && voice.envelope.mode == EnvelopeMode::Release
+                && voice.envelope.level == 0
+        })
+    }
+
     pub(super) fn source(&mut self, voice: usize) {
         self.pipe.sample_address = (u16::from(self.pipe.directory) << 8)
             .wrapping_add(u16::from(self.pipe.source_number) << 2);
@@ -258,6 +294,26 @@ impl Dsp {
     }
 }
 
+/// Decode one BRR block using the same predictor as the native S-DSP.
+/// History holds the two previous full PCM values, newest first.
+#[must_use]
+pub fn decode_brr_block(header: u8, data: [u8; 8], history: &mut [i16; 2]) -> [i16; 16] {
+    let mut pcm = [0; 16];
+    for (pair, byte) in pcm.chunks_exact_mut(2).zip(data) {
+        for (sample, nibble) in pair.iter_mut().zip([byte >> 4, byte & 15]) {
+            let [previous, older] = *history;
+            *sample = decode_nibble(
+                header,
+                nibble,
+                i32::from(previous >> 1),
+                i32::from(older >> 1),
+            );
+            *history = [*sample, previous];
+        }
+    }
+    pcm
+}
+
 fn decode_nibble(header: u8, nibble: u8, previous: i32, older: i32) -> i16 {
     let signed = i32::from(i8::from_ne_bytes([nibble << 4]) >> 4);
     let shift = header >> 4;
@@ -288,8 +344,9 @@ fn modulate_pitch(pitch: i32, previous_output: i16) -> i32 {
     pitch + (((i32::from(previous_output) >> 5) * pitch) >> 10)
 }
 
+/// Current ADSR sequencer stage, including the release shared by ADSR and GAIN.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum EnvelopeMode {
+pub enum EnvelopeMode {
     #[default]
     Release,
     Attack,

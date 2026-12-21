@@ -1153,3 +1153,96 @@ fn snes_netplay_round_trips_new_peripheral_inputs() {
         assert!(SnesNetplayInput::decode(&wire[..wire.len() - 1]).is_err());
     }
 }
+
+#[test]
+fn desktop_voice_monitor_changes_pcm_and_preserves_aud1_vid2_and_state() {
+    use top_core::snes::{Memory, SnesMemoryWrite};
+    use top_host_api::{SnesVoiceMix, WorkspaceCommand};
+
+    fn session() -> SnesSession {
+        let mut rom = vec![0; 0x8000];
+        rom[0] = 0xdb;
+        rom[0x7ffd] = 0x80;
+        let mut session = boot_session(
+            Board::Ntsc3Chip213,
+            LOROM,
+            rom.into_boxed_slice(),
+            0,
+            false,
+            false,
+        );
+        let mut driver = vec![0x8f, 0x30, 0xf1];
+        for (register, value) in [
+            (0x5d, 3),
+            (0x6c, 0x20),
+            (0x0c, 127),
+            (0x1c, 127),
+            (0, 127),
+            (1, 127),
+            (3, 0x10),
+            (7, 127),
+            (0x4c, 1),
+        ] {
+            driver.extend([0x8f, register, 0xf2, 0x8f, value, 0xf3]);
+        }
+        driver.extend([0x2f, 0xfe]);
+        let system = session.system_mut();
+        system
+            .snes_debug_write_memory(&[
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x200,
+                    bytes: driver,
+                },
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x300,
+                    bytes: vec![0, 4, 0, 4],
+                },
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x400,
+                    bytes: vec![0x83, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77],
+                },
+            ])
+            .unwrap();
+        let spc = system.snes_spc_registers();
+        system
+            .snes_debug_set_spc_registers(top_core::snes::SpcRegisters { pc: 0x0200, ..spc })
+            .unwrap();
+        session
+    }
+
+    let mut canonical = session();
+    let mut monitored = session();
+    for mix in [
+        SnesVoiceMix { muted: 1, solo: 0 },
+        SnesVoiceMix { muted: 0, solo: 2 },
+    ] {
+        WorkspaceCommand::SnesVoiceMix(mix)
+            .apply(monitored.probe().unwrap())
+            .unwrap();
+        let (expected, normal) = step_field(&mut canonical, ExecutionPhase::Retained);
+        let (actual, filtered) = step_field(&mut monitored, ExecutionPhase::Retained);
+        assert_eq!(actual, expected);
+        assert_eq!(normal.first, filtered.first);
+        assert_eq!(normal.frames.len(), filtered.frames.len());
+        assert!(normal.frames.iter().any(|pair| *pair != [0; 2]));
+        assert!(filtered.frames.iter().all(|pair| *pair == [0; 2]));
+        assert!(canonical.digests().is_some());
+        assert_eq!(monitored.digests(), canonical.digests());
+        let snapshot = |session: &SnesSession| {
+            let system = session.system();
+            let mut bytes = vec![0; system.snes_positional_len()];
+            system
+                .save_snes_positional(&mut bytes, &mut system.state_scratch())
+                .unwrap();
+            bytes
+        };
+        assert_eq!(snapshot(&monitored), snapshot(&canonical));
+        let voices = monitored.probe().unwrap().snes_audio_view().unwrap().voices;
+        assert_eq!(voices[0].pitch, 0x1000);
+        assert_eq!(voices[0].directory.start, 0x400);
+        assert!(voices[0].level > 0);
+    }
+}

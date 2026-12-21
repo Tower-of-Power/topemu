@@ -642,6 +642,22 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.apu_sample(at, stems);
     }
 
+    fn audio_voice_mask(&self) -> u8 {
+        self.inner.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.inner.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.inner.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: super::SpcSnapshot<'_>) {
+        self.inner.spc_capture(snapshot);
+    }
+
     fn pcm(&mut self, sample: SnesSample) {
         self.inner.pcm(sample);
         self.pcm.push(sample);
