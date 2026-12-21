@@ -41,5 +41,7 @@
 414e5443 1 f112b374a10893fc
 # Jaguar RISC scalar continuation (GPU and DSP share the layout).
 4a524953 1 3fb5758432a60a16
+# Atari GTIA / CTIA state (ADR-0036, M-A52)
+47544941 1 60f46ab2095777cf
 # NEC V810 CPU continuation (ADR-0037).
 56383130 1 11fdeb1371e1c94c
