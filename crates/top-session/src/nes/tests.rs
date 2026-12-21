@@ -516,6 +516,82 @@ fn boot_desktop_session(
 }
 
 #[test]
+fn desktop_guest_faults_respect_integrity_claims() {
+    use top_host_api::DebugError;
+
+    let mut session = session();
+    session.set_nes_faults(true).unwrap();
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Verify),
+        Err(DebugError::IntegrityOption(
+            "NES guest-fault detectors are enabled."
+        ))
+    );
+    session.set_nes_faults(false).unwrap();
+    session
+        .enter_integrity_claim(IntegrityClaim::Verify)
+        .unwrap();
+    assert_eq!(session.set_nes_faults(true), Err(DebugError::Refused));
+    assert!(!session.nes_faults_enabled());
+}
+
+#[test]
+fn desktop_guest_faults_report_retained_frames_and_restart_on_cold_boot() {
+    use top_host_api::{
+        CoreSession, ExecutionPhase, FrameOutputs, RunControl, VideoOut, guest::GuestDiagnosticKind,
+    };
+
+    let mut rom = battery_rom();
+    rom[16..21].copy_from_slice(&[0x8b, 0xff, 0x4c, 0x02, 0xc0]);
+    let mut session = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+    session.set_nes_faults(true).unwrap();
+    let checkpoint = session.save_bytes(StateContext::SameBinary).unwrap();
+    for phase in [ExecutionPhase::Speculative, ExecutionPhase::Retained] {
+        let mut audio = TestAudio(Vec::new());
+        let mut effects = TestEffects;
+        let mut outputs = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        let outcome = CoreSession::run_frame(
+            &mut session,
+            RunControl {
+                video: false,
+                audio: false,
+                audio_never_needed: false,
+                phase,
+            },
+            &mut outputs,
+        );
+        assert_eq!(outcome, top_host_api::RunOutcome::FrameDone);
+        let found = CoreSession::take_guest_diagnostics(&mut session);
+        if phase == ExecutionPhase::Speculative {
+            assert!(found.is_empty());
+            assert!(!session.nes_faults_view().unwrap().ram_armed);
+            session
+                .load_bytes(StateContext::SameBinary, &checkpoint)
+                .unwrap();
+        } else {
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].kind, GuestDiagnosticKind::NesUnstableOpcode);
+        }
+    }
+
+    assert_eq!(session.nes_faults_view().unwrap().found.len(), 1);
+    push_opt(&mut session, super::NES_POWER_ON_RAM_KEY, "all-ff").unwrap();
+    let view = session.nes_faults_view().unwrap();
+    assert!(view.found.is_empty());
+    assert!(view.ram_armed);
+}
+
+#[test]
 fn desktop_core_session_defaults_to_8_line_crop_and_live_presentation() {
     use top_host_api::{
         CoreSession, ExecutionPhase, FrameOutputs, OptionSet, RunControl, VideoOut,

@@ -482,6 +482,12 @@ impl Vrc24Board {
         }
     }
 
+    /// Whether the cartridge WRAM gate is open.
+    #[must_use]
+    pub const fn wram_enabled(&self) -> bool {
+        self.state.prg_control & WRAM_ENABLE != 0
+    }
+
     fn has_microwire(&self, addr: u16) -> bool {
         !self.config.variant.has_irq() && self.prg_ram.is_none() && addr <= 0x6fff
     }
@@ -506,7 +512,7 @@ impl NesBoardTrait for Vrc24Board {
             0x6000..=0x7fff => {
                 if self.has_microwire(addr) {
                     self.state.microwire = value & 1;
-                } else if self.state.prg_control & WRAM_ENABLE != 0
+                } else if self.wram_enabled()
                     && let Some(ram) = &mut self.prg_ram
                 {
                     let offset = usize::from(addr - 0x6000) % ram.len();
@@ -552,7 +558,7 @@ impl NesBoardTrait for Vrc24Board {
                     mask: 1,
                 };
             }
-            0x6000..=0x7fff if self.state.prg_control & WRAM_ENABLE != 0 => self
+            0x6000..=0x7fff if self.wram_enabled() => self
                 .prg_ram
                 .as_ref()
                 .and_then(|ram| ram.get(usize::from(addr - 0x6000) % ram.len())),

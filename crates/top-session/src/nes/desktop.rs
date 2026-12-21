@@ -17,8 +17,9 @@ use top_core::{
         loader::{self, Load, LoadError, ResolvedCartridge},
     },
     nes::{
-        ExpansionAudioRouting, Nes, NesBootMedia, NesConfig, NesConsoleProfile, NesHostEvent,
-        NesPowerOnError, NesVideoMetadata, NromPrgRamPolicy, PowerOnRamPattern, PpuRevision,
+        ExpansionAudioRouting, Nes, NesBootMedia, NesConfig, NesConsoleProfile, NesFaultProbe,
+        NesHostEvent, NesPowerOnError, NesVideoMetadata, NromPrgRamPolicy, PowerOnRamPattern,
+        PpuRevision,
     },
     profile::{Callbacks, Hooks as _, Stage},
 };
@@ -765,6 +766,7 @@ impl NesSession {
             gate: crate::IntegrityGate::default(),
             observed_field: false,
             debugger: None,
+            faults: None,
             symbols: None,
             desktop,
         }
@@ -775,7 +777,7 @@ impl NesSession {
     /// # Errors
     /// Refuses non-stock expansion audio mods, non-stock NROM PRG-RAM overrides,
     /// conflicting board overrides, machine-altering options, and timeline
-    /// modifications (`run_ahead`, `rewind`, `movie`).
+    /// modifications (`run_ahead`, `rewind`, `movie`) or active guest-fault detectors.
     pub fn check_integrity_eligibility(&self) -> Result<(), DebugError> {
         if !self.cheats.is_empty() {
             return Err(DebugError::IntegrityOption("NES cheats are enabled."));
@@ -792,6 +794,11 @@ impl NesSession {
         }
         if !self.desktop.machine_altering_options.is_empty() {
             return Err(DebugError::IntegrityOption(CLAIM_MACHINE_ALTERING));
+        }
+        if self.nes_faults_enabled() {
+            return Err(DebugError::IntegrityOption(
+                "NES guest-fault detectors are enabled.",
+            ));
         }
         if self.run_ahead.is_some()
             || self.rewind.is_some()
@@ -1113,6 +1120,9 @@ impl NesSession {
         .map_err(|_| EventError::Unsupported)?;
 
         self.system = system;
+        if let Some(probe) = self.faults.as_deref_mut() {
+            *probe = NesFaultProbe::new(&self.system);
+        }
         if !self.cheats.is_empty() {
             let _ = self.system.set_cheats(&self.cheats);
         }
@@ -1230,7 +1240,11 @@ impl CoreSession for NesSession {
             .desktop
             .profiling
             .map(|hooks| hooks.scope(Stage::Scheduler));
-        let advanced = self.advance_to(target);
+        let observe_faults = ctl.phase == ExecutionPhase::Retained;
+        let advanced = self.advance_to_with_faults(target, observe_faults);
+        if !observe_faults && self.cut() != start {
+            self.invalidate_nes_faults(false);
+        }
         if let Some(hooks) = self.desktop.profiling {
             hooks.work(
                 Stage::Scheduler,
@@ -1378,6 +1392,10 @@ impl CoreSession for NesSession {
             hacks: Vec::new(),
             enhancements,
         }
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        Self::take_guest_diagnostics(self)
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
