@@ -24,6 +24,7 @@
 //! The addition: the console can hold pin 6 of either jack at +5 V, under
 //! software control through RIOT PB2/PB4. A `ProLine` pad uses that supply to
 //! drive its two buttons onto the paddle pins 9 and 5, active high.
+//! Consensus, medium \[1\]\[2\]\[3\].
 //!
 //! Each statement ends with its evidence grade and confidence. Grades:
 //! **consensus** (independent references agree), **single (X)**, **A7800**
@@ -150,8 +151,9 @@
 //!     position, so it can only be lit once the beam has reached the window.
 //!     Inferred, medium.
 //! 16. **Evaluation point.** The level is evaluated at the exact MARIA clock
-//!     of the CPU's data sample for each INPT4/5 read, after any TIA access
-//!     slowdown (bus specification, `board.rs`). Gun games poll INPT4/5 in
+//!     of the CPU's data sample for each INPT4/5 read. A TIA access runs on the
+//!     slow CPU cycle (§7); where in that cycle the sample falls is owned by
+//!     the bus specification (`board.rs`, issue #577). Gun games poll INPT4/5 in
 //!     tight loops during the active line and derive the horizontal position
 //!     from which iteration first reads 0, so a per-line or per-frame value
 //!     is wrong. Issue #588 addendum; high as a requirement.
@@ -185,8 +187,8 @@
 //! ```
 //!
 //! An `.a78` header names each jack's device in bytes 55 and 56 (0 none,
-//! 1 joystick, 2 light gun) \[1\] (`a78_slot.cpp`); ProSystem enables its gun
-//! only for value 2 \[3\]. "Requires" versus "supports" is catalog data and
+//! 1 joystick, 2 light gun) \[1\] (`a78_slot.cpp`); js7800 enables its gun
+//! only when the left jack's value is 2 \[4\]. "Requires" versus "supports" is catalog data and
 //! only picks the default device (U-1844).
 //!
 //! ## 5. Console switches
@@ -196,8 +198,8 @@
 //! 21. **Reset** (D0) and **Select** (D1) are momentary, active-low software
 //!     inputs; neither resets hardware. Consensus, high \[1\]\[2\]\[3\].
 //! 22. **Pause** (D3) is momentary and active low. It does not stop any chip:
-//!     pausing is done by the game's code. Consensus, high
-//!     \[1\]\[2\]\[3\]\[4\].
+//!     pausing is done by the game's code. Consensus, high, for the input
+//!     \[1\]\[2\]\[3\]\[4\]; inferred, medium, for the lack of a hardware halt.
 //! 23. **Difficulty** (D6 left, D7 right) is latching; 1 = A. Consensus, high
 //!     \[1\]\[2\]. Power-on positions are session configuration, not
 //!     hardware.
@@ -223,9 +225,10 @@
 //! Document, medium. Left-jack bits are inferred by symmetry, low (U-1846).
 //!
 //! 26. Software sets the two pins as outputs (SWACNT `$03` for the right
-//!     jack), idles both high, and puts the jack in one-button mode by
-//!     driving its SWCHB bit high, so DATA can reach pin 6. Document,
-//!     medium \[6\].
+//!     jack), idles both high, and writes 1 to the jack's SWCHB latch bit so
+//!     it is in one-button mode and DATA can reach pin 6. The documented
+//!     driver does not set SWBCNT: an input pin is already in one-button mode
+//!     (item 1). Document, medium \[6\].
 //! 27. Pad side (standard SNES shift register): LATCH high loads the buttons
 //!     and presents the first bit; after LATCH falls, each rising CLOCK edge
 //!     shifts to the next. INPT D7 equals the DATA level: **0 = pressed**.
@@ -282,6 +285,7 @@
 //! 4. [js7800](https://github.com/raz0red/js7800) at `2c1b9146`:
 //!    `src/js/prosystem/Riot.js:105-205`,
 //!    `src/js/prosystem/ProSystem.js:157-171,271-276`,
+//!    `src/js/prosystem/Cartridge.js:1056-1057`,
 //!    `src/js/web/mouse.js:28-30,53-77`, `src/js/web/input.js:17-45`.
 //! 5. Tower of Power shared contracts: `crates/top-core/src/a2600/io.rs`,
 //!    `crates/top-riot/src/lib.rs`, `crates/top-tia/src/lib.rs` §9.
