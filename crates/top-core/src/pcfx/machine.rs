@@ -424,7 +424,8 @@ impl PcfxMachine {
                 debug::signal(run, at, CPU, debug::IRQ_LINES, order, u32::from(lines));
             }
             if self.clock.cpu_at == u64::MAX && pins.irq.is_some() {
-                self.clock.cpu_at = at;
+                // A device can assert a line between CPU clocks.
+                self.clock.cpu_at = at + (Q - at % Q) % Q;
             }
         }
     }
