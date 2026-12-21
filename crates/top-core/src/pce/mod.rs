@@ -2,3 +2,4 @@
 //! NEC PC Engine family.
 
 pub mod board;
+pub mod cd;
