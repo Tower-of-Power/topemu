@@ -2,7 +2,7 @@
 # U-1078 — Stock FZ-1 BIOS / Portfolio XBUS `ExpCtl` arbitration, DIPIR handoff, and MEI cold-boot contracts
 
 - **System** — `tdo`
-- **Impact** — the Stage 2 contracts unblock the stock FZ-1 CD2 data-read smoke and the *Road Rash* handoff. Milestone D remains blocked by the SPORT trace below.
+- **Impact** — the Stage 2 contracts unblock the stock FZ-1 CD2 data-read smoke and the *Road Rash* handoff. The U-1039 Stage 2 SPORT fix also advances boot through the opening movie to the title. U-1079 tracks the controller-input blocker found there.
 - **Source keys and contract** — CLIO specification (`crates/top-clio/src/lib.rs` §4 notes 12–15), CD drive specification (`crates/top-core/src/tdo/drive.rs` notes 1, 2, 3, 5, 9), board specification (`crates/top-core/src/tdo/board.rs` notes 4, 8), Epic #422 / Issue #715
 
 ## Question
@@ -40,7 +40,7 @@ Settled Stage 2 contracts are recorded in `crates/top-clio/src/lib.rs` §4 notes
 3. `SOFTRES | CLRDIP` shifts `DPR == 1` latches to `0x4000 | dev`, clears `DPR == 0` latches to `0x0000` (erasing stale `OLDDPR`), and per official §3.22.1 resets CLIO's XBUS host registers including `DMAREQEN[20] = 0`.
 4. MEI drive latches `MDAFF = 1` at power-on and on `EXPRST`/`WR_POL` bit 3 release regardless of disc presence, implements level-held `WR_POL` bit 3 local reset without clearing `MDAFF`, keeps `POLL` bit 6 (`XBUS_POLL_WRIT_VALID`) at `0`, returns `[0x8D, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, S]` for single-session discs, uses `ManuRevNum = 0x0000` on `0x83` with status bit 3 clear, and cancels active transfers on `0x09` Mode Set except page 3 during CD-DA.
 
-## Stage 2 follow-up — SPORT abort after the Electronic Arts splash
+## Historical SPORT abort after the Electronic Arts splash
 
 The stock BIOS and *Road Rash* images identified above advanced through DIPIR and displayed the Electronic Arts splash. The first disc-head advance was visible at the end of field 78 (tick `344323980000`). At the end of field 900, the splash rendered with `VID2=4aa74bee0feaf83b` and the drive was reading disc frame 191333. The 300-field boot smoke matched uninterrupted, split, and File-restored execution. This is a TopEmu trace on the stock NTSC `264600000000` Hz timebase.
 
@@ -54,6 +54,25 @@ The first SPORT fault in a neutral-pad replay from field 900 was a privileged lo
 
 Across those cuts `MCTL=0xffef_ffff`, `MSYSBits=0x29`, and the VDL head was `0x002f_de80`. CLIO reported serial clocks active. Firmware subsequently wrote `0x0b` to `WDOG` from PC `0x0001_95f0` and asserted `EXPRST` via a write of `0x8000` to `0x0340_0400` from PC `0x0001_95f8` at tick `4141526502960`. `ExpCtl` read `0xc080` until the watchdog reset vector entry at tick `4975049505048`. Afterward, ARM repeatedly read zero from `VCNT` at `0x0340_0034` around PC `0x0000_1944..=0x0000_194c`. Play/Pause and A inputs after the splash left the run in that loop through field 2100 (tick `9265854998400`). NVRAM remained unchanged.
 
-[U-1039] tracks this unresolved SPORT gate. Stage 1 needs a hardware or vendor timing reference for the function-1 flash-color strobe during active scanout, including whether the serial-clock abort applies to that function and whether the gate is sampled at grant or at the write strobe. The current trace establishes the emulator's abort and the guest's recovery sequence. Hardware behavior at this raster position remains open.
+## U-1039 Stage 2 verification
+
+[U-1039] settles the per-function SPORT gate and watchdog preservation
+contract. With behavior epoch 14, the write from PC `0x0002_3820` to
+`0x0320_2000` still strobes at tick `4141111832424` (field 938, line 23, dot
+392). Active serial clocks are visible at all three exclusive cuts from
+`t-1` through `t+1`. The bus reports `CycleStatus::Ok`, the ARM pipeline PC
+stays at `0x0002_382c` with `CPSR=0x6000_0093`, and `ABORT`, `PRIV`,
+`BADBITS`, and `CSTATBITS` stay clear.
+
+The Electronic Arts splash still produces `VID2=4aa74bee0feaf83b` after
+900 fields. After 960 fields the opening movie produces `VID2=f70133f9ac81a60a`
+and `AUD1=5e455d139b6d2c02` with 799 non-silent samples. The stock 300-field
+boot checkpoint retains uninterrupted, split, and File-restored parity
+(`File=d3774eccd9b31396`).
+
+The title and credits follow the opening movie. [U-1079] records the
+channel 8 DMA rearm trace and the missing controller response blocking
+Milestone D.
 
 [U-1039]: U-1039-madam-sport.md
+[U-1079]: U-1079-tdo-roadrash-pbus-rearm.md

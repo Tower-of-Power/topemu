@@ -594,7 +594,7 @@
 //!       Data Abort (`CycleStatus::BusError` -> vector `0x0000_0010`) (official
 //!       \[2] §2.4.1 pp. 26–27, §3.1.1 pp. 32–33, errata ABORT #3 pp. 119–120,
 //!       \[3] pp. 11, 21; official vendor source \[18] `sportdev.c:52–53`
-//!       fallback `[10, 13)`, `114–138` `SPORTFirqC` VBlank bounds, `314–326`
+//!       fallback `[10, 13)`, `114–138` `SPORTFirqC` `VBlank` bounds, `314–326`
 //!       `Function 0` queueing, `sportxfer.s:108–119,178–192`,
 //!       `exceptions.c:230–231` `dumpbits` `ABT_SPSC` decode, `289–309`
 //!       `cdataabort` supervisor abort entry, `45–73` `SuperHardReboot`).
@@ -604,15 +604,15 @@
 //!       and MUST NOT latch `ABORT::SPORT_SERIAL` or assert ARM60 Data Abort
 //!       when VRAM serial clocks run. All three execute on the VRAM RAM port
 //!       without touching the SAM/serial port (\[2] §§2.3.1, 3.1.1, 3.1.1.1
-//!       pp. 21, 32–33 contrast unrestricted flash write against VBlank-only
+//!       pp. 21, 32–33 contrast unrestricted flash write against `VBlank`-only
 //!       `SPORT` transfers; the broader §2.4.1 pp. 26–27 "any CPU initiated
 //!       SPORT request" wording is tracked as an official ambiguity in U-1039).
 //!       Portfolio's SPORT driver confirms this directly: `FLASHWRITE_CMD`
 //!       writes `SVF_WCR` (`0x0320_2000`, `Function 1`) and loops over `SVF_FW`
 //!       (`0x0320_4000`, `Function 2`) immediately on the calling task's thread
-//!       during active display without queuing for VBlank, whereas
+//!       during active display without queuing for `VBlank`, whereas
 //!       `SPORTCMD_COPY`/`CLONE` (`Function 0`) queue onto `INT_V1`
-//!       (`SPORTFirqC`) and enforce `VCNT` bounds inside VBlank (official
+//!       (`SPORTFirqC`) and enforce `VCNT` bounds inside `VBlank` (official
 //!       vendor source \[18] `sportdev.c:60–61,114–138,288–326`).
 //!     - **`Functions 4..=7` (`Undocumented`):** Return non-faulting `Done`
 //!       without SC gating or `PRIV` checks (unknown on silicon; Opera \[11]
@@ -627,14 +627,15 @@
 //!       **iff** `bitmap_sc || clut_sc || slipstream_sc` holds (see `top-clio`
 //!       §3 note 11 for the exact terms):
 //!       - `bitmap_sc`: `MCTL[14]` (`VSCTXEN`) `&& vdlp_line_active && VDL_ENVIDDMA && !line_blank && hcnt in [vdlp_h_start, vdlp_h_start + active_dots)`.
-//!       - `clut_sc`: `MCTL[13]` (`CLUTXEN`) during an active HBlank CLUT/VDL
+//!       - `clut_sc`: `MCTL[13]` (`CLUTXEN`) during an active `HBlank` CLUT/VDL
 //!         transfer beat (independent of `VSCTXEN`; evaluates `false` at CPU
 //!         `effect_tick` under `TopEmu`'s atomic line-start VDL/CLUT capture so
-//!         VBlank `Function 0` inside `sportlines = [7, 17)` with
+//!         `VBlank` `Function 0` inside `sportlines = [7, 17)` with
 //!         `VDL_ENVIDDMA = 0` never spuriously faults).
 //!       - `slipstream_sc`: `MCTL[17]` (`SLIPXEN`) `&&` VDL bit 22 during an
-//!         active SlipStream capture (`false` while SlipStream is unmodeled).
-//!       Exact sub-cycle grant-vs-strobe edges, HBlank CLUT/SC-arming windows,
+//!         active `SlipStream` capture (`false` while `SlipStream` is unmodeled).
+//!
+//!       Exact sub-cycle grant-vs-strobe edges, `HBlank` CLUT/SC-arming windows,
 //!       and the errata #3 stuck-FF hazard on mid-window `VSCTXEN`/`CLUTXEN`
 //!       disable remain open in U-1039.
 //!

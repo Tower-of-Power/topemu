@@ -375,26 +375,37 @@ fn sport_copy_clone_flash_fill_cbr_and_faults() {
 }
 
 #[test]
-fn sport_aborts_on_serial_clocks_and_out_of_range_set() {
+fn sport_serial_abort_precedes_priv_and_suppresses_transfers() {
     let mut madam = Madam::power_on(MadamRevision::Green);
     let mut vram = new_vram();
     let mut sam = new_sam();
+    let other_bank = 0x0320_0800;
+    assert!(sam.write(crate::SAM_SPORT_OFFSET, &[0xAA; 4]));
+    assert!(vram.write(0, &[0xBB; 4]));
 
-    // SPORT while serial clocks run aborts with ABORT::SPORT_SERIAL.
-    assert_eq!(
-        madam.sport_write(0x0320_0000 | (4 << 2), 0xFFFF_FFFF, true, &mut vram, &sam),
-        SportOutcome::AbortedSerialClocks
-    );
+    for addr in [0x0320_0000, other_bank] {
+        assert_eq!(
+            madam.sport_read(addr, true, &vram, &mut sam),
+            SportOutcome::AbortedSerialClocks
+        );
+        assert_eq!(
+            madam.sport_write(addr, u32::MAX, true, &mut vram, &sam),
+            SportOutcome::AbortedSerialClocks
+        );
+    }
     assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+    assert_eq!(madam.peek_word(0x0024), 0);
     madam.write_word(0x0020, 0);
 
-    // Out-of-range VRAM set latches PRIV_SPORT_RANGE and ABORT::ADDR_RANGE.
     assert_eq!(
-        madam.sport_read(0x0320_0000 | (1 << 11), false, &vram, &mut sam),
-        SportOutcome::AbortedRange
+        madam.sport_read(other_bank, false, &vram, &mut sam),
+        SportOutcome::PrivRange
     );
-    assert_eq!(madam.peek_word(0x0024) & PRIV_SPORT_RANGE, PRIV_SPORT_RANGE);
-    assert_eq!(madam.abort(), abort::ADDR_RANGE);
+    assert_eq!(madam.peek_word(0x0024), PRIV_SPORT_RANGE);
+    assert_eq!(madam.abort(), 0);
+    assert_eq!(sam.bytes()[..4], [0xAA; 4]);
+    assert!(!madam.peek_sport_sam_valid());
+    assert_eq!(vram.bytes()[..4], [0xBB; 4]);
 }
 
 #[test]
@@ -3881,52 +3892,19 @@ fn post_sport_decodes_aliases_and_declared_sets() {
         }
     );
     for set in [0, 1 << 11] {
-        assert_eq!(
-            madam.sport_write(addr | set | (1 << 13), u32::MAX, false, &mut vram, &sam),
-            SportOutcome::Done
-        );
-        assert_eq!(
-            madam.sport_read(addr | set | (3 << 13), false, &vram, &mut sam),
-            SportOutcome::Done
-        );
-        assert_eq!(
-            madam.sport_write(addr | set | (3 << 13), 0, false, &mut vram, &sam),
-            SportOutcome::Done
-        );
-        madam.write_word(0x0020, 0);
-        assert_eq!(
-            madam.sport_write(addr | set | (1 << 13), u32::MAX, true, &mut vram, &sam),
-            SportOutcome::AbortedSerialClocks
-        );
-        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
-        madam.write_word(0x0020, 0);
-        assert_eq!(
-            madam.sport_read(addr | set | (3 << 13), true, &vram, &mut sam),
-            SportOutcome::AbortedSerialClocks
-        );
-        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
-    }
-    madam.write_word(0x0020, 0);
-    madam.write_word(4, 0x2A);
-    let other_bank = addr | (1 << 11);
-    assert_eq!(
-        madam.sport_read(other_bank, true, &vram, &mut sam),
-        SportOutcome::AbortedSerialClocks
-    );
-    assert_eq!(madam.abort(), abort::SPORT_SERIAL);
-    for function in [0, 2] {
-        madam.write_word(0x0020, 0);
-        assert_eq!(
-            madam.sport_write(
-                other_bank | (function << 13),
-                u32::MAX,
-                true,
-                &mut vram,
-                &sam,
-            ),
-            SportOutcome::AbortedSerialClocks
-        );
-        assert_eq!(madam.abort(), abort::SPORT_SERIAL);
+        for function in [1, 3, 4, 5, 6, 7] {
+            let svf = addr | set | (function << 13);
+            assert_eq!(
+                madam.sport_read(svf, true, &vram, &mut sam),
+                SportOutcome::Done
+            );
+            assert_eq!(
+                madam.sport_write(svf, u32::MAX, true, &mut vram, &sam),
+                SportOutcome::Done
+            );
+        }
+        assert_eq!(madam.abort(), 0);
+        assert_eq!(madam.peek_word(0x0024), 0);
     }
 
     for bits in [0x28, 0x29, 0x2A, 0x2F] {
@@ -3935,7 +3913,7 @@ fn post_sport_decodes_aliases_and_declared_sets() {
         let expected = if bits & 7 >= 2 {
             SportOutcome::Done
         } else {
-            SportOutcome::AbortedRange
+            SportOutcome::PrivRange
         };
         let other_bank = addr | (1 << 11);
         assert_eq!(
@@ -3947,7 +3925,7 @@ fn post_sport_decodes_aliases_and_declared_sets() {
                 madam.sport_write(
                     other_bank | (function << 13),
                     u32::MAX,
-                    false,
+                    function == 2,
                     &mut vram,
                     &sam,
                 ),
@@ -3956,8 +3934,9 @@ fn post_sport_decodes_aliases_and_declared_sets() {
         }
         assert_eq!(
             madam.peek_word(0x0024) & PRIV_SPORT_RANGE != 0,
-            expected == SportOutcome::AbortedRange
+            expected == SportOutcome::PrivRange
         );
+        assert_eq!(madam.abort(), 0);
         assert_eq!(&vram.bytes()[offset..offset + 4], &[0x12, 0x34, 0x56, 0x78]);
     }
 }

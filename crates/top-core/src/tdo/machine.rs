@@ -39,8 +39,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-13/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 13;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-14/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 14;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -1940,7 +1940,7 @@ fn emit_sport_cycle_obs<X: Exec>(
                 vram_offset,
                 read_be_u32(bus.vram.bytes(), vram_offset),
             ),
-            SportOutcome::Done | SportOutcome::AbortedSerialClocks | SportOutcome::AbortedRange => {
+            SportOutcome::Done | SportOutcome::AbortedSerialClocks | SportOutcome::PrivRange => {
                 return;
             }
         };
@@ -1994,7 +1994,7 @@ fn emit_sport_probe_obs<X: Exec>(
             SportOutcome::WroteVram { vram_offset } => {
                 (CycleKind::Write, vram_offset, bus.vram.bytes(), vram_offset)
             }
-            SportOutcome::Done | SportOutcome::AbortedSerialClocks | SportOutcome::AbortedRange => {
+            SportOutcome::Done | SportOutcome::AbortedSerialClocks | SportOutcome::PrivRange => {
                 return;
             }
         };

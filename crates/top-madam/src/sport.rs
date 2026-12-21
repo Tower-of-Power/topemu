@@ -100,8 +100,8 @@ pub enum SportOutcome {
     WroteVram { vram_offset: usize },
     /// Aborted because VRAM serial clocks were active (`ABORT` bit 8).
     AbortedSerialClocks,
-    /// Aborted because the target set/page lies outside fitted VRAM (`PRIV` bit 4 + `ABORT` bit 7).
-    AbortedRange,
+    /// Transfer suppressed because the set exceeds the declared VRAM size (`PRIV` bit 4).
+    PrivRange,
 }
 
 impl Madam {
@@ -126,7 +126,7 @@ impl Madam {
     /// Executes a CPU SPORT read cycle at `addr` (`0x0320_0000..=0x032F_FFFF`).
     ///
     /// Function 0 loads the selected 2 KiB VRAM page into the SAM serial register.
-    /// Accessing SPORT while VRAM serial clocks run aborts with `ABORT` bit 8.
+    /// Function 0 aborts with `ABORT` bit 8 while VRAM serial clocks run.
     ///
     /// # Panics
     /// Panics only if `sam` is shorter than [`SAM_MEM_LEN`], which is a core wiring invariant.
@@ -138,17 +138,13 @@ impl Madam {
         vram: &MemBlock,
         sam: &mut MemBlock,
     ) -> SportOutcome {
-        if serial_clocks_active {
-            self.record_abort(abort::SPORT_SERIAL);
-            return SportOutcome::AbortedSerialClocks;
-        }
         let req = SportRequest::decode(addr);
         match req.function {
             SportFunction::CbrReset => return self.sport_cbr_reset(),
-            SportFunction::SetColor => return SportOutcome::Done,
-            _ => {}
+            SportFunction::SetColor | SportFunction::Undocumented => return SportOutcome::Done,
+            SportFunction::Transfer | SportFunction::FlashFill => {}
         }
-        let vram_offset = match self.sport_page(req, vram.len()) {
+        let vram_offset = match self.sport_page(req, serial_clocks_active, vram.len()) {
             Ok(offset) if req.function == SportFunction::Transfer => offset,
             Ok(_) => return SportOutcome::Done,
             Err(outcome) => return outcome,
@@ -179,10 +175,6 @@ impl Madam {
         vram: &mut MemBlock,
         sam: &MemBlock,
     ) -> SportOutcome {
-        if serial_clocks_active {
-            self.record_abort(abort::SPORT_SERIAL);
-            return SportOutcome::AbortedSerialClocks;
-        }
         let req = SportRequest::decode(addr);
         let fill_color = match req.function {
             SportFunction::SetColor => {
@@ -190,10 +182,11 @@ impl Madam {
                 return SportOutcome::Done;
             }
             SportFunction::CbrReset => return self.sport_cbr_reset(),
-            SportFunction::Transfer | SportFunction::Undocumented => None,
+            SportFunction::Undocumented => return SportOutcome::Done,
+            SportFunction::Transfer => None,
             SportFunction::FlashFill => Some(self.state.sport_flash_color),
         };
-        let vram_offset = match self.sport_page(req, vram.len()) {
+        let vram_offset = match self.sport_page(req, serial_clocks_active, vram.len()) {
             Ok(offset) => offset,
             Err(outcome) => return outcome,
         };
@@ -218,19 +211,22 @@ impl Madam {
         SportOutcome::Done
     }
 
-    fn sport_page(&mut self, req: SportRequest, vram_len: usize) -> Result<usize, SportOutcome> {
-        let offset = req.vram_byte_offset();
-        if req.function != SportFunction::Undocumented {
-            if u32::from(req.set) >= (self.state.msysbits & 7) {
-                self.record_priv_fault(PRIV_SPORT_RANGE);
-                self.record_abort(abort::ADDR_RANGE);
-                return Err(SportOutcome::AbortedRange);
-            }
-            if offset + SAM_PAGE_BYTES > vram_len {
-                return Err(SportOutcome::Done);
-            }
+    fn sport_page(
+        &mut self,
+        req: SportRequest,
+        serial_clocks_active: bool,
+        vram_len: usize,
+    ) -> Result<usize, SportOutcome> {
+        if req.function == SportFunction::Transfer && serial_clocks_active {
+            self.record_abort(abort::SPORT_SERIAL);
+            return Err(SportOutcome::AbortedSerialClocks);
         }
-        if req.function == SportFunction::Undocumented {
+        if u32::from(req.set) >= (self.state.msysbits & 7) {
+            self.record_priv_fault(PRIV_SPORT_RANGE);
+            return Err(SportOutcome::PrivRange);
+        }
+        let offset = req.vram_byte_offset();
+        if offset + SAM_PAGE_BYTES > vram_len {
             return Err(SportOutcome::Done);
         }
         Ok(offset)

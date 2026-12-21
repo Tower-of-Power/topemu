@@ -196,26 +196,68 @@ fn exercise_watchdog_counter(clio: &mut Clio) {
 }
 
 #[test]
-fn reset_causes_watchdog_and_software_reset_order() {
+fn watchdog_reset_preserves_raster_and_timer_registers() {
     let mut clio = ntsc();
-    exercise_watchdog_counter(&mut clio);
-
     write(&mut clio, 0x0040, 1 << 30);
     write(&mut clio, 0x0048, 1 << 30);
-    write(&mut clio, 0x0200, 0x11);
-    write(&mut clio, 0x0100, 7);
+    write(&mut clio, 0x0050, 0x0001_0000);
+    write(&mut clio, 0x0060, 1);
+    write(&mut clio, 0x0068, 1 << 8);
+    write(&mut clio, 0x0200, 0x1111_1111);
+    write(&mut clio, 0x0208, 0x1111_1111);
+    for channel in 0..16 {
+        write(&mut clio, 0x0100 + 8 * channel, 7 + channel);
+        write(&mut clio, 0x0104 + 8 * channel, 32 + channel);
+    }
+    write(&mut clio, 0x0008, 19);
+    write(&mut clio, 0x000C, 41);
+    clio.state.hcnt = 123;
+    clio.state.vcnt = 19;
+    clio.state.f0_odd = true;
+    clio.state.field_index = 45;
+    clio.state.dot_emitted = true;
+    clio.state.vint_sampled = true;
+    clio.state.raster_retime = 3;
+    clio.state.wdog_armed = true;
+    clio.state.wdog_count = 3;
     write(&mut clio, 0x0084, 0x44);
     write(&mut clio, 0x0400, 0xa00);
     assert!(clio.record_dipir(0x81));
     clio.latch_badbits_priv();
+    assert!(clio.fiq_asserted());
+    assert_eq!(clio.peek_word(0x0050), 0x0001_0000);
+    assert_eq!(clio.peek_word(0x0060), 0x0103);
     clio.watchdog_reset();
     assert_eq!(clio.peek_word(0x0028), 2);
     assert_eq!(clio.peek_word(0x0400), 0x80);
-    for offset in [0x0040, 0x0058, 0x0060, 0x0084, 0x0100, 0x0200, 0x0410] {
-        assert_eq!(clio.peek_word(offset), 0);
+    for offset in [
+        0x0040, 0x0050, 0x0058, 0x0060, 0x0068, 0x0084, 0x0200, 0x0208, 0x0410,
+    ] {
+        assert_eq!(clio.peek_word(offset), 0, "offset {offset:#06x}");
+    }
+    assert_eq!(clio.peek_word(0x0048), 1 << 31); // Hardwired secondary summary enable.
+    assert!(!clio.state.wdog_armed);
+    assert_eq!(clio.state.wdog_count, 0);
+    assert_eq!(
+        (clio.state.hcnt, clio.state.vcnt, clio.state.field_index),
+        (123, 19, 45)
+    );
+    assert!(clio.state.f0_odd && clio.state.dot_emitted && clio.state.vint_sampled);
+    assert_eq!(clio.raster_retime(), 3);
+    assert_eq!((clio.peek_word(0x0008), clio.peek_word(0x000C)), (19, 41));
+    for channel in 0..16 {
+        assert_eq!(clio.peek_word(0x0100 + 8 * channel), 7 + channel);
+        assert_eq!(clio.peek_word(0x0104 + 8 * channel), 32 + channel);
     }
     assert!(!clio.fiq_asserted());
     assert!(!advance_field(&mut clio));
+}
+
+#[test]
+fn reset_causes_watchdog_and_software_reset_order() {
+    let mut clio = ntsc();
+    exercise_watchdog_counter(&mut clio);
+    clio.watchdog_reset();
     write(&mut clio, 0x0028, 2);
     assert_eq!(clio.peek_word(0x0028), 2);
     write(&mut clio, 0x0028, 0);

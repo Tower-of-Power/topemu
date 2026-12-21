@@ -948,19 +948,11 @@ impl TdoBus {
                     self.madam.record_abort(abort::BITE);
                     return (CycleStatus::BusError, None);
                 }
-                let serial_active =
-                    self.madam.video_dma_enabled() && self.clio.serial_clocks_active();
+                let serial_active = self.sport_serial_clocks_active();
                 let outcome =
                     self.madam
                         .sport_write(aligned, data, serial_active, &mut self.vram, &self.sam);
-                let status = match outcome {
-                    SportOutcome::AbortedSerialClocks | SportOutcome::AbortedRange => {
-                        CycleStatus::BusError
-                    }
-                    SportOutcome::Done
-                    | SportOutcome::LoadedSam { .. }
-                    | SportOutcome::WroteVram { .. } => CycleStatus::Ok,
-                };
+                let status = self.sport_status(outcome);
                 (status, Some(outcome))
             }
             0x0330_0000..=0x0330_07FF => (
@@ -991,17 +983,29 @@ impl TdoBus {
             self.madam.record_abort(abort::USER_MMIO);
             return (0, CycleStatus::BusError, None);
         }
-        let serial_active = self.madam.video_dma_enabled() && self.clio.serial_clocks_active();
+        let serial_active = self.sport_serial_clocks_active();
         let outcome = self
             .madam
             .sport_read(aligned, serial_active, &self.vram, &mut self.sam);
-        let status = match outcome {
-            SportOutcome::AbortedSerialClocks | SportOutcome::AbortedRange => CycleStatus::BusError,
+        (0, self.sport_status(outcome), Some(outcome))
+    }
+
+    fn sport_serial_clocks_active(&self) -> bool {
+        // Bitmap clocks are modeled. CLUT and slipstream clock windows remain U-1039.
+        self.madam.video_dma_enabled() && self.clio.serial_clocks_active()
+    }
+
+    fn sport_status(&mut self, outcome: SportOutcome) -> CycleStatus {
+        match outcome {
+            SportOutcome::AbortedSerialClocks => CycleStatus::BusError,
+            SportOutcome::PrivRange => {
+                self.clio.latch_badbits_priv();
+                CycleStatus::Ok
+            }
             SportOutcome::Done
             | SportOutcome::LoadedSam { .. }
             | SportOutcome::WroteVram { .. } => CycleStatus::Ok,
-        };
-        (0, status, Some(outcome))
+        }
     }
 
     fn read_clio(
