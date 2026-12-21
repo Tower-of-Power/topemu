@@ -61,14 +61,20 @@ impl Capture {
             lines: Vec::with_capacity(usize::from(MAX_LINES)),
             spans: Vec::with_capacity(usize::from(MAX_LINES)),
             codes: Vec::with_capacity(MAX_CODES / 4),
-            first_pcm: prefix.edge.div_ceil(Grid::PCM).max(1) - 1,
+            first_pcm: pcm_index(prefix.edge),
             pcm: Vec::with_capacity(804),
             valid: true,
         }
     }
 
     pub fn field(&self, mut info: av::FieldInfo) -> av::Field<'_> {
-        info.complete &= self.valid;
+        let lines = (info.end - info.start) / Grid::LINE;
+        info.complete &= self.valid
+            && self.lines.len() as u64 == lines
+            && self
+                .lines
+                .last()
+                .is_some_and(|line| u64::from(line.raster) + 1 == lines);
         av::Field {
             info,
             source: SourceId::PceVce,
@@ -77,6 +83,15 @@ impl Capture {
             codes: &self.codes,
             select: &[],
         }
+    }
+
+    pub fn audio_digest(&self, end: u64) -> Option<u64> {
+        let first = pcm_index(self.prefix.edge);
+        let end = pcm_index(end);
+        if self.first_pcm != first || end.checked_sub(first)? != self.pcm.len() as u64 {
+            return None;
+        }
+        av::audio_digest(self.first_pcm, &self.pcm)
     }
 
     fn append(&mut self, span: av::Span, codes: &[PixelCode]) -> Option<()> {
@@ -129,6 +144,11 @@ impl Capture {
         self.codes.extend_from_slice(codes);
         Some(())
     }
+}
+
+fn pcm_index(cut: u64) -> u64 {
+    // Pair i closes at (i + 1) * PCM. The close remains due at an exact cut.
+    cut.div_ceil(Grid::PCM).saturating_sub(1)
 }
 
 impl FrameSink for Capture {

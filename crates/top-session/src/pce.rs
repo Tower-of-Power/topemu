@@ -4,7 +4,7 @@
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
-    Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System, av,
+    Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
     pce::{Machine, Pce, PceButtons, PceError, PceHostInput, PceProfile},
 };
 use top_host_api::{
@@ -472,7 +472,7 @@ impl CoreSession for PceSession {
         self.cadence = Some((period, complete && info.aligned));
         self.digests = field
             .digest()
-            .zip(av::audio_digest(capture.first_pcm, &capture.pcm))
+            .zip(capture.audio_digest(info.end))
             .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         if ctl.audio && !capture.pcm.is_empty() {
             out.audio.push(PcmBatch {
