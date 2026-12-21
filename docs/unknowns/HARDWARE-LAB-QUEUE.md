@@ -353,6 +353,19 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
 - [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
+## Atari Jaguar (`jag`)
+
+All blocked: no console is available.
+
+- [U-2850 — Jerry pending latches for disabled sources](U-2850-jag-pending-latch-enables.md) (Jerry interrupt controller; impact low — affects only software that polls a disabled source; blocked)
+- [U-2851 — Serial port reset values and word-strobe phase](U-2851-jag-ssi-reset-strobe-phase.md) (Jerry synchronous serial; impact low — programs write both registers before use; blocked)
+- [U-2852 — Which speaker `$F1A148` drives](U-2852-jag-dac-channel-wiring.md) (Jerry audio output; impact high — a wrong choice swaps stereo in every game; blocked)
+- [U-2854 — PWM DACs and the joystick audio-enable bit](U-2854-jag-pwm-dac-audio-enable.md) (Jerry audio output; impact low — no known retail software depends on either; blocked)
+- [U-2855 — Wave ROM: undefined tables and revisions](U-2855-jag-wave-rom-origin.md) (Jerry wave ROM; impact low — the ROM is a user-supplied role; blocked)
+- [U-2856 — Timer zero values, restart and readback phase](U-2856-jag-timer-edge-cases.md) (Jerry timers; impact low — programs use nonzero values; blocked)
+- [U-2857 — DSP interrupt 0 written while the DSP is stopped](U-2857-jag-dsp-int0-while-stopped.md) (Jerry DSP host interface; impact medium — one known title depends on the reference choice; blocked)
+- [U-2858 — UART transmit interrupt and start-bit phase](U-2858-jag-uart-interrupt-start-bit.md) (Jerry asynchronous serial; impact low — link play only; blocked)
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)

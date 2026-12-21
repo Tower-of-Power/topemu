@@ -140,6 +140,8 @@ CHIP_CRATES = {
     "top-madam", "top-clio", "top-dspp",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
+    # Atari Jaguar chips (M-JAG): foundation deps only.
+    "top-jerry",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
