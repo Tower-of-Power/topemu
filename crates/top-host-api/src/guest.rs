@@ -50,7 +50,8 @@ impl PromptContext<'_> {
             | GuestCpu::Spc700
             | GuestCpu::Rp2a03
             | GuestCpu::Rp2a07 => 4,
-            GuestCpu::Arm60 => 8,
+            GuestCpu::Arm60 | GuestCpu::MadamCel => 8,
+            GuestCpu::Dspp => 3,
             GuestCpu::M68000 | GuestCpu::Z80 | GuestCpu::VdpDma | GuestCpu::W65C816 => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
@@ -87,6 +88,9 @@ fn writer_pc(d: &GuestDiagnostic) -> Option<u32> {
 #[must_use]
 pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     use GuestDiagnosticKind as Kind;
+    if d.kind.is_tdo() {
+        return tdo_notice(d);
+    }
     let at = d.address;
     let (title, body) = match d.kind {
         Kind::X32RvWindowFetch => match writer_pc(d).filter(|&pc| in_high_window(pc)) {
@@ -765,6 +769,73 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
     GuestNotice { title, body }
 }
 
+fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
+    use GuestDiagnosticKind as Kind;
+    let (title, rule) = match d.kind {
+        Kind::TdoCelRange => (
+            "CEL fetch outside fitted RAM",
+            "MADAM resolves CCB pointers in the physical RAM map. Put the complete CCB, its active next CCB, source data and loaded PLUT in fitted DRAM or VRAM.",
+        ),
+        Kind::TdoUnalignedWord => (
+            "Unaligned ARM60 word read",
+            "ARM60 reads the aligned word and rotates it right by eight bits per byte of misalignment for LDR and SWP. Align the address or assemble the value with byte reads.",
+        ),
+        Kind::TdoRomWrite => (
+            "Write to 3DO ROM",
+            "The read-only ROM aperture raises MADAM ROMW and ARM60 Data Abort. Put writable data in RAM.",
+        ),
+        Kind::TdoSportSerial => (
+            "SPORT access during serial clocks",
+            "SPORT Function 0 raises SPSC and ARM60 Data Abort while VRAM serial clocks are active. Schedule the transfer in a legal blanking interval.",
+        ),
+        Kind::TdoSportRange => (
+            "SPORT page outside declared VRAM",
+            "This SPORT transfer sets MADAM PRIV_SPORT_RANGE. Select a page within the board's declared VRAM for this function.",
+        ),
+        Kind::TdoDsppUnderrun => (
+            "DSPP input FIFO underrun",
+            "An empty EI pop repeats the last sample and latches underflow. Prime and refill the selected FIFO before consuming samples.",
+        ),
+        Kind::TdoDsppOverrun => (
+            "DSPP output FIFO overrun",
+            "Writing a full EO FIFO latches overflow. Drain it through DMA before pushing further samples.",
+        ),
+        Kind::TdoByteMmio => (
+            "Byte write to word-only 3DO hardware",
+            "MADAM raises BITE and ARM60 Data Abort on a byte store to MADAM, CLIO or SPORT. Use a word store with the register's documented bit layout.",
+        ),
+        Kind::TdoUserMmio => (
+            "Unprivileged 3DO hardware access",
+            "MADAM raises HARDU and ARM60 Data Abort for an unprivileged access to MADAM, CLIO or SPORT. Route the access through a privileged handler.",
+        ),
+        Kind::TdoPbusRewrite => (
+            "PBUS descriptor rewritten during DMA",
+            "DMA Errata #6 prohibits rewriting this channel-8 descriptor during its active frame. TopEmu applies the new descriptor to later beats. Wait for completion or cancel before reprogramming the descriptor.",
+        ),
+        Kind::TdoBadDecode => (
+            "Access to an unclaimed 3DO address",
+            "TopEmu returns the $BADA_CCE5 pattern on unclaimed reads and drops writes. Real hardware can abort accesses outside the declared RAM range. Check the address and the board's live memory configuration.",
+        ),
+        _ => unreachable!("3DO notice requires a 3DO diagnostic"),
+    };
+    let address = if d.cpu == GuestCpu::Dspp {
+        format!("${:03X}", d.address)
+    } else {
+        format!("${:08X}", d.address)
+    };
+    let verb = match d.access {
+        GuestAccess::Fetch => "fetch",
+        GuestAccess::Read => "read",
+        GuestAccess::Write => "write",
+    };
+    let mut body = format!("{} {verb} at {address}.", d.cpu.name());
+    if let GuestDetail::TdoCcb { ccb } = d.detail {
+        let _ = write!(body, " CCB at ${ccb:08X}.");
+    }
+    let _ = write!(body, " {rule}");
+    GuestNotice { title, body }
+}
+
 /// An English prompt that stands on its own: platform, ROM, symptom,
 /// offending addresses, the hardware rule, why some emulators accept it,
 /// and the fix pattern.
@@ -773,6 +844,34 @@ fn md_notice(d: &GuestDiagnostic, at: &str) -> GuestNotice {
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     if d.kind.is_nes() {
         return nes::prompt(d, context);
+    }
+    if d.kind.is_tdo() {
+        let notice = tdo_notice(d);
+        let mut text = format!(
+            "I am developing a 3DO game. TopEmu reported {}.\nRule: {}\nMaster tick: {}\n",
+            notice.title,
+            d.kind.id(),
+            d.at,
+        );
+        if let Some(sha1) = context.rom_sha1 {
+            let _ = writeln!(text, "ROM SHA-1: {sha1}");
+        }
+        if let GuestDetail::TdoArm { pc, value } = d.detail {
+            if let Some(pc) = pc {
+                let _ = writeln!(
+                    text,
+                    "ARM60 instruction: {}",
+                    context.at(GuestCpu::Arm60, pc)
+                );
+            }
+            let _ = writeln!(text, "Observed value: ${value:08X}");
+        }
+        let _ = write!(
+            text,
+            "\n{}\n\nPlease help me verify this observation and adjust the code if needed.",
+            notice.body
+        );
+        return text;
     }
     if d.kind.is_lynx() {
         let notice = lynx_notice(d);
@@ -1239,6 +1338,85 @@ mod tests {
                 .contains("The 68000 attempted to write to $A00000")
         );
     }
+    #[test]
+    fn tdo_guest_prompts_explain_the_observed_rule_and_its_context() {
+        use GuestDiagnosticKind as Kind;
+        let context = PromptContext {
+            rom_sha1: None,
+            symbol: &|cpu, _| (cpu == GuestCpu::Arm60).then(|| "start".into()),
+        };
+        for (kind, evidence) in [
+            (Kind::TdoUnalignedWord, "rotates it right"),
+            (Kind::TdoRomWrite, "ROMW"),
+            (Kind::TdoSportSerial, "SPSC"),
+            (Kind::TdoSportRange, "PRIV_SPORT_RANGE"),
+            (Kind::TdoByteMmio, "BITE"),
+            (Kind::TdoUserMmio, "HARDU"),
+            (Kind::TdoPbusRewrite, "Errata #6"),
+            (Kind::TdoBadDecode, "$BADA_CCE5"),
+        ] {
+            let mut d = diagnostic(kind, 0x0330_0570, None);
+            d.cpu = GuestCpu::Arm60;
+            d.detail = GuestDetail::TdoArm {
+                pc: Some(0x0300_1000),
+                value: 1,
+            };
+            assert!(notice(&d).body.contains(evidence));
+            let text = prompt(&d, &context);
+            assert!(text.contains(kind.id()));
+            assert!(text.contains(evidence));
+            assert!(text.contains("$03300570"));
+            assert!(text.contains("$03001000 (start)"));
+            assert!(text.contains("Observed value: $00000001"));
+        }
+    }
+
+    #[test]
+    fn tdo_guest_prompts_format_cel_and_dspp_evidence() {
+        use GuestDiagnosticKind as Kind;
+
+        let cel = GuestDiagnostic {
+            cpu: GuestCpu::MadamCel,
+            cause: None,
+            detail: GuestDetail::TdoCcb { ccb: 0x0000_0200 },
+            ..diagnostic(Kind::TdoCelRange, 0x0030_0000, None)
+        };
+        let text = prompt(&cel, &NO_CONTEXT);
+        assert!(text.contains(cel.kind.id()));
+        assert!(text.contains("MADAM CEL fetch at $00300000."));
+        assert!(text.contains("CCB at $00000200."));
+        assert!(text.contains("fitted DRAM or VRAM"));
+
+        for (kind, address, access, location, evidence) in [
+            (
+                Kind::TdoDsppUnderrun,
+                0x0F0,
+                GuestAccess::Read,
+                "DSPP read at $0F0.",
+                "empty EI pop",
+            ),
+            (
+                Kind::TdoDsppOverrun,
+                0x3F0,
+                GuestAccess::Write,
+                "DSPP write at $3F0.",
+                "full EO FIFO",
+            ),
+        ] {
+            let dspp = GuestDiagnostic {
+                cpu: GuestCpu::Dspp,
+                access,
+                cause: None,
+                detail: GuestDetail::None,
+                ..diagnostic(kind, address, None)
+            };
+            let text = prompt(&dspp, &NO_CONTEXT);
+            assert!(text.contains(kind.id()));
+            assert!(text.contains(location));
+            assert!(text.contains(evidence));
+        }
+    }
+
     const A2600: [GuestDiagnosticKind; 9] = [
         GuestDiagnosticKind::A2600FieldLines,
         GuestDiagnosticKind::A2600VsyncLength,

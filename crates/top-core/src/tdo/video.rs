@@ -313,6 +313,16 @@ impl System<Tdo> {
         recovery: &mut Slot<TdoMachine>,
         video: &mut impl FrameSink,
     ) -> RunOutcome<Infallible> {
+        self.run_tdo_video_with_tap(target, recovery, video, &mut ())
+    }
+
+    fn run_tdo_video_with_tap(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<TdoMachine>,
+        video: &mut impl FrameSink,
+        tap: &mut impl super::debug::Tap,
+    ) -> RunOutcome<Infallible> {
         let from = self.cut();
         if Tdo::reference_bounds(&self.machine.sys, from, target).is_none() {
             return RunOutcome::InvalidTarget;
@@ -330,8 +340,11 @@ impl System<Tdo> {
         self.machine.begin_provisional();
         let mut exec = Play;
         let mut run = Execution::new_reference(&mut exec, target, &TABLE);
-        self.machine.sys.run_with_video(&mut run, from.edge, video);
-        self.machine.set_cut(target);
+        let reached = self
+            .machine
+            .sys
+            .run_loop(&mut run, from.edge, &mut SinkOut(video), tap);
+        self.machine.set_cut(Time::tdo(reached));
         RunOutcome::Reached(target)
     }
 
@@ -344,9 +357,33 @@ impl System<Tdo> {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> RunOutcome<Infallible> {
+        self.run_tdo_av_with_tap(target, recovery, video, audio, &mut ())
+    }
+
+    /// Advances one interval and captures A/V and passive guest diagnostics
+    /// from the same execution. The probe never stops the scheduler.
+    pub fn run_tdo_until_av_with_faults(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<TdoMachine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+        faults: &mut super::TdoFaultProbe,
+    ) -> RunOutcome<Infallible> {
+        self.run_tdo_av_with_tap(target, recovery, video, audio, faults)
+    }
+
+    fn run_tdo_av_with_tap(
+        &mut self,
+        target: Time,
+        recovery: &mut Slot<TdoMachine>,
+        video: &mut impl FrameSink,
+        audio: &mut impl AudioSink,
+        tap: &mut impl super::debug::Tap,
+    ) -> RunOutcome<Infallible> {
         let bus = &mut self.machine.sys.bus;
         bus.pcm.arm(bus.audio.output_index);
-        let outcome = self.run_tdo_until_video(target, recovery, video);
+        let outcome = self.run_tdo_video_with_tap(target, recovery, video, tap);
         self.machine
             .sys
             .bus

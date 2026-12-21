@@ -520,8 +520,14 @@ fn live_arm_descriptor_rewrite_or_cancel_while_wire_is_active() {
             })
             .expect("live ARM rewrite");
         let load = system.tdo_pbus().next_edge().unwrap();
+        let mut faults = super::super::TdoFaultProbe::default();
         for cut in [strobe - 1, strobe, strobe + 1] {
-            run_to(&mut system, cut);
+            super::super::tests::run_faults_to(&mut system, cut, &mut faults);
+            let mut found = faults.found().iter().map(|d| d.kind);
+            let expected = (cut > strobe && !cancelled)
+                .then_some(top_bus::guest::GuestDiagnosticKind::TdoPbusRewrite);
+            assert_eq!(found.next(), expected);
+            assert_eq!(found.next(), None);
             assert_eq!(system.tdo_pbus().next_edge(), Some(load));
             assert_eq!(system.tdo_pbus().frame_open(), cut <= strobe || !cancelled);
             assert_eq!(

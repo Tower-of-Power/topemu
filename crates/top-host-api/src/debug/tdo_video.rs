@@ -47,10 +47,10 @@ impl TdoRgbImage {
             return None;
         }
         let base = (usize::from(y) * usize::from(self.width) + usize::from(x)) * 3;
-        let [r, g, b] = *self.rgb888.get(base..base + 3)? else {
+        let [red, green, blue] = *self.rgb888.get(base..base + 3)? else {
             return None;
         };
-        Some([r, g, b])
+        Some([red, green, blue])
     }
 }
 
@@ -77,7 +77,7 @@ impl TdoCelSourcePreview {
         }
         let index = usize::from(y) * usize::from(self.width) + usize::from(x);
         let base = index * 3;
-        let [r, g, b] = *self.rgb888.get(base..base + 3)? else {
+        let [red, green, blue] = *self.rgb888.get(base..base + 3)? else {
             return None;
         };
         let mask = 0x80u8 >> (index & 7);
@@ -85,7 +85,7 @@ impl TdoCelSourcePreview {
             .opaque
             .get(index >> 3)
             .is_some_and(|b| (*b & mask) != 0);
-        Some(([r, g, b], is_opaque))
+        Some(([red, green, blue], is_opaque))
     }
 }
 

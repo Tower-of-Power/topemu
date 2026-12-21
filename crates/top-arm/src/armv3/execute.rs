@@ -420,7 +420,18 @@ impl Arm60 {
     pub(super) fn finish_data<B: Bus>(&mut self, bus: &mut B, data: u32, fault: bool, commit: u64) {
         let value = match self.s.transfer {
             Transfer::Single | Transfer::SwapRead if bit(self.s.op, 22) => data & 0xFF,
-            Transfer::Single | Transfer::SwapRead => rotate_unaligned_word(data, self.s.data.addr),
+            Transfer::Single | Transfer::SwapRead => {
+                let address = self.s.data.addr;
+                let value = rotate_unaligned_word(data, address);
+                if B::ARM60_ROTATION
+                    && !fault
+                    && address & 3 != 0
+                    && (self.s.transfer == Transfer::SwapRead || bit(self.s.op, 20))
+                {
+                    bus.arm60_rotation(commit, self.s.insn_pc, address, value);
+                }
+                value
+            }
             _ => data,
         };
         match self.s.transfer {

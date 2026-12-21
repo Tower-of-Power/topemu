@@ -174,9 +174,31 @@ pub enum GuestDiagnosticKind {
     NesSpriteZeroMiss = 56,
     /// A write rejected by the mapper gate on a battery-backed cartridge.
     NesBatteryRamWriteBlocked = 57,
+    /// A CCB fetch or one of its live pointers addresses unfitted RAM.
+    TdoCelRange = 58,
+    /// An ARM60 word LDR or SWP rotates an unaligned read.
+    TdoUnalignedWord = 59,
+    /// An ARM60 store targets a read-only ROM aperture.
+    TdoRomWrite = 60,
+    /// A SPORT operation conflicts with active serial clocks.
+    TdoSportSerial = 61,
+    /// A SPORT operation exceeds declared VRAM.
+    TdoSportRange = 62,
+    /// A DSPP input FIFO underruns.
+    TdoDsppUnderrun = 63,
+    /// A DSPP output FIFO overruns.
+    TdoDsppOverrun = 64,
+    /// An ARM60 byte store targets a word-only hardware window.
+    TdoByteMmio = 65,
+    /// An unprivileged ARM60 access targets hardware.
+    TdoUserMmio = 66,
+    /// An ARM60 store rewrites a live PBUS DMA descriptor.
+    TdoPbusRewrite = 67,
+    /// An ARM60 transfer reaches an unclaimed board address.
+    TdoBadDecode = 68,
 }
 
-const _: () = assert!((GuestDiagnosticKind::NesBatteryRamWriteBlocked as u8) < 64);
+const _: () = assert!((GuestDiagnosticKind::TdoBadDecode as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the Atari Lynx family.
@@ -281,6 +303,25 @@ impl GuestDiagnosticKind {
         )
     }
 
+    /// Whether this rule applies to the 3DO family.
+    #[must_use]
+    pub const fn is_tdo(self) -> bool {
+        matches!(
+            self,
+            Self::TdoCelRange
+                | Self::TdoUnalignedWord
+                | Self::TdoRomWrite
+                | Self::TdoSportSerial
+                | Self::TdoSportRange
+                | Self::TdoDsppUnderrun
+                | Self::TdoDsppOverrun
+                | Self::TdoByteMmio
+                | Self::TdoUserMmio
+                | Self::TdoPbusRewrite
+                | Self::TdoBadDecode
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -343,11 +384,22 @@ impl GuestDiagnosticKind {
             Self::NesMmc3InvertedPatternTables => "nes-mmc3-inverted-pattern-tables",
             Self::NesSpriteZeroMiss => "nes-sprite-zero-miss",
             Self::NesBatteryRamWriteBlocked => "nes-battery-ram-write-blocked",
+            Self::TdoCelRange => "tdo-cel-range",
+            Self::TdoUnalignedWord => "tdo-unaligned-word",
+            Self::TdoRomWrite => "tdo-rom-write",
+            Self::TdoSportSerial => "tdo-sport-serial",
+            Self::TdoSportRange => "tdo-sport-range",
+            Self::TdoDsppUnderrun => "tdo-dspp-underrun",
+            Self::TdoDsppOverrun => "tdo-dspp-overrun",
+            Self::TdoByteMmio => "tdo-byte-mmio",
+            Self::TdoUserMmio => "tdo-user-mmio",
+            Self::TdoPbusRewrite => "tdo-pbus-rewrite",
+            Self::TdoBadDecode => "tdo-bad-decode",
         }
     }
 
-    pub(crate) const fn bit(self) -> u64 {
-        1u64 << (self as u8)
+    pub(crate) const fn bit(self) -> u128 {
+        1u128 << (self as u8)
     }
 }
 
@@ -367,6 +419,8 @@ pub enum GuestCpu {
     Rp2a03 = 8,
     Rp2a07 = 9,
     Arm60 = 10,
+    MadamCel = 11,
+    Dspp = 12,
 }
 
 impl GuestCpu {
@@ -384,6 +438,8 @@ impl GuestCpu {
             Self::Rp2a03 => "RP2A03",
             Self::Rp2a07 => "RP2A07",
             Self::Arm60 => "ARM60",
+            Self::MadamCel => "MADAM CEL",
+            Self::Dspp => "DSPP",
         }
     }
 }
@@ -542,6 +598,10 @@ pub enum GuestDetail {
         memory: &'static str,
         source: SnesFaultSource,
     },
+    /// The CCB containing a CEL pointer or a partially fetched descriptor.
+    TdoCcb { ccb: u32 },
+    /// ARM60 instruction address when known, and the bus or result value.
+    TdoArm { pc: Option<u32>, value: u32 },
     /// NES bus evidence at the original access, including for delayed rules.
     Nes {
         pc: Option<u16>,
@@ -556,7 +616,7 @@ pub enum GuestDetail {
 #[derive(Clone, Debug, Default)]
 pub struct GuestLatch {
     disabled: bool,
-    fired: u64,
+    fired: u128,
 }
 
 impl GuestLatch {
@@ -617,7 +677,7 @@ mod tests {
             Kind::GbBadHeaderChecksum,
         ];
         let mut latch = GuestLatch::default();
-        let mut seen = 0u64;
+        let mut seen = 0u128;
         for (offset, kind) in gb.into_iter().enumerate() {
             assert_eq!(usize::from(kind as u8), 17 + offset);
             assert!(kind.is_gb());

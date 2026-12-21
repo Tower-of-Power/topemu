@@ -2762,3 +2762,94 @@ fn cel4_mid_matrix_and_mid_perspective_quad_slot_positional_file_round_trips() {
         verify_cut_all_three_forms(&make, label, cut, end, bus_p, (straight_pos, straight_file));
     }
 }
+
+#[test]
+fn guest_faults_check_cel_header_and_live_pointer_ranges() {
+    use top_bus::guest::{GuestDetail, GuestDiagnosticKind as Kind};
+
+    const UNFITTED: u32 = 0x0030_0000;
+    const HEAD: u32 = 0x200;
+    const DATA: u32 = 0x400;
+    const ABSOLUTE: u32 = ccb_flags::NPABS | ccb_flags::SPABS | ccb_flags::PPABS;
+    const LAST: u32 = ccb_flags::LAST;
+    const SKIP: u32 = ccb_flags::SKIP;
+
+    for (name, head, flags, next, source, plut, expected) in [
+        (
+            "invalid head",
+            UNFITTED,
+            SKIP | LAST,
+            0,
+            0,
+            0,
+            Some(UNFITTED),
+        ),
+        ("fitted head", HEAD, SKIP | LAST, 0, 0, 0, None),
+        (
+            "header crosses VRAM end",
+            UNFITTED - 4,
+            LAST,
+            0,
+            0,
+            0,
+            Some(UNFITTED),
+        ),
+        ("invalid next", HEAD, SKIP, UNFITTED, 0, 0, Some(UNFITTED)),
+        ("valid next", HEAD, SKIP, DATA, 0, 0, None),
+        ("inert LAST next", HEAD, SKIP | LAST, UNFITTED, 0, 0, None),
+        ("invalid source", HEAD, LAST, 0, UNFITTED, 0, Some(UNFITTED)),
+        (
+            "invalid source with inline preamble",
+            HEAD,
+            LAST | ccb_flags::CCBPRE,
+            0,
+            UNFITTED,
+            0,
+            Some(UNFITTED),
+        ),
+        ("valid source", HEAD, LAST, 0, DATA, 0, None),
+        ("inert SKIP source", HEAD, SKIP | LAST, 0, UNFITTED, 0, None),
+        (
+            "invalid loaded PLUT",
+            HEAD,
+            LAST | SKIP | ccb_flags::LDPLUT,
+            0,
+            0,
+            UNFITTED,
+            Some(UNFITTED),
+        ),
+        (
+            "valid loaded PLUT",
+            HEAD,
+            LAST | SKIP | ccb_flags::LDPLUT,
+            0,
+            0,
+            DATA,
+            None,
+        ),
+        ("inert PLUT", HEAD, LAST | SKIP, 0, 0, UNFITTED, None),
+    ] {
+        let mut sys = boot_cel_rom(&[(0, 0xEAFF_FFFE)]);
+        write_dram_words(
+            &mut sys,
+            HEAD as usize,
+            &[flags | ABSOLUTE, next, source, plut, 0, 0],
+        );
+        write_dram_words(&mut sys, DATA as usize, &[LAST | SKIP, 0, 0, 0, 0, 0]);
+        write_vram_words(&mut sys, 0xF_FFFC, &[LAST | ABSOLUTE]);
+        let madam = &mut sys.machine.sys.bus.madam;
+        madam.write_word(0x5A4, head);
+        madam.write_word(0x100, 1);
+        let mut faults = super::TdoFaultProbe::default();
+        super::tests::run_faults_to(&mut sys, 4_000_000, &mut faults);
+        match (faults.found(), expected) {
+            ([one], Some(address)) => {
+                assert_eq!(one.kind, Kind::TdoCelRange, "{name}");
+                assert_eq!(one.address, address, "{name}");
+                assert_eq!(one.detail, GuestDetail::TdoCcb { ccb: head }, "{name}");
+            }
+            ([], None) => {}
+            (found, _) => panic!("{name}: {found:?}"),
+        }
+    }
+}

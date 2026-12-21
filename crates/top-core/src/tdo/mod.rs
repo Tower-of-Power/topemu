@@ -12,6 +12,7 @@ pub mod config;
 pub mod debug;
 pub mod drive;
 pub mod drive_impl;
+mod faults;
 pub mod machine;
 mod nvram;
 pub mod pbus;
@@ -48,6 +49,7 @@ pub use config::{
     TdoFirmware, TdoFirmwareClass, TdoProfile, qualified_tdo_cd_speeds,
     tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification, validate_tdo_cd_speed,
 };
+pub use faults::TdoFaultProbe;
 pub use machine::{
     ARM_MASTER_ID, AUDIO_DMA_MASTER_ID, MADAM_CEL_MASTER_ID, MADAM_SPORT_MASTER_ID,
     MADAM_VDL_MASTER_ID, PBUS_MASTER_ID, Tdo, TdoMachine, XBUS_DMA_MASTER_ID,

@@ -896,19 +896,35 @@ impl Madam {
         vram: &mut MemBlock,
         fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
     ) -> CelCommitOutcome {
+        self.commit_cel_with_range_check::<false>(at, bus_period, dram, vram, fetch_log)
+            .0
+    }
+
+    /// Commit a CEL beat, optionally reporting the first unfitted RAM address
+    /// used by the CCB fetch or named by one of its live pointers.
+    #[must_use]
+    #[inline]
+    pub fn commit_cel_with_range_check<const CHECK: bool>(
+        &mut self,
+        at: u64,
+        bus_period: u64,
+        dram: &mut MemBlock,
+        vram: &mut MemBlock,
+        fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
+    ) -> (CelCommitOutcome, Option<u32>) {
         if self.state.cel_effect != Some(at) {
-            return CelCommitOutcome::None;
+            return (CelCommitOutcome::None, None);
         }
         self.state.cel_effect = None;
         match self.state.cel_phase {
             CelPhase::FetchCcb => {
-                let rec = self.commit_ccb_fetch(
+                let (rec, missing) = self.commit_ccb_fetch::<CHECK>(
                     at,
                     bus_period,
                     CelRam::new(self.ram_layout(), dram, vram),
                     fetch_log,
                 );
-                CelCommitOutcome::FetchedCcb(rec)
+                (CelCommitOutcome::FetchedCcb(rec), missing)
             }
             CelPhase::ScanPixel => {
                 if self.state.cel_rmw_state == CelRmwState::ReadingFb {
@@ -917,13 +933,17 @@ impl Madam {
                         bus_period,
                         CelRam::new(self.ram_layout(), dram, vram),
                     );
-                    CelCommitOutcome::ReadFbPixel(rd)
+                    (CelCommitOutcome::ReadFbPixel(rd), None)
                 } else {
-                    self.commit_pixel_write(at, bus_period, dram, vram)
-                        .map_or(CelCommitOutcome::None, CelCommitOutcome::WrotePixel)
+                    let outcome = self
+                        .commit_pixel_write(at, bus_period, dram, vram)
+                        .map_or(CelCommitOutcome::None, CelCommitOutcome::WrotePixel);
+                    (outcome, None)
                 }
             }
-            CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => CelCommitOutcome::None,
+            CelPhase::Idle | CelPhase::SetupWait | CelPhase::EndCcb => {
+                (CelCommitOutcome::None, None)
+            }
         }
     }
 
@@ -993,16 +1013,16 @@ impl Madam {
         }
     }
 
-    fn commit_ccb_fetch(
+    fn commit_ccb_fetch<const CHECK: bool>(
         &mut self,
         at: u64,
         bus_period: u64,
         ram: CelRam<'_>,
         fetch_log: Option<&mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
-    ) -> CelFetchRecord {
+    ) -> (CelFetchRecord, Option<u32>) {
         let ccb_addr = self.state.cel_ccb_addr;
         let grant = at.saturating_sub(self.cel_timing.ccb_fetch_ticks(bus_period));
-        let mut reader = CcbReader::new(ram, fetch_log);
+        let mut reader = CcbReader::<CHECK>::new(ram, fetch_log);
 
         let Some(flags) = reader.read(ccb_addr) else {
             self.record_priv_fault(PRIV_CEL_RANGE);
@@ -1010,14 +1030,17 @@ impl Madam {
             self.state.cel_next_ccb = 0;
             self.enter_end_ccb(at);
             let seq = self.next_cel_seq();
-            return CelFetchRecord {
-                seq,
-                ccb_addr,
-                next_ccb: 0,
-                flags: self.state.cel_flags,
-                grant,
-                word_count: reader.count,
-            };
+            return (
+                CelFetchRecord {
+                    seq,
+                    ccb_addr,
+                    next_ccb: 0,
+                    flags: self.state.cel_flags,
+                    grant,
+                    word_count: reader.count,
+                },
+                reader.missing,
+            );
         };
 
         let raw_next = reader.read_or_zero(ccb_addr.wrapping_add(4));
@@ -1063,6 +1086,17 @@ impl Madam {
             &mut reader,
         );
 
+        if CHECK {
+            // Null pointers use the existing termination/empty-source paths.
+            // LAST and SKIP make the next and source pointers inert respectively.
+            if flags & ccb_flags::LAST == 0 {
+                reader.check_pointer(next_ccb);
+            }
+            if flags & ccb_flags::SKIP == 0 {
+                reader.check_pointer(self.state.cel_source_ptr);
+            }
+        }
+
         let rem_ticks = self
             .cel_timing
             .ccb_setup_remainder_ticks(bus_period, plut_words);
@@ -1070,23 +1104,26 @@ impl Madam {
         self.state.cel_phase = CelPhase::SetupWait;
         let seq = self.next_cel_seq();
 
-        CelFetchRecord {
-            seq,
-            ccb_addr,
-            next_ccb,
-            flags,
-            grant,
-            word_count: reader.count,
-        }
+        (
+            CelFetchRecord {
+                seq,
+                ccb_addr,
+                next_ccb,
+                flags,
+                grant,
+                word_count: reader.count,
+            },
+            reader.missing,
+        )
     }
 
-    fn load_ccb_optional_and_plut(
+    fn load_ccb_optional_and_plut<const CHECK: bool>(
         &mut self,
         mut cursor: u32,
         flags: u32,
         source_ptr: u32,
         plut_ptr: u32,
-        reader: &mut CcbReader<'_>,
+        reader: &mut CcbReader<'_, CHECK>,
     ) -> u64 {
         let skipped = (flags & ccb_flags::SKIP) != 0;
         if (flags & ccb_flags::LDSIZE) != 0 {
@@ -1137,7 +1174,12 @@ impl Madam {
         self.load_ccb_plut(flags, plut_ptr, reader)
     }
 
-    fn load_ccb_plut(&mut self, flags: u32, plut_ptr: u32, reader: &mut CcbReader<'_>) -> u64 {
+    fn load_ccb_plut<const CHECK: bool>(
+        &mut self,
+        flags: u32,
+        plut_ptr: u32,
+        reader: &mut CcbReader<'_, CHECK>,
+    ) -> u64 {
         if (flags & ccb_flags::LDPLUT) == 0 || plut_ptr == 0 {
             return 0;
         }
@@ -2219,19 +2261,35 @@ impl Madam {
     }
 }
 
-struct CcbReader<'a> {
+struct CcbReader<'a, const CHECK: bool> {
     ram: CelRam<'a>,
     log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>,
     count: usize,
+    missing: Option<u32>,
 }
 
-impl<'a> CcbReader<'a> {
+impl<'a, const CHECK: bool> CcbReader<'a, CHECK> {
     fn new(ram: CelRam<'a>, log: Option<&'a mut [CelFetchWord; MAX_CEL_FETCH_WORDS]>) -> Self {
-        Self { ram, log, count: 0 }
+        Self {
+            ram,
+            log,
+            count: 0,
+            missing: None,
+        }
+    }
+
+    fn check_pointer(&mut self, addr: u32) {
+        if addr != 0 && self.missing.is_none() && self.ram.slice(addr).is_none() {
+            self.missing = Some(addr);
+        }
     }
 
     fn read(&mut self, addr: u32) -> Option<u32> {
-        let word = read_ram_word(addr, self.ram)?;
+        let word = read_ram_word(addr, self.ram);
+        if CHECK && word.is_none() && self.missing.is_none() {
+            self.missing = Some(addr & CEL_ADDR_MASK);
+        }
+        let word = word?;
         if let Some(buf) = self.log.as_deref_mut() {
             if self.count < MAX_CEL_FETCH_WORDS {
                 buf[self.count] = CelFetchWord { addr, data: word };

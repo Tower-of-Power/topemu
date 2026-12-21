@@ -1339,8 +1339,7 @@ fn osd_is_announced_politely() {
 
 fn guest_card() -> GuestCard {
     use top_host_api::guest::{
-        self, GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
-        PromptContext,
+        GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
     };
     let diagnostic = GuestDiagnostic {
         kind: GuestDiagnosticKind::MdDmaSourceWrap,
@@ -1351,12 +1350,18 @@ fn guest_card() -> GuestCard {
         cause: None,
         detail: GuestDetail::None,
     };
-    let notice = guest::notice(&diagnostic);
+    card_for(&diagnostic)
+}
+
+fn card_for(diagnostic: &top_host_api::guest::GuestDiagnostic) -> GuestCard {
+    use top_host_api::guest::{self, PromptContext};
+
+    let notice = guest::notice(diagnostic);
     GuestCard {
         title: notice.title.into(),
         body: notice.body,
         prompt: guest::prompt(
-            &diagnostic,
+            diagnostic,
             &PromptContext {
                 rom_sha1: None,
                 symbol: &|_, _| None,
@@ -1432,6 +1437,44 @@ fn guest_diagnostic_toast_leads_to_the_prompt_without_a_modal() {
     script.shell.clear_guest_diagnostic();
     assert!(script.shell.guest_diagnostic().is_none());
     assert!(script.shell.library.developer_notes(GameId(16)).is_empty());
+}
+
+#[test]
+fn tdo_guest_fault_uses_the_nonmodal_notice_and_copies_the_formatted_prompt() {
+    use top_host_api::guest::{
+        GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
+    };
+
+    let card = card_for(&GuestDiagnostic {
+        kind: GuestDiagnosticKind::TdoSportSerial,
+        cpu: GuestCpu::Arm60,
+        access: GuestAccess::Write,
+        address: 0x0320_0000,
+        at: 900,
+        cause: None,
+        detail: GuestDetail::TdoArm {
+            pc: Some(0x0300_1234),
+            value: 0,
+        },
+    });
+    let mut script = UiScript::default();
+    let model = running(&EMPTY);
+    script.frame(model, []);
+    script.shell.show_guest_diagnostic(GameId(14), card.clone());
+    script.frame(model, []);
+    let notice = script.frame(model, []);
+    notice.text(&card.title);
+    notice.text(&card.body);
+    assert!(notice.find(Role::Dialog, &card.title).is_none());
+    assert!(!script.shell.owns_input(&script.bridge));
+    let copied = script.frame(model, [notice.click("Copy prompt")]);
+    let prompt = copied.clipboard.as_deref().unwrap();
+    assert_eq!(prompt, card.prompt);
+    assert!(prompt.contains("I am developing a 3DO game."));
+    assert!(prompt.contains("Rule: tdo-sport-serial"));
+    assert!(prompt.contains("ARM60 instruction: $03001234"));
+    assert!(prompt.contains("ARM60 write at $03200000"));
+    assert!(copied.output.commands.is_empty());
 }
 
 /// UX-A1: the Player view draws nothing over the game for a guest
