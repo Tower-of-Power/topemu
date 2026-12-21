@@ -144,9 +144,10 @@
 //!    ```
 //!
 //!    Latch all three bytes into zone state. The live four-bit OFFSET is a
-//!    countdown and an address-page displacement. A zone of height H
-//!    provides rows with OFFSET H-1, H-2, ..., 0. On each pass the DL walk
-//!    starts at the latched pointer. At shutdown, decrement a nonzero OFFSET.
+//!    countdown and an address-page displacement. Zone height H is the
+//!    initial OFFSET plus one. Its rows use OFFSET H-1, H-2, ..., 0.
+//!    Each DL pass starts at the latched pointer. At shutdown, decrement a
+//!    nonzero OFFSET.
 //!    At zero, advance the DLL address by three, fetch the incoming entry,
 //!    and replace all zone fields. The DLL has no terminator. Wrap pointer
 //!    arithmetic at 16 bits, including page carry for both lists. DLL/DL
@@ -239,9 +240,9 @@
 //!    four palettes. Their selectors 0, 4, 8 and 12 map to BACKGRND when
 //!    stored. In 320A and 320C each dot selects colour 2 or BACKGRND, with
 //!    320C choosing palette bits from both header and graphics. In 320B and
-//!    320D only palette 0 or 4 is used. In 320D the header's low palette bits
-//!    supply the low colour bit of each alternating dot, even for a cell
-//!    written in Kangaroo mode with two zero data bits. Transparency is a
+//!    320D only palette 0 or 4 is used. In 320D header bits P1/P0 occupy
+//!    C3/C2 and supply the low colour bit of each alternating dot, even for a
+//!    cell written in Kangaroo mode with two zero data bits. Transparency is a
 //!    pair-wide write decision. An off half of a written cell resolves at
 //!    output and cannot reveal the earlier cell. RM=`01` aliases `00` in
 //!    A7800, MAME and js7800, and in the published gate simulation. The
@@ -289,8 +290,8 @@
 //!    further CPU bus access. Each required byte is read once. Use
 //!    increasing address order within a header or DLL entry, followed by
 //!    the object's data reads, with the map byte before its graphics bytes.
-//!    Read the two terminator bytes as part of base overhead. The order
-//!    follows the gate trace. The individual hardware read strobes and
+//!    Read bytes 0 and 1 of the terminating header as part of base overhead.
+//!    The order follows the gate trace. The individual hardware read strobes and
 //!    exact division of startup and shutdown remain U-1809.
 //!
 //!    These totals follow A7800 \[3]. The 8/10/3/6/9 normal unit costs are
@@ -306,8 +307,9 @@
 //!    9-clock sequencer base with 5 more clocks of HALT and a 6-clock
 //!    next-DLL fetch. (\[1]\[2]\[3]\[4]\[5]\[11], U-1808–U-1812.)
 //!
-//! 7. **Holey DMA.** A pattern address is a hole if A15 is set and either
-//!    H16 with A12 set or H8 with A11 set. H16 selects odd 4 KiB blocks
+//! 7. **Holey DMA.** H16 and H8 are latched from DLL byte 0 (§3). A pattern
+//!    address is a hole if A15 is set and either H16 with A12 set or H8 with
+//!    A11 set. H16 selects odd 4 KiB blocks
 //!    and H8 selects odd 2 KiB blocks in `$8000..$FFFF`. Evaluate using
 //!    the graphics address after OFFSET addition. These flags leave
 //!    header, DLL and character-map reads alone (official \[1]\[2],
@@ -316,8 +318,10 @@
 //!    On a direct hole, advance the source byte index without accessing
 //!    the pattern bus, changing HPOS or writing cells, even with KM set.
 //!    On an indirect hole, still read the map byte to compute the address,
-//!    then skip the entire character. For CW=1 A7800 checks only the first
-//!    pattern address. If it is valid the second byte is fetched even if it
+//!    then skip the entire character. The 3-clock charge for the first
+//!    indirect hole includes its map read. A later hole is charged zero
+//!    even though its map byte must still be read. For CW=1 A7800 checks
+//!    only the first pattern address. If it is valid the second byte is fetched even if it
 //!    crosses into a hole. Charge the first hole using the cost table, with
 //!    the object-wide flag cleared on each new header. A later valid
 //!    direct byte or indirect character pays normal cost and draws at the
