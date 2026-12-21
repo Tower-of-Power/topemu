@@ -160,7 +160,7 @@ sha256sum --strict -c --quiet - < "$REPO/corpus/testroms/gba.sha256"
 ```
 
 `suite-latest.zip` moves with upstream. If its hash no longer matches, take the
-pinned copy from the corpus or build commit
+copy of that hash from your local corpus or build commit
 `e6942030d25ffe3ba76c72b73a86da073ec857cc` with devkitARM, and update the
 manifest in a reviewed change.
 
