@@ -23,6 +23,7 @@ pub enum ScsiPhase {
 
 impl ScsiPhase {
     /// Asserted MSG, C/D and I/O in the layout used by KING R03.
+    #[must_use]
     pub const fn code(self) -> u8 {
         self as u8 & 7
     }
@@ -30,6 +31,7 @@ impl ScsiPhase {
 
 /// Initiator-driven signals. True denotes asserted, independent of wire polarity.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "independent SCSI signals")]
 pub struct ScsiInitiator {
     pub rst: bool,
     pub sel: bool,

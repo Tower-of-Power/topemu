@@ -106,6 +106,10 @@ pub struct DriveOutput {
 
 /// Scalar continuation for the drive and both sides of an in-flight handshake.
 #[derive(Clone, Copy, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent bus, media and audio latches"
+)]
 pub struct DriveState {
     phase: u8,
     req: bool,
@@ -161,7 +165,7 @@ pod_struct!(DriveState {
     14 => fifo_len: u32 => 0..65537,
     15 => read_lba: u32,
     16 => read_left: u32,
-    17 => read_timer: u32 => 0..143182,
+    17 => read_timer: u32 => 0..143_182,
     18 => header_pending: bool,
     19 => mode: modes::Mode,
     20 => q_last: [u8; 12],
@@ -174,7 +178,7 @@ pod_struct!(DriveState {
     27 => audio_end: u32,
     28 => scan_end: u32,
     29 => sample_index: u16 => 0..589,
-    30 => sample_acc: u32 => 0..60000000,
+    30 => sample_acc: u32 => 0..60_000_000,
     31 => audio_data: bool,
     32 => filter_in: [i16; 2],
     33 => filter_out: [i32; 2],
@@ -256,7 +260,11 @@ impl CdDrive {
     pub fn clock<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<DriveOutput, D::Fault> {
         // An invalid READ HEADER may coincide with an audio frame fetch.
         // Preserve the pending header if that fetch hits a host fault.
-        let prior = self.state.header_pending.then(|| self.state);
+        let prior = if self.state.header_pending {
+            Some(self.state)
+        } else {
+            None
+        };
         self.clock_read(disc)?;
         let output = self.clock_audio(disc).inspect_err(|_| {
             if let Some(prior) = prior {
