@@ -780,22 +780,87 @@
 //! Frame sequencer clock     Host DIV bit 12/13 (512 Hz)      Free-running 16,777,216 / 32,768 = 512 Hz
 //! ```
 //!
-//! **Notes on `AgbNative` details (`consensus` \[5]\[6], open items in [U-2038]):**
-//! - **Banked Wave RAM:** When `SOUNDCNT_X.7 == 0` (master sound off), `bank`
-//!   clears to `0`, so CPU reads/writes to `$0400_0090–$0400_009F` target bank 1
-//!   (`consensus` \[5]\[6], `src/gba/audio.c:236–260`, `ares/gba/apu/wave.cpp:67–69`).
-//! - **`SOUNDCNT_H` PSG ratio:** `00` = 25% (`>> 2`), `01` = 50% (`>> 1`),
-//!   `10` = 100% (`>> 0`), `11` = prohibited (`consensus` \[5]\[6]).
-//!   Turning `SOUNDCNT_X.7` off clears PSG registers and `SOUNDCNT_H[7:0]`
-//!   (leaving `SOUNDBIAS` and Direct Sound FIFO routing bits intact) \[5].
-//! - **`SOUNDBIAS` output path:** In the GBA audio layer, the `SOUNDCNT_H`-scaled
-//!   PSG stereo sum and Direct Sound FIFO A/B outputs are added to the 9-bit bias
-//!   (`SOUNDBIAS[9:1]`, default `$200`), clamped to unsigned 10-bit `[0, $3FF]`,
-//!   and quantized to the PWM resolution selected by `SOUNDBIAS[15:14]` (`9..6`
-//!   bits at `32,768 << res` Hz, all exact divisors of `2^24 Hz` — 512, 256, 128
-//!   and 64 ticks per PWM sample). Exact dual-bank start/wrap behavior, live
-//!   `NRx2` / dead-envelope re-enable, and PWM truncation vs clamping are tracked
-//!   in [U-2038] to be settled against `NanoBoyAdvance` under M-GBA #495.
+//! ### Native AGB PSG details (S-GBA-SOUND, #470)
+//!
+//! 1. **Register readback.** The readable masks per halfword are below. The
+//!    remaining bits read zero, including trigger, period and length-load
+//!    fields. Wave RAM is byte-addressable, with all eight bits readable.
+//!    `SOUNDCNT_X[3:0]` reports channel activity, independent of stereo routing
+//!    and the instantaneous volume. Bit 7 is the only writable bit in X.
+//!    APU power-off clears the channel controls and `SOUNDCNT_L`, and leaves
+//!    both Wave RAM banks intact. Native addresses for `PCM12/34` are absent.
+//!    Consensus \[5]\[6], native read-mask baseline \[10].
+//!
+//!    ```text
+//!    Offset     060   062   064   068   06C   070   072   074   078   07C
+//!    Read mask  007F  FFC0  4000  FFC0  4000  00E0  E000  4000  FF00  40FF
+//!    ```
+//!
+//! 2. **Wave RAM and playback.** `SOUND3CNT_L[5]` selects 32 or 64 samples,
+//!    [6] is the current playing bank and [7] enables CH3 playback. The CPU
+//!    window `$0400_0090..=$0400_009F` accesses bank [6] XOR 1 even when
+//!    CH3 is inactive. Master disable clears [6] to zero and exposes bank 1.
+//!    Fetch high nibble then low nibble, at `8 * (2048 - period)` GBA master
+//!    ticks per sample. On a trigger with playback enabled, start at nibble
+//!    0 of the selected bank in 32-sample mode, or bank 0 in 64-sample mode.
+//!    In 32-sample mode wrap within that bank. In 64-sample mode toggle the
+//!    playing-bank bit after every 32 nibbles, changing the CPU window
+//!    immediately. A write to [6] replaces the bank selection; it does not
+//!    restart the phase. The initial trigger on an inactive channel schedules
+//!    its first fetch one period later. Bank window consensus \[5]\[6]\[10].
+//!    Trigger bank and live timing use NanoBoyAdvance \[10]
+//!    ([U-2653](../../../docs/unknowns/U-2653-gba-wave-live-bank.md)).
+//!
+//! 3. **Native signed stems.** Use four signed digital stems at the GBA
+//!    mixer input before stereo routing, side volume and PSG ratio. An
+//!    inactive generator or a disabled channel DAC contributes zero.
+//!    The DAC enable here is a digital gate. This path has no per-channel
+//!    analog conversion, VIN input or GB analog high-pass stage.
+//!    - CH1 and CH2 use `+8 * envelope_volume` on a high duty step and
+//!      `-8 * envelope_volume` on a low step. A pulse trigger resets its duty phase to 0. Native high steps at phase 0..7
+//!      are {0}, {0,1}, {0,1,2,3}, {0,1,2,3,4,5} respectively for duty 0..3.
+//!    - CH3 uses `(raw_nibble - 8) * 4 * gain`. For `SOUND3CNT_H[14:13]`
+//!      equal to 0, 1, 2, 3, gain is 0, 4, 2, 1 respectively. Bit 15 forces
+//!      gain 3, even if [14:13] would mute. Center the unscaled nibble before
+//!      applying the gain, preserving fractional volume in the stem units.
+//!    - CH4 uses `+8 * envelope_volume` when the shifted-out LFSR bit is 1,
+//!      and the negative when it is 0.
+//!
+//!    Signed amplitude and duty phase use NanoBoyAdvance \[10]. The regular
+//!    digital-output and mask accessors remain available per §1. The native
+//!    signed path uses the raw duty/LFSR polarity and unscaled wave nibble;
+//!    a post-volume, unsigned 4-bit wave result cannot recover the stem.
+//!    A native CH1/2/4 DAC gate is open if NRx2[7:3] is nonzero. Clearing
+//!    that field disables the channel, and opening it again requires a
+//!    trigger to restart output. Native envelope timing around live writes
+//!    remains open ([U-2654](../../../docs/unknowns/U-2654-gba-psg-live-envelope.md)).
+//!
+//! 4. **Division of responsibility.** Deliver the native per-channel
+//!    contributions through the #462 stem interface, with the shared
+//!    2,097,152 Hz advancement API and 512 Hz native frame sequencer. The
+//!    GBA board applies `SOUNDCNT_L` stereo selection/volume and
+//!    `SOUNDCNT_H[1:0]` (25%, 50%, 100%, prohibited), adds Direct Sound and
+//!    applies `SOUNDBIAS` and PWM. See `crates/top-core/src/gba/sound.rs`
+//!    for the integer arithmetic, master-off behavior and 48 kHz projection.
+//!    For native `PsgStems`, carry the same unscaled contribution in both
+//!    `channels[ch]` positions. The board applies `routing` and `volumes`
+//!    exactly once per side.
+//!    This follows the #462 project boundary.
+//!
+//! 5. **Independent native PSG vectors.** Put byte `0xA3` in bank 0 and
+//!    `0xC5` in bank 1 at offset 0. With [6] set, the CPU reads `0xA3`.
+//!    Trigger with [7:5] = `111` and period 2047 on an idle channel. First
+//!    fetch is nibble A at tick +8, next is 3 at +16. With force-75% set,
+//!    the respective signed stems are +24 and -60. Immediately after the
+//!    trigger the CPU reads `0xC5`. After fetch 32 it reads `0xA3`; fetch
+//!    33 yields nibble C, or +48 at forced 75%. Independently a pulse at
+//!    duty 0, phase 0, envelope 15 yields +120 and the next step -120.
+//!    With CH3 full gain, nibbles 0, 8 and 15 yield -128, 0 and +112.
+//!
+//! \[10] [NanoBoyAdvance 55b5cf0ae3d9](https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354).
+//! Under `src/nba/src/`: `bus/io.cc:62–123,438–489`; under `hw/apu/channel/`
+//! in that tree, `wave_channel.cc:16–38,40–97,100–143`,
+//! `wave_channel.hh:23–43`, `quad_channel.cc:17–127`, `noise_channel.cc:21–54,85–150`.
 //!
 //! ## 3. AGB host profile (`gb-agb`) for M-GB: boot identity and observable differences
 //!

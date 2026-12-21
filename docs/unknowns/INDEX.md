@@ -54,6 +54,8 @@ U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
+U-2645 through U-2654 were filed from the [GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470).
+
 U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
 
 U-3035 through U-3044 were filed from the [SNES miscellaneous chips specification](../../crates/top-core/src/snes/chips/misc.rs) (S-SNES-MISC #915: S-DD1, SPC7110 + RTC-4513, OBC1, S-RTC) on 2026-12-20.
