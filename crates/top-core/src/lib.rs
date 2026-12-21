@@ -32,6 +32,7 @@ pub use mld::{
 };
 pub mod ngcd;
 pub mod ngp;
+pub mod pce;
 pub mod profile;
 pub mod sms;
 pub mod snes;
