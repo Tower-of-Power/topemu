@@ -48,6 +48,8 @@ U-1500 through U-1512 were filed from the [65C816 CPU](../../crates/top-w65c816/
 
 U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20; U-1560..U-1569 stay free for Stage 2 implementation (#873, #885, #887).
 
+U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
+
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
@@ -118,6 +120,8 @@ U-2447 was filed from the Darksoft and MiSTer content-format evaluation ([catalo
 U-2449 was filed from the oracle qualification ([`neogeo_oracle.rs`](../../crates/top-content/tests/neogeo_oracle.rs), issue #831) on 2026-12-17; it uses a free number of the protection range.
 
 U-2450 through U-2464 were filed from the Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17.
+
+U-2800..U-2879 are reserved for M-JAG (Atari Jaguar / Jaguar CD, epic #523, 2026-12-21): system U-2800..2809, bus U-2810..2819, GPU/DSP RISC core U-2820..2834, Object Processor and video U-2835..2841, blitter U-2842..2849, Jerry U-2850..2859, CD unit U-2860..2867, disc media U-2868..2871, controllers and cartridges U-2872..2879.
 
 | id | system | component | one-line question | impact |
 |---|---|---|---|---|
