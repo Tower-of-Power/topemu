@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: MPL-2.0
+//! # CD board memory, Arcade Card ports and disc identification
+//!
+//! The numbered notes and citations continue the parent CD-ROM² specification.
+//!
+//! ### 10. CD RAM, backup RAM and Super providers
+//!
+//! | Provider / combination | Firmware and RAM ownership |
+//! |---|---|
+//! | Original IFU or TurboGrafx-CD with System Card 1.x/2.x | Card boots the drive. Interface supplies 64 KiB at banks `$80..$87`. |
+//! | Original interface with Super System Card | Card supplies v3 firmware and 192 KiB at `$68..$7F`, in addition to the interface's 64 KiB. |
+//! | Super CD-ROM² add-on | Integrated System 3 and both RAM windows, 256 KiB total. |
+//! | Duo / Duo-R / Duo-RX / TurboDuo | Integrated System 3 and both RAM windows, 256 KiB total. |
+//! | Arcade Card Pro on original interface | Pro supplies JP System 3 firmware, the 192 KiB bank window and a distinct 2 MiB Arcade store. |
+//! | Arcade Card Duo on Super or Duo hardware | Hardware supplies System 3 and the 192 KiB window. The card adds the 2 MiB Arcade store. |
+//!
+//! The 64 KiB work area is contiguous and distinct from the 64 KiB of
+//! ADPCM DRAM. The 192 KiB window is also contiguous: bank `$68` starts
+//! at byte 0, `$7F:$1FFF` ends it at byte `$2FFFF`. These windows and the
+//! internal CPU work RAM are independent. Treat the Super memory provider
+//! as an explicit board property, with one active 192 KiB provider per
+//! supported combination. An absent provider leaves the normal card or
+//! open-bus mapping in effect. \[1]\[8]\[12]\[13]\[16]
+//!
+//! | Super RAM provider | Signature and enable |
+//! |---|---|
+//! | Onboard Super CD-ROM² or Duo | `$18C0..$18C3` = `00 AA 55 03`; last byte counts 64 KiB banks of the 192 KiB extension. For onboard RAM, treat writes `AA`, then `55` to `$18C0` as enabling the window until power reset (ares Duo). |
+//! | Super System Card or Arcade Card Pro | `$18C4..$18C7` = `00 AA 55 03` JP, `00 55 AA 03` US Super System Card. Card RAM is directly accessible. |
+//! | No Super provider | No Super signature. Unclaimed signature reads return `$FF` in the primary decode. |
+//!
+//! Confidence is consensus for the RAM windows, and for the card
+//! signature bytes across ares and MAME. Mesen2 and Mednafen expose a
+//! flattened onboard signature and always map the selected RAM. Ares
+//! distinguishes the onboard and card probes and power-on gating; MAME
+//! also reports the first signature prefix with size zero on a Super
+//! System Card alone. The add-on variant's gate and combined-device
+//! probe priority need measurement (U-1670). \[1]\[5]\[12]\[13]\[16]
+//!
+//! BRAM is 2 KiB of persistent memory at `$F7:$0000..$07FF`. The top
+//! 6 KiB of the bank returns `$FF`, including when unlocked, and ignores
+//! writes. While locked the whole bank returns `$FF` and ignores writes.
+//! `$1807.D7` controls access as in the map. `$1803` read locks it without
+//! altering its contents. Power-on startup for the primary profile is
+//! unlocked (Mednafen and MAME start locked). On a new blank persistent
+//! store, seed zeroes with bytes `48 55 42 4D 00 88 10 80` at offsets
+//! 0..7. The first four spell `HUBM`; the two following little-endian
+//! words are the format end pointer and first free entry pointer.
+//! Mesen2 and Geargrafx seed `A0` at offset 5; Mednafen, ares and MAME
+//! seed `88`, which MAME attributes to a BIOS format. Preserve any
+//! loaded BRAM payload byte for byte, including unusual headers.
+//! Confidence: consensus for mapping/lock-on-read and `HUBM` prefix,
+//! single-source (Mesen2) for primary lock defaults and `$1807` D7=0.
+//! See U-1671. \[1]\[5]\[12]\[13]\[14]
+//!
+//! ### 11. Arcade Card RAM ports and ALU
+//!
+//! Four independent sets of registers address the same 2 MiB DRAM.
+//! For port `p` (0..3), its base register address is `$1A00 + 16p`,
+//! repeated at address + `$40` in the same bank. Every byte address in
+//! CPU bank `$40+p` aliases that port's data register with identical
+//! access and post-increment. A ROM byte or RAM alias needs mapper
+//! decoding before a generic program ROM fallback. \[1]\[5]\[12]\[17]
+//!
+//! | Port register | Read / write |
+//! |---|---|
+//! | +0, +1 | Identical read/write data ports. |
+//! | +2..+4 | 24-bit base, least-significant byte first. |
+//! | +5..+6 | 16-bit offset, least-significant byte first. |
+//! | +7..+8 | 16-bit increment, least-significant byte first. |
+//! | +9 | Control, D6:D0 read/write, D7 reads zero. |
+//! | +A | Reads zero in Mesen2. Any write triggers the explicit offset add if selected. |
+//! | +B..+F | Reads `$FF`, writes ignored. |
+//!
+//! Use the base alone for a data access with control D1 clear. With D1
+//! set, add the offset. With D3 set and an offset being added, subtract
+//! 65,536 regardless of the offset's top bit. That maps offsets to
+//! -65,536..-1, including zero becoming -65,536. The DRAM address wraps
+//! to 21 bits. After either kind of data transfer, D0 set enables adding
+//! the 16-bit increment. D4 chooses base (1, modulo 2²⁴) or offset
+//! (0, modulo 2¹⁶). D2 is retained in the latch with no arithmetic
+//! effect in the primary/secondary models. In particular `$FFFF` acts
+//! as -1 for a 16-bit offset, and adds 65,535 to a 24-bit base.
+//!
+//! Independently, D6:D5 chooses when to add offset into base: 00 never,
+//! 01 after offset-low write, 10 after offset-high write, 11 after +A
+//! write. Use the newly written value for the selected byte. This operation
+//! ignores D1, applies D3's subtract-65,536 rule and wraps the base to
+//! 24 bits. Offset stays fixed and the operation addresses no DRAM. Pro and Duo use
+//! the same port arithmetic. See U-1672 for the reserved bit and an ares
+//! Duo-only divergence on +A. \[1]\[5]\[12]\[17]
+//!
+//! | Miscellaneous offsets | Read / write |
+//! |---|---|
+//! | `$1AE0..$1AE3` | Read or replace the four little-endian bytes of the 32-bit ALU latch. |
+//! | `$1AE4` | Read back shift command. Write with signed low nibble s: s=1..7 logically shifts left, s=-8..-1 logically shifts right by -s, s=0 is identity. Shifted-in bits are zero. |
+//! | `$1AE5` | Read back rotate command. Same signed nibble with rotate left/right, wrapping bit 31 to 0 or vice versa. |
+//! | `$1AFC` | Reserved, `$00` in Mednafen. |
+//! | `$1AFD` | Version low `$00` in Mednafen and ares. |
+//! | `$1AFE` | Version high `$10`. |
+//! | `$1AFF` | Identifier `$51`. |
+//!
+//! ID/reserved writes are ignored. Shift/rotate latches read back the
+//! whole written byte in Mesen2; Mednafen and ares mask to low nibble.
+//! Use the defined identity when just the upper nibble is set. Other
+//! Arcade offsets leave the underlying CD or open-bus handling in charge.
+//! With no Arcade Card present the ports, ALU and IDs are unavailable.
+//! Confidence: consensus for common arithmetic and version high/ID.
+//! The HuC notes also attribute zero readbacks to `$1AEC/$1AED` and
+//! describe an ALU commit on access to `$1AE3`. Both are unverified and
+//! absent in the primary ALU model. The same notes claim two’s-complement
+//! extension for D2/D3. Keep the primary arithmetic and immediate ALU
+//! byte updates. Low version, reserved and readback differences are in
+//! U-1672. \[1]\[5]\[12]\[17]
+//!
+//! ### 12. Disc and firmware evidence
+//!
+//! Licensed PC Engine CD media have a 128-byte boot record at sector 1
+//! relative to a data track's INDEX 01 (the second user-data sector).
+//! The exact 23-byte ASCII marker at payload offset 32 is
+//! `PC Engine CD-ROM SYSTEM`. The first three bytes carry a little-endian
+//! boot sector index, byte 3 gives its sector count, and offsets 106..127
+//! hold a 22-byte title field. A common layout has audio track 1 and data
+//! track 2. Probe every candidate data track using bounded, normalized
+//! payload reads. Require at least 128 readable bytes for a licensed
+//! boot record. Treat out-of-range or unreadable sectors as absent probe
+//! evidence. Recognition uses the marker and valid track geometry;
+//! validate the complete boot extent before firmware-driven loading.
+//! Preserve colliding family evidence in the shared resolver. The licensed
+//! marker identifies the family and is independent of the RAM provider.
+//! Confidence: published resolver identification, matching issue #551.
+//! \[18]
+//!
+//! Games Express uses an independent Japanese HuCard firmware and the
+//! CD bus above. Its firmware selection confers no Super or Arcade
+//! memory on its own. The ares Games Express card maps ROM to banks
+//! `$00..$67`, mirrored by ROM size, with no RAM or I/O on the card.
+//! The system still owns the CD/backup RAM and any onboard Super RAM.
+//! In Mesen2, a data-first disc with bytes `01 43 44 30 30 31 01 00`
+//! at absolute LBA `$10` selects that firmware. This is a generic ISO
+//! 9660 primary volume descriptor prefix. ares also uses a generic ISO
+//! check in the absence of its NEC marker. For a family resolver,
+//! require Games Express-specific evidence (Mednafen `pce` secondary):
+//!
+//! - Require track 1 to exist and be data, and a readable 2,048-byte
+//!   sector at disc LBA `$10`.
+//! - Match the exact 20 bytes `HACKER CD ROM SYSTEM` at payload offset 8,
+//!   or pair `CD001` at offset 1 with a corroborating Games Express
+//!   sector fingerprint. Mednafen's four corroborating CRC-32 values over
+//!   the 2,048 bytes of LBA `$14` are `D7B47C06`, `86AEC522`,
+//!   `C8D1B5EF`, `0BDBDE64` (standard reflected ISO-HDLC CRC-32).
+//!   These are fingerprints of evidence sectors. Firmware and full-disc
+//!   media identities use SHA-1. Generic ISO alone contributes no positive
+//!   evidence for Games Express.
+//!
+//! | Games Express BIOS | Normalized size in bytes | SHA-1 |
+//! |---|---:|---|
+//! | Blue | 32768 | `014881a959e045e00f4db8f52955200865d40280` |
+//! | Green | 16384 | `2deab749901d41072fb8bd7380c61a161aaf8ec0` |
+//!
+//! Hashes are computed from the owner-supplied catalogued firmware and
+//! cross-identified by SHA-256 against ares. Mesen2 accepts both lengths.
+//! `gecard.pce` and `gexpress.pce` are aliases in reference loaders, so
+//! resolve by normalized digest. Confidence: local byte-count/digest
+//! verification for firmware, single-source (Mednafen) for the strong
+//! disc signals. Unknown pressing coverage and hardware boot witnesses
+//! are in U-1673. \[7]\[8]\[12]\[18]
