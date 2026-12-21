@@ -5,6 +5,13 @@ use top_state::Pod;
 
 use super::*;
 
+struct Writer<'a>(&'a mut Vec<u8>);
+impl top_state::Put for Writer<'_> {
+    fn put(&mut self, data: &[u8]) {
+        self.0.extend_from_slice(data);
+    }
+}
+
 struct Disc {
     reads: Cell<u32>,
     sector: [u8; RAW],
@@ -198,12 +205,6 @@ fn paced_read_and_restore_with_ack_held_mid_sector() {
     assert!(!lines(&mut drive, Some(&disc), ack).req);
 
     let mut wire = Vec::new();
-    struct Writer<'a>(&'a mut Vec<u8>);
-    impl top_state::Put for Writer<'_> {
-        fn put(&mut self, data: &[u8]) {
-            self.0.extend_from_slice(data);
-        }
-    }
     drive.state().put(&mut Writer(&mut wire));
     let mut state = DriveState::default();
     state.get(&mut wire.as_slice()).unwrap();
