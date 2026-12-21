@@ -101,7 +101,10 @@ fn raster_stop_during_bios_wait_keeps_mailbox_and_field_digest() {
         let mut codes = vec![top_bus::av::PixelCode(0); 240 * 256];
         let mut sink = FieldWriter::new(&mut lines, &mut spans, &mut codes);
         let mut audio = Silence::default();
-        let mut av = AvSink { video: &mut sink, audio: &mut audio };
+        let mut av = AvSink {
+            video: &mut sink,
+            audio: &mut audio,
+        };
         assert_eq!(
             system.run_pcfx_field(&mut Play, field, &mut av),
             RunOutcome::Reached(field.target)

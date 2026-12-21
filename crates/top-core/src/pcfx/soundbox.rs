@@ -293,11 +293,11 @@
 
 /// Board-facing slot for the write-only `HuC6230`. CORE1 publishes timed
 /// silence; #700 mounts the chip here.
-pub(super) struct SoundBox;
+pub(super) struct SoundBoxSlot;
 
-impl super::devices::Device for SoundBox {}
+impl super::devices::Device for SoundBoxSlot {}
 
-impl SoundBox {
+impl SoundBoxSlot {
     /// ADPCM runs before drive/KING transfer writes. The board lends KING for word fetches.
     pub fn service_adpcm(&mut self, _king: &mut super::king::King, at: u64) {
         super::devices::Device::service(self, at);

@@ -23,7 +23,7 @@ use super::{
     input::KPort,
     king::King,
     rainbow::Rainbow,
-    soundbox::SoundBox,
+    soundbox::SoundBoxSlot,
     state::{Parameters, PcfxScalars, RAM_PATH},
     vdc::Vdc,
 };
@@ -226,7 +226,7 @@ impl System<Pcfx> {
                 vdc_b: Vdc,
                 king: King,
                 rainbow: Rainbow,
-                sound: SoundBox,
+                sound: SoundBoxSlot,
                 drive: Drive,
                 part: ConsolePart,
             },
