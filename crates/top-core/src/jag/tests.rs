@@ -476,7 +476,8 @@ struct JerryPcm(Vec<(u64, [i16; 2])>);
 impl top_bus::av::AudioSink for JerryPcm {
     fn push(&mut self, batch: top_bus::av::PcmBatch<'_>) {
         assert_eq!(batch.rate, 48_000);
-        self.0.extend((batch.first..).zip(batch.frames.iter().copied()));
+        self.0
+            .extend((batch.first..).zip(batch.frames.iter().copied()));
     }
 }
 
@@ -490,21 +491,45 @@ fn jerry_program() -> System<Jag> {
     // Authored DSP code reads a synthetic wave coefficient, writes distinct
     // values to the two TX registers, and stops through its own D_CTRL.
     let words = [
-        38 << 10, 0xd000, 0x00f1,       // MOVEI wave,r0
-        41 << 10 | 1,                   // LOAD (r0),r1
-        38 << 10 | 2, 0xa148, 0x00f1,  // MOVEI LTXD,r2
-        47 << 10 | 2 << 5 | 1,         // STORE r1,(r2)
-        38 << 10 | 1, 0x1234, 0,       // MOVEI #4660,r1
-        38 << 10 | 2, 0xa14c, 0x00f1,  // MOVEI RTXD,r2
-        47 << 10 | 2 << 5 | 1,         // STORE r1,(r2)
-        38 << 10 | 2, 0xa114, 0x00f1,  // MOVEI D_CTRL,r2
-        47 << 10 | 2 << 5 | 3,         // STORE r3,(r2)
+        38 << 10,
+        0xd000,
+        0x00f1,       // MOVEI wave,r0
+        41 << 10 | 1, // LOAD (r0),r1
+        38 << 10 | 2,
+        0xa148,
+        0x00f1,                // MOVEI LTXD,r2
+        47 << 10 | 2 << 5 | 1, // STORE r1,(r2)
+        38 << 10 | 1,
+        0x1234,
+        0, // MOVEI #4660,r1
+        38 << 10 | 2,
+        0xa14c,
+        0x00f1,                // MOVEI RTXD,r2
+        47 << 10 | 2 << 5 | 1, // STORE r1,(r2)
+        38 << 10 | 2,
+        0xa114,
+        0x00f1,                // MOVEI D_CTRL,r2
+        47 << 10 | 2 << 5 | 3, // STORE r3,(r2)
     ];
     for (n, word) in (0..).zip(words) {
-        mmio(&mut machine.board, &mut machine.bus, 0xf1_b000 + 2 * n, word, CycleKind::Write, 0);
+        mmio(
+            &mut machine.board,
+            &mut machine.bus,
+            0xf1_b000 + 2 * n,
+            word,
+            CycleKind::Write,
+            0,
+        );
     }
     for (addr, word) in [(0xf1_a114, 0), (0xf1_a116, 1), (0xf1_a156, 0x15)] {
-        mmio(&mut machine.board, &mut machine.bus, addr, word, CycleKind::Write, 0);
+        mmio(
+            &mut machine.board,
+            &mut machine.bus,
+            addr,
+            word,
+            CycleKind::Write,
+            0,
+        );
     }
     sys
 }
@@ -534,10 +559,24 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
 
     let frame = 64 * 9 * system;
     let mean = i16::try_from(4660 * (2 * period - frame) / period).unwrap();
-    assert_eq!(expected.0, [(0, [0; 2]), (1, [mean, -mean]), (2, [4660, -4660]),
-        (3, [4660, -4660]), (4, [4660, -4660])]);
+    assert_eq!(
+        expected.0,
+        [
+            (0, [0; 2]),
+            (1, [mean, -mean]),
+            (2, [4660, -4660]),
+            (3, [4660, -4660]),
+            (4, [4660, -4660])
+        ]
+    );
     assert!(exact.obs.0.iter().any(|&(master, event)| master == DSP
-        && matches!(event, Event::Cycle { addr: 0xf1_d000, .. })));
+        && matches!(
+            event,
+            Event::Cycle {
+                addr: 0xf1_d000,
+                ..
+            }
+        )));
 
     for split in [period, frame, frame + 13 * 9 * system + 1] {
         let mut play = jerry_program();
@@ -560,4 +599,67 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         assert_eq!(pcm, expected);
         assert_eq!(position(&restored), position(&reference));
     }
+}
+
+#[test]
+fn jerry_routes_dint_and_dsp_timer_latches_independently() {
+    let (mut board, mut bus) = effects();
+    board.gpu.write_local(0xf0_2114, 1);
+    let at = 16;
+    for (addr, word) in [
+        (0xf0_00e0, 0x10),
+        (0xf1_0020, 0x06),
+        (0xf1_a114, 0),
+        (0xf1_a116, 2),
+    ] {
+        mmio(&mut board, &mut bus, addr, word, CycleKind::Write, at);
+    }
+    // Begin with both enables already installed before the DSP strobe.
+    board.settle(at, &mut Signals::default(), &mut bus);
+    mmio(&mut board, &mut bus, 0xf1_a116, 2, CycleKind::Write, at + 1);
+    board.settle(at + 1, &mut Signals::default(), &mut bus);
+    assert_eq!(
+        mmio(&mut board, &mut bus, 0xf1_0020, 0, CycleKind::Read, at + 1),
+        2
+    );
+    assert!(board.state.dint);
+    assert_eq!(board.state.ipl.level, 2);
+    assert_eq!(board.tom.status() & 0x10, 0x10);
+    assert_eq!(board.gpu.read_local(0xf0_2114).unwrap() & (1 << 7), 1 << 7);
+
+    for (addr, word) in [
+        (0xf1_0020, 0x0204),
+        (0xf1_0000, 1),
+        (0xf1_0002, 0),
+        (0xf1_a100, 0),
+    ] {
+        mmio(&mut board, &mut bus, addr, word, CycleKind::Write, at + 2);
+    }
+    board.settle(at + 2, &mut Signals::default(), &mut bus);
+    assert!(!board.state.dint);
+    let expiry = at + 4;
+    let mut signals = Signals {
+        jerry: board.jerry.sample(expiry, bus.period, None),
+        ..Signals::default()
+    };
+    mmio(
+        &mut board,
+        &mut bus,
+        0xf1_a102,
+        1 << 11,
+        CycleKind::Write,
+        expiry,
+    );
+    board.settle(expiry, &mut signals, &mut bus);
+    assert!(board.state.dint);
+    assert_eq!(board.jerry.dsp.read_local(0xf1_a114).unwrap() & (1 << 8), 0);
+    let mut signals = Signals {
+        jerry: board.jerry.sample(expiry + 2, bus.period, None),
+        ..Signals::default()
+    };
+    board.settle(expiry + 2, &mut signals, &mut bus);
+    assert_eq!(
+        board.jerry.dsp.read_local(0xf1_a114).unwrap() & (1 << 8),
+        1 << 8
+    );
 }

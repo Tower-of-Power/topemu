@@ -213,7 +213,9 @@ impl Jerry {
             }
             self.pending &= !clear;
         }
-        DspIrqs((sources & (TIM1 | (TIM1 << 1))) | ((sources & SSI) >> 4) | ((sources & EXTERNAL) << 4))
+        DspIrqs(
+            (sources & (TIM1 | (TIM1 << 1))) | ((sources & SSI) >> 4) | ((sources & EXTERNAL) << 4),
+        )
     }
 
     #[must_use]
@@ -233,14 +235,17 @@ impl Jerry {
             && self.timers.iter().all(|timer| {
                 timer.next.map_or(
                     matches!(timer.regs, [0, 0] | [u16::MAX, u16::MAX]),
-                    |next| next >= cut && next - cut <= timer.duration(system) && timer.regs != [0; 2],
+                    |next| {
+                        next >= cut && next - cut <= timer.duration(system) && timer.regs != [0; 2]
+                    },
                 )
             })
             && self.uart.control & !Uart::CONTROL == 0
             && self.uart.next.is_some() == (self.uart.busy || self.uart.holding.is_some())
-            && self.uart.next.is_none_or(|next| {
-                next >= cut && next - cut <= 11 * 16 * 65_536 * system
-            })
+            && self
+                .uart
+                .next
+                .is_none_or(|next| next >= cut && next - cut <= 11 * 16 * 65_536 * system)
     }
 
     /// Read the 16-bit register containing the byte offset. None means
@@ -275,8 +280,8 @@ impl Jerry {
                 let index = usize::from(reg / 2);
                 let timer = &mut self.timers[index / 2];
                 timer.regs[index % 2] = data;
-                timer.next = (timer.regs != [0; 2])
-                    .then(|| at.saturating_add(timer.duration(system)));
+                timer.next =
+                    (timer.regs != [0; 2]).then(|| at.saturating_add(timer.duration(system)));
             }
             0x0010 => self.clocks[0] = merge(self.clocks[0]) & 0x03ff,
             0x0012 => self.clocks[1] = merge(self.clocks[1]) & 0x03ff,

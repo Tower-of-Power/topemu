@@ -267,7 +267,14 @@ impl Board {
         (data, CycleStatus::Ok)
     }
 
-    fn asic(&mut self, beat: Beat, owner: u8, write: bool, at: u64, arbiter: &mut Arbiter) -> Option<u64> {
+    fn asic(
+        &mut self,
+        beat: Beat,
+        owner: u8,
+        write: bool,
+        at: u64,
+        arbiter: &mut Arbiter,
+    ) -> Option<u64> {
         match beat.addr {
             0xf0_0000..=0xf0_0003 => {
                 let first = beat.addr < 0xf0_0002;
@@ -318,7 +325,8 @@ impl Board {
                 let [_, _, hi, lo] = beat.addr.to_be_bytes();
                 match chip_select(u16::from_be_bytes([hi, lo])) {
                     Some(ChipSelect::Joystick | ChipSelect::Buttons) => {
-                        self.ports.access(beat, write, self.region, self.cart.data_out())
+                        self.ports
+                            .access(beat, write, self.region, self.cart.data_out())
                     }
                     Some(ChipSelect::Gpio(0..=2)) => self.cart.mmio(beat, write, at),
                     Some(ChipSelect::Gpio(_)) => None,

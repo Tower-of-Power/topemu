@@ -66,15 +66,17 @@ impl Jerry {
             *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         }
         self.chip = chip;
-        self.dsp = Cpu::from_state(&State::with_sram(dsp, words))
-            .expect("validated DSP continuation");
+        self.dsp =
+            Cpu::from_state(&State::with_sram(dsp, words)).expect("validated DSP continuation");
         self.audio = audio;
         self.host_busy = false;
         self.control = None;
     }
 
     pub fn deadline(&self, audio_period: u64) -> u64 {
-        self.audio.deadline(audio_period).min(self.chip.deadline().unwrap_or(u64::MAX))
+        self.audio
+            .deadline(audio_period)
+            .min(self.chip.deadline().unwrap_or(u64::MAX))
     }
 
     pub fn close_audio(&mut self, at: u64, period: u64, sink: &mut AudioCapture) {
@@ -94,7 +96,14 @@ impl Jerry {
         sources
     }
 
-    pub fn mmio(&mut self, beat: Beat, owner: u8, write: bool, at: u64, system: u64) -> Option<u64> {
+    pub fn mmio(
+        &mut self,
+        beat: Beat,
+        owner: u8,
+        write: bool,
+        at: u64,
+        system: u64,
+    ) -> Option<u64> {
         let addr = beat.addr;
         let (data, lanes) = beat.word();
         if matches!(addr, 0xf1_a100..=0xf1_a123 | RAM_BASE..=RAM_END) {
@@ -108,7 +117,10 @@ impl Jerry {
                 }
                 return None;
             }
-            return self.dsp.host_read_word(addr & !1).map(|word| beat.select_word(word));
+            return self
+                .dsp
+                .host_read_word(addr & !1)
+                .map(|word| beat.select_word(word));
         }
         let offset = u16::from_be_bytes([addr.to_be_bytes()[2], addr.to_be_bytes()[3]]);
         if write {
@@ -119,7 +131,9 @@ impl Jerry {
             }
             None
         } else {
-            self.chip.read(offset, at, system).map(|word| beat.select_word(word))
+            self.chip
+                .read(offset, at, system)
+                .map(|word| beat.select_word(word))
         }
     }
 
@@ -135,7 +149,9 @@ impl Jerry {
 
     pub fn tick(&mut self, at: u64, bus: &mut Arbiter) {
         let mut port = RiscPort { bus, at };
-        let tick = self.dsp.tick(&mut port, core::mem::take(&mut self.host_busy));
+        let tick = self
+            .dsp
+            .tick(&mut port, core::mem::take(&mut self.host_busy));
         if let Some(transfer) = tick.transfer {
             if transfer.seq.is_none() && transfer.kind == Kind::Write {
                 self.sync_word(transfer.address);
@@ -165,7 +181,10 @@ impl Jerry {
     pub fn held_rank(&self) -> Option<u8> {
         (self.dsp.running()
             && !matches!(self.dsp.pc(), RAM_BASE..=RAM_END)
-            && self.dsp.read_local(CTRL).is_some_and(|ctrl| ctrl & (1 << 11) != 0))
+            && self
+                .dsp
+                .read_local(CTRL)
+                .is_some_and(|ctrl| ctrl & (1 << 11) != 0))
         .then_some(7)
     }
 }

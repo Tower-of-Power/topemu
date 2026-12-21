@@ -148,18 +148,15 @@ impl Serial {
     }
 
     fn drive_data(&mut self) {
-        self.tx_pin = self.active_word
-            && self.bits < 16
-            && (self.tx_word >> (15 - self.bits)) & 1 != 0;
+        self.tx_pin =
+            self.active_word && self.bits < 16 && (self.tx_word >> (15 - self.bits)) & 1 != 0;
     }
 
     /// The word-select transition occupies the previous word's last bit
     /// time. The MSB of the new word is sampled one bit clock later.
     fn rise(&mut self, data: bool) -> bool {
-        let irq = self.active_word
-            && self.tail.is_none()
-            && self.bits == 0
-            && self.mode & EVERYWORD != 0;
+        let irq =
+            self.active_word && self.tail.is_none() && self.bits == 0 && self.mode & EVERYWORD != 0;
         if self.active_word && self.bits < 16 && self.tail != Some(false) {
             self.rx_shift = (self.rx_shift << 1) | u16::from(data);
             self.bits += 1;
@@ -186,7 +183,8 @@ impl Serial {
         self.active_word = true;
         self.tx_word = self.tx[usize::from(word_select)];
         let irq = self.mode & if word_select { RISING } else { FALLING } != 0;
-        let frame = word_select.then(|| [self.tx[1], self.tx[0]].map(|v| i16::from_be_bytes(v.to_be_bytes())));
+        let frame = word_select
+            .then(|| [self.tx[1], self.tx[0]].map(|v| i16::from_be_bytes(v.to_be_bytes())));
         (irq, frame)
     }
 

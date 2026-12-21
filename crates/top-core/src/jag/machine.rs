@@ -135,7 +135,9 @@ impl JagMachine {
         d.include(board.tom.deadline());
         d.include(board.op.deadline());
         d.include(board.blitter.deadline());
-        d.include(Some(board.jerry.deadline(self.params.grid.audio_48k_period())));
+        d.include(Some(
+            board.jerry.deadline(self.params.grid.audio_48k_period()),
+        ));
         d.include(board.ports.deadline());
         d.include(board.cart.deadline());
         d.include(board.cd.as_ref().and_then(Device::deadline));
@@ -143,7 +145,9 @@ impl JagMachine {
     }
 
     fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
-        self.board.jerry.close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
+        self.board
+            .jerry
+            .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
         if self.board.state.reset == Some(at) {
             let period = self.params.grid.m68000_period();
             let next_cpu = at.div_ceil(period).saturating_mul(period);
@@ -171,7 +175,9 @@ impl JagMachine {
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
         }
-        signals.jerry |= board.jerry.sample(at, self.bus.period, signals.jerry_serial);
+        signals.jerry |= board
+            .jerry
+            .sample(at, self.bus.period, signals.jerry_serial);
         board.cart.sample(at, &mut signals);
         board.ports.sample(at, &mut signals);
 

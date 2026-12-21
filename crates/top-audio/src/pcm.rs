@@ -242,6 +242,22 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stereo_box_rounds_toward_zero_and_closes_before_a_tied_change() {
+        let mut input = StereoBox::default();
+        input.advance(1);
+        input.hold([2, -2]);
+        input.advance(2);
+        assert!(input.valid_at(2, 3));
+        input.advance(3);
+        assert_eq!(input.close(3), (0, [1, -1]));
+
+        input.hold([i16::MIN, i16::MAX]);
+        input.advance(6);
+        assert_eq!(input.close(3), (1, [i16::MIN, i16::MAX]));
+    }
+
     #[test]
     fn r10_constant_level_and_signed_box_weights() {
         for (pal, hz, table) in [

@@ -1,7 +1,21 @@
 // SPDX-License-Identifier: MPL-2.0
+extern crate alloc;
+
+use alloc::vec::Vec;
+use top_state::{Pod, Put};
+
 use crate::{Jerry, SerialInput};
 
 const SYSTEM: u64 = 10;
+
+#[derive(Default)]
+struct Wire(Vec<u8>);
+
+impl Put for Wire {
+    fn put(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+}
 
 fn read(chip: &Jerry, at: u64, addr: u16) -> u16 {
     chip.read(addr, at, SYSTEM).unwrap()
@@ -32,7 +46,10 @@ fn timer_countdown_restart_and_tied_enable_clear() {
     write(&mut chip, 120, 0, 2);
     assert_eq!(chip.deadline(), Some(210));
     assert_eq!([read(&chip, 120, 0x36), read(&chip, 120, 0x38)], [2, 2]);
-    assert!(chip.settle(events.sources, Some((0x0400, 0xff00))).contains(2));
+    assert!(
+        chip.settle(events.sources, Some((0x0400, 0xff00)))
+            .contains(2)
+    );
     assert_eq!(read(&chip, 120, 0x20), 0);
 
     let events = chip.sample(210, SYSTEM, None);
@@ -60,7 +77,10 @@ fn sclk_restart_word_select_and_tied_tx() {
     assert_eq!(frame.sources, 0x20);
     assert_eq!(chip.serial_output().word_select, Some(true));
     write(&mut chip, 640, 0xa14a, 0x5500);
-    assert!(chip.settle(frame.sources, Some((0x2000, 0xff00))).contains(1));
+    assert!(
+        chip.settle(frame.sources, Some((0x2000, 0xff00)))
+            .contains(1)
+    );
     assert!(!chip.dint());
 
     for at in (650..960).step_by(10) {
@@ -80,7 +100,13 @@ fn external_i2s_preserves_mid_word_continuation_and_keeps_rx_off_the_dac() {
     let mut chip = Jerry::default();
     write(&mut chip, 0, 0xa156, 0x3c);
     assert_eq!(chip.deadline(), None);
-    let pins = |clock, word_select, data| Some(SerialInput { clock, word_select, data });
+    let pins = |clock, word_select, data| {
+        Some(SerialInput {
+            clock,
+            word_select,
+            data,
+        })
+    };
     let edge = chip.sample(0, SYSTEM, pins(false, true, false));
     assert_eq!(edge.sources, 0x20);
     assert_eq!(edge.pair, Some([0, 0]));
@@ -88,7 +114,6 @@ fn external_i2s_preserves_mid_word_continuation_and_keeps_rx_off_the_dac() {
 
     let word = 0xb571u16;
     let mut at = 2;
-    let mut serial_image = [0; <Jerry as top_state::Pod>::WIRE_LEN];
     for bit in (0..16).rev() {
         let data = word & (1 << bit) != 0;
         let select = bit != 0;
@@ -98,10 +123,10 @@ fn external_i2s_preserves_mid_word_continuation_and_keeps_rx_off_the_dac() {
         assert_eq!(sample.sources, if bit == 15 { 0x20 } else { 0 });
         at += 2;
         if bit == 7 {
-            use top_state::Pod;
-            chip.put(&mut &mut serial_image[..]);
+            let mut image = Wire::default();
+            chip.put(&mut image);
             let mut restored = Jerry::default();
-            restored.get(&mut &serial_image[..]).unwrap();
+            restored.get(&mut image.0.as_slice()).unwrap();
             assert!(restored.valid_at(at, SYSTEM));
             chip = restored;
         }
