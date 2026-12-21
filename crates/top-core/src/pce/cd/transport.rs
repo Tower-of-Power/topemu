@@ -127,7 +127,7 @@ struct Wires {
     reselect: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(in crate::pce) struct DriveState {
     #[id(1)]
     wire: Wires,
@@ -151,25 +151,8 @@ pub(in crate::pce) struct DriveState {
     changed: bool,
 }
 
-impl Default for DriveState {
-    fn default() -> Self {
-        Self {
-            wire: Wires::default(),
-            command: [0; 10],
-            command_len: 0,
-            sense: [0; 4],
-            data: DataTransfer::default(),
-            audio: AudioState::default(),
-            fader: 0,
-            tray_open: false,
-            disc: None,
-            changed: false,
-        }
-    }
-}
-
 impl DriveState {
-    pub fn valid(self, cut: u64, discs: usize) -> bool {
+    pub fn valid(&self, cut: u64, discs: usize) -> bool {
         let w = self.wire;
         let d = self.data;
         self.disc.is_none_or(|slot| usize::from(slot) < discs)
@@ -177,7 +160,9 @@ impl DriveState {
             && w.mask < 128
             && w.reset < 16
             && w.reselect <= 8
+            && (w.reselect == 0 || w.phase == BusPhase::Status)
             && (!w.accepted || w.ack && !w.req)
+            && (!matches!(w.phase, BusPhase::BusFree | BusPhase::Busy) || !w.req)
             && (w.auto_ack.is_none() || w.phase == BusPhase::DataIn && w.accepted)
             && self.command_len <= 10
             && (w.phase != BusPhase::Command
@@ -189,18 +174,27 @@ impl DriveState {
             && (d.remaining == 0) == d.deadline.is_none()
             && (d.deadline.is_none()
                 || w.phase == BusPhase::DataIn && !self.tray_open && self.disc.is_some())
-            && [d.deadline, w.auto_ack, w.event.map(|event| event.at)]
+            && [d.deadline, w.auto_ack]
                 .into_iter()
                 .flatten()
                 .all(|at| at >= cut)
+            && w.event.is_none_or(|e| {
+                e.at >= cut
+                    && match e.kind {
+                        EventKind::Command => true,
+                        EventKind::Request | EventKind::Reply => w.phase == BusPhase::Command,
+                        EventKind::Good => matches!(w.phase, BusPhase::Command | BusPhase::DataIn),
+                    }
+            })
+            && (w.reset & RESET == 0 || w.phase == BusPhase::BusFree && w.event.is_none())
             && self.audio.valid(cut)
     }
 
-    pub const fn irq_level(self) -> bool {
+    pub const fn irq_level(&self) -> bool {
         self.wire.flags & self.wire.mask & IRQ_SOURCES != 0
     }
 
-    pub const fn sample(self) -> [i16; 2] {
+    pub const fn sample(&self) -> [i16; 2] {
         self.audio.sample()
     }
 }
@@ -227,13 +221,13 @@ impl Drive {
         }
     }
 
-    pub fn restore(&mut self, state: DriveState) {
-        self.state = state;
+    pub fn restore(&mut self, state: &DriveState) {
+        self.state = *state;
         self.playback.invalidate();
         self.log.clear();
     }
 
-    fn phase(&self) -> BusPhase {
+    const fn phase(&self) -> BusPhase {
         self.state.wire.phase
     }
 
@@ -245,7 +239,9 @@ impl Drive {
         let (play_state, lba, frame) = self.state.audio.view(self.state.data.next_lba);
         CdView {
             phase: self.phase(),
-            registers: core::array::from_fn(|i| self.peek(i as u8)),
+            registers: core::array::from_fn(|i| {
+                self.peek(u8::try_from(i).expect("CD register index"))
+            }),
             play_state,
             lba,
             frame,
@@ -273,9 +269,9 @@ impl Drive {
     }
 
     fn disc(&self) -> Option<&CdMedia> {
-        (!self.state.tray_open)
-            .then_some(self.state.disc)
-            .flatten()
+        self.state
+            .disc
+            .filter(|_| !self.state.tray_open)
             .map(|slot| &self.media[usize::from(slot)])
     }
 
@@ -331,15 +327,15 @@ impl Drive {
         true
     }
 
-    pub fn change_tray(&mut self, event: TrayEvent) -> bool {
+    pub fn change_tray(&mut self, open: bool, disc: Option<u8>) -> bool {
         let before = self.tray();
-        if before == (event.open, event.disc) {
+        if before == (open, disc) {
             return false;
         }
         let s = &mut self.state;
-        s.tray_open = event.open;
-        s.disc = event.disc;
-        s.changed = !event.open && event.disc.is_some();
+        s.tray_open = open;
+        s.disc = disc;
+        s.changed = !open && disc.is_some();
         s.wire = Wires {
             mask: s.wire.mask,
             reset: s.wire.reset,
@@ -347,12 +343,12 @@ impl Drive {
         };
         s.data = DataTransfer::default();
         s.command_len = 0;
-        s.audio = AudioState::at(event.at);
+        s.audio.clear_media();
         self.playback.invalidate();
         true
     }
 
-    fn in_reset(&self) -> bool {
+    const fn in_reset(&self) -> bool {
         self.state.wire.reset & RESET != 0
     }
 

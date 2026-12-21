@@ -8,9 +8,7 @@ use top_huc6280::Read;
 use top_state::{MemBlock, MemClass};
 use top_time::{PceTimebase as Grid, Time};
 
-use super::{
-    BusPhase, CdBoard, CdBoot, CdUnit, Drive, FirmwareRole, PlayState, TrayEvent, board::STAGED,
-};
+use super::{BusPhase, CdBoard, CdBoot, CdUnit, Drive, FirmwareRole, PlayState, board::STAGED};
 use crate::{
     CdMedia, CdSector, CdTrack, Play, System,
     pce::{Pce, PceProfile},
@@ -287,12 +285,7 @@ fn tray_sense_and_raw_subcode_irq_are_independent() {
     w.next(Grid::CDDA_SECTOR * 2 + Grid::CDDA_PAIR * 6 + Grid::CD_SERVICE);
     assert_eq!(w.port(7), 0x80);
 
-    w.drive.change_tray(TrayEvent {
-        at: w.at,
-        ordinal: 0,
-        open: true,
-        disc: Some(0),
-    });
+    w.drive.change_tray(true, Some(0));
     w.command(&[0; 6]);
     w.finish(1);
     w.command(&[3, 0, 0, 0, 0, 0]);
@@ -303,12 +296,7 @@ fn tray_sense_and_raw_subcode_irq_are_independent() {
     );
     w.after(1000);
     w.finish(0);
-    w.drive.change_tray(TrayEvent {
-        at: w.at,
-        ordinal: 1,
-        open: false,
-        disc: Some(0),
-    });
+    w.drive.change_tray(false, Some(0));
     w.command(&[0; 6]);
     w.finish(1);
     w.command(&[3, 0, 0, 0, 0, 0]);
@@ -417,4 +405,61 @@ fn board_fader_write_restarts_selected_stem() {
     };
     assert_eq!(after, [10000, -10000]);
     assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
+}
+
+#[test]
+fn file_and_positional_restore_the_latched_byte_fifo_and_auto_ack() {
+    fn run(sys: &mut System<Pce>, at: u64) {
+        let target = Time::pce(at);
+        assert_eq!(
+            sys.run_pce(&mut Play, target, &mut ()),
+            crate::RunOutcome::Reached(target)
+        );
+    }
+    let mut sys = machine(None);
+    let port = 0x1f_f800;
+    let mut at = Grid::CD_SERVICE;
+    run(&mut sys, at);
+    sys.machine.sys.devices.write(port, 0, at);
+    at += 25_001 * Grid::CD_SERVICE;
+    run(&mut sys, at);
+    for byte in [3, 0, 0, 0, 0, 0] {
+        assert_eq!(sys.pce_cd_view().unwrap().phase, BusPhase::Command);
+        let dev = &mut sys.machine.sys.devices;
+        dev.write(port + 1, byte, at);
+        dev.write(port + 2, 0x80, at);
+        dev.write(port + 2, 0, at);
+        at += 1_001 * Grid::CD_SERVICE;
+        run(&mut sys, at);
+    }
+    assert_eq!(
+        sys.machine.sys.devices.read(port + 8, at).value,
+        Read::Driven(0x70)
+    );
+    run(&mut sys, at + 1);
+    let view = sys.pce_cd_view().unwrap();
+    assert_eq!(view.registers[2], 0x80);
+    assert_eq!(sys.pce_cd_fifo().unwrap().len(), 17);
+
+    let mut scratch = sys.state_scratch();
+    let mut positional = vec![0; sys.pce_positional_len()];
+    sys.pce_encode(&mut positional, &mut scratch).unwrap();
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let after_ack = at + 7 * Grid::CD_SERVICE + 1;
+    run(&mut sys, after_ack);
+    assert_eq!(sys.pce_cd_fifo().unwrap().len(), 16);
+    let next = sys.pce_cd_view().unwrap();
+    assert_eq!(next.registers[0], 0xc8);
+    assert_eq!(next.registers[2], 0);
+
+    sys.pce_load_file(&file[..len], &mut tools).unwrap();
+    assert_eq!(sys.pce_cd_view().unwrap(), view);
+    assert_eq!(sys.pce_cd_commands().count(), 0);
+    run(&mut sys, after_ack);
+    assert_eq!(sys.pce_cd_view().unwrap(), next);
+    sys.pce_decode(&positional, &mut scratch).unwrap();
+    run(&mut sys, after_ack);
+    assert_eq!(sys.pce_cd_view().unwrap(), next);
 }

@@ -85,6 +85,12 @@ impl AudioState {
         }
     }
 
+    pub fn clear_media(&mut self) {
+        let clock = (self.next_pair, self.subclock, self.symbol);
+        *self = Self::default();
+        (self.next_pair, self.subclock, self.symbol) = clock;
+    }
+
     pub const fn next_edge(&self) -> u64 {
         service_edge(self.next_pair)
     }
@@ -232,9 +238,11 @@ impl Playback {
                 s.current_q = s.pending_q;
                 s.pending_q.fill(0);
                 if let Some(media) = media.filter(|media| s.position(data_lba) < lead_out(media)) {
-                    s.pending_q[1] = 0x80;
-                    s.pending_q[2..]
-                        .copy_from_slice(&self.sector(media, s.position(data_lba)).subcode);
+                    let subcode = self.sector(media, s.position(data_lba)).subcode;
+                    if self.cached_lba.is_some() {
+                        s.pending_q[1] = 0x80;
+                        s.pending_q[2..].copy_from_slice(&subcode);
+                    }
                 }
             }
         }
@@ -278,7 +286,7 @@ pub(super) const fn lead_out(media: &CdMedia) -> u32 {
 }
 
 fn track_at(media: &CdMedia, lba: u32) -> Option<(usize, u32)> {
-    let absolute = lba + BIAS;
+    let absolute = lba.checked_add(BIAS)?;
     let tracks = media.tracks();
     let index = tracks
         .partition_point(|track| track.index_one <= absolute)
@@ -314,7 +322,7 @@ pub(super) fn command_position(media: &CdMedia, cdb: [u8; 10]) -> u32 {
     match cdb[9] & 0xc0 {
         0 => u32::from_be_bytes([0, cdb[3], cdb[4], cdb[5]]),
         0x40 => {
-            (decimal(cdb[2]) * 4500 + decimal(cdb[3]) * 75 + decimal(cdb[4])).saturating_sub(BIAS)
+            (decimal(cdb[2]) * 4500 + decimal(cdb[3]) * 75 + decimal(cdb[4])).wrapping_sub(BIAS)
         }
         0x80 => {
             let track = decimal(cdb[2]) as usize;
@@ -333,7 +341,14 @@ pub(super) fn command_position(media: &CdMedia, cdb: [u8; 10]) -> u32 {
 
 pub(super) fn toc(media: &CdMedia, mode: u8, track: u8) -> Option<[u8; 4]> {
     let (position, control) = match mode {
-        0 => return Some([1, bcd(media.tracks().len() as u32), 0, 0]),
+        0 => {
+            return Some([
+                1,
+                bcd(u32::try_from(media.tracks().len()).expect("validated track count")),
+                0,
+                0,
+            ]);
+        }
         1 => (media.lead_out(), 0),
         2 => media
             .tracks()
@@ -353,7 +368,7 @@ pub(super) fn sub_q(media: &CdMedia, s: &AudioState, data_lba: u32) -> [u8; 10] 
         let t = &media.tracks()[index];
         (
             1 | (u8::from(t.data) << 6),
-            bcd(index as u32 + 1),
+            bcd(u32::try_from(index).expect("validated track index") + 1),
             lba + BIAS - t.index_one,
         )
     });

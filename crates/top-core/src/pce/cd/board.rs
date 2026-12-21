@@ -328,9 +328,10 @@ pub(in crate::pce) struct BramState {
 
 pub(in crate::pce) fn new_bram(image: Option<&[u8; BRAM_LEN]>) -> MemBlock {
     let mut ram = MemBlock::new(BRAM, MemClass::Durable, BRAM_LEN);
-    let initial: &[u8] = image.map_or(&[0x48, 0x55, 0x42, 0x4d, 0, 0x88, 0x10, 0x80], |bytes| {
-        bytes
-    });
+    let initial: &[u8] = match image {
+        Some(bytes) => bytes,
+        None => &[0x48, 0x55, 0x42, 0x4d, 0, 0x88, 0x10, 0x80],
+    };
     assert!(ram.write(0, initial));
     ram
 }

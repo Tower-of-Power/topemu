@@ -388,7 +388,7 @@ impl Stateful for Machine {
         self.devices.input = Input::Pad(s.input);
         match (&mut self.devices.expansion, &mut self.devices.sound) {
             (Expansion::Cd(cd), Sound::Cd(mixer)) => {
-                cd.restore(s.cd.expect("validated CD state"), s.bram);
+                cd.restore(s.cd.as_ref().expect("validated CD state"), s.bram);
                 mixer.restore(s.cd_mix).expect("validated CD mixer state");
             }
             (_, sound) => *sound = Sound::Silent(s.mix),

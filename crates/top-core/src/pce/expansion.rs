@@ -8,7 +8,10 @@ use top_state::{MemBlock, MemClass, Pod};
 
 use super::{
     board::QUEUE,
-    cd::{self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent, board::*},
+    cd::{
+        self, CdBoard, CdBoot, CdView, Drive, DriveState, TrayEvent,
+        board::{BramState, STAGED, WORK, new_bram, peek_ram, write_ram},
+    },
     decode::{PortRead, PortWrite},
 };
 use crate::pce::board::Machine;
@@ -90,8 +93,8 @@ impl CdExpansion {
         }
     }
 
-    pub(super) fn restore(&mut self, state: CdState, gate: BramState) {
-        self.drive.restore(state.drive);
+    pub(super) fn restore(&mut self, state: &CdState, gate: BramState) {
+        self.drive.restore(&state.drive);
         self.tray_queue_len = state.tray_queue_len;
         self.tray_queue = state.tray_queue;
         self.gate = gate;
@@ -115,7 +118,8 @@ impl CdExpansion {
 
     pub(super) fn apply_tray(&mut self) -> bool {
         let len = self.queued();
-        let changed = self.drive.change_tray(self.tray_queue[0]);
+        let event = self.tray_queue[0];
+        let changed = self.drive.change_tray(event.open, event.disc);
         self.tray_queue.copy_within(1..len, 0);
         self.tray_queue[len - 1] = TrayEvent::default();
         self.tray_queue_len -= 1;
@@ -132,16 +136,14 @@ impl CdExpansion {
             BRAM_START..=0x1e_e7ff if !self.gate.locked => {
                 peek_ram(&self.bram, address - BRAM_START)
             }
-            PORT_START..=FADER_PORT => {
-                PortRead::driven(self.drive.peek((address - PORT_START) as u8))
-            }
+            PORT_START..=FADER_PORT => PortRead::driven(self.drive.peek(port_index(address))),
             _ => PortRead::OPEN,
         }
     }
 
     fn read(&mut self, address: u32, at: u64) -> PortRead {
         if (PORT_START..=FADER_PORT).contains(&address) {
-            let port = (address - PORT_START) as u8;
+            let port = port_index(address);
             if port == 3 {
                 self.gate.locked = true;
             }
@@ -157,7 +159,7 @@ impl CdExpansion {
                 write_ram(&mut self.bram, address - BRAM_START, data)
             }
             PORT_START..=FADER_PORT => {
-                let port = (address - PORT_START) as u8;
+                let port = port_index(address);
                 if port == 7 {
                     self.gate.locked = data & 0x80 == 0;
                 }
@@ -167,6 +169,10 @@ impl CdExpansion {
             _ => PortWrite::IGNORED,
         }
     }
+}
+
+fn port_index(address: u32) -> u8 {
+    u8::try_from(address - PORT_START).expect("decoded CD register")
 }
 
 impl Expansion {
