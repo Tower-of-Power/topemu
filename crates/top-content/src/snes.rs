@@ -521,9 +521,10 @@ fn resolve_snes_inner(
 
     // 3. Verify and normalize base image (copier header & interleave).
     let base_layout = normalize_layout(bytes, ext, declared_layout, known_board)?;
+    let base_prg_len = base_layout.prg.len();
     let base_canonical_sha256 = sha256(&base_layout.prg);
     let base_canonical_len =
-        u64::try_from(base_layout.prg.len()).map_err(|_| SnesResolveError::InvalidExtent)?;
+        u64::try_from(base_prg_len).map_err(|_| SnesResolveError::InvalidExtent)?;
     let patch_chain_sha256 = patch_chain_digest(&options.patches);
 
     // 4. Apply explicit-representation patch chain (NO automatic ±512 shifts!).
@@ -546,7 +547,7 @@ fn resolve_snes_inner(
     let board = resolve_board(
         &final_prg,
         final_canonical_sha256,
-        Some((base_canonical_sha256, base_layout.prg.len())),
+        Some((base_canonical_sha256, base_prg_len)),
         options.explicit_board,
         options.manifest.as_ref(),
         &options.hash_catalogue,
@@ -620,14 +621,15 @@ fn apply_patch_chain(
                 .ok_or(SnesContentError::PatchDirectionRequired { step: step_idx })?;
             check_ups_direction(step_idx, &current_bytes, &step.bytes, direction)?;
         }
-        let patched = patch::apply(step.format, &current_bytes, &step.bytes).map_err(|error| {
-            SnesContentError::PatchFailed {
-                step: step_idx,
-                error,
-            }
-        })?;
+        let next_bytes =
+            patch::apply(step.format, &current_bytes, &step.bytes).map_err(|error| {
+                SnesContentError::PatchFailed {
+                    step: step_idx,
+                    error,
+                }
+            })?;
         if let Some(expected_out) = step.expected_output_sha256
-            && sha256(&patched) != expected_out
+            && sha256(&next_bytes) != expected_out
         {
             return Err(SnesContentError::PatchDigestMismatch {
                 step: step_idx,
@@ -635,10 +637,10 @@ fn apply_patch_chain(
             });
         }
         if step.normalize_after && step.output_repr != PatchRepresentation::Canonical {
-            current_bytes = normalize_repr(&patched, step.output_repr)?;
+            current_bytes = normalize_repr(&next_bytes, step.output_repr)?;
             current_repr = PatchRepresentation::Canonical;
         } else {
-            current_bytes = patched;
+            current_bytes = next_bytes;
             current_repr = step.output_repr;
         }
     }
@@ -653,7 +655,7 @@ fn apply_patch_chain(
 /// Pass-through board compatibility of an SNES cartridge beneath XBAND.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SnesXbandBoardStatus {
-    /// Supported plain LoROM / HiROM / ExHiROM board (`xband_compatible_game_mapper`).
+    /// Supported plain `LoROM` / `HiROM` / `ExHiROM` board (`xband_compatible_game_mapper`).
     Supported,
     /// Supported NEC `uPD7725` DSP-1/2/3/4 pass-through board (`xband_compatible_nec`).
     SupportedNecDsp,
@@ -1543,7 +1545,7 @@ mod tests {
             })
         ));
         // Forward UPS produces exact patched PRG.
-        let ok_ups = resolve_snes_bytes(
+        let forward_result = resolve_snes_bytes(
             &raw,
             &SnesLoadOptions {
                 patches: vec![SnesPatchStep {
@@ -1560,7 +1562,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(ok_ups.rom.as_ref(), expected_patched.as_slice());
+        assert_eq!(forward_result.rom.as_ref(), expected_patched.as_slice());
     }
 
     #[test]

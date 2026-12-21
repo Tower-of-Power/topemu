@@ -15,6 +15,7 @@ struct Memory {
 }
 
 impl Default for Memory {
+    #[allow(clippy::large_stack_arrays)] // Test fixture keeps flat 32 KiB work RAM inline.
     fn default() -> Self {
         Self {
             rom: [0; 256],
@@ -400,9 +401,8 @@ fn irregular_pod_cuts_preserve_ordered_bus_effects() {
         for edge in begin..end {
             match edge {
                 43 => g.write_host(m, 0x303a, 0, true),
-                71 => g.write_host(m, 0x303a, RON | RAN, true),
+                71 | 237 => g.write_host(m, 0x303a, RON | RAN, true),
                 205 => g.write_host(m, 0x303a, RON, true),
-                237 => g.write_host(m, 0x303a, RON | RAN, true),
                 _ => {}
             }
             tick(g, m);

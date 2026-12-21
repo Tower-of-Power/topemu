@@ -210,6 +210,7 @@ impl ApuPhase {
         self.stems
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     pub(super) fn valid(self, smp: SmpState, dsp: Dsp, frontier: u64) -> bool {
         if !smp.valid()
             || !dsp.valid()

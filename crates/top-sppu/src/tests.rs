@@ -146,6 +146,7 @@ fn write_reg(ppu: &mut Ppu, reg: u16, value: u8) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn gate1_cut_at_fetch_boundary_mode0_and_mode1() {
     // Fixture 1 part A: Mode 0 BG1SC write at H=10 vs H=11 on V=1.
     let run_mode0 = |write_dot: u16, cut_at: Option<u64>| {
@@ -629,7 +630,7 @@ fn sprites_sizes_rotation_and_x_minus_256() {
     rect.ram.write_cgram_word(129, 0x001f); // Red
     rect.ram.write_cgram_word(130, 0x03e0); // Green
     for i in 0..128_u8 {
-        set_oam_sprite(&mut rect, i, 0, 240, 0, 0, false);
+        set_oam_sprite(&mut rect, i, 0, 224, 0, 0, false);
     }
     // Small sprite (16x32) at (8, 0), tile 0, V-flip set (0x80 | 0x30 = 0xB0).
     set_oam_sprite(&mut rect, 0, 8, 0, 0, 0xb0, false);
@@ -1302,9 +1303,9 @@ fn windows_and_color_math_matrix() {
             write_vram_word(&mut p, 0x0400 + col, 1);
         }
         // Main OBJ color: R=20, G=10, B=31 -> (31<<10)|(10<<5)|20 = 0x7d54.
-        let main_c = (31u16 << 10) | (10u16 << 5) | 20;
+        let main_c = (31u16 << 10) | (10u16 << 5) | 0x14;
         // Sub BG2 color: R=10, G=30, B=31 -> (31<<10)|(30<<5)|10 = 0x7fca.
-        let sub_c = (31u16 << 10) | (30u16 << 5) | 10;
+        let sub_c = (31u16 << 10) | (30u16 << 5) | 0x0a;
         p.ram.write_cgram_word(0x80 | (obj_pal << 4) | 1, main_c);
         p.ram.write_cgram_word(32 + 1, sub_c); // Mode 0 BG2 pal 0 color 1
 
@@ -1326,7 +1327,7 @@ fn windows_and_color_math_matrix() {
         // Fixed color = (R=6, G=8, B=10) written independently via $2132.
         write_reg(&mut p, 0x2132, 0x20 | 6);
         write_reg(&mut p, 0x2132, 0x40 | 8);
-        write_reg(&mut p, 0x2132, 0x80 | 10);
+        write_reg(&mut p, 0x2132, 0x80 | 0x0a);
         write_reg(&mut p, 0x212c, 0x10); // TM = OBJ
         write_reg(&mut p, 0x212d, ts); // TS = BG2 (0x02) or empty (0x00)
         write_reg(&mut p, 0x2130, cgwsel);
@@ -1618,7 +1619,7 @@ fn catch_up_matches_exact_across_ppu2_modes_hires_math_and_interlace() {
         write_reg(&mut ppu, 0x212e, 0x01);
         write_reg(&mut ppu, 0x2130, 0x82);
         write_reg(&mut ppu, 0x2131, 0x43);
-        write_reg(&mut ppu, 0x2132, 0xe0 | 12);
+        write_reg(&mut ppu, 0x2132, 0xe0 | 0x0c);
         write_reg(&mut ppu, 0x2133, 0x09); // Interlace + pseudo-hires
         write_reg(&mut ppu, 0x2100, 0x0f);
         ppu
@@ -1661,6 +1662,7 @@ fn catch_up_matches_exact_across_ppu2_modes_hires_math_and_interlace() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn viewer_tilemap_geometries_and_layouts_modes_0_to_7() {
     let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
     // Mode 0..6 expected formats across BG1..BG4.
@@ -1771,7 +1773,7 @@ fn viewer_tilemap_geometries_and_layouts_modes_0_to_7() {
     // Mode 7 128x128 tilemap + EXTBG.
     write_reg(&mut ppu, 0x2105, 0x07);
     write_reg(&mut ppu, 0x2133, 0x40); // EXTBG
-    ppu.ram.write_vram_low((5_u16 << 7) | 12, 0xab);
+    ppu.ram.write_vram_low((5_u16 << 7) | 0x0c, 0xab);
     assert_eq!(ppu.core.mode7_tilemap_entry(&ppu.ram, 12, 5), Some(0xab));
     assert_eq!(ppu.core.mode7_tilemap_entry(&ppu.ram, 128, 0), None);
     let m7_bg1 = ppu.core.tilemap_geometry(ppu.raster, 0).unwrap();
@@ -1784,6 +1786,7 @@ fn viewer_tilemap_geometries_and_layouts_modes_0_to_7() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn viewer_tile_decoding_2_4_8bpp_mode7_and_16x16_flips() {
     let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
     fill_solid_2bpp_tile(&mut ppu, 0x0000, 1, 3);
@@ -1940,9 +1943,9 @@ fn viewer_mode7_and_window_inspectors() {
     write_reg(&mut ppu, 0x212f, 0x0a); // TSW: BG2, BG4
     write_reg(&mut ppu, 0x2130, 0x93); // clip=2 (inside), prevent=1 (outside), subscreen+direct
     write_reg(&mut ppu, 0x2131, 0xc3); // subtract + half + BG1/BG2
-    write_reg(&mut ppu, 0x2132, 0x20 | 10); // R=10
-    write_reg(&mut ppu, 0x2132, 0x40 | 20); // G=20
-    write_reg(&mut ppu, 0x2132, 0x80 | 30); // B=30
+    write_reg(&mut ppu, 0x2132, 0x20 | 0x0a); // R=10
+    write_reg(&mut ppu, 0x2132, 0x40 | 0x14); // G=20
+    write_reg(&mut ppu, 0x2132, 0x80 | 0x1e); // B=30
 
     let win = ppu.core.window_view();
     assert_eq!((win.wh0, win.wh1, win.wh2, win.wh3), (10, 40, 30, 60));
@@ -2049,6 +2052,9 @@ fn viewer_oam_eval_range_over_and_time_over() {
     // 2. Five 64x64 sprites on Y=0 (40 tiles) -> time_overflow=true, fetched_tiles=34, range_overflow=false.
     let mut ppu2 = Ppu::new(PpuProfile::ntsc_baseline());
     write_reg(&mut ppu2, 0x2101, 0x40); // 8x8 / 64x64
+    for i in 0..128_u8 {
+        set_oam_sprite(&mut ppu2, i, 0, 192, 0, 0, false);
+    }
     for i in 0..5_u8 {
         set_oam_sprite(&mut ppu2, i, i16::from(i) * 32, 0, i, 0x30, true);
     }

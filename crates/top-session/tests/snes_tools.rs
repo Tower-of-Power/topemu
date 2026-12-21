@@ -84,16 +84,16 @@ fn search_freeze_and_undo_across_all_storage() {
     let mut session = boot(&[0xdb], &[]);
     assert_eq!(session.editable_spaces(), SPACES);
     for space in SPACES {
-        session.edit_memory(space, 0x20, &[0x34, 0x12]).unwrap();
-        assert_eq!(peek(&session, space, 0x20), [0x34, 0x12]);
+        session.edit_memory(space, 0x0120, &[0x34, 0x12]).unwrap();
+        assert_eq!(peek(&session, space, 0x0120), [0x34, 0x12]);
         session.undo_mutation().unwrap();
-        assert_eq!(peek(&session, space, 0x20), [0, 0]);
+        assert_eq!(peek(&session, space, 0x0120), [0, 0]);
         session.redo_mutation().unwrap();
-        assert_eq!(peek(&session, space, 0x20), [0x34, 0x12]);
+        assert_eq!(peek(&session, space, 0x0120), [0x34, 0x12]);
 
         let request = MemorySearchRequest {
             space,
-            address: 0x20,
+            address: 0x0120,
             len: 8,
             format: MemorySearchFormat {
                 width: MemorySearchWidth::Word,
@@ -108,20 +108,20 @@ fn search_freeze_and_undo_across_all_storage() {
             .unwrap();
         assert_eq!(
             session.memory_search_page(0, 1).unwrap().rows[0].address,
-            0x20
+            0x0120
         );
         assert_eq!(
-            session.freeze_memory_search_result(&first.revision, 0x20),
+            session.freeze_memory_search_result(&first.revision, 0x0120),
             Err(DebugError::Unavailable)
         );
         let epoch = session.system().snes_debug_epoch();
         let _ = session
-            .freeze_memory_search_result(&current.revision, 0x20)
+            .freeze_memory_search_result(&current.revision, 0x0120)
             .unwrap();
         assert_eq!(session.system().snes_debug_epoch(), epoch);
     }
     assert_eq!(
-        session.add_freeze(LOGICAL, 0x20, 2),
+        session.add_freeze(LOGICAL, 0x0120, 2),
         Err(DebugError::Refused)
     );
     assert!(!session.is_observing());
@@ -134,7 +134,7 @@ fn search_freeze_and_undo_across_all_storage() {
             .is_none()
     );
     for space in SPACES {
-        session.edit_memory(space, 0x20, &[0x78, 0x56]).unwrap();
+        session.edit_memory(space, 0x0120, &[0x78, 0x56]).unwrap();
     }
     assert!(
         session
@@ -142,7 +142,7 @@ fn search_freeze_and_undo_across_all_storage() {
             .unwrap()
             .is_none()
     );
-    assert_eq!(peek(&session, WRAM, 0x20), [0x78, 0x56]);
+    assert_eq!(peek(&session, WRAM, 0x0120), [0x78, 0x56]);
     let writes = session.outside_writes();
     let mut baseline = boot(&[0xdb], &[]).into_system();
     let StopOutcome::Reached(boundary) = baseline.run_snes_to_field_end(
@@ -161,15 +161,15 @@ fn search_freeze_and_undo_across_all_storage() {
         MutationOrigin::Freeze
     );
     for space in SPACES {
-        assert_eq!(peek(&session, space, 0x20), [0x34, 0x12]);
+        assert_eq!(peek(&session, space, 0x0120), [0x34, 0x12]);
     }
     session.undo_mutation().unwrap();
     for space in SPACES {
-        assert_eq!(peek(&session, space, 0x20), [0x78, 0x56]);
+        assert_eq!(peek(&session, space, 0x0120), [0x78, 0x56]);
     }
     session.redo_mutation().unwrap();
     for space in SPACES {
-        assert_eq!(peek(&session, space, 0x20), [0x34, 0x12]);
+        assert_eq!(peek(&session, space, 0x0120), [0x34, 0x12]);
     }
 }
 

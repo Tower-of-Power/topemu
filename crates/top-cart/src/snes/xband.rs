@@ -417,8 +417,8 @@ pub fn verify_stock_xband_firmware(
 
 /// Compute the guest-style two-field SNES header fingerprint (`xband.rs` note 8):
 /// `(stored_le_checksum, crc16_ccitt)` over the 44 header bytes at `$FFB0..=$FFDB`
-/// (`$7FB0..=$7FDB` for LoROM, `$FFB0..=$FFDB` for HiROM) and stored checksum at
-/// `$FFDE..=$FFDF` (`$7FDE..=$7FDF` for LoROM).
+/// (`$7FB0..=$7FDB` for `LoROM`, `$FFB0..=$FFDB` for `HiROM`) and stored checksum at
+/// `$FFDE..=$FFDF` (`$7FDE..=$7FDF` for `LoROM`).
 ///
 /// Pure diagnostic/fixture helper; never used as a host allowlist (note 9).
 #[must_use]

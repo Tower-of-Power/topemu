@@ -502,12 +502,14 @@ pub trait Msu1Source: Send + Sync {
     fn read_pcm_frame(&self, track: u16, frame: u64) -> Result<[i16; 2], Msu1ReadError>;
 }
 
+type TrackFrames = (u16, Box<[[i16; 2]]>);
+
 /// Resident in-memory [`Msu1Source`] holding validated data and decoded PCM frames.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ResidentMsu1Source {
     manifest: Msu1Manifest,
     data: Box<[u8]>,
-    tracks: Box<[(u16, Box<[[i16; 2]]>)]>,
+    tracks: Box<[TrackFrames]>,
 }
 
 impl ResidentMsu1Source {

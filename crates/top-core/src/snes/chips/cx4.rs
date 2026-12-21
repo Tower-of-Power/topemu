@@ -183,7 +183,7 @@
 //!    The mask ROM has no S-CPU memory window or instruction role
 //!    (consensus) \[1]\[2]\[3]\[6]\[7].
 //!
-//!    TopEmu contract (D6): resolve the user-supplied `snes-cx4-data`
+//!    `TopEmu` contract (D6): resolve the user-supplied `snes-cx4-data`
 //!    role before construction. Require exactly 3,072 bytes and the
 //!    canonical digests below. These values match the inventory and
 //!    were checked against the existing ares firmware file by size
@@ -271,11 +271,11 @@
 //!    Reference priority is fault lock, suspend, active cache fill,
 //!    active DMA, halted idle, instruction execution. Pending external
 //!    waits can drain as cycles elapse even while suspended or halted
-//!    (Mesen2 baseline / TopEmu deterministic scheduling contract)
+//!    (Mesen2 baseline / `TopEmu` deterministic scheduling contract)
 //!    \[1]\[2]\[3]\[9].
 //!
 //! 7. **Host ROM arbitration and gaps (single-source (Mesen2)).** At
-//!    $00:8000–FFFF the implementation baseline reads LoROM PRG
+//!    $00:8000–FFFF the implementation baseline reads `LoROM` PRG
 //!    while idle, while executing on cache hits, and while bit 7 is
 //!    high. In particular $00:FFC0–FFFF still reads PRG even when
 //!    different values are present at $7F40–7F7F. Mesen2 maps PRG
@@ -320,7 +320,7 @@
 //!
 //! # References
 //!
-//! 1. SourMesen, Mesen2 [pinned source](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
+//! 1. `SourMesen`, Mesen2 [pinned source](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
 //!    Under `Core/SNES/Coprocessors/CX4/`, `Cx4.cpp:14–61,63–215,217–284,286–436,438–494`
 //!    and `Cx4.Instructions.cpp:7–99,102–223,234–365,367–545,548–649,652–653`.
 //!    `Core/SNES/BaseCartridge.cpp:418–439` and `Core/SNES/MemoryMappings.cpp:6–25` for PRG padding;
@@ -357,7 +357,7 @@
 //!    instruction words. Use the separate memory-layout entries.
 //! 8. jsgroth, [SNES Coprocessors: Cx4](https://jsgroth.dev/blog/posts/snes-coprocessors-part-3/),
 //!    low-level emulation, timings and controller-2 self-test description.
-//! 9. TopEmu [epic #651](https://github.com/Tower-of-Power/topemu/issues/651),
+//! 9. `TopEmu` [epic #651](https://github.com/Tower-of-Power/topemu/issues/651),
 //!    D4/D6/D8; `corpus/firmware/snes-inventory.toml:157–165`;
 //!    `crates/top-cart/src/snes/mod.rs:245,255–260,285–295`.
 //!
@@ -501,6 +501,7 @@ pub fn cycle_budget_master(board: Board, epoch_master: u64, master: u64) -> Opti
 /// # Errors
 /// Returns a typed [`Cx4FirmwareError`] identifying missing, ambiguous, wrong-sized,
 /// or digest-mismatched data ROM inputs.
+#[allow(clippy::result_large_err)]
 pub fn admit_firmware(
     spec: &Cx4FirmwareSpec,
     input: Cx4FirmwareInput<'_>,
@@ -515,6 +516,7 @@ pub fn admit_firmware(
 ///
 /// # Errors
 /// See [`admit_firmware`].
+#[allow(clippy::result_large_err)]
 pub fn admit_canonical(
     input: Cx4FirmwareInput<'_>,
 ) -> Result<VerifiedCx4Firmware, Cx4FirmwareError> {

@@ -169,7 +169,7 @@ fn byte(value: Option<u8>) -> String {
     value.map_or_else(|| "—".into(), |value| format!("${value:02X}"))
 }
 
-pub(super) struct AudioData {
+pub(in crate::debugger) struct AudioData {
     pub view: SnesAudioView,
     pub sample: Option<SnesBrrSample>,
     pub download: Option<Result<Vec<u8>, DebugError>>,
@@ -223,16 +223,15 @@ impl AudioPanel {
             && let Some(result) = &data.download
         {
             self.download = false;
-            match result {
-                Ok(bytes) => Some(Command::SaveSnesAudio {
+            if let Ok(bytes) = result {
+                Some(Command::SaveSnesAudio {
                     name: "snes-capture".into(),
                     format: SnesAudioFormat::Spc,
                     bytes: bytes.clone(),
-                }),
-                Err(_) => {
-                    ui.label("The capture is unavailable.");
-                    None
-                }
+                })
+            } else {
+                ui.label("The capture is unavailable.");
+                None
             }
         } else {
             None

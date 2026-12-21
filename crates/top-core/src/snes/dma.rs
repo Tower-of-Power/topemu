@@ -45,7 +45,7 @@ const PATTERNS: [[u8; 4]; 8] = [
 ];
 const UNIT: [u8; 8] = [1, 2, 2, 4, 4, 4, 2, 4];
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Phase {
     #[default]
     Idle,

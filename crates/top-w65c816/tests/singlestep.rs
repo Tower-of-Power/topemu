@@ -9,7 +9,9 @@ use std::{
     process::Command,
 };
 
-use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines, Registers};
+use top_w65c816::{
+    Cpu, CycleCompletion, CycleKind, CycleProposal, Dormant, InterruptLines, Registers,
+};
 
 const MANIFEST: &str = include_str!("../../../corpus/singlestep/w65c816.sha256");
 const EXCEPTIONS: &str = include_str!("../../../corpus/singlestep/w65c816.exceptions.tsv");
@@ -87,11 +89,25 @@ fn pins(cycle: CycleProposal) -> [u8; 8] {
 fn run_case(initial: &str, final_image: &str, trace: &str) -> Check<()> {
     let (initial, mut ram) = image(initial);
     let (final_regs, final_ram) = image(final_image);
+    let initial_op = ram
+        .get(&((u32::from(initial.k) << 16) | u32::from(initial.pc)))
+        .copied();
     let mut core = Cpu::from_registers(initial);
     let lines = InterruptLines::default();
     let mut writes = BTreeSet::new();
     for (index, row) in trace.split_whitespace().enumerate() {
-        if index != 0 && core.at_instruction_boundary() {
+        if row == "None,None,--------" {
+            if core.propose_cycle(lines).is_some() || core.dormant() == Dormant::Running {
+                return Err(format!(
+                    "expected dormant CPU at cycle {}, got {:?}",
+                    index + 1,
+                    core.dormant()
+                ));
+            }
+            continue;
+        }
+        if index != 0 && core.at_instruction_boundary() && !matches!(initial_op, Some(0x44 | 0x54))
+        {
             return Err(format!("retired before trace cycle {}", index + 1));
         }
         let (addr, rest) = row.split_once(',').unwrap();
@@ -189,7 +205,7 @@ fn singlestep_65816() {
     let mut skipped = 0;
     let mut files = 0;
     let mut failures = 0;
-    let mut details = Vec::new();
+    let mut by_file: BTreeMap<String, (usize, String)> = BTreeMap::new();
     for row in MANIFEST
         .lines()
         .filter(|row| !row.starts_with('#') && !row.is_empty())
@@ -229,9 +245,10 @@ fn singlestep_65816() {
             ) {
                 (Err(problem), None) => {
                     failures += 1;
-                    if details.len() < 20 {
-                        details.push(format!("{selector}: {problem}"));
-                    }
+                    by_file
+                        .entry(file.to_string())
+                        .and_modify(|(n, _)| *n += 1)
+                        .or_insert_with(|| (1, format!("{selector}: {problem}")));
                 }
                 (Ok(()), None) => count += 1,
                 (Err(_), Some(_)) => skipped += 1,
@@ -242,11 +259,17 @@ fn singlestep_65816() {
     }
     assert_eq!(files, 512);
     assert!(exceptions.is_empty(), "unmatched exceptions {exceptions:?}");
+    let summary: Vec<String> = by_file
+        .iter()
+        .take(60)
+        .map(|(file, (n, first))| format!("{file} ({n}): {first}"))
+        .collect();
     assert_eq!(
         failures,
         0,
-        "{}\npassed {count}, waived {skipped}",
-        details.join("\n")
+        "{}\n({} distinct failing files)\npassed {count}, waived {skipped}",
+        summary.join("\n"),
+        by_file.len(),
     );
     eprintln!("65816: passed {count} vectors, waived {skipped}, {files} files");
 }

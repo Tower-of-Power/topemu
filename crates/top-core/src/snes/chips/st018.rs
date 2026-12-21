@@ -9,12 +9,12 @@
 //!
 //! - ***Hayazashi Nidan Morita Shougi 2*** (*早指し 二段 森田将棋2*, Seta /
 //!   Random House, Japan-only, released 1995-05-26).
-//! - **Serial / mask ROM**: `SHVC-A2MJ-JPN`, 512 KiB (4 Mbit) LoROM
+//! - **Serial / mask ROM**: `SHVC-A2MJ-JPN`, 512 KiB (4 Mbit) `LoROM`
 //!   (`shvc-a2mj-0.u1`, CRC32 `dd852671`, SHA-1
 //!   `b291ada870b9ec09326cd2f9470ea1519cbaa2e9`) \[6]\[8].
 //! - **PCB**: `SHVC-1DE3B-01` (`(C) 1995 Nintendo`, 62-pin cartridge edge
 //!   connector) with 8 KiB (64 Kbit) battery-backed SRAM \[6]\[7]\[8]:
-//!   - `U1`: 512 KiB LoROM (`LH534BN6`, 32-pin; PCB silkscreen `4/8/16/32M`).
+//!   - `U1`: 512 KiB `LoROM` (`LH534BN6`, 32-pin; PCB silkscreen `4/8/16/32M`).
 //!   - `U2`: 8 KiB SRAM (`LH52A64N`, 28-pin; PCB silkscreen `64K`).
 //!   - `U3`: 160-pin Seta `ST018` (`D6984`, `(C)1994-5 SETA`; PCB silkscreen
 //!     `ST0018/ST0019`, with double zero on the silkscreen).
@@ -24,8 +24,8 @@
 //!   - `BATT`: `CR2032T` 3 V lithium cell backing `U2` SRAM.
 //!   - `X1`: 3-pin packaged clock oscillator marked `[M]21440C` (`21.44 MHz`,
 //!     PCB silkscreen `21.44MHz`) \[7]\[8].
-//! - **Cartridge header signature**: LoROM map byte `$FFD5 = $30` (FastROM
-//!   LoROM), cartridge type `$FFD6 = $F5` (ROM + custom coprocessor + RAM +
+//! - **Cartridge header signature**: `LoROM` map byte `$FFD5 = $30` (`FastROM`
+//!   `LoROM`), cartridge type `$FFD6 = $F5` (ROM + custom coprocessor + RAM +
 //!   battery), extended subtype byte `$FFBF = $02` (ST018) \[2]\[5]\[7].
 //!   (Unlike the NEC `uPD96050`-based `ST010` and `ST011` on `SHVC-1DS0B-*`
 //!   boards, which use `$FFD6 = $F6` and `$FFBF = $01` \[2]\[7].)
@@ -44,7 +44,7 @@
 //! `21.44 MHz` oscillator (`X1`), which ares, bsnes v115, and MAME use as the
 //! nominal ST018 clock rate \[3]\[4]\[5]\[7]. Mesen2 instead steps the ST018
 //! 1-to-1 against the console master clock (`21,477,270 Hz` NTSC in Mesen2,
-//! `945/44 MHz = 21,477,272 8/11 Hz` exact NTSC nominal in TopEmu) \[2]\[10].
+//! `945/44 MHz = 21,477,272 8/11 Hz` exact NTSC nominal in `TopEmu`) \[2]\[10].
 //! Whether the ASIC divides or multiplies `X1` internally and how wait states
 //! scale effective IPC remain unmeasured on hardware (U-1576, U-3056).
 //!
@@ -57,7 +57,7 @@
 //! or mismatched firmware returns a typed diagnostic; silent HLE is forbidden
 //! \[1]. No firmware or ROM bytes are stored in this repository \[1].
 //!
-//! **Shared `crates/top-arm` reuse.** TopEmu already implements a reusable
+//! **Shared `crates/top-arm` reuse.** `TopEmu` already implements a reusable
 //! little-endian ARM core in `crates/top-arm` (`ARMv4T` today, with the
 //! `ARMv3` specification in `crates/top-arm/src/armv3.rs` for 3DO ARM60)
 //! \[9]\[12]. As detailed in behaviour note 9, ST018 should **reuse
@@ -175,7 +175,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **ARMv3 core profile, endianness, pipeline, and ISA boundaries.**
+//! 1. **`ARMv3` core profile, endianness, pipeline, and ISA boundaries.**
 //!    The ST018 executes 32-bit little-endian (`BIGEND = 0`) ARM instructions
 //!    with 32-bit program counter addressing, separate `CPSR`/`SPSR` status
 //!    registers, a three-stage fetch/decode/execute pipeline (`R15` reads as
@@ -293,7 +293,7 @@
 //!    - Unlike Mesen2 (which prompts for `st018.rom` by size `0x28000` alone
 //!      and continues with uninitialized/zero ROM on failure \[2]), MAME
 //!      (which also strips an appended `0x28000` tail from a cartridge image
-//!      \[5]), and ares (which embeds a fallback firmware image \[3]), TopEmu
+//!      \[5]), and ares (which embeds a fallback firmware image \[3]), `TopEmu`
 //!      **never bundles firmware**, **never strips an undeclared appended
 //!      tail**, and **always returns a typed diagnostic**
 //!      ([`St018FirmwareError`]) on missing, wrong-length, or digest-mismatched
@@ -378,7 +378,7 @@
 //!      - **Mesen2 console-reset defect**: `St018::Reset()` is empty while
 //!        `SnesMemoryManager::Reset()` zeroes `_masterClock`, leaving the
 //!        ARM's `CycleCount` ahead of `_masterClock` after a console soft
-//!        reset until `_masterClock` catches up \[2]. TopEmu must **not**
+//!        reset until `_masterClock` catches up \[2]. `TopEmu` must **not**
 //!        reproduce this clock-skew stall.
 //!    - **ares** and **bsnes v115** (`armdsp.cpp:21–33,47–66`, `io.cpp:39–43`)
 //!      \[3]\[4] (shared-lineage consensus):
@@ -435,7 +435,7 @@
 //!    *Hayazashi Nidan Morita Shougi 2* (`SHVC-A2MJ-JPN`, PCB `SHVC-1DE3B-01`)
 //!    is the sole retail cartridge containing the ST018 \[6]\[7]\[8]. Key
 //!    board and software-visible characteristics:
-//!    - **Cartridge wiring**: 512 KiB LoROM mask ROM (`U1`), 8 KiB
+//!    - **Cartridge wiring**: 512 KiB `LoROM` mask ROM (`U1`), 8 KiB
 //!      battery-backed SRAM (`U2`, CR2032T + `MM1026`), `74LS139A` address
 //!      decoder (`U4`), `FA11B` NTSC CIC (`U6`), and `ST018` (`U3`) with its
 //!      `21.44 MHz` oscillator (`X1`) \[6]\[7]\[8].
@@ -448,7 +448,7 @@
 //!      the retail ST018 mask ROM (commands `$A0–$B7`, `$F1–$F6`, including
 //!      self-tests `$F1`/`$F2`, version queries `$A1`/`$A2`, board upload
 //!      `$AA`, AI move queries `$A8`/`$A9`/`$AE`/`$B1–$B7`, and debug
-//!      memory/ROM commands `$A3–$A5`/`$F3–$F6`) \[7]. TopEmu **never**
+//!      memory/ROM commands `$A3–$A5`/`$F3–$F6`) \[7]. `TopEmu` **never**
 //!      implements HLE for these commands; they execute organically on the
 //!      LLE `ARMv3` core from the user's verified program and data ROM dumps
 //!      \[1].
@@ -512,7 +512,7 @@
 //!
 //! # Known unknowns
 //!
-//! - `U-3055` — ST018 ARMv3 silicon profile (2-bit Booth vs 8-bit multiply,
+//! - `U-3055` — ST018 `ARMv3` silicon profile (2-bit Booth vs 8-bit multiply,
 //!   `MULL`/`MLAL`, coprocessors, unaligned `LDR`/`STR`, `PROG32`/`DATA32`/
 //!   `LATEABT`).
 //! - `U-3056` — ST018 internal ARM bus wait states, 8-bit data ROM word-read
@@ -534,12 +534,12 @@
 //!
 //! # References
 //!
-//! 1. TopEmu M-SNES epic and Stage 1 brief,
+//! 1. `TopEmu` M-SNES epic and Stage 1 brief,
 //!    <https://github.com/Tower-of-Power/topemu/issues/651> (binding decisions
 //!    D1–D12, particularly D1, D6, D8, D10),
 //!    <https://github.com/Tower-of-Power/topemu/issues/920> (S-SNES-ST018),
 //!    and <https://github.com/Tower-of-Power/topemu/issues/939> (X8-SNES-ST018).
-//! 2. SourMesen, Mesen2 pinned commit
+//! 2. `SourMesen`, Mesen2 pinned commit
 //!    `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>:
 //!    `Core/SNES/Coprocessors/ST018/St018.h:13–70`,
@@ -588,19 +588,19 @@
 //!    Shougi 2* (`SHVC-A2MJ-JPN`) entry,
 //!    <https://snescentral.com/pcblisting.php>; nocash board oscillator survey,
 //!    <https://forums.nesdev.org/viewtopic.php?p=120320>.
-//! 9. TopEmu shared ARMv3 specification (`ARM60`, Zarlink `DS3553` Issue 4.2
+//! 9. `TopEmu` shared `ARMv3` specification (`ARM60`, Zarlink `DS3553` Issue 4.2
 //!    first-hand citations), `crates/top-arm/src/armv3.rs:1–647`.
-//! 10. TopEmu SNES cartridge content and bus specs,
+//! 10. `TopEmu` SNES cartridge content and bus specs,
 //!     `crates/top-cart/src/snes/mod.rs:243,275–292,304`,
 //!     `crates/top-core/src/snes/cart.rs`, `crates/top-core/src/snes/board.rs`.
-//! 11. TopEmu SNES firmware role hash inventory,
+//! 11. `TopEmu` SNES firmware role hash inventory,
 //!     `corpus/firmware/snes-inventory.toml:147–168` (`snes-st018-program`,
 //!     `snes-st018-data`).
-//! 12. TopEmu shared ARM crate implementation (`ARMv4T` baseline),
+//! 12. `TopEmu` shared ARM crate implementation (`ARMv4T` baseline),
 //!     `crates/top-arm/src/lib.rs:1–114`, `crates/top-arm/src/bus.rs:1–72`,
 //!     `crates/top-arm/src/cpu.rs:1–514`, `crates/top-arm/src/arm.rs:1–660`,
 //!     `crates/top-arm/src/alu.rs:1–78`.
-//! 13. TopEmu ADR-0026 (`3DO as a native family`, shared `top-arm::armv3`
+//! 13. `TopEmu` ADR-0026 (`3DO as a native family`, shared `top-arm::armv3`
 //!     ownership table), `docs/adr/0026-3do-family.md:43`.
 //!
 //! ## Clean-room provenance
@@ -620,7 +620,7 @@
 //! ## Fixture list
 //!
 //! All fixtures are project-authored synthetic test harnesses pairing a small
-//! 65C816 S-CPU test ROM with synthetic 128 KiB program / 32 KiB data ARMv3
+//! 65C816 S-CPU test ROM with synthetic 128 KiB program / 32 KiB data `ARMv3`
 //! test images (never retail firmware bytes). `#939` must ship and verify:
 //!
 //! 1. **Firmware validation and D6 rejection (`st018_firmware_roles`)**:
@@ -632,7 +632,7 @@
 //!      program/data roles: each fails before device construction with its
 //!      typed [`St018FirmwareError`], never falling back to HLE.
 //! 2. **Bidirectional mailbox and flag handshake (`st018_mailbox_roundtrip`)**:
-//!    - Synthetic ARMv3 program polls `$4000_0020` for `STAT.3 == 1`, reads
+//!    - Synthetic `ARMv3` program polls `$4000_0020` for `STAT.3 == 1`, reads
 //!      byte `X` from `$4000_0010` (confirming `STAT.3` clears to `0`), writes
 //!      `X ^ 0x5A` to `$4000_0000` (setting `STAT.0 = 1`), and writes `$01` to
 //!      `$4000_0010` (setting `STAT.2 = 1`).
@@ -650,7 +650,7 @@
 //!      `$4000_0010`: confirm zero flag clears and zero ARM cycle advancement.
 //! 4. **ARM memory map, mirroring, and misaligned access
 //!    (`st018_arm_memory_map`)**:
-//!    - Synthetic ARMv3 program verifies little-endian byte and word reads in
+//!    - Synthetic `ARMv3` program verifies little-endian byte and word reads in
 //!      program ROM (`$0000_0000` mirrored at `$0002_0000`), byte and word
 //!      reads in data ROM (`$A000_0000` mirrored at `$A000_8000`), byte and
 //!      word reads/writes in 16 KiB work RAM (`$E000_0000` mirrored at
@@ -669,7 +669,7 @@
 //!      ST018 re-anchors cleanly to the new master-clock epoch and completes a
 //!      subsequent mailbox exchange (regression guard against Mesen2's empty
 //!      `St018::Reset()` clock-skew stall).
-//! 6. **ARMv3 ISA profile conformance (`st018_armv3_profile`)**:
+//! 6. **`ARMv3` ISA profile conformance (`st018_armv3_profile`)**:
 //!    - Verify `crates/top-arm` in `ARMv3` little-endian configuration passes
 //!      the filtered 16-file `SingleStepTests/arm7tdmi` cross-check subset
 //!      listed in `crates/top-arm/src/armv3.rs` note 14, traps `BX`,

@@ -152,6 +152,7 @@ impl Timebase for SnesTimebase {
     }
 }
 
+#[allow(clippy::assertions_on_constants)] // Compile-time overflow bound for SnesTimebase.
 const _: () = assert!((1u128 << 64) * 820_224 < (1u128 << 84));
 
 impl SnesTimebase {

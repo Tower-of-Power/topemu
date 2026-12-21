@@ -200,20 +200,20 @@ impl PpuCore {
         // Fetch VRAM planes for the already-set-up tile (H=272..=339) before
         // setup overwrites `obj_in_flight` on odd dots.
         if dot >= 272 && self.obj_in_flight.valid {
-            if !odd {
-                self.obj_in_flight.plane01 = ram.read_vram_word(self.obj_in_flight.vram_addr);
-            } else {
+            if odd {
                 let job = self.obj_in_flight;
                 self.obj_in_flight.valid = false;
                 let plane23 = ram.read_vram_word(job.vram_addr.wrapping_add(8) & 0x7fff);
                 self.commit_obj_tile(job, plane23);
+            } else {
+                self.obj_in_flight.plane01 = ram.read_vram_word(self.obj_in_flight.vram_addr);
             }
         }
 
-        if !odd {
-            self.step_obj_setup_even(ram);
-        } else {
+        if odd {
             self.step_obj_setup_odd(raster, ram);
+        } else {
+            self.step_obj_setup_even(ram);
         }
     }
 
@@ -357,6 +357,7 @@ impl PpuCore {
         (x, y, width, height)
     }
 
+    #[allow(clippy::match_same_arms)] // Keeps the per-mode dot fetch table readable against spec §3.
     fn step_bg_fetch(&mut self, raster: Raster, ram: &PpuRam, dot: u16) {
         let group = (dot >> 3).to_le_bytes()[0];
         let slot = dot.to_le_bytes()[0] & 7;
@@ -778,7 +779,7 @@ impl PpuCore {
                     *dst = self.sample_bg_tiled(bg, x, 1);
                 }
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 sub_bgs[0] = self.sample_bg_tiled(0, x, mode);
                 sub_bgs[1] = self.sample_bg_tiled(1, x, mode);
             }
@@ -939,6 +940,7 @@ impl PpuCore {
         }
     }
 
+    #[allow(clippy::many_single_char_names)] // Standard Mode 7 affine matrix names (a, b, c, d, x).
     pub(crate) fn sample_mode7_byte(&self, ram: &PpuRam, x: u8, line_y: u16) -> u8 {
         // Full-line H/V flips preserve identical output across any mid-line cut (spec §6).
         let x_eff = if self.m7sel & 0x01 != 0 {
@@ -978,10 +980,10 @@ impl PpuCore {
             return ram.read_vram_word(word_addr).to_le_bytes()[1];
         }
 
-        let wx_bytes = (src_x & 0x03ff).to_le_bytes();
-        let wy_bytes = (src_y & 0x03ff).to_le_bytes();
-        let wx = u16::from_le_bytes([wx_bytes[0], wx_bytes[1]]);
-        let wy = u16::from_le_bytes([wy_bytes[0], wy_bytes[1]]);
+        let col_bytes = (src_x & 0x03ff).to_le_bytes();
+        let row_bytes = (src_y & 0x03ff).to_le_bytes();
+        let wx = u16::from_le_bytes([col_bytes[0], col_bytes[1]]);
+        let wy = u16::from_le_bytes([row_bytes[0], row_bytes[1]]);
         let map_addr = ((wy >> 3) << 7) | (wx >> 3);
         let tile = u16::from(ram.read_vram_word(map_addr).to_le_bytes()[0]);
         let char_addr = tile * 64 + (wy & 7) * 8 + (wx & 7);

@@ -182,7 +182,7 @@ impl Raster {
     #[must_use]
     pub const fn dot_at_start(self) -> Option<u16> {
         if self.short_line || self.h <= 1292 {
-            if self.h & 3 == 0 {
+            if self.h.trailing_zeros() >= 2 {
                 Some(self.h / 4)
             } else {
                 None
@@ -190,14 +190,14 @@ impl Raster {
         } else if self.h < 1298 {
             None
         } else if self.h <= 1310 {
-            if (self.h - 2) & 3 == 0 {
+            if (self.h - 2).trailing_zeros() >= 2 {
                 Some((self.h - 2) / 4)
             } else {
                 None
             }
         } else if self.h < 1316 {
             None
-        } else if self.h & 3 == 0 {
+        } else if self.h.trailing_zeros() >= 2 {
             Some((self.h - 4) / 4)
         } else {
             None

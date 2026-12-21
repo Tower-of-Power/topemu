@@ -26,4 +26,4 @@ Verify every one of the four cases directly against the real-silicon `SingleStep
 
 ## Current implementation choice
 
-Adopt WDC / `ares` bank-$00 16-bit wrapping for `d,S` and `PEI`, consensus `(d,X)` `E=1, DL!=0` high-byte page wrap, and consensus `PHB`/`PHK`/`COP` page-1 wrap (`PLB` crossing before clamping `SH = $01`), subject to `SingleStepTests/65816` verification in `#871`.
+Adopt WDC / `ares` bank-$00 16-bit wrapping for `d,S` and `PEI`, and consensus `PHB`/`PHK`/`COP` page-1 wrap (`PLB` crossing before clamping `SH = $01`). Real-silicon `SingleStepTests/65816` `v1/01.e.json` (`01 e 328`, `01 e 366`) confirms that `(d,X)` with `E=1, DL!=0` does **not** page-wrap the high pointer byte; only `E=1, DL==0` wraps within the direct page.

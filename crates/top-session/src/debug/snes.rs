@@ -602,7 +602,7 @@ impl SnesDebugSession {
     }
 
     // Convert the shared cut and all coincident CPU, coprocessor and access stops into one report.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::large_types_passed_by_value)]
     fn stop_report(&self, field_target: Time, stop: CoreStop) -> StopReason {
         let mut stops = Vec::new();
         let mut push_stop =
@@ -962,7 +962,7 @@ impl SnesDebugSession {
             return Err(DebugError::InvalidTarget);
         }
         match selector {
-            RuleSelector::Instruction { pc } if pc & 3 == 0 => Ok(()),
+            RuleSelector::Instruction { pc } if pc.trailing_zeros() >= 2 => Ok(()),
             RuleSelector::Instruction { .. } => Err(DebugError::InvalidTarget),
             RuleSelector::Access {
                 space: AccessSpace::Architectural(ST018_LOGICAL),
@@ -973,7 +973,7 @@ impl SnesDebugSession {
                 value: None,
                 status: None,
                 action: RuleAction::Stop,
-            } if !addresses.is_empty() && *addresses.end() <= u64::from(u32::MAX) => Ok(()),
+            } if !addresses.is_empty() && u32::try_from(*addresses.end()).is_ok() => Ok(()),
             _ => Err(DebugError::Unsupported),
         }
     }
@@ -2005,6 +2005,7 @@ fn cpu_watch_matches(rule: &Rule, event: &ProbeEvent) -> bool {
     }
 }
 
+#[allow(clippy::similar_names)]
 fn smp_watch_matches(rule: &Rule, cycle: SpcCycle, role: SpcCycleRole) -> bool {
     if rule.source != SMP {
         return false;
@@ -3083,7 +3084,7 @@ impl Probe for SnesDebugSession {
                 StepKind::Into(ST018)
             }
             StepUnit::RunTo { master: ST018, pc }
-                if pc & 3 == 0 && self.system.snes_has_st018() =>
+                if pc.trailing_zeros() >= 2 && self.system.snes_has_st018() =>
             {
                 StepKind::RunTo(ST018, pc)
             }
@@ -3183,7 +3184,7 @@ impl Probe for SnesDebugSession {
             }
             SMP_LOGICAL
                 if !(0xf0..=0xff).contains(&address)
-                    && !(self.system.snes_spc_ipl_enabled() && address >= 0xffc0) =>
+                    && (!self.system.snes_spc_ipl_enabled() || address < 0xffc0) =>
             {
                 (ARAM, address)
             }

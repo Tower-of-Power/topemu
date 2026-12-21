@@ -250,10 +250,19 @@ impl Display for SymbolDiagnostic {
             SymbolDiagnosticKind::MalformedRecord {
                 line: Some(line),
                 detail,
+            }
+            | SymbolDiagnosticKind::UnresolvedReference {
+                line: Some(line),
+                detail,
             } => {
                 write!(out, "line {line}: {detail}")
             }
-            SymbolDiagnosticKind::MalformedRecord { line: None, detail } => out.write_str(detail),
+            SymbolDiagnosticKind::MalformedRecord { line: None, detail }
+            | SymbolDiagnosticKind::UnsupportedFeature { detail }
+            | SymbolDiagnosticKind::MalformedDwarf { detail }
+            | SymbolDiagnosticKind::UnresolvedReference { line: None, detail } => {
+                out.write_str(detail)
+            }
             SymbolDiagnosticKind::AddressOutOfRange {
                 line,
                 name,
@@ -266,17 +275,6 @@ impl Display for SymbolDiagnostic {
                     write!(out, "symbol '{name}' ")?;
                 }
                 write!(out, "address 0x{address:X} outside CPU address space")
-            }
-            SymbolDiagnosticKind::UnsupportedFeature { detail }
-            | SymbolDiagnosticKind::MalformedDwarf { detail } => out.write_str(detail),
-            SymbolDiagnosticKind::UnresolvedReference {
-                line: Some(line),
-                detail,
-            } => {
-                write!(out, "line {line}: {detail}")
-            }
-            SymbolDiagnosticKind::UnresolvedReference { line: None, detail } => {
-                out.write_str(detail)
             }
         }
     }
@@ -320,7 +318,8 @@ impl Display for ImportError {
             }
             ImportErrorKind::UnrecognizedFormat { detail }
             | ImportErrorKind::UnsupportedVersion { detail }
-            | ImportErrorKind::LimitExceeded { detail } => out.write_str(detail),
+            | ImportErrorKind::LimitExceeded { detail }
+            | ImportErrorKind::MalformedHeader { line: None, detail } => out.write_str(detail),
             ImportErrorKind::UnsupportedMachine { machine } => {
                 write!(
                     out,
@@ -333,7 +332,6 @@ impl Display for ImportError {
             } => {
                 write!(out, "line {line}: {detail}")
             }
-            ImportErrorKind::MalformedHeader { line: None, detail } => out.write_str(detail),
         }
     }
 }
@@ -1097,6 +1095,7 @@ line\tid=4,file=1,line=5,span=4
         (debug_abbrev, debug_info, debug_line)
     }
 
+    #[allow(clippy::similar_names)]
     fn build_synthetic_calypsi_elf(corrupt_debug_line: bool, compress_dwarf: bool) -> Vec<u8> {
         let mut shstrtab = vec![0u8];
         let sh_text = push_cstr(&mut shstrtab, ".text");

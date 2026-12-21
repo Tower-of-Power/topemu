@@ -286,7 +286,11 @@ fn wla_and_spc700_partitioning_listing_and_label_breakpoints() {
         session.symbol_at(CPU, 0x00_8002, None),
         Some(("entry_point".into(), 2))
     );
-    assert_eq!(session.symbol_at(SMP, 0x00_8002, None), None);
+    assert_eq!(
+        session.symbol_at(SMP, 0x00_8002, None),
+        Some(("spc_wait".into(), 0x8002 - 0x0204))
+    );
+    assert_eq!(session.symbol_at(SMP, 0x01_8002, None), None);
     assert_eq!(
         session.symbol_at(SMP, 0x0202, None),
         Some(("spc_main".into(), 2))

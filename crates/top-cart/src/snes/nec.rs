@@ -102,7 +102,7 @@ impl NecChip {
         }
     }
 
-    /// Data RAM capacity in bytes (volatile for DSP-n, battery-backed for ST01x).
+    /// Data RAM capacity in bytes (volatile for DSP-n, battery-backed for `ST01x`).
     #[must_use]
     pub const fn ram_bytes(self) -> usize {
         if self.is_upd96050() {
@@ -580,6 +580,7 @@ impl core::error::Error for NecFirmwareError {}
 /// # Errors
 /// Returns [`NecFirmwareError::AmbiguousRevision`] when more than one distinct
 /// candidate remains without an explicit choice, or when no candidates exist.
+#[allow(clippy::result_large_err)] // Public error carries expected role & digest metadata.
 pub fn resolve_nec_revision(
     candidates: &[NecChip],
     explicit_chip: Option<NecChip>,
@@ -612,6 +613,7 @@ pub fn resolve_nec_revision(
 /// # Errors
 /// Returns [`NecFirmwareError::InvalidSize`] when the input byte length does
 /// not match the declared encoding and geometry.
+#[allow(clippy::result_large_err)] // Public error carries expected role & digest metadata.
 pub fn normalize_program(
     raw: &[u8],
     encoding: NecProgramEncoding,
@@ -671,6 +673,7 @@ pub fn normalize_program(
 /// # Errors
 /// Returns [`NecFirmwareError::InvalidSize`] when the input byte length does
 /// not match the declared geometry.
+#[allow(clippy::result_large_err)] // Public error carries expected role & digest metadata.
 pub fn normalize_data(
     raw: &[u8],
     encoding: NecDataEncoding,
@@ -718,6 +721,7 @@ pub const fn container_split_bytes(
 /// # Errors
 /// Reports missing roles, wrong sizes, wrong appended splits, or digest
 /// mismatches on either normalized component with zero HLE fallback.
+#[allow(clippy::result_large_err)] // Public error carries expected role & digest metadata.
 pub fn verify_nec_firmware_with_hasher(
     expected: &NecFirmwarePair,
     input: NecFirmwareInput<'_>,
@@ -820,6 +824,7 @@ pub fn verify_nec_firmware_with_hasher(
 /// # Errors
 /// See [`verify_nec_firmware_with_hasher`].
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+#[allow(clippy::result_large_err)] // Public error carries expected role & digest metadata.
 pub fn verify_nec_firmware(
     expected: &NecFirmwarePair,
     input: NecFirmwareInput<'_>,

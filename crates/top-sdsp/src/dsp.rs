@@ -7,6 +7,7 @@ mod voice;
 
 use echo::Echo;
 use top_state::{pod_enum, pod_struct};
+pub use voice::{EnvelopeMode, VoiceView, decode_brr_block};
 use voice::{
     Voice,
     VoiceStage::{S1, S2, S3, S3a, S3b, S4, S5, S6, S7, S8, S9},

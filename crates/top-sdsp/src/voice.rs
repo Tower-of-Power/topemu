@@ -111,7 +111,11 @@ impl Voice {
         self.envelope.level = 0;
         self.envelope.previous_unclamped = 0;
         self.key_delay -= 1;
-        self.interp_pos = if self.key_delay & 3 == 0 { 0 } else { 0x4000 };
+        self.interp_pos = if self.key_delay.trailing_zeros() >= 2 {
+            0
+        } else {
+            0x4000
+        };
     }
 
     fn interpolate(&self) -> i16 {
@@ -497,7 +501,7 @@ mod tests {
         dsp.voice[0] = voice;
         dsp.pipe.brr_header = 0x03;
         dsp.pipe.next_brr_address = 0x1234;
-        dsp.decode_and_mix_left(0, &[]);
+        dsp.decode_and_mix_left(0, &[] as &[u8]);
         assert_eq!(dsp.voice[0].brr_address, 0x1234);
         assert_eq!(dsp.pipe.looped, 1);
         dsp.mix_right_and_stage_end(0);
@@ -604,7 +608,7 @@ mod tests {
             assert_eq!(dsp.pipe.pitch, 0);
             assert_eq!(dsp.voice[0].key_delay, delay);
             assert_eq!(dsp.voice[0].brr_address, 0x30);
-            dsp.decode_and_mix_left(0, &ram);
+            dsp.decode_and_mix_left(0, &ram[..]);
             assert_eq!(dsp.voice[0].write_pos, position);
         }
         assert_eq!(dsp.voice[0].ring, [6; 12]);
@@ -646,7 +650,7 @@ mod tests {
         assert_eq!(dsp.pipe.voice_output, -16_384);
         assert_eq!(dsp.voice[0].envelope.mode, EnvelopeMode::Release);
         assert_eq!(dsp.voice[0].envelope.level, 0);
-        dsp.decode_and_mix_left(0, &[]);
+        dsp.decode_and_mix_left(0, &[] as &[u8]);
         dsp.mix_right_and_stage_end(0);
         assert_eq!(dsp.voice[0].brr_address, 0x200);
         assert_eq!(dsp.pipe.end_buffer, 1);

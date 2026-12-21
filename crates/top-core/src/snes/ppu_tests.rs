@@ -153,6 +153,7 @@ fn vid2_digest(
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn adr0028_gate1_fetch_boundary_cut_and_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
@@ -166,7 +167,7 @@ fn adr0028_gate1_fetch_boundary_cut_and_restore() {
         m.ppu_ram.write_cgram_word(1, 0x001f); // Red
         m.ppu_ram.write_cgram_word(2, 0x03e0); // Green
         for (reg, val) in [
-            (0x2105, 0x00),
+            (0x2105_u16, 0x00),
             (0x2107, 0x00),
             (0x210b, 0x02),
             (0x210e, 0xff),
@@ -344,6 +345,7 @@ fn adr0028_gate2_sprite_eval_cut_and_34_sliver_overflow() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn adr0028_gate3_midline_cgram_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);
@@ -724,7 +726,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
         m.ppu_ram.write_cgram_word(33, 0x001f); // Red (Mode 0 BG2)
 
         for (reg, val) in [
-            (0x2105, 0x00),
+            (0x2105_u16, 0x00),
             (0x2107, 0x08),
             (0x2108, 0x00),
             (0x210b, 0x22),
@@ -736,7 +738,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
             (0x212d, 0x00),
             (0x2100, 0x0f),
         ] {
-            m.write(reg, val, 0, false);
+            m.write(u32::from(reg), val, 0, false);
         }
     }
 
@@ -899,6 +901,7 @@ fn mixed_256_512_vid2_presentation_8_7_par_and_interlace_weave() {
 
 #[test]
 #[allow(clippy::too_many_lines)]
+#[allow(clippy::similar_names)]
 fn av_prefix_staging_internal_stop_replay_vs_incomplete_external_file_restore() {
     let make = || {
         let mut sys = ppu_fixture(&[]);

@@ -203,6 +203,7 @@ impl FaultProbe {
         }
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     fn finish(&mut self, m: &Machine, beat: BusBeat, sample: Sample) {
         let storage = match sample {
             Sample::Storage(cell) => Some(cell),

@@ -230,7 +230,7 @@ fn run_with_cold_retries(
 
 #[test]
 fn signature_post_power_status_bank_mirrors_and_peek_purity() {
-    let data = Box::from([0x10u8, 0x20, 0x30, 0x40]);
+    let data: Box<[u8]> = Box::from([0x10u8, 0x20, 0x30, 0x40]);
     let track0 = make_pcm(0, &[[1000, -1000]]);
     let with_t0 = Arc::new(CountingSource::new(
         ResidentMsu1Source::from_raw(data.clone(), vec![(0, track0)]).unwrap(),
@@ -709,6 +709,7 @@ fn warm_vs_cold_cache_gate_and_midrun_rebind() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn warm_vs_cold_empty_data_and_deterministic_io_fault() {
     let data: Vec<u8> = (0u8..32).map(|i| 0x40u8.wrapping_add(i)).collect();
     let track0 = make_pcm(0, &[[5000, -5000], [10000, -10000], [-7500, 7500]]);

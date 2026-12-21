@@ -366,6 +366,7 @@ impl DebugObserver for VideoObserver<'_> {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Default)]
 pub struct DebugRequest<'a> {
     /// Synthetic pre-effect stop coordinates. A shared instant can request
@@ -424,6 +425,7 @@ pub struct DebugStop {
     pub resume: Option<Resume>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopOutcome {
     Reached(Time),
@@ -495,7 +497,7 @@ impl Composition for Snes {
     }
 }
 
-struct ExecObserver<'a, 'b, X>(&'a mut Execution<'b, X>);
+struct ExecObserver<'a, 'b, X: Exec>(&'a mut Execution<'b, X>);
 
 impl<X: Exec> DebugObserver for ExecObserver<'_, '_, X> {
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
@@ -527,6 +529,7 @@ impl Machine {
         .then_some(cycle.pins.addr)
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn pending_reasons(
         &self,
         master: bool,
@@ -581,6 +584,7 @@ impl Machine {
             && next.h == 0
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn advance_nec_to(
         &mut self,
         at: Time,
@@ -630,6 +634,7 @@ impl Machine {
         None
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn advance_cx4_to(
         &mut self,
         at: Time,
@@ -681,6 +686,7 @@ impl Machine {
         None
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn advance_st018_to(
         &mut self,
         at: Time,
@@ -837,11 +843,8 @@ impl Machine {
         let sub_in = u128::from(SUBTICKS_PER_IN);
         let at_coord = audio.position(at) * sub_out;
         let dsp_muted = self.apu.dsp.muted();
-        loop {
-            let (Some(msu_state), Some(msu_dev)) = (self.state.msu1.as_mut(), self.msu1.as_ref())
-            else {
-                break;
-            };
+        while let (Some(msu_state), Some(msu_dev)) = (self.state.msu1.as_mut(), self.msu1.as_ref())
+        {
             let out_index = self.state.mixer.index();
             let next_out_coord = u128::from(out_index + 1) * width * sub_out;
             let next_msu_coord = u128::from(msu_state.sample_edge) * width * sub_in;
@@ -876,7 +879,7 @@ impl Machine {
     }
 
     // The loop groups both exact clock domains and ordered board phases at each shared instant.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::large_types_passed_by_value)]
     fn run<H: Hooks>(
         &mut self,
         target: Time,
@@ -1302,7 +1305,7 @@ impl System<Snes> {
         self.run_snes_inner(target, request, observer, probe, false, ())
     }
 
-    /// Like [Self::run_snes], with an additional exclusive cut at field completion.
+    /// Like [`Self::run_snes`], with an additional exclusive cut at field completion.
     /// A reached cut can precede the requested target when a field completes.
     #[must_use]
     pub fn run_snes_to_field_end(
@@ -1314,7 +1317,7 @@ impl System<Snes> {
         self.run_snes_inner(target, request, observer, None, true, ())
     }
 
-    /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
+    /// Like [`Self::run_snes_to_field_end`], with optional physical guest-fault instrumentation.
     #[must_use]
     pub fn run_snes_to_field_end_with_fault_probe(
         &mut self,
@@ -1332,6 +1335,7 @@ impl System<Snes> {
         self.machine.sys.board.clocks().compare(left, right)
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn run_snes_inner<H: Hooks>(
         &mut self,
         target: Time,

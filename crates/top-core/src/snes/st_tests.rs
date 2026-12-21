@@ -88,6 +88,7 @@ const SLOT_A_LINK_PROGRAM: [u8; 31] = [
     0x8D, 0x05, 0x01, 0x18, 0x69, 0x01, 0x8F, 0x01, 0x80, 0x70, 0x8F, 0x00, 0x80, 0x60, 0xDB,
 ];
 
+#[allow(clippy::result_large_err)]
 fn boot_synth_with_role(
     role_id: &'static str,
     bios: &[u8],
@@ -114,6 +115,7 @@ fn boot_synth_with_role(
     )
 }
 
+#[allow(clippy::result_large_err)]
 fn boot_synth(
     bios: &[u8],
     slot_a: SufamiSlotInput<'_>,
@@ -206,7 +208,7 @@ fn st_bios_admission_and_composition_guards() {
     assert_eq!(
         snes_st_admit_stock_bios(SufamiBiosInput::Image {
             role_id: SUFAMI_BIOS_JP_ROLE_ID,
-            bytes: &[0; 0x8000],
+            bytes: &vec![0; 0x8000],
         }),
         Err(SufamiBiosError::LengthMismatch {
             role_id: SUFAMI_BIOS_JP_ROLE_ID,
@@ -913,7 +915,7 @@ fn st_savestate_rejects_composition_mismatches() {
         .save_snes_file(&mut file_buf, &mut pos_scratch)
         .unwrap();
 
-    let mismatched = [
+    let mismatched = vec![
         // Swapped Slot A and Slot B.
         boot_synth(&bios, cart_slot(&cart_b, None), cart_slot(&cart_a, None)).unwrap(),
         // Slot B emptied.

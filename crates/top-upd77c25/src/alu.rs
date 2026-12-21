@@ -21,9 +21,9 @@ pub(crate) const fn low16(value: u32) -> u16 {
 pub const fn multiply_product(k: u16, l: u16) -> (u16, u16) {
     let sk = i16::from_le_bytes(k.to_le_bytes());
     let sl = i16::from_le_bytes(l.to_le_bytes());
-    let sk_wide = widen_i16_to_i32(sk);
-    let sl_wide = widen_i16_to_i32(sl);
-    let product = sk_wide * sl_wide;
+    let k_wide = widen_i16_to_i32(sk);
+    let l_wide = widen_i16_to_i32(sl);
+    let product = k_wide * l_wide;
     let scaled = u32::from_le_bytes(product.to_le_bytes()).wrapping_shl(1);
     let [n0, n1, m0, m1] = scaled.to_le_bytes();
     (u16::from_le_bytes([m0, m1]), u16::from_le_bytes([n0, n1]))

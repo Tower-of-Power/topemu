@@ -41,7 +41,7 @@
 //! - **Cancelled / unreleased prototypes and demos:** *Powerslide* (Elite
 //!   Systems, 1994 ECTS demo on `SHVC-1RA2B6S-01` / `SHVC-1RA3B6S-01` with
 //!   GSU-1A, 512 KiB ROM); *FX Fighter* (Argonaut, cancelled SNES GSU-2 title);
-//!   *Comanche* (NovaLogic, cancelled voxel prototype); *Super Mario FX*
+//!   *Comanche* (`NovaLogic`, cancelled voxel prototype); *Super Mario FX*
 //!   (Nintendo EAD, cancelled); *Super FX voxel demo* (384 KiB non-power-of-two
 //!   ROM, tracked in ares `Super Famicom.bml` \[3]).
 //! - **Pre-production retail prototypes and homebrew:** Development EPROM boards
@@ -641,11 +641,11 @@
 //!
 //! # References
 //!
-//! 1. TopEmu M-SNES decisions, Stage 1 cartridge inventory and brief,
+//! 1. `TopEmu` M-SNES decisions, Stage 1 cartridge inventory and brief,
 //!    <https://github.com/Tower-of-Power/topemu/issues/651> (D1–D12),
 //!    <https://github.com/Tower-of-Power/topemu/issues/859> (`crates/top-cart/src/snes/mod.rs` §8–§9),
 //!    <https://github.com/Tower-of-Power/topemu/issues/911>.
-//! 2. SourMesen, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
+//! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
 //!    `Core/SNES/Coprocessors/GSU/GsuTypes.h:5–102`, `Gsu.h:16–177`,
 //!    `Gsu.cpp:18–75,94–274,301–479,481–626`, `Gsu.Instructions.cpp:6–735`,
@@ -763,7 +763,7 @@
 //! FXPAK v1.12.0 (`d3cf84be83c8353834f438026cb94dedb7be019c`), Fullsnes and
 //! Snes Central. `snes9x` was reserved for black-box observation only; no
 //! `snes9x` observation was collected in this pass. Zero original vendor
-//! source or ROM/media bytes were opened. Under TopEmu's two-stage clean-room
+//! source or ROM/media bytes were opened. Under `TopEmu`'s two-stage clean-room
 //! policy (`docs/process/CLEAN-ROOM.md`), Stage 1 author `gemini-4-neon` is
 //! excluded from implementing `#926` (`X3-SNES-GSU: Super FX implementation`).
 
@@ -817,7 +817,7 @@ pub(in crate::snes) fn host_select(
     revision: GsuRevision,
     address: u32,
     rom_len: usize,
-    ram_len: usize,
+    sram_bytes: usize,
 ) -> Option<Select> {
     let [lo, hi, bank, _] = address.to_le_bytes();
     let bank = bank & 0x7f;
@@ -832,7 +832,7 @@ pub(in crate::snes) fn host_select(
             None
         };
     if let Some(raw) = ram_offset {
-        return (ram_len != 0).then(|| Select::Sram(raw & (ram_len - 1)));
+        return (sram_bytes != 0).then(|| Select::Sram(raw & (sram_bytes - 1)));
     }
     let raw = match bank {
         0x00..=0x3f if offset >= 0x8000 && (!mario || bank < 0x20) => {

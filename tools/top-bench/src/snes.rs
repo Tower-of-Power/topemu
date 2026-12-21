@@ -45,18 +45,12 @@ impl Scenario {
         }
     }
 
-    fn heavy(self) -> Result<bool, Error> {
-        match self {
-            Self::LightLoRom => Ok(false),
-            Self::HdmaHeavy => Ok(true),
-            Self::Sa1 => Ok(false),
-            Self::SuperFx => Ok(false),
-        }
+    const fn heavy(self) -> bool {
+        matches!(self, Self::HdmaHeavy)
     }
 }
 
 pub(super) enum Error {
-    NotImplemented { issue: u16 },
     Replay(String),
     Io(io::Error),
 }
@@ -64,10 +58,6 @@ pub(super) enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotImplemented { issue } => write!(
-                out,
-                "SNES workload not implemented until GitHub issue #{issue} lands"
-            ),
             Self::Replay(message) => out.write_str(message),
             Self::Io(error) => write!(out, "{error}"),
         }
@@ -179,8 +169,9 @@ fn sa1_workload(rom: &mut [u8]) {
     rom[0x7fde..0x7fe0].copy_from_slice(&sum.to_le_bytes());
 }
 
+#[allow(clippy::too_many_lines)]
 pub(super) fn run(scenario: Scenario, opts: &Options) -> Result<(), Error> {
-    let heavy = scenario.heavy()?;
+    let heavy = scenario.heavy();
     if opts.wall_only || opts.exhaustive || opts.baseline.is_some() {
         return Err(Error::Replay(
             "SNES instruction counts and comparisons use tools/snes-bench-gate.py and docs/tools/SNES-PERF.md".into(),

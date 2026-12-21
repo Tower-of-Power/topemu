@@ -8,29 +8,35 @@ use crate::{
 
 impl Cpu {
     pub(crate) fn decode_implied(&mut self) {
-        use Op::*;
+        use Op::{
+            Pha, Phb, Phd, Phk, Php, Phx, Phy, Pla, Plb, Pld, Plp, Plx, Ply, Rti, Rtl, Rts, Stp,
+            Wai, Xba,
+        };
         match self.op {
             Pha | Phb | Phd | Phk | Php | Phx | Phy => self.push_register(),
             Pla | Plb | Pld | Plp | Plx | Ply | Rti | Rtl | Rts => self.pull_register(),
             Wai | Stp => {
                 self.begin(Stage::Dormant);
-                self.idle();
+                self.idle_at(self.program_address());
                 self.idle();
             }
             Xba => {
                 self.begin(Stage::Status);
-                self.idle();
+                self.idle_at(self.program_address());
                 self.idle();
             }
             _ => {
                 self.begin(Stage::Implied);
-                self.idle();
+                self.idle_at(self.program_address());
             }
         }
     }
 
     pub(crate) fn implied(&mut self) {
-        use Op::*;
+        use Op::{
+            Clc, Cld, Cli, Clv, Dex, Dey, Inx, Iny, Nop, Sec, Sed, Sei, Tax, Tay, Tcd, Tcs, Tdc,
+            Tsc, Tsx, Txa, Txs, Txy, Tya, Tyx, Xce,
+        };
         let m = self.regs.width(M);
         let x = self.regs.width(X);
         match self.op {
@@ -101,7 +107,10 @@ impl Cpu {
     }
 
     pub(crate) fn control_operands(&mut self) {
-        use Op::*;
+        use Op::{
+            Bcc, Bcs, Beq, Bmi, Bne, Bpl, Bra, Brk, Brl, Bvc, Bvs, Cop, Jml, Jmp, Jsl, Jsr, Mvn,
+            Mvp, Pea, Per, Rep, Sep, Wdm,
+        };
         match self.op {
             Brk => self.start_interrupt(Interrupt::Brk),
             Cop => self.start_interrupt(Interrupt::Cop),
@@ -139,7 +148,7 @@ impl Cpu {
     }
 
     fn branch(&mut self) {
-        use Op::*;
+        use Op::{Bcc, Bcs, Beq, Bmi, Bne, Bpl, Brl, Bvc, Bvs};
         let taken = match self.op {
             Bcc => !self.regs.flag(C),
             Bcs => self.regs.flag(C),
@@ -261,7 +270,7 @@ impl Cpu {
     }
 
     fn push_register(&mut self) {
-        use Op::*;
+        use Op::{Pha, Phb, Phd, Phk, Php, Phx, Phy};
         let mut width = Width::Byte;
         let value = match self.op {
             Phb => u16::from(self.regs.dbr),
@@ -286,13 +295,13 @@ impl Cpu {
             _ => unreachable!("push operation"),
         };
         self.begin(Stage::Retire);
-        self.idle();
+        self.idle_at(self.program_address());
         let bytes = value.to_be_bytes();
         self.push_bytes(&bytes[2 - width.bytes()..], self.op == Phd);
     }
 
     fn pull_register(&mut self) {
-        use Op::*;
+        use Op::{Pla, Plb, Pld, Plx, Ply, Rti, Rtl, Rts};
         let count = match self.op {
             Pla => self.regs.width(M).bytes(),
             Plx | Ply => self.regs.width(X).bytes(),
@@ -309,7 +318,7 @@ impl Cpu {
         };
         let full = matches!(self.op, Plb | Pld | Rtl);
         self.begin(Stage::Pull);
-        self.idle();
+        self.idle_at(self.program_address());
         self.idle();
         let mut s = self.regs.s;
         for slot in 0..count {
@@ -331,7 +340,7 @@ impl Cpu {
     }
 
     pub(crate) fn pulled(&mut self) {
-        use Op::*;
+        use Op::{Pla, Plb, Pld, Plp, Plx, Ply, Rti, Rtl, Rts};
         let value = self.word(0);
         match self.op {
             Pla => self.regs.load_a(value, self.regs.width(M)),

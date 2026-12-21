@@ -453,6 +453,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses missing/invalid stock IPL, ineligible `OpenIpl` for strict boot
     /// modes, invalid cartridge extents, or wrong-length initial SRAM.
+    #[allow(clippy::result_large_err)]
     pub fn boot(boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
         Self::boot_with_rtc(boot, RtcBootPolicy::FactoryCold)
     }
@@ -461,6 +462,7 @@ impl SnesSession {
     ///
     /// # Errors
     /// Refuses invalid firmware, cartridge extents, initial SRAM or clock seed.
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_rtc(
         mut boot: SnesBoot<'_>,
         rtc: RtcBootPolicy,
@@ -486,6 +488,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses incompatible board combinations, invalid MSU-1 manifests,
     /// missing/invalid IPL, invalid cartridge extents, or wrong-length initial SRAM.
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_msu1(
         mut boot: SnesBoot<'_>,
         msu1: Arc<dyn Msu1Source>,
@@ -510,6 +513,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses incompatible board wiring, invalid firmware, IPL or initial SRAM.
     #[must_use = "boot returns the constructed session"]
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_st018(
         mut boot: SnesBoot<'_>,
         firmware: St018FirmwareInput<'_>,
@@ -536,6 +540,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses missing/unrecognized XBAND firmware, incompatible game boards or
     /// extents, invalid IPL, or wrong-length initial XBAND/game SRAM.
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_xband(boot: SnesXbandBoot<'_>) -> Result<Self, SnesBootError> {
         let system = System::snes_boot_with_xband(
             boot.board,
@@ -567,6 +572,7 @@ impl SnesSession {
     ///
     /// # Errors
     /// See [`Self::boot_with_xband`].
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_xband_spec(
         expected: &XbandFirmwareSpec,
         stock: bool,
@@ -600,6 +606,7 @@ impl SnesSession {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     fn finish_xband_boot(
         mut system: System<Snes>,
         offline_modem: bool,
@@ -637,6 +644,7 @@ impl SnesSession {
         Ok(session)
     }
 
+    #[allow(clippy::result_large_err)]
     fn finish_boot(mut system: System<Snes>, boot: SnesBoot<'_>) -> Result<Self, SnesBootError> {
         if let Some(sram) = boot.initial_sram {
             system
@@ -659,6 +667,7 @@ impl SnesSession {
     /// # Errors
     /// Refuses missing/invalid SNES SGB BIOS or GB boot ROM, invalid GB cart,
     /// invalid IPL, or invalid peripheral attachments.
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_sgb(boot: SnesSgbBoot<'_>) -> Result<Self, SnesBootError> {
         let system = System::snes_boot_with_sgb(
             boot.board,
@@ -682,6 +691,7 @@ impl SnesSession {
     ///
     /// # Errors
     /// See [`Self::boot_with_sgb`].
+    #[allow(clippy::result_large_err)]
     pub fn boot_with_sgb_spec(
         expected: &SgbBiosSpec,
         stock: bool,
@@ -706,6 +716,7 @@ impl SnesSession {
         Self::finish_sgb_boot(system, boot.peripherals, boot.machine_altering_options)
     }
 
+    #[allow(clippy::result_large_err)]
     fn finish_sgb_boot(
         mut system: System<Snes>,
         peripherals: [SnesPeripheral; 2],
@@ -1230,6 +1241,7 @@ impl SnesSession {
 
     /// Infallible runtime cheat setter (filters unsupported targets against
     /// this resolved board; returns `Support::NONE` while a claim is active).
+    #[allow(clippy::needless_pass_by_value)]
     pub fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         if self.claim.is_some() {
             return top_cheats::Support::NONE;
@@ -1558,6 +1570,8 @@ impl SnesSession {
         ctl: RunControl,
         audio_sink: &mut dyn top_host_api::AudioSink,
     ) -> RunOutcome {
+        use top_core::snes::DebugObserver as _;
+
         // Apply per-field PAR writes at field entry (including speculative run-ahead).
         if ctl.phase == ExecutionPhase::Speculative {
             self.apply_par_cheats_speculative();
@@ -1581,7 +1595,6 @@ impl SnesSession {
             events: self.hardware.events.as_deref_mut(),
             monitor: monitor.then_some(&mut self.pcm_scratch),
         };
-        use top_core::snes::DebugObserver as _;
         let observer: &mut dyn top_core::snes::DebugObserver = if ctl.phase
             == ExecutionPhase::Retained
             && (monitor || tools.wants_raster_events() || tools.wants_spc_capture())
@@ -1668,7 +1681,6 @@ impl SnesSession {
             self.picture
                 .render(&published.video, published.overscan, host_info);
         }
-        drop(published);
 
         if ctl.phase == ExecutionPhase::Retained && self.digests.is_some() {
             self.confirm_retained_sram();
@@ -2017,6 +2029,11 @@ impl CoreSession for SnesSession {
             && self.digests.is_some()
             && self.run_ahead.is_some_and(|depth| self.predict(depth));
 
+        let field_step = if done {
+            self.hardware.field_step.take()
+        } else {
+            None
+        };
         let this: &'frame Self = self;
         out.video = if !ctl.video || result != RunOutcome::FrameDone {
             VideoOut::None
@@ -2030,6 +2047,26 @@ impl CoreSession for SnesSession {
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software)
         };
+        if let Some(rule_id) = field_step {
+            let cut = self.cut();
+            return RunOutcome::Stopped(top_host_api::StopReason {
+                cut,
+                field_target: cut,
+                stops: alloc::vec![top_host_api::DebugStop {
+                    source: top_host_api::snes::CPU,
+                    at: cut,
+                    occurrence: 0,
+                    rule_id,
+                    pending: false,
+                    detail: top_host_api::StopDetail::Step(top_host_api::StepUnit::Field),
+                    location: None,
+                    activity: None,
+                }],
+                device_errors: alloc::vec::Vec::new(),
+                step_pending: false,
+                field_finalized: true,
+            });
+        }
         result
     }
 

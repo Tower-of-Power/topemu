@@ -7,7 +7,7 @@
 //! - **SGB1 (1994).** Nintendo Super NES / Super Famicom adapter, boards
 //!   SGB-N-10 and SGB-R-10. The host supplies the master clock. The adapter
 //!   contains a 256 KiB SNES program ROM, the ICD2, a DMG-derived Game Boy
-//!   SoC and a Game Boy cartridge socket. Stock SNES ROM identities are
+//!   `SoC` and a Game Boy cartridge socket. Stock SNES ROM identities are
 //!   Japan v1.0, Japan/USA v1.1 and World v1.2. \[2]\[4]\[5]\[9]
 //! - **SGB2 (1998).** Japan-only SHVC-SGB2-01. The adapter has a 512 KiB
 //!   SYS-SGB2-10 SNES program ROM (v1.0 role), CPU SGB2, ICD2, a dedicated
@@ -48,7 +48,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! 1. **Board decode and bus access.** In a ROM window, form the LoROM
+//! 1. **Board decode and bus access.** In a ROM window, form the `LoROM`
 //!    offset from the bank's low seven bits times $8000 plus the address's
 //!    low 15 bits. Wrap at $40000 (SGB1) or $80000 (SGB2). This includes
 //!    banks $70–$7D and $F0–$FF. $00:FFFC–FFFD fetch the SNES reset vector
@@ -78,7 +78,7 @@
 //!    and DMA. A peek views the synchronized snapshot at the current cut
 //!    with neither cursor increment nor packet acknowledgement. For
 //!    packet peeks expose a read-only byte view of the adapter latch.
-//!    \[1]\[2]\[5]\[11] (TopEmu integration contract).
+//!    \[1]\[2]\[5]\[11] (`TopEmu` integration contract).
 //!
 //! 2. **LCD rows and DMA.** Maintain four banks of 512 bytes, of which
 //!    bytes 0–319 are twenty tiles of sixteen bytes and bytes 320–511
@@ -97,21 +97,21 @@
 //!    padding, cursor and banking, except MAME's 320-byte cursor).
 //!
 //!    Use the GB adapter's ordered `Pixel`, `RowLatch`, `HSync`,
-//!    `VSync` and `LcdEnable` events. Store pixels as delivered. RowLatch
-//!    reports the completed line and its pixel count. At HSync report
+//!    `VSync` and `LcdEnable` events. Store pixels as delivered. `RowLatch`
+//!    reports the completed line and its pixel count. At `HSync` report
 //!    the new line with its low three bits masked off and advance the
 //!    write bank modulo four at lines 8, 16, …, 144, once per boundary.
-//!    VSync resets the reported line to zero and preserves the bank.
+//!    `VSync` resets the reported line to zero and preserves the bank.
 //!    LCD disable holds the last reported row and bank until a new
 //!    frame or host reset. Preserve existing bank contents until
 //!    overwritten by subsequent pixels. BIOS should read a completed
 //!    bank, avoiding one actively being written. The same-bank baseline
 //!    returns the bytes as of the access cut. These edges match the
 //!    #951 signals and ares's line-start model. Mesen2 advances at the
-//!    final pixel before HBlank and resets its row counter at VBlank
-//!    entry. Fullsnes reports row $11 through VBlank. See U-3072.
+//!    final pixel before `HBlank` and resets its row counter at `VBlank`
+//!    entry. Fullsnes reports row $11 through `VBlank`. See U-3072.
 //!    \[1]\[2]\[5]\[10] (single-source (ares) edge baseline with
-//!    TopEmu signal semantics).
+//!    `TopEmu` signal semantics).
 //!
 //! 3. **Oscillators and phase.** $6003 D1..0 selects respectively
 //!    ÷4, ÷5, ÷7 and ÷9 in both models. SGB1's incoming oscillator is
@@ -142,7 +142,7 @@
 //!    for conversion and advancement. Wide integer math and its
 //!    `next_edge()` preserve fractional phase. A whole-tick deadline for
 //!    observing an edge uses `SgbStamp::strict_successor`, floor(stamp/S)+1,
-//!    even for an integral edge. \[10]\[11] (TopEmu integration contract).
+//!    even for an integral edge. \[10]\[11] (`TopEmu` integration contract).
 //!
 //!    At cut T advance `SgbCoreDevice::advance_to(Time::snes_master(T), sink)`
 //!    and deliver every GB event strictly before T, in timestamp and
@@ -171,7 +171,7 @@
 //!    saved phase there. Keep the standalone adapter format and its
 //!    whole-master contract. At a GB/S-DSP tie, close any ending PCM
 //!    interval first and use a stable event order for the next hold
-//!    (S-DSP then GB). \[10]\[11]\[12]\[13] (TopEmu integration contract).
+//!    (S-DSP then GB). \[10]\[11]\[12]\[13] (`TopEmu` integration contract).
 //!
 //! 4. **Cold start and reset.** At console power-on, construct the
 //!    verified ROM pair and GB cartridge with the configured seed. Both
@@ -183,7 +183,7 @@
 //!    initializes control to $01 and active row storage to zero.
 //!    ares initializes visible row storage to $FF and resets more
 //!    ICD2 latches on release. The first BIOS control write selects
-//!    the operational divider. \[1]\[2]\[5]\[10] (TopEmu cold contract).
+//!    the operational divider. \[1]\[2]\[5]\[10] (`TopEmu` cold contract).
 //!
 //!    Forward $6003 to `write_control` at the synchronized cut. A 1→0
 //!    transition freezes the GB cut, clears phase/pending JOYP wake and
@@ -202,7 +202,7 @@
 //!    console-reset entry point to clear its receiver while held,
 //!    retain its state validation and durable blocks. Physical reset
 //!    domains and power-up values are open in U-3071.
-//!    \[1]\[2]\[3]\[5]\[10]\[13] (TopEmu reset contract).
+//!    \[1]\[2]\[3]\[5]\[10]\[13] (`TopEmu` reset contract).
 //!
 //! 5. **Packets and pads.** The receiver sees writes to JOYP D5..4.
 //!    $00 arms a packet. Alternate $30 idle with a $20 zero or $10 one,
@@ -219,7 +219,7 @@
 //!    instead provides a software queue popped by $6002 reads.
 //!    See U-3073 for overlapping reception and polling.
 //!    \[1]\[2]\[3]\[4]\[5]\[6]\[10] (consensus for valid packets and
-//!    acknowledgement apart from the queued model, TopEmu single-latch
+//!    acknowledgement apart from the queued model, `TopEmu` single-latch
 //!    contract for partial packets).
 //!
 //!    $6003 D5..4 values 0, 1 and 3 select one, two or four pads;
@@ -250,42 +250,42 @@
 //!    timings below for the nominal test packets. \[6]
 //!
 //!    - **Palettes.** $00–$03 (PAL01, PAL23, PAL03, PAL12) apply
-//!      paired RGB555 palettes with shared colour zero. $0B PAL_TRN
+//!      paired RGB555 palettes with shared colour zero. $0B `PAL_TRN`
 //!      loads 512 four-colour system palettes from 4 KiB of video
-//!      transfer data. $0A PAL_SET selects four palette IDs (LE
+//!      transfer data. $0A `PAL_SET` selects four palette IDs (LE
 //!      words bytes 1–8) and can select an attribute file (byte 9 D7,
 //!      index D5..0) and cancel the window mask (D6). \[6]\[8]
 //!    - **Attributes.** A 20×18 grid selects palettes per GB tile.
-//!      $04 ATTR_BLK applies rectangle interior, outline and exterior
-//!      via six-byte records. $05 ATTR_LIN paints horizontal or
-//!      vertical lines in record order. $06 ATTR_DIV selects a
-//!      division row or column and three palettes. $07 ATTR_CHR
+//!      $04 `ATTR_BLK` applies rectangle interior, outline and exterior
+//!      via six-byte records. $05 `ATTR_LIN` paints horizontal or
+//!      vertical lines in record order. $06 `ATTR_DIV` selects a
+//!      division row or column and three palettes. $07 `ATTR_CHR`
 //!      writes a sequential row- or column-major run of packed
 //!      two-bit attributes, most significant pair first. $15
-//!      ATTR_TRN loads 45 files (90 bytes per file, five per tile
-//!      row, 4,050 bytes in the 4 KiB transfer). $16 ATTR_SET selects
+//!      `ATTR_TRN` loads 45 files (90 bytes per file, five per tile
+//!      row, 4,050 bytes in the 4 KiB transfer). $16 `ATTR_SET` selects
 //!      a file using byte 1 D5..0 and optionally clears the mask
 //!      with D6. \[6]\[8]
-//!    - **Border.** $13 CHR_TRN loads a 4 KiB half of the 4bpp tile
+//!    - **Border.** $13 `CHR_TRN` loads a 4 KiB half of the 4bpp tile
 //!      set (128 × 32 bytes). Byte 1 D0 selects tiles $00–$7F
-//!      or $80–$FF. $14 PCT_TRN supplies the 32×28 visible tile map,
+//!      or $80–$FF. $14 `PCT_TRN` supplies the 32×28 visible tile map,
 //!      extra row at $700–$73F and RGB555 border palettes 4–6 at
 //!      $800–$85F within the transferred block. The 256×224 presentation
 //!      surrounds the centred 160×144 window. \[6]\[8]
 //!    - **Sound and input.** $08 SOUND selects BIOS effects and
-//!      scores via the SNES sound subsystem. $09 SOU_TRN carries a
+//!      scores via the SNES sound subsystem. $09 `SOU_TRN` carries a
 //!      4 KiB stream of little-endian lengths, ARAM addresses and
 //!      data, terminated by zero length and an SPC700 entry address.
 //!      Its firmware-mediated upload goes through the SNES APU
-//!      ports. Nintendo documents six frames for SOU_TRN completion
+//!      ports. Nintendo documents six frames for `SOU_TRN` completion
 //!      and a five-packet initialization sequence in chapter 6 §5.3.
-//!      $11 MLT_REQ asks the BIOS to set the corresponding
+//!      $11 `MLT_REQ` asks the BIOS to set the corresponding
 //!      pad-count field in $6003, preserving run and divider. \[6]\[8]
-//!    - **Mask and data.** $17 MASK_EN byte 1 D1..0 selects normal,
+//!    - **Mask and data.** $17 `MASK_EN` byte 1 D1..0 selects normal,
 //!      freeze, black or shared colour zero for the GB window. An
 //!      active mask leaves GB execution and ICD2 capture running.
-//!      $0F DATA_SND sends 1–11 inline bytes to the supplied
-//!      24-bit SNES RAM address. $10 DATA_TRN uses the video
+//!      $0F `DATA_SND` sends 1–11 inline bytes to the supplied
+//!      24-bit SNES RAM address. $10 `DATA_TRN` uses the video
 //!      transfer path for a 4 KiB RAM payload. BIOS-specific
 //!      destination checks, side effects and execution timing
 //!      come from running the admitted firmware. \[6]\[8]
@@ -328,7 +328,7 @@
 //!    of absolute emulated time, using wide accumulators if the common
 //!    denominator requires them. This is the deterministic nominal
 //!    mix for Stage 2. Analog gain, filtering and board-dependent mute
-//!    transients are unknown (U-3074). \[5]\[10]\[12] (TopEmu integer
+//!    transients are unknown (U-3074). \[5]\[10]\[12] (`TopEmu` integer
 //!    projection contract, `#![deny(clippy::float_arithmetic)]`).
 //!
 //! 8. **Boot admission, state and identity.** Match normalized BIOS
@@ -345,7 +345,7 @@
 //!    identity binds boot role/class/digest, GB profile, GB game image
 //!    and configuration, seed and clock. Test stubs use a distinct
 //!    identity and a fixture-only entry point. User battery contents
-//!    are mutable state. \[1]\[2]\[4]\[9]\[10]\[13] (D6 TopEmu contract).
+//!    are mutable state. \[1]\[2]\[4]\[9]\[10]\[13] (D6 `TopEmu` contract).
 //!
 //!    Save one atomic SNES cut with `SgbScalars` nested in the optional
 //!    SNES SGB state. It contains GB continuations, both cursors, phase,
@@ -363,7 +363,7 @@
 //!    state without replaying prior pin edges. `GBSG` v1 is the
 //!    standalone device layout. The composing SNES owns the portable
 //!    version bump and tests when its state structure changes.
-//!    \[10]\[11]\[12]\[13] (TopEmu state contract).
+//!    \[10]\[11]\[12]\[13] (`TopEmu` state contract).
 //!
 //!    Stage 2 reservations against post-8C main `a0a1f237c284` are
 //!    `Mapper::Sgb` identities 0x80/0x81 for SGB1/SGB2 respectively
@@ -376,7 +376,7 @@
 //!    last occupied SNES scalar tag is 38, XBAND SRAM is key 27,
 //!    and its last SNES debug address space is 37. Append new layout
 //!    identities in Stage 2 under the normal schema and standalone-ID
-//!    policy. \[13] (TopEmu contract).
+//!    policy. \[13] (`TopEmu` contract).
 //!
 //! # Known unknowns
 //!
@@ -403,7 +403,7 @@
 //!
 //! # References
 //!
-//! 1. SourMesen, [Mesen2 at 20ba206cef5ba207c21203176d02cb9f43dda9fb](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
+//! 1. `SourMesen`, [Mesen2 at 20ba206cef5ba207c21203176d02cb9f43dda9fb](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
 //!    `Core/SNES/Coprocessors/SGB/SuperGameboy.cpp:18–139,141–205,251–322,369–397`,
 //!    `Core/Gameboy/GbPpu.cpp:168–198,212–233,499–508`,
 //!    `Core/SNES/BaseCartridge.cpp:566–568,699–715`,
@@ -437,28 +437,28 @@
 //! 7. Gekkio, [GB Complete Technical Reference at 8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/console/clocks.typ:14–23` (oscillator and T-cycle).
 //! 8. Nintendo, [Game Boy Programming Manual](https://manuals.plus/m/f1464942f931a9f2cbe177d3b26bdcdc063612ed124920912038b357e1efa91f.pdf),
-//!    chapter 6, pp. 138–180, including p. 162 for SOU_TRN, and chapter 7.
+//!    chapter 6, pp. 138–180, including p. 162 for `SOU_TRN`, and chapter 7.
 //! 9. SuperFamicom.org, ROM Information for [Super Game Boy](https://superfamicom.org/info/super-game-boy)
 //!    and [Super Game Boy 2](https://superfamicom.org/info/super-game-boy-2).
 //!    Matched all SHA-1s and lengths to MAME's pinned catalogue. SHA-256
 //!    values are published metadata for those matching images.
-//!    TopEmu `corpus/firmware/snes-inventory.toml`, roles
+//!    `TopEmu` `corpus/firmware/snes-inventory.toml`, roles
 //!    `snes-sgb1-v10`, `snes-sgb1-v11`, `snes-sgb1-v12`, `snes-sgb2-v10`.
-//! 10. TopEmu #780/#951, `crates/top-core/src/gb/sgb.rs:68–106,428–454,620–705,729–835,837–1125,1146–1299`,
+//! 10. `TopEmu` #780/#951, `crates/top-core/src/gb/sgb.rs:68–106,428–454,620–705,729–835,837–1125,1146–1299`,
 //!     `crates/top-core/src/gb/boot.rs:438–499`,
 //!     `crates/top-core/src/gb/mod.rs:1532–1580,2084–2134`,
 //!     `crates/top-core/src/gb/state.rs:374–402`,
 //!     `crates/top-time/src/lib.rs:827–848`,
 //!     `firmware/gb-boot/README.md:18–30` and ADR-0025 §9.
-//! 11. TopEmu SNES bus/timebase, `crates/top-core/src/snes/board.rs:67–107`,
+//! 11. `TopEmu` SNES bus/timebase, `crates/top-core/src/snes/board.rs:67–107`,
 //!     `crates/top-core/src/snes/cart.rs:473–530`,
 //!     `crates/top-core/src/snes/sys.rs:751–820`, `crates/top-time/src/snes.rs:10–76`.
-//! 12. TopEmu audio, `crates/top-core/src/lib.rs:9`,
+//! 12. `TopEmu` audio, `crates/top-core/src/lib.rs:9`,
 //!     `crates/top-gb-apu/src/lib.rs:982–995,1225–1264`,
 //!     `crates/top-core/src/gb/state.rs:123–162`,
 //!     `crates/top-core/src/snes/audio.rs:18–87`,
 //!     `crates/top-audio/src/snes.rs:7–85`.
-//! 13. TopEmu [#953](https://github.com/Tower-of-Power/topemu/issues/953)
+//! 13. `TopEmu` [#953](https://github.com/Tower-of-Power/topemu/issues/953)
 //!     and [#651](https://github.com/Tower-of-Power/topemu/issues/651),
 //!     post-8C main `a0a1f237c284d8be4a76833c4bc0ddaeceeeab0b`,
 //!     `crates/top-cart/src/snes/mod.rs:681–718`,
@@ -492,7 +492,7 @@
 //!    Reject missing/incorrect-role firmware and a wrong digest even
 //!    with the correct size. Verify that changing the fixture boot
 //!    image, game, SNES ROM or selected board changes identity.
-//! 2. **Packets and pads.** The SM83 sends a synthetic $89,$01 MLT_REQ
+//! 2. **Packets and pads.** The SM83 sends a synthetic $89,$01 `MLT_REQ`
 //!    packet with zero fill and an LSB-first asymmetric marker in an
 //!    ignored byte. Use 5 M-cycles for pulses and 15 for idle. A bad
 //!    one stop after a fresh start leaves ready low. For a valid
@@ -503,11 +503,11 @@
 //!    action sense $D on pad 2 and ID order $F,$E,$F on successive
 //!    polls starting with index zero. Check four-pad cycling to $C
 //!    and one-pad clamp. Use $A5 as the ignored marker. Include a
-//!    two-packet ATTR_BLK whose third record straddles the boundary. Compare the 15 + 16 assembled
+//!    two-packet `ATTR_BLK` whose third record straddles the boundary. Compare the 15 + 16 assembled
 //!    bytes and detect premature execution in the SNES witness.
 //! 3. **LCD and bulk transfer.** Emit shades 0,1,2,3,0,1,2,3 in
 //!    the first eight pixels of line 0. Expect $55,$33 at bank 0
-//!    offsets 0,1, $6000=$09 after HSync for line 8, and a new bank
+//!    offsets 0,1, $6000=$09 after `HSync` for line 8, and a new bank
 //!    at each eight-line boundary. Use $6001 to reselect bank 0,
 //!    verify a peek preserves the cursor, and read 513 bytes via
 //!    $7800 and its aliases. Expect 320 planar bytes, 192 $FF bytes
@@ -520,25 +520,25 @@
 //!    shade and expect the corresponding two plane bits to reflect it.
 //! 4. **Command witnesses.** Send PAL01/23/03/12 with colour zero
 //!    $001F and distinct nonzero entries. The SNES witness copies
-//!    the expected entries to CGRAM. Exercise PAL_TRN/PAL_SET
-//!    (indices 0, 1, 255, 511), then ATTR_BLK, ATTR_LIN, ATTR_DIV
-//!    and ATTR_CHR (write palette values 0,1,2,3 across a row
+//!    the expected entries to CGRAM. Exercise `PAL_TRN/PAL_SET`
+//!    (indices 0, 1, 255, 511), then `ATTR_BLK`, `ATTR_LIN`, `ATTR_DIV`
+//!    and `ATTR_CHR` (write palette values 0,1,2,3 across a row
 //!    boundary). Inspect the witness's tile palette selections.
-//!    Load ATTR_TRN with distinguishable files 0 and 44 and select
-//!    either file with ATTR_SET/PAL_SET, including cancel-mask flags.
-//!    Exercise CHR_TRN twice with D0=0/1 and different payloads,
-//!    then PCT_TRN with an asymmetric tile map and colours. Observe
+//!    Load `ATTR_TRN` with distinguishable files 0 and 44 and select
+//!    either file with `ATTR_SET/PAL_SET`, including cancel-mask flags.
+//!    Exercise `CHR_TRN` twice with D0=0/1 and different payloads,
+//!    then `PCT_TRN` with an asymmetric tile map and colours. Observe
 //!    the witness's separate VRAM half writes and border CGRAM
-//!    entries. Exercise MASK_EN 0/1/2/3 and assert resumed, held,
+//!    entries. Exercise `MASK_EN` 0/1/2/3 and assert resumed, held,
 //!    black and shared-colour window endpoints while capture
-//!    continues. Send an 11-byte DATA_SND and a 4 KiB DATA_TRN to
+//!    continues. Send an 11-byte `DATA_SND` and a 4 KiB `DATA_TRN` to
 //!    distinct $7F scratch addresses. Observe exact bytes and
 //!    unchanged sentinels. Send SOUND with distinct effect IDs and
-//!    SOU_TRN with a short data record plus a zero-size terminator.
+//!    `SOU_TRN` with a short data record plus a zero-size terminator.
 //!    Observe the SNES witness's APU port traffic and payload in
-//!    synthetic SPC700 ARAM. For DATA_SND write $80–$8A to
-//!    $7F:0100 and for DATA_TRN use the generated block at $7F:2000.
-//!    For SOU_TRN use the record (length 3, destination $2B00,
+//!    synthetic SPC700 ARAM. For `DATA_SND` write $80–$8A to
+//!    $7F:0100 and for `DATA_TRN` use the generated block at $7F:2000.
+//!    For `SOU_TRN` use the record (length 3, destination $2B00,
 //!    payload $11,$22,$33), followed by (length 0, entry $0400).
 //!    Stock BIOS behaviour requires the owner run under fixture 7.
 //! 5. **Timing, reset and restoration.** With SGB1 release at master
@@ -569,7 +569,7 @@
 //! 7. **Owner acceptance.** Start each admitted firmware pair, then
 //!    run a user-supplied GB game that transmits a border and
 //!    palettes. Record sizes/digests, board, control writes, packet
-//!    acknowledgements, row DMA, CGRAM and border outcome. Hold SOU_TRN
+//!    acknowledgements, row DMA, CGRAM and border outcome. Hold `SOU_TRN`
 //!    data for the documented processing window when testing sound. Compare
 //!    A/V and pad paths and repeat after restoring a mid-transfer
 //!    snapshot. This is the consolidated epic check with retail
@@ -585,7 +585,7 @@ use top_cart::snes::{
     verify_sgb_bios_with_hasher, verify_stock_sgb_bios_with_hasher,
 };
 use top_gb_apu::PsgStems;
-use top_state::{MemBlock, MemClass, MemId, StateError, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
 use top_time::{DomainId, Time};
 
 use crate::{
@@ -717,6 +717,7 @@ pub const fn sgb_clock_for(board: Board, model: SgbModel) -> SgbClock {
 /// # Errors
 /// Returns a typed [`SgbBiosError`] if the BIOS is missing, bound to an unknown
 /// role, has the wrong byte count, or fails SHA-1 / SHA-256 verification.
+#[allow(clippy::result_large_err)]
 pub fn admit_stock_bios(input: SgbBiosInput<'_>) -> Result<VerifiedSgbBios, SgbBiosError> {
     verify_stock_sgb_bios_with_hasher(input, |bytes| {
         (Sha1::digest(bytes).into(), Sha256::digest(bytes).into())
@@ -728,6 +729,7 @@ pub fn admit_stock_bios(input: SgbBiosInput<'_>) -> Result<VerifiedSgbBios, SgbB
 ///
 /// # Errors
 /// See [`admit_stock_bios`].
+#[allow(clippy::result_large_err)]
 pub fn admit_bios(
     expected: &SgbBiosSpec,
     stock: bool,
@@ -1213,7 +1215,7 @@ impl<F: FnMut(SnesSample)> SgbSink for Icd2Sink<'_, F> {
             }
             SgbSignal::HSync { line } => {
                 self.scalars.reported_row = line & 0xf8;
-                if line != 0 && line <= 144 && (line & 7) == 0 {
+                if line != 0 && line <= 144 && line.trailing_zeros() >= 3 {
                     self.scalars.write_bank = (self.scalars.write_bank + 1) & 3;
                 }
             }
@@ -1241,6 +1243,7 @@ impl<F: FnMut(SnesSample)> SgbSink for Icd2Sink<'_, F> {
 
 impl SgbCartridge {
     /// Validate and construct a Super Game Boy composition before mutating machine state.
+    #[allow(clippy::result_large_err)]
     pub(in crate::snes) fn build(
         board: Board,
         bios: &VerifiedSgbBios,
@@ -1433,6 +1436,7 @@ impl SgbCartridge {
                     audio,
                     clock,
                     snes_mixer,
+                    // Safe k = 0 invariant: loop publishes through the cut before stepping the master edge.
                     pcm: &mut |_| {},
                 };
                 self.device.write_control(data, &mut sink);
@@ -1470,6 +1474,7 @@ impl SgbCartridge {
         };
         scalars
             .audio
+            // Safe k = 0 invariant: loop publishes through the cut before stepping the master edge.
             .change_gb(audio, self.clock(), snes_mixer, stamp, [0; 2], &mut |_| {});
     }
 

@@ -35,8 +35,8 @@ header:
     movw ya, $F6
     movw $00, ya
     mov y, #0
-    mov $F4, $F4
     mov x, $F5
+    mov $F4, $F4
     beq execute
 first:
     cmp y, $F4

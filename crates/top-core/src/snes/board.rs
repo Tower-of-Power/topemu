@@ -27,7 +27,7 @@
 //! inferring it from the 4-bit version nibble alone.
 //!
 //! This module specifies the **Ricoh 5A22 / S-CPU motherboard wrapper** around
-//! the WDC 65C816 core (`top-w65c816`): bus timing and `MEMSEL` FastROM,
+//! the WDC 65C816 core (`top-w65c816`): bus timing and `MEMSEL` `FastROM`,
 //! WRAM and DRAM refresh stalls, General DMA and HDMA arbitration, hardware
 //! multiply/divide ALU, internal H/V raster counters and NMI/IRQ generation,
 //! controller serial ports and auto-joypad polling, external open bus (MDR),
@@ -58,10 +58,10 @@
 //! - **Math ALU:** unsigned `8×8 -> 16` multiplier (`8` CPU cycles) and
 //!   unsigned `16÷8 -> 16q, 16r` divider (`16` CPU cycles).
 //! - **Raster timing & interrupts:** 5A22-internal `H` and `V` counters
-//!   clocked at master÷4 (separate from S-PPU2 dots!), generating VBlank NMI
+//!   clocked at master÷4 (separate from S-PPU2 dots!), generating `VBlank` NMI
 //!   (`$4210`) and H/V Timer IRQ (`$4211`).
 //! - **Controller I/O:** manual serial ports `$4016–$4017`, 8-bit GPIO
-//!   `$4201`/`$4213` (bit 7 wired to PPU counter latch), and automatic VBlank
+//!   `$4201`/`$4213` (bit 7 wired to PPU counter latch), and automatic `VBlank`
 //!   controller polling into `$4218–$421F`.
 //!
 //! **Master clock domains and raster geometry** (epic #651 decision D3: two
@@ -189,7 +189,7 @@
 //!
 //! # Behaviour and quirks
 //!
-//! ## 1. 5A22 bus timing and `MEMSEL` (`$420D`) FastROM
+//! ## 1. 5A22 bus timing and `MEMSEL` (`$420D`) `FastROM`
 //!
 //! 1. **Internal cycles (`VDA = 0, VPA = 0`):** Every internal CPU cycle
 //!    always takes exactly **`6` master clocks** (`~3.58 MHz` NTSC),
@@ -204,6 +204,7 @@
 //!      plus `$80–$BF:$8000–$FFFF` and `$C0–$FF:$0000–$FFFF` when `MEMSEL.0 = 0`.
 //!    - **`12` clocks (Extra-slow):** `$00–$3F,$80–$BF:$4000–$41FF` (joypad
 //!      serial I/O region).
+//!
 //!    (`official` \[7], `consensus` \[1]\[2]\[3] `SnesMemoryManager.cpp:89–128`,
 //!    `ares/sfc/cpu/memory.cpp:29–41`.)
 //! 3. **Intra-cycle read/write strobe split:** On a CPU **read** of speed `S`
@@ -259,6 +260,7 @@
 //!    - **End sync:** wait `2..=cpu_speed` master clocks
 //!      (`cpu_speed - (total_dma_clocks % cpu_speed)`) to re-align to the
 //!      paused CPU cycle's speed (`6`, `8`, or `12`) before resuming the CPU.
+//!
 //!    (`official` \[7], `consensus` \[1]\[2]\[3].)
 //! 2. **Channel priority:** Active channels execute strictly in ascending
 //!    order **`0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7`** (`official` \[7],
@@ -381,6 +383,7 @@
 //!           `SnesDmaController.cpp:271–278`, `ares/sfc/cpu/dma.cpp:154–159`,
 //!           [U-1507]).
 //!         - Otherwise reads **2 bytes (`16` clocks)** into `DASxL` then `DASxH`.
+//!
 //!         If `NTRLx == 0`, sets `HdmaFinished = true` (does NOT clear
 //!         `$420C` bit, so the channel restarts automatically next frame).
 //!         Sets `DoTransfer = true`.
@@ -432,7 +435,7 @@
 //!    but introduced a silicon flaw where if an HDMA channel recently wrote to
 //!    B-bus address `$00` (`BBADx = $00`, i.e. `$2100` `INIDISP`), a
 //!    subsequent CPU-initiated general-purpose DMA can silently **fail** (0
-//!    bytes transferred and `DASx` left unchanged) (`hw-measured` SNESdev /
+//!    bytes transferred and `DASx` left unchanged) (`hw-measured` `SNESdev` /
 //!    undisbeliever hardware testing \[9]\[11], [U-1505]).
 //!    - Standard software workaround: use a 2-register write-once HDMA
 //!      (`DMAPx = $01`) targeting `BBADx = $FF` (writing a dummy byte to
@@ -443,7 +446,7 @@
 //!    `RDNMI` version `2`):** Both resolved the `S-CPU-A` `BBADx = $00`
 //!    post-HDMA DMA failure while continuing to report version `2` in
 //!    `$4210[3:0]` (`hw-measured` \[9]\[11]).
-//! 4. **Provisional TopEmu contract:** Default board rows use `CpuStepping::SCpuB`
+//! 4. **Provisional `TopEmu` contract:** Default board rows use `CpuStepping::SCpuB`
 //!    (version `2`, bug-free), while exposing [`CpuStepping`] so Rev 1 timing
 //!    (`H=530` refresh, Rev 1 HDMA init phase, `RDNMI` version `1`) is
 //!    modelled cleanly and future guest-fault detectors (#967) or silicon
@@ -516,8 +519,8 @@
 //!   - At `hClock = 2`: `_hCounter` increments (reaching `339` on standard
 //!     lines). If `scanline == nmiScanline`, `_nmiFlag = true`; if
 //!     `scanline == 0`, `_nmiFlag = false` and `_vCounter = 0` (PPU cleared
-//!     VBlank at `H = 0`, sampled at `H = 2`).
-//!   - At `hClock = 6`: PPU cleared HBlank at `H = 4`, sampled at `H = 6`,
+//!     `VBlank` at `H = 0`, sampled at `H = 2`).
+//!   - At `hClock = 6`: PPU cleared `HBlank` at `H = 4`, sampled at `H = 6`,
 //!     resetting `_hCounter = 0` and incrementing `_vCounter` (when
 //!     `scanline > 0`). If `NMITIMEN.7 == 1 && scanline == nmiScanline`,
 //!     triggers CPU NMI (`SetNmiFlag(1)`).
@@ -530,7 +533,7 @@
 //!
 //! ### 5.2 NMI enable (`$4200.7`) and `RDNMI` (`$4210`)
 //!
-//! 1. **Flag set & automatic clear:** `RDNMI.7` (`_nmiFlag`) rises at VBlank
+//! 1. **Flag set & automatic clear:** `RDNMI.7` (`_nmiFlag`) rises at `VBlank`
 //!    start (`scanline == vdisp`, `hClock = 2`) and clears automatically at
 //!    frame start (`scanline == 0`, `hClock = 2`) (`consensus` \[1]\[2]\[3]).
 //! 2. **4-clock read-clear hold window:** Reading `$4210` returns
@@ -540,7 +543,7 @@
 //!    bit 7 = `1` AND leaves `_nmiFlag` set (required by *Terranigma*;
 //!    `consensus` \[1]\[2]\[3] `InternalRegisters.cpp:211–221`,
 //!    `ares/sfc/cpu/irq.cpp:54–59`).
-//! 3. **NMI trigger on VBlank vs mid-VBlank re-enable:**
+//! 3. **NMI trigger on `VBlank` vs mid-VBlank re-enable:**
 //!    - If `NMITIMEN.7 == 1` at `hClock = 6` on the NMI scanline, an NMI is
 //!      signalled to the 65C816 (`4`-clock delay after `_nmiFlag` rises at
 //!      `H = 2`; [U-1509]).
@@ -560,6 +563,7 @@
 //!    - `10`: V-IRQ — matches once per frame when `_vCounter == VTIME` (at
 //!      `hClock = 2`/`6`).
 //!    - `11`: HV-IRQ — matches when `_vCounter == VTIME && _hCounter == HTIME`.
+//!
 //!    (`official` \[7], `consensus` \[1]\[2]\[3].)
 //! 2. **Edge detection and 8-clock (12-clock at `HTIME = 0`) pipeline delay:**
 //!    The comparator is **rising-edge triggered** on the combined match level
@@ -589,7 +593,7 @@
 //!    - Bit 7 (`VBLANK`): `1` when `scanline >= vdisp` (`225..=261` NTSC,
 //!      `240..=261` overscan), else `0` (`consensus` \[1]\[2]\[3]).
 //!    - Bit 6 (`HBLANK`): `0` during active horizontal display, `1` during
-//!      HBlank. **Minor boundary divergence (`U-1511`):** Mesen2 clears bit 6
+//!      `HBlank`. **Minor boundary divergence (`U-1511`):** Mesen2 clears bit 6
 //!      for `hClock in 4..=1096` (dots `1..=274`, `InternalRegisters.cpp:240`),
 //!      whereas `ares` sets bit 6 for `hClock <= 2 || hClock >= 1096`
 //!      (`io.cpp:36`). Provisional contract: Mesen2 (`hClock < 4 || hClock > 1096`).
@@ -602,7 +606,7 @@
 //!    hardware tests \[9] and `rgalland` schematics \[8]; subtle phase offset
 //!    in [U-1510]):
 //!    - **Start alignment (Mesen2 contract, `InternalRegisters.cpp:54–144`):**
-//!      On VBlank entry (`scanline == vdisp`), computes `range_start =
+//!      On `VBlank` entry (`scanline == vdisp`), computes `range_start =
 //!      vblank_start_clock + 130` (dot `32.5`), rounds up to the next
 //!      multiple of `256` master clocks, and sets `step 0` at `128` clocks
 //!      before that boundary (`autoReadClockStart`).
@@ -627,7 +631,7 @@
 //!        `Port2.1 -> JOY4.0`. At step `34`, clears `HVBJOY.0 = 0`.
 //! 3. **Interaction with manual `$4016/$4017` reads and writes:**
 //!    - **Wired-OR strobe (`$4016.0`):** Because `OUT0 = cpu_latch | auto_strobe`,
-//!      if software leaves `$4016.0 = 1` across VBlank, controllers remain
+//!      if software leaves `$4016.0 = 1` across `VBlank`, controllers remain
 //!      continuously latched and auto-joypad shifts button 0 (`B`) into all
 //!      16 bits of `$4218–$421F` (`consensus` \[1]\[2]\[9]).
 //!    - **Manual `$4016` / `$4017` read during `HVBJOY.0 == 1`:** Each CPU
@@ -670,6 +674,7 @@
 //!    - `$4211` (`TIMEUP`): bit `7` = IRQ flag; bits `6..0` = `MDR[6:0]`.
 //!    - `$4212` (`HVBJOY`): bits `7..6` = VBlank/HBlank; bits `5..1` =
 //!      `MDR[5:1]`; bit `0` = auto-joypad busy.
+//!
 //!    (`consensus` \[1]\[2]\[3].)
 //! 4. **DMA updates `MDR`:** Every byte transferred by GPDMA or HDMA updates
 //!    `MDR` (`consensus` \[1]\[2] `SnesMemoryManager.cpp:270,324`,
@@ -709,7 +714,7 @@
 //! and `186`-clock startup delay; hardware randomness and exact startup cycle
 //! breakdown tracked in [U-1512].)
 //!
-//! ### 8.2 Deterministic seeded policy for TopEmu (`top-core` determinism rule)
+//! ### 8.2 Deterministic seeded policy for `TopEmu` (`top-core` determinism rule)
 //!
 //! Per `AGENTS.md` and `CLEAN-ROOM.md`, `top-core` must NEVER read wall-clock
 //! time, OS randomness, or thread timing. All hardware-undefined cold power-on
@@ -726,7 +731,7 @@
 //! 2. **`PowerOnPolicy::Seeded(u64)` (deterministic stress / uninitialized-RAM
 //!    testing):** Derives all hardware-random cold power-on bytes (128 KiB
 //!    S-WRAM plus the undefined register fields marked `*` above) from a pure
-//!    integer SplitMix64 stream seeded exclusively by the caller-supplied `u64`
+//!    integer `SplitMix64` stream seeded exclusively by the caller-supplied `u64`
 //!    (never host entropy). Guaranteed-initialized hardware registers (`$4200`,
 //!    `$420B–$420D`, `$43x0–$43xB = $FF`, `E=1, M=1, X=1, I=1, D=0, K=0,
 //!    DBR=0, D=0, SH=$01`) always keep their hardware power-on values. The
@@ -822,7 +827,7 @@
 //! - [U-1508] — 5A22 multiply/divide ALU clocking during DMA/refresh and write-on-last-cycle behaviour.
 //! - [U-1509] — 5A22 H/V IRQ `HTIME=0` extra delay, 8-clock IRQ / 4-clock NMI gate path, and `V=0,H=339` double-trigger.
 //! - [U-1510] — 5A22 auto-joypad start phase alignment and mid-poll `$4016/$4017`/`$4200.0` races.
-//! - [U-1511] — 5A22 `HVBJOY` (`$4212.6`) HBlank exact edge and PAL 1,368-clock interlaced scanline dot stretch.
+//! - [U-1511] — 5A22 `HVBJOY` (`$4212.6`) `HBlank` exact edge and PAL 1,368-clock interlaced scanline dot stretch.
 //! - [U-1512] — 5A22 internal-register MDR isolation bounds, cold power-on state, and exact 186-clock reset startup sequence.
 //!
 //! # References
@@ -862,7 +867,7 @@
 //!    hardware notes on auto-joypad timing and the S-CPU-A `INIDISP`
 //!    (`BBADx = $00`) post-HDMA DMA failure bug.
 //! 10. Western Design Center (WDC), *W65C816S Datasheet* (bus/pin timing).
-//! 11. SNESdev Wiki (NESdev), [Timing](https://snes.nesdev.org/wiki/Timing),
+//! 11. `SNESdev` Wiki (`NESdev`), [Timing](https://snes.nesdev.org/wiki/Timing),
 //!     [DMA registers](https://snes.nesdev.org/wiki/DMA_registers),
 //!     [Interrupts](https://snes.nesdev.org/wiki/Interrupts),
 //!     [Controller reading](https://snes.nesdev.org/wiki/Controller_reading),
@@ -905,7 +910,7 @@ pub enum CpuStepping {
     SCpuRev1 = 0,
     /// Early Rev 2 `S-CPU-A` (`5A22-02`, `RDNMI` version `2`, `INIDISP` HDMA/DMA erratum).
     SCpuA = 1,
-    /// Revised Rev 2 `S-CPU-B` (`5A22-02`, `RDNMI` version `2`, default TopEmu baseline).
+    /// Revised Rev 2 `S-CPU-B` (`5A22-02`, `RDNMI` version `2`, default `TopEmu` baseline).
     SCpuB = 2,
     /// Integrated 1-CHIP `S-CPUN A` (`RF5A122`, `RDNMI` version `2`).
     SCpunA = 3,
@@ -918,7 +923,7 @@ pub enum PowerOnPolicy {
     /// Zero-filled 128 KiB S-WRAM and canonical power-on registers (default /
     /// Mesen2 differential-oracle baseline).
     Zeroed,
-    /// Deterministic SplitMix64 initialization of hardware-undefined S-WRAM
+    /// Deterministic `SplitMix64` initialization of hardware-undefined S-WRAM
     /// and register fields from an explicit caller-supplied seed.
     Seeded(u64),
 }
@@ -929,7 +934,7 @@ pub enum PowerOnPolicy {
 pub enum BusSpeed {
     /// Fast access or internal CPU cycle (`6` master clocks, ~3.58 MHz NTSC).
     Fast = 6,
-    /// Slow access (WRAM, SlowROM, expansion; `8` master clocks, ~2.68 MHz NTSC).
+    /// Slow access (WRAM, `SlowROM`, expansion; `8` master clocks, ~2.68 MHz NTSC).
     Slow = 8,
     /// Extra-slow joypad I/O window (`$4000–$41FF`; `12` master clocks, ~1.79 MHz NTSC).
     ExtraSlow = 12,

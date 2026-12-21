@@ -74,8 +74,8 @@ impl Cpu {
         let bit = byte & mask != 0;
         let carry = self.flag(C);
         let flag = match op {
-            Bit::Or(invert) => carry | (bit ^ invert),
-            Bit::And(invert) => carry & (bit ^ invert),
+            Bit::Or(invert) => carry || (bit ^ invert),
+            Bit::And(invert) => carry && (bit ^ invert),
             Bit::Xor => carry ^ bit,
             Bit::Load => bit,
             Bit::Store => return (byte & !mask) | if carry { mask } else { 0 },

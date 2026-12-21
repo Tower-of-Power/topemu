@@ -166,8 +166,29 @@ fn direct_page_low_penalty_and_wrap() {
                 (0x2023, 0x57),
             ],
         );
-        assert_eq!(trace[5].addr, if e { 0x1200 } else { 0x1300 });
-        assert_eq!(r.a, if e { 0x9946 } else { 0x9957 });
+        assert_eq!(trace[5].addr, 0x1300);
+        assert_eq!(r.a, 0x9957);
+
+        let regs_aligned = Registers {
+            d: 0x1200,
+            x: 1,
+            a: 0x9900,
+            p: M | X,
+            ..seed(e)
+        };
+        let (r_aligned, trace_aligned) = execute(
+            regs_aligned,
+            &[0xa1, 0xfe],
+            &[
+                (0x12ff, 0x23),
+                (0x1200, 0x10),
+                (0x1300, 0x20),
+                (0x1023, 0x46),
+                (0x2023, 0x57),
+            ],
+        );
+        assert_eq!(trace_aligned[4].addr, if e { 0x1200 } else { 0x1300 });
+        assert_eq!(r_aligned.a, if e { 0x9946 } else { 0x9957 });
     }
     let regs = Registers {
         d: 0x1200,

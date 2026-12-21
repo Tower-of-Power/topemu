@@ -1186,7 +1186,7 @@ impl System<Snes> {
         self.machine.sys.st018.is_some()
     }
 
-    /// ARMv3 register and processor status snapshot.
+    /// `ARMv3` register and processor status snapshot.
     #[must_use]
     pub fn snes_st018_registers(&self) -> Option<super::St018Registers> {
         self.machine.sys.state.st018.as_ref().map(|s| s.arm)
@@ -1227,7 +1227,7 @@ impl System<Snes> {
         u8::try_from(value).ok()
     }
 
-    /// Decode one aligned ST018 ARMv3 instruction.
+    /// Decode one aligned ST018 `ARMv3` instruction.
     #[must_use]
     pub fn snes_st018_disassemble(&self, address: u32) -> Option<super::St018Instruction> {
         if address & 3 != 0 {
@@ -1242,7 +1242,7 @@ impl System<Snes> {
         Some(super::St018Instruction { opcode, address })
     }
 
-    /// Decode four little-endian bytes as an ST018 ARMv3 instruction.
+    /// Decode four little-endian bytes as an ST018 `ARMv3` instruction.
     #[must_use]
     pub fn snes_st018_disassemble_bytes(
         &self,
@@ -1585,7 +1585,11 @@ impl System<Snes> {
     /// Active oscillator mapping for the mounted Super Game Boy, if present.
     #[must_use]
     pub fn snes_sgb_clock(&self) -> Option<SgbClock> {
-        self.machine.sys.sgb.as_ref().map(|sgb| sgb.clock())
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(super::chips::sgb::SgbCartridge::clock)
     }
 
     /// Exclusive cut of the embedded Game Boy in the GB reference domain (`2^24 Hz`).

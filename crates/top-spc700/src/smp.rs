@@ -144,20 +144,22 @@ impl Default for SmpState {
 impl SmpState {
     #[must_use]
     pub fn next_timing(&self) -> Timing {
-        let access = self.cpu.request();
+        self.timing(self.cpu.request())
+    }
+
+    pub(crate) fn timing(&self, access: Option<Access>) -> Timing {
         let internal = match access {
             Some(Access::Read(address)) => {
                 self.ipl_enabled && address >= IPL_BASE || is_io(address)
             }
             Some(Access::Write(address, _)) => is_io(address),
-            Some(Access::Internal) => true,
             None if self.cpu.halted() == Some(Halt::Stop) => {
                 return Timing {
                     input_clocks: 2,
                     timer_clocks: 0,
                 };
             }
-            None => true,
+            Some(Access::Internal) | None => true,
         };
         let code = if internal {
             self.test >> 6
@@ -430,6 +432,11 @@ impl<R: Aram> Smp<R> {
         self.state.next_timing()
     }
 
+    #[cfg(test)]
+    pub(crate) fn timing(&self, access: Option<Access>) -> Timing {
+        self.state.timing(access)
+    }
+
     /// Complete the bus phase after the board has applied the due DSP and
     /// timer work. A separately sampled input port byte may be supplied.
     #[must_use]
@@ -545,7 +552,7 @@ impl<R: Aram> Smp<R> {
             0xf1 => self.write_control(value),
             0xf2 => self.state.dsp_address = value,
             0xf3 if self.state.dsp_address < 0x80 => {
-                dsp.write_register(self.state.dsp_address, value)
+                dsp.write_register(self.state.dsp_address, value);
             }
             0xf4..=0xf7 => self.state.smp_to_cpu[usize::from(address - 0xf4)] = value,
             0xf8..=0xf9 => self.state.aux[usize::from(address - 0xf8)] = value,

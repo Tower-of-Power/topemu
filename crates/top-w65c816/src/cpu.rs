@@ -88,7 +88,7 @@ impl Transfer {
         };
         CycleProposal {
             kind: self.kind,
-            addr: if matches!(self.kind, CycleKind::Internal) {
+            addr: if matches!(self.kind, CycleKind::Internal) && !self.program_dummy {
                 last_address
             } else {
                 self.addr
@@ -249,6 +249,17 @@ impl Cpu {
         self.reset_pending
     }
 
+    /// Registers supplying the external `E`, `M`, and `X` pins for `proposal`.
+    /// Real W65C816S silicon holds pre-instruction `M`/`X` across all 7 cycles
+    /// of `RTI` even after cycle 4 loads `P`.
+    pub(crate) const fn proposal_regs(&self) -> Registers {
+        if matches!(self.stage, Stage::Pull) && matches!(self.op, Op::Rti) {
+            self.checkpoint
+        } else {
+            self.regs
+        }
+    }
+
     /// Replace architectural registers at an instruction start (`Stage::Boundary`
     /// or pre-strobe `Stage::Opcode`). When a fetch proposal was already queued,
     /// returns the updated proposal so the hosting board stays consistent.
@@ -298,7 +309,7 @@ impl Cpu {
         if self.stage == Stage::Implied && self.sample_interrupt().is_some() {
             transfer = Self::dummy_program(self.program_address());
         }
-        let proposal = transfer.proposal(self.regs, self.last_address);
+        let proposal = transfer.proposal(self.proposal_regs(), self.last_address);
         self.proposal = Some(proposal);
         Some(proposal)
     }
@@ -480,6 +491,13 @@ impl Cpu {
 
     pub(crate) fn idle(&mut self) {
         self.enqueue(Transfer::IDLE);
+    }
+
+    pub(crate) fn idle_at(&mut self, addr: u32) {
+        self.enqueue(Transfer {
+            program_dummy: true,
+            ..Transfer::new(CycleKind::Internal, addr & ADDRESS_MASK, Effect::None)
+        });
     }
 
     pub(crate) fn dummy_program(addr: u32) -> Transfer {

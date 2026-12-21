@@ -454,5 +454,5 @@ fn dr_sr_handshake_and_pod_roundtrip() {
     bad = core;
     bad.sr |= 0x0004;
     assert!(!bad.valid(Variant::Upd7725));
-    assert!(Core::WIRE_LEN > 0);
+    const { assert!(Core::WIRE_LEN > 0) };
 }

@@ -29,7 +29,7 @@ pub struct SourceLocation<'a> {
 
 /// Source file metadata collected by an importer before committing to a map.
 #[derive(Clone, Debug)]
-pub(super) struct RawSourceFile {
+pub(crate) struct RawSourceFile {
     pub path: String,
     pub comp_dir: Option<String>,
     pub crc32: Option<u32>,
@@ -39,7 +39,7 @@ pub(super) struct RawSourceFile {
 
 /// Source-line span collected by an importer before committing to a map.
 #[derive(Clone, Debug)]
-pub(super) struct RawSourceRow {
+pub(crate) struct RawSourceRow {
     pub file: String,
     pub comp_dir: Option<String>,
     pub line: u32,

@@ -737,7 +737,7 @@ impl PpuCore {
             0x2104 => self.write_oam(*raster, ram, value),
             0x2105 => self.bgmode = value,
             0x2106 => {
-                let was_off = self.mosaic & 0x0f == 0;
+                let was_off = self.mosaic.trailing_zeros() >= 4;
                 self.mosaic = value;
                 if was_off && (value & 0x0f != 0) {
                     if raster.is_visible_line() {

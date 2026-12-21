@@ -86,6 +86,7 @@ impl Flags {
         self.0 = bits;
     }
 
+    #[allow(clippy::fn_params_excessive_bools)] // Four architectural status flags (V, C, Z, N).
     pub const fn set_all(&mut self, v: bool, c: bool, z: bool, n: bool) {
         let mut bits = 0u8;
         if v {
@@ -171,7 +172,8 @@ pub const fn sub(minuend: u32, subtrahend: u32, flags: &mut Flags) -> u32 {
 /// (`cx4.rs` note 2). Does not alter flags.
 #[must_use]
 pub const fn multiply_signed_24(lhs: u32, rhs: u32) -> (u32, u32) {
-    let product = i64::from(sign_extend_24(lhs)) * i64::from(sign_extend_24(rhs));
+    #[allow(clippy::cast_lossless)]
+    let product = (sign_extend_24(lhs) as i64) * (sign_extend_24(rhs) as i64);
     let bytes = product.to_le_bytes();
     let lo = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0]);
     let hi = u32::from_le_bytes([bytes[3], bytes[4], bytes[5], 0]);

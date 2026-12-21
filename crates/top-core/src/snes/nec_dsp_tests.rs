@@ -603,6 +603,7 @@ fn clock_budget_cuts_save_restore_and_reset_fixture() {
 
 #[test]
 #[allow(clippy::too_many_lines)] // Exercises all 7 encodings, typed rejections, and DSP-1/1A/1B identity rules.
+#[allow(clippy::similar_names)]
 fn firmware_admission_all_encodings_and_rejections_fixture() {
     // Verify all 14 canonical inventory roles are registered and DSP-1A aliases DSP-1.
     assert_eq!(CANONICAL_NEC_PAIRS.len(), 7);

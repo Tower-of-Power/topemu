@@ -32,7 +32,7 @@
 //! Hifumi Kudan Shougi: Shingiryuu* under two romanizations ("Katou
 //! Ichi-Ni-San" and "Katou Hifumi"). MAME 0.289's `hash/snes.xml` also
 //! contains 34 `lorom_sa1` parent entries, but via two offsetting catalog
-//! errors: `pga` (*PGA Tour Golf*, a 1992 plain LoROM title) is misclassified
+//! errors: `pga` (*PGA Tour Golf*, a 1992 plain `LoROM` title) is misclassified
 //! as `lorom_sa1`, whereas `pslotmp` (*Pachi-Slot Monogatari - PAL Kougyou
 //! Special*, a confirmed SA-1 title) is misclassified as plain `lorom`
 //! \[5]\[8] (see U-1575 and U-3008).
@@ -665,12 +665,12 @@
 //!
 //! # References
 //!
-//! 1. TopEmu, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
+//! 1. `TopEmu`, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
 //!    (decisions D1–D12 and architecture rules),
 //!    [S-SNES-CART #859](https://github.com/Tower-of-Power/topemu/issues/859)
 //!    (`crates/top-cart/src/snes/mod.rs`, `crates/top-core/src/snes/cart.rs`),
 //!    and [S-SNES-SA1 #904](https://github.com/Tower-of-Power/topemu/issues/904).
-//! 2. SourMesen, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
+//! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
 //!    Under `Core/SNES/Coprocessors/SA1/`:
 //!    `Sa1.h:15–103`, `Sa1Types.h:5–110`, `Sa1.cpp:21–1024`,
@@ -703,13 +703,13 @@
 //!    Accelerator chip architecture, register descriptions `$2200–$230E`,
 //!    arithmetic timings, DMA/character conversion, and memory maps).
 //! 7. Martin Korth (nocash), [Fullsnes — SNES Cart SA-1](https://problemkaputt.de/fullsnes.htm);
-//!    SNESdev Wiki, [SA-1 Pinout and Hardware Notes](https://snes.nesdev.org/);
-//!    SNESlab, SA-1 register notes (`$2200–$230E`).
+//!    `SNESdev` Wiki, [SA-1 Pinout and Hardware Notes](https://snes.nesdev.org/);
+//!    `SNESlab`, SA-1 register notes (`$2200–$230E`).
 //! 8. Snes Central, [PCB Listing (`SHVC-1L*`)](https://snescentral.com/pcblisting.php)
 //!    and SA-1 cartridge board photographs.
 //! 9. Snes9x (black-box reference only per D1; compatibility tweaks such as
 //!    idle-loop shutdown skips are excluded from the contract).
-//! 10. TopEmu architecture documents:
+//! 10. `TopEmu` architecture documents:
 //!     `docs/adr/0002-timebase-and-scheduling.md`,
 //!     `docs/adr/0003-state-model.md`,
 //!     `docs/adr/0008-effect-lookahead.md`,
@@ -1405,8 +1405,8 @@ impl Sa1Scalars {
                 self.v = 0;
             }
         }
-        let h_match = self.h == self.word(0x2212) & 511;
-        let v_match = self.v == self.word(0x2214) & 511;
+        let h_match = self.h == (self.word(0x2212) & 511);
+        let v_match = self.v == (self.word(0x2214) & 511);
         if match mode & 3 {
             1 => h_match,
             2 => v_match && self.h == 0,
@@ -1485,10 +1485,9 @@ impl Sa1Scalars {
         }
         if self.dma_clocks == 0 {
             self.dma_clocks = match (path, self.host_bus) {
-                (0, IRAM) => 3,
+                (0 | 1 | 6, IRAM) => 3,
                 (0, ROM) | (1 | 6 | 4, PRIVATE | ROM) | (4, IRAM) => 2,
                 (1 | 6 | 4, BWRAM) => 4,
-                (1 | 6, IRAM) => 3,
                 _ => 1,
             };
         }
@@ -1619,6 +1618,7 @@ impl Sa1Scalars {
         if !(pins.valid_address() || pins.is_write()) {
             return 1;
         }
+        #[allow(clippy::match_same_arms)]
         match (self.target(pins.addr).class(), self.host_bus) {
             (ROM, ROM) => 2,
             (IRAM, IRAM) => 2 + u8::from(self.host_fast),
@@ -1644,9 +1644,9 @@ impl Sa1Scalars {
             pins.data
         } else if pins.valid_address() {
             match (pins.vector_pull(), pins.addr, target) {
-                (true, 0xffea..=0xffeb, _) => self.reg(0x2205 + offset(pins.addr) - 0xffea),
-                (true, 0xffee..=0xffef, _) => self.reg(0x2207 + offset(pins.addr) - 0xffee),
-                (true, 0xfffc..=0xfffd, _) => self.reg(0x2203 + offset(pins.addr) - 0xfffc),
+                (true, 0xffea..=0xffeb, _) => self.reg(0x2205 + (offset(pins.addr) - 0xffea)),
+                (true, 0xffee..=0xffef, _) => self.reg(0x2207 + (offset(pins.addr) - 0xffee)),
+                (true, 0xfffc..=0xfffd, _) => self.reg(0x2203 + (offset(pins.addr) - 0xfffc)),
                 (_, _, Target::Register(reg)) => self.read_reg(cart, iram, reg),
                 _ => self.read_memory(cart, iram, pins.addr, target, self.mdr),
             }

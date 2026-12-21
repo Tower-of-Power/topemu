@@ -22,11 +22,14 @@ use super::SnesSession;
 pub(super) struct Tools {
     pub(super) audio: AudioTools,
     pub(super) events: Option<Box<SnesEventsLog>>,
+    pub(super) next_rule: u64,
+    pub(super) field_step: Option<RuleId>,
 }
 
 impl Tools {
     pub(super) fn clear_timeline(&mut self) {
         self.audio.clear_capture();
+        self.field_step = None;
         if let Some(events) = &mut self.events {
             events.clear();
         }
@@ -182,6 +185,17 @@ impl Probe for SnesSession {
         Ok(())
     }
 
+    fn write(
+        &mut self,
+        _space: AddressSpace,
+        _address: u64,
+        _lanes: u8,
+        _value: u64,
+        _at: Time,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn pause(&mut self) -> Result<Time, DebugError> {
         Ok(self.cut())
     }
@@ -190,12 +204,26 @@ impl Probe for SnesSession {
         Err(DebugError::Unsupported)
     }
 
-    fn clear_rule(&mut self, _id: RuleId) -> Result<(), DebugError> {
-        Err(DebugError::Unsupported)
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        if self.hardware.field_step == Some(id) {
+            self.hardware.field_step = None;
+            Ok(())
+        } else {
+            Err(DebugError::UnknownRule)
+        }
     }
 
-    fn step(&mut self, _unit: StepUnit) -> Result<RuleId, DebugError> {
-        Err(DebugError::Unsupported)
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        if self.claim.is_some() {
+            return Err(DebugError::Refused);
+        }
+        if unit != StepUnit::Field {
+            return Err(DebugError::Unsupported);
+        }
+        self.hardware.next_rule = self.hardware.next_rule.wrapping_add(1);
+        let id = self.hardware.next_rule;
+        self.hardware.field_step = Some(id);
+        Ok(id)
     }
 
     fn last_writer(&self, _space: AddressSpace, _offset: u64) -> Result<LastWriter, DebugError> {

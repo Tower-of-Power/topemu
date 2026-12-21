@@ -151,6 +151,7 @@ impl SnesDebugSession {
         self.edit_memory_with_origin(space, address, bytes, MutationOrigin::GdbWrite)
     }
 
+    #[allow(clippy::similar_names)]
     pub(super) fn poke_registers_with_origin(
         &mut self,
         pokes: &[RegisterPoke],

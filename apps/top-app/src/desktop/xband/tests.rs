@@ -437,7 +437,7 @@ fn restart_from_settings(
     app.xband_prompt
         .as_mut()
         .unwrap()
-        .select(Source::file(other), false);
+        .select(&Source::file(other), false);
     assert_eq!(app.game.as_ref().unwrap().id, first);
     render.capture(app, "restart-with-game.png");
     let answer = render.key(app, Key::Enter).unwrap();

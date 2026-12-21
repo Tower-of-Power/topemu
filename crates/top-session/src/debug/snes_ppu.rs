@@ -205,6 +205,7 @@ fn snapshot_oam(system: &System<Snes>) -> (SnesPpuOamEval, Box<[SnesPpuSprite; 1
 /// Supports Modes 0–6 (8×8, 16×8, 16×16 tiles; 32×32, 64×32, 32×64, 64×64 layouts)
 /// and Mode 7 (`128×128` tiles = `1024×1024` pixels). Color 0 is transparent.
 #[must_use]
+#[allow(clippy::similar_names)]
 pub fn render_tilemap_rgba(view: &SnesPpuView, bg: usize) -> Option<SnesPpuRgbaImage> {
     let layer = *view.bg.get(bg)?;
     if matches!(

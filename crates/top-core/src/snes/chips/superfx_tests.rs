@@ -78,6 +78,7 @@ fn revision_maps_conflicts_irq_and_warm_reset() {
         assert!(blocks.contains(&(14, MemClass::Volatile)));
         assert!(blocks.contains(&(2, MemClass::Volatile)));
         write(&mut sys, 0x70_0123, 0x55);
+        write(&mut sys, 0x7e_0000, 0xaa);
         let mirror = sys.snes_peek(0x00_6123);
         assert_eq!(mirror == Some(0x55), revision != GsuRevision::MarioChip1);
         run(&mut sys, 245, &mut ());

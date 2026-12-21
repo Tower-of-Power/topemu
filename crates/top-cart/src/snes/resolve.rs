@@ -655,10 +655,10 @@ fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError
                 ));
             }
             let bytes = 1024usize << usize::from(winner.sram_exp);
-            if winner.cart_type != 0x01 {
-                Ok(SramKind::Battery(bytes))
-            } else {
+            if winner.cart_type == 0x01 {
                 Ok(SramKind::Volatile(bytes))
+            } else {
+                Ok(SramKind::Battery(bytes))
             }
         }
         _ => Err(SnesResolveError::UnsupportedMapper(
@@ -869,16 +869,8 @@ pub fn inspect_copier_prefix(
 
 const fn fig_hirom_hint(b3: u8, b4: u8, b5: u8) -> Option<bool> {
     match (b3, b4, b5) {
-        (0x00, 0x77, 0x83)
-        | (0x00, 0x00, 0x80)
-        | (0x00, 0x00, 0x00)
-        | (0x00, 0x47, 0x83)
-        | (0x00, 0x11, 0x02) => Some(false),
-        (0x80, 0x77, 0x83)
-        | (0x80, 0xDD, 0x82)
-        | (0x80, 0xDD, 0x02)
-        | (0x80, 0xF7, 0x83)
-        | (0x80, 0xFD, 0x82) => Some(true),
+        (0x00, 0x77 | 0x47, 0x83) | (0x00, 0x00, 0x80 | 0x00) | (0x00, 0x11, 0x02) => Some(false),
+        (0x80, 0x77 | 0xF7, 0x83) | (0x80, 0xDD | 0xFD, 0x82) | (0x80, 0xDD, 0x02) => Some(true),
         _ => None,
     }
 }
@@ -1081,7 +1073,7 @@ fn resolve_envelope_interleave(
     }
 
     let mut diagnostics = Vec::with_capacity(order.len());
-    let mut winners: Vec<(Interleave, Vec<u8>)> = Vec::new();
+    let mut winners: Vec<(Interleave, Vec<u8>, bool)> = Vec::new();
     for interleave in order {
         let Ok(candidate) = deinterleave(payload, interleave) else {
             diagnostics.push(LayoutCandidateDiagnostic {
@@ -1092,18 +1084,24 @@ fn resolve_envelope_interleave(
             });
             continue;
         };
-        let valid = if let Some(mapper) = has_known_board(&candidate) {
-            interleave == Interleave::Linear || mapper.hirom_family()
+        let (valid, known_board) = if let Some(mapper) = has_known_board(&candidate) {
+            (
+                interleave == Interleave::Linear || mapper.hirom_family(),
+                true,
+            )
         } else {
             match resolve_header_fallback(&candidate) {
                 Ok((profile, header)) => {
                     if interleave == Interleave::Linear {
-                        true
+                        (true, false)
                     } else {
-                        profile.mapper.hirom_family() && header.valid_checksum()
+                        (
+                            profile.mapper.hirom_family() && header.valid_checksum(),
+                            false,
+                        )
                     }
                 }
-                Err(_) => false,
+                Err(_) => (false, false),
             }
         };
         if valid {
@@ -1113,7 +1111,7 @@ fn resolve_envelope_interleave(
                 admitted: true,
                 reason: "candidate passed board and header verification",
             });
-            winners.push((interleave, candidate));
+            winners.push((interleave, candidate, known_board));
         } else {
             diagnostics.push(LayoutCandidateDiagnostic {
                 copier,
@@ -1124,8 +1122,25 @@ fn resolve_envelope_interleave(
         }
     }
 
+    if winners.iter().any(|&(_, _, known)| known) {
+        winners.retain(|&(_, _, known)| known);
+    } else if copier == CopierHeaderKind::GameDoctorSf3
+        && payload.len() == 0x30_0000
+        && winners.len() == 2
+        && winners
+            .iter()
+            .any(|&(il, _, _)| il == Interleave::SplitHalves)
+        && winners
+            .iter()
+            .any(|&(il, _, _)| il == Interleave::GameDoctor24Mbit)
+    {
+        // Bank 0 upper 32 KiB and the permutation-invariant checksum agree under
+        // both layouts for 3 MiB HiROM; SF3 24 Mbit splits 16 Mbit + 8 Mbit.
+        winners.retain(|&(il, _, _)| il == Interleave::GameDoctor24Mbit);
+    }
+
     if winners.len() == 1
-        && let Some((interleave, prg)) = winners.pop()
+        && let Some((interleave, prg, _)) = winners.pop()
     {
         Ok(NormalizedLayout {
             prg,
