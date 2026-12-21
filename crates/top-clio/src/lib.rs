@@ -17,8 +17,10 @@
 //! Guide \[3], and cross-checked against pinned Opera libretro \[4] and MAME
 //! \[5] sources. Every table and behavioural contract is written in `TopEmu`'s
 //! own words without copying code, comments or emulator-private identifiers.
-//! Per `docs/process/CLEAN-ROOM.md`, **the research author of this
-//! specification will NOT implement `top-clio` or `top-dspp`**.
+//! Per `docs/process/CLEAN-ROOM.md`, **the Stage 1 researchers who authored
+//! and updated this specification (including the cold-boot POST `AUDIN`/
+//! `AUDOUT` and `WDOG` update) read pinned Opera, MAME, and vendor sources
+//! and will NOT implement `top-clio` or `top-dspp`**.
 //!
 //! # Overview
 //!
@@ -91,10 +93,10 @@
 //! 0x000C       VINT1          W       10:0 scanline target for VINT1 (R: see §3)
 //! 0x0010..1F   MULTICHIP      R/W     Green multi-chip; Anvil: 0x0010 DigVidEnc,
 //!                                     0x0014 SbusState (see U-1050)
-//! 0x0020       AUDIN          R/W     1 Enable, 0 Format (0=I2S, 1=FM); cleared on R
+//! 0x0020       AUDIN          R/W     1 Enable, 0 Format (0=I2S, 1=FM); reset to 0 on PON/ROD (not read-clear)
 //! 0x0024       AUDOUT         R/W     31 ENABLE, 30 LEFTHIGH, 29 POSHIGH,
 //!                                     19:16 BITCLKR ((b+1)*2), 15:8 WRDSTRT,
-//!                                     7:0 WRDREL ((r+1)*2); cleared on R
+//!                                     7:0 WRDREL ((r+1)*2); reset to 0 on PON/ROD (not read-clear)
 //! 0x0028       CSTATBITS      R/W     11:9 BIST, 6 DIPIRES (W0C), 5 CLRDIP (W),
 //!                                     4 SOFTRES (W), 3 WDOG counter==8 (R),
 //!                                     2 WDOG pin (R), 1 RODBIT (W0C), 0 PONBIT (W0C)
@@ -506,6 +508,15 @@
 //!       **44,100.000 Hz**). The `AUDWS` right-to-left transition drives DSPP
 //!       frame restart when `AUDLOCK = 1` (official \[1] §3.13.1 p. 73–74,
 //!       \[2] p. 22, \[3] §3-1-8 p. 3-5).
+//!     - **`AUDIN` (`0x0020`) and `AUDOUT` (`0x0024`) reset vs read semantics
+//!       (official + consensus):** The `(R)->go to 0` annotation in *Opera
+//!       Hardware Addresses* (\[2] pp. 22–23) denotes hardware real reset (`PON`
+//!       and `ROD`, defined in \[2] p. 5), **not** a CPU read side effect.
+//!       Both registers are plain 32-bit R/W latches cleared to `0` on `PON`/
+//!       `ROD`; CPU reads return the stored word with no side effects and
+//!       never clear `AUDIN`/`AUDOUT` or disturb DAC scheduling (official \[2]
+//!       pp. 5, 22–23; consensus: Opera \[4] `libopera/opera_clio.c:802,877` and
+//!       MAME \[5] `src/mame/misc/3do_clio.cpp:282–297`).
 //!     - `AUDIN` (`0x0020`) and EI FIFOs 13–14 (`0x03B4`/`0x03B8`) for an
 //!       external I2S/FM deserializer are explicitly marked **NOT IMPLEMENTED**
 //!       in production Opera silicon (official \[2] p. 29–30).
@@ -518,14 +529,51 @@
 //!     them unchanged; `PON` clears `RODBIT`/`DIPIRES`, `ROD` clears
 //!     `PONBIT`/`DIPIRES`). The watchdog circuit is inactive after `PON`, `ROD`,
 //!     or `SOFTRES` until the first write of low nibble `0xB` to `0x002C`,
-//!     which resets an internal vertical-clocked counter to `0`. While `< 8`,
-//!     CLIO discharges the external RC capacitor; at count `8` CLIO samples the
-//!     `WDOG` pin (if already high, no capacitor is fitted and the counter holds
-//!     at `8`, setting `CSTATBITS` bit 3); otherwise it advances to `9` and
-//!     issues a 4-tick `ROD` hard reset when the pin reaches high at count `10`
-//!     (0.25–3 s depending on external RC). Setting `ADBIO` bit 3 high as an
-//!     output charges the capacitor rapidly to force `ROD` within 25–200 ms
-//!     (official \[1] §6.1, §6.3 p. 110–115, \[2] p. 23, 26; `U-1050`).
+//!     which resets an internal vertical-clocked counter to `0` (writes with
+//!     other low nibbles are ignored; reads return `0`). While `< 8` (8 fields,
+//!     ~133 ms NTSC), CLIO holds the `WDOG` pin low to discharge the external
+//!     RC capacitor; at count `8` CLIO releases and samples the `WDOG` pin (if
+//!     already high, no capacitor is fitted and the counter holds at `8`,
+//!     setting `CSTATBITS` bit 3); otherwise it advances to `9` and **holds at
+//!     `9`** while the external RC network charges through its pull-up resistor,
+//!     then advances to `10` and issues a 4-tick `ROD` hard reset once the pin
+//!     reaches high (**0.25–3 s** normal charge window, ~4 s nominal on p. 112).
+//!     Driving `ADBIO` bit 3 high as an output (`adbio & 0x88 == 0x88`) charges
+//!     the capacitor rapidly to force `ROD` within **25–200 ms** (official \[1]
+//!     §6.1.1 p. 112, §6.3 pp. 115–116, \[2] pp. 23, 26; `U-1050`).
+//!     Neither Opera (`libopera/opera_clio.c:59,73,671–698,829–830`) nor MAME
+//!     (`src/mame/misc/3do_clio.cpp:333–340`) runs an automatic rollover timer
+//!     on `0x002C` writes.
+//!     - **Settled Stage 2 retail watchdog contract (`U-1050`):** Do **not**
+//!       advance straight from count `8 -> 9 -> 10` on consecutive fields
+//!       (which would trigger a premature `ROD` hard reset after only 10
+//!       fields ≈ 166 ms NTSC, shorter than both the official 0.25–3 s RC
+//!       window and the stock BIOS's ~600 ms cold-boot XBUS startup wait).
+//!       Instead, model the vertical-clocked counter with a deterministic
+//!       implementation dwell modelling the external analog RC charge period
+//!       inside state `9` (this is an emulator model of the analog RC charge,
+//!       not a 189-step silicon counter):
+//!       - Counts `0..=7` (8 fields after a `0x0B` tickle): discharge phase
+//!         (`CSTATBITS` bit 3 = `0`, bit 2 = `0`).
+//!       - Count `8`: capacitor-check boundary (`CSTATBITS` bit 3 = `1`,
+//!         bit 2 = `0` on retail capacitor-fitted boards).
+//!       - Normal RC charge-hold dwell (`9..=188`, 180 vertical fields after
+//!         count `8`, giving `WDOG_EXPIRY = 189` fields ≈ **3.15 s** NTSC /
+//!         3.78 s PAL total from the last `0x0B` tickle, fitting in a single
+//!         `u8` field): `CSTATBITS` bit 3 = `0`, bit 2 = `0` while charging;
+//!         on reaching expiry (`189`), `CSTATBITS` bit 2 reads `1` and CLIO
+//!         asserts a `ROD` hard reset.
+//!       - Forced watchdog (`ADBIO` bit 3 driven high as output,
+//!         `adbio & 0x88 == 0x88`): `CSTATBITS` bit 2 reflects the high pin
+//!         (`1`), and while the watchdog is armed, the next vertical field
+//!         tick (~16.7 ms NTSC / 20 ms PAL) jumps immediately to expiry and
+//!         asserts `ROD`. Note that next-field expiry is an immediate digital
+//!         approximation faster than the official 25–200 ms RC charge window
+//!         (tracked in `U-1050`) that preserves deterministic software-forced
+//!         `ROD`.
+//!       - Any `0x0B` write resets the counter to `0`; `PON`, `ROD`, and
+//!         `SOFTRES` disarm the watchdog and reset the counter to `0`. Exact
+//!         per-board RC time constants remain open under `U-1050`.
 //! 18. **`ADBIO` (`0x0084`) and `ADBCTL` (`0x0088`).** Bits `7:4` of `ADBIO`
 //!     set direction (`0 = input`, `1 = output`; cleared to `0` on hard reset)
 //!     for pins `3:0` (each has a 22 kOhm external pulldown). Reads return live
@@ -567,11 +615,11 @@
 //!    §2.2–2.5 (clocks, aborts, video sync p. 16–29), §3.11 (interrupts p. 69–72),
 //!    §3.12 (timers p. 72–73), §3.13 (audio p. 73–77), §3.15 (VDLP p. 77–89),
 //!    §3.18 (DMA p. 92–96), §3.22 (XBUS/DIPIR p. 103–107), §5.0–5.1 (CLIO codes
-//!    p. 108–110), §6.0–6.3 (reset & watchdog p. 110–115).
+//!    p. 108–110), §6.0–6.3 (reset & watchdog p. 110–116).
 //! 2. The 3DO Company, *Opera Hardware Addresses* (1993-10-20 / rev 1993-11-16),
 //!    archived at [3dodev.com](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf):
-//!    §2.3 MADAM DMA stack (p. 17), §2.4 CLIO register map (p. 21–34), §2.5–2.7
-//!    Other-1/Other-2/UNCLE (p. 35–36).
+//!    §1.0 release-from-reset notation (p. 5), §2.3 MADAM DMA stack (p. 17),
+//!    §2.4 CLIO register map (p. 21–34), §2.5–2.7 Other-1/Other-2/UNCLE (p. 35–36).
 //! 3. Matsushita / Panasonic & The 3DO Company, *Panasonic FZ-1 Technical Guide (US)*,
 //!    archived at [3dodev.com](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_technical_guide_us.pdf):
 //!    §3-1-2–3-1-8 (clocks, video, XBUS, audio circuit p. 3-1–3-5), §4-3 (CD-ROM
@@ -579,13 +627,14 @@
 //!    (pinout and clock verification p. 5-4–5-6).
 //! 4. Opera libretro contributors, [opera-libretro](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2)
 //!    at `ad9d717a44076282f059830ddf52f716bbd844d2`:
-//!    `libopera/opera_clio.c:55-76,348-805,807-1280`, `libopera/opera_xbus.c:36-415`,
-//!    `libopera/opera_clock.c:10-386`, `libopera/opera_3do.c:151-250`,
-//!    `libopera/opera_arm.c:99-201`.
+//!    `libopera/opera_clio.c:57–74,348–805,807–878,880–1280`, `libopera/opera_xbus.c:36–415`,
+//!    `libopera/opera_clock.c:10–386`, `libopera/opera_3do.c:151–250`,
+//!    `libopera/opera_arm.c:99–201`.
 //! 5. MAME contributors, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663)
 //!    at `043dda967f580d5d926124c2f866b9e5ce46f663`:
-//!    `src/mame/misc/3do.cpp:465-620`, `src/mame/misc/3do_clio.h:1-199`,
-//!    `src/mame/misc/3do_clio.cpp:52-929`, `src/mame/misc/3do_madam.cpp:400-590`.
+//!    `src/mame/misc/3do.cpp:465–620`, `src/mame/misc/3do_clio.h:1–199`,
+//!    `src/mame/misc/3do_clio.cpp:52–929` (`AUDIN`/`AUDOUT` `282–297`, `WDOG` `333–340`),
+//!    `src/mame/misc/3do_madam.cpp:400–590`.
 //! 6. Donald Gray / The 3DO Company, *Digital Signal Processor Architecture*
 //!    (PCT/US93/00119, `WO 94/16383`), archived at
 //!    [3dodev.com](https://3dodev.com/_media/documentation/patents/wo09416383a1_-_digital_signal_processor_architecture.pdf):

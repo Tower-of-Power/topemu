@@ -23,8 +23,9 @@
 //! # Register / port map
 //!
 //! Inclusive CPU byte addresses. The first two rows show the fitted retail
-//! layout after the reset overlay is removed. W = aligned 32-bit word,
-//! B = 8-bit byte. See notes 1–5 for discrepancies and width behavior.
+//! layout after the reset overlay is removed (see note 1 for live `MSYSBits`
+//! decode). W = aligned 32-bit word, B = 8-bit byte. See notes 1–5 for
+//! discrepancies and width behavior.
 //!
 //! ```text
 //! Address range          Access     CPU view
@@ -113,19 +114,140 @@
 //!    shadow and reaches RAM. MAME shadows 2 MiB, consumes the triggering
 //!    store and makes warm reset explicitly select ROM1. Opera retains
 //!    the ROM select across warm reset. The period spec describes reads
-//!    over the low decode and a clearing store in the low region. The
-//!    FZ-1 guide describes the alias in the lowest MiB. Exact retail
-//!    boundaries and first-store data visibility are open (official
-//!    \[1]\[3], single-source per model \[6]\[7], U-1000).
-//!    Once mapped, Opera uses fixed fitted ranges even when firmware
-//!    writes MADAM's configuration register. The Red-style low fields
-//!    describe DRAM sets in bits 6:5 and 4:3 and VRAM size in bits 2:0.
-//!    MAME accepts new decode settings, maps VRAM after the selected
-//!    DRAM extent, and aliases oversized DRAM sets back onto each
-//!    physical 1 MiB set. The US FZ-1
-//!    boot analysis also shows a memory-configuration store. Use the
-//!    documented retail layout for stock and keep the transient sizing
-//!    decode open (single-source \[6]\[7]\[9], U-1001).
+//!    over the low decode and a clearing store in the `00XXXXX` low region
+//!    (`0x0000_0000..=0x00FF_FFFF`, official \[3] p. 21). The FZ-1 guide
+//!    describes the alias in the lowest MiB. Exact retail boundaries and
+//!    first-store data visibility remain open (official \[1]\[3],
+//!    single-source per model \[6]\[7], U-1000).
+//!
+//!    **Reset-overlay contract (settled for Stage 2).** While the reset
+//!    overlay is active, CPU reads across `0x0000_0000..=0x02FF_FFFF`
+//!    mirror the selected 1 MiB ROM bank (`addr & 0x000F_FFFF`). Any CPU
+//!    byte or word write to `0x0000_0000..=0x00FF_FFFF` (official \[3]
+//!    p. 21) clears the reset overlay regardless of the live `MSYSBits`
+//!    layout (even if `MSYSBits` currently places VRAM or unclaimed space
+//!    at address zero), and forwards the store to the `MSYSBits`-decoded
+//!    physical RAM target if mapped and allowed by active fences (Opera
+//!    forwarding \[6], dropped if unclaimed). Non-CPU requesters (DMA,
+//!    CEL, VDL, PBUS, XBUS) bypass the reset overlay and never clear it
+//!    (official \[3] p. 21, consensus \[6]\[7]).
+//!
+//!    **`MSYSBits` (`0x0330_0004`) memory-sizing decode (settled contract,
+//!    U-1001).** Green MADAM exposes `MSYSBits` as a 32-bit R/W register
+//!    (official \[14] p. 10; MAME \[7]). In the vendor docs, the second
+//!    DRAM field (`[4:3]`) is called `set3` in \[14] and `SET1` in \[4],
+//!    and the first DRAM field (`[6:5]`) is called `set2` in \[14] and
+//!    `SET0` in \[4]:
+//!
+//!    ```text
+//!    Bits      Field      Meaning on Green (and Anvil note)
+//!    [2:0]     VRAMSIZE   VRAM sets in 1 MiB units: 0=illegal/absent,
+//!                         1=1 MiB (set 0), 2=2 MiB (sets 0+1), 3..7 NU
+//!    [4:3]     DRAM set1  Second DRAM set: 00=0, 01=1 MiB, 10=4 MiB,
+//!                         11=16 MiB
+//!    [6:5]     DRAM set0  First DRAM set: 00=0, 01=1 MiB, 10=4 MiB,
+//!                         11=disallowed on Green
+//!    [8:7]     spare      Unused on Green
+//!    [11:9]    BIST       Built-in self-test control
+//!    [12]      PBTEST     High-speed player-bus test mode
+//!    [15:13]   spare      Unused on Green (Anvil bit 13: DRAM x8 parts)
+//!    [31:16]   SoftRev    Software-revision hardware control bits
+//!    ```
+//!
+//!    Green hardware resets `MSYSBits` to `0x0000_0000` (illegal
+//!    `VRAMSIZE = 0`, official \[3] p. 113, \[14] p. 10), Opera initializes
+//!    it to `0x0000_0029` (2 MiB DRAM + 1 MiB VRAM) and treats writes as
+//!    ignored/read-only (\[6]), and MAME initializes it to `0x0000_0051`
+//!    and implements full 32-bit R/W with dynamic decode on `[6:0]` (\[7]).
+//!    Soft reset (`SR`) and DIPIR reset preserve `MSYSBits` (official \[3]
+//!    p. 111, \[14] p. 5; consensus \[6]\[7]). `TopEmu` retains cold
+//!    `COLD_MSYSBITS = 0x0000_0029` so stock tests without firmware boot
+//!    start in the retail 2 MiB DRAM + 1 MiB VRAM layout, while making
+//!    `MSYSBits` full 32-bit R/W and dynamically decoding `[6:0]` on every
+//!    write (stock BIOS always writes `MSYSBits` before probing RAM).
+//!
+//!    *Why stock FZ-1 USA BIOS passes on Opera and MAME:* During cold-boot
+//!    discovery, the BIOS walks a descending table of `(MSYSBits, total_MiB)`
+//!    candidates from 16 MiB down to 1 MiB (`0x1A`, `0x19`, ..., `0x2A`,
+//!    `0x22`, `0x0A`, `0x29`, ...; single-source \[9]), writing distinct
+//!    patterns to the first words of each declared MiB and verifying no
+//!    aliasing or missing bank occurs. Notice `0x22` (1 MiB DRAM set 0 +
+//!    0 MiB DRAM set 1 + 2 MiB VRAM = 3 MiB) precedes `0x29` (1 + 1 MiB
+//!    DRAM + 1 MiB VRAM = 3 MiB). On Opera's fixed 3 MiB map, `0x22`'s
+//!    3 MiB probe falsely succeeds, **but** Opera ignores writes to
+//!    `MSYSBits` (`opera_madam.c:1051–1053`), so the BIOS's subsequent
+//!    `MSYSBits` readback still returns `0x29` (encoded by
+//!    `opera_mem.c:119–124` and initialized at `opera_madam.c:1506`),
+//!    keeping CPU VRAM at `0x0020_0000` aligned with SPORT. Conversely,
+//!    making `MSYSBits` writable without updating CPU address decode leaves
+//!    `0x22` latched, so the BIOS places CPU VRAM at `0x0010_0000` (hitting
+//!    physical DRAM set 1) and fails its SPORT diagnostic on offsets `0x2b4`
+//!    and `0x598`. On MAME (and real hardware), writing `0x22` maps 1 MiB
+//!    DRAM set 0 at `0x0000_0000`, 1 MiB fitted VRAM set 0 at `0x0010_0000`,
+//!    and leaves unpopulated VRAM set 1 at `0x0020_0000` unmapped; the
+//!    BIOS probe rejects `0x22` (and `0x0A`) on the missing second VRAM
+//!    bank and settles on `0x29` (`3do.cpp:364–400`). Under M-3DO D1 (\[13])
+//!    and `CLEAN-ROOM.md`, `TopEmu` adopts the hardware/MAME dynamic
+//!    `MSYSBits` decode contract (`official` layout \[3]\[4]\[14],
+//!    `single-source (MAME)` transient mirroring \[7]).
+//!
+//!    *Adopted dynamic decode rule for `0x0000_0000..=0x02FF_FFFF` (retail
+//!    fitted banks: 1 MiB DRAM set 0, 1 MiB DRAM set 1, 1 MiB VRAM set 0,
+//!    VRAM set 1 unpopulated):*
+//!    - Decode each 2-bit DRAM field (`set0_code = (msysbits >> 5) & 3`,
+//!      `set1_code = (msysbits >> 3) & 3`) with the uniform shift rule
+//!      `((1 << (code * 2)) >> 2) * 1 MiB` giving `0`, `1 MiB`, `4 MiB`,
+//!      or `16 MiB` (official Portfolio formula \[4], MAME \[7]; note
+//!      \[14] p. 10 disallows `[6:5] = 11` and \[9] reports FZ-10 BIOS
+//!      `0x0300_0518` decodes `[6:5] = 11` as 4 MiB, though no BIOS probe
+//!      entry uses it).
+//!    - Decode `vram_declared = min((msysbits & 7) * 1 MiB, 16 MiB)`
+//!      (`0`, `1 MiB`, or `2 MiB` for legal codes `0..=2`; `3..=7` clamp
+//!      within the 16 MiB RAM space).
+//!    - Enforce the 16 MiB (`0x0100_0000`) Green physical RAM ceiling
+//!      (official \[3] pp. 20–21, \[4] `mem.c:361–367`, MAME \[7]):
+//!      `dram_cap = 16 MiB - vram_declared`,
+//!      `set0_end = min(set0_raw, dram_cap)`,
+//!      `dram_end = min(set0_raw + set1_raw, dram_cap)`,
+//!      `vram_base = dram_end`,
+//!      `vram_fitted_end = dram_end + min(vram_declared, 1 MiB)`.
+//!    - When `overlay_active == false`, decode CPU reads and writes in
+//!      `0x0000_0000..=0x02FF_FFFF` as:
+//!      - `0 <= addr < set0_end` -> physical DRAM set 0 at
+//!        `addr & 0x000F_FFFF` (4/16 MiB declarations mirror every 1 MiB
+//!        onto the fitted 1 MiB DRAM set 0).
+//!      - `set0_end <= addr < dram_end` -> physical DRAM set 1 at
+//!        `0x0010_0000 | (addr & 0x000F_FFFF)` (4/16 MiB declarations
+//!        mirror every 1 MiB onto the fitted 1 MiB DRAM set 1).
+//!      - `vram_base <= addr < vram_fitted_end` -> physical VRAM set 0 at
+//!        `addr - vram_base` (`== addr & 0x000F_FFFF`).
+//!      - `addr >= vram_fitted_end` (unpopulated VRAM set 1 in
+//!        `[dram_end + 1 MiB .. dram_end + vram_declared)`, space above
+//!        declared DRAM + VRAM, and `0x0100_0000..=0x02FF_FFFF`) ->
+//!        unclaimed: reads return `0xBADA_CCE5` (lane-extracted for byte
+//!        reads) and writes are ignored, both with `CycleStatus::Ok` and
+//!        no CPU Data Abort. *Manual vs emulator divergence:* *Opera
+//!        Hardware Specification* (\[3] pp. 25–26) specifies a CPU abort
+//!        for RAM-region accesses outside `DRAMSIZE`/`VRAMSIZE` (p. 113
+//!        notes no abort only on the early "8 reads to 4 banks" probe);
+//!        Stage 2 adopts emulator no-abort (`consensus` \[6]\[7]) so boot
+//!        probes running before RAM abort vectors exist succeed without
+//!        faulting, while leaving silicon abort edges open in U-1003.
+//!    - At stock `MSYSBits = 0x29`, this reduces identically to
+//!      `0x0000_0000..=0x000F_FFFF` (DRAM set 0),
+//!      `0x0010_0000..=0x001F_FFFF` (DRAM set 1), and
+//!      `0x0020_0000..=0x002F_FFFF` (VRAM set 0).
+//!    - **Non-CPU requesters and fences:** CEL DMA, audio DMA, PBUS DMA,
+//!      and XBUS DMA use the same live `MSYSBits`-decoded DRAM/VRAM map
+//!      (bypassing `overlay_active`; official \[3] pp. 21, 24, MAME \[7]). VDL
+//!      DMA is physically wired only to VRAM (official \[3] p. 25) and
+//!      therefore reads only the live fitted VRAM window
+//!      `[dram_end .. dram_end + min(vram_declared, 1 MiB))` (empty / no
+//!      mapped VRAM when `vram_declared == 0`; physical offset
+//!      `addr - dram_end`). RAM protection fences (`MCTL` bit 16 + fence
+//!      words `0..3`) also follow the live `MSYSBits` DRAM/VRAM split
+//!      (official \[14] pp. 14–15; see `top-madam` note 1). Open silicon
+//!      measurement questions remain tracked in U-1001.
 //!
 //! 2. **Access widths and ordering.** Retail ARM60 is strapped for 32-bit
 //!    program and data addressing and big-endian byte order. The lowest
@@ -146,17 +268,41 @@
 //! 3. **`SlowBus` and SPORT.** A `SlowBus` word uses only D7:0, with zeros in
 //!    the upper bits per the period specification. The 32 KiB NVRAM indexes
 //!    one byte per word. The second aperture repeats the same bytes
-//!    (official \[1]\[3], consensus \[6]\[7]\[9]). Opera's separate byte
+//!    (official \[1]\[3]\[14], consensus \[6]\[7]\[9]). Opera's separate byte
 //!    path also aliases all four byte addresses in an SRAM word and
 //!    responds at addresses with the SRAM select bit even beyond the
 //!    word SRAM windows. MAME applies only the low byte mask and models
 //!    slot 0 as RAM and slot 2 as a separate serial/diagnostic peripheral.
 //!    Opera uses a diagnostic read/write path across the upper half of
-//!    the `SlowBus` word range. SPORT uses the page address and special
-//!    function selection to perform VRAM transfers, latch a fill word or
-//!    fill masked pixels. Opera dispatches writes across 1 MiB and accepts
-//!    source reads in the first 8 KiB. MAME maps 64 KiB for both directions
-//!    (single-source per model \[6]\[7], U-1002, U-1003).
+//!    the `SlowBus` word range (`0x0318_0000..=0x031F_FFFF`) returning `0`
+//!    when no diagnostic test fixture is attached (`opera_3do.c:110`,
+//!    `opera_diag_port.c:41–114`), while letting slot 0 reads fall through
+//!    to `0xBADA_CCE5` and ignoring slot 0 writes (`opera_arm.c:2055–2063,
+//!    2112–2123`). During cold-boot POST, stock FZ-1 and FZ-10 firmware
+//!    writes Brooktree setup to slot 0 (`0x0310_0000`; \[7] `3do_m.cpp:14`,
+//!    mapped as RAM at `3do.cpp:160`, \[9]) and reads `0x0318_0000` four
+//!    times checking bit 0 for the `1, 0, 1, 0` (`0xA`) diagnostic-mode
+//!    trigger (\[7] `3do_m.cpp:76–139`, which shifts a non-`0xA` bit
+//!    sequence `0x4` rather than flat zero; \[9]).
+//!    **Cold-boot `SlowBus` contract (settled for Stage 2):**
+//!    - Slot 0 (`0x0310_0000..=0x0313_FFFF`, Brooktree aperture): writes
+//!      complete without aborting (`CycleStatus::Ok`), and reads retain
+//!      Opera's `0xBADA_CCE5` fallback unless Brooktree readback is
+//!      modelled (slot 0 readback remains open in U-1003; `single-source
+//!      (Opera)` \[6] vs MAME RAM \[7]).
+//!    - Unpopulated slots 2 and 3 (`0x0318_0000..=0x031F_FFFF`, Opera's
+//!      upper diagnostic half with no fixture attached): reads return idle
+//!      `0x0000_0000` (upper 24 bits zero per official \[3] p. 30, \[14]
+//!      p. 21; idle zero value `single-source (Opera)` \[6]) and writes
+//!      complete without aborting (`CycleStatus::Ok`).
+//!    SPORT uses the 9-bit page address, 1-bit VRAM set selector (bit 11),
+//!    and 3-bit special function selector (`[15:13]`) to perform VRAM
+//!    transfers, latch a fill word, fill masked pixels, or issue CBR reset
+//!    (official \[3] pp. 21, 32–33, \[14] p. 21; see `top-madam` note 14
+//!    for the full SPORT decode and `MSYSBits` VRAM-coherence contract).
+//!    Opera dispatches writes across 1 MiB and accepts source reads in the
+//!    first 8 KiB. MAME maps 64 KiB for both directions (single-source per
+//!    model \[6]\[7], U-1002, U-1003, U-1039).
 //!
 //! 4. **Unclaimed cycles and expansion.** Opera returns `BADACCE5` for
 //!    many unhandled reads and drops unhandled writes, with exceptions
@@ -588,8 +734,9 @@
 //!    Official design intent with unfinished and preproduction details.
 //! 4. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
 //!    at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`.
-//!    `src/includes/madam.h:20–134,218–257,270–306`;
+//!    `src/includes/madam.h:20–134,216–306`;
 //!    `src/kernel/includes/clio.h:19–96,130–219,250–338,347–435,443–464`;
+//!    `src/kernel/mem.c:314–386`; `src/dipir/dipirutils.c:43–83`;
 //!    `scripts/3DOBoot.doc:5–28`;
 //!    `src/kernel/startup.s:74–117,217–290`;
 //!    `src/audio/audiofolio/dspp_instr.c:220–245`. Period interface and
@@ -599,22 +746,27 @@
 //!    Official for the CPU; board wiring comes from \[1]\[3].
 //! 6. Libretro Opera, [pinned source](https://github.com/libretro/opera-libretro/tree/ad9d717a44076282f059830ddf52f716bbd844d2)
 //!    at `ad9d717a44076282f059830ddf52f716bbd844d2`.
-//!    `libopera/opera_arm.c:99–117,160–177,790–853,1976–1984,1993–2190`;
-//!    `libopera/opera_mem.c:120–158,161–197`;
-//!    `libopera/opera_madam.c:400–482,878–898,1045–1060,1489–1507,2871–2887`;
-//!    `libopera/opera_clio.c:110–140,333–359,464–571,612–804,808–884,903–1074`;
-//!    `libopera/opera_3do.c:74–108,149–205,209–245`;
+//!    `libopera/opera_arm.c:99–117,160–177,790–853,1976–1984,1993–2190,2255–2264`;
+//!    `libopera/opera_mem.c:98–159,161–197`;
+//!    `libopera/opera_madam.c:400–482,884–896,1047–1053,1502–1507,2881–2887`;
+//!    `libopera/opera_clio.c:57–74,110–140,333–359,464–571,612–805,808–878,903–1074`;
+//!    `libopera/opera_3do.c:74–114,149–205,209–245`;
+//!    `libopera/opera_diag_port.c:41–114`;
 //!    `libopera/opera_clock.c:10–35,106–166,253–271,310–377`;
 //!    `libopera/opera_timing.h:4–7`, `libopera/opera_region.c:36–65`;
 //!    `libopera/opera_dsp.c:49,1015–1016,1041–1049,1444`;
 //!    `libopera/opera_xbus.c:74–139,174–191,242–278,309–381`;
-//!    `libopera/opera_sport.c:179–202`;
+//!    `libopera/opera_sport.c:39–66,176–206`;
 //!    `libopera/opera_bios.c:33–148,168–203`;
 //!    `libretro_core_options.c:41–288`.
-//! 7. MAME, [3DO driver](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp)
+//! 7. MAME, [3DO driver](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp),
+//!    [3DO misc/SVF](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do_m.cpp),
+//!    [MADAM device](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do_madam.cpp)
 //!    and [CLIO device](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do_clio.cpp)
 //!    at `043dda967f580d5d926124c2f866b9e5ce46f663`.
 //!    `src/mame/misc/3do.cpp:58–89,117–179,340–422,425–498,502–604,674–775,838–851`;
+//!    `src/mame/misc/3do_m.cpp:7–43,76–229`;
+//!    `src/mame/misc/3do_madam.cpp:62–63,123–166,468–595,605–733`;
 //!    `src/mame/misc/3do_clio.cpp:50–59,138–155,250–535,536–704,704–829,830–927`.
 //! 8. Libretro Opera, [historical option definitions](https://github.com/libretro/opera-libretro/blob/899ef5ea8b2c4c2265c65709ab7461d3257bef5e/libretro_core_options.c#L315-L384)
 //!    at `899ef5ea8b2c4c2265c65709ab7461d3257bef5e`,
@@ -645,13 +797,18 @@
 //!     output range constraints. [Epic #422](https://github.com/Tower-of-Power/topemu/issues/422)
 //!     supplies D1 (reference hierarchy) and D13 (hardware availability)
 //!     through the [approved plan](https://plans.paulo.dev/p/m-3do-3do-interactive-multiplayer-cf4ba76b).
+//! 14. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf),
+//!     surviving scan with 1993-11-16 footer, §§1.0, 2.0–2.4 (pp. 4–26,
+//!     36). Official revision-specific register map.
 //!
 //! Research exposure includes the two pinned emulator sources, the
 //! historical Opera option definitions and the original Portfolio files
 //! named above. FreeDO/4DO and Phoenix were not run or inspected. No
 //! original media and no real console or emulator trace were used. No
-//! `hw-measured` confidence is claimed. The author of this spec will
-//! **not implement this component**.
+//! `hw-measured` confidence is claimed. The Stage 1 researchers who
+//! authored and updated this specification (including the `U-1001` /
+//! cold-boot POST update) read pinned Opera, MAME and Portfolio source
+//! and will **not implement this component**.
 //!
 //! Pinned Opera comparison profile for future traces (source inspection
 //! only here) is fixed `opera_random_seed=0x00000001`, matched retail
