@@ -169,7 +169,9 @@
 //!    order. A request visible after the boundary waits for a later one.
 //!    This is the initial ordering policy pending pin-level confirmation
 //!    (U-2810, ordering inferred from official \[1] pp. 29, 121–122,
-//!    127–128 and project edge rules \[5]).
+//!    127–128 and project edge rules \[5]). Autonomous device samples and
+//!    transport publications that feed a tied host strobe follow ADR-0034's
+//!    device phases before arbitration.
 //!
 //! 6. **DRAM and other target latencies.** In DRAM, two ticks per page-mode
 //!    beat. A row change adds precharge and RAS-to-CAS overhead. Compute

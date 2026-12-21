@@ -190,18 +190,14 @@
 //!     quotient at PIT1. Disabled reads return zero. The manual lists
 //!     both as write-only. See U-2841. (official \[1], consensus on period
 //!     and GPU line \[3]\[5], single-source (Virtual Jaguar) for readback \[3])
-//! 12. **Native digest input proposed for the video ABI.** Digest the
-//!     post-composition native samples as read by scanout, in raster order,
-//!     with explicit row boundaries and encoding metadata. Use the raw
-//!     big-endian 16-bit word for CRY16, RGB16, mixed or direct, retaining
-//!     VARMOD bit 0. For RGB24 use the hardware slot order G, R, 00, B,
-//!     canonicalizing the unused byte to zero. A border sample is direct
-//!     RGB24 and must carry that encoding when present in the selected
-//!     extent. Exclude retrace and blanking from the active sample digest.
-//!     Carry field parity and dimensions as frame metadata when relevant.
-//!     Host scaling, colour conversion and overlay rendering occur after
-//!     this tap. This is a TopEmu proposal derived from the native sample
-//!     formats in \[1]; final framing and cropped extent belong to the ABI ADR.
+//! 12. **Native digest input (project policy, ADR-0034).** Emit the full
+//!     programmed raster as native samples with explicit blanking, driven
+//!     RGB border and field parity. Keep the 16-bit word for CRY16, RGB16 and
+//!     mixed, including VARMOD bit 0. Encode the G, R, spare, B hardware slot
+//!     as RGB888 in the shared ABI, discarding the spare byte. VMODE 2
+//!     retains its separate register semantics and makes a field incomplete
+//!     if sampled. VID2 or VID3 hashes the complete tagged words and spans
+//!     before host colour conversion, cropping, scaling and overlays.
 //!
 //! ### CRY reference samples
 //!

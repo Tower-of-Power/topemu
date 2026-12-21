@@ -26,12 +26,11 @@
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. Treat system and video clocks as separately scheduled domains. The
-//!    reference uses system clocks of 26,590,906 Hz (NTSC) and 26,593,900 Hz
-//!    (PAL), with default video halflines of about 31.78 and 32.00 µs. Its
-//!    halfline interval is region-derived even when software changes HP.
-//!    Use the manual's programmed halfline period when modeling the hardware
-//!    time base. (official \[1], single-source (Virtual Jaguar) \[3])
+//! 1. Schedule system and video work independently on the same board grid
+//!    (ADR-0034, S-JAG-SYS note 3). PCLK and VCLK use the same nominal
+//!    frequency, 26,590,906 Hz (NTSC) or 26,593,900 Hz (PAL). Use the
+//!    programmed halfline period, even when it differs from the reference's
+//!    region-derived interval. (official \[1], single-source (Virtual Jaguar) \[3])
 //! 2. INT1 writes replace enables in low bits 0–4 and clear pending sources
 //!    where bits 8–12 are set. Reads return pending sources in low bits 0–4.
 //!    In order these are video, GPU, OP stop, PIT and Jerry. CPU delivery is
@@ -58,3 +57,4 @@
 #![forbid(unsafe_code)]
 
 pub mod blitter;
+pub mod op;

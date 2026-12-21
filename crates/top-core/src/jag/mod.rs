@@ -94,11 +94,10 @@
 //!    (single-source, Virtual Jaguar). With CD supplying the clock, the
 //!    sector cadence is 75/s at 1× and 150/s at 2×, or 588 32-bit transfers
 //!    per sector. This gives external frame cadences of 44,100/s and
-//!    88,200/s at 1× and 2× respectively, with CD audio at 44,100 stereo
-//!    frames/s. The exact scheduler ratios are therefore the selected
-//!    regional PCLK in Hz divided by the external rate in Hz. Retain the
-//!    fractional phase across events. Official for hardware dividers and
-//!    nominal CD rates. \[1\] \[2\] \[3\] \[4\]
+//!    88,200/s at 1× and 2× data respectively, with CD audio at 44,100 stereo
+//!    frames/s. ADR-0034 puts the separate cadences and retained phases on
+//!    one exact integer grid. Official for hardware dividers and nominal
+//!    CD rates, with external wire timing under U-2867. \[1\] \[2\] \[3\] \[4\]
 //!
 //! 4. **Cold reset and overlay.** Reset starts with the 2 MiB ROM0 view
 //!    repeated across the 16 MiB address space, including the ASIC register
