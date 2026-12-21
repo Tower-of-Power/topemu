@@ -8,4 +8,4 @@
 
 **How it could be settled** — Capture A0–A15, R/W, PHI2 and HALT for empty, short and long DLs on normal and slow CPU cycles. Repeat on the last line of a zone and with both character widths.
 
-**Current implementation choice** — Use the charged schedule in the spec, one logical fetch per required byte and an ordered bus transaction at the DMA event. Budget fetches and CPU wait using §6–§8.
+**Current implementation choice** — Use the charged schedule in the spec, with one logical fetch per required byte. At the DMA event take the bus once any already granted CPU access completes. Budget fetches and CPU wait from the dot-28 request using §6–§8, with the CPU handoff defined by S-A78-SALLY (#569).
