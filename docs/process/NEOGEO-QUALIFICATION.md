@@ -209,21 +209,50 @@ family. This pipeline reuses BOOT1 (`top-content::neogeo::qualify`), ORACLE0/1
 `k2k2`, `pvc`, `kof98`), and the runtime protection devices (`PROT1`, `SMA1`,
 `PVC1`, `CARTRAM`).
 
-> **Status (11 families qualified):** 11 of 307 recipe rows (`joyjoy`,
-> `lbowling`, `fatfury2`, `zupapa`, `jockeygp`, `pnyaa`, `mslugx`, `kof98`,
-> `kof2000`, `samsh5sp`, `mslug5`) covering every Neo Geo transform and runtime
-> protection family are `supported` in
+> **Status (223 of 307 sets qualified):** **223 of 307 recipe rows** are
+> `supported` in
 > [`crates/top-content/data/neogeo/recipes.tsv`](../../crates/top-content/data/neogeo/recipes.tsv)
 > and [`neogeo-qual-matrix.tsv`](neogeo-qual-matrix.tsv) against MAME 0.289
-> with pinned SHA-256 region and evidence digests. The remaining 296 rows stay
-> `identified-by-catalogue` with `unrun` checks and `-` hashes. No row may be
-> marked `supported` without running the pipeline against the pinned oracle.
+> with pinned SHA-256 region and evidence digests:
+>
+> - **51 / 51 official protected/encrypted sets** covering every `PRO-CT0`,
+>   `Kof98`, `Mslugx`, `CMC42`, `CMC50`, `PCM2 V1`/`V2`, `SMA`,
+>   `K2k2P A`/`B`/`C`, and `NEO-PVC` (8 MiB and 9 MiB) set (including
+>   `jockeygpa`, accepted via fail-closed recipe-declared
+>   `Fill:1048576:1048576:255` tail validation in
+>   `check_content_hashes_for_recipe`).
+> - **172 plain official/prototype sets** (including linkable boards `lbowling`
+>   and `trally`).
+>
+> The remaining **84 rows** stay honestly `identified-by-catalogue` with
+> `unrun` checks and `-` hashes:
+>
+> - `30` homebrew/aftermarket sets absent from the MAME merged corpus;
+> - `1` official SNK clone (`roboarmya`, which omits `cloneof="roboarmy"` in
+>   `neogeo.xml` so it has no standalone archive in a merged set);
+> - `31` bootlegs on custom or reused protection slots (tracked by `#972`);
+> - `9` plain bootleg/no-dump/demo sets (`crswd2bl`, `dragonsh`, `froman2b`,
+>   `inthunt`, `ironclado`, `kof97pls`, `nitdbl`, `pbobblenb`, `zintrckb`);
+> - `2` `MCU`-region linkable sets (`ridhero`, `ridheroh`, tracked by `#1065`);
+> - `1` corpus dump mismatch (`baddudes`, missing `bdudes-p1.bin` SHA-1
+>   `90a63f02ec8e242af776b55aaca7998fa493cc39`);
+> - `1` arcade-name collision (`goldnaxe`, non-Neo-Geo machine in MAME 0.289
+>   arcade driver);
+> - `9` plain `neogeo.xml` vs MAME 0.289 arcade-driver region mismatches that
+>   pass boot (`alpham2p`, `aof2a`, `burningfp`, `burningfpb`, `fatfurspa`,
+>   `rbff1a`, `rbff1ka`, `samsho2k`, `stakwindev`).
+>
+> No row may be marked `supported` without running the pipeline against the
+> pinned oracle.
 
 ### Three checks per catalogue row
 
 1. **Content check:** hashes every post-transform normalized region (`P`, `S`,
    `M1`, `VA`, optional `VB`, `C`) by SHA-256 and compares against the pinned
-   oracle manifest from `tools/neogeo_oracle.py --eval-set`.
+   oracle manifest from `tools/neogeo_oracle.py --eval-set` (via
+   `check_content_hashes_for_recipe`, accepting oversized normalized tails only
+   when covered by trailing zero padding or an explicit recipe-declared `Fill`
+   byte across the entire tail).
 2. **Boot check:** reuses BOOT1 `run_gate` (`mvs-game-boot` or
    `aes-cart-title`).
 3. **Device checks:** runs synthetic bus-visible protection vectors plus

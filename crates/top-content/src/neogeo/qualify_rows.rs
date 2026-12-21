@@ -42,7 +42,8 @@ use super::load::Cartridge as PreparedCartridge;
 use super::prepared::Region;
 use super::qualify::{FirmwarePool, Gate, GateReport, hex_lower, run_gate, sha256_bytes};
 use super::recipe::{
-    CART_RAM_8K_DEVICE_TOKEN, LINK_DEVICE_TOKEN, QualStatus, Recipe, VLINER_IO_DEVICE_TOKEN,
+    CART_RAM_8K_DEVICE_TOKEN, Chunk, Kind, LINK_DEVICE_TOKEN, PlanRegion, QualStatus, Recipe,
+    VLINER_IO_DEVICE_TOKEN,
 };
 use crate::firmware::neogeo::Row;
 use serde::Serialize;
@@ -482,12 +483,66 @@ pub fn format_region_hashes(hashes: &BTreeMap<Region, [u8; 32]>) -> String {
     out
 }
 
-/// Check 1: compare every post-transform normalized region in `cart` against
-/// the oracle's per-region SHA-256 hashes. A matching loaded prefix may have
-/// trailing zero padding in the cartridge's declared region.
+fn declared_tail_fill(recipe: &Recipe, region: Region, start: usize, total: usize) -> Option<u8> {
+    let plan = recipe.region(PlanRegion::Cart(region))?;
+    let start = start as u64;
+    let total = total as u64;
+    if plan.declared != total {
+        return None;
+    }
+
+    let mut fill_value: Option<u8> = None;
+    // A later write to the tail invalidates an earlier fill.
+    for step in &plan.steps {
+        let kind = step.kind().unwrap_or(Kind::Copy);
+        for chunk in &step.chunks {
+            match *chunk {
+                Chunk::Fill { offset, len, value } => {
+                    if offset == start && offset.checked_add(len) == Some(total) {
+                        fill_value = Some(value);
+                    } else if len > 0 && offset.saturating_add(len) > start {
+                        fill_value = None;
+                    }
+                }
+                Chunk::Load {
+                    kind: load_kind,
+                    offset,
+                    len,
+                } if len > 0 && load_kind.last_destination(offset, len) >= start => {
+                    fill_value = None;
+                }
+                Chunk::Continue { offset, len } | Chunk::Reload { offset, len }
+                    if len > 0 && kind.last_destination(offset, len) >= start =>
+                {
+                    fill_value = None;
+                }
+                Chunk::Load { .. }
+                | Chunk::Continue { .. }
+                | Chunk::Reload { .. }
+                | Chunk::Skip { .. } => {}
+            }
+        }
+    }
+    fill_value
+}
+
+/// Compare post-transform region hashes with no recipe (`check_content_hashes_for_recipe`
+/// with `None`), allowing only trailing zero padding after a matching loaded prefix.
 #[must_use]
 pub fn check_content_hashes(
     cart: &PreparedCartridge,
+    oracle: &OracleRegionHashes,
+) -> (CheckResult, BTreeMap<Region, [u8; 32]>, String) {
+    check_content_hashes_for_recipe(cart, None, oracle)
+}
+
+/// Compare every post-transform normalized region in `cart` with the oracle's
+/// per-region SHA-256 hashes. A matching loaded prefix may have trailing zero
+/// padding or an explicit recipe-declared `Fill` byte covering the entire tail.
+#[must_use]
+pub fn check_content_hashes_for_recipe(
+    cart: &PreparedCartridge,
+    recipe: Option<&Recipe>,
     oracle: &OracleRegionHashes,
 ) -> (CheckResult, BTreeMap<Region, [u8; 32]>, String) {
     let mut actual = BTreeMap::new();
@@ -514,7 +569,13 @@ pub fn check_content_hashes(
             Some(expected)
                 if oracle.lengths.get(&region).is_some_and(|&len| {
                     len < bytes.len()
-                        && bytes[len..].iter().all(|&b| b == 0)
+                        && {
+                            let tail = &bytes[len..];
+                            let expected_fill = recipe
+                                .and_then(|r| declared_tail_fill(r, region, len, bytes.len()))
+                                .unwrap_or(0);
+                            tail.iter().all(|&b| b == expected_fill)
+                        }
                         && &sha256_bytes(&bytes[..len]) == expected
                 }) => {}
             Some(_) => mismatches.push(format!("{}:hash-mismatch", region.name())),
@@ -924,7 +985,8 @@ pub fn evaluate_qual_row(input: QualEvalInput<'_>) -> Result<QualRow, String> {
     // Check 1: content check against oracle per-region hashes.
     let (content_check, region_hashes) = match (&cart, oracle) {
         (Some((prepared, _, _)), Some(oracle_hashes)) => {
-            let (res, actual, msg) = check_content_hashes(prepared, oracle_hashes);
+            let (res, actual, msg) =
+                check_content_hashes_for_recipe(prepared, Some(recipe), oracle_hashes);
             details.push(msg);
             (res, format_region_hashes(&actual))
         }

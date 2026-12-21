@@ -38,9 +38,9 @@ use super::inventory::Inventory;
 use super::load::Cartridge as PreparedCartridge;
 pub use super::qualify_rows::{
     CheckResult, DeviceCheckReport, OracleRegionHashes, QUAL_MATRIX_HEADER, QualEvalInput, QualRow,
-    QualRowJson, check_content_hashes, compute_evidence_sha256, evaluate_device_checks,
-    evaluate_qual_row, format_region_hashes, is_sha256_hex, parse_qual_matrix, qual_rows_to_json,
-    source_rev_from_provenance,
+    QualRowJson, check_content_hashes, check_content_hashes_for_recipe, compute_evidence_sha256,
+    evaluate_device_checks, evaluate_qual_row, format_region_hashes, is_sha256_hex,
+    parse_qual_matrix, qual_rows_to_json, source_rev_from_provenance,
 };
 use super::recipe::Catalogue;
 use crate::firmware::neogeo::{
@@ -563,6 +563,25 @@ pub fn load_cartridge_prepared(
     inventory: Option<&Inventory>,
     bios_zip: Option<&Path>,
 ) -> Result<(PreparedCartridge, CoreCartridge, [u8; 32]), String> {
+    load_cartridge_prepared_for_set(path, None, None, catalogue, inventory, bios_zip)
+}
+
+/// Load a cartridge and return the prepared cartridge, the core cartridge and
+/// its compatibility identity digest. For ZIP inputs, `requested_set` can
+/// select a clone in a merged archive, and `parent_zip` supplies shared members
+/// for a split archive.
+///
+/// # Errors
+/// Returns a descriptive error if the cartridge or a supplied archive cannot
+/// be read, or if the cartridge cannot be identified or normalized.
+pub fn load_cartridge_prepared_for_set(
+    path: &Path,
+    requested_set: Option<&str>,
+    parent_zip: Option<&Path>,
+    catalogue: &Catalogue,
+    inventory: Option<&Inventory>,
+    bios_zip: Option<&Path>,
+) -> Result<(PreparedCartridge, CoreCartridge, [u8; 32]), String> {
     let mut head = [0u8; MAGIC_PEEK_BYTES];
     let n = File::open(path)
         .and_then(|mut f| f.read(&mut head))
@@ -584,6 +603,11 @@ pub fn load_cartridge_prepared(
         }
         FileKind::Other => {
             let set_store = ZipStore::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let parent_store = parent_zip
+                .map(|p| {
+                    ZipStore::open(p).map_err(|e| format!("parent archive {}: {e}", p.display()))
+                })
+                .transpose()?;
             let set_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -593,6 +617,13 @@ pub fn load_cartridge_prepared(
                 .transpose()
                 .map_err(|e| format!("BIOS archive: {e}"))?;
             let mut collection = Collection::new(set_name, &set_store);
+            if let Some(parent) = &parent_store {
+                let parent_name = parent_zip
+                    .and_then(Path::file_name)
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("parent.zip");
+                collection = collection.with_parent(parent_name, parent);
+            }
             if let Some(bios) = &bios_store {
                 let bios_name = bios_zip
                     .and_then(Path::file_name)
@@ -605,7 +636,7 @@ pub fn load_cartridge_prepared(
                 importer = importer.with_inventory(inv);
             }
             let result = importer
-                .import_set(None, &collection)
+                .import_set(requested_set, &collection)
                 .map_err(|e| e.to_string())?;
             let id = result.cartridge.identity();
             let core = result.cartridge.to_core_cartridge(Some(catalogue));

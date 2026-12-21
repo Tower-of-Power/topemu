@@ -10,7 +10,7 @@
 
 Automated sweep: **No sweep yet**.
 
-Per-revision qualification (I-NG-QUAL): **11 / 307 supported** (296 identified by catalogue).
+Per-revision qualification (I-NG-QUAL): **223 / 307 supported** (84 identified by catalogue).
 
 Support labels are earned per exact software-list revision (ADR-0021, plan D13),
 never per family. Until qualification runs pass all required checks against the
@@ -76,15 +76,15 @@ separate evidence per the games repository policy.
 
 | Status | Rows |
 | --- | ---: |
-| identified by catalogue | 296 |
-| supported | 11 |
+| identified by catalogue | 84 |
+| supported | 223 |
 | **Total** | **307** |
 
 | Check | `unrun` | `pass` | `fail` | `n/a` |
 | --- | ---: | ---: | ---: | ---: |
-| Content | 296 | 11 | 0 | 0 |
-| Boot | 296 | 11 | 0 | 0 |
-| Device | 296 | 7 | 0 | 4 |
+| Content | 84 | 223 | 0 | 0 |
+| Boot | 84 | 223 | 0 | 0 |
+| Device | 84 | 26 | 0 | 197 |
 
 ## Known limits
 
@@ -145,56 +145,56 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | Recipe ID | Set | Title | Year | Status | Content | Boot | Device | Board | Support | Evidence SHA-256 | Notes |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `neogeo.19yy.r1` | `19yy` | 19YY - Ichikyo Wai Wai | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.2020bb.r1` | `2020bb` | 2020 Super Baseball (set 1) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.2020bba.r1` | `2020bba` | 2020 Super Baseball (set 2) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.2020bbh.r1` | `2020bbh` | 2020 Super Baseball (set 3) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump |
-| `neogeo.3countb.r1` | `3countb` | 3 Count Bout / Fire Suplex (NGM-043 ~ NGH-043) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.alpham2.r1` | `alpham2` | Alpha Mission II / ASO II - Last Guardian (NGM-007 ~ NGH-007) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.2020bb.r1` | `2020bb` | 2020 Super Baseball (set 1) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `80376b47ac8d` | — |
+| `neogeo.2020bba.r1` | `2020bba` | 2020 Super Baseball (set 2) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `33eeacf22df7` | — |
+| `neogeo.2020bbh.r1` | `2020bbh` | 2020 Super Baseball (set 3) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9be5714b16c8` | bad-dump |
+| `neogeo.3countb.r1` | `3countb` | 3 Count Bout / Fire Suplex (NGM-043 ~ NGH-043) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ce632552be76` | — |
+| `neogeo.alpham2.r1` | `alpham2` | Alpha Mission II / ASO II - Last Guardian (NGM-007 ~ NGH-007) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `8a089faa6ebf` | — |
 | `neogeo.alpham2p.r1` | `alpham2p` | Alpha Mission II / ASO II - Last Guardian (prototype) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.androdun.r1` | `androdun` | Andro Dunos (NGM-049 ~ NGH-049) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.aodk.r1` | `aodk` | Aggressors of Dark Kombat / Tsuukai GANGAN Koushinkyoku (ADM-008 ~ ADH-008) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.aof.r1` | `aof` | Art of Fighting / Ryuuko no Ken (NGM-044 ~ NGH-044) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.aof2.r1` | `aof2` | Art of Fighting 2 / Ryuuko no Ken 2 (NGM-056) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.androdun.r1` | `androdun` | Andro Dunos (NGM-049 ~ NGH-049) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `b317b95cc5eb` | — |
+| `neogeo.aodk.r1` | `aodk` | Aggressors of Dark Kombat / Tsuukai GANGAN Koushinkyoku (ADM-008 ~ ADH-008) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `19e6d6167222` | — |
+| `neogeo.aof.r1` | `aof` | Art of Fighting / Ryuuko no Ken (NGM-044 ~ NGH-044) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ea31b56631ae` | — |
+| `neogeo.aof2.r1` | `aof2` | Art of Fighting 2 / Ryuuko no Ken 2 (NGM-056) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `011955477e2f` | — |
 | `neogeo.aof2a.r1` | `aof2a` | Art of Fighting 2 / Ryuuko no Ken 2 (NGH-056) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.aof3.r1` | `aof3` | Art of Fighting 3 - The Path of the Warrior / Art of Fighting - Ryuuko no Ken Gaiden | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.aof3k.r1` | `aof3k` | Art of Fighting 3 - The Path of the Warrior (Korean release) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.b2b.r1` | `b2b` | Bang Bang Busters | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.aof3.r1` | `aof3` | Art of Fighting 3 - The Path of the Warrior / Art of Fighting - Ryuuko no Ken Gaiden | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6762f7e908fb` | — |
+| `neogeo.aof3k.r1` | `aof3k` | Art of Fighting 3 - The Path of the Warrior (Korean release) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `30f2c7721ad5` | — |
+| `neogeo.b2b.r1` | `b2b` | Bang Bang Busters | 2001 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `35e352c2a6b9` | — |
 | `neogeo.baddudes.r1` | `baddudes` | Bad Dudes - Burger Edition (20250628) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bakatono.r1` | `bakatono` | Bakatonosama Mahjong Manyuuki (MOM-002 ~ MOH-002) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bangbead.r1` | `bangbead` | Bang Bead | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.bakatono.r1` | `bakatono` | Bakatonosama Mahjong Manyuuki (MOM-002 ~ MOH-002) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `4dbe7ebd153e` | — |
+| `neogeo.bangbead.r1` | `bangbead` | Bang Bead | 2000 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `d66993a780ef` | — |
 | `neogeo.bbb2.r1` | `bbb2` | Bang Bang Busters 2 (demo v2.0) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.bbb2_dm1.r1` | `bbb2_dm1` | Bang Bang Busters 2 (demo v1.0) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bjourney.r1` | `bjourney` | Blue's Journey / Raguy (ALM-001 ~ ALH-001) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bjourneyh.r1` | `bjourneyh` | Blue's Journey / Raguy (ALH-001) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.blazstar.r1` | `blazstar` | Blazing Star | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.breakers.r1` | `breakers` | Breakers | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.breakrev.r1` | `breakrev` | Breakers Revenge | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bstars.r1` | `bstars` | Baseball Stars Professional (NGM-002) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bstars2.r1` | `bstars2` | Baseball Stars 2 | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.bstarsh.r1` | `bstarsh` | Baseball Stars Professional (NGH-002) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.burningf.r1` | `burningf` | Burning Fight (NGM-018 ~ NGH-018) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.burningfh.r1` | `burningfh` | Burning Fight (NGH-018, US) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.bjourney.r1` | `bjourney` | Blue's Journey / Raguy (ALM-001 ~ ALH-001) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `d4bca2c22999` | — |
+| `neogeo.bjourneyh.r1` | `bjourneyh` | Blue's Journey / Raguy (ALH-001) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `129745575a3b` | — |
+| `neogeo.blazstar.r1` | `blazstar` | Blazing Star | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `5d4ec2b50e19` | — |
+| `neogeo.breakers.r1` | `breakers` | Breakers | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6a424be69bd2` | — |
+| `neogeo.breakrev.r1` | `breakrev` | Breakers Revenge | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `67649932eb0a` | — |
+| `neogeo.bstars.r1` | `bstars` | Baseball Stars Professional (NGM-002) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f65ee3bc00d7` | — |
+| `neogeo.bstars2.r1` | `bstars2` | Baseball Stars 2 | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `13a3899ec5fa` | — |
+| `neogeo.bstarsh.r1` | `bstarsh` | Baseball Stars Professional (NGH-002) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `757efbaa09d5` | — |
+| `neogeo.burningf.r1` | `burningf` | Burning Fight (NGM-018 ~ NGH-018) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `09f7de798954` | — |
+| `neogeo.burningfh.r1` | `burningfh` | Burning Fight (NGH-018, US) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `607001225315` | — |
 | `neogeo.burningfp.r1` | `burningfp` | Burning Fight (prototype, older) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.burningfpa.r1` | `burningfpa` | Burning Fight (prototype, near final, ver 23.3, 910326) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.burningfpa.r1` | `burningfpa` | Burning Fight (prototype, near final, ver 23.3, 910326) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f9b8a1db9f51` | — |
 | `neogeo.burningfpb.r1` | `burningfpb` | Burning Fight (prototype, newer, V07) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump |
 | `neogeo.cpbarrel.r1` | `cpbarrel` | Captain Barrel | 2024 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.crswd2bl.r1` | `crswd2bl` | Crossed Swords 2 (bootleg of CD version) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.crsword.r1` | `crsword` | Crossed Swords (ALM-002 ~ ALH-002) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.crsword.r1` | `crsword` | Crossed Swords (ALM-002 ~ ALH-002) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `124656ff1b21` | — |
 | `neogeo.ct2k3sa.r1` | `ct2k3sa` | Crouching Tiger Hidden Dragon 2003 Super Plus (hack of The King of Fighters 2001, alternate) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ct2k3sp.r1` | `ct2k3sp` | Crouching Tiger Hidden Dragon 2003 Super Plus (hack of The King of Fighters 2001) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.cthd2003.r1` | `cthd2003` | Crouching Tiger Hidden Dragon 2003 (hack of The King of Fighters 2001) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ctomaday.r1` | `ctomaday` | Captain Tomaday | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.cyberlip.r1` | `cyberlip` | Cyber-Lip (NGM-010) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.ctomaday.r1` | `ctomaday` | Captain Tomaday | 1999 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `283e1f013df8` | — |
+| `neogeo.cyberlip.r1` | `cyberlip` | Cyber-Lip (NGM-010) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f9c0b5790989` | — |
 | `neogeo.cybforce.r1` | `cybforce` | Cyborg Force | 2023 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ddragon1.r1` | `ddragon1` | Double Dragon One (beta 3, 20250916) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ddragon1_b2.r1` | `ddragon1_b2` | Double Dragon One (beta 2, 20250903) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ddragon1_dm.r1` | `ddragon1_dm` | Double Dragon One (demo 20250217) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ddragon1_p1.r1` | `ddragon1_p1` | Double Dragon One (prototype 1) | 2024 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.ddragon1_p2.r1` | `ddragon1_p2` | Double Dragon One (prototype 2) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.diggerma.r1` | `diggerma` | Digger Man (prototype) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.doubledr.r1` | `doubledr` | Double Dragon (Neo-Geo) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.diggerma.r1` | `diggerma` | Digger Man (prototype) | 2000 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6792b8b6363d` | — |
+| `neogeo.doubledr.r1` | `doubledr` | Double Dragon (Neo-Geo) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `2e40d476dc71` | — |
 | `neogeo.dragonsh.r1` | `dragonsh` | Dragon's Heaven (development board) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump, no-dump |
-| `neogeo.eightman.r1` | `eightman` | Eight Man (NGM-025 ~ NGH-025) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.eightman.r1` | `eightman` | Eight Man (NGM-025 ~ NGH-025) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `770f3dcc487f` | — |
 | `neogeo.etyphoon.r1` | `etyphoon` | The Eye of Typhoon (Tsunami Edition, beta 7) | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.etyphoon_a.r1` | `etyphoon_a` | The Eye of Typhoon (alpha) | 2018 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.etyphoon_b1.r1` | `etyphoon_b1` | The Eye of Typhoon (Tsunami Edition, beta 1) | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
@@ -203,45 +203,45 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.etyphoon_b4.r1` | `etyphoon_b4` | The Eye of Typhoon (Tsunami Edition, beta 4) | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.etyphoon_b5.r1` | `etyphoon_b5` | The Eye of Typhoon (Tsunami Edition, beta 5) | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.etyphoon_b6.r1` | `etyphoon_b6` | The Eye of Typhoon (Tsunami Edition, beta 6) | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fatfursp.r1` | `fatfursp` | Fatal Fury Special / Garou Densetsu Special (NGM-058 ~ NGH-058, set 1) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.fatfursp.r1` | `fatfursp` | Fatal Fury Special / Garou Densetsu Special (NGM-058 ~ NGH-058, set 1) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `2315c81bda63` | — |
 | `neogeo.fatfurspa.r1` | `fatfurspa` | Fatal Fury Special / Garou Densetsu Special (NGM-058 ~ NGH-058, set 2) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fatfury1.r1` | `fatfury1` | Fatal Fury - King of Fighters / Garou Densetsu - Shukumei no Tatakai (NGM-033 ~ NGH-033) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.fatfury1.r1` | `fatfury1` | Fatal Fury - King of Fighters / Garou Densetsu - Shukumei no Tatakai (NGM-033 ~ NGH-033) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `7b435b37b8ee` | — |
 | `neogeo.fatfury2.r1` | `fatfury2` | Fatal Fury 2 / Garou Densetsu 2 - Arata-naru Tatakai (NGM-047 ~ NGH-047) | 1992 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `e7de63956768` | — |
-| `neogeo.fatfury3.r1` | `fatfury3` | Fatal Fury 3 - Road to the Final Victory / Garou Densetsu 3 - Haruka-naru Tatakai (NGM-069 ~ NGH-069) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fbfrenzy.r1` | `fbfrenzy` | Football Frenzy (NGM-034 ~ NGH-034) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fightfev.r1` | `fightfev` | Fight Fever / Wang Jung Wang (set 1) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fightfeva.r1` | `fightfeva` | Fight Fever / Wang Jung Wang (set 2) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.flipshot.r1` | `flipshot` | Flip Shot | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.fatfury3.r1` | `fatfury3` | Fatal Fury 3 - Road to the Final Victory / Garou Densetsu 3 - Haruka-naru Tatakai (NGM-069 ~ NGH-069) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f78fdb12bec6` | — |
+| `neogeo.fbfrenzy.r1` | `fbfrenzy` | Football Frenzy (NGM-034 ~ NGH-034) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `40dc6f19d8e7` | — |
+| `neogeo.fightfev.r1` | `fightfev` | Fight Fever / Wang Jung Wang (set 1) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6166b5e84d1b` | — |
+| `neogeo.fightfeva.r1` | `fightfeva` | Fight Fever / Wang Jung Wang (set 2) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `07d97a94400d` | — |
+| `neogeo.flipshot.r1` | `flipshot` | Flip Shot | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `da2b2cfef9c0` | — |
 | `neogeo.froman2b.r1` | `froman2b` | Idol Mahjong Final Romance 2 (Neo-Geo, bootleg of CD version) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.fswords.r1` | `fswords` | Fighters Swords (Korean release of Samurai Shodown III) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.galaxyfg.r1` | `galaxyfg` | Galaxy Fight - Universal Warriors | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ganryu.r1` | `ganryu` | Ganryu / Musashi Ganryuki | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.garou.r1` | `garou` | Garou - Mark of the Wolves (NGM-2530) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.fswords.r1` | `fswords` | Fighters Swords (Korean release of Samurai Shodown III) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `0ab66ea4ac86` | — |
+| `neogeo.galaxyfg.r1` | `galaxyfg` | Galaxy Fight - Universal Warriors | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c5ae4cd690be` | — |
+| `neogeo.ganryu.r1` | `ganryu` | Ganryu / Musashi Ganryuki | 1999 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `e25313d42521` | — |
+| `neogeo.garou.r1` | `garou` | Garou - Mark of the Wolves (NGM-2530) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `8d6382c64395` | — |
 | `neogeo.garoubl.r1` | `garoubl` | Garou - Mark of the Wolves (bootleg) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.garouh.r1` | `garouh` | Garou - Mark of the Wolves (NGM-2530 ~ NGH-2530) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.garouha.r1` | `garouha` | Garou - Mark of the Wolves (NGH-2530) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.garoup.r1` | `garoup` | Garou - Mark of the Wolves (prototype) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ghostlop.r1` | `ghostlop` | Ghostlop (prototype) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.garouh.r1` | `garouh` | Garou - Mark of the Wolves (NGM-2530 ~ NGH-2530) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `b64de2348456` | — |
+| `neogeo.garouha.r1` | `garouha` | Garou - Mark of the Wolves (NGH-2530) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `e9b4fe3a3eed` | — |
+| `neogeo.garoup.r1` | `garoup` | Garou - Mark of the Wolves (prototype) | 1999 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6f115e2a793f` | — |
+| `neogeo.ghostlop.r1` | `ghostlop` | Ghostlop (prototype) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a87f048afc39` | — |
 | `neogeo.gladmort.r1` | `gladmort` | GladMort (demo²) | 2024 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.gladmort_d1.r1` | `gladmort_d1` | GladMort (demo) | 2024 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.goalx3.r1` | `goalx3` | Goal! Goal! Goal! | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.goalx3.r1` | `goalx3` | Goal! Goal! Goal! | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `424b186f3351` | — |
 | `neogeo.goldnaxe.r1` | `goldnaxe` | Golden Axe | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.gowcaizr.r1` | `gowcaizr` | Voltage Fighter - Gowcaizer / Choujin Gakuen Gowcaizer | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.gpilots.r1` | `gpilots` | Ghost Pilots (NGM-020 ~ NGH-020) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.gpilotsh.r1` | `gpilotsh` | Ghost Pilots (NGH-020, US) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.gpilotsp.r1` | `gpilotsp` | Ghost Pilots (prototype) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.gururin.r1` | `gururin` | Gururin | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.gowcaizr.r1` | `gowcaizr` | Voltage Fighter - Gowcaizer / Choujin Gakuen Gowcaizer | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `e7cedcdf3db5` | — |
+| `neogeo.gpilots.r1` | `gpilots` | Ghost Pilots (NGM-020 ~ NGH-020) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c324ad54fd99` | — |
+| `neogeo.gpilotsh.r1` | `gpilotsh` | Ghost Pilots (NGH-020, US) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `d14999804d4f` | — |
+| `neogeo.gpilotsp.r1` | `gpilotsp` | Ghost Pilots (prototype) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `235e74c2676e` | — |
+| `neogeo.gururin.r1` | `gururin` | Gururin | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `b328180ef227` | — |
 | `neogeo.hypernoid.r1` | `hypernoid` | Hypernoid | 2021 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.inthunt.r1` | `inthunt` | In The Hunt (demo 20250518) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ironclad.r1` | `ironclad` | Choutetsu Brikin'ger / Iron Clad (prototype) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.ironclad.r1` | `ironclad` | Choutetsu Brikin'ger / Iron Clad (prototype) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ae15f7145b5e` | — |
 | `neogeo.ironclado.r1` | `ironclado` | Choutetsu Brikin'ger / Iron Clad (prototype, bootleg) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.irrmaze.r1` | `irrmaze` | The Irritating Maze / Ultra Denryu Iraira Bou | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.janshin.r1` | `janshin` | Janshin Densetsu - Quest of Jongmaster | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.irrmaze.r1` | `irrmaze` | The Irritating Maze / Ultra Denryu Iraira Bou | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a46b8a3ae5b9` | — |
+| `neogeo.janshin.r1` | `janshin` | Janshin Densetsu - Quest of Jongmaster | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a0aad708286a` | — |
 | `neogeo.jockeygp.r1` | `jockeygp` | Jockey Grand Prix (set 1) | 2001 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `5ccde79515ba` | audiocrypt-member |
-| `neogeo.jockeygpa.r1` | `jockeygpa` | Jockey Grand Prix (set 2) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.jockeygpa.r1` | `jockeygpa` | Jockey Grand Prix (set 2) | 2001 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `0c0ef73f7fba` | audiocrypt-member |
 | `neogeo.joyjoy.r1` | `joyjoy` | Puzzled / Joy Joy Kid (NGM-021 ~ NGH-021) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `16d23188b8d9` | — |
-| `neogeo.kabukikl.r1` | `kabukikl` | Far East of Eden - Kabuki Klash / Tengai Makyou - Shin Den | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.karnovr.r1` | `karnovr` | Karnov's Revenge / Fighter's History Dynamite | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kabukikl.r1` | `kabukikl` | Far East of Eden - Kabuki Klash / Tengai Makyou - Shin Den | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ccf5b224f51e` | — |
+| `neogeo.karnovr.r1` | `karnovr` | Karnov's Revenge / Fighter's History Dynamite | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `be9dbfe4bb82` | — |
 | `neogeo.kf10thep.r1` | `kf10thep` | The King of Fighters 10th Anniversary Extra Plus (bootleg of The King of Fighters 2002) | 2005 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kf2k2mp.r1` | `kf2k2mp` | The King of Fighters 2002 Magic Plus (bootleg) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.kf2k2mp2.r1` | `kf2k2mp2` | The King of Fighters 2002 Magic Plus II (bootleg) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
@@ -252,203 +252,203 @@ committed files match the inputs (exits `1` when stale). You may also pass
 | `neogeo.kf2k3pl.r1` | `kf2k3pl` | The King of Fighters 2004 Plus / Hero (bootleg of The King of Fighters 2003) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kf2k3upl.r1` | `kf2k3upl` | The King of Fighters 2004 Ultra Plus (bootleg of The King of Fighters 2003) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kf2k5uni.r1` | `kf2k5uni` | The King of Fighters 10th Anniversary 2005 Unique (bootleg of The King of Fighters 2002) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kizuna.r1` | `kizuna` | Kizuna Encounter - Super Tag Battle / Fu'un Super Tag Battle | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kizuna.r1` | `kizuna` | Kizuna Encounter - Super Tag Battle / Fu'un Super Tag Battle | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c20139b486a6` | — |
 | `neogeo.kof10th.r1` | `kof10th` | The King of Fighters 10th Anniversary (bootleg of The King of Fighters 2002) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof2000.r1` | `kof2000` | The King of Fighters 2000 (NGM-2570 ~ NGH-2570) | 2000 | supported | `pass` | `pass` | `pass` | `fix-bank-2` | `runnable` | `102cdc52213c` | audiocrypt-member |
-| `neogeo.kof2000n.r1` | `kof2000n` | The King of Fighters 2000 (not encrypted) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.kof2001.r1` | `kof2001` | The King of Fighters 2001 (NGM-262?) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.kof2001h.r1` | `kof2001h` | The King of Fighters 2001 (NGH-2621) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.kof2002.r1` | `kof2002` | The King of Fighters 2002 (NGM-2650 ~ NGH-2650) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.kof2000n.r1` | `kof2000n` | The King of Fighters 2000 (not encrypted) | 2000 | supported | `pass` | `pass` | `n/a` | `fix-bank-2` | `runnable` | `55638683138e` | audiocrypt-member |
+| `neogeo.kof2001.r1` | `kof2001` | The King of Fighters 2001 (NGM-262?) | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `c635a0dc36f0` | audiocrypt-member |
+| `neogeo.kof2001h.r1` | `kof2001h` | The King of Fighters 2001 (NGH-2621) | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `ee24e6f987f2` | audiocrypt-member |
+| `neogeo.kof2002.r1` | `kof2002` | The King of Fighters 2002 (NGM-2650 ~ NGH-2650) | 2002 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `607d48a22c8b` | audiocrypt-member |
 | `neogeo.kof2002b.r1` | `kof2002b` | The King of Fighters 2002 (bootleg) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.kof2003.r1` | `kof2003` | The King of Fighters 2003 (NGM-2710, Export) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.kof2003h.r1` | `kof2003h` | The King of Fighters 2003 (NGH-2710) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.kof2003.r1` | `kof2003` | The King of Fighters 2003 (NGM-2710, Export) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-2` | `runnable` | `1370c8863b14` | audiocrypt-member |
+| `neogeo.kof2003h.r1` | `kof2003h` | The King of Fighters 2003 (NGH-2710) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-2` | `runnable` | `4236a5bfc7e3` | audiocrypt-member |
 | `neogeo.kof2k4se.r1` | `kof2k4se` | The King of Fighters Special Edition 2004 (bootleg of The King of Fighters 2002) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof94.r1` | `kof94` | The King of Fighters '94 (NGM-055 ~ NGH-055) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof95.r1` | `kof95` | The King of Fighters '95 (NGM-084) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof95a.r1` | `kof95a` | The King of Fighters '95 (NGM-084, alt board) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof95h.r1` | `kof95h` | The King of Fighters '95 (NGH-084) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof96.r1` | `kof96` | The King of Fighters '96 (NGM-214) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof96a.r1` | `kof96a` | The King of Fighters '96 (bug fix revision) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof96h.r1` | `kof96h` | The King of Fighters '96 (NGH-214) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof97.r1` | `kof97` | The King of Fighters '97 (NGM-2320) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof97h.r1` | `kof97h` | The King of Fighters '97 (NGH-2320) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof97k.r1` | `kof97k` | The King of Fighters '97 (Korean release) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kof94.r1` | `kof94` | The King of Fighters '94 (NGM-055 ~ NGH-055) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `be786312142c` | — |
+| `neogeo.kof95.r1` | `kof95` | The King of Fighters '95 (NGM-084) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `4c6e04a98d0d` | — |
+| `neogeo.kof95a.r1` | `kof95a` | The King of Fighters '95 (NGM-084, alt board) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `875f6e7a29ef` | — |
+| `neogeo.kof95h.r1` | `kof95h` | The King of Fighters '95 (NGH-084) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c367baf8571f` | — |
+| `neogeo.kof96.r1` | `kof96` | The King of Fighters '96 (NGM-214) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6349c2af77cb` | — |
+| `neogeo.kof96a.r1` | `kof96a` | The King of Fighters '96 (bug fix revision) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `57260e923633` | — |
+| `neogeo.kof96h.r1` | `kof96h` | The King of Fighters '96 (NGH-214) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `4e76278ca64f` | — |
+| `neogeo.kof97.r1` | `kof97` | The King of Fighters '97 (NGM-2320) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `719c60efde20` | — |
+| `neogeo.kof97h.r1` | `kof97h` | The King of Fighters '97 (NGH-2320) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `5fec0caa2306` | — |
+| `neogeo.kof97k.r1` | `kof97k` | The King of Fighters '97 (Korean release) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `fb555119c76d` | — |
 | `neogeo.kof97oro.r1` | `kof97oro` | The King of Fighters '97 Chongchu Jianghu Plus 2003 (bootleg) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump |
 | `neogeo.kof97pls.r1` | `kof97pls` | The King of Fighters '97 Plus (bootleg) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.kof98.r1` | `kof98` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420) | 1998 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `4247e80a6d6d` | — |
-| `neogeo.kof98a.r1` | `kof98a` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420, alt board) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof98h.r1` | `kof98h` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGH-2420) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof98k.r1` | `kof98k` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (Korean board, set 1) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof98ka.r1` | `kof98ka` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (Korean board, set 2) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99.r1` | `kof99` | The King of Fighters '99 - Millennium Battle (NGM-2510) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99e.r1` | `kof99e` | The King of Fighters '99 - Millennium Battle (earlier) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99h.r1` | `kof99h` | The King of Fighters '99 - Millennium Battle (NGH-2510) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99k.r1` | `kof99k` | The King of Fighters '99 - Millennium Battle (Korean release) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99ka.r1` | `kof99ka` | The King of Fighters '99 - Millennium Battle (Korean release, non-encrypted program) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kof99p.r1` | `kof99p` | The King of Fighters '99 - Millennium Battle (prototype) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kof98a.r1` | `kof98a` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGM-2420, alt board) | 1998 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `5e81d05cd18b` | — |
+| `neogeo.kof98h.r1` | `kof98h` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (NGH-2420) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `721350517665` | — |
+| `neogeo.kof98k.r1` | `kof98k` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (Korean board, set 1) | 1998 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `98f6637baa73` | — |
+| `neogeo.kof98ka.r1` | `kof98ka` | The King of Fighters '98 - The Slugfest / King of Fighters '98 - Dream Match Never Ends (Korean board, set 2) | 1998 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `995a041c3697` | — |
+| `neogeo.kof99.r1` | `kof99` | The King of Fighters '99 - Millennium Battle (NGM-2510) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `5fe3d67f0eb9` | — |
+| `neogeo.kof99e.r1` | `kof99e` | The King of Fighters '99 - Millennium Battle (earlier) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `6ba209bb5b4a` | — |
+| `neogeo.kof99h.r1` | `kof99h` | The King of Fighters '99 - Millennium Battle (NGH-2510) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `2049298bb933` | — |
+| `neogeo.kof99k.r1` | `kof99k` | The King of Fighters '99 - Millennium Battle (Korean release) | 1999 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `17f144a62e10` | — |
+| `neogeo.kof99ka.r1` | `kof99ka` | The King of Fighters '99 - Millennium Battle (Korean release, non-encrypted program) | 1999 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `3c389cd74bd6` | — |
+| `neogeo.kof99p.r1` | `kof99p` | The King of Fighters '99 - Millennium Battle (prototype) | 1999 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ead9f7469337` | — |
 | `neogeo.kog.r1` | `kog` | King of Gladiator (bootleg of The King of Fighters '97) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kotm.r1` | `kotm` | King of the Monsters (set 1) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kotm2.r1` | `kotm2` | King of the Monsters 2 - The Next Thing (NGM-039 ~ NGH-039) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kotm2a.r1` | `kotm2a` | King of the Monsters 2 - The Next Thing (older) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kotm2p.r1` | `kotm2p` | King of the Monsters 2 - The Next Thing (prototype) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.kotmh.r1` | `kotmh` | King of the Monsters (set 2) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.kotm.r1` | `kotm` | King of the Monsters (set 1) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `35985541d7a1` | — |
+| `neogeo.kotm2.r1` | `kotm2` | King of the Monsters 2 - The Next Thing (NGM-039 ~ NGH-039) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c2e0cfe66edf` | — |
+| `neogeo.kotm2a.r1` | `kotm2a` | King of the Monsters 2 - The Next Thing (older) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `8a170a25ea44` | — |
+| `neogeo.kotm2p.r1` | `kotm2p` | King of the Monsters 2 - The Next Thing (prototype) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `802b4adf97a8` | — |
+| `neogeo.kotmh.r1` | `kotmh` | King of the Monsters (set 2) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `73791f519787` | — |
 | `neogeo.lans2004.r1` | `lans2004` | Lansquenet 2004 (bootleg of Shock Troopers - 2nd Squad) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lastblad.r1` | `lastblad` | The Last Blade / Bakumatsu Roman - Gekka no Kenshi (NGM-2340) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lastbladh.r1` | `lastbladh` | The Last Blade / Bakumatsu Roman - Gekka no Kenshi (NGH-2340) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lastbld2.r1` | `lastbld2` | The Last Blade 2 / Bakumatsu Roman - Dai Ni Maku Gekka no Kenshi (NGM-2430 ~ NGH-2430) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lasthope.r1` | `lasthope` | Last Hope | 2005 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lastsold.r1` | `lastsold` | The Last Soldier (Korean release of The Last Blade) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.lastblad.r1` | `lastblad` | The Last Blade / Bakumatsu Roman - Gekka no Kenshi (NGM-2340) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `814d57858a7b` | — |
+| `neogeo.lastbladh.r1` | `lastbladh` | The Last Blade / Bakumatsu Roman - Gekka no Kenshi (NGH-2340) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `988f13d2ff86` | — |
+| `neogeo.lastbld2.r1` | `lastbld2` | The Last Blade 2 / Bakumatsu Roman - Dai Ni Maku Gekka no Kenshi (NGM-2430 ~ NGH-2430) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ea38f99b373f` | — |
+| `neogeo.lasthope.r1` | `lasthope` | Last Hope | 2005 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `659514a97cd8` | — |
+| `neogeo.lastsold.r1` | `lastsold` | The Last Soldier (Korean release of The Last Blade) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `e583ce511df1` | — |
 | `neogeo.lbowling.r1` | `lbowling` | League Bowling (NGM-019 ~ NGH-019) | 1990 | supported | `pass` | `pass` | `pass` | `linkable` | `runnable` | `5e069dc429ed` | — |
-| `neogeo.legendos.r1` | `legendos` | Legend of Success Joe / Ashita no Joe Densetsu | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.legendos.r1` | `legendos` | Legend of Success Joe / Ashita no Joe Densetsu | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `44dad163791d` | — |
 | `neogeo.looptris.r1` | `looptris` | Looptris | 2021 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.looptrsp.r1` | `looptrsp` | Looptris Plus | 2022 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lresort.r1` | `lresort` | Last Resort | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.lresortp.r1` | `lresortp` | Last Resort (prototype) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.magdrop2.r1` | `magdrop2` | Magical Drop II | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.magdrop3.r1` | `magdrop3` | Magical Drop III | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.maglord.r1` | `maglord` | Magician Lord (NGM-005) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.maglordh.r1` | `maglordh` | Magician Lord (NGH-005) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mahretsu.r1` | `mahretsu` | Mahjong Kyo Retsuden (NGM-004 ~ NGH-004) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.marukodq.r1` | `marukodq` | Chibi Maruko-chan: Maruko Deluxe Quiz | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.matrim.r1` | `matrim` | Matrimelee / Shin Gouketsuji Ichizoku Toukon (NGM-2660 ~ NGH-2660) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.lresort.r1` | `lresort` | Last Resort | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `be626ed6978e` | — |
+| `neogeo.lresortp.r1` | `lresortp` | Last Resort (prototype) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `98e21484740c` | — |
+| `neogeo.magdrop2.r1` | `magdrop2` | Magical Drop II | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6519b30fe97c` | — |
+| `neogeo.magdrop3.r1` | `magdrop3` | Magical Drop III | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `4561d0eda011` | — |
+| `neogeo.maglord.r1` | `maglord` | Magician Lord (NGM-005) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `84c58481041c` | — |
+| `neogeo.maglordh.r1` | `maglordh` | Magician Lord (NGH-005) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ae7ca18961e7` | — |
+| `neogeo.mahretsu.r1` | `mahretsu` | Mahjong Kyo Retsuden (NGM-004 ~ NGH-004) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `eef51f21c223` | — |
+| `neogeo.marukodq.r1` | `marukodq` | Chibi Maruko-chan: Maruko Deluxe Quiz | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `1520dc155397` | — |
+| `neogeo.matrim.r1` | `matrim` | Matrimelee / Shin Gouketsuji Ichizoku Toukon (NGM-2660 ~ NGH-2660) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-2` | `runnable` | `764a465b4c29` | audiocrypt-member |
 | `neogeo.matrimbl.r1` | `matrimbl` | Matrimelee / Shin Gouketsuji Ichizoku Toukon (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.miexchng.r1` | `miexchng` | Money Puzzle Exchanger / Money Idol Exchanger | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.minasan.r1` | `minasan` | Minasan no Okagesamadesu! Dai Sugoroku Taikai (MOM-001 ~ MOH-001) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.moshougi.r1` | `moshougi` | Shougi no Tatsujin - Master of Shougi | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.miexchng.r1` | `miexchng` | Money Puzzle Exchanger / Money Idol Exchanger | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `84083acad9f0` | — |
+| `neogeo.minasan.r1` | `minasan` | Minasan no Okagesamadesu! Dai Sugoroku Taikai (MOM-001 ~ MOH-001) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f5c608b1d2f1` | — |
+| `neogeo.moshougi.r1` | `moshougi` | Shougi no Tatsujin - Master of Shougi | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a6e9d580f9d1` | — |
 | `neogeo.ms4plus.r1` | `ms4plus` | Metal Slug 4 Plus (bootleg) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
 | `neogeo.ms5plus.r1` | `ms5plus` | Metal Slug 5 Plus (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.mslug.r1` | `mslug` | Metal Slug - Super Vehicle-001 | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug2.r1` | `mslug2` | Metal Slug 2 - Super Vehicle-001/II (NGM-2410 ~ NGH-2410) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug3.r1` | `mslug3` | Metal Slug 3 (NGM-2560) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug3a.r1` | `mslug3a` | Metal Slug 3 (NGM-2560, earlier) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.mslug.r1` | `mslug` | Metal Slug - Super Vehicle-001 | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `14d0d4a2892f` | — |
+| `neogeo.mslug2.r1` | `mslug2` | Metal Slug 2 - Super Vehicle-001/II (NGM-2410 ~ NGH-2410) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ef5f03b4b4cd` | — |
+| `neogeo.mslug3.r1` | `mslug3` | Metal Slug 3 (NGM-2560) | 2000 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `c1a947bc36d1` | — |
+| `neogeo.mslug3a.r1` | `mslug3a` | Metal Slug 3 (NGM-2560, earlier) | 2000 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `8eb9cf1f1b82` | — |
 | `neogeo.mslug3b6.r1` | `mslug3b6` | Metal Slug 6 (bootleg of Metal Slug 3) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug3h.r1` | `mslug3h` | Metal Slug 3 (NGH-2560) | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug4.r1` | `mslug4` | Metal Slug 4 (NGM-2630) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.mslug4h.r1` | `mslug4h` | Metal Slug 4 (NGH-2630) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.mslug3h.r1` | `mslug3h` | Metal Slug 3 (NGH-2560) | 2000 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `440443bafbe2` | — |
+| `neogeo.mslug4.r1` | `mslug4` | Metal Slug 4 (NGM-2630) | 2002 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `03111f17866c` | audiocrypt-member |
+| `neogeo.mslug4h.r1` | `mslug4h` | Metal Slug 4 (NGH-2630) | 2002 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `ba49b0b3f0ef` | audiocrypt-member |
 | `neogeo.mslug5.r1` | `mslug5` | Metal Slug 5 (NGM-2680) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `6ba10700de06` | audiocrypt-member |
 | `neogeo.mslug5b.r1` | `mslug5b` | Metal Slug 5 (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.mslug5h.r1` | `mslug5h` | Metal Slug 5 (NGH-2680) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.mslug5h.r1` | `mslug5h` | Metal Slug 5 (NGH-2680) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-1` | `runnable` | `7dde9424b797` | audiocrypt-member |
 | `neogeo.mslugx.r1` | `mslugx` | Metal Slug X - Super Vehicle-001 (NGM-2500 ~ NGH-2500) | 1999 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `50d7156aeeae` | — |
-| `neogeo.mutnat.r1` | `mutnat` | Mutation Nation (NGM-014 ~ NGH-014) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.nam1975.r1` | `nam1975` | NAM-1975 (NGM-001 ~ NGH-001) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.mutnat.r1` | `mutnat` | Mutation Nation (NGM-014 ~ NGH-014) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9ee43f0cc0dd` | — |
+| `neogeo.nam1975.r1` | `nam1975` | NAM-1975 (NGM-001 ~ NGH-001) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ccb693801dc6` | — |
 | `neogeo.nblktiger.r1` | `nblktiger` | NeoBlack Tiger (demo) | 2020 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ncombat.r1` | `ncombat` | Ninja Combat (NGM-009) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ncombath.r1` | `ncombath` | Ninja Combat (NGH-009) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ncommand.r1` | `ncommand` | Ninja Commando | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.neobombe.r1` | `neobombe` | Neo Bomberman | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.neocup98.r1` | `neocup98` | Neo-Geo Cup '98 - The Road to the Victory | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.neodrift.r1` | `neodrift` | Neo Drift Out - New Technology | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.neomrdo.r1` | `neomrdo` | Neo Mr. Do! | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.ncombat.r1` | `ncombat` | Ninja Combat (NGM-009) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `8a55ce6fa00e` | — |
+| `neogeo.ncombath.r1` | `ncombath` | Ninja Combat (NGH-009) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `8228a3f0c992` | — |
+| `neogeo.ncommand.r1` | `ncommand` | Ninja Commando | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `4145fee3bcb8` | — |
+| `neogeo.neobombe.r1` | `neobombe` | Neo Bomberman | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f528cbeaaf63` | — |
+| `neogeo.neocup98.r1` | `neocup98` | Neo-Geo Cup '98 - The Road to the Victory | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `dfb144c4d8a0` | — |
+| `neogeo.neodrift.r1` | `neodrift` | Neo Drift Out - New Technology | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `2aa0b2593987` | — |
+| `neogeo.neomrdo.r1` | `neomrdo` | Neo Mr. Do! | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `efad9e487e7f` | — |
 | `neogeo.neotris.r1` | `neotris` | NeoTRIS | 2020 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ninjamas.r1` | `ninjamas` | Ninja Master's - Haoh-ninpo-cho | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.nitd.r1` | `nitd` | Nightmare in the Dark | 2000 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.ninjamas.r1` | `ninjamas` | Ninja Master's - Haoh-ninpo-cho | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ac88c0ffa590` | — |
+| `neogeo.nitd.r1` | `nitd` | Nightmare in the Dark | 2000 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `e1872ebaa686` | — |
 | `neogeo.nitdbl.r1` | `nitdbl` | Nightmare in the Dark (bootleg) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.overtop.r1` | `overtop` | Over Top | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.panicbom.r1` | `panicbom` | Panic Bomber | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pbobbl2n.r1` | `pbobbl2n` | Puzzle Bobble 2 / Bust-A-Move Again (Neo-Geo) | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pbobblen.r1` | `pbobblen` | Puzzle Bobble / Bust-A-Move (Neo-Geo, NGM-083) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.overtop.r1` | `overtop` | Over Top | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `5dd5ce9b2130` | — |
+| `neogeo.panicbom.r1` | `panicbom` | Panic Bomber | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `db2f76f403f2` | — |
+| `neogeo.pbobbl2n.r1` | `pbobbl2n` | Puzzle Bobble 2 / Bust-A-Move Again (Neo-Geo) | 1999 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `bcd2abc13f42` | — |
+| `neogeo.pbobblen.r1` | `pbobblen` | Puzzle Bobble / Bust-A-Move (Neo-Geo, NGM-083) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `d668b4f278ab` | — |
 | `neogeo.pbobblenb.r1` | `pbobblenb` | Puzzle Bobble / Bust-A-Move (Neo-Geo, bootleg) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pgoal.r1` | `pgoal` | Pleasure Goal / Futsal - 5 on 5 Mini Soccer (NGM-219) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.pgoal.r1` | `pgoal` | Pleasure Goal / Futsal - 5 on 5 Mini Soccer (NGM-219) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `11a7c321f0c8` | — |
 | `neogeo.pnyaa.r1` | `pnyaa` | Pochi and Nyaa (Ver 2.02) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `710019dcfe0c` | audiocrypt-member |
-| `neogeo.pnyaaa.r1` | `pnyaaa` | Pochi and Nyaa (Ver 2.00) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.popbounc.r1` | `popbounc` | Pop 'n Bounce / Gapporin | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.preisle2.r1` | `preisle2` | Prehistoric Isle 2 | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pspikes2.r1` | `pspikes2` | Power Spikes II (NGM-068) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.pulstar.r1` | `pulstar` | Pulstar | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.puzzldpr.r1` | `puzzldpr` | Puzzle De Pon! R! | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.puzzledp.r1` | `puzzledp` | Puzzle De Pon! | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.quizdai2.r1` | `quizdai2` | Quiz Meitantei Neo &amp; Geo - Quiz Daisousa Sen Part 2 (NGM-042 ~ NGH-042) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.quizdais.r1` | `quizdais` | Quiz Daisousa Sen - The Last Count Down (NGM-023 ~ NGH-023) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.quizdaisk.r1` | `quizdaisk` | Quiz Salibtamjeong - The Last Count Down (Korean localized Quiz Daisousa Sen) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.quizkof.r1` | `quizkof` | Quiz King of Fighters (SAM-080 ~ SAH-080) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.quizkofk.r1` | `quizkofk` | Quiz King of Fighters (Korea) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ragnagrd.r1` | `ragnagrd` | Ragnagard / Shin-Oh-Ken | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbff1.r1` | `rbff1` | Real Bout Fatal Fury / Real Bout Garou Densetsu (NGM-095 ~ NGH-095) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.pnyaaa.r1` | `pnyaaa` | Pochi and Nyaa (Ver 2.00) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `929e1ed0cbe8` | audiocrypt-member |
+| `neogeo.popbounc.r1` | `popbounc` | Pop 'n Bounce / Gapporin | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `43d862b9648e` | — |
+| `neogeo.preisle2.r1` | `preisle2` | Prehistoric Isle 2 | 1999 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `76979b9ceae5` | — |
+| `neogeo.pspikes2.r1` | `pspikes2` | Power Spikes II (NGM-068) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `16fdd02aadfd` | — |
+| `neogeo.pulstar.r1` | `pulstar` | Pulstar | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `1e9de81798a0` | — |
+| `neogeo.puzzldpr.r1` | `puzzldpr` | Puzzle De Pon! R! | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `46084c9ba96f` | — |
+| `neogeo.puzzledp.r1` | `puzzledp` | Puzzle De Pon! | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `92e74f529b79` | — |
+| `neogeo.quizdai2.r1` | `quizdai2` | Quiz Meitantei Neo &amp; Geo - Quiz Daisousa Sen Part 2 (NGM-042 ~ NGH-042) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `521addf51fc0` | — |
+| `neogeo.quizdais.r1` | `quizdais` | Quiz Daisousa Sen - The Last Count Down (NGM-023 ~ NGH-023) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `113c14821687` | — |
+| `neogeo.quizdaisk.r1` | `quizdaisk` | Quiz Salibtamjeong - The Last Count Down (Korean localized Quiz Daisousa Sen) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `0455ca7b3d6c` | — |
+| `neogeo.quizkof.r1` | `quizkof` | Quiz King of Fighters (SAM-080 ~ SAH-080) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `928db6f6276a` | — |
+| `neogeo.quizkofk.r1` | `quizkofk` | Quiz King of Fighters (Korea) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `32b0568db418` | — |
+| `neogeo.ragnagrd.r1` | `ragnagrd` | Ragnagard / Shin-Oh-Ken | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `7ce3e4929225` | — |
+| `neogeo.rbff1.r1` | `rbff1` | Real Bout Fatal Fury / Real Bout Garou Densetsu (NGM-095 ~ NGH-095) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c6bd2820c858` | — |
 | `neogeo.rbff1a.r1` | `rbff1a` | Real Bout Fatal Fury / Real Bout Garou Densetsu (bug fix revision) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbff1k.r1` | `rbff1k` | Real Bout Fatal Fury / Real Bout Garou Densetsu (Korean release) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.rbff1k.r1` | `rbff1k` | Real Bout Fatal Fury / Real Bout Garou Densetsu (Korean release) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `93976a4214b8` | — |
 | `neogeo.rbff1ka.r1` | `rbff1ka` | Real Bout Fatal Fury / Real Bout Garou Densetsu (Korean release, bug fix revision) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbff2.r1` | `rbff2` | Real Bout Fatal Fury 2 - The Newcomers / Real Bout Garou Densetsu 2 - The Newcomers (NGM-2400) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbff2h.r1` | `rbff2h` | Real Bout Fatal Fury 2 - The Newcomers / Real Bout Garou Densetsu 2 - The Newcomers (NGH-2400) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbff2k.r1` | `rbff2k` | Real Bout Fatal Fury 2 - The Newcomers (Korean release) | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbffspec.r1` | `rbffspec` | Real Bout Fatal Fury Special / Real Bout Garou Densetsu Special | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rbffspeck.r1` | `rbffspeck` | Real Bout Fatal Fury Special / Real Bout Garou Densetsu Special (Korean release) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.rbff2.r1` | `rbff2` | Real Bout Fatal Fury 2 - The Newcomers / Real Bout Garou Densetsu 2 - The Newcomers (NGM-2400) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `d95c6690e181` | — |
+| `neogeo.rbff2h.r1` | `rbff2h` | Real Bout Fatal Fury 2 - The Newcomers / Real Bout Garou Densetsu 2 - The Newcomers (NGH-2400) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c9c71b758db4` | — |
+| `neogeo.rbff2k.r1` | `rbff2k` | Real Bout Fatal Fury 2 - The Newcomers (Korean release) | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `8ca8de1d2926` | — |
+| `neogeo.rbffspec.r1` | `rbffspec` | Real Bout Fatal Fury Special / Real Bout Garou Densetsu Special | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `7f5642955797` | — |
+| `neogeo.rbffspeck.r1` | `rbffspeck` | Real Bout Fatal Fury Special / Real Bout Garou Densetsu Special (Korean release) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a14dc0a6e8a1` | — |
 | `neogeo.ridhero.r1` | `ridhero` | Riding Hero (NGM-006 ~ NGH-006) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | mcu-member |
 | `neogeo.ridheroh.r1` | `ridheroh` | Riding Hero (set 2) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | bad-dump, mcu-member |
-| `neogeo.roboarmy.r1` | `roboarmy` | Robo Army | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.roboarmy.r1` | `roboarmy` | Robo Army | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f50abfbf302a` | — |
 | `neogeo.roboarmya.r1` | `roboarmya` | Robo Army (NGM-032 ~ NGH-032) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.rotd.r1` | `rotd` | Rage of the Dragons (NGM-2640?) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.rotdh.r1` | `rotdh` | Rage of the Dragons (NGH-2640?) | 2002 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.s1945p.r1` | `s1945p` | Strikers 1945 Plus | 1999 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.rotd.r1` | `rotd` | Rage of the Dragons (NGM-2640?) | 2002 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `3d1d12bf8ac4` | audiocrypt-member |
+| `neogeo.rotdh.r1` | `rotdh` | Rage of the Dragons (NGH-2640?) | 2002 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `38137ea878a2` | audiocrypt-member |
+| `neogeo.s1945p.r1` | `s1945p` | Strikers 1945 Plus | 1999 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `8fbc141fd18f` | — |
 | `neogeo.samsh5sp.r1` | `samsh5sp` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGM-2720) | 2004 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `9935e6a96b8a` | audiocrypt-member |
-| `neogeo.samsh5sph.r1` | `samsh5sph` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 2nd release, less censored) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.samsh5spho.r1` | `samsh5spho` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 1st release, censored) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.samsho.r1` | `samsho` | Samurai Shodown / Samurai Spirits (NGM-045) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho2.r1` | `samsho2` | Samurai Shodown II / Shin Samurai Spirits - Haohmaru Jigokuhen (NGM-063 ~ NGH-063) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.samsh5sph.r1` | `samsh5sph` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 2nd release, less censored) | 2004 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `6cbbe71fa229` | audiocrypt-member |
+| `neogeo.samsh5spho.r1` | `samsh5spho` | Samurai Shodown V Special / Samurai Spirits Zero Special (NGH-2720, 1st release, censored) | 2004 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `5bdde0dcf63c` | audiocrypt-member |
+| `neogeo.samsho.r1` | `samsho` | Samurai Shodown / Samurai Spirits (NGM-045) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `61477dc9ef30` | — |
+| `neogeo.samsho2.r1` | `samsho2` | Samurai Shodown II / Shin Samurai Spirits - Haohmaru Jigokuhen (NGM-063 ~ NGH-063) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c2a526ee7311` | — |
 | `neogeo.samsho2k.r1` | `samsho2k` | Saulabi Spirits / Jin Saulabi Tu Hon (Korean release of Samurai Shodown II, set 1) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho2ka.r1` | `samsho2ka` | Saulabi Spirits / Jin Saulabi Tu Hon (Korean release of Samurai Shodown II, set 2) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho3.r1` | `samsho3` | Samurai Shodown III / Samurai Spirits - Zankurou Musouken (NGM-087) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho3h.r1` | `samsho3h` | Samurai Shodown III / Samurai Spirits - Zankurou Musouken (NGH-087) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho4.r1` | `samsho4` | Samurai Shodown IV - Amakusa's Revenge / Samurai Spirits - Amakusa Kourin (NGM-222 ~ NGH-222) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho4k.r1` | `samsho4k` | Paewang Jeonseol / Legend of a Warrior (Korean censored Samurai Shodown IV) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho5.r1` | `samsho5` | Samurai Shodown V / Samurai Spirits Zero (NGM-2700, set 1) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.samsho5a.r1` | `samsho5a` | Samurai Shodown V / Samurai Spirits Zero (NGM-2700, set 2) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.samsho2ka.r1` | `samsho2ka` | Saulabi Spirits / Jin Saulabi Tu Hon (Korean release of Samurai Shodown II, set 2) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `03e9bc50cce4` | — |
+| `neogeo.samsho3.r1` | `samsho3` | Samurai Shodown III / Samurai Spirits - Zankurou Musouken (NGM-087) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ea6ec11cfed9` | — |
+| `neogeo.samsho3h.r1` | `samsho3h` | Samurai Shodown III / Samurai Spirits - Zankurou Musouken (NGH-087) | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c610fc5d8957` | — |
+| `neogeo.samsho4.r1` | `samsho4` | Samurai Shodown IV - Amakusa's Revenge / Samurai Spirits - Amakusa Kourin (NGM-222 ~ NGH-222) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `96418d4b69f2` | — |
+| `neogeo.samsho4k.r1` | `samsho4k` | Paewang Jeonseol / Legend of a Warrior (Korean censored Samurai Shodown IV) | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9340de5dce12` | — |
+| `neogeo.samsho5.r1` | `samsho5` | Samurai Shodown V / Samurai Spirits Zero (NGM-2700, set 1) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `df574e591ac6` | audiocrypt-member |
+| `neogeo.samsho5a.r1` | `samsho5a` | Samurai Shodown V / Samurai Spirits Zero (NGM-2700, set 2) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `d72e3abd8211` | audiocrypt-member |
 | `neogeo.samsho5b.r1` | `samsho5b` | Samurai Shodown V / Samurai Spirits Zero (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.samsho5h.r1` | `samsho5h` | Samurai Shodown V / Samurai Spirits Zero (NGH-2700) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
-| `neogeo.samshoh.r1` | `samshoh` | Samurai Shodown / Samurai Spirits (NGH-045) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.savagere.r1` | `savagere` | Savage Reign / Fu'un Mokushiroku - Kakutou Sousei | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.samsho5h.r1` | `samsho5h` | Samurai Shodown V / Samurai Spirits Zero (NGH-2700) | 2003 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `23c570cb7c27` | audiocrypt-member |
+| `neogeo.samshoh.r1` | `samshoh` | Samurai Shodown / Samurai Spirits (NGH-045) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `509111330f82` | — |
+| `neogeo.savagere.r1` | `savagere` | Savage Reign / Fu'un Mokushiroku - Kakutou Sousei | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `eea1082f0522` | — |
 | `neogeo.sbp.r1` | `sbp` | Super Bubble Pop (MVS) | 2004 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sdodgeb.r1` | `sdodgeb` | Super Dodge Ball / Kunio no Nekketsu Toukyuu Densetsu | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sengoku.r1` | `sengoku` | Sengoku / Sengoku Denshou (NGM-017 ~ NGH-017) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sengoku2.r1` | `sengoku2` | Sengoku 2 / Sengoku Denshou 2 | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sengoku3.r1` | `sengoku3` | Sengoku 3 / Sengoku Densho 2001 (set 1) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sengoku3a.r1` | `sengoku3a` | Sengoku 3 / Sengoku Densho 2001 (set 2) | 2001 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sengokuh.r1` | `sengokuh` | Sengoku / Sengoku Denshou (NGH-017, US) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.shocktr2.r1` | `shocktr2` | Shock Troopers - 2nd Squad | 1998 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.shocktro.r1` | `shocktro` | Shock Troopers (set 1) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.shocktroa.r1` | `shocktroa` | Shock Troopers (set 2) | 1997 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.socbrawl.r1` | `socbrawl` | Soccer Brawl (NGM-031) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.socbrawlh.r1` | `socbrawlh` | Soccer Brawl (NGH-031) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sonicwi2.r1` | `sonicwi2` | Aero Fighters 2 / Sonic Wings 2 | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.sonicwi3.r1` | `sonicwi3` | Aero Fighters 3 / Sonic Wings 3 | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.spinmast.r1` | `spinmast` | Spin Master / Miracle Adventure | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ssideki.r1` | `ssideki` | Super Sidekicks / Tokuten Ou | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ssideki2.r1` | `ssideki2` | Super Sidekicks 2 - The World Championship / Tokuten Ou 2 - Real Fight Football (NGM-061 ~ NGH-061) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ssideki3.r1` | `ssideki3` | Super Sidekicks 3 - The Next Glory / Tokuten Ou 3 - Eikou e no Chousen | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.ssideki4.r1` | `ssideki4` | The Ultimate 11 - The SNK Football Championship / Tokuten Ou - Honoo no Libero | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.stakwin.r1` | `stakwin` | Stakes Winner / Stakes Winner - GI Kinzen Seiha e no Michi | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.stakwin2.r1` | `stakwin2` | Stakes Winner 2 | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.sdodgeb.r1` | `sdodgeb` | Super Dodge Ball / Kunio no Nekketsu Toukyuu Densetsu | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9c712113de91` | — |
+| `neogeo.sengoku.r1` | `sengoku` | Sengoku / Sengoku Denshou (NGM-017 ~ NGH-017) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `6cfb6ab7449a` | — |
+| `neogeo.sengoku2.r1` | `sengoku2` | Sengoku 2 / Sengoku Denshou 2 | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `e572c3b60c0b` | — |
+| `neogeo.sengoku3.r1` | `sengoku3` | Sengoku 3 / Sengoku Densho 2001 (set 1) | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `efdf5cdc7427` | — |
+| `neogeo.sengoku3a.r1` | `sengoku3a` | Sengoku 3 / Sengoku Densho 2001 (set 2) | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `972796e3a9ec` | — |
+| `neogeo.sengokuh.r1` | `sengokuh` | Sengoku / Sengoku Denshou (NGH-017, US) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f1b71e36f177` | — |
+| `neogeo.shocktr2.r1` | `shocktr2` | Shock Troopers - 2nd Squad | 1998 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `22cf800e31aa` | — |
+| `neogeo.shocktro.r1` | `shocktro` | Shock Troopers (set 1) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `89d5e1901984` | — |
+| `neogeo.shocktroa.r1` | `shocktroa` | Shock Troopers (set 2) | 1997 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `b99b3ef51174` | — |
+| `neogeo.socbrawl.r1` | `socbrawl` | Soccer Brawl (NGM-031) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `38600dab5806` | — |
+| `neogeo.socbrawlh.r1` | `socbrawlh` | Soccer Brawl (NGH-031) | 1991 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ffe4883f777f` | — |
+| `neogeo.sonicwi2.r1` | `sonicwi2` | Aero Fighters 2 / Sonic Wings 2 | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `ee2479d3ce16` | — |
+| `neogeo.sonicwi3.r1` | `sonicwi3` | Aero Fighters 3 / Sonic Wings 3 | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `34f8056a316f` | — |
+| `neogeo.spinmast.r1` | `spinmast` | Spin Master / Miracle Adventure | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `06b266447cb7` | — |
+| `neogeo.ssideki.r1` | `ssideki` | Super Sidekicks / Tokuten Ou | 1992 | supported | `pass` | `pass` | `pass` | `standard` | `runnable` | `92f342095fd6` | — |
+| `neogeo.ssideki2.r1` | `ssideki2` | Super Sidekicks 2 - The World Championship / Tokuten Ou 2 - Real Fight Football (NGM-061 ~ NGH-061) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `3eba0fcc37bd` | — |
+| `neogeo.ssideki3.r1` | `ssideki3` | Super Sidekicks 3 - The Next Glory / Tokuten Ou 3 - Eikou e no Chousen | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `c627ce78ee43` | — |
+| `neogeo.ssideki4.r1` | `ssideki4` | The Ultimate 11 - The SNK Football Championship / Tokuten Ou - Honoo no Libero | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `5d22bc109f3d` | — |
+| `neogeo.stakwin.r1` | `stakwin` | Stakes Winner / Stakes Winner - GI Kinzen Seiha e no Michi | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `7296d055b61b` | — |
+| `neogeo.stakwin2.r1` | `stakwin2` | Stakes Winner 2 | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f49a3959b86b` | — |
 | `neogeo.stakwindev.r1` | `stakwindev` | Stakes Winner / Stakes Winner - GI Kinzen Seiha e no Michi (early development board) | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.strhoop.r1` | `strhoop` | Street Hoop / Street Slam / Dunk Dream (DEM-004 ~ DEH-004) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.superspy.r1` | `superspy` | The Super Spy (NGM-011 ~ NGH-011) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.svc.r1` | `svc` | SNK vs. Capcom - SVC Chaos (NGM-2690 ~ NGH-2690) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | audiocrypt-member |
+| `neogeo.strhoop.r1` | `strhoop` | Street Hoop / Street Slam / Dunk Dream (DEM-004 ~ DEH-004) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `74aa052a89e7` | — |
+| `neogeo.superspy.r1` | `superspy` | The Super Spy (NGM-011 ~ NGH-011) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `e2dcf0748c2d` | — |
+| `neogeo.svc.r1` | `svc` | SNK vs. Capcom - SVC Chaos (NGM-2690 ~ NGH-2690) | 2003 | supported | `pass` | `pass` | `pass` | `fix-bank-2` | `runnable` | `e9e7d4372cb8` | audiocrypt-member |
 | `neogeo.svcboot.r1` | `svcboot` | SNK vs. Capcom - SVC Chaos (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.svcplus.r1` | `svcplus` | SNK vs. Capcom - SVC Chaos Plus (bootleg, set 1) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.svcplusa.r1` | `svcplusa` | SNK vs. Capcom - SVC Chaos Plus (bootleg, set 2) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.svcsplus.r1` | `svcsplus` | SNK vs. Capcom - SVC Chaos Super Plus (bootleg) | 2003 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.tophuntr.r1` | `tophuntr` | Top Hunter - Roddy &amp; Cathy (NGM-046) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.tophuntrh.r1` | `tophuntrh` | Top Hunter - Roddy &amp; Cathy (NGH-046) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.tophuntr.r1` | `tophuntr` | Top Hunter - Roddy &amp; Cathy (NGM-046) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9c11bc1b29a6` | — |
+| `neogeo.tophuntrh.r1` | `tophuntrh` | Top Hunter - Roddy &amp; Cathy (NGH-046) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `14205a5cea60` | — |
 | `neogeo.totc.r1` | `totc` | Treasures of The Caribbean | 2010 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.tpgolf.r1` | `tpgolf` | Top Player's Golf (NGM-003 ~ NGH-003) | 1990 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.trally.r1` | `trally` | Thrash Rally (ALM-003 ~ ALH-003) | 1991 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.turfmast.r1` | `turfmast` | Neo Turf Masters / Big Tournament Golf | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.twinspri.r1` | `twinspri` | Twinkle Star Sprites | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.twsoc96.r1` | `twsoc96` | Tecmo World Soccer '96 | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.viewpoin.r1` | `viewpoin` | Viewpoint | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.viewpoinp.r1` | `viewpoinp` | Viewpoint (prototype) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.tpgolf.r1` | `tpgolf` | Top Player's Golf (NGM-003 ~ NGH-003) | 1990 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `a558cac17cff` | — |
+| `neogeo.trally.r1` | `trally` | Thrash Rally (ALM-003 ~ ALH-003) | 1991 | supported | `pass` | `pass` | `pass` | `linkable` | `runnable` | `063b6089d502` | — |
+| `neogeo.turfmast.r1` | `turfmast` | Neo Turf Masters / Big Tournament Golf | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `3e751a2d4367` | — |
+| `neogeo.twinspri.r1` | `twinspri` | Twinkle Star Sprites | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `50c3ff9751b4` | — |
+| `neogeo.twsoc96.r1` | `twsoc96` | Tecmo World Soccer '96 | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `72e3d71c9464` | — |
+| `neogeo.viewpoin.r1` | `viewpoin` | Viewpoint | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `e14fc865b9b3` | — |
+| `neogeo.viewpoinp.r1` | `viewpoinp` | Viewpoint (prototype) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `0f49651e79c4` | — |
 | `neogeo.violentv.r1` | `violentv` | Violent Vengeance (beta 3.28) | 2026 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.violentv_b1.r1` | `violentv_b1` | Violent Vengeance (beta 1.04) | 2025 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.violentv_b2.r1` | `violentv_b2` | Violent Vengeance (beta 2.05) | 2026 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wakuwak7.r1` | `wakuwak7` | Waku Waku 7 | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh1.r1` | `wh1` | World Heroes (ALM-005) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh1h.r1` | `wh1h` | World Heroes (ALH-005) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh1ha.r1` | `wh1ha` | World Heroes (set 3) | 1992 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh2.r1` | `wh2` | World Heroes 2 (ALM-006 ~ ALH-006) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh2h.r1` | `wh2h` | World Heroes 2 (ALH-006) | 1993 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wh2j.r1` | `wh2j` | World Heroes 2 Jet (ADM-007 ~ ADH-007) | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.whp.r1` | `whp` | World Heroes Perfect | 1995 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.wjammers.r1` | `wjammers` | Windjammers / Flying Power Disc | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.wakuwak7.r1` | `wakuwak7` | Waku Waku 7 | 1996 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `45dca5536075` | — |
+| `neogeo.wh1.r1` | `wh1` | World Heroes (ALM-005) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `d59edc9f9214` | — |
+| `neogeo.wh1h.r1` | `wh1h` | World Heroes (ALH-005) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `16ffc142e27e` | — |
+| `neogeo.wh1ha.r1` | `wh1ha` | World Heroes (set 3) | 1992 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `47d44af30ae4` | — |
+| `neogeo.wh2.r1` | `wh2` | World Heroes 2 (ALM-006 ~ ALH-006) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `9c8562c0da06` | — |
+| `neogeo.wh2h.r1` | `wh2h` | World Heroes 2 (ALH-006) | 1993 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `268faedacd19` | — |
+| `neogeo.wh2j.r1` | `wh2j` | World Heroes 2 Jet (ADM-007 ~ ADH-007) | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `44b6543eaead` | — |
+| `neogeo.whp.r1` | `whp` | World Heroes Perfect | 1995 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `08c91f8f0c98` | — |
+| `neogeo.wjammers.r1` | `wjammers` | Windjammers / Flying Power Disc | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `dc0b9fa13856` | — |
 | `neogeo.xenocris.r1` | `xenocris` | Xeno Crisis | 2021 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
-| `neogeo.zedblade.r1` | `zedblade` | Zed Blade / Operation Ragnarok | 1994 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
+| `neogeo.zedblade.r1` | `zedblade` | Zed Blade / Operation Ragnarok | 1994 | supported | `pass` | `pass` | `n/a` | `standard` | `runnable` | `f1473723ae5e` | — |
 | `neogeo.zintrckb.r1` | `zintrckb` | Zintrick / Oshidashi Zentrix (bootleg of CD version) | 1996 | identified by catalogue | `unrun` | `unrun` | `unrun` | `standard` | `listed-only` | — | — |
 | `neogeo.zupapa.r1` | `zupapa` | Zupapa! | 2001 | supported | `pass` | `pass` | `n/a` | `fix-bank-1` | `runnable` | `e51dfb031f9b` | — |
 

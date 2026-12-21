@@ -8,12 +8,12 @@
 //! prints ROM or BIOS bytes.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use top_content::firmware::neogeo::{CATALOG, Role, Row};
 use top_content::neogeo::qualify::{
     DEFAULT_MAX_FIELDS, FirmwarePool, Gate, OracleRegionHashes, QualEvalInput, QualRow, board_of,
-    evaluate_qual_row, load_cartridge, load_cartridge_prepared, parse_row, qual_rows_to_json,
-    run_gate_variant, source_rev_from_provenance,
+    evaluate_qual_row, load_cartridge, load_cartridge_prepared_for_set, parse_row,
+    qual_rows_to_json, run_gate_variant, source_rev_from_provenance,
 };
 use top_content::neogeo::{inventory, recipe};
 use top_core::neogeo::BoardVariant;
@@ -123,16 +123,27 @@ impl QualRowsOptions {
     }
 }
 
-fn find_set_archive(sets_dir: &std::path::Path, set_name: &str) -> Option<PathBuf> {
-    let zip_path = sets_dir.join(format!("{set_name}.zip"));
-    if zip_path.is_file() {
-        return Some(zip_path);
+fn resolve_set_archive(
+    sets_dir: &Path,
+    rec: &recipe::Recipe,
+) -> Option<(PathBuf, Option<PathBuf>)> {
+    let parent_zip = rec
+        .parent
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .map(|parent| sets_dir.join(format!("{parent}.zip")));
+    let set_zip = sets_dir.join(format!("{}.zip", rec.set));
+    if set_zip.is_file() {
+        return Some((set_zip, parent_zip.filter(|path| path.is_file())));
     }
-    let neo_path = sets_dir.join(format!("{set_name}.neo"));
+    let neo_path = sets_dir.join(format!("{}.neo", rec.set));
     if neo_path.is_file() {
-        return Some(neo_path);
+        return Some((neo_path, None));
     }
-    None
+    // A merged archive stores the clone alongside its parent.
+    parent_zip
+        .filter(|path| path.is_file())
+        .map(|path| (path, None))
 }
 
 fn run_qual_rows(args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -167,9 +178,16 @@ fn run_qual_rows(args: impl Iterator<Item = OsString>) -> Result<(), String> {
         let cart = if opts.devices_only {
             None
         } else if let Some(sets_dir) = &opts.sets_dir {
-            find_set_archive(sets_dir, &rec.set)
-                .map(|path| {
-                    load_cartridge_prepared(&path, catalogue, inv, opts.bios_zip.as_deref())
+            resolve_set_archive(sets_dir, rec)
+                .map(|(path, parent_zip)| {
+                    load_cartridge_prepared_for_set(
+                        &path,
+                        Some(&rec.set),
+                        parent_zip.as_deref(),
+                        catalogue,
+                        inv,
+                        opts.bios_zip.as_deref(),
+                    )
                 })
                 .transpose()?
         } else {
@@ -435,8 +453,9 @@ pub(super) fn run_qualify(args: impl Iterator<Item = OsString>) -> Result<(), St
 
 #[cfg(test)]
 mod tests {
-    use super::Options;
+    use super::{Options, recipe, resolve_set_archive};
     use std::ffi::OsString;
+    use std::fs;
     use std::path::Path;
     use top_content::firmware::neogeo::Row;
     use top_content::neogeo::qualify::{DEFAULT_MAX_FIELDS, Gate};
@@ -505,6 +524,44 @@ mod tests {
 
         assert!(
             super::QualRowsOptions::parse(["--qual-rows"].map(OsString::from).into_iter()).is_err()
+        );
+    }
+
+    #[test]
+    fn resolves_standalone_split_and_merged_set_archives() {
+        let dir = tempfile::tempdir().unwrap();
+        let catalogue = recipe::builtin().unwrap();
+        let parent = catalogue.by_set("kof98").unwrap();
+        let clone = catalogue.by_set("kof98a").unwrap();
+        let parent_zip = dir.path().join("kof98.zip");
+        let clone_zip = dir.path().join("kof98a.zip");
+        let clone_neo = dir.path().join("kof98a.neo");
+
+        assert_eq!(resolve_set_archive(dir.path(), clone), None);
+
+        fs::File::create(&parent_zip).unwrap();
+        assert_eq!(
+            resolve_set_archive(dir.path(), parent),
+            Some((parent_zip.clone(), None))
+        );
+
+        fs::File::create(&clone_zip).unwrap();
+        fs::File::create(&clone_neo).unwrap();
+        assert_eq!(
+            resolve_set_archive(dir.path(), clone),
+            Some((clone_zip.clone(), Some(parent_zip.clone())))
+        );
+
+        fs::remove_file(clone_zip).unwrap();
+        assert_eq!(
+            resolve_set_archive(dir.path(), clone),
+            Some((clone_neo.clone(), None))
+        );
+
+        fs::remove_file(clone_neo).unwrap();
+        assert_eq!(
+            resolve_set_archive(dir.path(), clone),
+            Some((parent_zip, None))
         );
     }
 
