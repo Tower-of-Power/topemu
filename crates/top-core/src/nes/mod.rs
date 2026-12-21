@@ -525,6 +525,7 @@ mod board;
 mod cheats;
 mod debug;
 mod dma;
+mod family_basic;
 mod fault_probe;
 mod joy;
 mod machine;
@@ -625,6 +626,7 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
+pub use family_basic::{FamilyBasicState, NesTapeImage};
 pub use fault_probe::NesFaultProbe;
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
@@ -639,10 +641,14 @@ pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
 pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
-    NesHostEventError,
+    NesHostEventError, NesSnapshotScalars,
 };
 pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
+pub use top_io::{
+    cassette::{CassetteKey, CassetteRate},
+    nes_famibasic::FamilyBasicKey,
+};
 pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].

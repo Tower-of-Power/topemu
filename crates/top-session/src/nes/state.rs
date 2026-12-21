@@ -215,6 +215,7 @@ impl NesSession {
     }
 
     fn restored(&mut self) {
+        self.confirmed_tape_cut = None;
         self.invalidate_nes_faults(true);
         if let Some(debug) = &mut self.debugger {
             debug.timeline_change();

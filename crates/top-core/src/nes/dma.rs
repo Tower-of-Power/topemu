@@ -427,6 +427,7 @@ pub struct DmaArbiter {
 
 /// Disjoint board references passed into [`DmaArbiter::step_effect`].
 pub(crate) struct DmaBusContext<'a> {
+    pub expansion: [u8; 2],
     pub profile: NesConsoleProfile,
     pub is_put: bool,
     pub m2_cycle: u64,
@@ -773,6 +774,7 @@ fn execute_repeated_read(held_addr: u16, ctx: &mut DmaBusContext<'_>) -> (u8, u8
             .observe_cpu(held_addr, CpuBusOp::Read, *ctx.open_bus, ctx.m2_cycle);
         let port = usize::from(held_addr == 0x4017);
         let (byte, oe_mask) = read_joy_for_cycle(port, ctx.profile, *ctx.open_bus, ctx.joy);
+        let byte = byte | ctx.expansion[port];
         *ctx.open_bus = byte;
         return (byte, oe_mask);
     }
@@ -821,6 +823,7 @@ fn dma_get_with_split_decode(
                     .observe_cpu(dma_addr, CpuBusOp::Read, *ctx.open_bus, ctx.m2_cycle);
                 let (port_byte, oe_mask) =
                     read_joy_for_cycle(port, ctx.profile, *ctx.open_bus, ctx.joy);
+                let port_byte = port_byte | ctx.expansion[port];
                 *ctx.open_bus = port_byte;
                 return (port_byte, oe_mask);
             }
@@ -830,7 +833,7 @@ fn dma_get_with_split_decode(
             // controller bits retain the external byte (S-NES-SYS §4).
             let ext = read_external_bus(dma_addr, ctx);
             let (port_byte, oe_mask) = read_joy_for_cycle(port, ctx.profile, ext, ctx.joy);
-            let merged = port_byte & ext;
+            let merged = (port_byte | ctx.expansion[port]) & ext;
             *ctx.open_bus = merged;
             (merged, oe_mask)
         }

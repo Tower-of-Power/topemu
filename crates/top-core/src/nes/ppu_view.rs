@@ -652,6 +652,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -783,6 +784,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -875,6 +877,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -953,6 +956,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -1084,6 +1088,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -1170,6 +1175,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )
@@ -1249,6 +1255,7 @@ mod tests {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             NonZeroU64::MIN,
         )

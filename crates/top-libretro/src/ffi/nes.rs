@@ -335,6 +335,7 @@ fn prepare(
                 NesBootMedia {
                     patch_digests: &[],
                     battery_ram: battery.as_deref(),
+                    tape: None,
                 },
                 launch.boot,
                 None,
@@ -402,6 +403,7 @@ fn load_fds(
         NesBootMedia {
             patch_digests: &[],
             battery_ram: None,
+            tape: None,
         },
         NonZeroU64::MIN,
     )?;
