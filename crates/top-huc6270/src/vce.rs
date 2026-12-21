@@ -1,0 +1,196 @@
+//! Hudson `HuC6260` and `HuC6260A` Video Color Encoder (VCE).
+//!
+//! # Used in
+//!
+//! PC Engine, TurboGrafx-16, `SuperGrafx` and their CD and `LaserActive`
+//! configurations. PC-FX uses the separate `HuC6261`. \[1]\[2]\[8]
+//!
+//! # Overview
+//!
+//! The VCE divides the board master oscillator down to the VDC dot clock,
+//! generates sync, and translates the video bus's 9-bit palette indices to
+//! color. The `SuperGrafx` routes the selection of its two VDCs through the
+//! VPC before this lookup. At this boundary keep the master-clock extent
+//! of each pixel span and the color code that applied when it was emitted.
+//! Raw GRB333 and colorburst state are sufficient for digital rendering
+//! and preserve the inputs for a later analog decoder. \[1]\[2]\[3]\[4]\[8]
+//!
+//! # Register / port map
+//!
+//! Byte offsets within the eight-byte aperture below. PC Engine bank $FF
+//! maps this aperture repeatedly through offsets $0400–$07FF. Offsets
+//! $01, $06 and $07 are unused. The inactive read lanes drive $FF in the
+//! PCE reference. \[1] H6-2–H6-5 \[2]\[3]
+//!
+//! ```text
+//! Offset  Write mask  Read                       Write
+//! $00     $87         $FF                        CR: D1–0 dot clock,
+//!                                                D2 frame length,
+//!                                                D7 strip colorburst
+//! $01     $00         $FF                        Ignored
+//! $02     $FF         $FF                        CTA D7–0
+//! $03     $01         $FF                        CTA D8
+//! $04     $FF         CTR D7–0                    CTW D7–0
+//! $05     $01         $FE | CTR D8, advance CTA  CTW D8, advance CTA
+//! $06–07  $00         $FF                        Ignored
+//! ```
+//!
+//! # Behaviour and quirks
+//!
+//! 1. **Color table (official, read-fill consensus).** The 512 entries
+//!    each store nine bits: G is bits 8–6, R bits 5–3, B bits 2–0.
+//!    A palette entry is `(G << 6) | (R << 3) | B`. Each of the two
+//!    halves has 16 palettes of 16 entries, with $000–0FF for BG and
+//!    $100–1FF for sprites. Color nibble zero is resolved in the
+//!    VDC/VPC path before lookup. Plain empty active video selects
+//!    $000 and border selects $100. CPU reads still see every stored
+//!    entry independently, including the other zero-color entries.
+//!    Low and high data writes each immediately change just their
+//!    own lane in the selected palette word. There is no two-byte
+//!    latch or commit protocol. High data reads and writes use the
+//!    old CTA, then increment CTA modulo $200. Low data accesses and
+//!    either CTA lane write never increment. The upper seven data
+//!    bits read as ones on the high data lane. Reset starts the
+//!    reference at CTA=0, /4, 262 lines, with colorburst on and RAM
+//!    initialized by the board. \[1] H6-2–H6-5 \[2]\[3]\[4]
+//!
+//! 2. **CPU port contention and mid-line palette effects.** Palette
+//!    changes can split a line at the write time. Independent low and
+//!    high writes can leave a visible intermediate color. `MacDonald`
+//!    reports snow on active-display data reads and writes. Furrtek's
+//!    die inspection and palette experiment identify a CPU-priority
+//!    mux on the lookup path: the CPU's palette access can displace the
+//!    video lookup, including accesses to entries unrelated to the
+//!    on-screen pixel. This is separate from changing the color of an
+//!    entry selected later in the line. The precise disturbed dots and
+//!    their output value are U-1631. Follow Mesen2's digital contract:
+//!    commit the preceding video spans through the access time, do
+//!    each byte's update, then use the new table for following spans.
+//!    The reference models the palette update without bus-contention
+//!    snow. (Hardware evidence for arbitration, single-source Mesen2
+//!    for exact digital policy.) \[2]\[5]\[6]
+//!
+//! 3. **Dot modes and horizontal timing (consensus dividers, measured
+//!    line period).** DCC=0 gives /4 (5.3693175 MHz), 1 gives /3
+//!    (7.15909 MHz), and 2 or 3 gives /2 (10.738635 MHz) from the
+//!    nominal 21.477270 MHz oscillator. The physical /HSYNC is low
+//!    for 237 master clocks and high for 1128, independent of divider.
+//!    With the /HSYNC rising edge as line origin it falls at h=1128
+//!    and rises again at the 1365-clock rollover. The Mesen2 VDC
+//!    internal phase convention at rollover is in the parent module.
+//!    Apply a change of divider at the control write after bringing
+//!    both VDCs' pixel outputs current. Intervals already scheduled in
+//!    master clocks keep their outstanding time in the reference.
+//!    Use the new d for subsequent conversions and the remaining
+//!    span. In particular, keep the 1365-clock master line running.
+//!    Phase of the first new-speed dot is U-1632. \[1] H6-3 \[2]\[3]\[4]\[9]
+//!
+//! 4. **Vertical timing and control writes (consensus line counts,
+//!    single-source Mesen2 mid-frame changes).** CR D2 chooses 262
+//!    (clear) or 263 (set) lines, giving 357630 or 358995 master
+//!    clocks and approximately 60.05 or 59.83 Hz. In the baseline
+//!    the write immediately changes N. Complete the current line,
+//!    increment the line number, and wrap on reaching or exceeding
+//!    the new N. A 262→263 write before rollover can add a line in
+//!    that frame, and a 263→262 write before entering line 262 can
+//!    omit it. If line 262 is already in progress, it completes before
+//!    the short-frame wrap. The VDC checks its sync at line N−3 and
+//!    fallback `VBlank` at N−2 using the current N at each edge.
+//!    Changing N does not replay a threshold already passed. Geargrafx
+//!    latches D2 at frame wrap, while Mednafen uses D2 to choose the
+//!    interval when the next VSYNC timing period is armed. The nominal
+//!    low VSYNC pulse covers three lines. The exact transition edge
+//!    relative to /HSYNC and the physical D2 sample point are U-1632.
+//!    \[2]\[3]\[4]\[7]\[9]
+//!
+//!    D7 strips composite colorburst. Preserve the palette's GRB data
+//!    when it changes. Mesen2 applies immediate grayscale to the
+//!    active picture path, using 0.299 R + 0.587 G + 0.114 B in its
+//!    display filter (RGB channels first expanded to 0–255). Its
+//!    border, layer-disabled and VPC no-source fallback paths carry
+//!    only GRB. The wiki and capture notes describe frame/line phase
+//!    changes in composite when D2 is set, including alternating
+//!    chroma phase. Those analog artifacts and D7 across RGB and
+//!    composite are U-1632. CR bits 3–6 have no digital behavior in
+//!    the baseline. \[2]\[3]\[4]\[7]\[9]
+//!
+//! 5. **Picture and output spans (single-source Mesen2 presentation).**
+//!    VDC HDW/VDW determine which samples are picture and the rest of
+//!    the drawable line is border. The VCE line total determines when
+//!    a line ends. At a constant divider the pinned reference supplies
+//!    floor(1365/d) complete dot intervals per line. Keep raw spans
+//!    distinct from the optional display viewport. The pinned viewport
+//!    with its default 18 slow-clock dots of lateral overscan per side
+//!    uses the following half-open dot intervals, with x=0 at the VDC's
+//!    external line origin. Its 242 rows are raw lines 14–255 inclusive.
+//!    Reference presentation publishes the captured rows on entering
+//!    line 256. The physical frame wraps later at line N. The VDC's
+//!    clock, IRQ and VRAM behavior must continue through uncropped rows.
+//!    \[3]\[4]
+//!
+//!    ```text
+//!    d   Complete dots/line  Nominal unpadded slice  With reference overscan
+//!    4   341                 [48, 304)               [30, 322)
+//!    3   455                 [72, 413)               [48, 437)
+//!    2   682                 [120, 632)              [84, 668)
+//!    ```
+//!
+//!    Represent successive spans within a line with their actual divider
+//!    and master-clock timestamps so changes in clock or palette keep
+//!    their raster positions. A single nominal width or row-level clock
+//!    tag alone cannot describe a split line. For mid-line restoration
+//!    preserve CR, divider/phase, line and frame timing, CTA, palette,
+//!    and the progress of the current output span. \[2]\[3]\[4]
+//!
+//! # Known unknowns
+//!
+//! - U-1631 — palette-port snow duration and bus output during the conflict.
+//! - U-1632 — control-write sampling, dot and sync phase, and analog chroma.
+//!
+//! # References
+//!
+//! 1. Hudson Soft, [HuC6260 CMOS Video Color Encoder Manual], §§2.1–2.5.
+//! 2. `SourMesen`, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
+//!    `Core/PCE/PceVce.cpp:10–94`, `Core/PCE/PceMemoryManager.cpp:210–218,268–276`.
+//! 3. Same revision, `Core/PCE/PceConstants.h:7–44`,
+//!    `Core/PCE/PceVdc.cpp:731–797,873–979`,
+//!    `Core/PCE/PceVpc.cpp:194–302`, `Core/PCE/PceDefaultVideoFilter.h:107–126,164–210`.
+//! 4. drhelius, [Geargrafx] at `9e871983493275a77c56829a33d432d940e18f39`.
+//!    `src/huc6260.h:27–31,225–240`, `src/huc6260.cpp:220–323`,
+//!    `src/huc6260_inline.h:56–243,562–576`.
+//! 5. `MagicEngine`, [MagicKit PC Engine VCE documentation], color table data.
+//! 6. Furrtek, [Dumping the NEC PC Engine YUV table], palette access mux
+//!    and RGB DAC observations.
+//! 7. pce-devel, [HuC6260 development notes], control and composite effects,
+//!    and Tomaitheous, [VCE notes], capture-card pattern observations.
+//! 8. PC-FX development community, [PC-FX Programming Notes], display map.
+//! 9. Mednafen PCE, [Beetle PCE] at `974fe085a9842be2069afc95beaf469a90e9ae44`.
+//!    `mednafen/pce/vce.cpp:20–24,55,521–539,604–619,700–710`.
+//!
+//! **Provenance.** Stage 1 inspected Mesen2, Geargrafx and Mednafen and the
+//! cited hardware documents. The spec author does no VCE implementation.
+//!
+//! [HuC6260 CMOS Video Color Encoder Manual]: https://archive.org/download/PCEDev/HuC6260%20-%20CMOS%20Video%20Color%20Encoder%20Manual.pdf
+//! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb/Core/PCE
+//! [Geargrafx]: https://github.com/drhelius/Geargrafx/tree/9e871983493275a77c56829a33d432d940e18f39/src
+//! [MagicKit PC Engine VCE documentation]: https://magicengine.com/mkit/doc_hard_vce.html
+//! [Dumping the NEC PC Engine YUV table]: https://www.furrtek.org/?a=pceyuv
+//! [HuC6260 development notes]: https://github.com/pce-devel/huc/wiki/HuC6260
+//! [VCE notes]: https://pcedev.wordpress.com/2010/11/17/vce-notes/
+//! [PC-FX Programming Notes]: https://github.com/pcfx-devel/PC-FX_Programming_Notes
+//! [Beetle PCE]: https://github.com/libretro/beetle-pce-libretro/tree/974fe085a9842be2069afc95beaf469a90e9ae44
+
+/// PCE nominal master oscillator frequency in Hz. \[2]\[3]
+pub const MASTER_CLOCK_HZ: u32 = 21_477_270;
+
+/// Master clocks between line boundaries. \[3]\[9]
+pub const MASTER_CLOCKS_PER_LINE: u16 = 1365;
+
+/// Dot divider by DCC value. \[2]\[4]\[7]\[9]
+pub const DOT_CLOCK_DIVIDERS: [u8; 4] = [4, 3, 2, 2];
+
+/// Line count by CR bit 2. \[2]\[4]\[7]\[9]
+pub const FRAME_LINES: [u16; 2] = [262, 263];
+
+/// Number of entries in the nine-bit color table. \[1] H6-4
+pub const PALETTE_ENTRIES: usize = 512;

@@ -1,0 +1,23 @@
+# U-2676 — GBA multiboot timing and failure edges
+
+## Question
+
+What are stock receiver/sender timeouts, last-response ordering, retry limits and no-cart mode selection delays?
+
+## Why it matters
+
+Cable boot can fail at otherwise valid payload lengths if the two ends advance on different rounds.
+
+## What the references say
+
+GBATEK specifies the transfer sequence, checksum and normal inter-exchange pacing. Exact state deadlines and some reply edges remain provisional.
+
+## How it could be settled
+
+Capture exchanges with a real parent and one to three children, then inject one delayed, dropped or malformed exchange in each state.
+
+## Current implementation choice
+
+Use the documented protocol and the explicit open-image timeout.
+
+See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.
