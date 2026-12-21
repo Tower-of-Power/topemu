@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Desktop probe for the SNES register and audio tools.
+//! Desktop probe for the SNES register, PPU, and audio tools.
 
 use alloc::{boxed::Box, vec::Vec};
 
 use top_core::snes::Memory;
 use top_host_api::{
-    AddressSpace, DebugCpu, DebugError, LastWriter, Probe, Register, Rule, RuleId, SourceId,
-    StepUnit, Time,
+    AddressSpace, DebugCpu, DebugError, LastWriter, Probe, Register, Rule, RuleId,
+    SnesPpuLayerMask, SnesPpuView, SourceId, StepUnit, Time,
     snes::{ARAM, CPU, LOGICAL, SMP, SMP_LOGICAL, WRAM},
 };
 
@@ -14,6 +14,7 @@ use crate::debug::{
     snes::{SA1_CPUS, cpu_registers, spc_registers},
     snes_events::SnesEventsLog,
     snes_hw::{self, AudioTools},
+    snes_ppu,
 };
 
 use super::SnesSession;
@@ -22,6 +23,7 @@ use super::SnesSession;
 pub(super) struct Tools {
     pub(super) audio: AudioTools,
     pub(super) events: Option<Box<SnesEventsLog>>,
+    pub(super) ppu_layer_mask: SnesPpuLayerMask,
     pub(super) next_rule: u64,
     pub(super) field_step: Option<RuleId>,
 }
@@ -39,6 +41,26 @@ impl Tools {
 impl Probe for SnesSession {
     fn snes_hw_supported(&self) -> bool {
         true
+    }
+
+    fn snes_ppu_supported(&self) -> bool {
+        true
+    }
+
+    fn snes_ppu_view(&self) -> Result<SnesPpuView, DebugError> {
+        Ok(snes_ppu::snapshot(
+            &self.system,
+            self.hardware.ppu_layer_mask,
+        ))
+    }
+
+    fn snes_ppu_layer_mask(&self) -> Option<SnesPpuLayerMask> {
+        Some(self.hardware.ppu_layer_mask)
+    }
+
+    fn set_snes_ppu_layer_mask(&mut self, mask: SnesPpuLayerMask) -> Result<(), DebugError> {
+        self.hardware.ppu_layer_mask = mask.normalized();
+        Ok(())
     }
 
     fn snes_register_view(&self) -> Result<top_host_api::SnesRegisterView, DebugError> {

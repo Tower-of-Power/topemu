@@ -440,7 +440,7 @@ impl PpuCore {
         }
     }
 
-    fn fetch_opt_word(&self, ram: &PpuRam, group: u8, y_add: u16) -> u16 {
+    pub(crate) fn fetch_opt_word(&self, ram: &PpuRam, group: u8, y_add: u16) -> u16 {
         let sc = self.bg_sc[2];
         let map_base = u16::from(sc & 0xfc) << 8;
         let wide = sc & 1 != 0;

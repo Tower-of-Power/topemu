@@ -907,6 +907,9 @@ impl HostMap {
 fn decode(address: u32, banks: [u8; 4], bw_bank: u8, sa1: bool) -> Target {
     let bank = usize::from(address.to_le_bytes()[2]);
     let addr = usize::from(offset(address));
+    // Note: BSC-1L3B-01 / BSC-1L5B-01 bit-22 BS-X memory-pack routing (spec §1)
+    // is intentionally deferred until SA-1 + BS-X multi-media composition and
+    // savestate schema support are added.
     if bank >= 0xc0 {
         return Target::Rom(
             usize::from(banks[(bank - 0xc0) >> 4] & 7) * 0x10_0000 + (bank & 15) * 0x1_0000 + addr,

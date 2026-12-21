@@ -1150,38 +1150,14 @@ fn sample_presentation_bgs(
         };
         if hires {
             sub_bgs[bg] = sample_presentation_tiled_bg(
-                core,
-                raster,
-                ram,
-                bg,
-                mode,
-                bpp,
-                u16::from(x) * 2,
-                eff_y,
-                true,
+                core, raster, ram, bg, mode, bpp, x, eff_y, true, false,
             );
             main_bgs[bg] = sample_presentation_tiled_bg(
-                core,
-                raster,
-                ram,
-                bg,
-                mode,
-                bpp,
-                u16::from(x) * 2 + 1,
-                eff_y,
-                true,
+                core, raster, ram, bg, mode, bpp, x, eff_y, true, true,
             );
         } else {
             sub_bgs[bg] = sample_presentation_tiled_bg(
-                core,
-                raster,
-                ram,
-                bg,
-                mode,
-                bpp,
-                u16::from(x),
-                eff_y,
-                false,
+                core, raster, ram, bg, mode, bpp, x, eff_y, false, false,
             );
         }
     }
@@ -1236,6 +1212,32 @@ fn sample_presentation_mode7(
     }
 }
 
+fn resolve_presentation_opt(
+    core: &PpuCore,
+    ram: &PpuRam,
+    mode: u8,
+    bg: usize,
+    group: u8,
+) -> (u16, u16) {
+    if !matches!(mode, 2 | 4 | 6) || bg >= 2 || group == 0 {
+        return (0, 0);
+    }
+    let opt_group = group - 1;
+    if mode == 4 {
+        let word = core.fetch_opt_word(ram, opt_group, 0);
+        if word & 0x8000 != 0 {
+            (0, word)
+        } else {
+            (word, 0)
+        }
+    } else {
+        (
+            core.fetch_opt_word(ram, opt_group, 0),
+            core.fetch_opt_word(ram, opt_group, 8),
+        )
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sample_presentation_tiled_bg(
     core: &PpuCore,
@@ -1244,43 +1246,72 @@ fn sample_presentation_tiled_bg(
     bg: usize,
     mode: u8,
     bpp: TileBpp,
-    screen_x: u16,
+    x: u8,
     line_y: u16,
     hires: bool,
+    odd_sample: bool,
 ) -> MosaicBgSample {
     let Some(layer) = core.bg_layer(bg) else {
         return MosaicBgSample::TRANSPARENT;
     };
-    let tile_w: u16 = if hires || layer.large_tiles { 16 } else { 8 };
-    let tile_h: u16 = if layer.large_tiles { 16 } else { 8 };
-    let h_scroll = if hires {
-        layer.hofs.wrapping_mul(2)
+    let fine_h = layer.hofs & 7;
+    let sx = u16::from(x).wrapping_add(fine_h);
+    let group = (sx >> 3).to_le_bytes()[0];
+    let (opt_horiz, opt_vert) = resolve_presentation_opt(core, ram, mode, bg, group);
+    let bg_opt_bit: u16 = match bg {
+        0 => 0x2000,
+        1 => 0x4000,
+        _ => 0,
+    };
+    let use_opt_h = opt_horiz & bg_opt_bit != 0;
+    let use_opt_v = opt_vert & bg_opt_bit != 0;
+
+    let eff_x = if use_opt_h && mode == 6 {
+        ((u16::from(group) * 16).wrapping_add(opt_horiz & 0x03f8)) >> 1
+    } else if use_opt_h {
+        (u16::from(group) * 8).wrapping_add(opt_horiz & 0x03f8)
     } else {
-        layer.hofs
+        (u16::from(group) * 8).wrapping_add(layer.hofs & 0x03f8)
+    };
+    let v_scroll = if use_opt_v {
+        opt_vert & 0x03ff
+    } else {
+        layer.vofs
     };
     let base_y = if hires && raster.screen_interlace() {
         line_y.wrapping_mul(2).wrapping_add(u16::from(raster.field))
     } else {
         line_y
     };
-    let total_x = screen_x.wrapping_add(h_scroll);
-    let total_y = base_y.wrapping_add(layer.vofs);
+    let eff_y = base_y.wrapping_add(v_scroll) & 0x03ff;
+
+    let large = layer.large_tiles;
+    let x_shift: u16 = if !hires && large { 4 } else { 3 };
+    let y_shift: u16 = if large { 4 } else { 3 };
     let map_w: u16 = if layer.wide { 64 } else { 32 };
     let map_h: u16 = if layer.tall { 64 } else { 32 };
-    let tile_x = ((total_x / tile_w) & (map_w - 1)).to_le_bytes()[0];
-    let tile_y = ((total_y / tile_h) & (map_h - 1)).to_le_bytes()[0];
+    let tile_x = ((eff_x >> x_shift) & (map_w - 1)).to_le_bytes()[0];
+    let tile_y = ((eff_y >> y_shift) & (map_h - 1)).to_le_bytes()[0];
     let Some(entry) = core.tilemap_entry(ram, bg, tile_x, tile_y) else {
         return MosaicBgSample::TRANSPARENT;
     };
-    let px = (total_x % tile_w).to_le_bytes()[0];
-    let py = (total_y % tile_h).to_le_bytes()[0];
+    let tile_w: u8 = if hires || large { 16 } else { 8 };
+    let tile_h: u8 = if large { 16 } else { 8 };
+    let px = if hires {
+        ((((sx >> 2) & 1) << 3) | (((sx & 3) * 2) + u16::from(odd_sample))).to_le_bytes()[0]
+    } else if large {
+        ((((eff_x >> 3) & 1) << 3) | (sx & 7)).to_le_bytes()[0]
+    } else {
+        (sx & 7).to_le_bytes()[0]
+    };
+    let py = (eff_y & u16::from(tile_h - 1)).to_le_bytes()[0];
     let color = decode_tile_entry_pixel(
         ram.vram(),
         layer.char_base_word,
         entry,
         bpp,
-        tile_w.to_le_bytes()[0],
-        tile_h.to_le_bytes()[0],
+        tile_w,
+        tile_h,
         px,
         py,
     );
