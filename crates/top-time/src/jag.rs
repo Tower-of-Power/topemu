@@ -48,7 +48,10 @@ impl JagTimebase {
             JagStandard::Ntsc => 26_590_906u64,
             JagStandard::Pal => 26_593_900,
         };
-        let (num, den) = match scale.parts() {
+        let (p, q) = scale.parts();
+        let (p, q) = (p as u64, q as u64);
+        let divisor = gcd(p, q);
+        let (num, den) = match (p / divisor, q / divisor) {
             (1, 1) => (nominal, 1),
             (5, 4) => (nominal * 5, 4),
             _ => return None,
@@ -134,7 +137,7 @@ impl JagTimebase {
         }
     }
 
-    /// Round a physical duration in seconds up to the nearest grid tick.
+    /// Convert a physical duration in seconds to ticks, rounding upward.
     #[must_use]
     pub fn ticks_for_duration(self, numerator: u64, denominator: NonZeroU64) -> Option<u64> {
         let ticks = (u128::from(numerator) * u128::from(self.ticks_per_second))
@@ -231,6 +234,10 @@ mod tests {
         assert_eq!(
             JagTimebase::new(JagStandard::Ntsc, Ratio::new(2, 1).unwrap()),
             None
+        );
+        assert_eq!(
+            JagTimebase::new(JagStandard::Ntsc, Ratio::new(10, 8).unwrap()),
+            JagTimebase::new(JagStandard::Ntsc, JagTimebase::FAST)
         );
     }
 
