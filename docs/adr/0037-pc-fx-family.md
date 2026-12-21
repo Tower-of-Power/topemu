@@ -339,6 +339,7 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `KING` | `KING` | Registers, BG, Rainbow and ADPCM transport, SCSI host, DMA. Key 1 KRAM (1 MiB). |
 | `FXCD` | `CD00` | Drive target: phase, buffer, timers, position, CD-DA and subcode. Key 1 staged sector buffer. Kept apart from `KING` so the target can be shared later. |
 | `6270` | `VDC0`, `VDC1` | Shared VDC layout. Key 1 VRAM, key 2 SATB. |
+| `FXVT` | `VCE0` | CORE1 timing-only encoder state and timing controls. |
 | `6261` | `VCE0` | HuC6261 registers, latches, line position, raster, field, dot remainder. Key 1 palette. |
 | `6271` | `RBW0` | Registers, quantisers, schedule. Keys 1 and 2 the strip buffers. |
 | `6230` | `SND0` | ADPCM channels, gain filters, and any PC-FX-only PSG latch. |
@@ -350,8 +351,9 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 
 A chip crate supplies `Pod` scalars and stamped blocks; the board owns
 traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE1 profile without it
-has a separate behaviour identity. CORE1's `6261` chunk holds timing and
-its controls. Its palette block and full encoder registers arrive with #682;
+has a separate behaviour identity. CORE1's `FXVT` chunk holds timing and
+its controls. Mounting the full #682 encoder replaces it with `6261` in a new
+composition identity;
 the fixture `FXMX` chunk carries the anchored silence sample ordinal. A device that is
 added must not be inserted silently into an older identity's manifest.
 

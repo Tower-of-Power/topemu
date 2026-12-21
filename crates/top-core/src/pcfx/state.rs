@@ -367,7 +367,7 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
     one(&mut f, INPUT_PATH, *b"FXIN", &s.input);
     one(&mut f, MIXER_PATH, *b"FXMX", &s.pcm);
     one(&mut f, RAM_PATH, BOARD, &s.board);
-    one(&mut f, VIDEO_PATH, *b"6261", &s.video);
+    one(&mut f, VIDEO_PATH, *b"FXVT", &s.video);
 }
 
 fn describe(w: &mut impl Put, card: bool) {
@@ -386,7 +386,7 @@ fn describe(w: &mut impl Put, card: bool) {
     one::<KPort>(w, INPUT_PATH, *b"FXIN");
     one::<u64>(w, MIXER_PATH, *b"FXMX");
     one::<Board>(w, RAM_PATH, BOARD);
-    one::<Timing>(w, VIDEO_PATH, *b"6261");
+    one::<Timing>(w, VIDEO_PATH, *b"FXVT");
 }
 
 impl FileMachine for PcfxMachine {
@@ -429,7 +429,7 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
     one(v, INPUT_PATH, *b"FXIN", &mut s.input)?;
     one(v, MIXER_PATH, *b"FXMX", &mut s.pcm)?;
     one(v, RAM_PATH, BOARD, &mut s.board)?;
-    one(v, VIDEO_PATH, *b"6261", &mut s.video)
+    one(v, VIDEO_PATH, *b"FXVT", &mut s.video)
 }
 
 pub struct PcfxFileTools {
