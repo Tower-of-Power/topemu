@@ -1106,3 +1106,4 @@ mod loader_tests;
 pub mod save;
 pub mod tier2;
 pub mod vrc24;
+pub mod vrc6;

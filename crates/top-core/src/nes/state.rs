@@ -180,6 +180,8 @@ impl NesMachine {
 
     fn validate_cart_and_audio(&self, core: &NesScalars) -> Result<(), StateError> {
         self.cart.validate_state(&core.cart)?;
+        self.cart
+            .validate_expansion_sample(core.expansion_sample, &core.cart)?;
         self.audio
             .validate_sunsoft5b(&core.cart.sunsoft5b, core.expansion_sample)
     }
@@ -770,7 +772,7 @@ pub struct NesBootMedia<'a> {
     pub battery_ram: Option<&'a [u8]>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 12;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
