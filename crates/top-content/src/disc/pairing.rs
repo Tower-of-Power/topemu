@@ -115,11 +115,14 @@ pub fn open_paired_disc(
     }
     // A cartridge can use an audio or data disc without a console boot sector.
     let evidence = identify_disc(Some(&disc))?;
-    if matches!(
-        evidence.identification,
-        DiscIdentification::Identified(DiscFamily::NeoGeoCd | DiscFamily::Tdo)
-            | DiscIdentification::Ambiguous { .. }
-    ) {
+    if evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
+        return Err(DiscError::new(
+            ErrorKind::IdentityMismatch,
+            "PC Engine CD is not supported yet.",
+        ));
+    }
+    evidence.check_track_one_layout()?;
+    if !evidence.allows_sega_tray() {
         return Err(DiscError::new(
             ErrorKind::IdentityMismatch,
             "The disc does not identify exclusively as Sega CD media.",
