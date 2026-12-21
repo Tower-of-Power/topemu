@@ -86,7 +86,8 @@
 //! The NMI pin is falling-edge-triggered and ignores I on the bare chip.
 //! Retail PC Engine-family CPU integration has no NMI source. RESET and
 //! BRK also ignore I and the controller mask. All non-reset vector
-//! addresses use current MPR7. \[1]\[2]\[3]\[4] (official for priority and
+//! addresses use current MPR7. Bare-chip NMI edge qualification during
+//! waits and interrupt entry is U-1610. \[1]\[2]\[3]\[4] (official for priority and
 //! vector addresses, consensus for the PC Engine NMI integration).
 //!
 //! ## 2. Translation, stack and mapper instructions
@@ -681,6 +682,7 @@
 //! - U-1607 — Timer stop readback and transient $7F read window.
 //! - U-1608 — Cold I/O buffer value and unused IRQ register writes on hardware.
 //! - U-1609 — VDC/VCE WAIT duration and bus phase at both speeds.
+//! - U-1610 — Bare-chip NMI edge qualification during waits and entry.
 //!
 //! # References
 //!
@@ -743,6 +745,7 @@
 //! No external source code or fixture data is included in this extract.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 /// Nominal NTSC-family master clock, in hertz. \[2]\[3]
 pub const MASTER_CLOCK_HZ: u32 = 21_477_270;
@@ -779,3 +782,19 @@ pub const IRQ1_VECTOR: u16 = 0xFFF8;
 
 /// IRQ2 and BRK vector low-byte address in logical space. \[1]\[2]
 pub const IRQ2_VECTOR: u16 = 0xFFF6;
+
+mod alu;
+mod bus;
+mod cpu;
+mod io;
+mod micro;
+#[rustfmt::skip]
+mod tables;
+
+pub use bus::{
+    Access, AccessKind, Bus, Direction, Event, Lines, Phase, Progress, Read, Retirement, Target,
+    Transfer,
+};
+pub use cpu::{Cpu, Registers, Snapshot, Speed, translate};
+pub use io::Io;
+pub use micro::{Mode, Opcode, opcode};

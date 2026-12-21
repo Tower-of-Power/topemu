@@ -1,0 +1,54 @@
+# SPDX-License-Identifier: MPL-2.0
+# Execution micro-ops after opcode fetch. Colon introduces a cycle guard.
+# Addressing recipes establish the operand latches used by suffixes.
+mode imp Dummy
+mode acc Dummy
+mode imm O0
+mode zp O0 Idle
+mode zx O0 Idle
+mode zy O0 Idle
+mode abs O0 O1 Idle
+mode ax O0 O1 Idle
+mode ay O0 O1 Idle
+mode ix O0 Idle PointerLow PointerHigh Idle
+mode zi O0 Idle PointerLow PointerHigh Idle
+mode iy O0 Idle PointerLow PointerHigh Idle
+mode iz O0 O1 Idle
+mode izx O0 O1 Idle
+mode ia O0 O1 O2 Idle
+mode iax O0 O1 O2 Idle
+mode ai O0 O1 Idle
+mode axi O0 O1 Idle
+
+suffix implied
+suffix read
+suffix read:t TRead:T Idle:T TWrite:T
+suffix read:adc TRead:T Idle:T Dummy:DecimalNoT Idle:DecimalT TWrite:T
+suffix read:sbc Dummy:DecimalNoT Idle:DecimalT
+suffix write WriteData
+suffix modify ReadData Idle WriteModified
+suffix modify-bit ReadData Idle Idle WriteModified
+suffix test Idle ReadData Idle
+suffix push PushRegister
+suffix pull Idle PullRegister
+suffix swap Idle
+suffix map-read Idle Idle
+suffix map-write Idle Idle Idle
+suffix vdc-strobe Idle Strobe
+suffix jump
+suffix jump-indirect JumpLow JumpHigh Idle
+
+full speed SpeedDummy Idle
+full branch O0 Dummy:Taken Idle:Taken
+full branch-always O0 Idle Idle
+full branch-bit O0 Idle O1 Idle ReadData Idle:Taken Idle:Taken
+full call O0 Idle PushPcHigh PushPcLow O1 Idle
+full call-relative O0 Idle PushReturnHigh PushReturnLow Idle Idle Idle
+full return-subroutine Dummy Idle PullLow PullHigh Idle Idle
+full return-interrupt Dummy Idle PullStatus PullLow PullPcHigh Idle
+full break O0 PushPcHigh PushPcLow PushBreak VectorLow VectorHigh Idle
+full block Dummy Idle PushY PushA PushX O0 O1 O2 O3 O4 O5 Idle
+
+special irq Dummy Dummy PushPcHigh PushPcLow PushInterrupt VectorLow VectorHigh Idle
+special block-byte Idle BlockRead Idle BlockWrite Idle Idle
+special block-finish Idle PullX PullA PullY

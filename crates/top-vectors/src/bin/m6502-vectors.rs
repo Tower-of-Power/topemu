@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Run the pinned `SingleStepTests` and Dormann oracles from `TOP_CORPUS_DIR`.
-//! Optional arguments `6502`, `nes6502`, `m65sc02` (or `wdc65c02`) and `dormann`
+//! Optional arguments `6502`, `nes6502`, `sally`, `m65sc02` (or `wdc65c02`) and `dormann`
 //! select one suite. Place vectors under their manifest paths and Dormann
 //! binaries under `dormann/<sha1>`. See the CPU crate's harness specification
 //! for the pinned sources and AS65 options. The `DORMANN` table pins the binary
@@ -12,7 +12,7 @@ use sha1::Sha1;
 use sha2::{Digest, Sha256};
 use top_6502::{
     BusError, Cpu, Direction, Lines, M65sc02, M65sc02BitOps, M6502, M6507, Profile, Registers,
-    Rp2a03, Rp2a07, Timing,
+    Rp2a03, Rp2a07, Sally, Timing,
 };
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -390,6 +390,15 @@ fn lynx_replacement(
 }
 
 fn replay<P: Profile>(case: &Case, opcode: u8, allow_jam: bool) -> std::result::Result<(), String> {
+    replay_with_holds::<P>(case, opcode, allow_jam, |_| 0)
+}
+
+fn replay_with_holds<P: Profile>(
+    case: &Case,
+    opcode: u8,
+    allow_jam: bool,
+    holds: impl Fn(usize) -> u64,
+) -> std::result::Result<(), String> {
     let mut ram = case.initial.ram.clone();
     if cell(&ram, case.initial.pc) != Some(opcode) || case.cycles.is_empty() {
         return Err("invalid initial opcode or empty cycle trace".into());
@@ -400,11 +409,17 @@ fn replay<P: Profile>(case: &Case, opcode: u8, allow_jam: bool) -> std::result::
             0x02 | 0x12 | 0x22 | 0x32 | 0x42 | 0x52 | 0x62 | 0x72 | 0x92 | 0xb2 | 0xd2 | 0xf2
         );
     let mut cpu = Cpu::<P>::new(case.initial.registers());
+    let mut tick = 0;
     for (cycle, &expected) in case.cycles.iter().enumerate() {
         if cycle != 0 && cpu.at_instruction_boundary() {
             return Err(format!("retired before cycle {}", cycle + 1));
         }
         let proposal = cpu.proposal().ok_or("missing proposal")?;
+        for _ in 0..holds(cycle) {
+            hold_sally_cycle(&mut cpu, proposal)
+                .map_err(|problem| format!("cycle {} hold: {problem}", cycle + 1))?;
+            tick += 1;
+        }
         let address = proposal.logical_address;
         let (byte, rw) = match proposal.direction {
             Direction::Read => (
@@ -422,7 +437,7 @@ fn replay<P: Profile>(case: &Case, opcode: u8, allow_jam: bool) -> std::result::
                 proposal.kind
             ));
         }
-        run_cycle(&mut cpu, cycle as u64, |proposal| {
+        run_cycle(&mut cpu, tick, |proposal| {
             if let Direction::Write(data) = proposal.direction {
                 if let Some((_, value)) = ram.iter_mut().find(|(key, _)| *key == address) {
                     *value = data;
@@ -433,6 +448,7 @@ fn replay<P: Profile>(case: &Case, opcode: u8, allow_jam: bool) -> std::result::
             byte
         })
         .map_err(|error| format!("cycle {} bus protocol: {error}", cycle + 1))?;
+        tick += 1;
     }
     if if jam {
         !cpu.jammed()
@@ -452,6 +468,23 @@ fn replay<P: Profile>(case: &Case, opcode: u8, allow_jam: bool) -> std::result::
         if cell(&ram, address) != Some(byte) {
             return Err(format!("final RAM at ${address:04x} expected ${byte:02x}"));
         }
+    }
+    Ok(())
+}
+
+fn hold_sally_cycle<P: Profile>(
+    cpu: &mut Cpu<P>,
+    proposal: top_6502::Proposal,
+) -> std::result::Result<(), String> {
+    let registers = cpu.registers();
+    cpu.hold(proposal.id, Lines::default())
+        .map_err(|error| error.to_string())?;
+    if cpu.proposal() != Some(proposal)
+        || cpu.registers() != registers
+        || cpu.in_flight().is_some()
+        || !cpu.was_held()
+    {
+        return Err("denied cycle changed the request or advanced the CPU".into());
     }
     Ok(())
 }
@@ -497,6 +530,19 @@ fn manifest_65sc02() -> Result<BTreeMap<&'static str, &'static str>> {
     parse_manifest(MANIFEST_65SC02, 256)
 }
 
+fn load_nmos_cases(root: &Path, manifest: &BTreeMap<&str, &str>, file: &str) -> Result<Vec<Case>> {
+    let bytes = fs::read(root.join(file))?;
+    let expected = manifest.get(file).ok_or("missing manifest entry")?;
+    if format!("{:x}", Sha256::digest(&bytes)) != *expected {
+        return Err(format!("SHA-256 mismatch for {file}").into());
+    }
+    let cases: Vec<Case> = serde_json::from_slice(&bytes)?;
+    if cases.len() != 10_000 {
+        return Err(format!("{file}: expected 10000 cases, found {}", cases.len()).into());
+    }
+    Ok(cases)
+}
+
 fn suite<P: Profile, Q: Profile>(
     root: &Path,
     manifest: &BTreeMap<&str, &str>,
@@ -508,17 +554,7 @@ fn suite<P: Profile, Q: Profile>(
     let mut total = 0;
     for opcode in 0..=u8::MAX {
         let file = format!("{set}/v1/{opcode:02x}.json");
-        let bytes = fs::read(root.join(&file))?;
-        let expected = manifest
-            .get(file.as_str())
-            .ok_or("missing manifest entry")?;
-        if format!("{:x}", Sha256::digest(&bytes)) != *expected {
-            return Err(format!("SHA-256 mismatch for {file}").into());
-        }
-        let cases: Vec<Case> = serde_json::from_slice(&bytes)?;
-        if cases.len() != 10_000 {
-            return Err(format!("{file}: expected 10000 cases, found {}", cases.len()).into());
-        }
+        let cases = load_nmos_cases(root, manifest, &file)?;
         for case in &cases {
             if let Err(problem) = replay::<P>(case, opcode, true) {
                 exceptions_p.failure(&file, &case.name, &format!("{name_p}: {problem}"))?;
@@ -540,6 +576,39 @@ fn suite<P: Profile, Q: Profile>(
         );
     }
     println!("{set} elapsed {:.3}s", start.elapsed().as_secs_f64());
+    Ok(())
+}
+
+fn suite_sally(root: &Path, manifest: &BTreeMap<&str, &str>) -> Result<()> {
+    let lengths = [1, 2, 7];
+    let mut total = 0;
+    for opcode in 0..=u8::MAX {
+        let file = format!("6502/v1/{opcode:02x}.json");
+        let cases = load_nmos_cases(root, manifest, &file)?;
+        for (index, case) in cases.iter().enumerate() {
+            let check = |result: std::result::Result<(), String>| {
+                result.map_err(|problem| format!("{file} {}: {problem}", case.name))
+            };
+            check(replay::<Sally>(case, opcode, true))?;
+            check(replay_with_holds::<Sally>(case, opcode, true, |cycle| {
+                lengths[cycle % lengths.len()]
+            }))?;
+            // Move one hold through every position in a fixed sample per opcode.
+            if index % 625 == 0 {
+                for position in 0..case.cycles.len() {
+                    check(replay_with_holds::<Sally>(case, opcode, true, |cycle| {
+                        if cycle == position {
+                            lengths[position % lengths.len()]
+                        } else {
+                            0
+                        }
+                    }))?;
+                }
+            }
+        }
+        total += cases.len();
+    }
+    println!("6502 SALLY: {total}/{total} passed with and without HALT");
     Ok(())
 }
 
@@ -706,8 +775,12 @@ fn main() -> Result<()> {
     let manifest = manifest()?;
     let manifest_cmos = manifest_65sc02()?;
     match mode.as_deref() {
-        None | Some("6502" | "nes6502" | "m65sc02" | "wdc65c02" | "dormann") => {}
-        _ => return Err("usage: m6502-vectors [6502|nes6502|m65sc02|wdc65c02|dormann]".into()),
+        None | Some("6502" | "nes6502" | "sally" | "m65sc02" | "wdc65c02" | "dormann") => {}
+        _ => {
+            return Err(
+                "usage: m6502-vectors [6502|nes6502|sally|m65sc02|wdc65c02|dormann]".into(),
+            );
+        }
     }
     if mode.as_deref().is_none_or(|mode| mode == "6502") {
         suite::<M6502, M6507>(
@@ -730,6 +803,9 @@ fn main() -> Result<()> {
                 ("RP2A07", Exceptions::new(RICOH, RICOH_COUNTS)?),
             ],
         )?;
+    }
+    if mode.as_deref() == Some("sally") {
+        suite_sally(root, &manifest)?;
     }
     if mode
         .as_deref()
