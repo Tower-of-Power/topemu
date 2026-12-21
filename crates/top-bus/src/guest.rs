@@ -422,7 +422,7 @@ pub enum GuestCpu {
     MadamCel = 11,
     Dspp = 12,
     Arm7Tdmi = 13,
-    V810 = 14,
+    V810 = 15,
 }
 
 impl GuestCpu {

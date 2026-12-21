@@ -291,8 +291,21 @@
 //! from this spec. Mednafen offers a faulty-encoder compatibility option and
 //! a reset-click suppression option. Both are excluded from this contract.
 
-/// Board-facing slot for the write-only HuC6230. CORE1 publishes timed
+/// Board-facing slot for the write-only `HuC6230`. CORE1 publishes timed
 /// silence; #700 mounts the chip here.
 pub(super) struct SoundBox;
 
 impl super::devices::Device for SoundBox {}
+
+impl SoundBox {
+    /// ADPCM runs before drive/KING transfer writes. The board lends KING for word fetches.
+    pub fn service_adpcm(&mut self, _king: &mut super::king::King, at: u64) {
+        super::devices::Device::service(self, at);
+    }
+
+    pub const fn next_psg_edge(&self) -> u64 {
+        u64::MAX
+    }
+
+    pub fn service_psg(&mut self, _at: u64) {}
+}

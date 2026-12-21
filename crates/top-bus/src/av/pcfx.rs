@@ -45,8 +45,8 @@ mod tests {
     fn wire_words_keep_yuv_and_blanking_distinct() {
         let driven = PcfxSample::Yuv([4, 5, 6]).encode();
         let blank = PcfxSample::Blank.encode();
-        assert_eq!(driven, PixelCode(0x1404_0506));
-        assert_eq!(blank, PixelCode(0x9400_0000));
+        assert_eq!(driven, PixelCode(0x1504_0506));
+        assert_eq!(blank, PixelCode(0x9500_0000));
         assert_eq!(PcfxSample::decode(driven), Some(PcfxSample::Yuv([4, 5, 6])));
         assert_eq!(PcfxSample::decode(blank), Some(PcfxSample::Blank));
         assert_eq!(PcfxSample::decode(PixelCode(blank.0 | 1)), None);

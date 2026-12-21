@@ -633,8 +633,11 @@ mod domain_tests {
         ]
         .into_iter()
         .enumerate()
-        .chain([(14, DomainId::Gba), (15, DomainId::Jag), (16, DomainId::Pcfx)])
-        {
+        .chain([
+            (14, DomainId::Gba),
+            (15, DomainId::Jag),
+            (16, DomainId::Pcfx),
+        ]) {
             key.domain = domain_tag(domain);
             assert_eq!(usize::from(key.domain), tag);
             assert_eq!(key.at(), Some(Time { domain, edge: 81 }));

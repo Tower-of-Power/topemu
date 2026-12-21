@@ -102,6 +102,20 @@ impl Snapshot {
         self.reset_pending
     }
 
+    /// Whether a granted `CAXI` still holds the board bus. The final write
+    /// releases the lock on its effect edge, even if the core has not retired.
+    #[must_use]
+    pub const fn caxi_bus_locked(&self) -> bool {
+        let Some(transfer) = self.transfer else {
+            return false;
+        };
+        match transfer.use_ {
+            Use::CaxiRead => transfer.high || transfer.grant.is_some(),
+            Use::CaxiWrite => (transfer.split && !transfer.high) || transfer.delivered.is_none(),
+            _ => false,
+        }
+    }
+
     pub(crate) const RESET: Self = Self {
         revision: BEHAVIOUR_REV,
         gpr: [0; 32],

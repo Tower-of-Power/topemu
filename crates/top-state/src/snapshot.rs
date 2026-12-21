@@ -835,8 +835,11 @@ mod tests {
         ]
         .into_iter()
         .enumerate()
-        .chain([(14, DomainId::Gba), (15, DomainId::Jag), (16, DomainId::Pcfx)])
-        {
+        .chain([
+            (14, DomainId::Gba),
+            (15, DomainId::Jag),
+            (16, DomainId::Pcfx),
+        ]) {
             let cut = Time { domain, edge: 142 };
             let mut wire = [0; 9];
             put_cut(cut, &mut SliceWriter(&mut wire));

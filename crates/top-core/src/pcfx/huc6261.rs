@@ -360,7 +360,7 @@ const CLOCK: u64 = PcfxTimebase::CLOCK;
 const LINE: u64 = PcfxTimebase::LINE;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Edge {
+pub(super) enum Edge {
     Latch = 0,
     Mix = 1,
     Raster = 2,
@@ -419,6 +419,16 @@ impl Timing {
 
     pub const fn next_edge(self) -> u64 {
         self.next
+    }
+
+    pub const fn edge(self) -> Edge {
+        self.edge
+    }
+
+    pub const fn sync(self) -> (bool, bool) {
+        let horizontal = matches!(self.edge, Edge::Raster | Edge::Release);
+        let vertical = self.opened != self.reset && self.raster < VSYNC_END_RASTER as u16;
+        (horizontal, vertical)
     }
 
     pub const fn reset_edge(self) -> u64 {
@@ -521,7 +531,7 @@ impl Timing {
 
     /// Calls the stage at the next exact line edge, leaving the VDC dot,
     /// Rainbow and KING line sources on the board side of the timing generator.
-    pub fn service(&mut self, at: u64, sink: &mut impl FrameSink) {
+    pub fn service(&mut self, at: u64, _lower_vdc: Option<&[u16]>, sink: &mut impl FrameSink) {
         let (edge, clocks) = match self.edge {
             Edge::Latch => {
                 self.fast = self.control & CR_DOT_CLOCK_7MHZ != 0;

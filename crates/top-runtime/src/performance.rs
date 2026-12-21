@@ -18,6 +18,7 @@ pub const PCFX_STAGES: &[Stage] = &[
     Stage::PcfxVideo,
     Stage::PcfxKing,
     Stage::PcfxAudio,
+    Stage::Psg,
     Stage::Scheduler,
     Stage::Presentation,
     Stage::Idle,

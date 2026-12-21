@@ -10,7 +10,11 @@ use top_v810::{Beat, Bus, BusResult, BusState, Grant, Lock, Space, Width, WordBu
 
 use super::{
     backup::Backup,
-    board::*,
+    board::{
+        PCFX_APERTURE_READ_WAIT, PCFX_APERTURE_WRITE_WAIT, PCFX_BIOS_WAIT, PCFX_CHIP_IO_READ_WAIT,
+        PCFX_CHIP_IO_WRITE_WAIT, PCFX_DRAM_PAGE_MISS_WAIT, PCFX_DRAM_PAGE_SIZE, PCFX_IRQ_HUC6273,
+        PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B,
+    },
     cd::Drive,
     devices::{BoardPart, ConsolePart, Device},
     huc6261::Timing,
@@ -507,5 +511,42 @@ impl Receipt {
                 },
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+    use core::num::NonZeroU64;
+
+    use super::*;
+    use crate::{System, pcfx::{PcfxBios, PcfxProfile}};
+
+    #[test]
+    fn waits_match_decode_and_only_dram_grants_move_the_page() {
+        let bios = PcfxBios::synthetic(vec![0; super::super::board::PCFX_BIOS_SIZE].into_boxed_slice()).unwrap();
+        let mut system = System::pcfx_power_on(PcfxProfile::console(&bios, false), bios, NonZeroU64::MIN).unwrap();
+        let bus = &mut system.machine.sys.bus;
+        for (i, (space, address, width, write, clocks)) in [
+            (Space::Fetch, 0xffff_fff0, Width::Half, None, 2),
+            (Space::Memory, 0, Width::Word, Some(1), 0),
+            (Space::Memory, 0x800, Width::Word, Some(2), 3),
+            (Space::Fetch, 0xffff_fff2, Width::Half, None, 2),
+            (Space::Memory, 0x804, Width::Half, None, 0),
+            (Space::Memory, 0x0020_0000, Width::Half, None, 3),
+            (Space::Io, 0x605, Width::Byte, Some(3), 2),
+            (Space::Memory, 0x8000_0604, Width::Half, None, 4),
+            (Space::Memory, 0xac00_0000, Width::Half, None, 4),
+            (Space::Memory, 0xbc00_0000, Width::Half, Some(4), 2),
+            (Space::Memory, 0xac00_0000, Width::Byte, None, 0),
+            (Space::Memory, 0x808, Width::Half, None, 3),
+        ].into_iter().enumerate() {
+            let at = i as u64 * 8 * PcfxTimebase::CLOCK;
+            let beat = Beat { space, address, width, write, ..Beat::default() };
+            let receipt = bus.grant(beat, i as u64, at);
+            assert_eq!(receipt.effect, at + clocks * PcfxTimebase::CLOCK);
+        }
+        assert_eq!(bus.word_bus(Space::Memory, 0xac00_0000, false), WordBus::Split16);
+        assert_eq!(bus.word_bus(Space::Memory, 0xbc00_0000, false), WordBus::Native32);
     }
 }

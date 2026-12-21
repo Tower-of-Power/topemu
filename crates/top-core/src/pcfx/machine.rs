@@ -19,7 +19,7 @@ use super::{
     debug,
     devices::{ConsolePart, Device},
     host::{self, HOST_SLOTS},
-    huc6261::Timing,
+    huc6261::{Edge, Timing},
     input::KPort,
     king::King,
     rainbow::Rainbow,
@@ -42,6 +42,11 @@ pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
 >(|seed| top_state::xxh64(seed, POLICY));
+
+static AUDIT: ResourceTable = ResourceTable {
+    audit: true,
+    ..TABLE
+};
 
 pub enum Pcfx {}
 
@@ -253,8 +258,11 @@ impl Composition for Pcfx {
     type Machine = PcfxMachine;
     const REFERENCE_DOMAIN: DomainId = DomainId::Pcfx;
 
-    fn table(_: TableKind) -> &'static ResourceTable {
-        &TABLE
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast | TableKind::Exact => &TABLE,
+            TableKind::Audit => &AUDIT,
+        }
     }
 
     fn reference_bounds(_: &PcfxMachine, from: Time, to: Time) -> Option<(u64, u64)> {
@@ -292,6 +300,7 @@ impl PcfxMachine {
             bus.vdc_b.next_edge(),
             bus.rainbow.next_edge(),
             bus.sound.next_edge(),
+            bus.sound.next_psg_edge(),
             bus.drive.next_edge(),
             bus.king.next_edge(),
             bus.gates.timer.next_edge(),
@@ -348,14 +357,44 @@ impl PcfxMachine {
         let encoder_due = self.bus.encoder.next_edge() == at;
         if encoder_due {
             let _scope = hooks.scope(Stage::PcfxVideo);
-            self.bus.encoder.service(at, sink);
+            let lower = self
+                .bus
+                .part
+                .lower_vdc_line()
+                .or_else(|| self.bus.vdc_a.lower_vdc_line());
+            let edge = self.bus.encoder.edge();
+            self.bus.encoder.service(at, lower, sink);
+            let raster = self.bus.encoder.raster;
+            match edge {
+                Edge::Latch => {
+                    self.bus.rainbow.latch_line(&self.bus.king, raster, at);
+                    self.bus.king.latch_line(raster, at);
+                }
+                Edge::Raster => self.bus.king.raster(raster, at),
+                Edge::Mix | Edge::Release => {}
+            }
+            let (hsync, vsync) = self.bus.encoder.sync();
+            self.bus.vdc_a.sync(hsync, vsync, at);
+            self.bus.vdc_b.sync(hsync, vsync, at);
             hooks.work(Stage::PcfxVideo, 1);
         }
         service(&mut self.bus.rainbow, at, hooks, Stage::PcfxVideo);
-        service(&mut self.bus.sound, at, hooks, Stage::PcfxAudio);
+        if self.bus.sound.next_edge() == at {
+            let _scope = hooks.scope(Stage::PcfxAudio);
+            self.bus.sound.service_adpcm(&mut self.bus.king, at);
+        }
         service(&mut self.bus.drive, at, hooks, Stage::PcfxKing);
-        service(&mut self.bus.king, at, hooks, Stage::PcfxKing);
+        if self.bus.king.next_edge() == at {
+            let _scope = hooks.scope(Stage::PcfxKing);
+            self.bus.king.service_transport(&mut self.bus.drive, at);
+            hooks.work(Stage::PcfxKing, 1);
+        }
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
+        if self.bus.sound.next_psg_edge() == at {
+            let _scope = hooks.scope(Stage::Psg);
+            self.bus.sound.service_psg(at);
+            hooks.work(Stage::Psg, 1);
+        }
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
         if X::OBSERVED && encoder_due {
@@ -513,7 +552,11 @@ impl PcfxMachine {
                     if X::OBSERVED {
                         debug::issue(run, beat, at);
                     }
-                    let receipt = self.bus.grant(beat, self.clock.ordinal, at);
+                    let receipt = {
+                        let hooks = run.exec.hooks();
+                        let _scope = hooks.scope(Stage::BusDecode);
+                        self.bus.grant(beat, self.clock.ordinal, at)
+                    };
                     self.clock.ordinal += 1;
                     self.clock.locked |= beat.lock == Lock::Held;
                     assert!(self.cpu.grant(receipt.grant()).is_ok());

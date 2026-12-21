@@ -22,6 +22,11 @@ pub(super) trait Device {
 
     fn reset(&mut self, _at: u64) {}
 
+    /// Optional per-pixel lower-plane palette indices for the encoder.
+    fn lower_vdc_line(&self) -> Option<&[u16]> {
+        None
+    }
+
     fn irq(&self) -> bool {
         false
     }

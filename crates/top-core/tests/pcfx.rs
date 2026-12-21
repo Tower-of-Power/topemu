@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::num::NonZeroU64;
 
-use top_bus::av::{FieldWriter, SourceId};
+use top_bus::av::{AudioSink, AvSink, FieldWriter, PcmBatch, SourceId};
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome,
     SubmitError, System, TableKind, Time,
@@ -50,6 +50,20 @@ impl Rewind for StopAtFirstRaster {
     fn rewind(&mut self, (): &()) {}
 }
 
+#[derive(Default)]
+struct Silence {
+    frames: u64,
+}
+
+impl AudioSink for Silence {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.first, self.frames);
+        assert_eq!(batch.rate, 48_000);
+        assert!(batch.frames.iter().all(|&pair| pair == [0, 0]));
+        self.frames += batch.frames.len() as u64;
+    }
+}
+
 #[test]
 fn raster_stop_during_bios_wait_keeps_mailbox_and_field_digest() {
     let mut baseline = boot(true);
@@ -86,10 +100,13 @@ fn raster_stop_during_bios_wait_keeps_mailbox_and_field_digest() {
         let mut spans = vec![Default::default(); 240];
         let mut codes = vec![top_bus::av::PixelCode(0); 240 * 256];
         let mut sink = FieldWriter::new(&mut lines, &mut spans, &mut codes);
+        let mut audio = Silence::default();
+        let mut av = AvSink { video: &mut sink, audio: &mut audio };
         assert_eq!(
-            system.run_pcfx_field(&mut Play, field, &mut sink),
+            system.run_pcfx_field(&mut Play, field, &mut av),
             RunOutcome::Reached(field.target)
         );
+        assert_eq!(audio.frames, (field.target.edge - 1) / PcfxTimebase::SAMPLE);
         let info = system.pcfx_field_info(field).unwrap();
         let packet = sink.finish_source(info, SourceId::PcfxMixer, 0);
         assert_eq!(packet.lines.len(), 240);
@@ -162,6 +179,7 @@ fn timer_and_controller_ties_preserve_read_only_peeks() {
     assert_eq!(peek(&core, 0xe00), 0);
     core.run_pcfx_with_output(&mut Play, Time::pcfx(15 * Q + 1), &mut ());
     assert_eq!(peek(&core, 0xe00), 0x40);
+    assert_eq!(core.pcfx_v810().interrupts().irq, Some(15));
     assert_eq!(peek(&core, 0xf00), 7);
     core.run_pcfx_with_output(&mut Play, Time::pcfx(1536 * Q + 1), &mut ());
     assert_eq!(peek(&core, 0xe00), 0x50);
@@ -188,4 +206,80 @@ fn foreign_and_horizon_input_are_refused_before_admission() {
         );
         assert_eq!(core.cut(), Time::pcfx(0));
     }
+}
+
+#[test]
+fn backup_gate_and_lane_wiring_are_visible_without_io_side_effects() {
+    use top_core::pcfx::PcfxSaveStore;
+
+    let mut system = boot(true);
+    let at = Time::pcfx(0);
+    for (space, address, width, data) in [
+        (PcfxSpace::Memory, 0xe000_0000, PcfxWidth::Half, 0x12),
+        (PcfxSpace::Io, 0xc81, PcfxWidth::Byte, 3),
+        (PcfxSpace::Memory, 0xe000_0000, PcfxWidth::Half, 0x13),
+        (PcfxSpace::Io, 0xc80, PcfxWidth::Half, 3),
+        (PcfxSpace::Memory, 0xe000_0000, PcfxWidth::Word, 0x9922_8833),
+        (PcfxSpace::Memory, 0xe800_0001, PcfxWidth::Byte, 0x45),
+    ] {
+        system
+            .submit_pcfx(
+                at,
+                PcfxHostEvent::Write {
+                    space,
+                    address,
+                    width,
+                    data,
+                },
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        system.run_pcfx_with_output(&mut Play, Time::pcfx(1), &mut ()),
+        RunOutcome::Reached(Time::pcfx(1))
+    );
+    let (cells, generation) = system.pcfx_backup(PcfxSaveStore::Internal).unwrap();
+    assert_eq!((&cells[..3], generation), (&[0x33, 0x22, 0xdf][..], 2));
+    assert_eq!(
+        system.pcfx_peek(PcfxSpace::Memory, 0xe000_0001, PcfxWidth::Byte),
+        0xff
+    );
+    assert_eq!(
+        system.pcfx_peek(PcfxSpace::Memory, 0xe800_0000, PcfxWidth::Half),
+        0x45
+    );
+    assert_eq!(
+        system.pcfx_peek(PcfxSpace::Memory, 0xe800_0001, PcfxWidth::Byte),
+        0x45
+    );
+    assert_eq!(
+        system.pcfx_peek(PcfxSpace::Memory, 0xe000_0000, PcfxWidth::Word),
+        0x0022_0033
+    );
+}
+
+#[test]
+fn initial_fetch_charges_one_bios_wait_and_capture_reports_a_gap() {
+    use top_core::pcfx::{PcfxTrace, PcfxTraceItem};
+
+    let mut system = boot(false);
+    let target = Time::pcfx(2 * Q + 1);
+    let mut trace = Inspect::trace(PcfxTrace::new(3), TableKind::Exact);
+    assert_eq!(
+        system.run_pcfx_with_output(&mut trace, target, &mut ()),
+        RunOutcome::Reached(target)
+    );
+    let items = trace.obs.items().collect::<Vec<_>>();
+    assert_eq!(items.len(), 4);
+    let PcfxTraceItem::Grant { space, grant } = items[2] else {
+        panic!("initial instruction and fetch probes precede the ROM grant");
+    };
+    assert_eq!(space, debug::MEMORY);
+    assert_eq!(
+        (grant.grant, grant.end),
+        (Time::pcfx(0), Some(Time::pcfx(2 * Q)))
+    );
+    assert!(
+        matches!(items[3], PcfxTraceItem::Gap { first, dropped: 1.., .. } if first == Time::pcfx(Q))
+    );
 }

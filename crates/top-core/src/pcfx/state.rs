@@ -13,12 +13,12 @@ use top_state::{
     },
 };
 use top_time::{PcfxTimebase, Time};
-use top_v810::{Cpu, Halt, Lock, Snapshot};
+use top_v810::{Cpu, Halt, Snapshot};
 
 use super::{
     Pcfx, PcfxMachine, PcfxProfile, Q, RUN_HORIZON,
     backup::{CARD_PATH, INTERNAL_PATH},
-    board::{PCFX_FXBMP_SIZE, PCFX_RAM_SIZE},
+    board::{PCFX_FXBMP_SIZE, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_RAM_SIZE},
     bus::{BoardBus, Gates, Receipt},
     host,
     huc6261::Timing,
@@ -196,6 +196,7 @@ impl Stateful for PcfxMachine {
         cpu(s)?;
         if (config.profile.fxbmp() != s.card.is_some())
             || s.board.clock.reset != s.cpu.reset_pending()
+            || s.board.clock.locked != s.cpu.caxi_bus_locked()
             || s.pcm == 0
             || s.board.clock.handler.is_some_and(|pc| pc & 1 != 0)
         {
@@ -210,6 +211,7 @@ impl Stateful for PcfxMachine {
         let edge = cut.edge;
         if !PcfxTimebase.is_live(cut)
             || edge > RUN_HORIZON
+            || c.ordinal > edge
             || !s.board.gates.valid(edge)
             || !s.input.valid(edge)
             || !s.video.valid(edge)
@@ -225,12 +227,16 @@ impl Stateful for PcfxMachine {
         }
         let mut prior = None;
         let mut empty = false;
-        for event in &c.host {
+        for (index, event) in c.host.iter().enumerate() {
             if let Some(event) = event {
                 let key = (event.at, event.ordinal);
                 if empty
                     || event.at < edge
                     || event.ordinal >= c.host_ordinal
+                    || c.host[..index]
+                        .iter()
+                        .flatten()
+                        .any(|prior| prior.ordinal == event.ordinal)
                     || !event.valid()
                     || prior.is_some_and(|p| p >= key)
                 {
@@ -242,12 +248,15 @@ impl Stateful for PcfxMachine {
             }
         }
         let current_cpu = cpu(s)?;
+        let lines = (u8::from(s.input.irq) << PCFX_IRQ_KPORT)
+            | (u8::from(s.board.gates.timer.irq()) << PCFX_IRQ_TIMER);
+        if current_cpu.interrupts() != s.board.gates.irq.pins(lines) {
+            return Err(StateError::InvalidScalar);
+        }
         if let Some(receipt) = c.receipt {
             let beat = receipt.grant().beat;
             if !BoardBus::validate_receipt(receipt, s.board.gates, edge, c.ordinal)
                 || (receipt.result.is_none() && c.cpu_at != receipt.effect)
-                || (receipt.result.is_none() && beat.lock != Lock::None && !c.locked)
-                || (receipt.result.is_some() && beat.lock == Lock::Release && c.locked)
                 || (beat.write.is_some() && receipt.result.is_some_and(|data| data != 0))
             {
                 return Err(StateError::InvalidScalar);

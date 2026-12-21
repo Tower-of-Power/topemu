@@ -146,7 +146,7 @@ pub(super) fn retired<X: Exec>(run: &mut Execution<'_, X>, _retirement: Retireme
 }
 
 pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exception, at: u64) {
-    run.apply(
+    run.pcfx_application(
         CPU_EXCEPTION,
         &Apply {
             source: SourceId::Master(CPU),
@@ -162,10 +162,7 @@ pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exceptio
     let kind = match exception.kind {
         ExceptionKind::Interrupt | ExceptionKind::Nmi => InputKind::Interrupt,
         ExceptionKind::Reset => InputKind::Reset,
-        _ => {
-            run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
-            return;
-        }
+        _ => return,
     };
     run.probe(&ProbeEvent::Accept {
         master: CPU,
@@ -214,7 +211,7 @@ pub(super) fn signal<X: Exec>(
 }
 
 impl System<Pcfx> {
-    /// Read the V810 bus without acknowledging or advancing any device.
+    /// Read the `V810` bus without acknowledging or advancing any device.
     #[must_use]
     pub fn pcfx_peek(&self, space: Space, address: u32, width: Width) -> u32 {
         self.machine
@@ -238,7 +235,7 @@ impl System<Pcfx> {
         &self.machine.sys.cpu
     }
 
-    /// Exact electrical receipt while the CPU is waiting, for trace and debugger views.
+    /// The CPU receipt and its grant/effect stamps for trace and debugger views.
     #[must_use]
     pub fn pcfx_bus_state(&self) -> Option<(BusState, Time, Time)> {
         let receipt = self.machine.sys.clock.receipt?;
