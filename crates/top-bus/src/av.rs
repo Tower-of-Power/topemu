@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
+pub mod jag;
 pub mod md_raster;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
@@ -250,9 +251,17 @@ pub enum SourceId {
     NesApu = 13,
     /// 3DO CLIO digital encoder-input video scanout.
     TdoClio = 14,
+    // Tag 15 is reserved for PceVce (ADR-0033 and ADR-0035).
+    /// Atari Jaguar Tom video: the field source, and the tag of RGB888
+    /// samples and blanking (ADR-0035). Decode with [`jag::JagSample`].
+    JagTom = 16,
+    /// Sample-only tag for Tom's native 16-bit modes. Never a field source.
+    JagTomNative = 17,
+    GbaLcd = 18,
+    GbaSound = 19,
 }
 
-const _: () = assert!(SourceId::TdoClio as u8 <= 0x7f);
+const _: () = assert!(SourceId::GbaSound as u8 <= 0x7f);
 
 impl SourceId {
     /// Source bits for a tagged pixel. Bit 31 is reserved for RGB blanking.
@@ -267,7 +276,7 @@ impl SourceId {
 
     const fn uses_rgb888(self) -> bool {
         match self {
-            Self::TdoClio => true,
+            Self::TdoClio | Self::JagTom => true,
             Self::MegaDrive
             | Self::MasterSystem
             | Self::GameGear
@@ -281,7 +290,10 @@ impl SourceId {
             | Self::SnesPpu
             | Self::SnesApu
             | Self::NesPpu
-            | Self::NesApu => false,
+            | Self::NesApu
+            | Self::JagTomNative
+            | Self::GbaLcd
+            | Self::GbaSound => false,
         }
     }
 }
@@ -851,7 +863,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 15] = [
+        const SOURCES: [SourceId; 19] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -867,6 +879,10 @@ mod tests {
             SourceId::NesPpu,
             SourceId::NesApu,
             SourceId::TdoClio,
+            SourceId::JagTom,
+            SourceId::JagTomNative,
+            SourceId::GbaLcd,
+            SourceId::GbaSound,
         ];
         const {
             let mut i = 0;
@@ -877,8 +893,63 @@ mod tests {
         }
         assert_eq!(
             SOURCES.map(|source| source as u8),
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            [
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19
+            ]
         );
+    }
+
+    /// The encodings and `VID2` bytes of the sources that predate the
+    /// Jaguar tags, written out by hand (ADR-0005 §6).
+    #[test]
+    fn existing_source_encodings_hash_unchanged() {
+        let cases = [
+            (SourceId::MegaDrive, 0x0004_0eee_u32),
+            (SourceId::MasterSystem, 0x0100_003f),
+            (SourceId::GameGear, 0x0204_0000),
+            (SourceId::MarsVdp, 0x0318_7fff),
+            (SourceId::DiscreteTiVdp, 0x0420_000f),
+            (SourceId::ScIoBus, 0x0500_0000),
+            (SourceId::Tia, 0x0600_00fe),
+            (SourceId::GbPpu, 0x0704_0003),
+            (SourceId::GbApu, 0x0800_0000),
+            (SourceId::LynxLcd, 0x0900_0fff),
+            (SourceId::SnesPpu, 0x0a00_7fff),
+            (SourceId::SnesApu, 0x0b00_0000),
+            (SourceId::NesPpu, 0x0c08_003f),
+            (SourceId::NesApu, 0x0d00_0000),
+            (SourceId::TdoClio, 0x0e04_5678),
+            (SourceId::TdoClio, 0x8e00_0000),
+        ];
+        for (source, word) in cases {
+            let [tag, ..] = word.to_be_bytes();
+            assert_eq!(source.pixel_tag(), u32::from(tag & 0x7f) << 24);
+            let field = Field {
+                info: INFO,
+                source,
+                lines: &[SourceLine {
+                    raster: 2,
+                    origin: 0,
+                    first_span: 0,
+                    span_count: 1,
+                }],
+                spans: &[SourceSpan {
+                    start: 8,
+                    period: 4,
+                    count: 1,
+                    first: 0,
+                }],
+                codes: &[PixelCode(word)],
+                select: &[],
+            };
+            let mut expected = Xxh64::new(0);
+            expected.put(b"VID2");
+            expected.put(&[0, 1, 0, 0, 0, 1, source as u8, 0, 2, 0, 0, 0, 1]);
+            expected.put(&[0, 0, 0, 8, 0, 0, 0, 4, 0, 0, 0, 1]);
+            expected.put(&word.to_be_bytes());
+            expected.put(&[0; 4]);
+            assert_eq!(field.digest(), Some(expected.finish()));
+        }
     }
 
     #[test]

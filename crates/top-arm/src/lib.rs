@@ -103,6 +103,7 @@ pub mod bus;
 mod cpu;
 pub mod disasm;
 pub mod drivers;
+pub mod gba;
 pub mod harmony;
 pub mod lpc2103;
 mod thumb;

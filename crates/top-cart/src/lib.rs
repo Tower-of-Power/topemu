@@ -151,6 +151,7 @@ extern crate alloc;
 #[cfg(feature = "identify")]
 pub mod a2600;
 mod a2600_scheme;
+pub mod a5200;
 pub mod a7800;
 pub use a2600_scheme::{MapperError as A2600MapperError, Scheme as A2600Scheme};
 mod board;
@@ -170,6 +171,7 @@ pub mod neogeo;
 pub mod nes;
 pub mod ngp;
 mod paprium;
+pub mod pce;
 mod pier_spi;
 #[cfg(feature = "board-exceptions")]
 mod profiles;

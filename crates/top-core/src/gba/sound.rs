@@ -20,13 +20,13 @@
 //! | Offset | Register | Fields |
 //! |---|---|---|
 //! | 060–07D | SOUND1–4 | CH1 sweep/duty/envelope, CH2 duty/envelope, CH3 Wave RAM control, CH4 noise; channel period/length and trigger |
-//! | 080 | SOUNDCNT_L | [2:0] right volume, [6:4] left volume; [11:8] right and [15:12] left routing, low bit of each nibble = CH1 |
-//! | 082 | SOUNDCNT_H | [1:0] PSG ratio; [2] A gain, [3] B gain; [8] A right, [9] A left, [10] A timer, [11] A reset; [12] B right, [13] B left, [14] B timer, [15] B reset |
-//! | 084 | SOUNDCNT_X | [3:0] CH4..1 active (read-only), [7] master enable |
+//! | 080 | `SOUNDCNT_L` | [2:0] right volume, [6:4] left volume; [11:8] right and [15:12] left routing, low bit of each nibble = CH1 |
+//! | 082 | `SOUNDCNT_H` | [1:0] PSG ratio; [2] A gain, [3] B gain; [8] A right, [9] A left, [10] A timer, [11] A reset; [12] B right, [13] B left, [14] B timer, [15] B reset |
+//! | 084 | `SOUNDCNT_X` | [3:0] CH4..1 active (read-only), [7] master enable |
 //! | 088 | SOUNDBIAS | [9:1] unsigned bias field, [15:14] PWM mode |
-//! | 090–09F | WAVE_RAM | 16-byte window on the bank opposite the selected playing bank |
-//! | 0A0–0A3 | FIFO_A | write port for Direct Sound A |
-//! | 0A4–0A7 | FIFO_B | write port for Direct Sound B |
+//! | 090–09F | `WAVE_RAM` | 16-byte window on the bank opposite the selected playing bank |
+//! | 0A0–0A3 | `FIFO_A` | write port for Direct Sound A |
+//! | 0A4–0A7 | `FIFO_B` | write port for Direct Sound B |
 //!
 //! # Behavior and quirks
 //!
@@ -99,7 +99,7 @@
 //!
 //! 5. **Signed stereo mix.** Sample the signed native PSG generators in
 //!    units given in `top-gb-apu`. For each side let `S` be the sum of its
-//!    routed PSG stems and `v` its 3-bit SOUNDCNT_L volume. For H[1:0] =
+//!    routed PSG stems and `v` its 3-bit `SOUNDCNT_L` volume. For H[1:0] =
 //!    0, 1, 2, 3, use `g = 1, 2, 4, 0` respectively. The PSG contribution is
 //!    `floor(S * (v + 1) * g / 32)`. Arithmetic right shift by five gives
 //!    the required rounding even for a negative numerator. The prohibited
@@ -177,7 +177,7 @@
 //! 5. DMA1 programmed with source increment, count 1, width 16, nonfixed
 //!    destination mode, repeat and IRQ, destination `0x0400_00A0`.
 //!    Empty A requests at tick 100. DMA1 becomes runnable at 102 and
-//!    writes four words from source offsets 0, 4, 8, 12 to FIFO_A; IRQ
+//!    writes four words from source offsets 0, 4, 8, 12 to `FIFO_A`; IRQ
 //!    follows the fourth write. Source advances by 16, count rearms to 4.
 //!    With repeat clear, the same burst disables DMA1 after completion.
 //! 6. Queue `0x04030201` on A and clock once (held 1). Reset A. The next
@@ -199,7 +199,7 @@
 //!    and keep it through 1048. First three canonical pairs are (0, 0),
 //!    (102, -102), (192, -192). A new hold at 699 contributes only from
 //!    sample 3 onward. Splitting at tick 600 must preserve the same area.
-//! 10. Reset FIFO_A, then halfword-write `0x8123` at `0x0400_00A2`. Under
+//! 10. Reset `FIFO_A`, then halfword-write `0x8123` at `0x0400_00A2`. Under
 //!     the provisional narrow-store rule the four pops are 0, 0, 35, 0.
 //!     At a fresh reset, byte-write `0x80` at `0x0400_00A1`. The pops
 //!     are 0, -128, 0, 0. Each store commits exactly one word.

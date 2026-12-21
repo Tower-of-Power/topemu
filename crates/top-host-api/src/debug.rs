@@ -3065,7 +3065,7 @@ pub mod lynx {
     pub const CPU: SourceId = SourceId(0);
     /// Suzy sprite blitter and math coprocessor (`master == 1`).
     pub const SUZY: SourceId = SourceId(1);
-    /// Mikey timers, LCD DMA, audio, and ComLynx UART.
+    /// Mikey timers, LCD DMA, audio, and `ComLynx` UART.
     pub const MIKEY: SourceId = SourceId(2);
 
     /// Logical 16-bit 65SC02 bus mapped through `MAPCTL` (side-effect-free).

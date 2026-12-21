@@ -101,7 +101,7 @@
 //!    bit 2 in row 2 on port 2. `single-source (Virtual Jaguar)` \[2\]\[6\].
 //! 10. **Mouse (port 2 only).** An Atari ST or Amiga mouse through a passive adapter. The adapter is not
 //!     connected to the row lines, so its state appears **in every row, including unused codes**. Motion
-//!     bits replace nothing: they are ANDed onto J12 to J15. Left button pulls `B3` (bit 3) low, so it
+//!     bits replace nothing: they are `ANDed` onto J12 to J15. Left button pulls `B3` (bit 3) low, so it
 //!     reads as A, B, C and Option in rows 0 to 3. Right button pulls `B2` (bit 2) low, so it reads as
 //!     Pause and as a change of controller type. Keypad "presses" seen in rows 1 to 3 while moving are
 //!     correct behaviour. With output disabled (note 3) the mouse is not visible either.

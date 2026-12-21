@@ -69,3 +69,8 @@ ngp:
 .PHONY: snes
 snes:
 	$(MAKE) -C snes $(if $(filter command,$(origin OUT)),OUT="$(abspath $(OUT))/snes")
+
+# Keep this opt-in so the Mega Drive default does not require ca65.
+.PHONY: a7800
+a7800:
+	$(MAKE) -C a7800 $(if $(filter command,$(origin OUT)),OUT="$(abspath $(OUT))/a7800")

@@ -7,7 +7,7 @@ use super::{
     DecodedSectors, DiscError, ErrorKind, File, FileKind, ImportOptions, PCM_POLICY, Path, PathBuf,
     Prepared, Read, ResidentDisc, SECTOR, TRIM_POLICY, admit_streaming_cue, allocate, assemble,
     budget, changed, check_budget, checked, coding, cue, decode, ensure_running, fill_one, io_at,
-    manifest, normalize, prepare, store_decoded,
+    manifest, normalize, plan_member, prepare, store_decoded, timeline,
 };
 
 use crate::disc::stream::{DataTrackHasher, DataTrackHashes};
@@ -87,33 +87,44 @@ pub fn probe_disc_file(
 
     let (sheet, _) = stream_sheet(path)?;
     let mut prepared = prepare(path, &sheet, options)?;
-    let mut tracks = prepared.iter().flat_map(|file| &file.tracks);
-    let first = tracks
-        .next()
-        .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "missing track one"))?;
-    family::check_layout(tracks.any(|track| track.kind.data()))?;
     let members = prepared.iter().map(|file| file.resolved.clone()).collect();
-    if !first.kind.data() {
+    // Pending compressed members are audio-only. Their lengths are unnecessary
+    // for a file-relative data read, and full admission validates their decode
+    // and absolute geometry. Keep track numbers from the original CUE.
+    let mut known = prepared
+        .iter_mut()
+        .filter(|file| file.pending.is_none())
+        .collect::<Vec<_>>();
+    if known.is_empty() {
         return Ok(DiscFileProbe {
             evidence: family::no_data(super::super::DiscIdentification::AudioOnly),
             members,
         });
     }
-
-    // Only track one may carry data. Its program bounds are independent of
-    // later compressed audio members, whose actual lengths require decoding.
-    let known = prepared
+    let plans = known
         .iter()
-        .position(|file| file.pending.is_some())
-        .unwrap_or(prepared.len());
-    let built = assemble(path, &prepared[..known])?;
-    let track = &built.tracks[0];
-    let file = &mut prepared[track.file_index];
-    let offset = if file.width == 2048 { 0 } else { 16 };
-    let first = track.stored_frame + track.stored_gap;
-    let evidence = family::identify_blocks(track.program, |lba| {
+        .map(|file| plan_member(file))
+        .collect::<Vec<_>>();
+    let built = timeline::assemble(path, &plans)?;
+    let data = built
+        .tracks
+        .iter()
+        .filter(|track| track.data)
+        .map(|track| family::ProbeTrack {
+            number: track.number,
+            blocks: track.program,
+        });
+    let evidence = family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
-        let byte = u64::from(first + lba) * u64::from(file.width) + offset;
+        let track = built
+            .tracks
+            .iter()
+            .find(|track| track.number == number)
+            .expect("resolver reads only the supplied tracks");
+        let file = &mut known[track.file_index];
+        let offset = if file.width == 2048 { 0 } else { 16 };
+        let frame = track.stored_frame + track.stored_gap + lba;
+        let byte = u64::from(frame) * u64::from(file.width) + offset;
         let mut data = [0; 2048];
         file.file
             .seek(SeekFrom::Start(byte))

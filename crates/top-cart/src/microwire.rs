@@ -103,8 +103,9 @@
 //! So a `.jag` file is a cartridge when it matches row 6 and otherwise falls to rows 7 and 8. An exact-MiB
 //! `.rom` without a marker is Alpine; with a marker it is a cartridge.
 //!
-//! 9. **Cartridge (row 6: raw, J64, JAG).** The bytes map at `$800000`. The window ends at `$DFFEFF`, so
-//!    a larger image needs banking hardware that this spec does not cover and is rejected. The long at
+//! 9. **Cartridge (row 6: raw, J64, JAG).** The bytes map at `$800000`. Unbanked image admission
+//!    allows bytes through `$DFFEFF`. The board owns the full ROM1 select on the bare cart profile,
+//!    including the final 256 bytes without Butch. Reject images above the admission bound. The long at
 //!    `$404` is the entry address and the long at `$400` is the ROM configuration word used by the boot
 //!    ROM. Booting goes through the boot ROM. Mirroring of 1, 2 and 4 MiB images belongs to the cartridge
 //!    bus spec. `single-source (Virtual Jaguar)` \[9\], `consensus` on the load address \[10\].
@@ -139,7 +140,8 @@
 //!     DRAM `$000000..$1FFFFF` (Alpine: in the cartridge window), else the load fails and changes nothing.
 //!     BSS is zeroed. The 68000 starts in supervisor mode at the entry address with the stack pointer at
 //!     `$200000`. `single-source (Virtual Jaguar)` \[9\]\[11\]; the rest of the machine state at entry
-//!     (video setup the boot ROM would leave) is `U-2878`. A console reset reapplies the sideload. No
+//!     (video setup the boot ROM leaves) is `U-2878`. ADR-0035 requires the console firmware
+//!     to reach the developer-ready boundary first. A console reset re-arms the sideload for that boundary. No
 //!     cartridge EEPROM is attached unless the user picks one.
 //!
 //! # Test vectors

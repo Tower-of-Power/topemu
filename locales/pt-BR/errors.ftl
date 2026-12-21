@@ -158,28 +158,42 @@ error-x32cd-region-mismatch = A BIOS do Mega CD é para { $actual ->
 
 ## Game Boy / Game Boy Color firmware.
 
+# Context: Launch-failure reason: Official boot ROM mode is selected, and the official boot ROM for $role was not found. $fallback is open or handover. Room: a paragraph.
 error-gb-firmware-missing = { $fallback ->
         [open] { $role } não foi encontrada. Adicione a imagem oficial em Configurações → BIOS, ou mude ROM de boot para Automático para jogar com a ROM de boot aberta.
        *[handover] { $role } não foi encontrada. Adicione a imagem oficial em Configurações → BIOS, ou mude ROM de boot para Automático para jogar sem dump.
     }
+# Context: Launch-failure reason: chosen Game Boy boot ROM has the wrong byte count; $role names it, $expected and $found are plain numbers. Room: a paragraph.
 error-gb-firmware-wrong-length = O arquivo escolhido para { $role } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correta em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Game Boy boot ROM SHA-1 is not in the catalogue; $role names it. Room: a paragraph.
 error-gb-firmware-unknown = O arquivo escolhido para { $role } não corresponde a um SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch-failure reason: chosen file belongs to another Game Boy boot ROM role; $role is expected, $found is actual. Room: a paragraph.
 error-gb-firmware-wrong-role = Este arquivo é { $found }, não { $role }. Escolha a imagem correspondente em Configurações → BIOS.
+# Context: Launch-failure reason: user chose Official boot ROM mode, but the selected file is the project open boot ROM; $role names it. Room: a paragraph.
 error-gb-firmware-open-not-official = O arquivo escolhido para { $role } é a ROM de boot aberta, mas o modo oficial está ativo. Escolha um dump oficial em Configurações → BIOS ou mude para Automático.
+# Context: Launch-failure reason: chosen Game Boy boot ROM file could not be read; $role names it, $detail is the OS error. Room: a paragraph.
 error-gb-firmware-unreadable = { -product-name } não pôde ler { $role }. Verifique o arquivo em Configurações → BIOS. { $detail }
 
 ## Atari Lynx boot ROM firmware.
 
+# Context: Launch-failure reason: stock Atari Lynx cartridge opened without a verified 512-byte boot ROM; $slot names it. Room: a paragraph.
 error-lynx-firmware-missing = { $slot } não foi encontrada. Escolha a imagem verificada de 512 bytes em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM has the wrong byte count; $slot names it, $expected and $found are plain numbers. Room: a paragraph.
 error-lynx-firmware-wrong-length = O arquivo selecionado para { $slot } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correspondente em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM SHA-1 is not in the catalogue; $slot names it. Room: a paragraph.
 error-lynx-firmware-unknown = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Atari Lynx boot ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
 error-lynx-firmware-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
 
 ## Famicom Disk System BIOS firmware. $slot is the BIOS slot's name as the BIOS page shows it.
 
+# Context: Launch-failure reason: Famicom Disk System disk opened without a verified 8,192-byte BIOS ROM; $slot names it. Room: a paragraph.
 error-fds-firmware-missing = { $slot } não foi encontrada. Escolha a imagem verificada de 8.192 bytes em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM has the wrong byte count; $slot names it, $expected and $found are plain numbers. Room: a paragraph.
 error-fds-firmware-wrong-size = O arquivo selecionado para { $slot } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correspondente em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM SHA-256 is not verified; $slot names it. Room: a paragraph.
 error-fds-firmware-unverified = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-256 verificado. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
 error-fds-firmware-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
 
 ## Hosted libretro cores (E3.8-2).

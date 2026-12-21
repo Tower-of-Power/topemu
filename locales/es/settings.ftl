@@ -683,19 +683,29 @@ controls-hotkey-prompt = Pulsa el nuevo atajo para { $action }. Escape cancela, 
 
 ## Game Boy / Game Boy Color boot ROM roles.
 
+# Context: BIOS settings button on a Game Boy boot ROM row to switch back to the open boot ROM. Room: ~24 characters.
 settings-bios-open-gb = Usar ROM de arranque abierta
+# Context: Accessible name of "Use open boot ROM"; $slot is the BIOS row's name. Read by screen readers only.
 settings-bios-open-gb-for = Usar ROM de arranque abierta para { $slot }
+# Context: BIOS settings row and launch-failure text: early DMG-CPU 0 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-dmg0 = ROM de arranque Game Boy (DMG-0)
+# Context: BIOS settings row and launch-failure text: mainline DMG boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-dmg = ROM de arranque Game Boy (DMG)
+# Context: BIOS settings row and launch-failure text: Game Boy Pocket boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-mgb = ROM de arranque Game Boy Pocket (MGB)
+# Context: BIOS settings row and launch-failure text: Super Game Boy boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-sgb = ROM de arranque Super Game Boy (SGB)
+# Context: BIOS settings row and launch-failure text: Super Game Boy 2 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-sgb2 = ROM de arranque Super Game Boy 2 (SGB2)
 # Context: BIOS settings row and launch-failure text: Super Game Boy SNES program BIOS. Room: ~40 characters.
 settings-bios-slot-snes-sgb-bios = BIOS de programa SNES de Super Game Boy (SGB)
 # Context: BIOS settings row and launch-failure text: Super Game Boy 2 SNES program BIOS. Room: ~40 characters.
 settings-bios-slot-snes-sgb2-bios = BIOS de programa SNES de Super Game Boy 2 (SGB2)
+# Context: BIOS settings row and launch-failure text: early CGB-0 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-cgb0 = ROM de arranque Game Boy Color (CGB-0)
+# Context: BIOS settings row and launch-failure text: mainline Game Boy Color boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-cgb = ROM de arranque Game Boy Color (CGB)
+# Context: BIOS settings row and launch-failure text: Game Boy Advance compatibility boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-agb = ROM de arranque Game Boy Advance (AGB)
 
 ## Audio buffer target (M-NGCD / #1018).
@@ -726,10 +736,12 @@ settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para ele
 
 ## Atari Lynx boot ROM (Settings → BIOS).
 
+# Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
+# Context: BIOS settings row and launch-failure text: 8,192-byte Famicom Disk System BIOS ROM. Room: ~28 characters.
 settings-bios-slot-fds-bios = BIOS de Famicom Disk System
 
 ## Libretro cores page and hosted core options (E3.8-2).
@@ -798,45 +810,87 @@ settings-libretro-option-reset = Restablecer
 settings-libretro-option-reset-for = Restablecer { $option } al predeterminado
 
 # 3DO desktop settings and profile saves.
+# Context: 3DO system settings section heading.
 tdo-console = Consola 3DO
+# Context: 3DO system settings help text under the console heading.
 tdo-console-help = El modelo determina la región y la norma de vídeo. La unidad funciona a velocidad nativa (hasta 2×).
+# Context: 3DO system settings label for the console model selector.
 tdo-model = Modelo de consola
+# Context: 3DO system settings help text for the console model selector.
 tdo-model-help = Elige un modelo o deja que la ROM de sistema 1 lo identifique. El modelo predeterminado es Panasonic FZ-1 de EE. UU.
+# Context: 3DO system settings choice that detects the console model automatically.
 tdo-auto = Automático
+# Context: 3DO system settings label for the ARM CPU clock multiplier selector.
 tdo-clock = Multiplicador del reloj ARM
+# Context: 3DO system settings warning under the ARM clock multiplier selector.
 tdo-clock-help = Los multiplicadores superiores a 1× cambian la temporización emulada y desactivan Hardcore, Clasificación y Verificación.
+# Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = Origen del firmware
+# Context: 3DO system settings help text for the firmware source selector.
 tdo-firmware-source-help = Usa el firmware configurado en los ajustes de BIOS o busca los archivos originales del modelo por su nombre en la carpeta de BIOS.
+# Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = Ajustes de BIOS
+# Context: 3DO firmware source option that scans the BIOS folder by filename.
 tdo-firmware-folder = Carpeta de BIOS
+# Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = Elige un archivo original compatible para { $role }.
+# Context: 3DO BIOS settings status label when a required firmware file has not been provided.
 tdo-firmware-missing = Falta el archivo
+# Context: 3DO BIOS settings note for firmware only needed by Japanese models.
 tdo-firmware-optional = Se usa en los modelos japoneses
+# Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = Revisa el firmware de 3DO en Ajustes → BIOS.
+# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
 tdo-firmware-required = Elige { $role } en Ajustes → BIOS o coloca un archivo compatible en la carpeta de BIOS: { $files }.
+# Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = Elige otro modelo de consola. No hay firmware original compatible catalogado para { $model }.
+# Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.
 tdo-port = Puerto de control { $number }
+# Context: 3DO controls page help text explaining mouse, light gun, Flightstick, and Arcade Pod mappings.
 tdo-port-help = Cambia las asignaciones en Controles. El ratón y la pistola siguen el puntero. En el Flightstick, X dispara. Select + X cambia de los ejes a la seta y el acelerador. En el módulo arcade, X inserta una moneda y Select pasa moneda e inicio al jugador 2.
+# Context: 3DO control port device choice for an empty port.
 tdo-device-none = Desconectado
+# Context: 3DO control port device choice for the standard controller.
 tdo-device-pad = Mando estándar
+# Context: 3DO control port device choice for the 3DO mouse.
 tdo-device-mouse = Ratón
+# Context: 3DO control port device choice for the light gun.
 tdo-device-gun = Pistola de luz
+# Context: 3DO control port device choice for the Flightstick.
 tdo-device-flightstick = Mando de vuelo
+# Context: 3DO control port device choice for the Arcade Stick.
 tdo-device-arcade-stick = Palanca arcade
+# Context: 3DO control port device choice for the Extended Arcade Pod.
 tdo-device-arcade-pod = Módulo arcade ampliado
+# Context: Game menu item that boots a 3DO console without a disc inserted.
 tdo-start-console = 3DO (sin disco)
+# Context: Dialog and button title for managing saved files inside a 3DO NVRAM volume.
 tdo-nvram = Gestionar partidas de 3DO
+# Context: Button in the 3DO save manager that reloads the NVRAM directory.
 tdo-nvram-reload = Actualizar partidas
+# Context: Notice in the 3DO save manager when the console profile is running and cannot delete saves.
 tdo-nvram-in-use = Cierra el juego que usa este perfil de consola antes de eliminar partidas.
+# Context: Empty-state text in the 3DO save manager when no NVRAM volume exists yet.
 tdo-nvram-empty = Este perfil de consola aún no tiene un volumen guardado.
+# Context: Error text in the 3DO save manager when the NVRAM volume cannot be parsed.
 tdo-nvram-invalid = El volumen guardado está sin formatear o dañado.
+# Context: Free-space readout in the 3DO save manager; $bytes is the free byte count.
 tdo-nvram-free = { $bytes } bytes libres
+# Context: Row label for one file inside 3DO NVRAM; $name is the save name and $bytes is its size in bytes.
 tdo-nvram-file = { $name } · { $bytes } bytes
+# Context: Button in the 3DO save manager to export one save file.
 tdo-nvram-export = Exportar partida
+# Context: Button in the 3DO save manager to delete one save file.
 tdo-nvram-delete = Eliminar partida
+# Context: Confirmation button in the 3DO save manager before permanently deleting a save.
 tdo-nvram-confirm = Confirmar eliminación
+# Context: Button that exports the running session's working 3DO NVRAM image.
 tdo-nvram-working-export = Exportar NVRAM de trabajo de 3DO
+# Context: Confirmation message after exporting 3DO NVRAM.
 tdo-nvram-exported = NVRAM de 3DO exportada.
+# Context: Validation error when the chosen NVRAM export path overwrites the console profile file.
 tdo-nvram-export-profile = Elige otro destino para la copia de trabajo. Esta ruta pertenece al perfil de consola.
+# Context: Control binding label for the 3DO Fire action (light gun / Flightstick).
 tdo-control-fire = Disparar
+# Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Moneda

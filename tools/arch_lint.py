@@ -157,8 +157,12 @@ CHIP_CRATES = {
     "top-huc6270",
     # NEC PC-FX CPU (M-PCFX): foundation deps only.
     "top-v810",
+    # NEC PC-FX KING: foundation deps only.
+    "top-huc6272",
     # Atari Jaguar chips (M-JAG): foundation deps only.
     "top-jerry",
+    # PC-FX chips (M-PCFX): foundation deps only.
+    "top-huc6271",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
@@ -280,7 +284,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
     "top-media": FOUNDATION | {"top-core"},
-    "top-probe": FOUNDATION | {"top-core"},
+    # V810 listings share the CPU decoder before the PC-FX board exists.
+    "top-probe": FOUNDATION | {"top-core", "top-v810"},
     "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},

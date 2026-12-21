@@ -279,6 +279,7 @@ fn foreign_grids_are_rejected_in_both_orders_at_run_input_and_state() {
         DomainId::Ngp,
         DomainId::NgMvs,
         DomainId::NgAes,
+        DomainId::Jag,
     ];
     for board in BOARDS {
         let mut sys = boot(board);

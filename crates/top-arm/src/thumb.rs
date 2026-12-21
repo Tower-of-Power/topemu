@@ -6,6 +6,32 @@ use crate::arm::{Block, shift_imm, shift_reg};
 use crate::bus::{Bus, Kind, Size};
 use crate::cpu::{BIT_T, Cpu, FLAG_C, FLAG_V};
 
+/// Register-only Thumb ALU operation. Each operation writes N/Z.
+pub(crate) fn thumb_alu_result(opcode: u32, a: u32, b: u32, c: bool, v: bool) -> (u32, bool, bool) {
+    match opcode {
+        0 | 8 => (a & b, c, v),
+        1 => (a ^ b, c, v),
+        2..=4 | 7 => {
+            let ty = if opcode == 7 { 3 } else { opcode - 2 };
+            let (value, carry) = shift_reg(ty, a, b & 0xff, c);
+            (value, carry, v)
+        }
+        5 => add_with_carry(a, b, c),
+        6 => add_with_carry(a, !b, c),
+        9 => add_with_carry(0, !b, true),
+        10 => add_with_carry(a, !b, true),
+        11 => add_with_carry(a, b, false),
+        12 => (a | b, c, v),
+        13 => (a.wrapping_mul(b), false, v),
+        14 => (a & !b, c, v),
+        _ => (!b, c, v),
+    }
+}
+
+pub(crate) const fn thumb_alu_writes(opcode: u32) -> bool {
+    !matches!(opcode, 8 | 10 | 11)
+}
+
 impl Cpu {
     fn add_flags(&mut self, a: u32, b: u32, carry_in: bool) -> u32 {
         let (r, c, v) = add_with_carry(a, b, carry_in);
@@ -245,56 +271,17 @@ impl Cpu {
             self.internal(bus, self.state.r[15]);
         }
         self.advance(bus, Kind::S);
-        let logic = |s: &mut Self, v: u32| {
-            s.set_nz(v);
-            v
-        };
-        let result = match opcode {
-            0x0 => Some(logic(self, a & b)),
-            0x1 => Some(logic(self, a ^ b)),
-            0x2..=0x4 | 0x7 => {
-                let (v, c) = shift_reg(
-                    match opcode {
-                        2 => 0,
-                        3 => 1,
-                        4 => 2,
-                        _ => 3,
-                    },
-                    a,
-                    b & 0xFF,
-                    carry,
-                );
-                self.set_flag(FLAG_C, c);
-                Some(logic(self, v))
+        if opcode == 0xD {
+            for _ in 0..mul_cycles {
+                self.internal(bus, self.state.r[15]);
             }
-            0x5 => Some(self.add_flags(a, b, carry)),
-            0x6 => Some(self.add_flags(a, !b, carry)),
-            0x8 => {
-                logic(self, a & b);
-                None
-            }
-            0x9 => Some(self.add_flags(0, !b, true)),
-            0xA => {
-                self.add_flags(a, !b, true);
-                None
-            }
-            0xB => {
-                self.add_flags(a, b, false);
-                None
-            }
-            0xC => Some(logic(self, a | b)),
-            0xD => {
-                for _ in 0..mul_cycles {
-                    self.internal(bus, self.state.r[15]);
-                }
-                self.set_flag(FLAG_C, false);
-                Some(logic(self, a.wrapping_mul(b)))
-            }
-            0xE => Some(logic(self, a & !b)),
-            _ => Some(logic(self, !b)),
-        };
-        if let Some(v) = result {
-            self.state.r[rd] = v;
+        }
+        let (value, c, v) = thumb_alu_result(opcode, a, b, carry, self.flag(FLAG_V));
+        self.set_nz(value);
+        self.set_flag(FLAG_C, c);
+        self.set_flag(FLAG_V, v);
+        if thumb_alu_writes(opcode) {
+            self.state.r[rd] = value;
         }
     }
 
