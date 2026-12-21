@@ -45,6 +45,9 @@
 //!    NTSC. In the low byte of `$F14000`, the port 1 row clears bit 1, 2 or 3 for rows 1, 2 and 3, and
 //!    the port 2 row clears bit 7, 6, 5 or 4 for rows 0 to 3. Port 1 row 0 would clear bit 0, which
 //!    carries the EEPROM instead. `single-source (Virtual Jaguar)` \[1\]. MAME returns a fixed low byte \[5\].
+//!    Word writes are the defined access. A byte write replaces only its half of the row latch (bit 15
+//!    and audio enable in the high byte, row codes in the low byte); Virtual Jaguar instead stores the
+//!    byte as a whole word \[8\], which is not adopted (`U-2872`).
 //! 3. **Output disable.** With bit 15 of the last write clear, every J line reads 1 and `$F14002` reads
 //!    its base value (no buttons), whatever the row codes. The EEPROM bit still works.
 //!    `single-source (Virtual Jaguar)` \[1\].
@@ -72,21 +75,27 @@
 //!    row 1: C1 (`B0` port 1, `B2` port 2) reads 0, because only the tap fits that diode. Port 1 uses
 //!    code `$A`, port 2 code `$5`. Note that `$F` selects socket 3 row 3 on a tapped port. A tap may be
 //!    on either port or both, so there are up to eight pads. Only standard pads and `ProController`s are
-//!    modelled behind it. `official` (Atari Technical Reference, table reproduced in \[4\] §3),
+//!    modelled behind it. An empty socket reads all ones, like an empty port. The diode belongs to the
+//!    adapter's socket 3 wiring here, so detection reads 0 whether or not a pad is in socket 3 or any
+//!    other socket. `single-source (Virtual Jaguar)` for the empty-socket cases. `official` (Atari Technical Reference, table reproduced in \[4\] §3),
 //!    `consensus` with \[1\].
-//! 7. **Rotary.** A pad in which the row 0 Up and Down switches are gone and Left and Right carry the two
+//! 7. **Rotary.** A pad in which the row 0 Up and Down switches are gone, so J8/J12 and J9/J13 always
+//!    read 1 in row 0, and Left and Right carry the two
 //!    phases of an encoder: phase A on J10/J14, phase B on J11/J15. The register bit equals the pin
 //!    level (0 = low). Rows 1 to 3 are a normal pad. Levels (A, B), turning anticlockwise, step
 //!    (0,0) → (1,0) → (1,1) → (0,1); clockwise runs the sequence backwards. Offered on both ports.
 //!    `official` for wiring and sequence (as quoted in \[2\]).
 //! 8. **Quadrature timing.** The encoder is clocked by the program's polling, not by time, so replay is
-//!    exact. Any write to `$F14000` arms the port. The next read of `$F14000` offset 0 that the device can
-//!    see moves it **at most one state** toward the queued motion and disarms. A rotary sees only a read
-//!    with its own port on row 0. Further reads without a write return the same phase. Host motion adds to
-//!    a signed queue of states clamped to ±64, one state per host count at unit sensitivity, with a
-//!    fractional remainder kept. The rest phase after insertion or reset is (1,1), which reads as an
-//!    idle pad. Phases change before the value of that same read is returned.
-//!    `single-source (Virtual Jaguar)` \[2\]\[6\], `U-2873`.
+//!    exact. Any write to `$F14000` (word, long or byte) arms the port. The next read of `$F14000` (word,
+//!    the first word of a long, or either byte) that the device can see moves it **at most one state**
+//!    toward the queued motion, then returns the new phase, and disarms. Reads and writes of `$F14002`
+//!    neither arm, advance nor disarm, so a program that only polls `$F14002` sees no motion. A rotary
+//!    sees only a read with its own port on row 0; other reads leave it armed. Further reads without a
+//!    write return the same phase. The arm flag is one for both ports and is cleared when at least one
+//!    attached device saw the read. The device takes host motion as a whole number of states (one per
+//!    count; any sensitivity scaling is the frontend's, before the input is recorded) and adds it to a
+//!    signed queue clamped to ±64. The rest phase after insertion or reset is (1,1), which reads as an
+//!    idle pad. `single-source (Virtual Jaguar)` \[2\]\[6\]\[8\], `U-2873`.
 //! 9. **Rotary identity.** Many real rotaries answer C2 C3 = 1 1 like a plain pad. That is the default.
 //!    A rotary fitted with the identifying diode answers C3 = 0: `$F14002` bit 0 in row 3 on port 1,
 //!    bit 2 in row 2 on port 2. `single-source (Virtual Jaguar)` \[2\]\[6\].
@@ -168,3 +177,5 @@
 //! \[6\] `VJ`, `src/jerry/quadrature.h` and `src/jerry/quadrature.c:10-87`.
 //!
 //! \[7\] `VJ`, `docs/jaguar-mouse-adapter-mapping.md` §4 to §7.
+//!
+//! \[8\] `VJ`, `src/jerry/jerry.c:542-552`, `:611-614`, `:698-703`, `:805-810`.

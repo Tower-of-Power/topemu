@@ -83,22 +83,27 @@
 //!
 //! # Cartridge images and executables
 //!
-//! Classify by content in this order; the file extension only breaks the ties named below. All header
-//! fields are big endian, offsets are file offsets.
+//! All header fields are big endian, offsets are file offsets. An explicit class chosen by the user wins
+//! over everything below. Otherwise apply the copier-header strip (note 10), then take the **first**
+//! matching row. A "marker" is `$04040404` at `$400`.
 //!
 //! ```text
-//! Test                                         Class        Kind
-//! word 0 = $601B                               ABS          executable
-//! word 0 = $0150                               COFF         executable
-//! word 0 = $601A and "JAGR" at $1C             `JagServer`    executable
-//! word 0 = $601A, sizes consistent             DRI/PRG      executable
-//! size a whole number of MiB, .j64, or
-//!   $04040404 at $400                          raw / J64    cartridge
-//! .rom, or size + 8 KiB a whole number of MiB  Alpine ROM   development cartridge image
-//! .jag or .bin, anything else                  raw binary   executable, needs a load address
+//! #  Test                                              Class        Kind
+//! 1  word 0 = $601B                                    ABS          executable
+//! 2  word 0 = $0150                                    COFF         executable
+//! 3  word 0 = $601A and "JAGR" at $1C                  JagServer    executable
+//! 4  word 0 = $601A, sizes consistent (note 15)        DRI/PRG      executable
+//! 5  extension .rom and no marker                      Alpine ROM   development cartridge image
+//! 6  marker, or size a whole number of MiB,
+//!    or extension .j64                                 cartridge    cartridge
+//! 7  size + 8 KiB a whole number of MiB                Alpine ROM   development cartridge image
+//! 8  anything else (.jag, .bin, no extension, ...)     raw binary   executable, needs a load address
 //! ```
 //!
-//! 9. **Cartridge (raw, J64, headerless JAG).** The bytes map at `$800000`. The window ends at `$DFFEFF`, so
+//! So a `.jag` file is a cartridge when it matches row 6 and otherwise falls to rows 7 and 8. An exact-MiB
+//! `.rom` without a marker is Alpine; with a marker it is a cartridge.
+//!
+//! 9. **Cartridge (row 6: raw, J64, JAG).** The bytes map at `$800000`. The window ends at `$DFFEFF`, so
 //!    a larger image needs banking hardware that this spec does not cover and is rejected. The long at
 //!    `$404` is the entry address and the long at `$400` is the ROM configuration word used by the boot
 //!    ROM. Booting goes through the boot ROM. Mirroring of 1, 2 and 4 MiB images belongs to the cartridge
@@ -109,8 +114,8 @@
 //!     `single-source (Virtual Jaguar)` \[9\].
 //! 11. **Alpine ROM.** A development-board image written into the cartridge window at `$802000`, with the
 //!     first 8 KiB of the window set to `$FF`, and started at `$802000`. It is loaded as a sideload, not
-//!     booted as a retail cartridge. An exact-MiB image with no marker whose code is linked for `$802000`
-//!     is also Alpine, but it is chosen by the user or extension, not guessed. \[9\]
+//!     booted as a retail cartridge. An image linked for `$802000` that the table calls a cartridge is
+//!     loaded as Alpine only when the user says so; the code is not inspected to guess. \[9\]
 //! 12. **ABS.** Text size at `$02`, data size at `$06`, BSS size at `$0A`, load address at `$16`, payload
 //!     (text then data) at `$24`. Entry is the load address. `consensus` \[9\]\[10\].
 //! 13. **COFF.** Text size at `$18`, data size at `$1C`, BSS size at `$20`, entry at `$24`, text address at
