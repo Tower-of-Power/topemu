@@ -31,6 +31,10 @@ impl ScsiPhase {
 }
 
 /// Initiator-driven signals. True denotes asserted, independent of wire polarity.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "RST, SEL, ATN and ACK are independent signal lines"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScsiInitiator {
     pub rst: bool,

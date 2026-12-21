@@ -949,7 +949,7 @@ pub const KRAM_WORDS_PER_BANK_PAGE: usize = 0x2_0000;
 pub const BG_PROGRAM_SLOTS: usize = 16;
 
 /// Number of rasters in a Rainbow transfer block.
-pub const RAINBOW_BLOCK_LINES: usize = 16;
+pub const RAINBOW_BLOCK_LINES: usize = rainbow::WINDOW as usize;
 
 pub mod bus;
 

@@ -7,9 +7,9 @@
 
 use top_state::pod_struct;
 
-use crate::{King, KramAddress, KramClient, KramOperation, RAINBOW_BLOCK_LINES};
+use crate::{King, KramAddress, KramClient, KramOperation};
 
-const WINDOW: u8 = RAINBOW_BLOCK_LINES as u8;
+pub(crate) const WINDOW: u8 = 16;
 
 /// Decoder interface for a raster and byte stream. Returns true on acceptance.
 pub trait RainbowPort {
