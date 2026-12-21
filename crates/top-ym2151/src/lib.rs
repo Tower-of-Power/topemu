@@ -106,8 +106,8 @@
 //!
 //! Cold reset starts with address zero, all operators Off at attenuation
 //! 1023, and zero phase, key latches, feedback, MEM, envelope divider/count,
-//! LFO phase/dividers/depths/output, CSM request, noise state and noise
-//! fraction. Both timers stop with reload and status zero, IRQ deasserts,
+//! LFO phase/dividers/depths/output, CSM request, audio-noise register and
+//! audio-noise fraction. Seed the separate LFO noise history as in note 6. Both timers stop with reload and status zero, IRQ deasserts,
 //! and CT outputs go low. Register defaults are zero, including both pans
 //! disabled (ymfm enables both). MUL 0 means half rate and reset KC/KF
 //! select the first entry of octave zero. For a live reset retain the address
@@ -158,7 +158,8 @@
 //! In phase units the base is `64 * ((F(j) << o) >> 2)`. For DT1 form
 //! `k = min(KC >> 2, 28)`, using KC before DT2 and PM. Magnitude is zero
 //! if `d = DT1 & 3` is zero. Otherwise set
-//! `h = (k >> 2) + 8 + d` and select element `4 * (h & 1) + (k & 3)`
+//! `h = (k >> 2) + [0, 9, 11, 12][d]` and select element
+//! `4 * (h & 1) + (k & 3)`
 //! from `[16, 17, 19, 20, 22, 24, 27, 29]`, then shift that value right by
 //! `9 - (h >> 1)`. The term in phase units is this magnitude times 64,
 //! negated when DT1 bit 2 is set. Add it to the base, then multiply by MUL
@@ -293,14 +294,15 @@
 //! (A7800 depth arithmetic).
 //!
 //! For noise LFO use a second clock domain within the frame model: maintain
-//! a 25-bit history H initially zero and shift left twice per frame. Each
-//! shift inserts `1 XOR bit16(H) XOR bit13(H)` of the old history into bit 0
-//! and discards bits above bit 24. After advancing the LFO phase, make
+//! a 25-bit history H initialized to 1 and shift left twice per frame.
+//! After each shift, set bit 0 to `1 XOR bit17(H) XOR bit14(H)` using the
+//! shifted word. Discard bits above bit 24. After advancing the LFO phase, make
 //! `H[24:17]` available to the *next* phase index, `(i+1) mod 256`.
 //! The current phase reads its previously stored byte. Initialize the 256
 //! byte positions to zero. This also defines rate changes that skip an
 //! index and clocking while another waveform is selected. Maintain this
-//! separate history even when audio noise is disabled. A7800 instead uses a
+//! separate history even when audio noise is disabled. Start it at the same
+//! seed on chip reset for the XM frame model (U-1856). A7800 instead uses a
 //! repeated capture excerpt whose period it explicitly reports as unphysical.
 //! For this one unmodeled physical waveform the XM profile takes the
 //! generative MAME/ymfm noise source and A7800's depth and PM convention.
@@ -337,7 +339,7 @@
 //! and B. MAME shortens the first Timer B interval according to the phase
 //! of its free-running divider. A7800 starts the full interval (U-1857).
 //! IRQ is asserted while either flag is set, so clearing one of two
-//! flags leaves the pin low. [1][3][5] official (timer functions),
+//! flags leaves the pin asserted (low). [1][3][5] official (timer functions),
 //! consensus (periods), single-source (A7800 for start phase and IRQ rules).
 //!
 //! With CSM enabled, every Timer A overflow posts a key-on request
