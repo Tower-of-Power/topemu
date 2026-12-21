@@ -321,6 +321,21 @@ for tool in ca65 ld65 cc65; do
 done
 ```
 
+## Atari 5200 (ca65 + ld65)
+
+Use the [cc65 V2.19 tools installed for NES](#nes-ca65) for future fixtures in
+`testroms/a5200/`. Assemble with `ca65 -t atari5200` and link with
+`ld65 -t atari5200`. Use a fixture-specific linker configuration (`ld65 -C`)
+when the test needs a different cartridge layout. cc65 is a host build tool
+for these ROMs and adds no linked dependency to TopEmu.
+
+## PC Engine (ca65 + ld65)
+
+The [PC Engine fixtures](pce/README.md) reuse the
+[pinned cc65 installation](../docs/tools/CC65-LYNX.md) shared with Atari
+Lynx. The fixture directory documents the HuCard mailbox, the CD boot record
+skeleton, and the build and verification commands.
+
 ## SNES (ca65 + wla-spc700)
 
 SNES fixtures in `testroms/snes/` use two pinned assemblers:
@@ -401,3 +416,28 @@ payload field is populated.
 | `+$0B` | 1 B | Map-specific probe | `$00` (LoROM) or `$C0` (HiROM `$C0:0000`) |
 | `+$0C` | 2 B | Uploaded SPC700 blob length (LE) | `sizeof(spc_echo.bin)` (`$0011`) |
 | `+$0E` | 2 B | SPC700 ARAM load/entry address (LE) | `$0200` |
+
+## Game Boy Advance (GNU Binutils for `arm-none-eabi`)
+
+GBA fixtures and project firmware use the pinned GNU Binutils 2.44 for
+`arm-none-eabi`. The script checks the source archive's SHA-256, builds the
+assembler, linker and binary utilities, and installs them under
+`${TOPEMU_GBA_CACHE:-$HOME/.cache/topemu/gba}/binutils-2.44`. It needs a host C
+compiler, `make`, `curl` and `xz`. `TOPEMU_GBA_JOBS` limits the parallel jobs.
+
+```sh
+tools/build-gba-binutils.sh
+```
+
+[`gba/smoke.s`](gba/smoke.s) checks the install with ARM code that switches to
+Thumb. Run these commands from the repository root. The output goes to a new
+directory outside the tree.
+
+```sh
+CROSS="${TOPEMU_GBA_CACHE:-$HOME/.cache/topemu/gba}/binutils-2.44/bin/arm-none-eabi-"
+out=$(mktemp -d)
+"${CROSS}as" -mcpu=arm7tdmi -mthumb-interwork -o "$out/smoke.o" testroms/gba/smoke.s
+"${CROSS}ld" -Ttext=0x08000000 -o "$out/smoke.elf" "$out/smoke.o"
+"${CROSS}objcopy" -O binary "$out/smoke.elf" "$out/smoke.bin"
+"${CROSS}objdump" -d "$out/smoke.elf"
+```
