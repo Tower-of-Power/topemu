@@ -73,26 +73,26 @@
 //!    Both `RAM_EN1` (`$0000–$1FFF == $0A`) and `RAM_EN2` (`$4000–$5FFF == $40`)
 //!    must be active to read or write `$A000–$AFFF`; otherwise reads return
 //!    `$FF` and writes are ignored (consensus \[1]\[2]\[3]\[4]).
-//!    - *Divergence (gates):* SameBoy (`Core/memory.c:882-887`) and mGBA
+//!    - *Divergence (gates):* `SameBoy` (`Core/memory.c:882-887`) and mGBA
 //!      (`mbc/mbc.c:340-366`) check full byte `value == $0A` for `RAM_EN1`;
 //!      ares checks `(value & $0F) == $0A` and clears `RAM_EN2` whenever
-//!      `RAM_EN1` is cleared \[4]. TopEmu follows SameBoy (`value == $0A` and
+//!      `RAM_EN1` is cleared \[4]. `TopEmu` follows `SameBoy` (`value == $0A` and
 //!      independent `EN1`/`EN2` flags).
-//!    - *Divergence (ROM bank 0):* SameBoy (`Core/mbc.c:102-104`) and mGBA
+//!    - *Divergence (ROM bank 0):* `SameBoy` (`Core/mbc.c:102-104`) and mGBA
 //!      (`mbc/mbc.c:352`) allow bank `0` directly (`0 -> 0`), whereas ares
 //!      (`board/mbc7.cpp:62`) translates `0 -> 1`; Pan Docs notes bank `0`
-//!      needs hardware confirmation (U-2057). TopEmu follows SameBoy (`0 -> 0`).
+//!      needs hardware confirmation (U-2057). `TopEmu` follows `SameBoy` (`0 -> 0`).
 //!
 //! 2. **Accelerometer latch protocol and host tilt input contract.**
 //!    - Writing `$55` to `$Ax0x` arms the latch (`latch_ready = true`) and
-//!      resets `x_latch` and `y_latch` to `$8000` (SameBoy `Core/memory.c:1129-1135`,
+//!      resets `x_latch` and `y_latch` to `$8000` (`SameBoy` `Core/memory.c:1129-1135`,
 //!      Pan Docs `MBC7.md:32-37`). Writing `$AA` to `$Ax1x` while armed latches
 //!      the current X/Y acceleration and disarms the latch (`latch_ready = false`);
 //!      subsequent `$AA` writes without an intervening `$55` leave the latched
 //!      values unchanged (consensus \[1]\[2]\[3]).
 //!      *Divergence:* ares resets X/Y to `$81D0` on `$55` instead of `$8000`
-//!      \[4]; SameBoy (`Core/memory.c:1138`) checks `value == $AA` without
-//!      gating on `latch_ready` (still setting `latch_ready = false`). TopEmu
+//!      \[4]; `SameBoy` (`Core/memory.c:1138`) checks `value == $AA` without
+//!      gating on `latch_ready` (still setting `latch_ready = false`). `TopEmu`
 //!      enforces the hardware armed-only `$55 -> $AA` sequence with `$8000`
 //!      reset.
 //!    - **Host tilt input contract (deterministic):** The host session supplies
@@ -102,7 +102,7 @@
 //!      - `tilt_x = 0.0, tilt_y = 0.0` (flat) latches `$81D0` on both axes.
 //!      - `+1.0 g` shifts the reading by `+$70` (`112` counts):
 //!        `latch = clamp(0x81D0 + round(0x70 * tilt), 0x0000, 0xFFFF)`
-//!        (SameBoy `Core/memory.c:1140-1141`, Pan Docs `MBC7.md:27-30,47-53`).
+//!        (`SameBoy` `Core/memory.c:1140-1141`, Pan Docs `MBC7.md:27-30,47-53`).
 //!      - Sign convention: lower X = tilt right, higher X = tilt left (`+tilt_x`
 //!        = left); lower Y = tilt bottom/down, higher Y = tilt top/up (`+tilt_y`
 //!        = up) \[2].
@@ -118,7 +118,7 @@
 //!      one bit in on `DI` and advances `DO` \[1]\[2]\[3]\[4].
 //!    - After a valid `WRITE`, `ERASE`, `ERAL` or `WRAL` (only when `EWEN` is
 //!      active), `DO` reports busy (`0`) for a settling period before returning
-//!      RDY (`1`) on subsequent clocks/polls (SameBoy `Core/memory.c:1187-1231`
+//!      RDY (`1`) on subsequent clocks/polls (`SameBoy` `Core/memory.c:1187-1231`
 //!      uses shift-out `0` bits in `read_bits` to model settling; ares clocks
 //!      `M93LCx6` at ~1 kHz) \[1]\[4].
 //!    - **Capacity selection:** `93LC56` (256 bytes, 7-bit word address
@@ -127,19 +127,19 @@
 //!      header does not encode EEPROM capacity; `top_cart::gb` selects `256`
 //!      vs `512` bytes from the fact table (or header title fallback `CMASTER`
 //!      + `KCEJ`, defaulting to 256 bytes) \[4]\[5].
-//!    - *Note on SameBoy `WRAL` bugs:* SameBoy (`Core/memory.c:1221,1228`)
+//!    - *Note on `SameBoy` `WRAL` bugs:* `SameBoy` (`Core/memory.c:1221,1228`)
 //!      loops `0..0x7F` (missing word 127) and clears `eeprom_command` before
-//!      testing `eeprom_command & 0x100` for settling time \[1]. TopEmu fills
+//!      testing `eeprom_command & 0x100` for settling time \[1]. `TopEmu` fills
 //!      all `word_count` words (`128` or `256`) on `WRAL` and `ERAL`.
-//!    - *Divergence (`$Ax8x` unused bits 5..2):* SameBoy (`Core/memory.c:366-367`)
+//!    - *Divergence (`$Ax8x` unused bits 5..2):* `SameBoy` (`Core/memory.c:366-367`)
 //!      reads bits `5..2` as `0`; ares (`board/mbc7.cpp:150-153`) reads them
-//!      as `1`; mGBA echoes written bits. TopEmu follows SameBoy (`0`) and
+//!      as `1`; mGBA echoes written bits. `TopEmu` follows `SameBoy` (`0`) and
 //!      tracks hardware verification in U-2057.
 //!
 //! 4. **EEPROM durability and `.sav` byte order.**
 //!    EEPROM contents are durable (non-volatile, initialized to `$FF` when
 //!    blank; `EWEN` write-enable latch is volatile and resets to disabled on
-//!    power-on). **Endianness divergence:** SameBoy stores 16-bit EEPROM words
+//!    power-on). **Endianness divergence:** `SameBoy` stores 16-bit EEPROM words
 //!    little-endian (`LE16`, `Core/memory.c:1166,1214`), whereas mGBA stores
 //!    them big-endian (`BE16`, `mbc/mbc.c:526-527,540-541`). See `top_cart::gb`
 //!    for canonical storage and `.sav` import/export byte-order handling
@@ -153,8 +153,8 @@
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:102-104,193-195,269-274`, `Core/memory.c:356-370,881-887,1124-1237`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
-//!    `src/MBC7.md:1-145` (citing endrift GBDev thread #448 and Microchip 93LC56 datasheet).
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//!    `src/MBC7.md:1-145` (citing endrift `GBDev` thread #448 and Microchip 93LC56 datasheet).
 //! 3. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:404-408`, `src/gb/mbc/mbc.c:339-562`.
 //! 4. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
@@ -168,10 +168,9 @@ const CLEARED: u16 = 0x8000;
 const GATE_1: u8 = 1;
 const GATE_2: u8 = 2;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 enum Phase {
-    #[default]
     Start = 0,
     Command = 1,
     Write = 2,
@@ -197,20 +196,16 @@ pub(super) struct Registers {
     serial: Serial,
 }
 
-impl Default for Registers {
-    fn default() -> Self {
-        Self {
-            rom_bank: 1,
-            gates: 0,
-            tilt: [0; 2],
-            latched: [CLEARED; 2],
-            latch_ready: false,
-            serial: Serial::default(),
-        }
-    }
-}
-
 impl Registers {
+    pub const COLD: Self = Self {
+        rom_bank: 1,
+        gates: 0,
+        tilt: [0; 2],
+        latched: [CLEARED; 2],
+        latch_ready: false,
+        serial: Serial::COLD,
+    };
+
     pub(super) const fn enabled(&self) -> bool {
         self.gates == (GATE_1 | GATE_2)
     }
@@ -296,21 +291,17 @@ struct Serial {
     address: u8,
 }
 
-impl Default for Serial {
-    fn default() -> Self {
-        Self {
-            lines: 0,
-            output: true,
-            writable: false,
-            phase: Phase::Start,
-            shift: 0,
-            bits: 0,
-            address: 0,
-        }
-    }
-}
-
 impl Serial {
+    const COLD: Self = Self {
+        lines: 0,
+        output: true,
+        writable: false,
+        phase: Phase::Start,
+        shift: 0,
+        bits: 0,
+        address: 0,
+    };
+
     fn write(&mut self, mem: &mut MemBlock, value: u8) -> bool {
         let lines = value & PINS;
         let old = core::mem::replace(&mut self.lines, lines);
@@ -412,7 +403,7 @@ impl Serial {
         changed
     }
 
-    fn valid(&self, bytes: usize) -> bool {
+    fn valid(self, bytes: usize) -> bool {
         if self.lines & !PINS != 0 {
             return false;
         }

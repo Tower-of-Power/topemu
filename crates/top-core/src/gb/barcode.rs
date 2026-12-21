@@ -130,7 +130,7 @@
 //!    supplies the owned bytes and never revisits the live source. Use a
 //!    stable movie tag and payload storage whose lifetime includes rewind
 //!    and restore. The existing `GbHostEvent.value` is one byte
-//!    (TopEmu contract, inferred from \[4]\[9]\[10]).
+//!    (`TopEmu` contract, inferred from \[4]\[9]\[10]).
 //!
 //! 6. **Endpoint and scheduler.** Attach the reader as an explicit serial
 //!    endpoint, including a standalone seat and a selected seat if exposed
@@ -143,7 +143,7 @@
 //!    unplugged and IR routes, including their delivery ordering. A reader
 //!    deadline must run even when the CPU has no instruction due at that
 //!    tick. A cutoff at the deadline leaves the edge pending
-//!    (TopEmu contract, inferred, \[8]\[10]).
+//!    (`TopEmu` contract, inferred, \[8]\[10]).
 //!
 //! 7. **Reset and future state.** A powered attachment begins at discovery
 //!    position 1, with idle high input, no swipe and no deadline. For
@@ -160,7 +160,7 @@
 //!    partial shifts. Restore both together so resuming at any bit or byte
 //!    boundary gives the same suffix and interrupt ticks. States for
 //!    topologies without this device retain their existing layouts and
-//!    serial behaviour (TopEmu contract, inferred from \[4]\[8]\[9]\[10]).
+//!    serial behaviour (`TopEmu` contract, inferred from \[4]\[8]\[9]\[10]).
 //!
 //! ### Reference differences
 //!
@@ -198,11 +198,11 @@
 //! 6. Game Boy Museum, [Namcot Barcode Boy 1](https://www.gameboymuseum.com/game-boy-hardware-guide/accessories/t4907892052024/namcot-barcode-boy-1).
 //! 7. Pocket Gamer GB, [Battle Space](https://gb.pocketgamer.info/gameguide/battle_space/),
 //!    and loociano, [Battle Space reading-error report](https://www.reddit.com/r/Gameboy/comments/nkzgcp/does_anyone_have_a_barcode_boy_im_attempting_to/).
-//! 8. TopEmu at `160d404e`, `crates/top-core/src/gb/serial.rs:12–74,156–257`.
-//! 9. TopEmu at `160d404e`, `crates/top-host-api/src/lib.rs:222–227,306–311`,
+//! 8. `TopEmu` at `160d404e`, `crates/top-core/src/gb/serial.rs:12–74,156–257`.
+//! 9. `TopEmu` at `160d404e`, `crates/top-host-api/src/lib.rs:222–227,306–311`,
 //!    `crates/top-core/src/gb/board.rs:1910–1937` and
 //!    `crates/top-core/src/gb/mod.rs:704–732,1853–1906`.
-//! 10. TopEmu at `160d404e`, `crates/top-core/src/gb/pair.rs:821–840,1653–1687,1699–1828,1989–2023`
+//! 10. `TopEmu` at `160d404e`, `crates/top-core/src/gb/pair.rs:821–840,1653–1687,1699–1828,1989–2023`
 //!     and `crates/top-time/src/lib.rs:829–853`.
 //! 11. Lior Halphon and contributors, [SameBoy](https://github.com/LIJI32/SameBoy/blob/ea667ad79aa28409f034b1fd6da7304e1844750d/Core/timing.c#L238-L280),
 //!     `Core/timing.c:238–280`.
@@ -379,7 +379,7 @@ impl BarcodeBoyState {
                 let Some(at) = ev.at else {
                     return false;
                 };
-                if at >= GbTimebase::HORIZON
+                if at == GbTimebase::HORIZON
                     || ev.order >= self.next_order
                     || !valid_barcode_digits(&ev.digits)
                 {
@@ -619,7 +619,7 @@ impl BarcodeBoy {
         if !self.state.attached {
             return;
         }
-        while self.state.event_len > 0 && self.state.events[0].at == Some(at) {
+        while self.state.event_len > 0 && self.state.events[0].at.is_some_and(|due| due <= at) {
             let len = usize::from(self.state.event_len);
             let event = core::mem::replace(&mut self.state.events[0], BarcodeSwipeEvent::VACANT);
             self.state.events[..len].rotate_left(1);

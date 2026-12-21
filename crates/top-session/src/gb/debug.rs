@@ -446,7 +446,7 @@ impl GbSession {
             self.debug.apu.frame_done();
             self.capture.reset(self.system.gb_video_start());
             if ctl.video {
-                self.present_debug_frame(ctl.phase);
+                self.present_frame(ctl.phase);
                 out.video = self
                     .retained_picture()
                     .map_or(VideoOut::None, VideoOut::Software);
@@ -648,7 +648,12 @@ impl GbSession {
             run
         });
         apu.retain_scope(sample_start);
-        if phase != ExecutionPhase::Speculative {
+        if phase == ExecutionPhase::Speculative {
+            let _ = self.debug.observer.take_frame_events();
+            if self.debug.collectors().is_empty() && self.debug.tools.needs_events() {
+                self.debug.clear_observed_events();
+            }
+        } else {
             let cut = self.system.cut();
             self.debug.retain_events_pass(from, cut);
             if matches!(
@@ -656,11 +661,6 @@ impl GbSession {
                 GbDebugOutcome::Reached(_) | GbDebugOutcome::Stopped { .. }
             ) {
                 self.debug.consume_pass_events(&self.system, from);
-            }
-        } else {
-            let _ = self.debug.observer.take_frame_events();
-            if self.debug.collectors().is_empty() && self.debug.tools.needs_events() {
-                self.debug.clear_observed_events();
             }
         }
         run
@@ -697,27 +697,10 @@ impl GbSession {
         self.debug.apu.frame_done();
         self.capture.reset(self.system.gb_video_start());
         if ctl.video {
-            self.present_debug_frame(ctl.phase);
+            self.present_frame(ctl.phase);
         } else {
             self.display.invalidate();
         }
-    }
-
-    fn present_debug_frame(&mut self, phase: ExecutionPhase) {
-        let predicted = phase == ExecutionPhase::Retained
-            && self
-                .run_ahead
-                .is_some_and(|depth| self.predict(depth).unwrap_or(false));
-        let picture = self
-            .prediction
-            .as_ref()
-            .filter(|_| predicted)
-            .map_or(&self.picture, |prediction| &prediction.picture);
-        let remember = phase == ExecutionPhase::Retained && self.run_ahead.is_none();
-        if !remember {
-            self.display.invalidate();
-        }
-        self.display.compose(picture, self.presentation, remember);
     }
 
     fn admit_probe(&self) -> Result<(), DebugError> {

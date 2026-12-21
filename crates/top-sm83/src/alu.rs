@@ -52,7 +52,7 @@ impl Registers {
     #[inline]
     pub(crate) fn inc_dec(&mut self, value: u8, dec: bool) -> u8 {
         let (result, half) = if dec {
-            (value.wrapping_sub(1), value & 15 == 0)
+            (value.wrapping_sub(1), value.trailing_zeros() >= 4)
         } else {
             (value.wrapping_add(1), value & 15 == 15)
         };

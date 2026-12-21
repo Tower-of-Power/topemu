@@ -7,13 +7,13 @@
 //! 1. RGBDS `.sym` files carry hexadecimal `bank:address name` labels.
 //!    Numeric constants have no bank and are omitted. RGBDS `.map` files
 //!    carry hexadecimal addresses beneath decimal bank headings. \[1]
-//! 2. GBDK-2020 NoICE definitions and ASxxxx map symbols use linked addresses.
+//! 2. GBDK-2020 `NoICE` definitions and `ASxxxx` map symbols use linked addresses.
 //!    Bits 16 and up carry the bank in a packed address. Wide and compact
-//!    hexadecimal ASxxxx tables are accepted. NoICE definitions outside the
+//!    hexadecimal `ASxxxx` tables are accepted. `NoICE` definitions outside the
 //!    supported bank range are omitted. \[2]\[3]
 //! 3. WLA-DX `.sym` imports the `[labels]` and `[symbols]` address tables.
 //!    Definitions, breakpoints, and assembly line metadata are omitted. \[4]
-//! 4. SDCC `.cdb` C line records use the same linked addresses as NoICE.
+//! 4. `SDCC` `.cdb` C line records use the same linked addresses as `NoICE`.
 //!    The importer reads only `L:C$` records below `$8000`, skipping assembly
 //!    `L:A$` records.
 //!    Lines extend to the next record in the same bank and bus window, up to
@@ -32,7 +32,7 @@
 //! - \[2] GBDK-2020 tools, <https://gbdk.org/docs/api/docs_links_and_tools.html>,
 //!   and the documented packed bank example,
 //!   <https://gbdev.gg8.se/forums/viewtopic.php?id=748>.
-//! - \[3] ASxxxx linker documentation, <https://shop-pdp.net/ashtml/asmlnk.htm>.
+//! - \[3] `ASxxxx` linker documentation, <https://shop-pdp.net/ashtml/asmlnk.htm>.
 //! - \[4] WLA-DX symbol tables, <https://wla-dx.readthedocs.io/en/latest/symbols.html>.
 //! - \[5] SDCC CDB format, <https://www.bound-t.com/tech_notes/tn-cdb.pdf>.
 

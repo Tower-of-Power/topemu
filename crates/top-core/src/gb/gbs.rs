@@ -22,7 +22,7 @@
 //!    measured from physical ROM offset zero. Bank 1 is selected at
 //!    startup. RST slots jump to load plus their vector offsets when
 //!    those targets are backed by the fragment. \[1]
-//! 2. TAC bit 2 chooses VBlank or timer dispatch. Bit 7 requests real CGB
+//! 2. TAC bit 2 chooses `VBlank` or timer dispatch. Bit 7 requests real CGB
 //!    double speed via KEY1 and STOP. INIT receives the track in A, with
 //!    zero-based numbering. INIT and PLAY return with RET. \[1]\[2]
 //! 3. Track changes rebuild the cartridge and power on a fresh machine,
@@ -268,7 +268,8 @@ impl<'a> GbsFile<'a> {
         let rom = self.cartridge(track)?;
         let config = GbConfig {
             profile: self.header.profile(),
-            ..GbConfig::dmg_handover()
+            seed: GbConfig::DEFAULT_SEED,
+            boot: crate::gb::BootSource::DeterministicHandover,
         };
         // The layout is generated here. Cartridge identification heuristics
         // could mistake a header retained inside the payload for a menu ROM.

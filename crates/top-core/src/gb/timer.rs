@@ -47,9 +47,9 @@
 //!    falling edge of the enabled signal itself can tick when disabling with
 //!    the old tap high. On CGB, Pan Docs places the enable gate after edge
 //!    detection, so disabling does not tick. Enabling while changing a high
-//!    tap to a low tap can be unit-dependent. The SameBoy baseline uses the
+//!    tap to a low tap can be unit-dependent. The `SameBoy` baseline uses the
 //!    monochrome rule across families, including no disabled-to-enabled glitch.
-//!    Use that CGB/AGB fallback (single-source (SameBoy)) pending U-2043. \[1]\[2]
+//!    Use that CGB/AGB fallback (single-source (`SameBoy`)) pending U-2043. \[1]\[2]
 //!
 //! 3. **Overflow** (consensus for visible reload and IRQ delay \[1]\[2]\[3]).
 //!    A tick taking TIMA from $FF to $00 opens the pending interval at T0.
@@ -59,16 +59,16 @@
 //!    loses to the reload. A TMA write in that M-cycle changes both registers.
 //!    A TMA write while pending updates the byte that will reload. A plain
 //!    TIMA write cannot trigger overflow. Follow the Pan Docs circuit account
-//!    for cancellation. SameBoy stages TMA at overflow and masks the pending
+//!    for cancellation. `SameBoy` stages TMA at overflow and masks the pending
 //!    read to zero, but its TIMA write path does not clear the pending IRQ.
 //!    The remaining subcycle collisions belong to U-2043 and U-2007. \[1]\[2]
 //!
-//! 4. **STOP, HALT and speed changes** (single-source (SameBoy) for transition
+//! 4. **STOP, HALT and speed changes** (single-source (`SameBoy`) for transition
 //!    timing \[2]\[4]). A real STOP entry or speed-switch DIV reset uses the
 //!    same falling-edge evaluation as the DIV write, then holds or advances
 //!    the divider according to the board's clock gates. Ordinary HALT keeps
 //!    the divider running. True STOP freezes it at zero until wake. The
-//!    SameBoy IME-clear wake path holds reset four additional CPU T-cycles.
+//!    `SameBoy` IME-clear wake path holds reset four additional CPU T-cycles.
 //!    Keep the reload phase and shared tap levels through the switch boundary.
 //!    See `top-sm83` §§8–9 for W/P/K, the pause and the speed transition.
 //!
@@ -88,7 +88,7 @@
 //! 3. mGBA authors, [mGBA](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195)
 //!    at `568c431e0dbd32c1a1ef24230a423d6414178195`, `src/gb/timer.c:17–119`,
 //!    `src/gb/io.c:392–420`.
-//! 4. TopEmu, `crates/top-sm83/src/lib.rs:455–514,563–604` at
+//! 4. `TopEmu`, `crates/top-sm83/src/lib.rs:455–514,563–604` at
 //!    `c6937599426ce93e17dc3c64116220601f5ec503`.
 
 use top_state::{MemBlock, Pod, StateError, Stateful};

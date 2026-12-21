@@ -263,7 +263,7 @@ pub enum ObjServicePhase {
 pub enum Mode3Step {
     /// Mode 3 continues; optionally emitted one canonical LCD pixel on this dot.
     Running(Option<PixelCode>),
-    /// Final ordinary iteration completed pixel 159 and enters HBlank on this dot.
+    /// Final ordinary iteration completed pixel 159 and enters `HBlank` on this dot.
     Finished(Option<PixelCode>),
 }
 

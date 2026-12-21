@@ -1018,6 +1018,7 @@ fn cgb_double_speed_mode0_release_and_savestate_roundtrip() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines, reason = "exhaustive model/scx parity matrix")]
 fn step_many_dots_matches_step_dot_exactly() {
     let mut vram = [0u8; 0x4000];
     for (i, byte) in vram.iter_mut().enumerate() {

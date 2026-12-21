@@ -75,7 +75,7 @@ fn daa_uses_original_a_and_masks_flags() {
         let mut cpu = new(Registers {
             a,
             f: f | 0x0f,
-            ..Registers::default()
+            ..Registers::ZERO
         });
         assert_eq!(cpu.registers().f, f);
         fetch(&mut cpu, 0x27, QUIET);
@@ -87,7 +87,7 @@ fn daa_uses_original_a_and_masks_flags() {
 fn af_pop_masks_and_push_keeps_low_nibble_zero() {
     let mut cpu = new(Registers {
         sp: 0xffff,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     fetch(&mut cpu, 0xf1, QUIET);
     assert_row(cycle(&mut cpu, 0xaf, QUIET).0, Kind::Read, 0xffff, 0);
@@ -103,7 +103,7 @@ fn af_pop_masks_and_push_keeps_low_nibble_zero() {
 
 #[test]
 fn ei_waits_one_instruction_and_di_cancels_it() {
-    let mut cpu = new(Registers::default());
+    let mut cpu = new(Registers::ZERO);
     fetch(&mut cpu, 0xfb, IRQ);
     assert!(cpu.ei_armed());
     assert!(!cpu.ime());
@@ -122,7 +122,7 @@ fn ei_waits_one_instruction_and_di_cancels_it() {
 fn reti_and_cb_prefix_have_distinct_interrupt_boundaries() {
     let mut cpu = new(Registers {
         sp: 0x9000,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     fetch(&mut cpu, 0xd9, IRQ);
     cycle(&mut cpu, 0x34, IRQ);
@@ -135,7 +135,7 @@ fn reti_and_cb_prefix_have_distinct_interrupt_boundaries() {
 
     cpu.reset(Registers {
         b: 0x80,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     cpu.load_interrupt_state(true, false).unwrap();
     fetch(&mut cpu, 0xcb, IRQ);
@@ -147,7 +147,7 @@ fn reti_and_cb_prefix_have_distinct_interrupt_boundaries() {
 
 #[test]
 fn halt_bug_latches_irq_at_opcode_fetch_and_duplicates_next_read() {
-    let mut cpu = Sm83::new(Model::Cgb, Registers::default());
+    let mut cpu = Sm83::new(Model::Cgb, Registers::ZERO);
     fetch(&mut cpu, 0x76, IRQ);
     let p = cycle(&mut cpu, 0x06, QUIET).0;
     assert_row(p, Kind::Read, 1, 0);
@@ -163,7 +163,7 @@ fn halt_bug_latches_irq_at_opcode_fetch_and_duplicates_next_read() {
 fn halt_wake_delivers_the_next_fetch_at_each_models_sample_phase() {
     for (model, offset) in [(Model::Dmg, 2), (Model::Cgb, 0)] {
         for ime in [false, true] {
-            let mut cpu = Sm83::new(model, Registers::default());
+            let mut cpu = Sm83::new(model, Registers::ZERO);
             cpu.load_interrupt_state(ime, false).unwrap();
             fetch(&mut cpu, 0x76, QUIET);
             cycle(&mut cpu, 0, QUIET);
@@ -185,7 +185,7 @@ fn ei_before_halt_dispatches_back_to_halt() {
     let mut cpu = new(Registers {
         pc: 0x3455,
         sp: 0xfe10,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     fetch(&mut cpu, 0xfb, IRQ);
     let halt = fetch(&mut cpu, 0x76, IRQ).addr;
@@ -222,7 +222,7 @@ fn ei_before_halt_dispatches_back_to_halt() {
 fn dispatch_samples_ie_after_high_push_and_if_before_low_self_write() {
     let mut cpu = new(Registers {
         pc: 0x1200,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     cpu.load_interrupt_state(true, false).unwrap();
     fetch(&mut cpu, 0, IRQ);
@@ -244,7 +244,7 @@ fn dispatch_samples_ie_after_high_push_and_if_before_low_self_write() {
 
     cpu.reset(Registers {
         pc: 0x2000,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     cpu.load_interrupt_state(true, false).unwrap();
     fetch(&mut cpu, 0, IRQ);
@@ -263,18 +263,18 @@ fn dispatch_samples_ie_after_high_push_and_if_before_low_self_write() {
     cpu.reset(Registers {
         pc: 0x1200,
         sp: 0xff11,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     cpu.load_interrupt_state(true, false).unwrap();
     fetch(&mut cpu, 0, IRQ);
     for _ in 0..4 {
         cycle(&mut cpu, 0, IRQ);
     }
-    let after_if_write = Inputs {
+    let after_flags_write = Inputs {
         interrupt_flags: 1,
         ..IRQ
     };
-    let (p, output) = cycle_with_if(&mut cpu, 0, after_if_write, 4);
+    let (p, output) = cycle_with_if(&mut cpu, 0, after_flags_write, 4);
     assert_row(p, Kind::Write, 0xff0f, 1);
     assert_eq!(output, Completion::Acknowledge(2));
     assert_eq!(cpu.registers().pc, 0x50);
@@ -318,7 +318,7 @@ fn stop_decodes_all_wpk_rows_and_clocks_two_idle_cycles_on_wake() {
             Completion::SpeedSwitch { pause_cpu_ticks: 0 },
         ),
     ] {
-        let mut cpu = Sm83::new(Model::Cgb, Registers::default());
+        let mut cpu = Sm83::new(Model::Cgb, Registers::ZERO);
         fetch(&mut cpu, 0x10, QUIET);
         let inputs = Inputs {
             joypad_wake: wake,
@@ -349,7 +349,7 @@ fn stop_decodes_all_wpk_rows_and_clocks_two_idle_cycles_on_wake() {
         }
     }
 
-    let mut cpu = new(Registers::default());
+    let mut cpu = new(Registers::ZERO);
     fetch(&mut cpu, 0x10, QUIET);
     assert_eq!(
         cycle(
@@ -372,7 +372,7 @@ fn illegal_bytes_lock_without_writing_ie_and_only_reset_releases() {
     ] {
         let mut cpu = new(Registers {
             pc: 0xffff,
-            ..Registers::default()
+            ..Registers::ZERO
         });
         cpu.load_interrupt_state(true, false).unwrap();
         fetch(&mut cpu, op, IRQ);
@@ -380,7 +380,7 @@ fn illegal_bytes_lock_without_writing_ie_and_only_reset_releases() {
         assert_eq!(cpu.dormant(), Some(Dormant::Locked));
         assert_eq!(cpu.sample_dormant(IRQ), Completion::None);
         assert!(cpu.proposal().is_none());
-        cpu.reset(Registers::default());
+        cpu.reset(Registers::ZERO);
         assert_eq!(cpu.dormant(), None);
         assert!(!cpu.ime());
         assert_eq!(cpu.ir(), 0);
@@ -393,7 +393,7 @@ fn oam_events_describe_pre_operation_addresses_once() {
         pc: 0xfe00,
         h: 0xfe,
         sp: 0xfe20,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     let event = |kind, addr, idu| [Some(BusEvent { kind, addr, idu }), None];
     assert_eq!(
@@ -447,7 +447,7 @@ fn conditional_call_and_cb_memory_rows() {
         sp: 1,
         h: 0xde,
         l: 0xad,
-        ..Registers::default()
+        ..Registers::ZERO
     });
     fetch(&mut cpu, 0xc4, QUIET);
     assert_row(cycle(&mut cpu, 0x34, QUIET).0, Kind::Read, 0xffff, 0);
@@ -471,7 +471,7 @@ fn conditional_call_and_cb_memory_rows() {
 
 #[test]
 fn receipt_replays_proposal_without_repeating_the_effect() {
-    let mut cpu = new(Registers::default());
+    let mut cpu = new(Registers::ZERO);
     let p = cpu.proposal().unwrap();
     assert_eq!(cpu.proposal(), Some(p));
     cpu.grant(
@@ -496,7 +496,7 @@ fn receipt_replays_proposal_without_repeating_the_effect() {
         },
     )
     .unwrap();
-    let mut restored = new(Registers::default());
+    let mut restored = new(Registers::ZERO);
     restored.restore(&cpu.snapshot()).unwrap();
     assert_eq!(restored.proposal(), Some(p));
     assert_eq!(

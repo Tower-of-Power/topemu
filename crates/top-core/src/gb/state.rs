@@ -204,7 +204,7 @@ impl GbMixer {
     fn native_valid(mut self) -> bool {
         let distance = self.next_step.checked_sub(self.at);
         if self.at == GbTimebase::HORIZON
-            || !distance.is_some_and(|distance| distance <= GbTimebase::APU_TICK)
+            || distance.is_none_or(|distance| distance > GbTimebase::APU_TICK)
         {
             return false;
         }
@@ -276,7 +276,7 @@ impl Default for GbScalars {
     fn default() -> Self {
         Self {
             board: GbBoardState::cold(0, GbProfile::Sgb),
-            cpu: Sm83::new(top_sm83::Model::Sgb, Registers::default()).snapshot(),
+            cpu: Sm83::new(top_sm83::Model::Sgb, Registers::ZERO).snapshot(),
             ppu: GbPpu::cold(top_gb_ppu::PpuModel::Sgb, 0, 0),
             timer: GbTimerState::cold(),
             joypad: GbJoypadState::cold(),
@@ -494,11 +494,11 @@ impl Machine {
             return Err(StateError::InvalidScalar);
         }
 
-        let mut cpu = Sm83::new(params.profile.sm83_model(), Registers::default());
+        let mut cpu = Sm83::new(params.profile.sm83_model(), Registers::ZERO);
         cpu.restore(&s.cpu)?;
         if s.dma.vram.holding_cpu()
             && (s.dma.vram.next_tick_at < at
-                || s.dma.vram.next_tick_at >= GbTimebase::HORIZON
+                || s.dma.vram.next_tick_at == GbTimebase::HORIZON
                 || cpu.granted().is_some()
                 || s.board.cpu_next_at != u64::MAX)
         {

@@ -1227,7 +1227,7 @@ fn init_subsystems(
     let ppu_model = ppu_shell::profile_to_ppu_model(profile);
     if boot.has_rom() {
         (
-            Sm83::new(profile.sm83_model(), Registers::default()),
+            Sm83::new(profile.sm83_model(), Registers::ZERO),
             GbBoardState::cold(seed, profile),
             GbPpu::cold(ppu_model, obp, obp),
             GbTimerState::cold(),
@@ -1749,6 +1749,7 @@ impl Machine {
         fingerprint
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     const fn joyp_wake(&self) -> bool {
         // Embedded selectors drive ICD2's sense lines, including its player ID.
@@ -1798,6 +1799,7 @@ impl Machine {
         bank_idx * 0x2000 + usize::from(addr & 0x1fff)
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     const fn cpu_inputs(&self) -> Inputs {
         Inputs {
@@ -2006,6 +2008,7 @@ impl Machine {
         self.advance_observed::<X, O, false>(exec, from, bounded, joyp_pending, output, None);
     }
 
+    #[allow(clippy::too_many_lines, reason = "single-loop GB board scheduler")]
     pub(super) fn advance_observed<X: Exec, O: GbOutput, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -2276,6 +2279,7 @@ impl Machine {
             .0
     }
 
+    #[allow(clippy::too_many_lines, reason = "measured hot-path SM83 M-cycle loop")]
     #[inline(never)]
     fn run_fast_m_cycles<X: Exec, O: GbOutput>(
         &mut self,
@@ -2384,7 +2388,7 @@ impl Machine {
                 && self.timer.div_hold_ticks == 0
                 && !self.timer.pending_div_reset
                 && self.timer.pending_tac_write.is_none()
-                && (self.timer.div_counter & 0x03) == 0
+                && self.timer.div_counter.trailing_zeros() >= 2
             {
                 self.timer.div_counter = self.timer.div_counter.wrapping_add(3);
             } else {
@@ -2466,9 +2470,9 @@ impl Machine {
                 {
                     let new_div = self.timer.div_counter.wrapping_add(1);
                     self.timer.div_counter = new_div;
-                    if (new_div & 0x00ff) == 0 {
+                    if new_div.trailing_zeros() >= 8 {
                         self.serial.clock_phase = !self.serial.clock_phase;
-                        if (new_div & 0x0fff) == 0 {
+                        if new_div.trailing_zeros() >= 12 {
                             self.div_apu_edge_cold(at3, new_div, batcher);
                         }
                     }
@@ -3035,7 +3039,7 @@ impl Machine {
             && at_insn_start
             && proposal.kind == Kind::Fetch
             && proposal.role == top_sm83::Role::Opcode
-            && let Some(obs) = observer.as_deref_mut()
+            && let Some(obs) = observer
         {
             let banked = self.banked_address(proposal.addr);
             obs.on_insn_start(at, banked, self.cpu.registers(), completed_at);
@@ -3213,7 +3217,7 @@ impl Machine {
         // Step active CGB GDMA / HDMA burst if due at `at` (R-PPU §9).
         if self.dma.vram.holding_cpu() && self.dma.vram.next_tick_at == at {
             let (vram_byte, vram_done, oam_byte, oam_done) = self.step_vram_dma(at);
-            if DEBUG && let Some(obs) = observer.as_deref_mut() {
+            if DEBUG && let Some(obs) = observer {
                 if vram_byte {
                     obs.on_frame_vram_dma_byte();
                 }
@@ -3299,6 +3303,9 @@ impl Machine {
             // Invalid VRAM/high sources use the CPU data-bus latch (R-PPU §9).
             _ => self.board.sample_open_bus(at),
         };
+        if matches!(src, 0x0000..=0x7fff | 0xa000..=0xbfff) {
+            self.cart.observe_bus(src, true);
+        }
 
         let dst_addr = 0x8000 | (self.dma.vram.dst & 0x1fff);
         let bank = self.dma.vram.latched_vbk & 1;
@@ -3338,6 +3345,7 @@ impl Machine {
         (oam_byte, oam_done)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn step_cpu_strobe<X: Exec, O: GbOutput, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -3408,7 +3416,7 @@ impl Machine {
             )
             .expect("apply SM83 bus effect");
 
-        if DEBUG && let Some(obs) = observer.as_deref_mut() {
+        if DEBUG && let Some(obs) = observer {
             if is_base_fetch {
                 obs.on_opcode_fetched(data);
             }
@@ -3497,6 +3505,7 @@ impl Machine {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "shared play/debug bus access path")]
     #[inline]
     fn execute_bus_access<O: GbOutput, const DEBUG: bool>(
         &mut self,
@@ -3548,10 +3557,10 @@ impl Machine {
                 let value = proposal.data;
                 match decision {
                     CpuAccessDecision::Grant => {
-                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults)
+                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults);
                     }
                     CpuAccessDecision::WriteAt(eff) => {
-                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults)
+                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults);
                     }
                     CpuAccessDecision::DmaConflict {
                         oam_effect,
@@ -3809,6 +3818,7 @@ impl Machine {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "GB IO register decode table")]
     fn write_io(&mut self, addr: u16, value: u8, at: u64, output: &mut impl GbOutput) {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
@@ -4009,7 +4019,7 @@ impl System<Gb> {
         self.machine.sys.cheats = patches;
     }
 
-    /// Apply a GameShark RAM write at a logical frame opening. The selector
+    /// Apply a `GameShark` RAM write at a logical frame opening. The selector
     /// chooses a physical bank without changing the guest's bank registers.
     pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
         let [lo, hi, selector, _] = address.to_le_bytes();

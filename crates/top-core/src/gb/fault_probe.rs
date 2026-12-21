@@ -85,7 +85,7 @@ impl FaultProbe {
             _ => None,
         });
         // MBC2 has built-in nibble RAM independent of the external RAM size byte.
-        let ram_limit = if cart.config().mapper == GbMapperKind::Mbc2 {
+        let sram_limit = if cart.config().mapper == GbMapperKind::Mbc2 {
             Some(512)
         } else {
             header.and_then(|header| {
@@ -114,7 +114,7 @@ impl FaultProbe {
             },
             journal: Vec::new(),
             rom_limit,
-            ram_limit,
+            ram_limit: sram_limit,
             checksum_bad,
         }
     }

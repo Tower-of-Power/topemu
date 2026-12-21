@@ -2,14 +2,14 @@
 //! Provisional DMG/MGB PPU timing shell for `#782` (I-GB-CORE1).
 //!
 //! Provides fixed provisional mode durations (80/172/204 dots per visible line,
-//! 154 lines × 456 dots), VBlank line-144 entry, `LY`/`LYC` comparison, `STAT`
+//! 154 lines × 456 dots), `VBlank` line-144 entry, `LY`/`LYC` comparison, `STAT`
 //! OR-gate IRQ blocking, the DMG `STAT`-write transient bug, LCD off/on with
 //! suppressed first frame, and canonical `LcdBlanked` vs 2-bit shade output.
 //!
 //! Designed behind a clean board-facing boundary so `#786` (I-GB-PPU1) swaps in
 //! the full `top-gb-ppu` pixel-FIFO raster without churning `board.rs` or the
 //! ADR-0025 §4 frame-cut detector. Fine `LY` exposure/report delays (`+2`/`+3`/`+4`
-//! dots), VBlank `IF.0` assertion at line `144 + 5` dots, and line-153 dots `0–1`
+//! dots), `VBlank` `IF.0` assertion at line `144 + 5` dots, and line-153 dots `0–1`
 //! reporting `152` are intentionally deferred to `#786` PPU1. Launch still refuses
 //! `GameBoy`/`GameBoyColor` until SESSION/DESK (`#798`/`#817`), so no `HackId`
 //! entry is registered here.
@@ -80,7 +80,7 @@ impl GbPpuShellState {
         self.inner.write_stat(value);
     }
 
-    /// Flush pending VBlank and STAT interrupt edges.
+    /// Flush pending `VBlank` and STAT interrupt edges.
     pub const fn flush_irqs(&mut self) -> (bool, bool) {
         self.inner.flush_irqs()
     }

@@ -164,7 +164,7 @@ fn mbc1m(head: &[u8], len: usize) -> bool {
     len >= 0x44000
         && logo.is_some_and(|logo| crc32(logo) == 0x4619_5417)
         && at(0x40000) == logo
-        && (len < 0x100000 || at(0x80000) == logo || at(0xc0000) == logo)
+        && (len < 0x10_0000 || at(0x80000) == logo || at(0xc0000) == logo)
 }
 
 fn sachen(head: &[u8]) -> Option<M> {

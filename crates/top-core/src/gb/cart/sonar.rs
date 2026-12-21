@@ -54,7 +54,7 @@
 //!    an explicit board override. The scanner can keep the Game Boy
 //!    catalogue platform identity. MAME supplies board and media facts
 //!    and assigns the generic MBC1 slot (single-source geometry and
-//!    inferred TopEmu routing, \[1]\[2]\[3]\[5]\[6]).
+//!    inferred `TopEmu` routing, \[1]\[2]\[3]\[5]\[6]).
 //!
 //! 2. **ROM banking and RAM aperture.** Use a fixed bank 0 and a five-bit
 //!    switchable bank, with bank 1 selected at reset and also selected by
@@ -135,7 +135,7 @@
 //!    Apply the same contract to a standalone GB and each eligible paired
 //!    seat. The core needs no host I/O, ambient data, random samples or
 //!    wall-clock calls. GBE+'s image loader is evidence for playback
-//!    from synthetic samples (TopEmu contract, inferred, \[4]\[7]).
+//!    from synthetic samples (`TopEmu` contract, inferred, \[4]\[7]).
 //!
 //! 6. **Reset, unsupported hosts and future state.** Start in bank 1,
 //!    mode disabled, output low, no active sample sequence, cursor zero
@@ -159,7 +159,7 @@
 //!    must also retain ping phase/origin and pending conversion deadlines.
 //!    Keep the sonar state volatile. A state load between reads must resume
 //!    with the same next sample and apply later host events exactly once
-//!    (TopEmu contract, inferred, \[4]\[7]).
+//!    (`TopEmu` contract, inferred, \[4]\[7]).
 //!
 //! ### Reference differences
 //!
@@ -199,10 +199,10 @@
 //!    `src/data/ini/DMG_POCKETSONAR_____.ini:1–3`.
 //! 5. gbdev contributors, [Pan Docs: The Cartridge Header](https://github.com/gbdev/pandocs/blob/728441ad545534989550d3f6c39782af43800b3b/src/The_Cartridge_Header.md#L130-L218),
 //!    `src/The_Cartridge_Header.md:130–218`.
-//! 6. TopEmu at `160d404e`, `crates/top-cart/src/gb/fact_table.tsv:1674`,
+//! 6. `TopEmu` at `160d404e`, `crates/top-cart/src/gb/fact_table.tsv:1674`,
 //!    `crates/top-cart/src/gb/header.rs:220–278`, and
 //!    `crates/top-cart/src/gb/mod.rs:754–806,845–866`.
-//! 7. TopEmu at `160d404e`, `crates/top-host-api/src/lib.rs:222–227,306–311`,
+//! 7. `TopEmu` at `160d404e`, `crates/top-host-api/src/lib.rs:222–227,306–311`,
 //!    `crates/top-core/src/gb/mod.rs:704–732,1853–1906`, and
 //!    `crates/top-core/src/gb/pair.rs:1699–1755,1989–2023`.
 //! 8. Lior Halphon and contributors, [SameBoy](https://github.com/LIJI32/SameBoy/blob/ea667ad79aa28409f034b1fd6da7304e1844750d/Core/mbc.c),
@@ -337,7 +337,7 @@ impl SonarRegs {
                     return false;
                 };
                 let len = usize::from(ev.len);
-                if at >= GbTimebase::HORIZON
+                if at == GbTimebase::HORIZON
                     || ev.order >= self.next_order
                     || len > SONAR_MAX_PROFILE_BYTES
                     || !ev.samples[len..].iter().all(|&b| b == 0)

@@ -1062,6 +1062,8 @@ mod tests {
         let symbols = GbSymbols::default();
         assert!(export_rgbds(&[], &[], &symbols).is_err());
         assert!(export_rgbds(&[0; 16], &[0; 15], &symbols).is_err());
+        let oversized = vec![0u8; MAX_BYTES + 1];
+        assert!(export_rgbds(&oversized, &oversized, &symbols).is_err());
     }
 
     #[test]

@@ -71,10 +71,10 @@
 //!    Standard No-Intro and MAME dumps preserve this physical layout, placing
 //!    the active Nintendo header and menu at `(rom_size - $8000) + $0100`
 //!    (consensus \[1]\[2]\[3]\[4]\[5]).
-//!    - *Legacy "menu-at-start" dumps:* SameBoy (`Core/mbc.c:141-147`) detects
+//!    - *Legacy "menu-at-start" dumps:* `SameBoy` (`Core/mbc.c:141-147`) detects
 //!      legacy dumps that erroneously placed the 32 KiB menu at offset `$0000`
 //!      (indicated by `$0147 ∈ {$0B..$0D}` at `$0100` rather than at the tail)
-//!      and rotates the first 32 KiB to the end \[1]. TopEmu keeps ROM bytes
+//!      and rotates the first 32 KiB to the end \[1]. `TopEmu` keeps ROM bytes
 //!      immutable for hashing (`top_cart::gb`) and handles legacy menu-at-start
 //!      images via a logical bank-offset rotation flag in the resolved board
 //!      profile if explicitly detected!
@@ -87,17 +87,17 @@
 //!    = 512 KiB). Because of write locks, menus configure registers in order:
 //!    `$2000` (ROM bank) -> `$6000` (ROM mask/mode/mux) -> `$4000` (RAM/ROM
 //!    high/mode-lock) -> `$0000` (RAM mask + `MAP_LOCK = 1`) \[2].
-//!    - *Divergence (SameBoy bugs):*
-//!      - SameBoy (`Core/mbc.c:115-120`) has identical `if`/`else` arms for
+//!    - *Divergence (`SameBoy` bugs):*
+//!      - `SameBoy` (`Core/mbc.c:115-120`) has identical `if`/`else` arms for
 //!        `mbc1_mode` when `multiplex_mode == 0` (failing to mask `RAM_BANK_LOW`
 //!        in mode 0) and initializes `ram_bank_mask = 0x3` (`-1`) instead of `0`
 //!        at reset (`Core/mbc.c:261`) \[1].
-//!      - SameBoy (`Core/memory.c:892`) applies `ram_bank_low = value | ~ram_bank_mask`
+//!      - `SameBoy` (`Core/memory.c:892`) applies `ram_bank_low = value | ~ram_bank_mask`
 //!        instead of preserving masked bits `(old & mask) | (value & !mask)`.
 //!      - mGBA (`licensed.c:10-55`) and ares (`board/mmm01.cpp:1-106`) implement
 //!        simplified subsets without bank masks or multiplex mode; Gambatte
 //!        rejects MMM01 \[3]\[4].
-//!    - **Contract:** TopEmu implements the full Pan Docs / Tauwasser 7-bit
+//!    - **Contract:** `TopEmu` implements the full Pan Docs / Tauwasser 7-bit
 //!      register specification (preserving masked bits `(old & mask) | (new & !mask)`
 //!      and applying `A_LO & A_MASK` in `MUX=0, MODE=0`), which matches all
 //!      commercial MMM01 compilations and hardware documentation \[2].
@@ -127,7 +127,7 @@
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:105-125,141-159,259-263`, `Core/memory.c:888-921`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/MMM01.md:1-415` (citing Tauwasser's MMM01 hardware documentation).
 //! 3. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:280-285,562-565`, `src/gb/mbc/licensed.c:10-55`.
@@ -137,7 +137,7 @@
 
 use top_state::Pod;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Registers {
     #[id(1)]
     enable: u8,
@@ -150,6 +150,13 @@ pub(super) struct Registers {
 }
 
 impl Registers {
+    pub const ZERO: Self = Self {
+        enable: 0,
+        rom: 0,
+        ram: 0,
+        mode: 0,
+    };
+
     pub fn valid(self) -> bool {
         (self.enable | self.rom | self.ram | self.mode) < 128 && self.mode & 2 == 0
     }
@@ -206,7 +213,7 @@ impl Registers {
         } else {
             self.ram & 3
         };
-        (self.ram & 12) | low
+        (self.ram & 0x0c) | low
     }
 
     pub fn write(&mut self, addr: u16, value: u8) {

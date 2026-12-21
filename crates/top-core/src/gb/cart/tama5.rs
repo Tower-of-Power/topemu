@@ -16,7 +16,7 @@
 //! 2-byte index/data register pair at `$A000–$BFFF` (decoded solely by `A0`)
 //! \[2]\[3]. Because the `TMP47C243M` internal program ROM is undumped, all
 //! emulators use high-level emulation (HLE) of the TAMA6 command protocol.
-//! SameBoy (`Core/mbc.c:36`) and Gambatte do not implement TAMA5; mGBA
+//! `SameBoy` (`Core/mbc.c:36`) and Gambatte do not implement TAMA5; mGBA
 //! (`src/gb/mbc/tama5.c`) and ares (`ares/gb/cartridge/board/tama.cpp`) are
 //! the primary references \[1]\[2]\[3].
 //!
@@ -110,11 +110,11 @@
 //!      - mGBA (`src/gb/mbc/tama5.c:340-352`) has a copy-paste bug where mode
 //!        `$4` reads of pages 1, 2, and 3 (`addr_lo == 3, 5, 7`) erroneously
 //!        return `rtcTimerPage[reg]` instead of `rtcAlarmPage`, `rtcFreePage0`,
-//!        and `rtcFreePage1` \[2]! TopEmu must return the addressed page.
+//!        and `rtcFreePage1` \[2]! `TopEmu` must return the addressed page.
 //!      - ares (`ares/gb/cartridge/board/tama.cpp:280`) has a bug where
 //!        `tickMinute()` calls `tickDay()` instead of `tickHour()`, and
 //!        `days[6]` (July) is `30` instead of `31` (`tama.cpp:299`) \[3]!
-//!        TopEmu must use the standard calendar table `[31, 28/29, 31, 30, 31,
+//!        `TopEmu` must use the standard calendar table `[31, 28/29, 31, 30, 31,
 //!        30, 31, 31, 30, 31, 30, 31]` and advance `second -> minute -> hour
 //!        -> day -> month -> year`.
 //!    - Inside `top-core`, the RTC ticks strictly from the 2^24 Hz core
@@ -138,7 +138,7 @@
 //! # References
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
-//!    `Core/mbc.c:36` (confirms TAMA5 is unsupported in SameBoy).
+//!    `Core/mbc.c:36` (confirms TAMA5 is unsupported in `SameBoy`).
 //! 2. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:419-426`, `src/gb/mbc/tama5.c:1-433`, `include/mgba/internal/gb/mbc.h:52-58`.
 //! 3. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
@@ -153,7 +153,7 @@ const TIMER_MASKS: [u8; 13] = [15, 7, 15, 7, 15, 3, 7, 15, 3, 15, 1, 15, 15];
 const ALARM_MASKS: [u8; 13] = [0, 0, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0];
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Registers {
     #[id(1)]
     index: u8,
@@ -179,8 +179,8 @@ pub(super) struct Clock {
     phase: u64,
 }
 
-impl Default for Clock {
-    fn default() -> Self {
+impl Clock {
+    pub const fn cold() -> Self {
         let mut pages = [0; 64];
         pages[7] = 1;
         pages[9] = 1;
@@ -190,6 +190,18 @@ impl Default for Clock {
 }
 
 impl Registers {
+    pub const fn cold() -> Self {
+        Self {
+            index: 0,
+            rom_bank: 0,
+            payload: 0,
+            command: 0,
+            response: 0,
+            ready: false,
+            clock: Clock::cold(),
+        }
+    }
+
     pub fn valid(&self) -> bool {
         self.index < 16
             && self.rom_bank < 32

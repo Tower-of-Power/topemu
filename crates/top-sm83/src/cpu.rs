@@ -32,7 +32,7 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Registers {
     #[id(1)]
     pub a: u8,
@@ -57,6 +57,20 @@ pub struct Registers {
 }
 
 impl Registers {
+    pub const ZERO: Self = Self {
+        a: 0,
+        f: 0,
+        b: 0,
+        c: 0,
+        d: 0,
+        e: 0,
+        h: 0,
+        l: 0,
+        sp: 0,
+        pc: 0,
+    };
+
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) const fn reg(self, field: u8) -> u8 {
         match field {
@@ -71,6 +85,7 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) fn set_reg(&mut self, field: u8, value: u8) {
         match field {
@@ -85,6 +100,7 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) const fn pair(self, field: u8) -> u16 {
         match field {
@@ -96,6 +112,7 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) fn set_pair(&mut self, field: u8, value: u16) {
         let [high, low] = value.to_be_bytes();
@@ -203,6 +220,7 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn program(&self) -> &'static [Step] {
         match self.stage {
@@ -216,6 +234,7 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn step(&self) -> Option<Step> {
         self.program().get(usize::from(self.row)).copied()
@@ -308,6 +327,7 @@ impl Sm83 {
         self.state.ei_armed
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     #[must_use]
     pub const fn ir(&self) -> u8 {
@@ -320,6 +340,7 @@ impl Sm83 {
         matches!(self.state.stage, Stage::Fetch) && self.state.receipt.is_none()
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     #[must_use]
     pub const fn dormant(&self) -> Option<Dormant> {
@@ -484,6 +505,10 @@ impl Sm83 {
     }
 
     /// Trusted-board fast retirement for the currently granted M-cycle.
+    ///
+    /// # Panics
+    /// Panics if no cycle receipt is installed.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub fn complete_fast(&mut self, inputs: Inputs) -> Completion {
         debug_assert!(self.state.receipt.is_some());
@@ -493,6 +518,7 @@ impl Sm83 {
     }
 
     /// Begin an interior fast M-cycle without touching `self.state.receipt`.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     #[must_use]
     pub fn begin_fast(&self) -> Option<FastCycle> {
@@ -533,6 +559,7 @@ impl Sm83 {
     }
 
     /// Retire an interior fast M-cycle using its cached `step` and `program_len`.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub fn retire_fast(&mut self, cycle: FastCycle, effect: Effect, inputs: Inputs) -> Completion {
         debug_assert!(self.state.receipt.is_none());
@@ -560,6 +587,7 @@ impl Sm83 {
     }
 
     /// Install the completed-strobe receipt when exiting the fast loop at a cut.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub fn park_fast(&mut self, cycle: FastCycle, start: u64, t_ticks: u64, effect: Effect) {
         debug_assert!(self.state.receipt.is_none());
@@ -574,6 +602,7 @@ impl Sm83 {
         });
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn retire(&mut self, step: Step, effect: Effect, inputs: Inputs) -> Completion {
         let (flow, output) = self.state.commit(step, effect, inputs);
@@ -585,7 +614,7 @@ impl Sm83 {
         }
         match flow {
             Flow::Continue if usize::from(self.state.row) + 1 < self.state.program().len() => {
-                self.state.row += 1
+                self.state.row += 1;
             }
             Flow::Continue | Flow::End => self.select(Stage::Fetch, 0),
             Flow::Base => self.select(Stage::Base, 0),
@@ -596,6 +625,7 @@ impl Sm83 {
         output
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn select(&mut self, stage: Stage, row: u8) {
         self.state.stage = stage;

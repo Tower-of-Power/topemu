@@ -1654,7 +1654,9 @@ fn project_step_hit(
 fn project_rule_stop(system: &System<Gb>, symbols: &GbSymbols, hit: GbStopHit) -> DebugStop {
     let pc = system.gb_registers().pc;
     match hit.reason {
-        GbStopReason::Exec { banked } => DebugStop {
+        GbStopReason::Exec { banked }
+        | GbStopReason::Step { banked, .. }
+        | GbStopReason::HomebrewMessage { banked } => DebugStop {
             source: SM83,
             at: hit.at,
             occurrence: hit.occurrence,
@@ -1709,18 +1711,6 @@ fn project_rule_stop(system: &System<Gb>, symbols: &GbSymbols, hit: GbStopHit) -
                 exception_vector: Some(irq_bit),
                 interrupt_accepted: true,
             }),
-        },
-        GbStopReason::Step { banked, .. } | GbStopReason::HomebrewMessage { banked } => DebugStop {
-            source: SM83,
-            at: hit.at,
-            occurrence: hit.occurrence,
-            rule_id: hit.rule_id,
-            pending: hit.pending,
-            detail: StopDetail::Instruction {
-                pc: u32::from(banked.addr),
-            },
-            location: Some(gb_location(system, symbols, banked.addr)),
-            activity: None,
         },
         GbStopReason::HomebrewBreak { banked } => DebugStop {
             source: SM83,

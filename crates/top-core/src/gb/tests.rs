@@ -1614,7 +1614,7 @@ fn cgb_boot_overlay_key0_dmg_compat_lock_and_profile_registers() {
 #[test]
 fn cgb_split_bus_oam_dma_and_serial_fast_clock() {
     // On CGB native: SC=$83 selects fast internal clock (16 T-cycles/bit -> 128 T-cycles = 512 Gb ticks),
-    // and SC reads $7D after completion (bit 1 clear on $81 write, bit 1 set on $83 -> $7F).
+    // and SC reads $7F after completion on $83 (or $7D on $81).
     let code: &[u8] = &[
         0x3e, 0xa5, 0xe0, 0x01, // SB = $A5
         0x3e, 0x83, 0xe0, 0x02, // SC = $83 (arm + CGB fast internal clock!)

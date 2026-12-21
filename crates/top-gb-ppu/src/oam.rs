@@ -223,6 +223,10 @@ pub fn corrupt_write(oam: &mut [u8], row: u8) {
 ///
 /// Implements every row class (`r` odd, `r = 2 mod 4`, `r = 4/8/12/16` DMG vs `0 mod 4` MGB),
 /// backward row copies to `Q`/`T`, and row-0 mirroring at `r = 16` (and `r = 8` on MGB).
+#[allow(
+    clippy::many_single_char_names,
+    reason = "OAM row notation (p, q, t, u, v) matches R-PPU §8"
+)]
 pub fn corrupt_read(oam: &mut [u8], row: u8, is_mgb: bool) {
     if row == 0 || row >= OAM_ROWS || oam.len() < OAM_BYTES {
         return;
@@ -277,6 +281,10 @@ pub fn corrupt_read(oam: &mut [u8], row: u8, is_mgb: bool) {
 /// For rows `4..=18`, applies the `r = 2 mod 4` formula to `P[0]` and copies updated `P`
 /// to `Q` and `R`, then applies the normal read pattern `R[0] = P[0] | (R[0] & P[2])`
 /// with `P[1..=3]` copied to `R[1..=3]`. Rows `1..=3` and `19` skip the prepass.
+#[allow(
+    clippy::many_single_char_names,
+    reason = "OAM word notation (a, b, c, d, p, q) matches R-PPU §8"
+)]
 pub fn corrupt_read_write(oam: &mut [u8], row: u8, _is_mgb: bool) {
     if row == 0 || row >= OAM_ROWS || oam.len() < OAM_BYTES {
         return;

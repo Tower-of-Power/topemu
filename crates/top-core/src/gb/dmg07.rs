@@ -190,7 +190,7 @@
 //!    `dmg-07 4 player hardware notes.md:4–6`, `single-source (gbdk-gb-4-player)`)
 //!    document that leaving a powered-off GBA or GBA SP with a cartridge
 //!    inserted plugged into ports 2–4 pulls/bleeds the serial lines and causes
-//!    false `$FF` restart-to-Ping triggers during Transmission phase. TopEmu
+//!    false `$FF` restart-to-Ping triggers during Transmission phase. `TopEmu`
 //!    models unconnected ports as cleanly detached (`Empty`) by default and
 //!    tracks the exact electrical loading mechanism in `U-2079`.
 //!
@@ -203,6 +203,7 @@
 //!    - Byte `1`: `STAT1` (`connected_bitmap | player_id`)
 //!    - Byte `2`: `STAT2` (`connected_bitmap | player_id`)
 //!    - Byte `3`: `STAT3` (`connected_bitmap | player_id`)
+//!
 //!    where `connected_bitmap` occupies bits `7..4` (bit `4 + seat_index`,
 //!    `0..=3`) and `player_id = seat_index + 1` occupies bits `2..0` (bit 3 is
 //!    always `0`). (hw-measured \[1]\[2])
@@ -334,7 +335,7 @@
 //!    For `SIZE = 1` (`N = 4`), each seat's single byte is captured on index
 //!    `1`; for `SIZE = 4` (`N = 16`), each seat's four bytes are captured on
 //!    indices `1, 2, 3, 4`. Both GBE+ \[3] (`dmg07.cpp:589–611`) and
-//!    DoubleCherryGB \[4] (`dmg07.cpp:495–505`) capture on indices `1..=SIZE`,
+//!    `DoubleCherryGB` \[4] (`dmg07.cpp:495–505`) capture on indices `1..=SIZE`,
 //!    giving `hw-measured` + `consensus` agreement.
 //! 3. **Fixed round-robin broadcast order.** At the end of byte `N - 1`, the
 //!    hub commits `rx_gather` into `tx_buffer[0..N]` in strict seat order:
@@ -342,6 +343,7 @@
 //!    - `tx_buffer[SIZE .. 2*SIZE]` = Seat B (Player 2) bytes `0..SIZE`
 //!    - `tx_buffer[2*SIZE .. 3*SIZE]` = Seat C (Player 3) bytes `0..SIZE`
 //!    - `tx_buffer[3*SIZE .. 4*SIZE]` = Seat D (Player 4) bytes `0..SIZE`
+//!
 //!    All four seats receive the exact same byte on `SIN` at every transfer
 //!    index `0 .. N - 1`. (hw-measured / consensus \[1]\[2]\[3]\[4])
 //! 4. **Idle and disconnected seat fill bytes.** Any seat that is physically
@@ -356,8 +358,8 @@
 //!    `Four_Player_Adapter.md:175–179`), so games discard at least the first
 //!    received packet while immediately writing valid outgoing bytes on byte
 //!    indices `0..SIZE - 1` (`U-2077`). For deterministic clean-room
-//!    execution with zero uninitialized memory, TopEmu initializes packet 0's
-//!    `tx_buffer` to all `$00` (matching GBE+ \[3] and DoubleCherryGB \[4]).
+//!    execution with zero uninitialized memory, `TopEmu` initializes packet 0's
+//!    `tx_buffer` to all `$00` (matching GBE+ \[3] and `DoubleCherryGB` \[4]).
 //!
 //! ## 5. Soft restart to Ping (`$FF`), hard reset and disconnect recovery
 //!
@@ -482,7 +484,7 @@
 //!    crystals (`±20–50 ppm`) plus the `DMG-07`'s internal ceramic resonator
 //!    (typically `±0.5%`). Because every `DMG-07` title synchronizes gameplay
 //!    ticks to the hub's serial packets rather than assuming locked LCD
-//!    VBlanks \[2], sharing one exact deterministic `2^24 Hz` clock across all
+//!    `VBlanks` \[2], sharing one exact deterministic `2^24 Hz` clock across all
 //!    four seats and the hub preserves deterministic replay without breaking
 //!    lockstep protocols (`U-2076`, extending `U-2071`).
 //!
@@ -503,7 +505,7 @@
 //!      asynchronously to all four independent LCDs. Consequently, delivery
 //!      cuts routinely land **mid-packet** or **mid-byte**, and some slices
 //!      contain zero complete packets while others span an entire 4-byte burst.
-//!    - Waiting for either "all 4 seats hit VBlank" or "next DMG-07 packet
+//!    - Waiting for either "all 4 seats hit `VBlank`" or "next DMG-07 packet
 //!      end" would produce variable `17..42 ms` delivery intervals, stutter
 //!      48 kHz audio, and deadlock if any seat keeps `LCDC.7 = 0`. The fixed
 //!      `280,896`-tick exclusive cut keeps every slice bounded, audio-locked,
@@ -570,7 +572,7 @@
 //! 3. **Per-seat video and canonical LCD-blanked state.**
 //!    - Every occupied seat maintains its own `160 × 144` working raster
 //!      buffer and retained completed picture across `280,896`-tick slices
-//!      (0, 1, or 2 VBlanks per slice per seat), publishing `LcdState::Blanked`
+//!      (0, 1, or 2 `VBlanks` per slice per seat), publishing `LcdState::Blanked`
 //!      immediately on `LCDC.7 = 0` and on the first restarted frame (R-LINK
 //!      §5.1, ADR-0025 §8 \[8]).
 //!    - Unoccupied (`Empty`) seats draw a canonical inactive slot panel in the
@@ -863,6 +865,10 @@ struct HubControl {
 }
 
 /// DMG-07 bit shifters, packet pipeline and pending causal wire delivery.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent DMG-07 hardware phase latches"
+)]
 #[derive(Clone, Copy, Pod)]
 pub struct Dmg07Hub {
     #[id(1)]
@@ -1134,20 +1140,16 @@ impl Dmg07Hub {
                     match (self.byte_index, reply, *stage) {
                         (1, 0x88, _) => *stage = 1,
                         (1, 0xaa, _) if connected && self.presence_mask & seat.mask() != 0 => {
-                            *stage = 2
+                            *stage = 2;
                         }
                         (1, _, _) => *stage = 0,
                         (2, 0xaa, 2) => *stage = 3,
                         (2, 0x88, 1) => self.presence_mask |= seat.mask(),
-                        (2, _, _) => {
-                            self.presence_mask &= !seat.mask();
-                            *stage = 0;
-                        }
                         (3, 0xaa, 3) => {
                             *stage = 4;
                             self.pending_start_xfer = true;
                         }
-                        (3, _, 3) => {
+                        (2, _, _) | (3, _, 3) => {
                             self.presence_mask &= !seat.mask();
                             *stage = 0;
                         }
@@ -1740,7 +1742,7 @@ impl System<GbQuad> {
                 config,
                 options,
                 hub: Dmg07Hub::new(options.attached, 0),
-                panels: [PanelState::default(); 4],
+                panels: [PanelState::ZERO; 4],
                 pictures,
             },
             instance,

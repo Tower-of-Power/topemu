@@ -272,8 +272,7 @@ impl Display {
         let dmg_tag = top_core::gb::dmg_shade_pixel(0).0;
         self.pixels.resize(width * height * 4, 0);
         if blend {
-            let (chunks, _) = self.pixels.as_chunks_mut::<4>();
-            let mut out = chunks.iter_mut();
+            let mut out = self.pixels.chunks_exact_mut(4);
             for y in top..top + height {
                 let row = y * WIDTH;
                 for x in left..left + width {
@@ -282,35 +281,35 @@ impl Display {
                         colour_with_palette(picture.codes[index], palette, settings.correction);
                     let rgb = mix(current, self.history[index], settings.blend);
                     if let Some(dst) = out.next() {
-                        *dst = pack_xrgb(rgb);
+                        dst.copy_from_slice(&pack_xrgb(rgb));
                     }
                 }
             }
         } else if left == 0 && top == 0 && width == WIDTH && height == HEIGHT {
-            let (chunks, _) = self.pixels.as_chunks_mut::<4>();
-            for (dst, &code) in chunks.iter_mut().zip(&picture.codes) {
-                *dst = if (code.0 & !3) == dmg_tag {
+            for (dst, &code) in self.pixels.chunks_exact_mut(4).zip(&picture.codes) {
+                let px = if (code.0 & !3) == dmg_tag {
                     packed_palette[(code.0 & 3) as usize]
                 } else if code == GB_PIXEL_BLANK {
                     packed_blank
                 } else {
                     pack_xrgb(colour_with_palette(code, palette, settings.correction))
                 };
+                dst.copy_from_slice(&px);
             }
         } else {
-            let (chunks, _) = self.pixels.as_chunks_mut::<4>();
-            let mut out = chunks.iter_mut();
+            let mut out = self.pixels.chunks_exact_mut(4);
             for y in top..top + height {
                 let row = y * WIDTH;
                 for &code in &picture.codes[row + left..row + left + width] {
                     if let Some(dst) = out.next() {
-                        *dst = if (code.0 & !3) == dmg_tag {
+                        let px = if (code.0 & !3) == dmg_tag {
                             packed_palette[(code.0 & 3) as usize]
                         } else if code == GB_PIXEL_BLANK {
                             packed_blank
                         } else {
                             pack_xrgb(colour_with_palette(code, palette, settings.correction))
                         };
+                        dst.copy_from_slice(&px);
                     }
                 }
             }

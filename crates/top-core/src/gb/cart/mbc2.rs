@@ -42,7 +42,7 @@
 //!      `bits_unused` \[3]\[7], consensus \[1]\[2]\[5]\[6]).
 //!    - *Divergence:* Gambatte (`cartridge.cpp:455`) checks `P & $6100`
 //!      (matching only `$0000` for `RAMG` and `$2100` for `ROMB`), missing
-//!      `$2000` and `$0100` mirrors \[4]. TopEmu follows hardware/SameBoy
+//!      `$2000` and `$0100` mirrors \[4]. `TopEmu` follows hardware/SameBoy
 //!      `A14 = 0` + `A8` decode.
 //!
 //! 2. **ROM bank zero-to-one adjustment and masking.**
@@ -62,17 +62,17 @@
 //!      discarded.
 //!    - On reads while RAM is enabled, MBC2 does not drive `D7..D4`; on
 //!      hardware those lines float (typically pulled high to `1`, yielding
-//!      `$F0 | (cell & $0F)`). SameBoy (`Core/memory.c:453-455`), mGBA
+//!      `$F0 | (cell & $0F)`). `SameBoy` (`Core/memory.c:453-455`), mGBA
 //!      (`src/gb/mbc/mbc.c:164`), and ares (`board/mbc2.cpp:30-31`) all return
 //!      `0xF0 | nibble` (consensus emulation contract; physical floating-nibble
 //!      behavior tracked in U-2052).
 //!    - On reads while RAM is disabled, the entire byte returns open bus
-//!      (parent `cart` note 3; SameBoy `data_bus` decay to `$FF`, consensus
+//!      (parent `cart` note 3; `SameBoy` `data_bus` decay to `$FF`, consensus
 //!      \[1]\[3]). Writes while disabled are ignored.
 //!
 //! 4. **Durable save layout (cross-reference to `top_cart::gb`).**
 //!    Emulators split between 512-byte unpacked saves (1 byte per 4-bit cell;
-//!    SameBoy, Gambatte, BGB) and 256-byte nibble-packed saves (2 cells per
+//!    `SameBoy`, Gambatte, BGB) and 256-byte nibble-packed saves (2 cells per
 //!    byte; mGBA, ares). Inside `top-core`, internal RAM is stored as 512
 //!    4-bit cells (`[u8; 512]` masked to `0x0F`, initialized to `$0F` on
 //!    cold power-on without save); `top_cart::gb` exports canonical 512-byte
@@ -91,7 +91,7 @@
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:82-86,190-192`, `Core/memory.c:453-456,837-841`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/MBC2.md:1-56`.
 //! 3. Joonas Javanainen (Gekkio), [gb-ctr at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/cartridges/mbc2.typ:1-133`.
@@ -106,7 +106,7 @@
 
 use top_state::Pod;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Registers {
     #[id(1)]
     pub ram_enable: bool,
@@ -115,6 +115,11 @@ pub(super) struct Registers {
 }
 
 impl Registers {
+    pub const ZERO: Self = Self {
+        ram_enable: false,
+        bank: 0,
+    };
+
     pub fn write(&mut self, addr: u16, value: u8) {
         if addr < 0x4000 {
             if addr & 0x100 == 0 {

@@ -380,7 +380,7 @@ impl GbEventCollector {
     }
 
     #[must_use]
-    pub(super) const fn mark(&self) -> GbEventCollectorMark {
+    pub(super) fn mark(&self) -> GbEventCollectorMark {
         GbEventCollectorMark {
             events_len: self.events.len(),
             dropped_events: self.dropped_events,

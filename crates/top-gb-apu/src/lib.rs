@@ -63,7 +63,7 @@
 //!
 //! **Evidence tags** follow `docs/process/CLEAN-ROOM.md`: `hw-measured`,
 //! `official`, `consensus` (≥ 2 independent accurate sources agree),
-//! `single-source (<name>)` (SameBoy decides M-GB divergences; NanoBoyAdvance
+//! `single-source (<name>)` (`SameBoy` decides M-GB divergences; `NanoBoyAdvance`
 //! settles M-GBA native AGB divergences in #495), and `unknown` (`U-2030..U-2038`).
 //!
 //! # Register / port map
@@ -139,7 +139,7 @@
 //!    7      —                 —                    Clock (step volume)
 //!    ```
 //!
-//!    In SameBoy's hardware-derived split (`Core/apu.c:716–820`, `Core/timing.c:270–281`,
+//!    In `SameBoy`'s hardware-derived split (`Core/apu.c:716–820`, `Core/timing.c:270–281`,
 //!    `single-source (SameBoy)`), step 6 decrements each active channel's
 //!    envelope countdown, the intervening **rising edge** (`0 -> 1`) of the same
 //!    DIV bit reloads a zero countdown from `NRx2[2:0]` and latches the envelope
@@ -226,7 +226,7 @@
 //!    - **Negate-to-positive quirk:** clearing `NR10.3` (`1 -> 0`) after at least
 //!      one sweep calculation has used subtraction mode since the last trigger
 //!      **immediately disables CH1** (`consensus` \[1]\[2]\[4]\[5]\[6],
-//!      `Core/apu.c:1828–1837`, `src/Audio_details.md:209`). In SameBoy's circuit
+//!      `Core/apu.c:1828–1837`, `src/Audio_details.md:209`). In `SameBoy`'s circuit
 //!      model, this arises from storing the 1's-complement addend (`^ $7FF`) and
 //!      re-evaluating overflow when `NR10.3` clears.
 //!    - **External `NR13`/`NR14` writes during sweep:** alter the live divider
@@ -234,7 +234,7 @@
 //!      `NR13`/`NR14` from shadow (`consensus` \[2]\[4]).
 //! 5. **Sweep 1 MHz shift-add pipeline and `NR10` glitches.** Real hardware
 //!    computes `shadow >> S` iteratively at 1 MHz rather than instantaneously.
-//!    SameBoy models the countdown, reload-timer delay, restart hold window, and
+//!    `SameBoy` models the countdown, reload-timer delay, restart hold window, and
 //!    mid-calculation `NR10` write glitches (pausing when `S` becomes 0, CGB-0..C
 //!    double-speed countdown corruption, and zombie-stepping; `single-source
 //!    (SameBoy)` \[1] `Core/apu.c:648–695,944–973,1311–1378`, `sm83_cpu.c:309–317`,
@@ -306,14 +306,14 @@
 //!    `offset = ((sample_index + 1) >> 1) & $F`:
 //!    - On DMG when `offset < 4`: `wave[0] = wave[offset]` (`consensus`
 //!      \[1]\[2]\[4]\[5]\[6]).
-//!    - On DMG when `offset >= 4`, and on MGB for all `offset`: SameBoy first
+//!    - On DMG when `offset >= 4`, and on MGB for all `offset`: `SameBoy` first
 //!      overwrites `wave[base]` (`base = offset & !3`) with the bitwise majority
 //!      `(a & b) | (a & c) | (b & c)` of `a = wave[0]`, `b = wave[base]`,
 //!      `c = wave[offset]`, then copies the 4-byte aligned block `wave[base..base+4]`
 //!      to `wave[0..4]` (`single-source (SameBoy)` \[1] `Core/apu.c:2010–2039`,
 //!      `hw-measured` on DMG and MGB; Pan Docs, Gambatte, mGBA and ares perform
 //!      a plain 4-byte copy without mutating `wave[base]`, [U-2033]).
-//! 6. **Pulsed-inactive fetch and AGB length-expiry latch.** SameBoy models
+//! 6. **Pulsed-inactive fetch and AGB length-expiry latch.** `SameBoy` models
 //!    continued wave-bus fetches while CH3 is inactive after being pulsed with
 //!    DAC on (`$FF` on DMG, `wave[address_bus & $F]` on CGB; `Core/apu.c:892–901,
 //!    1024–1040`) and an AGB length-expiry sample-byte latch at countdown 0 or 9
@@ -349,7 +349,7 @@
 //!      `1` (in XNOR polarity) causes `fb` to stay `1` forever, holding the output
 //!      at constant DC (audible silence after HPF) until retriggered (`consensus`
 //!      \[1]\[2]).
-//! 4. **DMG feedback latch, alignment and `NR43` glitches.** SameBoy models
+//! 4. **DMG feedback latch, alignment and `NR43` glitches.** `SameBoy` models
 //!    three hardware-observed behaviors (`single-source (SameBoy)` \[1], [U-2034]):
 //!    - On pre-CGB models, the feedback bit latches on the **falling** edge of
 //!      counter bit `S` while the shift stages advance on the **rising** edge;
@@ -379,7 +379,7 @@
 //!    `Core/timing.c:304–306`, [U-2036]).
 //! 2. **"Zombie mode" (`NRx2` write while active).** Writing `NRx2` with
 //!    `(val & $F8) != 0` while the channel is active mutates `current_volume`
-//!    modulo 16 without retriggering. In SameBoy's circuit model (`Core/apu.c:465–534`,
+//!    modulo 16 without retriggering. In `SameBoy`'s circuit model (`Core/apu.c:465–534`,
 //!    `single-source (SameBoy)`, [U-2032]):
 //!    - On **CGB-D, CGB-E, and AGB**: a single transition evaluates
 //!      `(old_val -> new_val)` against the envelope clock/lock flip-flop: if
@@ -482,7 +482,7 @@
 //! 5. **`VIN` external cartridge input.** `NR50` bit 7 (`VIN Left`) and bit 3
 //!    (`VIN Right`) gate analog audio from cartridge pin 31 into the Left/Right
 //!    mixers before `NR50` volume scaling (`consensus` \[2]). No licensed title
-//!    uses `VIN`, and the GBA SoC omits it. `top-gb-apu` stores and reads back
+//!    uses `VIN`, and the GBA `SoC` omits it. `top-gb-apu` stores and reads back
 //!    `NR50[7]` and `NR50[3]` faithfully and accepts an optional signed integer
 //!    `vin: [i16; 2]` stem input (defaulting to `[0, 0]`; always ignored on AGB
 //!    variants).
@@ -490,7 +490,7 @@
 //!    Physical consoles AC-couple Left and Right after `NR50` (Pan Docs reports
 //!    a steeper HPF on AGB than CGB and steeper on CGB than DMG, citing pole
 //!    factors `0.999958` for DMG and `0.998943` for MGB/CGB at `4,194,304 Hz`,
-//!    while SameBoy uses `0.999958^(clock / rate)` across models; [U-2035]).
+//!    while `SameBoy` uses `0.999958^(clock / rate)` across models; [U-2035]).
 //!    Tower of Power draws a strict boundary:
 //!    - **Machine state (`top-gb-apu`):** pure integer digital channel levels
 //!      (`0..=15`), DAC enable flags, `NR50`/`NR51` routing, and pre-HPF integer
@@ -571,7 +571,7 @@
 //!
 //! ## 12. Emulator divergence summary
 //!
-//! Where accurate references disagree on M-GB behavior, **SameBoy** (`ea667ad7`)
+//! Where accurate references disagree on M-GB behavior, **`SameBoy`** (`ea667ad7`)
 //! is the contract (`single-source (SameBoy)`) per `docs/process/CLEAN-ROOM.md`:
 //!
 //! ```text
@@ -758,7 +758,7 @@
 //!
 //! ## 2. AGB variant differences: `AgbNative` vs `AgbGbHost`
 //!
-//! Although the same physical AGB SoC produces both modes, software-visible
+//! Although the same physical AGB `SoC` produces both modes, software-visible
 //! registers, Wave RAM topology, and mixing differ sharply between native GBA
 //! software (`AgbNative`) and GB/GBC cartridges running on GBA (`AgbGbHost`):
 //!
@@ -795,7 +795,7 @@
 //!   bits at `32,768 << res` Hz, all exact divisors of `2^24 Hz` — 512, 256, 128
 //!   and 64 ticks per PWM sample). Exact dual-bank start/wrap behavior, live
 //!   `NRx2` / dead-envelope re-enable, and PWM truncation vs clamping are tracked
-//!   in [U-2038] to be settled against NanoBoyAdvance under M-GBA #495.
+//!   in [U-2038] to be settled against `NanoBoyAdvance` under M-GBA #495.
 //!
 //! ## 3. AGB host profile (`gb-agb`) for M-GB: boot identity and observable differences
 //!
@@ -903,7 +903,7 @@
 //!    `crates/top-time/src/lib.rs`, `crates/top-sm83/src/lib.rs`, and `docs/process/CLEAN-ROOM.md`.
 //!
 //! Research provenance for R-APU (#759) and cross-plan decision #462: the
-//! research author inspected the cited SameBoy, Pan Docs, gb-ctr, Gambatte,
+//! research author inspected the cited `SameBoy`, Pan Docs, gb-ctr, Gambatte,
 //! mGBA and ares sources to establish hardware behaviour, divergences and the
 //! M-GB × M-GBA contract. A separate clean-room agent implements `top-gb-apu`
 //! from this header and tests without opening reference emulator code.
@@ -1042,12 +1042,12 @@ impl Apu {
             phase: 0,
             regs: [0; 22],
             wave_ram: initial_wave_ram,
-            voices: [Voice::default(); 4],
-            envelopes: [Envelope::default(); 3],
-            pulses: [Pulse::default(); 2],
-            sweep: Sweep::default(),
-            wave: Wave::default(),
-            noise: Noise::default(),
+            voices: [Voice::ZERO; 4],
+            envelopes: [Envelope::ZERO; 3],
+            pulses: [Pulse::ZERO; 2],
+            sweep: Sweep::ZERO,
+            wave: Wave::ZERO,
+            noise: Noise::ZERO,
         }
     }
 
@@ -1264,7 +1264,7 @@ impl Apu {
 }
 
 impl Stateful for Apu {
-    type Scalars = Self;
+    type Scalars = Apu;
     type Config = Variant;
     const CHUNK: [u8; 4] = *b"GBAP";
     const VERSION: u16 = 1;

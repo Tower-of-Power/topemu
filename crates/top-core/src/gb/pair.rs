@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy / Game Boy Color link cable (SIO), two-console pair timing,
-//! infrared transceivers (`RP`, HuC1, HuC3) and Game Boy Printer (`MGB-007`).
+//! infrared transceivers (`RP`, `HuC1`, `HuC3`) and Game Boy Printer (`MGB-007`).
 //!
 //! # Used in
 //!
@@ -14,7 +14,7 @@
 //! - **AGB / AGS / GBP** (Game Boy Advance, SP and Game Boy Player in Game Boy
 //!   compatibility mode): wired serial link port present; built-in infrared
 //!   hardware physically absent (`RP` sensing never asserts). \[1]
-//! - **Cartridge infrared transceivers**: Hudson Soft **HuC1** and **HuC3**
+//! - **Cartridge infrared transceivers**: Hudson Soft **`HuC1`** and **`HuC3`**
 //!   cartridges carry an on-board IR LED and photodiode accessible through
 //!   `$A000–$BFFF` in mode `$0E` (cross-referenced with R-CART `#762`). \[1]\[2]\[3]
 //! - **Serial peripherals**: Nintendo / Seiko Instruments **Game Boy Printer**
@@ -77,8 +77,8 @@
 //! Evidence tags follow `docs/process/CLEAN-ROOM.md` \[7]: **hw-measured**
 //! (real-hardware measurement or capture), **official** (vendor specification),
 //! **consensus** (two or more independent accuracy-focused references agree),
-//! **single-source (SameBoy)** (reference authority D1 where sources differ or
-//! only SameBoy models a detail) and **unknown** (recorded under `U-2065`..`U-2071`).
+//! **single-source (`SameBoy`)** (reference authority D1 where sources differ or
+//! only `SameBoy` models a detail) and **unknown** (recorded under `U-2065`..`U-2071`).
 //!
 //! # Register / port map
 //!
@@ -115,7 +115,7 @@
 //! ```
 //!
 //! Register addresses and field roles are consensus \[1]\[2]\[4]\[5]\[6].
-//! SameBoy initializes `SC` to `$7E` at reset and forces bit 1 to `1` on writes
+//! `SameBoy` initializes `SC` to `$7E` at reset and forces bit 1 to `1` on writes
 //! whenever CGB mode is inactive (`single-source (SameBoy)` \[1]).
 //!
 //! ## Serial internal clock matrix
@@ -153,7 +153,7 @@
 //!                                                             bits unresolved (U-2068)
 //! ```
 //!
-//! `RP` bit 0, bit 1 active-low, bits 7..6 enable and HuC1 `$C0`/`$C1` active-high
+//! `RP` bit 0, bit 1 active-low, bits 7..6 enable and `HuC1` `$C0`/`$C1` active-high
 //! are consensus \[1]\[2]\[4]. CGB-E bit 4 readback and AGB physical IR absence
 //! are `single-source (SameBoy)` \[1].
 //!
@@ -243,7 +243,7 @@
 //!    `SB` left by 1 with the incoming `SIN` bit at bit 0, and increments its
 //!    bit counter; on pulse 8 it clears `SC.7`, sets `IF.3` and resets its bit
 //!    counter to 0 (consensus \[1]\[2]\[4]).
-//! 5. **Slave disabled (`SC.7 = 0`) when clocked externally.** In the SameBoy
+//! 5. **Slave disabled (`SC.7 = 0`) when clocked externally.** In the `SameBoy`
 //!    reference contract, if the peer clocks a console whose `SC.7 = 0`, the
 //!    idle slave presents `0` on `SOUT` (not `1` and not `SB` bit 7), does not
 //!    shift `SB`, does not advance its bit counter and does not set `IF.3`
@@ -254,7 +254,7 @@
 //! 1. **Both seats set to internal clock simultaneously (`SC.0 = 1` on A and
 //!    B).** On real hardware, both consoles actively drive the single shared
 //!    `SCK` wire, creating electrical contention with unmeasured edge
-//!    corruption (`U-2065`). TopEmu adopts the SameBoy baseline contract for
+//!    corruption (`U-2065`). `TopEmu` adopts the `SameBoy` baseline contract for
 //!    deterministic emulation: when a console with `SC.0 = 1` clocks its peer
 //!    and the peer also has `SC.0 = 1`, the peer refuses the incoming external
 //!    clock edge and returns `1` as its sampled data bit (`single-source
@@ -281,7 +281,7 @@
 //!    (`Serial_Data_Transfer_(Link_Cable).md:91–94`) records a ~20 µs pull-up
 //!    decay on a CGB rev E when physically unplugged mid-byte (allowing `0`
 //!    bits to linger across more than one byte at 524,288 Hz); no reference
-//!    emulator models this RC decay, and TopEmu treats disconnect as immediate
+//!    emulator models this RC decay, and `TopEmu` treats disconnect as immediate
 //!    pull-up (`U-2066`).
 //! 4. **Extension point for `DMG-07` four-player adapter (`#839`).** Serial
 //!    attachment is modelled behind an explicit core topology enum
@@ -319,6 +319,7 @@
 //!       canonical order (`A`, then `B`).
 //!    4. Resolve newly driven `SCK`/`SOUT` and IR LED changes and schedule
 //!       delivery at `t + 1`.
+//!
 //!    Because 1 tick is 32× shorter than the fastest CGB double-speed serial
 //!    bit (32 ticks) and >60,000× shorter than IR warm-up, no software can tell
 //!    it from instantaneous wire travel (`U-2071`), while guaranteeing that
@@ -332,11 +333,11 @@
 //!    \[7], both NTSC Game Gear VDPs share a constant 262-line field
 //!    (`FIELD_TICKS = 2,688,120` MD ticks) anchored to one common `reset_at`
 //!    origin, so `pair_interval` cuts both seats simultaneously on exact frame
-//!    boundaries (`first_a == first_b` and synchronized VBlanks). Game Boy
+//!    boundaries (`first_a == first_b` and synchronized `VBlanks`). Game Boy
 //!    consoles violate that invariant in four ways:
 //!    - Software on either seat may disable (`LCDC.7 = 0`) and re-enable
 //!      (`LCDC.7 = 1`) its LCD at any M-cycle, restarting line 0 from that
-//!      exact tick and permanently shifting its VBlank phase relative to its
+//!      exact tick and permanently shifting its `VBlank` phase relative to its
 //!      peer (consensus \[1]\[2]).
 //!    - Mixed pairs (for example DMG + CGB, or differing boot ROM lengths /
 //!      boot-skip configurations) reach their first active frame at different
@@ -346,7 +347,7 @@
 //!    - Either seat may keep its LCD off for many nominal frames (loading
 //!      tiles or waiting on a link menu) while the peer renders live frames.
 //! 2. **Rejection of wait-for-both-VBlanks loops.** Stepping two consoles
-//!    until both have hit VBlank (as in SameBoy `libretro/libretro.c:1486–1493`
+//!    until both have hit `VBlank` (as in `SameBoy` `libretro/libretro.c:1486–1493`
 //!    \[1]) can stretch a delivery slice well beyond one frame when rasters are
 //!    out of phase, and deadlocks or stalls audio if one seat keeps `LCDC.7 = 0`.
 //! 3. **Bounded common exclusive cut (`PAIR_DELIVERY_TICKS = 280,896`).**
@@ -374,17 +375,17 @@
 //!
 //! 1. **Per-seat video contribution.** Because each seat's PPU phase is
 //!    independent of the common `[start, end)` delivery cut, a full `280,896`-
-//!    tick slice may contain **0**, **1**, or (if a seat hits VBlank early in
+//!    tick slice may contain **0**, **1**, or (if a seat hits `VBlank` early in
 //!    the slice, briefly toggles `LCDC.7` off/on and finishes 144 active lines
-//!    = `262,656` ticks before `end`) **2** VBlank completions for that seat:
+//!    = `262,656` ticks before `end`) **2** `VBlank` completions for that seat:
 //!    - Each seat maintains its own `160 × 144` working raster buffer across
 //!      slice cuts so partial scanlines drawn before `end` are retained cleanly
 //!      and never torn or dropped at slice boundaries.
-//!    - Whenever a seat enters VBlank (line 144) inside `[start, end)`, it
+//!    - Whenever a seat enters `VBlank` (line 144) inside `[start, end)`, it
 //!      commits its completed `160 × 144` picture to its retained presentation
 //!      buffer and records its per-frame digest.
 //!    - **Canonical LCD-blanked state.** When a seat's `LCDC.7 = 0` persists
-//!      past one frame without a VBlank commit (or immediately upon LCD-off
+//!      past one frame without a `VBlank` commit (or immediately upon LCD-off
 //!      blanking per R-PPU `#755`), that seat reports `LcdState::Blanked` and
 //!      publishes the canonical blank panel color (DMG off-white / CGB `$7FFF`
 //!      white) rather than freezing stale pixels indefinitely.
@@ -472,7 +473,7 @@
 //!      \[1] `Core/memory.c:723`, `Core/timing.c:150`).
 //!    - Photodiode warm-up and AC-coupled signal fade (Pan Docs \[2]
 //!      `IR.md:47–63` reports ~3 ms fade at 3–3.5 inches and a settling delay
-//!      after writing `$C0`): SameBoy (`Core/timing.c:127–194` \[1], `single-source
+//!      after writing `$C0`): `SameBoy` (`Core/timing.c:127–194` \[1], `single-source
 //!      (SameBoy)`, `U-2067`) models both deterministically in 8,388,608 Hz
 //!      units (converted below to exact `2^24 Hz` ticks by `× 2`):
 //!      - **Warm-up counter** (`0..=68,096` ticks): advances by `+dt` while
@@ -491,14 +492,14 @@
 //!    - **Read-enable wake glitch.** Pan Docs \[2] (`IR.md:53–63`) documents
 //!      that writing `$00` then `$C0` to `RP` under ambient or bright room
 //!      light can momentarily pull `RP.1` low. No reference emulator models
-//!      room lighting automatically (`U-2067`); TopEmu defaults to dark ambient
+//!      room lighting automatically (`U-2067`); `TopEmu` defaults to dark ambient
 //!      and permits an optional deterministic host ambient-light preset without
 //!      introducing non-determinism.
 //!
 //! ## 8. Cartridge IR (`HuC1` / `HuC3`), capability model and optical routing
 //!
-//! 1. **HuC1 IR port (cross-ref R-CART `#762`).** Writing a byte whose low
-//!    nibble is `$E` to `$0000–$1FFF` maps the HuC1 IR register over
+//! 1. **`HuC1` IR port (cross-ref R-CART `#762`).** Writing a byte whose low
+//!    nibble is `$E` to `$0000–$1FFF` maps the `HuC1` IR register over
 //!    `$A000–$BFFF`; any other low nibble maps cartridge RAM (consensus \[1]\[2]
 //!    `SameBoy Core/memory.c:940–945`, Pan Docs `HuC1.md:18–22`). In IR mode:
 //!    - Writes to `$A000–$BFFF` drive the cartridge IR LED from bit 0 (`1` = on,
@@ -506,7 +507,7 @@
 //!    - Reads from `$A000–$BFFF` return `$C1` when IR light is sensed and `$C0`
 //!      when dark — **active-HIGH** bit 0, opposite to CGB `RP` bit 1 (consensus
 //!      \[1]\[2] `SameBoy Core/memory.c:409–410`).
-//! 2. **HuC3 IR port (cross-ref R-CART `#762`).** Writing `$0E` (low nibble
+//! 2. **`HuC3` IR port (cross-ref R-CART `#762`).** Writing `$0E` (low nibble
 //!    `$E`) to `$0000–$1FFF` selects IR mode at `$A000–$BFFF` (consensus
 //!    \[1]\[2] `SameBoy Core/memory.c:947–956`, Pan Docs `HuC3.md:30–40`). In
 //!    IR mode:
@@ -515,13 +516,13 @@
 //!      Pan Docs `HuC3.md:83–85`).
 //!    - Reads from `$A000–$BFFF` return bit 0 = `1` when IR light is sensed and
 //!      `0` when dark (**active-HIGH**). Upper bits `7..1` are unverified on
-//!      hardware (Pan Docs notes `D7` is unconnected/open-bus; SameBoy returns
+//!      hardware (Pan Docs notes `D7` is unconnected/open-bus; `SameBoy` returns
 //!      `$00`/`$01` with a `TODO` at `Core/memory.c:371`; `U-2068`). Baseline
-//!      contract follows SameBoy (`$00`/`$01`).
+//!      contract follows `SameBoy` (`$00`/`$01`).
 //! 3. **Per-endpoint capability model and bidirectional optical routing.**
-//!    Unlike SameBoy — whose single shared IR warm-up/fade state breaks if CGB
+//!    Unlike `SameBoy` — whose single shared IR warm-up/fade state breaks if CGB
 //!    `RP` and a HuC1/HuC3 cartridge are used simultaneously (`Core/timing.c:144`
-//!    \[1]) — TopEmu gives each seat an explicit capability set with
+//!    \[1]) — `TopEmu` gives each seat an explicit capability set with
 //!    independent transceiver states:
 //!    - **Console body transceiver**: `None` (DMG, MGB, SGB, SGB2, AGB, AGS,
 //!      GBP) or `CgbRp` (CGB-0..CGB-E in CGB mode).
@@ -563,7 +564,7 @@
 //!    \[1]); the next `$88` magic byte clears bit 0.
 //! 3. **Command semantics and RLE decompression.**
 //!    - `INIT` (`$01`, length `0`): clears the image buffer cursor to `0`,
-//!      resets status to `$00` (cancelling/aborting buffered data). In SameBoy,
+//!      resets status to `$00` (cancelling/aborting buffered data). In `SameBoy`,
 //!      the status reply of a valid `INIT` packet itself already returns `$00`
 //!      (`Core/printer.c:150–153` \[1]).
 //!    - `DATA` (`$04`, length `0..$0280`): carries 2bpp 16-byte Game Boy tiles
@@ -580,14 +581,15 @@
 //!        (`1..=128` bytes).
 //!      - `H & $80 != 0` (**repeat run**): read one byte `V` and emit `V`
 //!        `(H & $7F) + 2` times (`2..=129` bytes).
+//!
 //!      Decoded bytes beyond `$0280` (640 bytes) in a single packet are
 //!      discarded while all remaining wire bytes are still consumed and summed
 //!      into the checksum (`single-source (SameBoy)` \[1]).
 //!    - **Empty `DATA` (`length == 0`)**: conventional end-of-data marker sent
 //!      before `PRINT` (Pan Docs \[2] states real hardware ignores `PRINT`
-//!      without it; SameBoy executes `PRINT` without enforcing it; tracked in
+//!      without it; `SameBoy` executes `PRINT` without enforcing it; tracked in
 //!      `U-2069`). Leaving the accumulated buffer cursor and status `$08`
-//!      intact when `length == 0` satisfies both conforming ROMs and SameBoy.
+//!      intact when `length == 0` satisfies both conforming ROMs and `SameBoy`.
 //!    - `PRINT` (`$02`, length `4`): reads `(sheets, margins, palette, exposure)`.
 //!      On completion of the `PRINT` packet's status byte, status transitions
 //!      to `$06` (`printing | image_full`, clearing `unprocessed` `$08`), the
@@ -601,7 +603,7 @@
 //!      unprocessed); empty `DATA` → `$08`; `PRINT` → returns `$08` on its own
 //!      status byte then enters `$06` (printing); `INQUIRY` polls `$06` until
 //!      printing finishes, then transitions to `$04` (done / full) \[1]\[2].
-//!    - **Emulated print duration.** Following SameBoy (`Core/timing.c:215–234`,
+//!    - **Emulated print duration.** Following `SameBoy` (`Core/timing.c:215–234`,
 //!      `Core/printer.c:25` \[1], `single-source (SameBoy)`, `U-2070`), the
 //!      printer ticks at `16,384 Hz` (1 printer tick = `1,024` `2^24 Hz` ticks),
 //!      scheduling `max(1, height_px × 2,048)` printer ticks =
@@ -614,10 +616,10 @@
 //!    - **Inactivity timeout discrepancy (`U-2069`).** Pan Docs \[2]
 //!      (`Gameboy_Printer.md:119–125`) documents a ~100 ms packet inactivity
 //!      timeout (~`1,677,722` `2^24 Hz` ticks) that resets both link framing
-//!      and image RAM, plus an undocumented inter-byte timeout. SameBoy
+//!      and image RAM, plus an undocumented inter-byte timeout. `SameBoy`
 //!      (`Core/printer.c:187–191` \[1]) checks its `16,384 Hz` idle counter
 //!      against `4,194,304` (accidentally 256 s, resetting only parser framing
-//!      and bit count). Baseline adopts SameBoy's framing reset and tracks
+//!      and bit count). Baseline adopts `SameBoy`'s framing reset and tracks
 //!      hardware confirmation of the 100 ms buffer-clearing timeout in `U-2069`.
 //!
 //! ## 10. Game Boy Printer output contract and confirmed host effects
@@ -632,6 +634,7 @@
 //!      paper white, `1` = light grey, `2` = dark grey, `3` = black).
 //!    - `sheets: u8`, `top_margin: u8` (`0..=15`), `bottom_margin: u8`
 //!      (`0..=15`), `palette: u8`, `exposure: u8` (`0..=127`).
+//!
 //!    No RGB encoding or floating-point thermal curve runs inside `top-core`.
 //! 2. **Exposure mapping and strip stitching (presentation layer).**
 //!    `top-session` / host presentation maps `(shade, exposure)` to 8-bit
@@ -700,20 +703,20 @@
 //!
 //! - U-2065 — Real-hardware dual-master (`SC.0 = 1`) `SCK` contention, mid-transfer
 //!   `SC` writes and zombie slave clocking, `SOUT` level when `SC.7 = 0`, and
-//!   exact DMG external-clock ceiling at 524,288 Hz. Use §1–§2 (SameBoy baseline).
+//!   exact DMG external-clock ceiling at 524,288 Hz. Use §1–§2 (`SameBoy` baseline).
 //! - U-2066 — `DIV`-write serial clock glitch across console revisions, mid-transfer
 //!   `SB` writes, and hot-disconnect `SIN` pull-up decay (~20 µs on CGB rev E).
-//!   Use §1.3 and §2.3 (SameBoy baseline, immediate pull-up).
+//!   Use §1.3 and §2.3 (`SameBoy` baseline, immediate pull-up).
 //! - U-2067 — CGB `RP` (`$FF56`) warm-up, continuous-signal fade curve,
 //!   `$00 -> $C0` ambient/bright wake glitch, enclosure self-reflection and
-//!   CGB-E bit 4 readback. Use §7 (SameBoy parameters, dark ambient default).
-//! - U-2068 — HuC3 IR upper readback bits (`7..1`), HuC1/HuC3 photodiode fade
+//!   CGB-E bit 4 readback. Use §7 (`SameBoy` parameters, dark ambient default).
+//! - U-2068 — `HuC3` IR upper readback bits (`7..1`), HuC1/HuC3 photodiode fade
 //!   vs DC sensing, and simultaneous CGB `RP` + cartridge IR behaviour. Use §8
-//!   (independent per-endpoint transceivers, HuC3 `$00`/`$01` baseline).
+//!   (independent per-endpoint transceivers, `HuC3` `$00`/`$01` baseline).
 //! - U-2069 — `MGB-007` Printer upper status bits (`7..4`), packet and inter-byte
-//!   inactivity timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite
+//!   inactivity timeouts (100 ms vs `SameBoy`'s 256 s), empty-`DATA` prerequisite
 //!   enforcement, `palette == $00`, `sheets != 1`, and fast CGB serial clock
-//!   acceptance. Use §9 (Pan Docs status map, SameBoy framing/command baseline).
+//!   acceptance. Use §9 (Pan Docs status map, `SameBoy` framing/command baseline).
 //! - U-2070 — `MGB-007` Printer physical print duration by height/sheets/margins/
 //!   exposure, margin-unit pixel scale, and thermal exposure reflectance curve.
 //!   Use §9.4 and §10 (1.0 s per 8-pixel row; presentation-layer exposure map).
@@ -921,12 +924,19 @@ pub struct GbPairIdentity {
     pub fingerprint: [u8; 16],
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub(super) struct PanelState {
     #[id(1)]
     pub(super) x: u16,
     #[id(2)]
     pub(super) picture: bool,
+}
+
+impl PanelState {
+    pub(super) const ZERO: Self = Self {
+        x: 0,
+        picture: false,
+    };
 }
 
 pub(super) trait SeatPanelOutput<S> {
@@ -1032,7 +1042,7 @@ impl<S: Copy, O: SeatPanelOutput<S>> GbOutput for Panel<'_, O, S> {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct IrReceiver {
     #[id(1)]
     warm: u32,
@@ -1041,6 +1051,7 @@ struct IrReceiver {
 }
 
 impl IrReceiver {
+    const ZERO: Self = Self { warm: 0, fade: 0 };
     fn advance(&mut self, dt: u32, enabled: bool, lit: bool) {
         fn move_counter(value: u32, dt: u32, up: bool, ceiling: u32) -> u32 {
             if up {
@@ -1065,7 +1076,7 @@ impl IrReceiver {
     }
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct IrMedium {
     #[id(1)]
     receivers: [[IrReceiver; 2]; 2],
@@ -1074,6 +1085,10 @@ struct IrMedium {
 }
 
 impl IrMedium {
+    const ZERO: Self = Self {
+        receivers: [[IrReceiver::ZERO; 2]; 2],
+        light: [0; 2],
+    };
     fn advance(&mut self, boards: &[Machine; 2], options: GbPairOptions, dt: u64) {
         let dt = u32::try_from(dt).unwrap_or(u32::MAX);
         for (i, board) in boards.iter().enumerate() {
@@ -1128,6 +1143,11 @@ struct Drives {
 }
 
 impl Drives {
+    const ZERO: Self = Self {
+        data: [0; 2],
+        light: [0; 2],
+        clocks: [None; 2],
+    };
     const INTERNAL: u8 = 2;
     const ARMED: u8 = 4;
 
@@ -1167,7 +1187,7 @@ struct WireDelivery {
     drives: Drives,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 struct Bridge {
     #[id(1)]
     drives: Drives,
@@ -1177,10 +1197,17 @@ struct Bridge {
     cable_unplugged: bool,
 }
 
-#[derive(Clone, Copy, Default, Eq, PartialEq, Pod)]
+impl Bridge {
+    const ZERO: Self = Self {
+        drives: Drives::ZERO,
+        pending: None,
+        cable_unplugged: false,
+    };
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Pod)]
 #[repr(u8)]
 enum Packet {
-    #[default]
     Magic = 0,
     Sync = 1,
     Command = 2,
@@ -1452,28 +1479,26 @@ impl Printer {
     }
 }
 
-impl Default for Printer {
-    fn default() -> Self {
-        Self {
-            packet: Packet::Magic,
-            command: 0,
-            compression: 0,
-            left: 0,
-            sum: 0,
-            expected: 0,
-            status: 0,
-            rx: 0,
-            bits: 0,
-            band: [0; PRINTER_BAND],
-            decoded: 0,
-            saved: 0,
-            run: 0,
-            repeat: false,
-            printing_until: None,
-            idle_until: None,
-            tx: 0,
-        }
-    }
+impl Printer {
+    const COLD: Self = Self {
+        packet: Packet::Magic,
+        command: 0,
+        compression: 0,
+        left: 0,
+        sum: 0,
+        expected: 0,
+        status: 0,
+        rx: 0,
+        bits: 0,
+        band: [0; PRINTER_BAND],
+        decoded: 0,
+        saved: 0,
+        run: 0,
+        repeat: false,
+        printing_until: None,
+        idle_until: None,
+        tx: 0,
+    };
 }
 
 pub enum GbPair {}
@@ -1535,7 +1560,7 @@ impl Stateful for GbPairMachine {
 
     fn describe_instances<W: Put>(w: &mut W) {
         describe::<PairState, _>(w, [0; 4], Self::CHUNK, Self::VERSION);
-        for prefix in [b'A', b'B'] {
+        for prefix in *b"AB" {
             top_state::describe_instance::<Machine, _>([prefix, 0, 0, 0], w);
         }
         describe::<IrMedium, _>(w, *b"IR\0\0", *b"GBIR", 1);
@@ -1544,7 +1569,7 @@ impl Stateful for GbPairMachine {
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Self::Scalars, mut f: F) {
         hash_scalar(&mut f, [0; 4], Self::CHUNK, &s.pair);
-        for (prefix, board) in [b'A', b'B'].into_iter().zip(&s.boards) {
+        for (prefix, board) in (*b"AB").into_iter().zip(&s.boards) {
             hash_scalar(&mut f, [prefix, 0, 0, 0], Machine::CHUNK, board);
         }
         hash_scalar(&mut f, *b"IR\0\0", *b"GBIR", &s.infrared);
@@ -1628,7 +1653,7 @@ pub(super) fn hash_scalar<P: Pod>(
 }
 
 pub(super) const fn seat_path(i: usize) -> u8 {
-    [b'A', b'B', b'C', b'D'][i]
+    b"ABCD"[i]
 }
 
 pub(super) fn scoped_copy(i: usize, block: &MemBlock) -> MemBlock {
@@ -1781,17 +1806,20 @@ impl GbPairMachine {
                 clocks[i] = step_seat(board, at, exec, &mut panel);
             }
         }
-        let driven = Drives::sample(&self.boards, clocks);
-        if driven.data != drives.data || driven.light != drives.light || clocks != [None; 2] {
+        let next_drives = Drives::sample(&self.boards, clocks);
+        if next_drives.data != drives.data
+            || next_drives.light != drives.light
+            || clocks != [None; 2]
+        {
             self.bridge.pending = Some(WireDelivery {
                 at: at + LINK_DELAY_TICKS,
-                drives: driven,
+                drives: next_drives,
             });
         }
     }
 
     fn deliver(&mut self, at: u64, out: &mut impl GbPairOutput) {
-        if !self.bridge.pending.is_some_and(|p| p.at == at) {
+        if self.bridge.pending.is_none_or(|p| p.at != at) {
             return;
         }
         let Some(delivery) = self.bridge.pending.take() else {
@@ -2190,15 +2218,15 @@ impl GbPairMachine {
             boards,
             bridge: Bridge {
                 drives,
-                ..Bridge::default()
+                ..Bridge::ZERO
             },
             infrared: IrMedium {
                 light: drives.light,
-                ..IrMedium::default()
+                ..IrMedium::ZERO
             },
-            panels: [PanelState::default(); 2],
+            panels: [PanelState::ZERO; 2],
             pictures: core::array::from_fn(panel_buffers),
-            printer: Printer::default(),
+            printer: Printer::COLD,
             image: matches!(options.serial, SerialTopology::Printer(_)).then(|| {
                 MemBlock::new(
                     MemId {
@@ -2221,7 +2249,7 @@ mod tests {
     fn internal_master_receives_zero_from_a_disarmed_internal_peer() {
         let drives = Drives {
             data: [Drives::ARMED | Drives::INTERNAL, Drives::INTERNAL | 1],
-            ..Drives::default()
+            ..Drives::ZERO
         };
         let mut master = GbSerialState::cold();
         master.write_sb(0xff);
@@ -2271,7 +2299,7 @@ mod tests {
 
     #[test]
     fn printer_rejects_bad_checksum_and_maps_rle_tiles_at_the_status_byte() {
-        let mut printer = Printer::default();
+        let mut printer = Printer::COLD;
         let mut image = MemBlock::new(
             MemId {
                 path: *b"PT\0\0",
@@ -2307,8 +2335,8 @@ mod tests {
 
     #[test]
     fn ir_receivers_keep_warmup_and_fade_independent() {
-        let mut body = IrReceiver::default();
-        let mut cart = IrReceiver::default();
+        let mut body = IrReceiver::ZERO;
+        let mut cart = IrReceiver::ZERO;
         body.advance(68_096, true, false);
         cart.advance(68_096, true, true);
         assert!(body.senses(true, 4095));

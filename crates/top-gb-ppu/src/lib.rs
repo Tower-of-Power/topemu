@@ -7,13 +7,13 @@
 //! and Game Boy software on the AGB host. Physical model, CGB software mode,
 //! CPU speed and boot handover are independent inputs. CGB in DMG compatibility
 //! still uses the colour-family PPU and buses. SGB is a later composition.
-//! SameBoy's pinned model list covers DMG-B/C, MGB, all six CGB revisions and
+//! `SameBoy`'s pinned model list covers DMG-B/C, MGB, all six CGB revisions and
 //! AGB-A. Use DMG-B behaviour for DMG-0/A pending measurements, and AGB-A as
-//! the initial AGB profile. See §12 and U-2016 (single-source (SameBoy) \[1]\[8]).
+//! the initial AGB profile. See §12 and U-2016 (single-source (`SameBoy`) \[1]\[8]).
 //!
 //! # Overview
 //!
-//! A dot is one PPU clock at 4,194,304 Hz. The TopEmu GB domain runs at
+//! A dot is one PPU clock at 4,194,304 Hz. The `TopEmu` GB domain runs at
 //! 2^24 Hz. A dot costs 4 ticks, a normal CPU M-cycle costs 16 ticks, and
 //! a double-speed M-cycle costs 8 ticks. A steady raster is 456 dots by
 //! 154 lines (70,224 dots or 280,896 ticks, about 59.7275 Hz). The panel
@@ -75,7 +75,7 @@
 //! line after LCD enable omits the search (§6). These counts and the Y-only
 //! limit are consensus \[1]\[2]\[5]. The reference samples each Y/X pair
 //! at the start of its two dots on colour-family silicon and at the end on
-//! DMG family (single-source (SameBoy) \[1]).
+//! DMG family (single-source (`SameBoy`) \[1]).
 //!
 //! ## 2. FIFO timing and the exact transfer-length rule
 //!
@@ -84,7 +84,7 @@
 //! A working timing state is the signed cursor, both queues, the BG/window
 //! fetch phase, the window latches and the pending OBJ list. Register writes
 //! are inputs at their strobes (§4). Pixel timing uses this recurrence
-//! (single-source (SameBoy) \[1], ordinary penalties corroborated by \[2]\[3]).
+//! (single-source (`SameBoy`) \[1], ordinary penalties corroborated by \[2]\[3]).
 //!
 //! - Spend five lead-in dots before FIFO work. Clear both queues and prefill
 //!   the BG queue with eight dummy entries. The logical cursor starts at -16.
@@ -106,11 +106,11 @@
 //!   consume entries without LCD output. Cursor 0–159 emits one pixel per
 //!   successful pop. An empty BG queue advances the fetcher without moving
 //!   the cursor. A pending fetch at raw OBJ X=0 also inhibits the initial pop.
-//! - The exact reference duration to HBlank on an ordinary normal-speed
+//! - The exact reference duration to `HBlank` on an ordinary normal-speed
 //!   line is `5 + (N - 1) + S + W`. N counts ordinary FIFO iterations up to
 //!   and including the last pixel, including empty-queue iterations. S counts
 //!   dots spent in object service without a pop. W counts separately timed
-//!   window edges (§3). The final ordinary iteration ends at the HBlank edge
+//!   window edges (§3). The final ordinary iteration ends at the `HBlank` edge
 //!   without an additional scheduled dot. Double-speed STAT and bus release
 //!   follow the extra edge dot in §5 and §8. The no-window/no-OBJ invariant is
 //!   N = 168 + (SCX & 7), S = W = 0, hence 172 + (SCX & 7).
@@ -147,7 +147,7 @@
 //!   can overlap alignment or an OBJ wait. Under extreme write sequences
 //!   with a transfer still unfinished at the line boundary, the reference
 //!   aborts the line and resumes with the previous selection on the next
-//!   visible line, or enters VBlank. Treat the unresolved output and IRQ
+//!   visible line, or enters `VBlank`. Treat the unresolved output and IRQ
 //!   details of this path as U-2010 (\[1] display lines 1563–1583, 1716–1755).
 //!
 //! ## 3. Window trigger and row latch
@@ -163,7 +163,7 @@
 //! match once. The frame Y latch remains set after equality and clears on
 //! frame wrap or LCD off. Use the physical line on CGB normal speed and
 //! the comparator line when valid on DMG or double speed (single-source
-//! (SameBoy) \[1]). The reference keeps Y match across window-disable
+//! (`SameBoy`) \[1]). The reference keeps Y match across window-disable
 //! writes. Pan Docs reports a CGB reset in that case (U-2010 \[2]).
 //!
 //! The ordinary WX check is `cursor + 7 == WX`, including clipped pixels
@@ -176,7 +176,7 @@
 //! increment the row on the same scanline. A truly skipped window does
 //! not advance the row. The reference resets the row near the end of line
 //! 143 and on LCD enable (\[1]\[6], hw-measured for window re-entry on
-//! Currie's tested units \[6], reference edge choices single-source (SameBoy)).
+//! Currie's tested units \[6], reference edge choices single-source (`SameBoy`)).
 //!
 //! WX=0 can match during the initial alignment at cursor -15 through -7,
 //! and also at -16 when fine scroll is nonzero. The left edge is then
@@ -188,7 +188,7 @@
 //! under fine scroll (\[1]\[2], U-2010).
 //!
 //! On DMG, WX=166 advances the window row at the right-edge compare and
-//! can arm the next scanline with window active and column 1 at HBlank
+//! can arm the next scanline with window active and column 1 at `HBlank`
 //! (a separate row increment in the reference). A stable 166 can thus
 //! display a full-width, line-offset window. CGB permits the x=159
 //! trigger with a possible early mode-0 IRQ source. WX>=167 cannot start
@@ -196,10 +196,10 @@
 //! pixel on a tile boundary (DMG, or CGB with WX=0 in the reference).
 //! In the DMG late-match path the reference can also back up the panel
 //! write position by one while the logical cursor keeps advancing. The
-//! last panel cell then repeats the previous pixel at HBlank.
+//! last panel cell then repeats the previous pixel at `HBlank`.
 //! A disabled DMG window can also inject a zero at a matching empty-FIFO
 //! push. Track that extra FIFO entry in N. The precise comparator and
-//! pixel-insertion exceptions are single-source (SameBoy) \[1]\[2], U-2010.
+//! pixel-insertion exceptions are single-source (`SameBoy`) \[1]\[2], U-2010.
 //!
 //! ## 4. Live writes and pixel priority
 //!
@@ -207,7 +207,7 @@
 //! and visibility at the pop. Use the board's in-M-cycle write phase
 //! from the SM83 proposal contract. Baseline phase below is the ordinary
 //! write edge used for an unlisted register. Offsets are CPU T-cycles
-//! (single-source (SameBoy) \[1], SCY sampling and selector mixing hw-measured
+//! (single-source (`SameBoy`) \[1], SCY sampling and selector mixing hw-measured
 //! on tested profiles \[6], unresolved same-edge cases U-2011/U-2007).
 //!
 //! ```text
@@ -277,21 +277,21 @@
 //!
 //! ## 5. STAT, LY and coincidence
 //!
-//! The interrupt signal is the OR of HBlank & bit 3, VBlank & bit 4,
+//! The interrupt signal is the OR of `HBlank` & bit 3, `VBlank` & bit 4,
 //! OAM & bit 5, and coincidence & bit 6. Only a low-to-high transition
 //! sets IF.1. A second source while the line stays high is blocked, even
-//! if the CPU cleared IF.1. IF.0 is a separate VBlank event. Sample effective
+//! if the CPU cleared IF.1. IF.0 is a separate `VBlank` event. Sample effective
 //! source levels, which can lead the STAT mode bits. There is no mode-3
 //! source. A DMG STAT write stages all enables for one T before the real
 //! mask (the HBlank-to-OAM edge can suppress the temporary OAM enable if
-//! HBlank alone was already enabled). CGB has no DMG-style all-enabled
+//! `HBlank` alone was already enabled). CGB has no DMG-style all-enabled
 //! pulse. CGB normal speed retains the old bit 6 for the first T and
 //! double speed retains old bit 3. IRQ edge rules are consensus \[1]\[2].
-//! Transient write ordering follows \[1] (single-source (SameBoy), U-2012).
+//! Transient write ordering follows \[1] (single-source (`SameBoy`), U-2012).
 //!
 //! Use the following offsets from the reference physical line boundary.
 //! They locate the exposed status and comparator separately from the
-//! nominal phase spans in §1 (single-source (SameBoy) \[1]).
+//! nominal phase spans in §1 (single-source (`SameBoy`) \[1]).
 //!
 //! ```text
 //! Line/offset           LY readback and status / comparator events
@@ -326,7 +326,7 @@
 //! LCD off freezes the reference STAT comparison/update while LY reads 0.
 //! Enabling starts a live comparison against 0. The reference can mask a
 //! reported mode 2 to mode 0 during OAM DMA, independently of the physical
-//! scan and source latches (single-source (SameBoy) \[1]).
+//! scan and source latches (single-source (`SameBoy`) \[1]).
 //!
 //! ## 6. LCD enable, disable and the first frame
 //!
@@ -337,8 +337,8 @@
 //! raster IRQ occurs while off. The compare latch is refreshed at enable.
 //! The blank output starts at the off edge and the session schedules
 //! synthetic cuts every 70,224 dots from that edge. Synthetic cuts do not
-//! generate IF.0. The first real cut is the next line-144 VBlank entry.
-//! The frame cuts follow TopEmu D4 \[8]. The reset rules follow \[1]\[2].
+//! generate IF.0. The first real cut is the next line-144 `VBlank` entry.
+//! The frame cuts follow `TopEmu` D4 \[8]. The reset rules follow \[1]\[2].
 //!
 //! Start at line 0, with no mode 2 IRQ or selected sprites. Relative to
 //! the first startup dot (DMG has one additional startup dot), STAT reads
@@ -347,13 +347,13 @@
 //! DMG and CGB double speed, and at dot 83 on CGB normal speed. Colour
 //! palette data closes at dot 80. The FIFO starts at dot 83 and the
 //! ordinary transfer rule applies. The reference debits eight dots
-//! from the first line's HBlank (448 scheduled dots for line 0, plus
+//! from the first line's `HBlank` (448 scheduled dots for line 0, plus
 //! the DMG startup dot) and then uses ordinary line lengths. For a
 //! blank sprite/window list and SCX=0 the normal-speed STAT mode-0
 //! transition is at startup dot 250. Starting with line 1, normal
 //! phases resume. Mooneye observes the direct 0-to-3 transition on DMG
 //! and MGB, and identifies two families of different CGB startup traces
-//! (hw-measured \[7]). Reference dot phases are single-source (SameBoy)
+//! (hw-measured \[7]). Reference dot phases are single-source (`SameBoy`)
 //! \[1], U-2012. The first restarted raster is suppressed at the output
 //! (§11) while its timing, memory locks and IRQs still run.
 //!
@@ -369,13 +369,13 @@
 //! CRAM unchanged (consensus \[1]\[2]).
 //!
 //! KEY0 selects the boot software mode. The normal DMG switch is bit 2.
-//! In SameBoy either bit 2 or bit 3 selects the compatibility rendering
+//! In `SameBoy` either bit 2 or bit 3 selects the compatibility rendering
 //! path. BANK bit 0 makes the selection sticky until reset. Boot may
 //! populate both CRAM arrays even after it selects compatibility and
 //! before BANK. After compatibility handover BCPD/OCPD read FF and
 //! ignore writes without increment. The index ports remain readable
 //! and writable on colour-family hardware in the reference. VBK is
-//! write-locked and normal boot handover leaves bank 0 selected. SameBoy
+//! write-locked and normal boot handover leaves bank 0 selected. `SameBoy`
 //! still reports the stored bank on reads in compatibility mode.
 //! In compatibility mode BGP and OBP0/1 map pixel indices to CRAM
 //! entries, using BG palette 0 and OBJ palette 0 or 1.
@@ -388,7 +388,7 @@
 //! reference still exposes the stored bit in compatibility. KEY0 bit 3
 //! keeps the OPRI effect writable in the reference. Pan Docs differs
 //! about compatibility readback and documents a possible special PGB
-//! mode for bit 3 (single-source (SameBoy) \[1]\[2], U-2015).
+//! mode for bit 3 (single-source (`SameBoy`) \[1]\[2], U-2015).
 //!
 //! ## 8. PPU access windows and the DMG OAM bug
 //!
@@ -420,7 +420,7 @@
 //! bit 12 clear). With CPU bit 12 clear, it reads the last pattern address
 //! when that bit was clear there too, or the CPU VRAM latch otherwise.
 //! CGB-E/AGB also refresh the latch with the CPU-requested byte in the
-//! latter case (single-source (SameBoy) \[1], U-2012).
+//! latter case (single-source (`SameBoy`) \[1], U-2012).
 //!
 //! The board forwards each SM83 §10–11 bus event `(kind, address, idu)`
 //! at its strobe. Only physical DMG-family silicon qualifies. Fetch is
@@ -434,7 +434,7 @@
 //! pattern, without an extra IDU event for the combined rows of SM83
 //! §10. Keep the event's IDU data for eventual qualification of the
 //! combined pattern. CPU readback is FF under the OAM gate independently
-//! of the corruption (single-source (SameBoy) \[1]\[9], U-2013/U-2003).
+//! of the corruption (single-source (`SameBoy`) \[1]\[9], U-2013/U-2003).
 //!
 //! OAM has twenty 8-byte rows of four little-endian words. Let R[k]
 //! mean word k of the PPU-selected row, P the preceding row, Q two
@@ -447,7 +447,7 @@
 //! The reference read pattern copies P into R after the following
 //! changes. For the interior offsets below, values describe the new
 //! P[0]. A row copied backward receives all four words of updated P
-//! (single-source (SameBoy) \[1]).
+//! (single-source (`SameBoy`) \[1]).
 //!
 //! ```text
 //! Row r                P[0] after read                                      Also copy P to
@@ -466,7 +466,7 @@
 //!
 //! Mirror R to row 0 after read at r=16, and on MGB also at r=8.
 //! Interior corruption leaves row 0 alone as a directly selected row.
-//! At scan edges SameBoy has separate address-dependent effects for
+//! At scan edges `SameBoy` has separate address-dependent effects for
 //! the initial row latch and the terminal scan latch (U-2013). At the
 //! initial edge an allowed CPU write lands first, then row 0 takes tail
 //! words from the addressed row and its first word is the majority of
@@ -497,7 +497,7 @@
 //! **OAM DMA.** FF46 selects a page and schedules 160 byte transfers to
 //! FE00–FE9F, one per CPU M-cycle (640 dots normal, 320 double, plus
 //! startup). Source can be cartridge, VRAM (selected VBK) or WRAM.
-//! SameBoy mirrors E000–FFFF down by 2000 on DMG and fills FF on CGB
+//! `SameBoy` mirrors E000–FFFF down by 2000 on DMG and fills FF on CGB
 //! family. The M-cycle containing the FF46 write is M0. A fresh DMA
 //! keeps OAM readable at M1 subject to PPU gating and denies it at M2,
 //! when the new copy begins. M2 through M161 carry bytes 0–159.
@@ -533,19 +533,19 @@
 //! Sample source banking per read and VBK when a burst begins. Preserve
 //! the counters on completion, and preserve the high destination bits.
 //! See \[1]\[2] (consensus for masking and ordinary copy, single-source
-//! (SameBoy) for invalid sources and wrap status, U-2017).
+//! (`SameBoy`) for invalid sources and wrap status, U-2017).
 //!
 //! Writing FF55 while idle latches 1–128 blocks from bits 6:0 plus
 //! one. GDMA holds the SM83 from the next grant and runs continuously.
-//! HDMA holds it only for one block per eligible visible HBlank,
-//! including the current HBlank if armed in it. The reference grants
-//! the HBlank request three dots after transfer end. An FF55 write on
-//! the last reported-mode-0 dot before mode 2 does not grant immediately. VBlank by itself offers no block.
+//! HDMA holds it only for one block per eligible visible `HBlank`,
+//! including the current `HBlank` if armed in it. The reference grants
+//! the `HBlank` request three dots after transfer end. An FF55 write on
+//! the last reported-mode-0 dot before mode 2 does not grant immediately. `VBlank` by itself offers no block.
 //! An arm while LCD is off runs one block and waits with any remainder.
 //! Switching the LCD off during armed HDMA outside mode 0 also grants
-//! a block in the reference. HALT skips the HBlank request. A wake in
+//! a block in the reference. HALT skips the `HBlank` request. A wake in
 //! mode 0 can take that block when the CPU entered sleep outside mode
-//! 0, and later HBlanks otherwise qualify as usual. On both speeds
+//! 0, and later `HBlanks` otherwise qualify as usual. On both speeds
 //! the data cadence is one byte per two dots (32 dots/block, 8 normal
 //! or 16 double-speed M-cycles for payload). The reference adds two
 //! lead-in dots per burst and two tail dots at normal speed, yielding
@@ -562,7 +562,7 @@
 //! the reference count and can arm an immediate block in mode 0.
 //! Use the reference readback on abort and wrap (U-2017). GDMA can
 //! overlap mode 3. Resolve the simultaneous VRAM access at byte
-//! phase per §10 (\[1]\[2], single-source (SameBoy) for overlap).
+//! phase per §10 (\[1]\[2], single-source (`SameBoy`) for overlap).
 //!
 //! ## 10. Board arbitration shared with R-SYS #761 and detector #838
 //!
@@ -611,7 +611,7 @@
 //! sample even on an otherwise free bus. OAM DMA alone never holds
 //! the CPU. Apply PPU gates to the effective memory operation as well
 //! as the separately decoded OAM gate. These rules are based on
-//! \[1]\[2]\[9]. The board-facing results above are TopEmu contracts.
+//! \[1]\[2]\[9]. The board-facing results above are `TopEmu` contracts.
 //!
 //! Ordinary DMG software must run from HRAM during OAM DMA. In the
 //! shared-Main case normal cart and WRAM accesses lose their intended
@@ -619,12 +619,12 @@
 //! registers such as FF46 remain reachable, and the separate VRAM
 //! bus has its own source conflict and PPU gate. On CGB the cartridge
 //! remains accessible on a WRAM-source transfer and WRAM remains
-//! reachable on a cartridge-source transfer. SameBoy applies a
+//! reachable on a cartridge-source transfer. `SameBoy` applies a
 //! WRAM bank/offset alias to the latter rather than denying WRAM.
 //! Colour compatibility uses the same split buses (\[1]\[2], U-2014).
 //!
 //! For pure CPU resolution use these reference rules (single-source
-//! (SameBoy) \[1], provisional hardware details U-2014).
+//! (`SameBoy`) \[1], provisional hardware details U-2014).
 //!
 //! ```text
 //! Condition                                         Read                         Write
@@ -679,10 +679,10 @@
 //! address bits (with the same other-bank rule). Other normal-speed
 //! profiles suppress that write. If OAM DMA runs concurrently its
 //! byte positions advance, with the VRAM-DMA byte sometimes driving
-//! OAM instead. SameBoy samples that competing byte in double speed
+//! OAM instead. `SameBoy` samples that competing byte in double speed
 //! or at the normal-speed half-slot, and can complete its usual OAM
 //! byte on the final VRAM-DMA byte. U-2017 tracks exact silicon edges
-//! (single-source (SameBoy) \[1], display lines 824–859 and memory
+//! (single-source (`SameBoy`) \[1], display lines 824–859 and memory
 //! lines 1887–1985).
 //!
 //! ## 11. Canonical display and witnesses
@@ -693,9 +693,9 @@
 //! a palette, the reference outputs RGB555 zero. The session carries
 //! `LcdBlanked` as a separate canonical state, including LCD off and
 //! the first restarted frame. A pixel with shade 0 or RGB555 7FFF is
-//! still a drawn pixel. On rapid CGB re-enable SameBoy can present a
+//! still a drawn pixel. On rapid CGB re-enable `SameBoy` can present a
 //! retained previous frame during suppression. Keep the D4 blank
-//! frame for TopEmu's canonical stream. User palette themes for DMG,
+//! frame for `TopEmu`'s canonical stream. User palette themes for DMG,
 //! LCD tint, AGB host border and colour correction are presentation.
 //! Hardware BGP/OBP/CRAM lookups remain in the PPU (\[1]\[2]\[8]).
 //!
@@ -741,10 +741,10 @@
 //!   countdown from CGB (\[1] display lines 2183–2208). U-2016.
 //!
 //! The rows describe source inspection at the pinned revisions.
-//! SameBoy decides reference behaviour where they disagree. Evidence
+//! `SameBoy` decides reference behaviour where they disagree. Evidence
 //! for shared behaviour is consensus when independent sources agree.
 //!
-//! | Topic | SameBoy \[1] | Gambatte \[3] | mGBA \[4] | ares \[5] |
+//! | Topic | `SameBoy` \[1] | Gambatte \[3] | mGBA \[4] | ares \[5] |
 //! |---|---|---|---|---|
 //! | Mode-3 OBJ time | Live FIFO phase, six-dot service and DMG mid-fetch abort | Phase-dependent first OBJ plus per-OBJ service, with tile batching | Mode-3 scheduler adds six dots per selected OBJ to its base | Visible path schedules 160 output dots plus 12 |
 //! | Window sampling | Live horizontal compare and retrigger, increments window row per trigger | Its dot path checks current WX and tile batching stops at the window boundary | Scanline drawing schedule derives mode-3 end before pixel updates | Latches WX and window enable at mode-3 entry |
@@ -756,7 +756,7 @@
 //!
 //! - U-2010 — Window comparator, restart collisions and overlong transfer termination.
 //! - U-2011 — Register strobe alignment and live LCDC/scroll data hazards.
-//! - U-2012 — Startup, STAT and late VBlank edge timing across revisions.
+//! - U-2012 — Startup, STAT and late `VBlank` edge timing across revisions.
 //! - U-2013 — DMG OAM read and combined corruption at row and CPU strobe boundaries.
 //! - U-2014 — OAM DMA startup, restart bus drive, HALT and arbitration by model.
 //! - U-2015 — KEY0/OPRI handover and CRAM compatibility access.
@@ -791,10 +791,10 @@
 //! 7. Joonas Javanainen, [Mooneye Test Suite](https://github.com/Gekkio/mooneye-test-suite/tree/31510e12eea6286d36eea060a6adde755e1067aa),
 //!    `acceptance/oam_dma_start.s:21–37`, `acceptance/oam_dma_restart.s:21–25,38–69`,
 //!    `acceptance/ppu/lcdon_timing-GS.s:21–34` (includes named hardware results).
-//! 8. TopEmu [M-GB plan](https://plans.paulo.dev/p/m-gb-game-boy-e-game-boy-color-356977c6),
+//! 8. `TopEmu` [M-GB plan](https://plans.paulo.dev/p/m-gb-game-boy-e-game-boy-color-356977c6),
 //!    decisions D1–D6, and issues #742, #755, #761 and #838.
-//! 9. TopEmu `crates/top-sm83/src/lib.rs:515–616`, SM83 bus events and cycle contract.
-//! 10. TopEmu media inventory `corpus/testroms/gb.sha1:150,156,4654,4719,4899–4912,5062–5068`
+//! 9. `TopEmu` `crates/top-sm83/src/lib.rs:515–616`, SM83 bus events and cycle contract.
+//! 10. `TopEmu` media inventory `corpus/testroms/gb.sha1:150,156,4654,4719,4899–4912,5062–5068`
 //!     at `c6937599426ce93e17dc3c64116220601f5ec503`.
 //! 11. Joonas Javanainen, [Game Boy Complete Technical Reference](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!     `chapter/console/clocks.typ:6–26` and `chapter/console/memory-buses.typ:3–15`.
@@ -980,9 +980,7 @@ impl GbPpu {
         obp: [u8; 2],
     ) -> Self {
         let lcd_on = (lcdc & LCDC_ENABLE) != 0;
-        let exposed_ly = if !lcd_on {
-            0
-        } else if line == 153 && dot >= 6 {
+        let exposed_ly = if !lcd_on || (line == 153 && dot >= 6) {
             0
         } else {
             line
@@ -1123,7 +1121,7 @@ impl GbPpu {
         }
     }
 
-    /// Current physical PPU mode (`0` HBlank/off, `1` VBlank, `2` OAM search, `3` Draw).
+    /// Current physical PPU mode (`0` HBlank/off, `1` `VBlank`, `2` OAM search, `3` Draw).
     #[must_use]
     pub const fn physical_mode(&self) -> u8 {
         self.physical_mode_for(self.line, self.dot)
@@ -1355,7 +1353,7 @@ impl GbPpu {
             && self.dot == self.mode3_end_dot + 3
     }
 
-    /// True while the PPU is in an eligible visible HBlank window for an immediate `FF55` HDMA block (R-PPU §9).
+    /// True while the PPU is in an eligible visible `HBlank` window for an immediate `FF55` HDMA block (R-PPU §9).
     #[must_use]
     pub const fn in_hdma_hblank(&self) -> bool {
         self.lcd_enabled()
@@ -1400,9 +1398,7 @@ impl GbPpu {
     /// Read `$FF6C` (`OPRI`): `$FE | latch` on colour silicon, `$FF` on DMG (R-PPU §7).
     #[must_use]
     pub const fn read_opri(&self) -> u8 {
-        if !self.model.is_color_family() {
-            0xff
-        } else if self.cgb.opri_reg {
+        if !self.model.is_color_family() || self.cgb.opri_reg {
             0xff
         } else {
             0xfe
@@ -1680,7 +1676,7 @@ impl GbPpu {
         self.win_line
     }
 
-    /// Whether a VBlank IRQ, STAT re-evaluation, or DMG STAT-write bug is pending.
+    /// Whether a `VBlank` IRQ, STAT re-evaluation, or DMG STAT-write bug is pending.
     #[inline]
     #[must_use]
     pub const fn has_pending_irq(&self) -> bool {
@@ -1693,11 +1689,12 @@ impl GbPpu {
     /// scanlines when safe.
     ///
     /// Preconditions: `self.lcd_enabled()`, no active OAM/VRAM DMA contention, and `count`
-    /// does not cross the `(144, 0)` VBlank frame cut (starting at `(144, 0)` is allowed).
+    /// does not cross the `(144, 0)` `VBlank` frame cut (starting at `(144, 0)` is allowed).
     /// Returns accumulated `(vblank_irq, stat_irq)` edges flushed per transition.
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "skip is bounded by remaining dots on the current 456-dot line"
+        clippy::too_many_lines,
+        reason = "skip is bounded by remaining dots; single state-machine loop avoids extra frame jumps"
     )]
     pub fn step_many_dots(
         &mut self,
@@ -1746,8 +1743,8 @@ impl GbPpu {
                     }
                     rem -= skip;
                     continue;
-                } else if !self.cgb.double_speed
-                    && !(self.line == 0 && self.first_line_after_enable())
+                } else if !(self.cgb.double_speed
+                    || (self.line == 0 && self.first_line_after_enable()))
                     && self.dot == 0
                     && rem >= 456
                     && (self.flags & FLAG_WY_COMPARE_PENDING) == 0
@@ -1841,7 +1838,8 @@ impl GbPpu {
 
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "fine is in 0..8 and bg tile row indices stay bounded"
+        clippy::too_many_lines,
+        reason = "fine is in 0..8 and clean BG renderer handles DMG, CGB native, and compat in one pass"
     )]
     fn render_clean_bg_scanline(
         &mut self,
@@ -2376,7 +2374,7 @@ impl GbPpu {
         let eligible = if self.cgb.double_speed {
             (self.dot & 3) == 1
         } else if self.model.is_color_family() {
-            (self.dot & 3) == 0
+            self.dot.trailing_zeros() >= 2
         } else {
             (self.dot & 3) == 3
         };
@@ -2661,7 +2659,7 @@ impl GbPpu {
         }
     }
 
-    /// Flush pending VBlank (`IF.0`) and `STAT` (`IF.1`) interrupt edges (ADR-0025 §3.2 step 3).
+    /// Flush pending `VBlank` (`IF.0`) and `STAT` (`IF.1`) interrupt edges (ADR-0025 §3.2 step 3).
     #[inline]
     pub const fn flush_irqs(&mut self) -> (bool, bool) {
         let vblank_irq = (self.flags & FLAG_PENDING_VBLANK_IRQ) != 0;
@@ -2820,7 +2818,7 @@ impl Stateful for GbPpu {
             return Err(StateError::InvalidScalar);
         }
         if s.lcd_enabled() {
-            if s.next_dot_at >= GbTimebase::HORIZON {
+            if s.next_dot_at == GbTimebase::HORIZON {
                 return Err(StateError::InvalidScalar);
             }
         } else if s.next_dot_at != u64::MAX

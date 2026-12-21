@@ -110,7 +110,7 @@ pub struct Tier2RtcImport<const N: usize> {
     pub warning: Option<RtcWarning>,
 }
 
-/// Read the canonical HuC3 suffix or the legacy 17-byte clock suffix.
+/// Read the canonical `HuC3` suffix or the legacy 17-byte clock suffix.
 #[must_use]
 pub fn decode_huc3_rtc(footer: &[u8], host_epoch: Option<u64>) -> Tier2RtcImport<256> {
     let parsed = match footer.len() {

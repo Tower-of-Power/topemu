@@ -86,6 +86,7 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) fn propose(&self, step: Step, seq: u32) -> Proposal {
         let r = self.registers;
@@ -159,6 +160,7 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) fn commit(
         &mut self,
@@ -239,6 +241,7 @@ impl Snapshot {
         (flow, Completion::None)
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     pub(crate) fn fetch(&mut self, data: u8) -> Flow {
         self.ir = data;
@@ -301,6 +304,7 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn immediate(&mut self, imm: Immediate, data: u8) -> Flow {
         self.registers.pc = self.registers.pc.wrapping_add(1);
@@ -356,12 +360,12 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
     #[inline(always)]
     fn idle(&mut self, action: Idle) -> Flow {
         let r = &mut self.registers;
         let pair = (self.ir >> 4) & 3;
         match action {
-            Idle::None => {}
             Idle::IncDecPair => {
                 let value = r.pair(pair);
                 r.set_pair(
@@ -384,7 +388,7 @@ impl Snapshot {
                 }
             }
             Idle::ReturnCheck if !r.condition(self.ir) => return Flow::End,
-            Idle::ReturnCheck => {}
+            Idle::None | Idle::ReturnCheck => {}
             Idle::AddSp => r.sp = r.sp_offset(self.byte),
             Idle::LoadHlSp => {
                 let value = r.sp_offset(self.byte);
