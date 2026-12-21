@@ -31,7 +31,6 @@ use core::num::NonZeroU64;
 use top_bus::av::{
     Aperture, FieldCut, FieldInfo, FrameSink, Parity, Span, VideoStandard, jag::JagSample,
 };
-use top_state::Pod;
 
 const WORDS: u16 = 720;
 const HC_HALF: u16 = 0x400;
@@ -57,7 +56,7 @@ pub struct Pass {
     pub start: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
 struct Beam {
     #[id(1)]
     hc: u16,
@@ -65,7 +64,7 @@ struct Beam {
     vc: u16,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
 struct Field {
     #[id(1)]
     index: u64,
@@ -85,7 +84,7 @@ struct Field {
     aligned: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
 struct Dot {
     #[id(1)]
     start: u64,
@@ -95,7 +94,7 @@ struct Dot {
     code: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, top_state::Pod)]
 pub struct Raster {
     #[id(1)]
     regs: [u16; 25],
@@ -417,9 +416,9 @@ impl Raster {
             let sample = if self.word.is_some() {
                 self.active_pixel(mode)
             } else {
-                let [g, r] = self.reg(0x2a).to_be_bytes();
-                let b = self.reg(0x2c).to_be_bytes()[1];
-                JagSample::Rgb([r, g, b])
+                let [green, red] = self.reg(0x2a).to_be_bytes();
+                let blue = self.reg(0x2c).to_be_bytes()[1];
+                JagSample::Rgb([red, green, blue])
             };
             self.active_code = sample.encode().0;
             self.clocks_left = ((mode >> 9) & 7).to_le_bytes()[0] + 1;
