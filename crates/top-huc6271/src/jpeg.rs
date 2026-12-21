@@ -87,7 +87,7 @@ impl Jpeg {
         byte: u8,
         base: &[[u8; 64]; 2],
         quant: &mut [[u8; 64]; 2],
-        mut emit: impl FnMut(Output),
+        mut emit: impl FnMut(&Output),
     ) {
         if self.complete() {
             return;
@@ -105,7 +105,7 @@ impl Jpeg {
         &mut self,
         base: &[[u8; 64]; 2],
         quant: &mut [[u8; 64]; 2],
-        emit: &mut impl FnMut(Output),
+        emit: &mut impl FnMut(&Output),
     ) -> bool {
         let component = usize::from(self.block.saturating_sub(3));
         match self.code {
@@ -146,7 +146,7 @@ impl Jpeg {
                     self.column = (self.column + (self.symbol >> 4) + 1).min(16);
                     self.predictor = [0; 3];
                     self.code = Code::Dc;
-                    emit(Output::Null {
+                    emit(&Output::Null {
                         start,
                         end: usize::from(self.column),
                     });
@@ -195,7 +195,7 @@ impl Jpeg {
         self.code = Code::Ac;
     }
 
-    fn advance_ac(&mut self, count: u8, emit: &mut impl FnMut(Output)) {
+    fn advance_ac(&mut self, count: u8, emit: &mut impl FnMut(&Output)) {
         self.zigzag += count;
         if usize::from(self.zigzag) >= ZIGZAG.len() {
             self.finish_block(emit);
@@ -204,8 +204,8 @@ impl Jpeg {
         }
     }
 
-    fn finish_block(&mut self, emit: &mut impl FnMut(Output)) {
-        emit(Output::Samples {
+    fn finish_block(&mut self, emit: &mut impl FnMut(&Output)) {
+        emit(&Output::Samples {
             column: usize::from(self.column),
             block: usize::from(self.block),
             samples: idct(&self.coefficients),

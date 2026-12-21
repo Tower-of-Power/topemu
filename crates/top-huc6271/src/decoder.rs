@@ -630,7 +630,7 @@ impl Decode {
         if let Some(data) = data {
             let null = self.null;
             self.jpeg.feed(data, base, quant, |output| {
-                write_jpeg(strips, block, null, output)
+                write_jpeg(strips, block, null, output);
             });
         }
         if self.remaining == 0 && !self.escaped {
@@ -656,8 +656,8 @@ impl Decode {
     }
 }
 
-fn write_jpeg(strips: &mut MemBlock, strip: usize, null: [u8; 3], output: Output) {
-    match output {
+fn write_jpeg(strips: &mut MemBlock, strip: usize, null: [u8; 3], output: &Output) {
+    match *output {
         Output::Null { start, end } => {
             for (plane, value) in null.into_iter().enumerate() {
                 for row in 0..STRIP_HEIGHT {
