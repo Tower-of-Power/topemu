@@ -86,7 +86,7 @@ pub enum GuestDiagnosticKind {
     /// A Game Boy CPU write to OAM while the PPU holds OAM in mode 2 or 3
     /// (ADR-0025 §3, #838).
     GbOamWriteInLockedMode = 18,
-    /// LCDC bit 7 cleared while the PPU is outside VBlank (ADR-0025 §4, #838).
+    /// LCDC bit 7 cleared while the PPU is outside `VBlank` (ADR-0025 §4, #838).
     GbLcdOffOutsideVblank = 19,
     /// A Game Boy CPU access collided with a bus owned by active DMA, per
     /// hardware model arbitration (ADR-0025 §3, #838).
@@ -124,7 +124,7 @@ pub enum GuestDiagnosticKind {
     /// Cartridge header checksum at `$014D` fails official boot ROM validation
     /// (ADR-0025 §6.1, #838).
     GbBadHeaderChecksum = 32,
-    /// A VRAM data-port write was inhibited outside force blank and VBlank.
+    /// A VRAM data-port write was inhibited outside force blank and `VBlank`.
     SnesVramBlocked = 33,
     /// A high-phase CGRAM write committed the pair at the PPU-selected address.
     SnesCgramRedirect = 34,
@@ -166,7 +166,7 @@ pub enum GuestDiagnosticKind {
     NesDmcControllerRead = 52,
     /// An unstable undocumented NMOS opcode fetched for execution.
     NesUnstableOpcode = 53,
-    /// A PPUCTRL write enables NMI while the VBlank flag is already set.
+    /// A PPUCTRL write enables NMI while the `VBlank` flag is already set.
     NesNmiEnabledInVblank = 54,
     /// An enabled MMC3 IRQ with the 8×8 sprite/background pattern tables reversed.
     NesMmc3InvertedPatternTables = 55,

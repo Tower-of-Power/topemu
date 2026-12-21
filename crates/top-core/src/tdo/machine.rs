@@ -6,8 +6,7 @@ use core::num::NonZeroU64;
 use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs, Arm60State};
 use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
-    Limit, Master, MasterId, Observer, ProbeEvent, Received, Rewind, SampleAt, Size, SourceId,
-    Timing,
+    Limit, Master, MasterId, Observer, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
@@ -23,7 +22,7 @@ use top_madam::{
     SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
     VdlRowCapture, read_sam_row_pixel,
 };
-use top_state::{MachineIdentity, Slot, Synced};
+use top_state::{MachineIdentity, Slot as StateSlot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
@@ -36,7 +35,7 @@ use super::{
     xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
 use crate::{
-    RunOutcome, System,
+    Rewind, RunOutcome, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
@@ -2246,7 +2245,7 @@ impl System<Tdo> {
         &mut self,
         exec: &mut X,
         target: Time,
-        recovery: &mut Slot<TdoMachine>,
+        recovery: &mut StateSlot<TdoMachine>,
         sink: &mut impl AudioSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where

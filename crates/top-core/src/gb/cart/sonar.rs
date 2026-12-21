@@ -394,7 +394,10 @@ impl SonarRegs {
     /// the active sample cursor and holding the last returned byte once exhausted.
     pub fn read_sample(&mut self) -> u8 {
         if self.active_cursor < self.active_len
-            && let Some(&byte) = self.active_profile.get(usize::from(self.active_cursor))
+            && let Some(&byte) = self
+                .active_profile
+                .as_slice()
+                .get(usize::from(self.active_cursor))
         {
             self.sample_latch = byte;
             self.active_cursor += 1;
@@ -407,6 +410,7 @@ impl SonarRegs {
     pub fn peek_sample(&self) -> u8 {
         if self.active_cursor < self.active_len {
             self.active_profile
+                .as_slice()
                 .get(usize::from(self.active_cursor))
                 .copied()
                 .unwrap_or(self.sample_latch)

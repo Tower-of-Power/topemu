@@ -403,7 +403,10 @@ impl Core1Snapshot {
         }
 
         let mut reader = body;
-        let magic: [u8; 4] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut magic = [0u8; 4];
+        magic
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
         if magic != CORE1_MAGIC {
             return Err(Core1SnapshotError::InvalidEnvelope);
         }
@@ -414,16 +417,28 @@ impl Core1Snapshot {
         if version != CORE1_VERSION {
             return Err(Core1SnapshotError::InvalidEnvelope);
         }
-        let [profile_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut profile_tag = 0u8;
+        profile_tag
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
         let profile =
             NesConsoleProfile::from_u8(profile_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
-        let [routing_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut routing_tag = 0u8;
+        routing_tag
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
         let expansion_routing = ExpansionAudioRouting::from_u8(routing_tag)
             .ok_or(Core1SnapshotError::InvalidEnvelope)?;
-        let [mixer_rev_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut mixer_rev_tag = 0u8;
+        mixer_rev_tag
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
         let mixer_revision =
             NesMixerRevision::from_u8(mixer_rev_tag).ok_or(Core1SnapshotError::InvalidEnvelope)?;
-        let [domain_tag] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut domain_tag = 0u8;
+        domain_tag
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
         if domain_tag != DomainId::Nes as u8 {
             return Err(Core1SnapshotError::InvalidState(StateError::InvalidScalar));
         }
@@ -431,7 +446,10 @@ impl Core1Snapshot {
         edge.get(&mut reader)
             .map_err(|_| Core1SnapshotError::Truncated)?;
         let cut = Time::nes(edge);
-        let payload_sha256: [u8; 32] = reader.get().map_err(|_| Core1SnapshotError::Truncated)?;
+        let mut payload_sha256 = [0u8; 32];
+        payload_sha256
+            .get(&mut reader)
+            .map_err(|_| Core1SnapshotError::Truncated)?;
 
         let mut scalars = seed_scalars(profile);
         read_core1_scalars(&mut scalars, &mut reader).map_err(Core1SnapshotError::InvalidState)?;

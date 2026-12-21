@@ -648,7 +648,8 @@ mod tests {
 
         let reopened = top_runtime::config::ConfigFile::open(path)
             .unwrap()
-            .settings;
+            .settings
+            .clone();
         assert_eq!(
             selected_profile(&reopened, game),
             TdoProfile::Fz10EuropeAnvil

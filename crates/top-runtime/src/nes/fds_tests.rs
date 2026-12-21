@@ -265,7 +265,7 @@ fn runtime_exposes_fds_tray_status_and_handles_eject_select_insert() {
         rt.send(tag, cmd).unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
-            for event in rt.events().drain() {
+            for event in rt.events().try_iter() {
                 if let Event::Command { tag: got, result } = event
                     && got == tag
                 {

@@ -1427,7 +1427,7 @@ pub fn millibel_delta_to_q12(delta_mb: i32) -> u32 {
     let base = POW2_FRAC_Q12[frac];
     if octaves >= 0 {
         let shift = u32::try_from(octaves.min(4)).unwrap_or(4);
-        base.saturating_shl(shift).min(32_768)
+        base.saturating_mul(1_u32 << shift).min(32_768)
     } else {
         let shift = u32::try_from((-octaves).min(15)).unwrap_or(15);
         base >> shift

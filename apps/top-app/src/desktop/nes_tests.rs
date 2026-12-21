@@ -7,6 +7,7 @@
 //! gate enforcement.
 
 use super::*;
+use crate::GameRuntime;
 use top_content::{Family, Source};
 use top_host_api::{HostEvent, HostEventKind, OptionSet};
 use top_runtime::nes::{NesBoardAmbiguity, NesBoardChoice};
@@ -69,7 +70,7 @@ fn nes_library_entry_and_console_region_badges() {
     wait_for("NES library scan", || app.library.poll());
     app.publish_library();
 
-    let listed: Vec<_> = app.library.listed().collect();
+    let listed = app.library.listed();
     assert_eq!(listed.len(), 4);
     for (_, entry) in &listed {
         assert_eq!(entry.family, Some(Family::Nes));
@@ -426,7 +427,7 @@ fn fds_library_entry_separates_fds_and_qd_from_nes_with_original_badge() {
     wait_for("FDS library scan", || app.library.poll());
     app.publish_library();
 
-    let listed: Vec<_> = app.library.listed().collect();
+    let listed = app.library.listed();
     assert_eq!(listed.len(), 4);
     let by_name = |name: &str| {
         listed

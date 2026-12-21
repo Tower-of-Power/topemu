@@ -107,7 +107,7 @@ fn build_full_field<'a>(
             Span {
                 raster: line,
                 start: tick,
-                period,
+                period: u64::from(period),
             },
             &row,
         );
@@ -147,7 +147,7 @@ fn build_vblank_cut_ntsc_field<'a>(
         Span {
             raster: 241,
             start: tick,
-            period,
+            period: u64::from(period),
         },
         &row[1..DOTS_PER_LINE],
     );
@@ -164,7 +164,7 @@ fn build_vblank_cut_ntsc_field<'a>(
             Span {
                 raster: line,
                 start: tick,
-                period,
+                period: u64::from(period),
             },
             &row[..len],
         );
@@ -189,7 +189,7 @@ fn build_vblank_cut_ntsc_field<'a>(
             Span {
                 raster: line,
                 start: tick,
-                period,
+                period: u64::from(period),
             },
             &row,
         );
@@ -201,7 +201,7 @@ fn build_vblank_cut_ntsc_field<'a>(
         Span {
             raster: 241,
             start: tick,
-            period,
+            period: u64::from(period),
         },
         &[BLANK_CODE],
     );

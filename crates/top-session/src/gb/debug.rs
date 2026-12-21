@@ -511,7 +511,7 @@ impl GbSession {
                     field_finalized: true,
                 });
             }
-            if !stops.is_empty() || self.cut() >= target {
+            if !stops.is_empty() || self.cut().edge >= target.edge {
                 return RunOutcome::Stopped(StopReason {
                     cut: self.cut(),
                     stops,
@@ -589,7 +589,7 @@ impl GbSession {
                     field_finalized: finalized,
                 }));
             }
-            if self.cut() >= horizon {
+            if self.cut().edge >= horizon.edge {
                 return Ok(None);
             }
         }

@@ -573,12 +573,15 @@ impl DmaArbiter {
     /// fire immediately in sorted order. Zero allocations; skips immediately in one branch
     /// when no requester is attached.
     pub fn dispatch_scripted_events(&mut self, m2_cycle: u64, is_put: bool) {
-        let Some(requester) = &self.scripted_dmc else {
+        if self.scripted_dmc.is_none() {
             return;
-        };
-        let events = &requester.events;
-        let mut cursor = usize::try_from(self.state.script_cursor).unwrap_or(events.len());
-        while let Some(&event) = events.get(cursor) {
+        }
+        let mut cursor = usize::try_from(self.state.script_cursor).unwrap_or(usize::MAX);
+        while let Some(event) = self
+            .scripted_dmc
+            .as_ref()
+            .and_then(|requester| requester.events.get(cursor).copied())
+        {
             if event.m2_cycle > m2_cycle {
                 break;
             }

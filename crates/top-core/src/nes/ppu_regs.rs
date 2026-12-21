@@ -84,6 +84,7 @@ impl PpuRegs {
 
     /// Execute one standalone PPU dot without an external cartridge board
     /// (for direct register/timing tests).
+    #[cfg(test)]
     pub fn tick_dot(&mut self, timing: NesTimingProfile) -> DotEvent {
         let rev = PpuRevision::from_timing(timing);
         let mut bus = LocalRamPpuBus {
@@ -95,6 +96,7 @@ impl PpuRegs {
     }
 
     /// Advance the PPU by one dot on the live board without capturing video output.
+    #[cfg(test)]
     pub(crate) fn tick_dot_on_bus(
         &mut self,
         timing: NesTimingProfile,
@@ -311,12 +313,14 @@ impl<B: NesBoardTrait> PpuBus for BoardPpuBus<'_, B> {
     }
 }
 
+#[cfg(test)]
 struct LocalRamPpuBus<'a> {
     ciram: &'a mut MemBlock,
     oam: &'a mut MemBlock,
     palette: &'a mut MemBlock,
 }
 
+#[cfg(test)]
 impl PpuBus for LocalRamPpuBus<'_> {
     fn observe_addr(&mut self, _addr14: u16) {}
 

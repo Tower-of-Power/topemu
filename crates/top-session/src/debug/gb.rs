@@ -129,7 +129,7 @@ impl GbBankedRule {
 
     /// Execution breakpoint qualified by bank (`BB:AAAA`).
     #[must_use]
-    pub const fn exec_banked(bank: u16, pc: u16) -> Self {
+    pub fn exec_banked(bank: u16, pc: u16) -> Self {
         Self {
             bank: Some(bank),
             ..Self::exec_at(pc)
@@ -254,7 +254,7 @@ enum StepDescriptor {
 }
 
 impl StepDescriptor {
-    const fn to_step_unit(self) -> StepUnit {
+    fn to_step_unit(self) -> StepUnit {
         match self {
             Self::Host(unit) => unit,
             Self::NextInterrupt => StepUnit::Instruction { master: SM83 },
@@ -450,7 +450,7 @@ impl GbDebugger {
     }
 
     #[must_use]
-    pub(crate) const fn armed(&self) -> bool {
+    pub(crate) fn armed(&self) -> bool {
         self.observer.is_active() || !self.rules.is_empty() || self.step.is_some()
     }
 
@@ -1449,7 +1449,7 @@ impl GbDebugger {
 // Helpers: validation, projection, inspection, and mutation utilities
 // ---------------------------------------------------------------------------
 
-const fn check_sm83(master: SourceId) -> Result<(), DebugError> {
+fn check_sm83(master: SourceId) -> Result<(), DebugError> {
     if master == SM83 {
         Ok(())
     } else {

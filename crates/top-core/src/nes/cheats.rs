@@ -378,7 +378,8 @@ mod tests {
             0x11
         );
 
-        let _ = system.run_until(&mut Play, Time::nes(80 * 24));
+        let mut slot = system.slot();
+        let _ = system.run_until(&mut Play, Time::nes(80 * 24), &mut slot);
         assert_eq!(system.peek_cpu(0x0010), 0xaa);
         assert_eq!(system.peek_cpu(0x0011), 0xbb);
         assert_eq!(system.peek_cpu(0x0012), 0x33);
@@ -390,7 +391,7 @@ mod tests {
         // Clearing cheats restores original reads on reset.
         system.set_cheats(&Patches::new());
         system.nes_reset();
-        let _ = system.run_until(&mut Play, Time::nes(160 * 24));
+        let _ = system.run_until(&mut Play, Time::nes(160 * 24), &mut slot);
         assert_eq!(system.peek_cpu(0x0010), 0x11);
         assert_eq!(system.peek_cpu(0x0011), 0x22);
         assert_eq!(system.peek_cpu(0x0012), 0x33);
@@ -419,7 +420,8 @@ mod tests {
         ]);
         system.set_cheats(&patches);
 
-        let _ = system.run_until(&mut Play, Time::nes(120 * 24));
+        let mut slot = system.slot();
+        let _ = system.run_until(&mut Play, Time::nes(120 * 24), &mut slot);
         // Bank 1 visible byte at $8100 is $41 -> matches compare -> patched to $EE.
         assert_eq!(system.peek_cpu(0x0020), 0xee);
         // Bank 2 visible byte at $8100 is $42 -> compare mismatch -> real $42 read.
@@ -557,7 +559,8 @@ mod tests {
             // Game Genie + WRAM cheats continue to work without touching battery RAM.
             system.set_cheats(&combined);
             assert!(system.apply_cheat_ram(&combined));
-            let _ = system.run_until(&mut Play, Time::nes(80 * 24));
+            let mut slot = system.slot();
+            let _ = system.run_until(&mut Play, Time::nes(80 * 24), &mut slot);
             assert_eq!(system.peek_cpu(0x0010), 0xbb);
             assert_eq!(system.peek_cpu(0x0020), 0xaa);
             assert_eq!(system.peek_cpu(0xe100), 0x44);

@@ -293,6 +293,8 @@ impl NesConfig {
     /// Validate configuration invariants before power-on.
     #[must_use]
     pub const fn valid(self) -> bool {
-        u64::from(self.initial_ppu_alignment) < self.profile.timebase().ppu_dot_ticks()
+        #[allow(clippy::cast_lossless)]
+        let alignment = self.initial_ppu_alignment as u64;
+        alignment < self.profile.timebase().ppu_dot_ticks()
     }
 }

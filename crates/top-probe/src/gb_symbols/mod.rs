@@ -220,7 +220,7 @@ impl GbSymbols {
 
     /// Iterate in bank/address order, then by import order for aliases.
     pub fn entries(&self) -> impl Iterator<Item = SymbolEntry<'_>> {
-        self.labels.iter().flat_map(|(&address, names)| {
+        self.labels.iter().flat_map(move |(&address, names)| {
             names.iter().map(move |(name, origin)| SymbolEntry {
                 address,
                 name,

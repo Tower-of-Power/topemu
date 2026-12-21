@@ -1361,6 +1361,7 @@ impl NesBoardTrait for FdsBoard {
             0xe000..=0xffff => self
                 .bios
                 .bytes()
+                .as_slice()
                 .get(usize::from(addr & 0x1fff))
                 .copied()
                 .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven),
@@ -1419,7 +1420,7 @@ impl NesBoardTrait for FdsBoard {
     }
 
     fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
-        self.bios.bytes().get(offset).copied()
+        self.bios.bytes().as_slice().get(offset).copied()
     }
 
     fn prg_rom_offset(&self, addr: u16) -> Option<usize> {

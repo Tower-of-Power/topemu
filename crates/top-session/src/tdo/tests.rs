@@ -7,11 +7,12 @@ use core::{
 use top_cheats::{Patch, Patches, Support};
 use top_core::{
     CdMedia, CdSector, CdTrack,
-    tdo::{PREGAP_FRAMES, ROM_LEN, TdoProfile},
+    tdo::{PREGAP_FRAMES, ROM_LEN, TdoController, TdoProfile},
 };
 use top_host_api::{AudioSink, Effect, EffectSink, PcmBatch};
 
 use super::*;
+use crate::WriteAck;
 
 const SRAM_BYTE: usize = 0x100;
 const TEST_VALUE: u8 = 0x5a;

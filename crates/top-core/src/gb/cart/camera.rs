@@ -265,7 +265,7 @@ impl CameraRegs {
     /// Inspect raw camera register `$00..=$35` (for diagnostics and tests).
     #[must_use]
     pub fn cam_reg(&self, index: usize) -> Option<u8> {
-        self.cam_regs.get(index).copied()
+        self.cam_regs.as_slice().get(index).copied()
     }
 
     /// Decode and latch a mapper control write in `$0000–$5FFF`.

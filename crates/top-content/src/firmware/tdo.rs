@@ -2233,7 +2233,9 @@ mod tests {
         for model in TdoModel::ALL {
             for role in TdoRole::ALL {
                 assert!(
-                    accepted_stock(model, role).iter().all(TdoEntry::is_stock),
+                    accepted_stock(model, role)
+                        .iter()
+                        .all(|entry| entry.is_stock()),
                     "{model:?} {role:?}"
                 );
             }

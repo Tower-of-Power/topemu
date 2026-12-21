@@ -847,9 +847,9 @@ impl Watchdog {
 #[cfg(test)]
 mod tests {
     use super::{
-        DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, PRESETS, SHADER_KEY,
-        ShaderLayer, ShaderSetting, Watchdog, chosen, global_shader, is_shader_key, resolve_shader,
-        scope_shader_changes, settings_global_view, shader_key,
+        DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, GB_SHADER_CONTEXT, PRESETS,
+        SHADER_KEY, ShaderLayer, ShaderSetting, Watchdog, chosen, global_shader, is_shader_key,
+        resolve_shader, scope_shader_changes, settings_global_view, shader_key,
     };
     use std::{borrow::Cow, time::Duration};
     use top_host_api::{EnhancementClass, OptionSet};

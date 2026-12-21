@@ -1319,7 +1319,7 @@ impl DesktopAchievements {
             .and_then(|name| name.to_str());
         let content_identity = if let Some(bytes) = rom_bytes {
             ContentIdentity::from_resolved_bytes(path_hint.unwrap_or("content"), bytes, false)
-        } else if let Some(path) = rom_path {
+        } else if let Some(_path) = rom_path {
             ContentIdentity {
                 label: path_hint.unwrap_or("disc").to_owned(),
                 sha256: None,

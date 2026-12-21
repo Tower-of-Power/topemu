@@ -2196,7 +2196,7 @@ impl GbBoardState {
             GbProfile::Cgb0 | GbProfile::CgbA | GbProfile::CgbB | GbProfile::CgbC => {
                 let masked = low & !0x18;
                 let idx = usize::from(((masked.saturating_sub(0xa0)) >> 5) * 8 + (masked & 7));
-                self.extra_oam.get(idx).copied().unwrap_or(0x00)
+                self.extra_oam.as_slice().get(idx).copied().unwrap_or(0x00)
             }
             GbProfile::CgbD => {
                 let idx = if low < 0xc0 {
@@ -2204,7 +2204,7 @@ impl GbBoardState {
                 } else {
                     32 + usize::from(low & 0x0f)
                 };
-                self.extra_oam.get(idx).copied().unwrap_or(0x00)
+                self.extra_oam.as_slice().get(idx).copied().unwrap_or(0x00)
             }
             GbProfile::CgbE | GbProfile::Agb => {
                 let hi = low & 0xf0;

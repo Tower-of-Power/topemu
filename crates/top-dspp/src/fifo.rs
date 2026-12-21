@@ -198,31 +198,53 @@ impl Dspp {
     /// Reads count and sticky flags for an EI channel without popping.
     #[must_use]
     pub fn peek_ei_status(&self, channel: usize) -> Option<u16> {
-        self.state.ei_fifo.get(channel).map(InputFifo::status)
+        self.state
+            .ei_fifo
+            .as_slice()
+            .get(channel)
+            .map(InputFifo::status)
     }
 
     /// Reads count and sticky flags for an EO channel without popping.
     #[must_use]
     pub fn peek_eo_status(&self, channel: usize) -> Option<u16> {
-        self.state.eo_fifo.get(channel).map(OutputFifo::status)
+        self.state
+            .eo_fifo
+            .as_slice()
+            .get(channel)
+            .map(OutputFifo::status)
     }
 
     /// Reads the sample currently presented to the DSPP, even on an empty EI queue.
     #[must_use]
     pub fn peek_ei_head(&self, channel: usize) -> Option<u16> {
-        self.state.ei_fifo.get(channel).map(|fifo| fifo.presented)
+        self.state
+            .ei_fifo
+            .as_slice()
+            .get(channel)
+            .map(|fifo| fifo.presented)
     }
 
     /// Reads a queued EI sample by age, before presentation through the EI latch.
     #[must_use]
     pub fn peek_ei_sample(&self, channel: usize, offset: u8) -> Option<u16> {
-        self.state.ei_fifo.get(channel)?.queue.peek(offset)
+        self.state
+            .ei_fifo
+            .as_slice()
+            .get(channel)?
+            .queue
+            .peek(offset)
     }
 
     /// Reads a queued EO sample by age without popping it.
     #[must_use]
     pub fn peek_eo_sample(&self, channel: usize, offset: u8) -> Option<u16> {
-        self.state.eo_fifo.get(channel)?.queue.peek(offset)
+        self.state
+            .eo_fifo
+            .as_slice()
+            .get(channel)?
+            .queue
+            .peek(offset)
     }
 
     /// Sticky EI underflow and EO overflow bits in CLIO `BADBITS` positions.

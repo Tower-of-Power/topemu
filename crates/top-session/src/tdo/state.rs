@@ -343,7 +343,7 @@ struct Header {
 
 fn decode_image(form: u8, bytes: &[u8]) -> Result<(Header, &[u8]), StateError> {
     let mut body = checked_body(bytes, STATE_MAGIC)?;
-    let [wire_form, flags] = body.get().map_err(positional_error)?;
+    let [wire_form, flags] = Get::get(&mut body).map_err(positional_error)?;
     if wire_form != form {
         return Err(StateError::Incompatible);
     }

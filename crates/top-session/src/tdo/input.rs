@@ -351,7 +351,7 @@ pub(super) fn encode_entry(entry: TdoMovieEntry, output: &mut Vec<u8>) {
 
 pub(super) fn decode_entry(mut bytes: &[u8]) -> Result<TdoMovieEntry, StateError> {
     let edge = take(&mut bytes)?;
-    let [tag, slot] = bytes.get().map_err(crate::state::positional_error)?;
+    let [tag, slot] = Get::get(&mut bytes).map_err(crate::state::positional_error)?;
     let input = match (tag, slot) {
         (7, 0) => TdoInput::OpenTray,
         (8, 0) => TdoInput::CloseTray,
