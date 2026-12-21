@@ -165,6 +165,7 @@ mod mapper;
 mod meganet;
 pub mod megasd;
 mod megasd_v3;
+pub mod microwire;
 pub mod neogeo;
 pub mod nes;
 pub mod ngp;
@@ -547,6 +548,18 @@ pub struct Cartridge {
     cheats: top_cheats::Patches,
 }
 
+/// Durable backup memory a flash cartridge carries beside its save device.
+const fn backup_len(mapper: Mapper) -> usize {
+    match mapper {
+        Mapper::EverDriveV2 => 0x8000,
+        Mapper::EverDriveX | Mapper::EverDriveCdRam256 => 0x4_0000,
+        Mapper::EverDrivePro => 0x80000,
+        Mapper::MegaSdSsf2 => 0x4000,
+        Mapper::EverDriveCdRam128 => 0x2_0000,
+        _ => 0,
+    }
+}
+
 impl Cartridge {
     /// Builds a cartridge from normalized bytes and verified wiring. The
     /// caller supplies an instance path and incorporates image and board
@@ -620,14 +633,7 @@ impl Cartridge {
                 MemBlock::media_backed(id(1), base.into_boxed_slice())
             })
         };
-        let backup_len = match board.mapper {
-            Mapper::EverDriveV2 => 0x8000,
-            Mapper::EverDriveX | Mapper::EverDriveCdRam256 => 0x4_0000,
-            Mapper::EverDrivePro => 0x80000,
-            Mapper::MegaSdSsf2 => 0x4000,
-            Mapper::EverDriveCdRam128 => 0x2_0000,
-            _ => 0,
-        };
+        let backup_len = backup_len(board.mapper);
         let backup = (backup_len != 0).then(|| MemBlock::new(id(3), MemClass::Durable, backup_len));
         let transport = (board.md_plus
             || matches!(

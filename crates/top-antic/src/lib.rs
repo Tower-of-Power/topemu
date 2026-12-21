@@ -553,7 +553,7 @@
 //! | c109, VSCROL late compare | c108 affects height | c109 misses height | c110 misses height |
 //! | c6 or c7, operand bit 5 or slot address sampled | write visible to slot | old state for slot | slot already over |
 //! | c0, missile enable 1→0 | prev c113 retains one read | read already decided | no retroactive cancellation |
-//! | c0, missile enable 0→1 | prev c113 starts read in Altirra | no c0 read | no c0 read |
+//! | c0, missile enable 0→1 | prev c113 write visible to normal c0 sample | no c0 read | no c0 read |
 //! | c2–5, each player enable/address | preceding write visible to slot | old state for slot | slot already over |
 //! | c25, old narrow unscrolled start | c24 still movable | c25 latches old start | c26 preserves old start |
 //! | c97, old normal unscrolled virtual stop | c96 still movable | c97 latches old stop | c98 preserves old stop |
@@ -565,7 +565,8 @@
 //! | c111, VCOUNT (odd line) | old value | increment visible | new value or wrap on final line |
 //!
 //! For the missile disable case, a c112 clear also suppresses the c0
-//! read. Only the c113 falling edge gets the extra real slot. For a
+//! read. The c113 falling edge uses a carry flag for one extra real slot.
+//! A rising edge reaches the normal c0 enable sample. For a
 //! glyph fetch at t, CHBASE writes at t−3, t−2 and t−1 give new, new and
 //! old base respectively. For a CPU write proposed at real DMA or
 //! refresh slot t, t−1 affects t if it meets the named latch. At t the

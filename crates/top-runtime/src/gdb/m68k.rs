@@ -9,20 +9,37 @@
 //! the stub then encodes `pc` as `xxxxxxxx`, the standard RSP encoding for
 //! an unavailable register, instead of fabricating a value.
 
-use std::ops::RangeInclusive;
+use std::{io, net::SocketAddr, ops::RangeInclusive};
 
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugError, Register, RegisterPoke, Rule,
     RuleAction, RuleSelector, SourceId,
 };
-use top_session::{M68K, M68K_SPACE};
+use top_session::{DebugSession, M68K, M68K_SPACE};
 
-use super::target::{self, ByteOrder, GdbArch, GdbRegister, register_value};
+use super::{
+    GdbServer,
+    target::{self, ByteOrder, GdbArch, GdbRegister, register_value},
+};
 
 pub use super::target::{memory_map_read, memory_map_xml};
 
-/// The default descriptor for Mega Drive and Neo Geo family sessions.
-pub struct M68k;
+/// The 68000 wire architecture bound to one probe CPU and address space.
+pub struct M68k {
+    master: SourceId,
+    space: AddressSpace,
+}
+
+impl M68k {
+    /// Bind the 68000 codec to this CPU's register and memory context.
+    #[must_use]
+    pub const fn new(master: SourceId, space: AddressSpace) -> Self {
+        Self { master, space }
+    }
+}
+
+/// The context shared by the existing Mega Drive and Neo Geo GDB targets.
+pub const DEFAULT_M68K: M68k = M68k::new(M68K, M68K_SPACE);
 
 /// The number of registers in the 68000 GDB register list.
 pub const REGISTER_COUNT: usize = 18;
@@ -102,11 +119,11 @@ pub const TARGET_XML: &str = concat!(
 
 impl GdbArch for M68k {
     fn master(&self) -> SourceId {
-        M68K
+        self.master
     }
 
     fn memory_space(&self) -> AddressSpace {
-        M68K_SPACE
+        self.space
     }
 
     fn max_address(&self) -> u32 {
@@ -164,7 +181,7 @@ impl GdbArch for M68k {
                 let name = REGISTERS.get(index)?.name;
                 let force = index == SP_INDEX && sr_swapped;
                 (force || register_value(current, name) != Some(value)).then_some(RegisterPoke {
-                    master: M68K,
+                    master: self.master,
                     name,
                     value,
                 })
@@ -177,7 +194,7 @@ impl GdbArch for M68k {
             return Err(DebugError::InvalidTarget);
         }
         Ok(Rule {
-            source: M68K,
+            source: self.master,
             selector: RuleSelector::Instruction { pc: address },
         })
     }
@@ -188,9 +205,9 @@ impl GdbArch for M68k {
         addresses: RangeInclusive<u32>,
     ) -> Result<Rule, DebugError> {
         Ok(Rule {
-            source: M68K,
+            source: self.master,
             selector: RuleSelector::Access {
-                space: AccessSpace::Architectural(M68K_SPACE),
+                space: AccessSpace::Architectural(self.space),
                 addresses: u64::from(*addresses.start())..=u64::from(*addresses.end()),
                 kind,
                 lanes: 3,
@@ -206,7 +223,7 @@ impl GdbArch for M68k {
 /// Encode every register for the `g` packet, using `xxxxxxxx` when unavailable.
 #[must_use]
 pub fn format_registers(registers: &[Register]) -> String {
-    target::format_registers(&M68k, registers)
+    target::format_registers(&DEFAULT_M68K, registers)
 }
 
 /// Encode one register for the `p` packet, or `xxxxxxxx` when unavailable.
@@ -223,5 +240,18 @@ pub fn format_register(registers: &[Register], index: usize) -> Option<String> {
 /// Serve an RSP feature read for the 68000 `target.xml` document.
 #[must_use]
 pub fn features_read(packet: &str) -> String {
-    target::features_read(&M68k, packet)
+    target::features_read(&DEFAULT_M68K, packet)
+}
+
+impl GdbServer {
+    /// Bind `addr`, wrap `system` in a [`DebugSession`] and serve one
+    /// client session.
+    ///
+    /// # Errors
+    /// Propagates bind, accept and stream errors. See [`GdbServer::bind`].
+    pub fn serve_md(addr: SocketAddr, system: top_core::System<top_core::Md>) -> io::Result<()> {
+        let server = Self::bind(addr)?;
+        let mut session = DebugSession::new(system);
+        server.serve(&mut session)
+    }
 }

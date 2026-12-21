@@ -18,7 +18,7 @@ use top_host_api::{
 use top_session::{DebugSession, NeoGeoSession, NeoMapAccess, NgcdSession};
 
 use super::{
-    m68k::M68k,
+    m68k::DEFAULT_M68K,
     protocol::{hex_decode_exact, hex_encode, read_chunk},
 };
 
@@ -170,6 +170,14 @@ pub trait GdbArch {
     ) -> Result<Rule, DebugError>;
 }
 
+pub(super) fn thread_arch(target: &dyn GdbTarget, thread: usize) -> Option<&'static dyn GdbArch> {
+    match thread {
+        0 => None,
+        1 => Some(target.arch()),
+        _ => target.additional_cpus().get(thread - 2).copied(),
+    }
+}
+
 pub(super) fn register_value(registers: &[Register], name: &str) -> Option<u64> {
     registers
         .iter()
@@ -222,7 +230,16 @@ pub trait GdbTarget: Probe {
     /// The architecture exposed by this session. Existing Mega Drive and Neo
     /// Geo sessions use the 68000 descriptor.
     fn arch(&self) -> &'static dyn GdbArch {
-        &M68k
+        &DEFAULT_M68K
+    }
+
+    /// Additional CPUs exposed as threads 2 onward in the order of this slice.
+    /// Keep the slice stable throughout an attachment and give each CPU a
+    /// distinct probe source. GDB uses one register layout and byte order per
+    /// attachment, so expose CPUs with different wire layouts on separate
+    /// attachments, each using its own primary descriptor.
+    fn additional_cpus(&self) -> &'static [&'static dyn GdbArch] {
+        &[]
     }
 
     /// Whether this target can attach or process any GDB command.
@@ -241,6 +258,8 @@ pub trait GdbTarget: Probe {
     /// The windows of the target address space where a read answers storage, in
     /// ascending order. Empty when the target does not describe its map, in
     /// which case the stub does not offer `qXfer:memory-map:read`.
+    /// GDB caches this map for the entire attachment. Return an empty map if
+    /// exposed CPUs have different maps.
     fn memory_map(&self) -> Vec<MemoryRegion> {
         Vec::new()
     }
