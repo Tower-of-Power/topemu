@@ -412,6 +412,35 @@ impl Vrc6State {
         i16::from(self.audio_code()) * VRC6_STEP_Q15
     }
 
+    /// Apply a canonical `VRC6a` audio register write (`$9000–$9003`, `$A000–$A002`,
+    /// `$B000–$B002`). Returns `true` when `reg` matched an audio register.
+    pub fn write_audio_reg(&mut self, reg: u16, value: u8) -> bool {
+        match reg {
+            0x9000 => self.pulses[0].write_control(value),
+            0x9001 => self.pulses[0].write_period_low(value),
+            0x9002 => self.pulses[0].write_period_high(value),
+            0x9003 => self.audio_scaling = value & AUDIO_SCALING_MASK,
+            0xa000 => self.pulses[1].write_control(value),
+            0xa001 => self.pulses[1].write_period_low(value),
+            0xa002 => self.pulses[1].write_period_high(value),
+            0xb000 => self.saw.write_rate(value),
+            0xb001 => self.saw.write_period_low(value),
+            0xb002 => self.saw.write_period_high(value),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Advance the `VRC6` pulse and sawtooth dividers by one CPU `M2` cycle.
+    pub fn tick_audio(&mut self) {
+        if self.audio_scaling & AUDIO_HALT == 0 {
+            let shift = self.period_shift();
+            self.pulses[0].tick(shift);
+            self.pulses[1].tick(shift);
+            self.saw.tick(shift);
+        }
+    }
+
     pub(super) const fn valid_shape(&self) -> bool {
         self.prg_bank_16k <= 0x0f
             && self.prg_bank_8k <= 0x1f
@@ -704,48 +733,11 @@ impl Vrc6Board {
     }
 
     fn write_register(&mut self, reg: u16, value: u8) -> Option<AudioStrobe> {
+        if self.state.write_audio_reg(reg, value) {
+            return self.audio_write_strobe(reg, value);
+        }
         match reg {
             0x8000..=0x8003 => self.state.prg_bank_16k = value & 0x0f,
-            0x9000 => {
-                self.state.pulses[0].write_control(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0x9001 => {
-                self.state.pulses[0].write_period_low(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0x9002 => {
-                self.state.pulses[0].write_period_high(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0x9003 => {
-                self.state.audio_scaling = value & AUDIO_SCALING_MASK;
-                return self.audio_write_strobe(reg, value);
-            }
-            0xa000 => {
-                self.state.pulses[1].write_control(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0xa001 => {
-                self.state.pulses[1].write_period_low(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0xa002 => {
-                self.state.pulses[1].write_period_high(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0xb000 => {
-                self.state.saw.write_rate(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0xb001 => {
-                self.state.saw.write_period_low(value);
-                return self.audio_write_strobe(reg, value);
-            }
-            0xb002 => {
-                self.state.saw.write_period_high(value);
-                return self.audio_write_strobe(reg, value);
-            }
             0xb003 => self.state.ppu_mode = value & PPU_MODE_MASK,
             0xc000..=0xc003 => self.state.prg_bank_8k = value & 0x1f,
             0xd000..=0xd003 => self.state.chr_banks[usize::from(reg & 3)] = value,
@@ -845,12 +837,7 @@ impl NesBoardTrait for Vrc6Board {
 
     fn tick_m2(&mut self, m2_cycle: u64) {
         self.tick_irq();
-        if self.state.audio_scaling & AUDIO_HALT == 0 {
-            let shift = self.state.period_shift();
-            self.state.pulses[0].tick(shift);
-            self.state.pulses[1].tick(shift);
-            self.state.saw.tick(shift);
-        }
+        self.state.tick_audio();
         if self.config.expansion_audio {
             self.pending_audio = Some(AudioStrobe::TickM2 { m2_cycle });
         }

@@ -216,7 +216,16 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
                 crate::launch::snes::describe_board_short(source, &bytes)
             }
         }
-        Family::Nes => crate::launch::nes::describe_board_short(config, key, &bytes),
+        Family::Nes => {
+            if crate::library::is_nsf_path(source.game_path()) {
+                Some(
+                    top_runtime::nes_nsf::NsfFile::parse(&bytes)
+                        .map_or_else(|_| "NSF".into(), |file| file.metadata().board_summary()),
+                )
+            } else {
+                crate::launch::nes::describe_board_short(config, key, &bytes)
+            }
+        }
         Family::Fds => crate::launch::nes::describe_fds_board_short(&bytes),
         _ => Some(
             crate::launch::sms_settings(family, config, key, &bytes)

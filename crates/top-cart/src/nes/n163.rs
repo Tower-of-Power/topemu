@@ -242,6 +242,97 @@ impl N163State {
             && self.audio_timer < AUDIO_SLOT_CYCLES
             && (MIN_DAC..=MAX_DAC).contains(&self.held_dac)
     }
+
+    fn advance_sound_cursor(&mut self) {
+        if self.sound_auto_inc {
+            self.sound_addr = self.sound_addr.wrapping_add(1) & SOUND_ADDR_MASK;
+        }
+    }
+
+    /// Read `$4800` internal sound RAM data port and auto-increment the cursor if enabled.
+    pub fn read_sound_data(&mut self) -> u8 {
+        let byte = self.sound_ram[usize::from(self.sound_addr)];
+        self.advance_sound_cursor();
+        byte
+    }
+
+    /// Write `$4800` internal sound RAM data port and auto-increment the cursor if enabled.
+    pub fn write_sound_data(&mut self, value: u8) {
+        self.sound_ram[usize::from(self.sound_addr)] = value;
+        self.advance_sound_cursor();
+    }
+
+    /// Write `$F800` sound RAM address (`D6:0`) and auto-increment (`D7`) latch.
+    pub fn write_sound_addr(&mut self, value: u8) {
+        self.sound_addr = value & SOUND_ADDR_MASK;
+        self.sound_auto_inc = (value & 0x80) != 0;
+    }
+
+    /// Advance the time-multiplexed Namco 163 wavetable synthesizer by one CPU `M2` cycle.
+    pub fn tick_audio(&mut self) {
+        if !self.sound_disable {
+            self.audio_timer += 1;
+            if self.audio_timer >= AUDIO_SLOT_CYCLES {
+                self.audio_timer = 0;
+                self.step_audio_channel();
+            }
+        }
+    }
+
+    /// Current signed Q15 Namco 163 expansion-audio sample for `level`.
+    #[must_use]
+    pub const fn audio_sample(&self, level: N163AudioLevel) -> i16 {
+        if self.sound_disable {
+            0
+        } else {
+            self.held_dac * level.gain()
+        }
+    }
+
+    fn step_audio_channel(&mut self) {
+        let channel = usize::from(self.audio_channel & 7);
+        let base = 0x40 + channel * 8;
+        let ram = &mut self.sound_ram;
+
+        let freq_lo = u32::from(ram[base]);
+        let freq_mid = u32::from(ram[base + 2]);
+        let reg4 = ram[base + 4];
+        let freq_hi = u32::from(reg4 & 0x03);
+        let freq = freq_lo | (freq_mid << 8) | (freq_hi << 16);
+
+        let phase_lo = u32::from(ram[base + 1]);
+        let phase_mid = u32::from(ram[base + 3]);
+        let phase_hi = u32::from(ram[base + 5]);
+        let phase = phase_lo | (phase_mid << 8) | (phase_hi << 16);
+
+        let wave_len = 256u32 - u32::from(reg4 & 0xfc);
+        let period = wave_len << 16;
+        let next_phase = (phase + freq) % period;
+        let [low, mid, high, _] = next_phase.to_le_bytes();
+        ram[base + 1] = low;
+        ram[base + 3] = mid;
+        ram[base + 5] = high;
+
+        let start_nibble = ram[base + 6];
+        let nibble_index = start_nibble.wrapping_add(high);
+        let packed = ram[usize::from(nibble_index >> 1)];
+        let nibble = if (nibble_index & 1) == 0 {
+            packed & 0x0f
+        } else {
+            packed >> 4
+        };
+        let volume = i16::from(ram[base + 7] & 0x0f);
+        self.held_dac = (i16::from(nibble) - 8) * volume;
+
+        let extra_channels = (ram[0x7f] >> 4) & 0x07;
+        let min_channel = 7 - extra_channels;
+        let current = self.audio_channel & 7;
+        self.audio_channel = if current <= min_channel {
+            7
+        } else {
+            current - 1
+        };
+    }
 }
 
 const fn cold_nt_banks(mirroring: Mirroring) -> [u8; 4] {
@@ -481,16 +572,6 @@ impl N163Board {
         (self.state.wram_protect & (1u8 << region)) == 0
     }
 
-    const fn scale_dac(&self, dac: i16) -> i16 {
-        dac * self.config.audio_level.gain()
-    }
-
-    fn advance_sound_cursor(&mut self) {
-        if self.state.sound_auto_inc {
-            self.state.sound_addr = self.state.sound_addr.wrapping_add(1) & SOUND_ADDR_MASK;
-        }
-    }
-
     fn chr_len_total(&self) -> usize {
         self.chr_rom.len().max(self.config.chr_ram_len)
     }
@@ -517,51 +598,6 @@ impl N163Board {
     fn ciram_page_offset(bank: u8, addr14: u16) -> usize {
         (usize::from(bank & 1) << 10) | usize::from(addr14 & 0x03ff)
     }
-
-    fn step_audio_channel(&mut self) {
-        let channel = usize::from(self.state.audio_channel & 7);
-        let base = 0x40 + channel * 8;
-        let ram = &mut self.state.sound_ram;
-
-        let freq_lo = u32::from(ram[base]);
-        let freq_mid = u32::from(ram[base + 2]);
-        let reg4 = ram[base + 4];
-        let freq_hi = u32::from(reg4 & 0x03);
-        let freq = freq_lo | (freq_mid << 8) | (freq_hi << 16);
-
-        let phase_lo = u32::from(ram[base + 1]);
-        let phase_mid = u32::from(ram[base + 3]);
-        let phase_hi = u32::from(ram[base + 5]);
-        let phase = phase_lo | (phase_mid << 8) | (phase_hi << 16);
-
-        let wave_len = 256u32 - u32::from(reg4 & 0xfc);
-        let period = wave_len << 16;
-        let next_phase = (phase + freq) % period;
-        let [low, mid, high, _] = next_phase.to_le_bytes();
-        ram[base + 1] = low;
-        ram[base + 3] = mid;
-        ram[base + 5] = high;
-
-        let start_nibble = ram[base + 6];
-        let nibble_index = start_nibble.wrapping_add(high);
-        let packed = ram[usize::from(nibble_index >> 1)];
-        let nibble = if (nibble_index & 1) == 0 {
-            packed & 0x0f
-        } else {
-            packed >> 4
-        };
-        let volume = i16::from(ram[base + 7] & 0x0f);
-        self.state.held_dac = (i16::from(nibble) - 8) * volume;
-
-        let extra_channels = (ram[0x7f] >> 4) & 0x07;
-        let min_channel = 7 - extra_channels;
-        let current = self.state.audio_channel & 7;
-        self.state.audio_channel = if current <= min_channel {
-            7
-        } else {
-            current - 1
-        };
-    }
 }
 
 fn ram_block(key: u8, class: MemClass, len: usize) -> Option<MemBlock> {
@@ -580,9 +616,7 @@ fn ram_block(key: u8, class: MemClass, len: usize) -> Option<MemBlock> {
 impl NesBoardTrait for N163Board {
     fn read_cpu(&mut self, addr: u16, open_bus: u8, _m2_cycle: u64) -> CpuReadResult {
         if (0x4800..=0x4fff).contains(&addr) {
-            let byte = self.state.sound_ram[usize::from(self.state.sound_addr)];
-            self.advance_sound_cursor();
-            return CpuReadResult::Driven(byte);
+            return CpuReadResult::Driven(self.state.read_sound_data());
         }
         self.peek_cpu(addr, open_bus)
     }
@@ -591,8 +625,7 @@ impl NesBoardTrait for N163Board {
         let mut audio_reg = false;
         match addr {
             0x4800..=0x4fff => {
-                self.state.sound_ram[usize::from(self.state.sound_addr)] = value;
-                self.advance_sound_cursor();
+                self.state.write_sound_data(value);
                 audio_reg = true;
             }
             0x5000..=0x57ff => {
@@ -636,8 +669,7 @@ impl NesBoardTrait for N163Board {
             }
             0xf800..=0xffff => {
                 self.state.wram_protect = value;
-                self.state.sound_addr = value & SOUND_ADDR_MASK;
-                self.state.sound_auto_inc = (value & 0x80) != 0;
+                self.state.write_sound_addr(value);
                 audio_reg = true;
             }
             _ => {}
@@ -674,11 +706,7 @@ impl NesBoardTrait for N163Board {
             }
         }
         if self.config.expansion_audio && !self.state.sound_disable {
-            self.state.audio_timer += 1;
-            if self.state.audio_timer >= AUDIO_SLOT_CYCLES {
-                self.state.audio_timer = 0;
-                self.step_audio_channel();
-            }
+            self.state.tick_audio();
             self.pending_strobe = Some(AudioStrobe::TickM2 { m2_cycle });
         }
     }
@@ -692,10 +720,10 @@ impl NesBoardTrait for N163Board {
     }
 
     fn audio_sample(&self) -> Option<i16> {
-        let sample = if !self.config.expansion_audio || self.state.sound_disable {
-            0
+        let sample = if self.config.expansion_audio {
+            self.state.audio_sample(self.config.audio_level)
         } else {
-            self.scale_dac(self.state.held_dac)
+            0
         };
         Some(sample)
     }

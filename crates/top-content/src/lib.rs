@@ -58,6 +58,8 @@ pub use identify::{
     SmsImageFormat, SmsPayloadError, has_rom_extension, identify, identify_family, sms_payload,
 };
 pub use top_cart::lynx::has_bll_signature;
+/// Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`) parser re-export for host callers.
+pub use top_music::nsf;
 
 mod xband;
 pub use xband::{is_xband, read_xband_game, read_xband_pair, xband_compatible};

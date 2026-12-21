@@ -358,6 +358,118 @@ impl Mmc5AudioState {
             self.pcm_flags &= !bit;
         }
     }
+
+    /// Feed a PCM sample byte in write mode (`$5011`) or read mode (`$8000–$BFFF`).
+    pub fn feed_pcm_byte(&mut self, byte: u8) {
+        if byte == 0 {
+            self.set_pcm_flag(PCM_FLAG_IRQ_PENDING, true);
+        } else {
+            self.pcm_dac = byte;
+            self.set_pcm_flag(PCM_FLAG_IRQ_PENDING, false);
+        }
+    }
+
+    /// Apply an `MMC5` audio register write (`$5000–$5007`, `$5010`, `$5011`, `$5015`).
+    pub fn write_reg(&mut self, addr: u16, value: u8) -> bool {
+        match addr {
+            0x5000..=0x5007 => {
+                let channel = usize::from((addr - 0x5000) >> 2);
+                let enabled = (self.pulse_enable & (1u8 << channel)) != 0;
+                let pulse = &mut self.pulses[channel];
+                match addr & 3 {
+                    0 => pulse.control = value,
+                    1 => {}
+                    2 => pulse.period = (pulse.period & 0x0700) | u16::from(value),
+                    _ => {
+                        pulse.period = (pulse.period & 0x00ff) | (u16::from(value & 7) << 8);
+                        pulse.duty_pos = 0;
+                        pulse.env_start = true;
+                        if enabled {
+                            pulse.length = LENGTH_TABLE[usize::from(value >> 3)];
+                        }
+                    }
+                }
+                true
+            }
+            0x5010 => {
+                self.set_pcm_flag(PCM_FLAG_IRQ_ENABLED, (value & 0x80) != 0);
+                self.set_pcm_flag(PCM_FLAG_READ_MODE, (value & 0x01) != 0);
+                true
+            }
+            0x5011 => {
+                if !self.pcm_read_mode() {
+                    self.feed_pcm_byte(value);
+                }
+                true
+            }
+            0x5015 => {
+                self.pulse_enable = value & 0x03;
+                if (value & 1) == 0 {
+                    self.pulses[0].length = 0;
+                }
+                if (value & 2) == 0 {
+                    self.pulses[1].length = 0;
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Side-effect-free read of `$5010` or `$5015`.
+    #[must_use]
+    pub fn peek_reg(&self, addr: u16, is_mmc5a: bool) -> CpuReadResult {
+        match addr {
+            0x5010 => {
+                let irq = u8::from(self.pcm_irq_pending() && self.pcm_irq_enabled());
+                let rev = u8::from(is_mmc5a);
+                CpuReadResult::Partial {
+                    value: (irq << 7) | rev,
+                    mask: 0x81,
+                }
+            }
+            0x5015 => {
+                let p0 = u8::from(self.pulses[0].length > 0);
+                let p1 = u8::from(self.pulses[1].length > 0);
+                CpuReadResult::Driven(p0 | (p1 << 1))
+            }
+            _ => CpuReadResult::OpenBus,
+        }
+    }
+
+    /// Read `$5010` (clearing pending PCM IRQ) or `$5015`.
+    pub fn read_reg(&mut self, addr: u16, is_mmc5a: bool) -> CpuReadResult {
+        let result = self.peek_reg(addr, is_mmc5a);
+        if addr == 0x5010 {
+            self.set_pcm_flag(PCM_FLAG_IRQ_PENDING, false);
+        }
+        result
+    }
+
+    /// Advance the `MMC5` pulse timers and independent ~240 Hz frame divider by one CPU `M2` cycle.
+    pub fn tick_m2(&mut self) {
+        self.apu_phase = !self.apu_phase;
+        if self.apu_phase {
+            self.pulses[0].tick_timer();
+            self.pulses[1].tick_timer();
+        }
+        self.frame_counter += 1;
+        if self.frame_counter >= AUDIO_FRAME_CYCLES {
+            self.frame_counter = 0;
+            self.pulses[0].tick_envelope_and_length();
+            self.pulses[1].tick_envelope_and_length();
+        }
+    }
+
+    /// Signed Q15 expansion-audio sample (inverted relative to native Ricoh APU).
+    #[must_use]
+    pub fn audio_sample_q15(&self) -> i16 {
+        let pulse_sum = usize::from(self.pulses[0].output() + self.pulses[1].output());
+        let pulse_q15 = i32::from(MMC5_PULSE_LUT[pulse_sum]);
+        let pcm_q15 = i32::from(self.pcm_dac) * PCM_STEP_GAIN;
+        let inverted = -(pulse_q15 + pcm_q15);
+        i16::try_from(inverted).unwrap_or(i16::MIN)
+    }
 }
 
 /// Complete scalar continuation for an `MMC5` board (`ExRAM` lives in its `MemBlock`).
@@ -772,15 +884,11 @@ impl Mmc5Board {
     /// Expected board-scaled Q15 expansion audio sample for `state`.
     #[must_use]
     pub fn audio_sample_for_state(&self, state: &Mmc5State) -> i16 {
-        if !self.config.expansion_audio {
-            return 0;
+        if self.config.expansion_audio {
+            state.audio.audio_sample_q15()
+        } else {
+            0
         }
-        let pulse_sum =
-            usize::from(state.audio.pulses[0].output() + state.audio.pulses[1].output());
-        let pulse_q15 = i32::from(MMC5_PULSE_LUT[pulse_sum]);
-        let pcm_q15 = i32::from(state.audio.pcm_dac) * PCM_STEP_GAIN;
-        let inverted = -(pulse_q15 + pcm_q15);
-        i16::try_from(inverted).unwrap_or(i16::MIN)
     }
 
     /// Validate an `MMC5` scalar continuation against this mounted board.
@@ -1145,76 +1253,15 @@ impl Mmc5Board {
     }
 
     fn feed_pcm_byte(&mut self, byte: u8) {
-        if byte == 0 {
-            self.state.audio.set_pcm_flag(PCM_FLAG_IRQ_PENDING, true);
-        } else {
-            self.state.audio.pcm_dac = byte;
-            self.state.audio.set_pcm_flag(PCM_FLAG_IRQ_PENDING, false);
-        }
+        self.state.audio.feed_pcm_byte(byte);
     }
 
     fn write_audio_reg(&mut self, addr: u16, value: u8) -> bool {
-        match addr {
-            0x5000..=0x5007 => {
-                let channel = usize::from((addr - 0x5000) >> 2);
-                let enabled = (self.state.audio.pulse_enable & (1u8 << channel)) != 0;
-                let pulse = &mut self.state.audio.pulses[channel];
-                match addr & 3 {
-                    0 => pulse.control = value,
-                    1 => {}
-                    2 => pulse.period = (pulse.period & 0x0700) | u16::from(value),
-                    _ => {
-                        pulse.period = (pulse.period & 0x00ff) | (u16::from(value & 7) << 8);
-                        pulse.duty_pos = 0;
-                        pulse.env_start = true;
-                        if enabled {
-                            pulse.length = LENGTH_TABLE[usize::from(value >> 3)];
-                        }
-                    }
-                }
-                true
-            }
-            0x5010 => {
-                self.state
-                    .audio
-                    .set_pcm_flag(PCM_FLAG_IRQ_ENABLED, (value & 0x80) != 0);
-                self.state
-                    .audio
-                    .set_pcm_flag(PCM_FLAG_READ_MODE, (value & 0x01) != 0);
-                true
-            }
-            0x5011 => {
-                if !self.state.audio.pcm_read_mode() {
-                    self.feed_pcm_byte(value);
-                }
-                true
-            }
-            0x5015 => {
-                self.state.audio.pulse_enable = value & 0x03;
-                if (value & 1) == 0 {
-                    self.state.audio.pulses[0].length = 0;
-                }
-                if (value & 2) == 0 {
-                    self.state.audio.pulses[1].length = 0;
-                }
-                true
-            }
-            _ => false,
-        }
+        self.state.audio.write_reg(addr, value)
     }
 
     fn tick_audio_m2(&mut self) {
-        self.state.audio.apu_phase = !self.state.audio.apu_phase;
-        if self.state.audio.apu_phase {
-            self.state.audio.pulses[0].tick_timer();
-            self.state.audio.pulses[1].tick_timer();
-        }
-        self.state.audio.frame_counter += 1;
-        if self.state.audio.frame_counter >= AUDIO_FRAME_CYCLES {
-            self.state.audio.frame_counter = 0;
-            self.state.audio.pulses[0].tick_envelope_and_length();
-            self.state.audio.pulses[1].tick_envelope_and_length();
-        }
+        self.state.audio.tick_m2();
     }
 
     fn write_mapper_reg(&mut self, addr: u16, value: u8) {

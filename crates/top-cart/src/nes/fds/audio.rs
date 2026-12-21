@@ -69,7 +69,7 @@ impl Envelope {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct FdsAudio {
+pub struct FdsAudio {
     #[id(1)]
     wave: [u8; 64],
     #[id(2)]
@@ -107,7 +107,9 @@ pub(super) struct FdsAudio {
 }
 
 impl FdsAudio {
-    pub(super) const fn cold() -> Self {
+    /// Deterministic cold-boot `RP2C33` wavetable audio state.
+    #[must_use]
+    pub const fn cold() -> Self {
         Self {
             wave: [0; 64],
             modulation: [0; 64],
@@ -147,7 +149,9 @@ impl FdsAudio {
             && (0..=FDS_PEAK << FILTER_SHIFT).contains(&self.filter)
     }
 
-    pub(super) fn peek(&self, addr: u16) -> CpuReadResult {
+    /// Side-effect-free read of `$4040–$407F`, `$4090`, or `$4092`.
+    #[must_use]
+    pub fn peek(&self, addr: u16) -> CpuReadResult {
         let value = match addr {
             0x4040..=0x407f => {
                 let index = if self.volume_control & 0x80 == 0 {
@@ -165,7 +169,8 @@ impl FdsAudio {
         CpuReadResult::Partial { value, mask: 63 }
     }
 
-    pub(super) fn write(&mut self, addr: u16, value: u8) {
+    /// Apply an `RP2C33` audio register write (`$4040–$408A`).
+    pub fn write(&mut self, addr: u16, value: u8) {
         match addr {
             0x4040..=0x407f if self.volume_control & 0x80 != 0 => {
                 self.wave[usize::from(addr & 63)] = value & 63;
@@ -242,7 +247,8 @@ impl FdsAudio {
         carrier + ((carrier * scale + 32) >> 6)
     }
 
-    pub(super) fn tick(&mut self) {
+    /// Advance the `RP2C33` wavetable, modulator, envelopes, and 2 kHz filter by one `M2` cycle.
+    pub fn tick(&mut self) {
         if self.wave_control == 0 {
             self.volume.tick(self.master_speed);
             self.depth.tick(self.master_speed);
@@ -267,7 +273,9 @@ impl FdsAudio {
         self.filter += i32::try_from(step).unwrap_or(0);
     }
 
-    pub(super) fn sample(&self) -> i16 {
+    /// Current filtered signed Q15 FDS expansion-audio sample (`0..=11_748`).
+    #[must_use]
+    pub fn sample(&self) -> i16 {
         i16::try_from((self.filter + (1 << (FILTER_SHIFT - 1))) >> FILTER_SHIFT).unwrap_or(0)
     }
 }

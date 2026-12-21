@@ -69,6 +69,7 @@ use top_runtime::{
     MasterVolume, NeoGeoBoard,
     input::InputProvider,
     neogeo_soundtrack::{self, CaptureConfig, CapturedTrack, ProbeCache, ProbeConfig, ProbedTrack},
+    nes_nsf::{NsfAudio, NsfFile, NsfPlayer},
     snes_spc::{SpcAudio, SpcFile, SpcPlayer},
 };
 use top_ui::{
@@ -172,10 +173,20 @@ struct SpcAlbum {
     track_subtitles: Arc<[Option<String>]>,
 }
 
+struct NsfAlbum {
+    path: PathBuf,
+    source_label: String,
+    initial_selected: usize,
+    tracks: Arc<[AudioTrack]>,
+    track_names: Arc<[Option<String>]>,
+    track_subtitles: Arc<[Option<String>]>,
+}
+
 enum Album {
     Disc(DiscAlbum),
     NeoGeo(NeoGeoAlbum),
     Spc(SpcAlbum),
+    Nsf(NsfAlbum),
 }
 
 fn collect_spc_in_dir(dir: &Path) -> Vec<PathBuf> {
@@ -254,6 +265,47 @@ fn build_spc_album(paths: Vec<PathBuf>, selected_path: Option<&Path>) -> Result<
     Ok(SpcAlbum {
         entries,
         initial_selected,
+        tracks: tracks.into(),
+        track_names: track_names.into(),
+        track_subtitles: track_subtitles.into(),
+    })
+}
+
+fn discover_nsf_path(source_path: &Path) -> Option<PathBuf> {
+    if crate::library::is_nsf_path(source_path) {
+        return Some(source_path.to_path_buf());
+    }
+    let parent = source_path.parent()?;
+    let stem = source_path.file_stem()?.to_string_lossy();
+    for ext in ["nsfe", "nsf2", "nsf"] {
+        let companion = parent.join(format!("{stem}.{ext}"));
+        if companion.is_file() {
+            return Some(companion);
+        }
+    }
+    None
+}
+
+fn build_nsf_album(path: PathBuf) -> Result<NsfAlbum, String> {
+    let meta = NsfFile::metadata_from_file(&path).map_err(|err| err.to_string())?;
+    if meta.tracks.is_empty() {
+        return Err("NSF file contains no playable tracks.".into());
+    }
+    let mut tracks = Vec::with_capacity(meta.tracks.len());
+    let mut track_names = Vec::with_capacity(meta.tracks.len());
+    let mut track_subtitles = Vec::with_capacity(meta.tracks.len());
+    for track in &meta.tracks {
+        tracks.push(AudioTrack {
+            number: track.display_number,
+            sectors: ms_to_sectors(track.total_duration_ms()),
+        });
+        track_names.push(track.title.clone());
+        track_subtitles.push(track.subtitle(meta.title.as_deref(), meta.artist.as_deref()));
+    }
+    Ok(NsfAlbum {
+        path,
+        source_label: meta.source_label,
+        initial_selected: meta.initial_track,
         tracks: tracks.into(),
         track_names: track_names.into(),
         track_subtitles: track_subtitles.into(),
@@ -433,6 +485,16 @@ enum Playing {
         repeat: bool,
         volume: (MasterVolume, u8),
     },
+    Nsf {
+        // Drop order: detach the SDL callback stream before joining the NSF worker.
+        stream: SdlAudio,
+        audio: NsfAudio,
+        track_index: usize,
+        base_frames: u64,
+        total_frames: u64,
+        repeat: bool,
+        volume: (MasterVolume, u8),
+    },
 }
 
 /// Who may use the audio output now: the arbitration rules in the module
@@ -498,6 +560,7 @@ pub(super) struct Player {
     preparing: Option<Preparing>,
     cached_capture: Option<(usize, CapturedTrack)>,
     paused_spc: Option<(usize, Box<SpcPlayer>)>,
+    paused_nsf: Option<(usize, Box<NsfPlayer>)>,
     album: Option<Album>,
     playback: Option<Playing>,
     view: Soundtrack,
@@ -535,10 +598,10 @@ impl Player {
         true
     }
 
-    /// Stop standalone `.spc` playback when the player leaves the Music /
-    /// Soundtrack tab (E-SNES-MUSIC, #969).
+    /// Stop standalone `.spc` / `.nsf` playback when the player leaves the
+    /// Music / Soundtrack tab (#969, #860).
     fn stop_spc_on_leave(&mut self, selected: Option<GameId>) -> bool {
-        if !matches!(self.album, Some(Album::Spc(_))) || self.id == selected {
+        if !matches!(self.album, Some(Album::Spc(_) | Album::Nsf(_))) || self.id == selected {
             return false;
         }
         if self.playback.is_none() && !self.view.paused {
@@ -597,6 +660,7 @@ impl Player {
         self.album = browse.album;
         self.cached_capture = None;
         self.paused_spc = None;
+        self.paused_nsf = None;
         self.view = browse.view;
         self.view.volume = volume;
         self.view.paused = false;
@@ -730,6 +794,7 @@ impl Player {
         wake: Option<&Arc<dyn Fn() + Send + Sync>>,
     ) -> io::Result<()> {
         let resume_spc = self.paused_spc.take();
+        let resume_nsf = self.paused_nsf.take();
         self.stop();
         self.view.paused = false;
         let Some(album) = &self.album else {
@@ -882,6 +947,43 @@ impl Player {
                 });
                 Ok(())
             }
+            Album::Nsf(nsf_album) => {
+                let volume = effective_volume(master, self.view.volume);
+                let (nsf_audio, output, base_frames, total_frames) =
+                    if let Some((paused_idx, player)) = resume_nsf
+                        && paused_idx == index
+                    {
+                        let base = player.position_frames();
+                        let total = player.total_frames();
+                        let (nsf_audio, output) =
+                            NsfAudio::spawn_player(player, self.view.repeat, volume)?;
+                        (nsf_audio, output, base, total)
+                    } else {
+                        let nsf = NsfFile::from_file(&nsf_album.path).map_err(io::Error::other)?;
+                        let player =
+                            Box::new(NsfPlayer::new(nsf, index).map_err(io::Error::other)?);
+                        let total = player.total_frames();
+                        let (nsf_audio, output) =
+                            NsfAudio::spawn_player(player, self.view.repeat, volume)?;
+                        (nsf_audio, output, 0, total)
+                    };
+                let stream = audio.ensure_output()?.attach_48khz(output)?;
+                self.view.playing = true;
+                self.view.loading = false;
+                self.view.seekable = false;
+                self.view.position = samples_to_sectors(base_frames);
+                self.view.message = None;
+                self.playback = Some(Playing::Nsf {
+                    stream,
+                    audio: nsf_audio,
+                    track_index: index,
+                    base_frames,
+                    total_frames,
+                    repeat: self.view.repeat,
+                    volume: (master, self.view.volume),
+                });
+                Ok(())
+            }
         }
     }
 
@@ -930,15 +1032,26 @@ impl Player {
 
     fn pause_playback(&mut self) {
         self.preparing = None;
-        if let Some(Playing::Spc {
-            stream,
-            audio,
-            track_index,
-            ..
-        }) = self.playback.take()
-        {
-            drop(stream);
-            self.paused_spc = audio.pause_and_take().map(|player| (track_index, player));
+        match self.playback.take() {
+            Some(Playing::Spc {
+                stream,
+                audio,
+                track_index,
+                ..
+            }) => {
+                drop(stream);
+                self.paused_spc = audio.pause_and_take().map(|player| (track_index, player));
+            }
+            Some(Playing::Nsf {
+                stream,
+                audio,
+                track_index,
+                ..
+            }) => {
+                drop(stream);
+                self.paused_nsf = audio.pause_and_take().map(|player| (track_index, player));
+            }
+            Some(Playing::Disc { .. } | Playing::NeoGeo { .. }) | None => {}
         }
         self.view.playing = false;
         self.view.loading = false;
@@ -948,6 +1061,7 @@ impl Player {
         self.preparing = None;
         self.playback = None;
         self.paused_spc = None;
+        self.paused_nsf = None;
         self.view.playing = false;
         self.view.loading = false;
     }
@@ -965,6 +1079,7 @@ impl Player {
         match action {
             Transport::Play(index) if index < self.view.tracks.len() => {
                 self.paused_spc = None;
+                self.paused_nsf = None;
                 self.view.selected = index;
                 self.view.position = 0;
                 self.start(audio, master, wake)?;
@@ -1005,7 +1120,7 @@ impl Player {
                         stream.seek(start_sample.saturating_add(offset))?;
                         *cursor_base = offset;
                     }
-                    Some(Playing::Spc { .. }) | None => (),
+                    Some(Playing::Spc { .. } | Playing::Nsf { .. }) | None => (),
                 }
                 if restart_disc {
                     self.start(audio, master, wake)?;
@@ -1019,6 +1134,10 @@ impl Player {
                         *repeat = self.view.repeat;
                     }
                     Some(Playing::Spc { audio, repeat, .. }) => {
+                        audio.set_repeat(self.view.repeat)?;
+                        *repeat = self.view.repeat;
+                    }
+                    Some(Playing::Nsf { audio, repeat, .. }) => {
                         audio.set_repeat(self.view.repeat)?;
                         *repeat = self.view.repeat;
                     }
@@ -1202,6 +1321,33 @@ impl Player {
                     ended = true;
                 }
             }
+            Playing::Nsf {
+                audio,
+                base_frames,
+                total_frames,
+                repeat,
+                volume,
+                ..
+            } => {
+                if *volume != (master, self.view.volume) {
+                    audio.set_master_volume(effective_volume(master, self.view.volume));
+                    *volume = (master, self.view.volume);
+                }
+                if *repeat != self.view.repeat {
+                    audio.set_repeat(self.view.repeat)?;
+                    *repeat = self.view.repeat;
+                }
+                let delivered = base_frames.saturating_add(audio.frames_delivered());
+                let pos_frames = if self.view.repeat && *total_frames > 0 {
+                    delivered % *total_frames
+                } else {
+                    delivered.min(*total_frames)
+                };
+                self.view.position = samples_to_sectors(pos_frames);
+                if !self.view.repeat && audio.drained() {
+                    ended = true;
+                }
+            }
         }
         if ended {
             self.stop();
@@ -1320,6 +1466,16 @@ fn receive(
                     view.position = 0;
                     view.seekable = false;
                 }
+                Album::Nsf(nsf) => {
+                    view.tracks = nsf.tracks.clone();
+                    view.track_names = nsf.track_names.clone();
+                    view.track_subtitles = nsf.track_subtitles.clone();
+                    view.track_codes = Arc::default();
+                    view.source_label = Some(nsf.source_label.clone());
+                    view.selected = nsf.initial_selected;
+                    view.position = 0;
+                    view.seekable = false;
+                }
             }
             view.loading = false;
             view.message = None;
@@ -1383,7 +1539,7 @@ fn name_tracks(
             }
             true
         }
-        Album::Spc(_) => false,
+        Album::Spc(_) | Album::Nsf(_) => false,
     }
 }
 
@@ -1400,6 +1556,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
         let is_spc = crate::library::is_spc_path(&source.path);
         let is_snes = family == Some(Family::Snes) && source.member.is_none();
+        let is_nsf = crate::library::is_nsf_path(&source.path);
+        let is_nes_family =
+            matches!(family, Some(Family::Nes | Family::Fds)) && source.member.is_none();
         let config = &self.config.settings;
         let local = self.library_data.local(id);
         let pack = local
@@ -1419,12 +1578,21 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .name("library audio tracks".into())
             .spawn(move || {
                 let cancelled = || flag.load(Ordering::Relaxed);
-                let spc_paths = if is_spc || is_snes {
+                let nsf_path = if is_nsf || is_nes_family {
+                    discover_nsf_path(&source.path)
+                } else {
+                    None
+                };
+                let spc_paths = if nsf_path.is_none() && (is_spc || is_snes) {
                     discover_spc_paths(&source.path)
                 } else {
                     Vec::new()
                 };
-                let album = if !spc_paths.is_empty() {
+                let album = if let Some(path) = nsf_path {
+                    build_nsf_album(path).map(Album::Nsf)
+                } else if is_nsf {
+                    Err("Could not read NSF audio file.".into())
+                } else if !spc_paths.is_empty() {
                     build_spc_album(spc_paths, is_spc.then_some(source.path.as_path()))
                         .map(Album::Spc)
                 } else if is_spc {
@@ -2524,5 +2692,121 @@ FILE "b.bin" BINARY
         assert!(!player.playing());
         assert!(!player.view.paused);
         assert!(player.paused_spc.is_none());
+    }
+
+    fn synthetic_nsfe_file() -> Vec<u8> {
+        let mut raw = b"NSFE".to_vec();
+        let push = |dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]| {
+            dst.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
+            dst.extend_from_slice(id);
+            dst.extend_from_slice(payload);
+        };
+        let mut info = Vec::new();
+        info.extend_from_slice(&0x8000u16.to_le_bytes());
+        info.extend_from_slice(&0x8000u16.to_le_bytes());
+        info.extend_from_slice(&0x8020u16.to_le_bytes());
+        info.push(0x00); // NTSC
+        info.push(0x01); // VRC6
+        info.push(2); // 2 physical songs
+        info.push(0);
+        push(&mut raw, b"INFO", &info);
+        let mut prg = vec![0xea; 0x30];
+        let init = [
+            0xa9, 0x8f, 0x8d, 0x00, 0x90, 0xa9, 0x78, 0x8d, 0x01, 0x90, 0xa9, 0x80, 0x8d, 0x02,
+            0x90, 0x60,
+        ];
+        prg[..init.len()].copy_from_slice(&init);
+        prg[0x20] = 0x60;
+        push(&mut raw, b"DATA", &prg);
+        push(&mut raw, b"plst", &[1, 0]);
+        push(&mut raw, b"tlbl", b"Title\0Castle\0");
+        push(&mut raw, b"taut", b"Composer 1\0Composer 2\0");
+        push(&mut raw, b"auth", b"Dracula Suite\0Konami\01989\0Test\0");
+        let mut times = Vec::new();
+        times.extend_from_slice(&60_000i32.to_le_bytes());
+        times.extend_from_slice(&90_000i32.to_le_bytes());
+        push(&mut raw, b"time", &times);
+        let mut fades = Vec::new();
+        fades.extend_from_slice(&2_000i32.to_le_bytes());
+        fades.extend_from_slice(&5_000i32.to_le_bytes());
+        push(&mut raw, b"fade", &fades);
+        push(&mut raw, b"NEND", &[]);
+        raw
+    }
+
+    #[test]
+    fn nsfe_album_discovery_populates_track_names_durations_and_subtitles() {
+        let dir = tempfile::tempdir().unwrap();
+        let nsfe_path = dir.path().join("dracula.nsfe");
+        let rom_path = dir.path().join("dracula.nes");
+        fs::write(&nsfe_path, synthetic_nsfe_file()).unwrap();
+        fs::write(&rom_path, b"dummy").unwrap();
+
+        assert_eq!(discover_nsf_path(&nsfe_path), Some(nsfe_path.clone()));
+        assert_eq!(discover_nsf_path(&rom_path), Some(nsfe_path.clone()));
+
+        let album = build_nsf_album(nsfe_path).unwrap();
+        assert_eq!(album.source_label, "NSFe · RP2A03 + VRC6");
+        assert_eq!(album.initial_selected, 0);
+        assert_eq!(album.tracks.len(), 2);
+        // Playlist order is [1, 0]: Castle (90s+5s) first, Title (60s+2s) second.
+        assert_eq!(album.track_names[0].as_deref(), Some("Castle"));
+        assert_eq!(album.track_names[1].as_deref(), Some("Title"));
+        assert_eq!(
+            album.track_subtitles[0].as_deref(),
+            Some("Dracula Suite · Composer 2")
+        );
+        assert_eq!(album.tracks[0].sectors, (90 + 5) * 75);
+        assert_eq!(album.tracks[1].sectors, (60 + 2) * 75);
+    }
+
+    #[test]
+    fn nsfe_playback_transport_and_stop_on_leaving_music_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let nsfe_path = dir.path().join("dracula.nsfe");
+        fs::write(&nsfe_path, synthetic_nsfe_file()).unwrap();
+        let album = build_nsf_album(nsfe_path).unwrap();
+
+        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
+        let _dummy = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        let master = MasterVolume::default();
+        let mut player = Player {
+            id: Some(GameId(11)),
+            view: Soundtrack {
+                tracks: album.tracks.clone(),
+                track_names: album.track_names.clone(),
+                track_subtitles: album.track_subtitles.clone(),
+                source_label: Some(album.source_label.clone()),
+                selected: album.initial_selected,
+                seekable: false,
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Nsf(album)),
+            ..Player::default()
+        };
+
+        for transport in [Transport::Play(0), Transport::Toggle] {
+            player
+                .command(command(11, transport), Gate::Open, &mut audio, master, None)
+                .unwrap();
+        }
+        assert!(!player.playing());
+        assert!(player.view.paused);
+        assert!(player.paused_nsf.is_some());
+
+        for transport in [Transport::Toggle, Transport::Repeat, Transport::Next] {
+            player
+                .command(command(11, transport), Gate::Open, &mut audio, master, None)
+                .unwrap();
+        }
+        assert!(player.view.repeat);
+        assert_eq!(player.view.selected, 1);
+        assert!(player.playing());
+        assert!(!player.stop_spc_on_leave(Some(GameId(11))));
+        assert!(player.stop_spc_on_leave(None));
+        assert!(!player.playing());
+        assert!(player.paused_nsf.is_none());
     }
 }
