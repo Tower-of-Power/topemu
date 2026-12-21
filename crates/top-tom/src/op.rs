@@ -1,0 +1,260 @@
+//! # Tom Object Processor, video time base and colour
+//!
+//! **Used in:** Atari Jaguar NTSC and PAL, with or without Jaguar CD. (official \[1])
+//!
+//! ## Overview
+//!
+//! A video display-start event exchanges two 360 × 32-bit line buffers, starts
+//! pixel output from the completed buffer and initializes a new OP pass from
+//! OLP into the other buffer. The OP fetches 64-bit phrases on the system bus.
+//! Each reachable bitmap contributes at most one destination row per pass.
+//! The program can mix bitmaps with flow control and interrupts. Draw order is
+//! traversal order. The accumulated native pixels go to the video colour path.
+//! (official \[1])
+//!
+//! ## Register map
+//!
+//! CPU byte addresses below are offsets from `F00000`. Timing register access
+//! is as documented, with reference readback exceptions in notes 9 and 11.
+//!
+//! | Offset | Access | Fields or effect (official \[1]) |
+//! |---|---|---|
+//! | `04` HC | R/W (test writes) | 9:0 video tick within halfline, 10 second-half tag |
+//! | `06` VC | R/W (test writes) | 10:0 halfline count, 11 field tag |
+//! | `08,0A` LPH, LPV | R | Light-pen horizontal and vertical latches |
+//! | `10,12,14,16` OB0–3 | R | Four words of latched object |
+//! | `20,22` OLP | W | Start address, low word first (reference \[2]) |
+//! | `26` OBF | W | Bit 0 branch flag. Write releases suspended OP |
+//! | `28` VMODE | W | 0 VIDEN, 2:1 MODE, 3 GENLOCK, 4 INCEN, 5 BINC, 6 CSYNC, 7 BGEN, 8 VARMOD, 11:9 PWIDTH |
+//! | `2A,2C` BORD1/2 | W | Border, bytes G:R and low byte B |
+//! | `2E` HP | W | 10-bit horizontal half-period |
+//! | `30,32,34,36` HBB/HBE/HS/HVS | W | Horizontal blank begin/end, sync start and vertical sync pulse end |
+//! | `38,3A,3C` HDB1/HDB2/HDE | W | Two display-start compares, display end |
+//! | `3E,40,42,44` VP/VBB/VBE/VS | W | Vertical period, blank begin/end, sync begin |
+//! | `46,48,4A,4C,4E` VDB/VDE/VEB/VEE/VI | W | OP vertical enable begin/end, vertical equalization begin/end, interrupt compare |
+//! | `50,52` PIT0/1 | W | 16-bit prescaler and divider reload (reference readback below) |
+//! | `54,58` HEQ/BG | W | Horizontal equalization pulse end, native 16-bit background |
+//! | `E0,E2` INT1/2 | R/W, W | CPU interrupt control and resume |
+//! | `400–5FE,600–7FE` CLUT A/B | R/W | 256 big-endian 16-bit entries each. Writes update both, reads select a bank |
+//! | `800–D9E,1000–159E,1800–1D9E` | R/W | 16-bit buffer A, B and current write buffer. Add `8000` for 32-bit writes |
+//!
+//! ## Behaviour and quirks
+//!
+//! 1. **Fetch and writeback.** Latch the vertical count for the pass and start
+//!    at phrase-aligned OLP. Within a phrase the first longword is most
+//!    significant. Decode the first phrase before fetching extensions. An
+//!    active bitmap (VC low 11 bits ≥ YPOS, HEIGHT nonzero) needs
+//!    attributes next and, if scaled, the scale phrase. Then stream image
+//!    phrases, write back changed object fields in shared RAM, and follow LINK.
+//!    An inactive bitmap just follows LINK. Valid fixed and scaled headers
+//!    align to 16 and 32 bytes respectively. The manual replaces current
+//!    address bits 21:3 from LINK, retaining upper bits. Virtual Jaguar
+//!    instead constructs a low address from LINK, mirrors fixed/scaled
+//!    links in the 2–8 MiB region into the first 2 MiB, and reads an extra
+//!    phrase for active fixed headers that it does not use. See U-2835 and
+//!    U-2836. (official \[1], single-source (Virtual Jaguar) \[2])
+//! 2. **Object phrase formats.** Number bits from the least significant end.
+//!    The first phrase of a bitmap is TYPE 2:0 (0 fixed, 1 scaled), YPOS 13:3
+//!    in halflines, HEIGHT 23:14 in source rows, LINK 42:24 in phrases, DATA
+//!    63:43 in phrases. Attribute fields are signed XPOS 11:0, DEPTH 14:12,
+//!    PITCH 17:15, DWIDTH 27:18, IWIDTH 37:28, INDEX 44:38, REFLECT 45,
+//!    RMW 46, TRANS 47, RELEASE 48, FIRSTPIX 54:49. DATA points to the
+//!    current row. Source phrases are spaced by 8 × PITCH bytes (zero repeats
+//!    a phrase) and IWIDTH limits their count. A fixed pass decrements HEIGHT
+//!    and advances DATA by DWIDTH phrases. The manual decrements HEIGHT by
+//!    two with saturation in interlace. The reference always decrements
+//!    by one and advances by one DWIDTH per processed line. (official \[1],
+//!    single-source (Virtual Jaguar) \[2])
+//! 3. **Pixel selection and compositing.** Depths 0–5 yield 64, 32, 16, 8,
+//!    4 and 2 pixels per phrase, taken most significant first. For indexed
+//!    depths, use the logical pixel for the low 1, 2, 4 or 8 CLUT index bits.
+//!    For 1–4 bpp fill the upper bits from the palette base (INDEX shifted
+//!    left one with the logical-pixel bits cleared). Direct 16- and 24-bit
+//!    pixels bypass CLUT. XPOS is a signed start in 16-bit line-buffer words
+//!    in the reference, with a two-word stride for 24-bit data. Reflection
+//!    reverses destination motion from XPOS and preserves source order.
+//!    The reference's fixed FIRSTPIX skip in bits is masked by `3E,3C,38,30,30,20`
+//!    (hex, in depth order) and applies only to the initial phrase. In
+//!    indexed modes TRANS tests the logical pixel before lookup. For
+//!    16-bit direct colour it tests the whole word for zero. For 24-bit
+//!    objects the reference tests all four stored bytes for zero, including
+//!    the spare byte. A transparent pixel consumes a destination position and
+//!    preserves its previous contents. Apply RMW after transparency and
+//!    lookup: add the source's signed 4-bit C, signed 4-bit R and signed
+//!    8-bit intensity to the matching unsigned destination fields, clamping
+//!    each independently to 0–15, 0–15 and 0–255. The reference bypasses RMW
+//!    for 24-bit objects. (official \[1], single-source (Virtual Jaguar) \[2])
+//! 4. **Scaling.** Phrase 2 carries HSCALE 7:0, VSCALE 15:8, REMAINDER
+//!    23:16. These are unsigned 3.5 fixed point, with `0x20` equal to one.
+//!    For depths 0–4 the reference starts horizontal phase at zero. After
+//!    each destination sample add 32 to the phase, then advance one source
+//!    pixel per subtraction of HSCALE until the phase is below HSCALE.
+//!    Keep phase through phrase boundaries and clipped destination positions.
+//!    Use the same FIRSTPIX masks as fixed for those depths in the reference.
+//!    On each active row subtract 32 from REMAINDER. While negative, add
+//!    VSCALE, advance DATA by DWIDTH and decrement HEIGHT to a floor of zero.
+//!    Store updated REMAINDER even when no source row advances. Reference
+//!    HSCALE zero suppresses plotting and still allows vertical writeback.
+//!    VSCALE zero uses 32 for the vertical step. Its 24-bit path writes
+//!    unscaled pairs after its eligibility and clipping setup, with no
+//!    horizontal resampling. See U-2837. (official \[1], single-source
+//!    (Virtual Jaguar) \[2]; MAME differs on vertical zero and lacks a scaled
+//!    24-bit path \[4])
+//! 5. **GPU interrupt, branch and stop.** A type-2 object latches the phrase
+//!    in OB and raises GPU IRQ3. Suspend until any OBF write, then continue
+//!    at the next sequential phrase. Both references trigger on visit for
+//!    any YPOS, in divergence from the manual's VC match (or YPOS=7FF).
+//!    OB0 holds the least significant 16 bits, OB3 the most significant,
+//!    with each bus word big-endian. Type 3 uses CC 16:14. Values 0–4 test
+//!    respectively VC=YPOS (or YPOS=7FF), VC<YPOS, VC>YPOS,
+//!    OBF bit 0, and HC bit 10. Values 5–7 fall through in the reference.
+//!    A taken branch jumps to LINK, otherwise continue at the next phrase.
+//!    Type 4 latches OB and stops the pass. Bit 3 requests the host OP
+//!    interrupt, subject to INT1 bit 2 in Virtual Jaguar. Its synchronous
+//!    model stops the pass if the GPU does not release it within its bounded
+//!    wait. MAME saves the continuation and resumes on OBF later. For
+//!    scheduler integration, let the GPU run on its normal clock until
+//!    release or the pass expires. See U-2835. (official \[1], consensus for
+//!    IRQ3 on visit and stop bit \[2]\[4], single-source (Virtual Jaguar) \[2])
+//! 6. **Bus and deadline.** Pipeline pixel work with phrase reads. Peak
+//!    writes are two pixels per system cycle for unscaled depths 0–4
+//!    and one for scaled or 24-bit output. RMW halves that throughput.
+//!    DRAM page-mode phrase transfers take two system ticks with an
+//!    additional 3–7 ticks for a row change per Atari's timing example.
+//!    RELEASE permits lower-priority bus masters between image fetches;
+//!    higher-priority requests can still intervene without RELEASE. Use
+//!    the shared bus arbiter for contention and consume finite raster time
+//!    for each pass. The reference's optional DRAM timing is approximate.
+//!    U-2835 tracks exact stalls, end-of-pass and interrupted writeback.
+//!    (official \[1], single-source (Virtual Jaguar) \[2]\[6])
+//! 7. **Malformed input.** Bound each transfer and clip writes to the
+//!    selected buffer. Skipping clipped destinations must preserve phase
+//!    and row writeback. The reference treats IWIDTH zero as one phrase,
+//!    a null list cursor as termination, and types 5–7 as fall-through.
+//!    MAME stops on those types. Virtual Jaguar caps a pass at 30,000
+//!    objects and MAME at 200. This is a deterministic reference fallback
+//!    for runaway lists when a timed scheduler cannot cut off the pass.
+//!    An unmapped fetch uses the bus mapping for that address. See U-2836
+//!    for illegal depths, malformed alignment and the physical stopping
+//!    conditions. (official \[1], single-source (Virtual Jaguar) \[2]\[4]\[6])
+//! 8. **Buffer packing and swap.** Two physical buffers each hold 720 words.
+//!    Leftmost words are at low addresses. CRY16 stores C in 15:12, R in
+//!    11:8 and intensity in 7:0. RGB16 stores R in 15:11, B in 10:6 and G
+//!    in 5:0. RGB24 holds 360 pixels per segment, each in address order
+//!    G, R, spare, B. The scanout ignores the spare byte. VARMOD in 16-bit
+//!    colour modes uses bit 0 as the tag: 0 selects CRY and 1 selects
+//!    RGB with G in 5:1. HDB1/2 may start two distinct segments in one line.
+//!    Equal compares produce one swap. BGEN fills the consumed buffer with
+//!    BG after scanout in 16-bit colour modes. Virtual Jaguar clears its
+//!    working buffer before the OP pass and uses that same buffer for
+//!    scanout. See U-2838 for alias/clear overlap. (official \[1],
+//!    single-source (Virtual Jaguar) \[3])
+//! 9. **Raster.** The HC low count runs 0 through HP inclusive each halfline
+//!    when VIDEN is set. HC10 identifies which half of the line contains the
+//!    beam. For horizontal compares, linearize the second half by adding
+//!    HP+1 to the low count. VC counts halflines 0 through VP. An odd
+//!    VP+1 gives interlace. VDB enables OP passes and VDE ends them. HDB1/2
+//!    start output and HDE ends it. HBB/HBE and VBB/VBE delimit wrapped
+//!    blanking windows. Emit black while blanked, border between blanking
+//!    and active video, and native buffer pixels in the active interval.
+//!    HS with HP controls horizontal sync; VS through VP selects vertical
+//!    sync with pulse end HVS, and VEB/VEE select equalization with pulse
+//!    end HEQ. Normal pixels span PWIDTH+1 video ticks, so keep timebase
+//!    comparisons in ticks and sample whole pixels. VI compares the low
+//!    VC count at a halfline boundary and latches INT1 bit 0. Atari specifies
+//!    odd VI for non-interlaced timing. Virtual Jaguar suppresses VI at
+//!    zero, uses HDB1/even halflines for its OP pass, and on VDE beyond VP
+//!    begins at halfline zero with a visible-window clamp plus a late
+//!    non-bitmap pass. Its NTSC defaults are HP=844, VP=523 and its PAL
+//!    defaults HP=850, VP=623. These are reference startup values for a
+//!    programmable raster. See U-2839. (official \[1], single-source
+//!    (Virtual Jaguar) \[3]\[6]; MAME schedules a horizontal display start \[5])
+//! 10. **Colour decoding.** CRY uses three 256-entry coefficient tables
+//!     indexed by the high byte (C:R), followed by an intensity multiply
+//!     per channel. The reference computes floor(coefficient × Y / 256).
+//!     MAME uses 255 as the divisor and some coefficients differ. The
+//!     reference RGB16 maps components to the high bits of the output
+//!     bytes by zero-fill, in agreement with the manual. MAME replicates
+//!     low bits. In mixed mode the reference uses the same RGB16 conversion
+//!     on the tagged word, so the RGB tag contributes 4 to green. MAME
+//!     expands the five-bit green field and rescales mixed CRY intensity.
+//!     Preserve the raw tagged word in native output. MODE 2 is a distinct
+//!     two-word direct output mode for external hardware. See U-2840.
+//!     (official \[1], single-source (Virtual Jaguar) \[3]\[5])
+//! 11. **Tom PIT.** Two 16-bit registers form one periodic timer. PIT0 zero
+//!     disables it. Otherwise expire after (PIT0+1) × (PIT1+1) system
+//!     ticks, latch INT1 bit 3, signal GPU IRQ2 and reload. Use at least
+//!     33 bits for the full tick count. Reference writes to either reload
+//!     register restart the timer. When enabled with N ticks remaining,
+//!     reference reads expose (N−1) modulo PIT0+1 at PIT0 and the integer
+//!     quotient at PIT1. Disabled reads return zero. The manual lists
+//!     both as write-only. See U-2841. (official \[1], consensus on period
+//!     and GPU line \[3]\[5], single-source (Virtual Jaguar) for readback \[3])
+//! 12. **Native digest input proposed for the video ABI.** Digest the
+//!     post-composition native samples as read by scanout, in raster order,
+//!     with explicit row boundaries and encoding metadata. Use the raw
+//!     big-endian 16-bit word for CRY16, RGB16, mixed or direct, retaining
+//!     VARMOD bit 0. For RGB24 use the hardware slot order G, R, 00, B,
+//!     canonicalizing the unused byte to zero. A border sample is direct
+//!     RGB24 and must carry that encoding when present in the selected
+//!     extent. Exclude retrace and blanking from the active sample digest.
+//!     Carry field parity and dimensions as frame metadata when relevant.
+//!     Host scaling, colour conversion and overlay rendering occur after
+//!     this tap. This is a TopEmu proposal derived from the native sample
+//!     formats in \[1]; final framing and cropped extent belong to the ABI ADR.
+//!
+//! ### CRY reference samples
+//!
+//! These are the hexadecimal RRGGBB outputs at Y=255 derived from the
+//! pinned reference spectrum and its integer multiply. Rows select C and
+//! columns select R, both in hex order. To produce another intensity,
+//! reconstruct each effective coefficient by adding one to each nonzero
+//! channel below. A zero sample can use coefficient zero, since coefficients
+//! zero and one both give zero at every possible intensity. Scale by Y and
+//! take the upper byte of the product as in note 10. These are reference
+//! outputs pending the real-hardware sweep in U-2840. (single-source \[3])
+//!
+//! ```text
+//! 0  0000FE 0010FE 0021FE 0032FE 0043FE 0054FE 0065FE 0076FE 0087FE 0098FE 00A9FE 00BAFE 00CBFE 00DCFE 00EDFE 00FEFE
+//! 1  2100FE 2112FE 2125FE 2138FE 214CFE 215FFE 2172FE 2185FE 2199FE 21ACFE 21BFFE 21D2FE 21E6FE 21F9FE 12FEEF 00FEDC
+//! 2  4300FE 4314FE 432AFE 433FFE 4355FE 436AFE 4380FE 4395FE 43ABFE 43C0FE 43D6FE 43EBFE 3FFEFB 2AFEE5 14FECF 00FEBA
+//! 3  6500FE 6516FE 652EFE 6546FE 655EFE 6576FE 658DFE 65A5FE 65BDFE 65D5FE 65EDFE 5EFEF7 46FEDF 2EFEC7 16FEB0 00FE98
+//! 4  8600FE 8619FE 8633FE 864DFE 8667FE 8681FE 869BFE 86B5FE 86CFFE 86E9FE 81FEF8 67FEDE 4DFEC4 33FEAA 19FE90 00FE76
+//! 5  A800FE A81BFE A837FE A854FE A870FE A88CFE A8A9FE A8C5FE A8E1FE A9FEFE 8CFEE2 70FEC5 54FEA9 37FE8C 1BFE70 00FE54
+//! 6  CA00FE CA1DFE CA3CFE CA5AFE CA79FE CA98FE CAB6FE CAD5FE CAF3FE B6FEEA 98FECB 79FEAC 5AFE8E 3CFE6F 1DFE50 00FE32
+//! 7  EC00FE EC1FFE EC40FE EC61FE EC82FE ECA3FE ECC4FE ECE5FE E5FEF6 C4FED5 A3FEB4 82FE93 61FE72 40FE51 1FFE30 00FE10
+//! 8  FE00EC FE1FEC FE40EC FE61EC FE82EC FEA3EC FEC4EC FEE5EC F6FEE5 D5FEC4 B4FEA3 93FE82 0EFE61 51FE40 30FE1F 06FE00
+//! 9  FE00CA FE1DCA FE3CCA FE5ACA FE79CA FE98CA FEB6CA FED5CA FEF3CA EAFEB6 CBFE98 ACFE79 8EFE5A 6FFE3C 50FE1D 32FE00
+//! A  FE00A8 FE1BA8 FE37A8 FE54A8 FE70A8 FE8CA8 FEA9A8 FEC5A8 FEE1A8 FEFEA9 E2FE8C C5FE70 A9FE54 8CFE37 70FE1B 54FE00
+//! B  FE0086 FE1986 FE3386 FE4D86 FE6786 FE8186 FE9B86 FEB586 FECF86 FEE986 F8FE81 DEFE67 C4FE4D AAFE33 90FE19 76FE00
+//! C  FE0065 FE1665 FE2E65 FE4665 FE5E65 FE7665 FE8D65 FEA565 FEBD65 FED565 FEED65 F7FE5E DFFE46 C7FE2E B0FE16 98FE00
+//! D  FE0043 FE1443 FE2A43 FE3F43 FE5543 FE6A43 FE8043 FE9543 FEAB43 FEC043 FED643 FEEB43 FBFE3F E5FE2A CFFE14 BAFE00
+//! E  FE0021 FE1221 FE2521 FE3821 FE4C21 FE5F21 FE7221 FE8521 FE9921 FEAC21 FEBF21 FED221 FEE621 FEF921 EFFE12 DCFE00
+//! F  FE0000 FE1000 FE2100 FE3200 FE4300 FE5400 FE6500 FE7600 FE8700 FE9800 FEA900 FEBA00 FECB00 FEDC00 FEED00 FEFE00
+//! ```
+//!
+//! ## Known unknowns
+//!
+//! - U-2835: OP bus stalls, deadline and pending GPU continuation.
+//! - U-2836: Malformed list decoding, address/alignment and invalid depth.
+//! - U-2837: Scaler phase, zero-scale behavior and scaled RGB24.
+//! - U-2838: Buffer alias and clear ordering at a swap.
+//! - U-2839: Interlace, HDB2 split and VDE/VI edge cases.
+//! - U-2840: Exact CRY coefficient and mixed-mode output bits.
+//! - U-2841: PIT readback and reload phase.
+//!
+//! ## References
+//!
+//! 1. Atari Corp., *Jaguar Technical Reference Manual*, revision 8,
+//!    28 February 2001, pp. 6–8, 11–23. Copy hosted by
+//!    [Mark Fixes Stuff](https://markfixesstuff.com/wp-content/uploads/2026/11/Atari-Jaguar-Technical-Reference-Manual-Rev-8.pdf).
+//! 2. Virtual Jaguar libretro v3.16.0, `128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`,
+//!    [`src/tom/op.c:67–74, 98–109, 394–435, 529–620, 793–1100, 1105–1632, 1637–2330`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/tom/op.c).
+//! 3. Same revision,
+//!    [`src/tom/tom.c:285–350, 665–690, 835–879, 1340–1412, 1693–1938, 2019–2080, 2153–2170, 2385–2415, 2522–2584`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/tom/tom.c).
+//! 4. MAME, `492ba87b59b1c76884736f05c209c36cf4d59270`,
+//!    [`src/mame/atari/jagobj.ipp:370–616, 618–667, 684–831`](https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/mame/atari/jagobj.ipp).
+//! 5. Same MAME revision,
+//!    [`src/mame/atari/jaguar_v.cpp:246–270, 328–444, 682–698, 782–814, 823–902`](https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/mame/atari/jaguar_v.cpp).
+//! 6. Same Virtual Jaguar revision,
+//!    [`src/core/jaguar.c:1351–1354, 1386–1437`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/core/jaguar.c#L1351-L1437).

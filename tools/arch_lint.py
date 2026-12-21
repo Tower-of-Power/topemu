@@ -13,7 +13,8 @@ Crate rules (data-driven, see ALLOWED_WORKSPACE_DEPS / CORE_LAYER below):
   * Everything up to and including top-core is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
-    crates may be added to ALLOWED_EXTERNAL_DEPS explicitly.
+    crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
+    library root may consist entirely of module docs until implementation.
   * The pure frontend crates use no_std, deny float arithmetic, and may
     not resolve a std feature or an unapproved non-workspace dependency.
     The check covers what links into them: it stops at a proc-macro and
@@ -122,6 +123,8 @@ CHIP_CRATES = {
     "top-lspc",
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
+    # Atari 7800 and 5200 chips (M-A78 and M-A52), including shared POKEY.
+    "top-maria", "top-antic", "top-gtia", "top-pokey",
     # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
     # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
     "top-arm",
@@ -138,8 +141,14 @@ CHIP_CRATES = {
     "top-mikey", "top-suzy",
     # Atari Jaguar GPU / DSP RISC (M-JAG): foundation deps only.
     "top-jrisc",
+    # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
+    "top-tom",
+    # Atari Jaguar CD (M-JAG): foundation deps only.
+    "top-butch",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
+    # PC Engine CPU (M-PCE): foundation deps only.
+    "top-huc6280",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
 }
@@ -658,14 +667,12 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
                 errors.append(f"{rel}: core-layer crate '{package}' has no src/lib.rs")
             else:
                 text = lib_rs.read_text(encoding="utf-8")
-                # The JRISC spec lands before implementation as module docs alone.
-                # The first non-doc line (or dependency) enables the normal checks.
-                header_only = (
-                    package == "top-jrisc"
-                    and not (workspace or external)
-                    and all(line.startswith("//!") for line in text.splitlines())
+                spec_only = (
+                    package in CHIP_CRATES
+                    and text.startswith("//!")
+                    and all(not line.strip() or line.startswith("//!") for line in text.splitlines())
                 )
-                if not header_only:
+                if not spec_only:
                     if "#![no_std]" not in text:
                         errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
                     if "#![forbid(unsafe_code)]" not in text:
