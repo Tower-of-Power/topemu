@@ -553,6 +553,8 @@ mod mmc3_tests;
 #[cfg(test)]
 mod n163_tests;
 #[cfg(test)]
+mod pal_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod seam_tests;
