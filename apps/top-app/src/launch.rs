@@ -680,6 +680,7 @@ pub(crate) fn sms_settings(
         | Family::S32x
         | Family::NeoGeoCd
         | Family::Atari2600
+        | Family::Atari5200
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::NeoGeo

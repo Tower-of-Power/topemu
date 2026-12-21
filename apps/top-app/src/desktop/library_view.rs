@@ -244,7 +244,9 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Fds), false) => System::Fds,
         (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
-        (None | Some(Family::GameBoyAdvance | Family::Atari7800), false) => System::Unidentified,
+        (None | Some(Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800), false) => {
+            System::Unidentified
+        }
     }
 }
 

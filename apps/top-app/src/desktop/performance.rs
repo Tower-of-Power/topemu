@@ -22,6 +22,7 @@ enum System {
     Tdo,
     Mld,
     Atari2600,
+    Atari5200,
     Pocket,
     NeoGeo,
     GameBoy,
@@ -52,6 +53,7 @@ impl System {
                 Family::MegaDrive => Self::MegaDrive,
                 Family::S32x => Self::Mars,
                 Family::Atari2600 => Self::Atari2600,
+                Family::Atari5200 => Self::Atari5200,
                 Family::NeoGeoCd => Self::Ngcd,
                 Family::NeoGeo => Self::NeoGeo,
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
@@ -76,7 +78,7 @@ impl System {
             SnesDsp, SnesPpu, SnesSmp, Sub68000, Svp, T6w28, Tlcs900, Ui, Vdp, Video, XChip,
             XDevices, XDriver, XPair, XPrefix, XScan, Ym2610, Z80,
         };
-        if matches!(self, Self::Tdo | Self::GameBoyAdvance) {
+        if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
         }
         if matches!(self, Self::Atari7800) {
@@ -95,11 +97,6 @@ impl System {
             );
         }
         match stage {
-            Stage::Sally
-            | Stage::MariaDma
-            | Stage::A7800Raster
-            | Stage::A7800Audio
-            | Stage::A7800Io => false,
             Presentation | Scheduler | Idle => true,
             Z80 => !matches!(
                 self,
@@ -142,7 +139,21 @@ impl System {
             Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
             SnesCpu | SnesPpu | SnesSmp | SnesDsp => matches!(self, Self::Snes),
             NesVideo => matches!(self, Self::Nes),
-            Ui | Panel | ShMaster | ShSlave => false,
+            Ui
+            | Panel
+            | ShMaster
+            | ShSlave
+            | Stage::PceBoard
+            | Stage::PceCpu
+            | Stage::PceVideo
+            | Stage::PceSound
+            | Stage::PceInput
+            | Stage::PceExpansion
+            | Stage::Sally
+            | Stage::MariaDma
+            | Stage::A7800Raster
+            | Stage::A7800Audio
+            | Stage::A7800Io => false,
         }
     }
 
@@ -496,6 +507,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
+                (Family::Atari5200, _) => "a52",
             }
         };
         let stamp = std::time::SystemTime::now()

@@ -285,6 +285,7 @@ impl Core {
             match payload.family {
                 // Pocket, Neo Geo, Game Boy, Lynx, SNES and NES have separate libretro work (#314, #968, #275, #449, #866).
                 Family::Atari2600
+                | Family::Atari5200
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::NeoGeo
@@ -1483,6 +1484,26 @@ mod tests {
         assert!(!core.load(FileName::default(), &rom));
         assert!(core.loaded.is_none());
         assert_diagnostic("Choose a cartridge system for this possible Atari image.");
+    }
+
+    #[test]
+    fn atari_5200_cartridge_is_refused_before_installing_a_session() {
+        let mut core = Core {
+            initialized: true,
+            environment: Environment(Some(missing_firmware)),
+            ..Core::new()
+        };
+        let mut rom = vec![0xff; 4096];
+        rom[..2].copy_from_slice(&[0xa9, 0xa5]);
+        for extension in ["a52", "car"] {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            assert!(!core.load(name, &rom));
+            assert!(core.loaded.is_none());
+            assert_diagnostic("Atari 5200 cartridge playback is unavailable in this build.");
+        }
     }
 
     #[test]

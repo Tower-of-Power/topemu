@@ -50,6 +50,12 @@ pub enum Stage {
     SnesSmp,
     SnesDsp,
     NesVideo,
+    PceBoard,
+    PceCpu,
+    PceVideo,
+    PceSound,
+    PceInput,
+    PceExpansion,
     Sally,
     MariaDma,
     A7800Raster,
@@ -58,7 +64,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 56] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -104,6 +110,12 @@ impl Stage {
         Self::SnesSmp,
         Self::SnesDsp,
         Self::NesVideo,
+        Self::PceBoard,
+        Self::PceCpu,
+        Self::PceVideo,
+        Self::PceSound,
+        Self::PceInput,
+        Self::PceExpansion,
         Self::Sally,
         Self::MariaDma,
         Self::A7800Raster,
@@ -159,6 +171,12 @@ impl Stage {
             Self::SnesSmp => "S-SMP (SPC700)",
             Self::SnesDsp => "S-DSP",
             Self::NesVideo => "NES video (palette, crop, NTSC)",
+            Self::PceBoard => "PC Engine board",
+            Self::PceCpu => "HuC6280",
+            Self::PceVideo => "PC Engine video",
+            Self::PceSound => "PC Engine sound",
+            Self::PceInput => "PC Engine input",
+            Self::PceExpansion => "PC Engine expansion",
             Self::Sally => "Sally",
             Self::MariaDma => "MARIA DMA",
             Self::A7800Raster => "Atari 7800 raster",
@@ -179,12 +197,16 @@ impl Stage {
             | Self::SnesCpu
             | Self::SnesSmp
             | Self::Sally => "instructions",
-            Self::Video | Self::SnesPpu | Self::A7800Raster => "dots",
+            Self::Video | Self::SnesPpu | Self::PceVideo | Self::A7800Raster => "dots",
             Self::MariaDma => "DMA reads",
             Self::Vdp => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
-            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::A7800Audio => "PCM frames",
+            Self::PceCpu => "master clocks",
+            Self::PceBoard | Self::PceExpansion => "service edges",
+            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::A7800Audio => {
+                "PCM frames"
+            }
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu | Self::A7800Io => "device updates",
@@ -193,6 +215,7 @@ impl Stage {
             Self::CdDrive => "Sub CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
+            Self::PceInput => "input effects",
             _ => "",
         }
     }

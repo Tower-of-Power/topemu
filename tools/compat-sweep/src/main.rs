@@ -21,7 +21,7 @@ use top_cart::{
 
 const USAGE: &str = "usage:
   compat-sweep run --output DIR [--fields N] [--stuck-fields N] [--black-fields N]
-                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a78|gb|gbc|lynx]
+                   [--silent-below N] [--script FILE] [--family auto|md|32x|sms|gg|sg|sc|a26|a52|a78|gb|gbc|lynx]
                    [--sg-manifest FILE]
                    [--boot direct|bios] [--pal] [--japan]
                    [--32x-bios M68000 MASTER SLAVE] [--wall-time] [--timeout-seconds N]
@@ -124,9 +124,10 @@ fn options(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Options
                         Some("snes") => FamilyChoice::Explicit(Family::Snes),
                         Some("nes") => FamilyChoice::Explicit(Family::Nes),
                         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
+                        Some("a52") => FamilyChoice::Explicit(Family::Atari5200),
                         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
                         _ => return Err(
-                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a78, gb, gbc, snes, nes or lynx"
+                            "expected family auto, md, 32x, sms, gg, sg, sc, a26, a52, a78, gb, gbc, snes, nes or lynx"
                                 .into(),
                         ),
                     };
@@ -467,9 +468,7 @@ enum Route {
     ScDisk(run::SmsProfile),
     Ambiguous([&'static str; 2]),
     AmbiguousAtari,
-    UnsupportedAtari,
-    UnsupportedLynx,
-    UnsupportedA7800,
+    Unsupported(Family),
 }
 
 const fn name(family: Family) -> &'static str {
@@ -493,6 +492,7 @@ const fn name(family: Family) -> &'static str {
         Family::GameBoyAdvance => "gba",
         Family::Atari7800 => "a78",
         Family::Lynx => "lynx",
+        Family::Atari5200 => "a52",
     }
 }
 
@@ -526,9 +526,10 @@ fn route(path: &Path, image: &[u8], choice: FamilyChoice, pal: bool) -> (Route, 
                 Family::S32x => Route::S32x,
                 Family::Sg1000 => Route::Sms(run::SmsProfile::Sg1000Ntsc),
                 Family::Sc3000 => Route::Sms(sc),
-                Family::Atari2600 => Route::UnsupportedAtari,
-                Family::Lynx => Route::UnsupportedLynx,
-                Family::Atari7800 => Route::UnsupportedA7800,
+                family @ (Family::Atari2600
+                | Family::Lynx
+                | Family::Atari5200
+                | Family::Atari7800) => Route::Unsupported(family),
                 Family::NeoGeo
                 | Family::NeoGeoCd
                 | Family::NeoGeoPocket
@@ -678,32 +679,19 @@ fn identify_run(
         }
         // Disk routing only constructs an SC profile.
         Route::ScDisk(_) => unreachable!(),
-        Route::AmbiguousAtari | Route::UnsupportedAtari => {
-            sha256 = format!("{:x}", Sha256::digest(bytes));
-            if matches!(route, Route::AmbiguousAtari) {
-                (
-                    "unresolved",
-                    FamilyDetails::Unavailable {
-                        status: run::Status::Ambiguous,
-                    },
-                )
-            } else {
-                (
-                    "a26",
-                    FamilyDetails::Unavailable {
-                        status: run::Status::UnsupportedFamily,
-                    },
-                )
-            }
-        }
-        Route::UnsupportedLynx | Route::UnsupportedA7800 => {
+        Route::AmbiguousAtari => {
             sha256 = format!("{:x}", Sha256::digest(bytes));
             (
-                if matches!(route, Route::UnsupportedLynx) {
-                    "lynx"
-                } else {
-                    "a78"
+                "unresolved",
+                FamilyDetails::Unavailable {
+                    status: run::Status::Ambiguous,
                 },
+            )
+        }
+        Route::Unsupported(family) => {
+            sha256 = format!("{:x}", Sha256::digest(bytes));
+            (
+                name(family),
                 FamilyDetails::Unavailable {
                     status: run::Status::UnsupportedFamily,
                 },
@@ -868,9 +856,7 @@ fn sweep(
         Route::Ambiguous(_) | Route::AmbiguousAtari => {
             run::Report::with_status(run::Status::Ambiguous)
         }
-        Route::UnsupportedAtari | Route::UnsupportedLynx | Route::UnsupportedA7800 => {
-            run::Report::with_status(run::Status::UnsupportedFamily)
-        }
+        Route::Unsupported(_) => run::Report::with_status(run::Status::UnsupportedFamily),
         Route::ScDisk(_) => run::Report::without_peripheral("sf7000"),
         Route::Sms(profile) if timeout.is_zero() => {
             run::sms_sweep(bytes.into_boxed_slice(), profile, settings, hints)
@@ -1075,7 +1061,7 @@ mod tests {
         bytes[0] = 0xff;
 
         let (named, _) = route(Path::new("game.a26"), &bytes, FamilyChoice::Auto, false);
-        assert!(matches!(named, Route::UnsupportedAtari));
+        assert!(matches!(named, Route::Unsupported(Family::Atari2600)));
 
         let (undecided, _) = route(Path::new("game.bin"), &bytes, FamilyChoice::Auto, false);
         assert!(matches!(undecided, Route::AmbiguousAtari));
@@ -1086,6 +1072,6 @@ mod tests {
             FamilyChoice::Explicit(Family::Atari2600),
             false,
         );
-        assert!(matches!(forced, Route::UnsupportedAtari));
+        assert!(matches!(forced, Route::Unsupported(Family::Atari2600)));
     }
 }
