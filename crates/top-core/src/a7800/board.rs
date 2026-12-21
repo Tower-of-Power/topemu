@@ -139,8 +139,11 @@
 //!    High for TIA `$00-$1F` and RIOT, consensus \[1]\[5]\[6]
 //!    (`rtl/Maria/control.sv:64`, `Memory.js:143-148`). js7800 does not count
 //!    the `$0380` and `$0580` RIOT mirrors; the FPGA core does, and the
-//!    profile follows it (medium, single-source (FPGA)). A7800 only notes
-//!    the slow-down and does not model it (`drivers/a7800.cpp:1202`).
+//!    profile follows it (medium, single-source (FPGA)). A7800 uses a
+//!    fixed CPU clock and approximates the TIA penalty only when a light
+//!    gun is attached (`drivers/a7800.cpp:240–260,407–425,1200–1208`).
+//!    See the Atari 7800 clock section in `top-6502` (#569) for the phase
+//!    of the transfer and transitions between rates.
 //! 6. **Open bus.** A read that no chip drives returns the byte last on the
 //!    data bus: unassigned ranges, unpopulated cartridge space and the lines
 //!    a chip does not drive, so TIA reads supply at most D7-D6 (medium,

@@ -255,9 +255,10 @@
 //!    available unless WSYNC or another bus constraint holds SALLY. A
 //!    published scope trace puts HALT close to dot 28 and shows SALLY still
 //!    driving through the next PHI2 phase. The profile counts CPU wait from
-//!    the dot-28 event. A real slow access can delay bus grant by up to
-//!    five dots. Keep SALLY bus phase and master clock advancing during a
-//!    wait, with no instruction work on halted CPU cycles. (Official start
+//!    the dot-28 event. A granted CPU access can delay the handoff by up to
+//!    three dots when fast or five when slow in the SALLY clock profile.
+//!    Keep SALLY bus phase and master clock advancing during a wait, with
+//!    no instruction work on halted CPU cycles. (Official start
 //!    \[1]\[2], measured HALT \[6], single-source A7800 wait model \[3].)
 //!
 //!    | Part of the pass | MARIA clocks charged |
@@ -286,10 +287,13 @@
 //!    charged-cycle model. A7800 performs DMA reads inside one callback at
 //!    dot 28 and re-reads some fields while interpreting them. The 2- and
 //!    3-clock amounts are slot costs. For the charged profile, issue the
-//!    ordered logical DMA transaction at the dot-28 event before any
-//!    further CPU bus access. Each required byte is read once. Use
-//!    increasing address order within a header or DLL entry, followed by
-//!    the object's data reads, with the map byte before its graphics bytes.
+//!    ordered logical DMA transaction at dot 28 if the bus is free.
+//!    Otherwise finish the already granted CPU access first, then issue
+//!    the pass before granting the next CPU access (S-A78-SALLY, #569).
+//!    The wait deadline still uses dot 28 as its origin. Read each required
+//!    byte once, in increasing address order within a header or DLL entry,
+//!    followed by the object's data reads, with the map byte before its
+//!    graphics bytes.
 //!    Read bytes 0 and 1 of the terminating header as part of base overhead.
 //!    The order follows the gate trace. The individual hardware read strobes and
 //!    exact division of startup and shutdown remain U-1809.
@@ -345,14 +349,16 @@
 //!    usual. There is no carry of the unfinished DL into the next line. If
 //!    the final charge including shutdown is at least 430, hold the CPU
 //!    until the next scanline boundary, like WSYNC. Otherwise the wait is
-//!    `ceil(charge / 4)` fast CPU cycles, with timed release
+//!    `ceil(charge / 4)` fast CPU cycles, with release deadline
 //!    `28 + 4 * ceil(charge / 4)` dots after this line's origin. A timed
 //!    wait begun near the threshold may extend to the first 2 or 6 dots of
 //!    the next line, without changing its length or carrying any DL work
 //!    forward. If WSYNC already owns the wait, A7800 only uses its line
 //!    trigger. At or above threshold the line-trigger wait interval is 426
-//!    dots (852 master ticks) from the dot-28 request. The number of retired
-//!    CPU cycles depends on phase and any slow CPU bus accesses.
+//!    dots (852 master ticks) from the dot-28 request. SALLY resumes on
+//!    the first eligible CPU boundary at or after the configured release
+//!    (S-A78-SALLY, #569). The number of retired CPU cycles depends on phase
+//!    and any slow CPU bus accesses.
 //!
 //!    For example, an ordinary line with one short header and three direct
 //!    bytes costs `16 + 8 + 9 = 33` dots, or 9 fast CPU cycles, and releases
