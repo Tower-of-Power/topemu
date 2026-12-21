@@ -8,8 +8,13 @@
 use top_state::{Pod, StateError};
 
 use super::{
-    discrete::DiscreteState, fme7::Fme7State, mmc1::Mmc1State, mmc3::Mmc3State, mmc24::Mmc24State,
-    n163::N163State, vrc24::Vrc24State,
+    discrete::DiscreteState,
+    fme7::{Fme7State, Sunsoft5bState},
+    mmc1::Mmc1State,
+    mmc3::Mmc3State,
+    mmc24::Mmc24State,
+    n163::N163State,
+    vrc24::Vrc24State,
 };
 
 /// Nametable wiring. The first three discriminants are used by Core1 identities.
@@ -168,8 +173,8 @@ pub const fn ciram_index(addr14: u16, mirroring: Mirroring) -> usize {
 
 /// File chunk holding board-specific latch state.
 pub const NESC_CHUNK: [u8; 4] = *b"NESC";
-/// Cartridge layout including the Namco 163 continuation.
-pub const NESC_VERSION: u16 = 7;
+/// Cartridge layout including the Namco 163 and Sunsoft `5B` PSG continuations.
+pub const NESC_VERSION: u16 = 8;
 
 /// Cartridge continuation, tagged independently of the console's bus state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
@@ -192,6 +197,8 @@ pub struct NesCartState {
     pub vrc24: Vrc24State,
     #[id(8)]
     pub n163: N163State,
+    #[id(9)]
+    pub sunsoft5b: Sunsoft5bState,
 }
 
 impl NesCartState {
@@ -207,6 +214,7 @@ impl NesCartState {
             mmc24: Mmc24State::cold(Mirroring::Horizontal),
             vrc24: Vrc24State::cold(Mirroring::Horizontal),
             n163: N163State::cold(Mirroring::Vertical),
+            sunsoft5b: Sunsoft5bState::cold(),
         }
     }
 
@@ -225,6 +233,7 @@ impl NesCartState {
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && Mirroring::from_u8(self.discrete.mirroring).is_some()
             }
             2 => {
@@ -234,6 +243,7 @@ impl NesCartState {
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.mmc3.valid_shape()
             }
             3 if self.discrete == cold.discrete
@@ -241,7 +251,8 @@ impl NesCartState {
                 && self.fme7 == cold.fme7
                 && self.mmc24 == cold.mmc24
                 && self.vrc24 == cold.vrc24
-                && self.n163 == cold.n163 =>
+                && self.n163 == cold.n163
+                && self.sunsoft5b == cold.sunsoft5b =>
             {
                 return self.mmc1.validate();
             }
@@ -253,6 +264,7 @@ impl NesCartState {
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
                     && self.fme7.is_valid()
+                    && self.sunsoft5b.has_sunsoft_5b_tag()
             }
             5 => {
                 self.discrete == cold.discrete
@@ -261,6 +273,7 @@ impl NesCartState {
                     && self.fme7 == cold.fme7
                     && self.vrc24 == cold.vrc24
                     && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.mmc24.is_structurally_valid()
             }
             6 => {
@@ -270,6 +283,7 @@ impl NesCartState {
                     && self.fme7 == cold.fme7
                     && self.mmc24 == cold.mmc24
                     && self.n163 == cold.n163
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.vrc24.valid_shape()
             }
             7 => {
@@ -279,6 +293,7 @@ impl NesCartState {
                     && self.fme7 == cold.fme7
                     && self.mmc24 == cold.mmc24
                     && self.vrc24 == cold.vrc24
+                    && self.sunsoft5b == cold.sunsoft5b
                     && self.n163.valid_shape()
             }
             _ => false,

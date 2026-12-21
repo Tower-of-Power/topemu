@@ -24,6 +24,7 @@ use super::{
         BEHAVIOUR_EPOCH, BootIdentity, Core1Snapshot, Core1SnapshotError, HOST_EVENT_CAPACITY,
         NesBootMedia, NesContinuation, NesHostEvent, NesHostEventError,
     },
+    sunsoft5b::Sunsoft5bAudio,
 };
 use crate::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
@@ -345,6 +346,12 @@ impl System<Nes> {
     #[must_use]
     pub fn nes_expansion_sample(&self) -> i16 {
         self.machine.sys.expansion_sample()
+    }
+
+    /// Side-effect-free view of the mounted Sunsoft `5B` PSG unit, if present.
+    #[must_use]
+    pub const fn nes_sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
+        self.machine.sys.sunsoft5b()
     }
 
     /// Update the held expansion-audio stem routed through the console's

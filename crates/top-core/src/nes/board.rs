@@ -7,7 +7,8 @@ use top_state::{MemBlock, StateError};
 
 use super::{
     AudioStrobe, CpuBusOp, CpuReadResult, DiscreteBoard, Fme7Board, Mirroring, Mmc1Board,
-    Mmc3Board, Mmc24Board, N163Board, NesBoardTrait, NesCartState, NromCart, Vrc24Board,
+    Mmc3Board, Mmc24Board, N163Board, NesBoardTrait, NesCartState, NromCart, Sunsoft5bState,
+    Vrc24Board,
 };
 
 #[cfg(test)]
@@ -323,7 +324,13 @@ impl NesBoard {
             (Self::Discrete(board), 1) => board.validate_state(&state.discrete),
             (Self::Mmc3(board), 2) => board.validate_state(state.mmc3),
             (Self::Mmc1(board), 3) => board.validate_state(state.mmc1),
-            (Self::Fme7(board), 4) => board.validate_state(&state.fme7),
+            (Self::Fme7(board), 4) => {
+                board.validate_state(&state.fme7)?;
+                if !board.has_expansion_audio() && state.sunsoft5b != Sunsoft5bState::cold() {
+                    return Err(StateError::InvalidScalar);
+                }
+                Ok(())
+            }
             (Self::Mmc24(board), 5) => board.validate_state(state.mmc24),
             (Self::Vrc24(board), 6) => board.validate_state(&state.vrc24),
             (Self::N163(board), 7) => board.validate_state(&state.n163),

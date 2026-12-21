@@ -534,6 +534,7 @@ mod ppu_view;
 mod profile;
 mod scheduler;
 mod state;
+mod sunsoft5b;
 
 #[cfg(test)]
 mod apu_tests;
@@ -571,7 +572,7 @@ pub use top_cart::nes::{
     NESC_CHUNK, NESC_VERSION, NesCartState,
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
-    fme7::{Fme7Board, Fme7Config, Fme7State},
+    fme7::{Fme7Board, Fme7Config, Fme7State, Sunsoft5bState},
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
@@ -607,6 +608,7 @@ pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
     NesHostEventError,
 };
+pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].

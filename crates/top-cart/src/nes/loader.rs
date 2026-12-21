@@ -1000,11 +1000,6 @@ fn resolve<'a>(
             provenance: board.default_expansion_device.provenance,
         });
     }
-    if board.mapper.value == 69 && board.expansion_audio.value {
-        input
-            .diagnostics
-            .push(Diagnostic::UnsupportedExpansionAudio);
-    }
     let battery_ram = battery_region(&board, input.digest);
     let internal_battery_ram = internal_battery_region(&board, input.digest);
     if board.battery.value
@@ -1108,7 +1103,11 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             default_bus_conflicts(mapper.value, submapper),
             inputs.source,
         ),
-        expansion_audio: inputs.field(|f| f.expansion_audio, default_expansion_audio(mapper.value)),
+        expansion_audio: inputs.pick(
+            |f| f.expansion_audio,
+            default_expansion_audio(mapper.value, submapper),
+            inputs.source,
+        ),
         default_expansion_device: inputs.field(|f| f.default_expansion_device, 0),
     };
     resolve_vrc24_legacy_battery(&mut board, input.container);
@@ -1249,8 +1248,16 @@ fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool>
     }
 }
 
-const fn default_expansion_audio(mapper: u16) -> bool {
-    mapper == 19
+const fn default_expansion_audio(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
+    match mapper {
+        19 => Resolved::new(true, Provenance::Default),
+        69 => match submapper.value {
+            1 => Resolved::new(true, submapper.provenance),
+            2 => Resolved::new(false, submapper.provenance),
+            _ => Resolved::new(false, Provenance::Inferred(Inference::SubmapperZero)),
+        },
+        _ => Resolved::new(false, Provenance::Default),
+    }
 }
 
 const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
@@ -1266,9 +1273,9 @@ const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
 
 fn validate_mapper(mapper: u16, submapper: u8) -> Result<(), LoadError> {
     let supported = match mapper {
-        0 | 9 | 10 | 22 | 69 | 206 => submapper == 0,
+        0 | 9 | 10 | 22 | 206 => submapper == 0,
         1 => matches!(submapper, 0 | 5),
-        2 | 3 | 7 | 11 | 21 | 34 | 66 => submapper <= 2,
+        2 | 3 | 7 | 11 | 21 | 34 | 66 | 69 => submapper <= 2,
         4 => matches!(submapper, 0 | 1 | 3 | 4),
         19 => matches!(submapper, 0 | 3 | 4 | 5),
         23 | 25 => submapper <= 3,
