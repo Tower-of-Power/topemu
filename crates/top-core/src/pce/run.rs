@@ -1,0 +1,651 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Conservative deadline scan and strict CPU master-edge admission (ADR-0033 §3).
+
+use alloc::vec::Vec;
+
+use top_bus::{
+    Apply, Class, CycleKind, CycleStatus, Event, InputKind, Observer, ProbeEvent, Reservation,
+    Size, SourceId,
+    arbitration::Deadline,
+    av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
+    pce_observe::{PceFact, PceObservation, TransferPhase},
+};
+use top_huc6280::{Access, AccessKind, Direction, Event as CpuEvent, Phase, Retirement};
+use top_state::Slot;
+use top_time::{DomainId, PceTimebase as Grid, Time};
+
+use super::{
+    Pce, PceHostInput,
+    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, VIDEO_DMA},
+    cpu_bus::{self, CpuBus, Effect},
+    state::PceScalars,
+};
+use crate::{
+    Exec, Inspect, Rewind, RuleMatch, RunOutcome, System, TableKind,
+    exec::{
+        Composition, DebugHistory, Execution, Pass, ResourceTable, RunMark, flatten, site_order,
+        take_ties,
+    },
+    profile::{Hooks, Stage},
+};
+
+impl Composition for Pce {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Pce;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    fn scalar_seed(machine: &Machine) -> PceScalars {
+        machine.scalars()
+    }
+
+    fn reference_bounds(_: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        Machine::reference_bounds(from, target)
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, run: &mut Execution<'_, X>, from: u64) {
+        machine.run(run, from, &mut ());
+    }
+}
+
+impl Machine {
+    fn deadline(&self, cut: u64, limit: u64) -> Option<u64> {
+        let mut next = Deadline::new(limit);
+        next.include(self.board.next_host());
+        next.include(Some(self.board.next_master));
+        next.include(Some(self.devices.sound.next_edge()));
+        next.include(Some(self.devices.video.next_edge()));
+        for channel in VIDEO_DMA {
+            next.include(self.devices.video.dma_edge(channel));
+        }
+        next.include(self.devices.expansion.next_edge());
+        next.include(self.devices.expansion.dma_edge(CD_DMA));
+        next.next_at(cut)
+    }
+
+    fn run<X: Exec>(&mut self, run: &mut Execution<'_, X>, from: u64, sink: &mut dyn FrameSink) {
+        run.irq_at[usize::from(CPU)] = self.board.accepted_irq.map(Time::pce);
+        let mut cursor = from;
+        loop {
+            let at = {
+                let hooks = run.exec.hooks();
+                let _guard = hooks.scope(Stage::PceBoard);
+                let at = self.deadline(cursor, run.stop_at);
+                if at.is_some() {
+                    hooks.work(Stage::PceBoard, 1);
+                }
+                at
+            };
+            let Some(at) = at else { break };
+            self.service(run, at, sink);
+            cursor = at + 1;
+            run.verify_cut(at);
+        }
+        self.devices.sound.advance_cut(run.stop_at);
+    }
+
+    fn service<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut dyn FrameSink) {
+        let master_due = self.board.next_master == at;
+        self.admit_inputs(run, at);
+        let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
+        if reset {
+            if let Some(pins) = self.devices.reset(at) {
+                run.exec.hooks().work(Stage::PceInput, 1);
+                fact(run, at, CPU, PceFact::ControllerPins(pins));
+            }
+            self.board.pending_reset = false;
+            self.board.request = None;
+            self.board.accepted_irq = None;
+        }
+        {
+            let hooks = run.exec.hooks();
+            let _guard = hooks.scope(Stage::PceSound);
+            if self.devices.sound.close_output(at, sink) {
+                hooks.work(Stage::PceSound, 1);
+            }
+            if reset {
+                self.devices.sound.reset(at);
+            }
+        }
+        self.service_video(run, at, sink);
+        self.service_expansion(run, at);
+        if at % Grid::PSG == 0 && master_due {
+            let _guard = run.exec.hooks().scope(Stage::PceSound);
+            self.devices.sound.service_sources(at);
+        }
+        self.publish_pins(run, at);
+        if master_due {
+            self.service_cpu(run, at, reset);
+            self.board.next_master = at + Grid::MASTER;
+            self.board.cpu_edge = Some(at);
+        }
+    }
+
+    fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        while let Some(event) = self.board.take_host(at) {
+            let buttons = {
+                let hooks = run.exec.hooks();
+                let _guard = hooks.scope(Stage::PceInput);
+                hooks.work(Stage::PceInput, 1);
+                match event.input() {
+                    PceHostInput::Pad(pressed) => {
+                        self.devices.input.press(pressed);
+                        Some(pressed.0)
+                    }
+                    PceHostInput::Reset => {
+                        self.board.pending_reset = true;
+                        None
+                    }
+                }
+            };
+            fact(
+                run,
+                at,
+                CPU,
+                PceFact::Host {
+                    ordinal: event.ordinal,
+                    buttons,
+                },
+            );
+        }
+    }
+
+    fn service_video<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        sink: &mut dyn FrameSink,
+    ) {
+        let line = {
+            let hooks = run.exec.hooks();
+            let _guard = hooks.scope(Stage::PceVideo);
+            for channel in VIDEO_DMA {
+                if self.devices.video.dma_edge(channel) == Some(at) {
+                    self.devices.video.service_slot(channel, at);
+                }
+            }
+            if self.devices.video.next_edge() == at {
+                hooks.work(Stage::PceVideo, 1);
+            }
+            self.devices.video.service_raster(at, sink)
+        };
+        if let Some((field, line)) = line {
+            fact(run, at, VIDEO, PceFact::Raster { field, line });
+        }
+    }
+
+    fn service_expansion<X: Exec>(&mut self, run: &Execution<'_, X>, at: u64) {
+        let wire_due = self.devices.expansion.next_edge() == Some(at);
+        let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
+        if wire_due || dma_due {
+            let hooks = run.exec.hooks();
+            let _guard = hooks.scope(Stage::PceExpansion);
+            if wire_due {
+                self.devices.expansion.service(at);
+            }
+            if dma_due {
+                self.devices.expansion.service_dma(CD_DMA, at);
+            }
+            hooks.work(Stage::PceExpansion, 1);
+        }
+    }
+
+    fn publish_pins<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        let pins = self.devices.lines();
+        let levels = u8::from(pins.irq2) | (u8::from(pins.irq1) << 1) | (u8::from(pins.nmi) << 2);
+        let changed = self.board.irq ^ levels;
+        if changed != 0 {
+            self.board.irq = levels;
+            self.board.irq_since = at;
+            for (mask, master) in [(0b010, VIDEO), (0b001, CD), (0b100, CPU)] {
+                if changed & mask != 0 {
+                    fact(run, at, master, PceFact::IrqPins { levels });
+                }
+            }
+        }
+    }
+
+    fn service_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, reset: bool) {
+        if reset {
+            self.reset_cpu(run, at);
+        } else {
+            // Complete one staged master interval. Timed phases never run
+            // during the zero-budget drain below.
+            self.cpu_step(run, at, 1);
+        }
+
+        loop {
+            let phase = self.cpu.phase();
+            match phase {
+                Phase::Start => self.begin_cycle(run, at),
+                Phase::Effect => self.before_effect(run, at),
+                Phase::Finish => {}
+                _ => break,
+            }
+            self.cpu_step(run, at, 0);
+        }
+    }
+
+    fn reset_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        run.probe_committed(
+            &ProbeEvent::Accept {
+                master: CPU,
+                kind: InputKind::Reset,
+                at,
+            },
+            Some(at),
+        );
+        fact(run, at, CPU, PceFact::Reset);
+        let mut bus = CpuBus::new(&mut self.devices, at, 0);
+        self.cpu.reset(&mut bus);
+        let effects: [Option<Effect>; 2] = {
+            let mut effects = bus.effects();
+            [effects.next(), effects.next()]
+        };
+        for effect in effects.into_iter().flatten() {
+            self.board.request = Some(at);
+            self.transfer_request(run, effect.transfer.access, at);
+            self.report_transfer(run, effect, at);
+        }
+    }
+
+    fn begin_cycle<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        if self.cpu.at_instruction_boundary() {
+            run.probe(&ProbeEvent::Insn {
+                master: CPU,
+                pc: u32::from(self.cpu.registers().pc),
+                at,
+            });
+        }
+        if let Some(access) = self.cpu.pending_access() {
+            self.board.request = Some(at);
+            self.transfer_request(run, access, at);
+        }
+    }
+
+    fn before_effect<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        if let Some(access) = self.cpu.pending_access() {
+            if self.devices.video.contends(access) {
+                transfer_fact(run, access, self.board.seq, at, TransferPhase::Retry);
+            } else {
+                run.probe(&ProbeEvent::Before {
+                    master: CPU,
+                    addr: cpu_bus::physical(access),
+                    kind: cycle_kind(access),
+                    at,
+                });
+                if X::OBSERVED && X::Obs::BUS_STREAMS {
+                    run.reserve(
+                        cpu_bus::space(&self.devices, access) as u16,
+                        &Reservation {
+                            master: CPU,
+                            seq: self.board.seq,
+                            grant: Time::pce(at),
+                            end: Some(Time::pce(at)),
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    fn cpu_step<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, budget: u32) {
+        let phase = self.cpu.phase();
+        let old_mpr = if X::OBSERVED {
+            self.cpu.registers().mpr
+        } else {
+            [0; 8]
+        };
+        let (progress, effect) = {
+            let hooks = run.exec.hooks();
+            let _guard = hooks.scope(Stage::PceCpu);
+            let mut bus = CpuBus::new(&mut self.devices, at, budget);
+            let progress = self.cpu.step(&mut bus, budget);
+            hooks.work(Stage::PceCpu, u64::from(progress.ticks));
+            (progress, bus.effects().next())
+        };
+        let sampled =
+            matches!(phase, Phase::Nominal | Phase::WriteWait) && phase != self.cpu.phase();
+        if sampled && X::OBSERVED && X::Obs::BUS_STREAMS {
+            let raw = self.cpu.io().raw_requests(self.devices.lines());
+            let masked = if self.cpu.registers().p & 4 == 0 {
+                raw & !self.cpu.io().irq_disable()
+            } else {
+                0
+            };
+            fact(run, at, CPU, PceFact::IrqSample { raw, masked });
+        }
+        if let Some(effect) = effect {
+            self.report_transfer(run, effect, at);
+            self.publish_pins(run, at);
+        }
+        if X::OBSERVED && old_mpr != self.cpu.registers().mpr {
+            fact(run, at, CPU, PceFact::Mpr(self.cpu.registers().mpr));
+        }
+        if let CpuEvent::Retired(retirement) = progress.event {
+            self.retire(run, retirement, at);
+        }
+    }
+
+    fn retire<X: Exec>(&mut self, run: &mut Execution<'_, X>, retirement: Retirement, at: u64) {
+        match retirement {
+            Retirement::Instruction { .. } => {
+                if !self.cpu.at_instruction_boundary() {
+                    self.board.accepted_irq = Some(at);
+                    fact(run, at, CPU, PceFact::IrqAccept);
+                    run.probe(&ProbeEvent::Accept {
+                        master: CPU,
+                        kind: InputKind::Interrupt,
+                        at,
+                    });
+                }
+                run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+            }
+            Retirement::Interrupt { vector } => {
+                self.board.accepted_irq = None;
+                let pc = self.cpu.registers().pc;
+                fact(run, at, CPU, PceFact::Handler { vector, pc });
+                run.probe(&ProbeEvent::HandlerEntry {
+                    master: CPU,
+                    pc: u32::from(pc),
+                    at,
+                });
+            }
+        }
+    }
+
+    fn transfer_request<X: Exec>(&self, run: &mut Execution<'_, X>, access: Access, at: u64) {
+        transfer_fact(run, access, self.board.seq, at, TransferPhase::Request);
+    }
+
+    fn report_transfer<X: Exec>(&mut self, run: &mut Execution<'_, X>, effect: Effect, at: u64) {
+        let Effect {
+            transfer,
+            storage,
+            pins,
+        } = effect;
+        let access = transfer.access;
+        let request = self.board.request.take().unwrap_or(at);
+        let seq = self.board.seq;
+        self.board.seq = seq.wrapping_add(1);
+        let addr = cpu_bus::physical(access);
+        let kind = cycle_kind(access);
+        let data = u32::from(transfer.data);
+        let status = if transfer.open_bus {
+            CycleStatus::OpenBus
+        } else {
+            CycleStatus::Ok
+        };
+        if let Some(pins) = pins {
+            run.exec.hooks().work(Stage::PceInput, 1);
+            fact(run, at, CPU, PceFact::ControllerPins(pins));
+        }
+        if X::OBSERVED && X::Obs::BUS_STREAMS {
+            transfer_fact(
+                run,
+                access,
+                seq,
+                at,
+                TransferPhase::Strobe {
+                    data: transfer.data,
+                    open_bus: transfer.open_bus,
+                    storage,
+                },
+            );
+            let space = cpu_bus::space(&self.devices, access) as u16;
+            run.event(
+                CPU,
+                &Event::Cycle {
+                    seq,
+                    target: space,
+                    kind,
+                    addr,
+                    data,
+                    status,
+                    request,
+                    grant: at,
+                    effect: at,
+                    end: at,
+                },
+            );
+            let write = kind.is_write();
+            run.apply(
+                space,
+                &Apply {
+                    source: SourceId::Master(CPU),
+                    class: if write { Class::Change } else { Class::Sample },
+                    at: Time::pce(at),
+                    order: CPU,
+                    addr,
+                    written: if write { data } else { 0 },
+                    sampled: if write { 0 } else { data },
+                    status,
+                },
+            );
+        }
+        run.probe(&ProbeEvent::AfterWithStatus {
+            master: CPU,
+            addr,
+            size: Size::Byte,
+            pc: None,
+            data,
+            status,
+            kind,
+            at,
+        });
+    }
+}
+
+fn fact<X: Exec>(run: &mut Execution<'_, X>, at: u64, master: u8, fact: PceFact) {
+    if X::OBSERVED && X::Obs::BUS_STREAMS {
+        run.event(
+            master,
+            &Event::Pce(PceObservation {
+                at: Time::pce(at),
+                fact,
+            }),
+        );
+    }
+}
+
+fn transfer_fact<X: Exec>(
+    run: &mut Execution<'_, X>,
+    access: Access,
+    seq: u32,
+    at: u64,
+    phase: TransferPhase,
+) {
+    fact(
+        run,
+        at,
+        CPU,
+        PceFact::Transfer {
+            seq,
+            address: cpu_bus::address(access),
+            role: cpu_bus::role(access),
+            write: matches!(access.direction, Direction::Write(_)),
+            phase,
+        },
+    );
+}
+
+const fn cycle_kind(access: Access) -> CycleKind {
+    match (access.kind, access.direction) {
+        (AccessKind::Opcode, _) => CycleKind::Fetch,
+        (AccessKind::VdcStrobe, _) => CycleKind::IoWrite,
+        (_, Direction::Read) => CycleKind::Read,
+        (_, Direction::Write(_)) => CycleKind::Write,
+    }
+}
+
+impl System<Pce> {
+    /// Next stock field rollover. A rollover already reached by the cut
+    /// starts the next field when the scheduler admits that edge.
+    #[must_use]
+    pub fn pce_field_end(&self) -> Option<Time> {
+        Grid::deadline(0, self.cut().edge / Grid::FIELD + 1, Grid::FIELD).map(Time::pce)
+    }
+
+    /// Describe the stock field which started at or contains the supplied
+    /// prefix cut. Consumers with a retained prefix can supply its cut.
+    #[must_use]
+    pub fn pce_field_info(&self, prefix: Time) -> Option<FieldInfo> {
+        let cut = Grid::edge(prefix).ok()?;
+        let index = cut / Grid::FIELD;
+        let start = index * Grid::FIELD;
+        let end = Grid::deadline(start, 1, Grid::FIELD)?;
+        let local = cut - start;
+        (cut <= self.cut().edge && self.cut().edge <= end).then_some(FieldInfo {
+            index,
+            complete: cut == start && self.cut().edge == end,
+            aperture: Aperture::FullRaster,
+            standard: VideoStandard::Ntsc,
+            start,
+            end: self.cut().edge,
+            parity: Parity::Progressive,
+            aligned: cut == start,
+            start_cut: (local != 0).then_some(FieldCut {
+                raster: u16::try_from(local / Grid::LINE).ok()?,
+                offset: local % Grid::LINE,
+                line_ticks: Grid::LINE,
+            }),
+        })
+    }
+
+    /// Advance the board using the CORE1 Exact schedule and publish the
+    /// retained native video and canonical PCM directly to the sink.
+    pub fn run_pce<X: Exec>(
+        &mut self,
+        exec: &mut X,
+        target: Time,
+        sink: &mut dyn FrameSink,
+    ) -> RunOutcome<<X::Obs as Observer>::Reason> {
+        let Some((from, _)) = Machine::reference_bounds(self.cut(), target) else {
+            return RunOutcome::InvalidTarget;
+        };
+        if exec.stopping() {
+            return RunOutcome::InvalidPolicy;
+        }
+        let mut run = Execution::new_reference(exec, target, &TABLE);
+        self.machine.sys.run(&mut run, from, sink);
+        self.machine.set_cut(target);
+        RunOutcome::Reached(target)
+    }
+
+    /// Run with ADR-0013 exclusive stops. The provisional pass has no
+    /// A/V sink. Only effects before the selected cut reach the real sink.
+    pub fn run_pce_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        sink: &mut dyn FrameSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        let from = self.cut();
+        if Machine::reference_bounds(from, target).is_none() {
+            return RunOutcome::InvalidTarget;
+        }
+        if !inspect.stopping {
+            return RunOutcome::InvalidPolicy;
+        }
+        if from == target {
+            return RunOutcome::Reached(from);
+        }
+        if let Err(error) = endpoint
+            .check(&self.machine)
+            .and_then(|()| self.save(recovery))
+        {
+            return RunOutcome::StateError(error);
+        }
+        if let Some(history) = inspect.history {
+            if history.instance != self.machine.instance()
+                || history.epoch != self.debug_epoch
+                || history.cut != from
+            {
+                inspect.invalidate_history();
+            } else if history.admissions != self.debug_admissions {
+                inspect.resume.clear();
+            }
+        }
+
+        let entry = RunMark::take(inspect);
+        let (cut, mut ties) = self.pce_probe_pass(inspect, Pass::Armed, from, target);
+        entry.restore(inspect);
+        if let Err(error) = top_state::load(&mut self.machine, recovery) {
+            return RunOutcome::StateError(error);
+        }
+
+        // Replay into the returned cut. The endpoint probe is speculative and
+        // rewound before the host observes its effects.
+        let mut run = Execution::new_reference(inspect, cut, &TABLE);
+        run.pass = Pass::Retain;
+        run.from = from.edge;
+        run.with_exact_matches();
+        self.machine.sys.run(&mut run, from.edge, sink);
+        take_ties(&mut run.requests, cut.edge, &mut ties);
+        self.machine.set_cut(cut);
+        if let Err(error) = top_state::save(&mut self.machine, endpoint) {
+            return RunOutcome::StateError(error);
+        }
+        if Machine::live_cut(cut.edge + 1) {
+            let mark = RunMark::take(inspect);
+            let (_, frontier_requests) =
+                self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1));
+            ties.extend(frontier_requests);
+            mark.restore(inspect);
+            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+                return RunOutcome::StateError(error);
+            }
+        }
+
+        inspect.history = Some(DebugHistory {
+            instance: self.machine.instance(),
+            epoch: self.debug_epoch,
+            admissions: self.debug_admissions,
+            cut,
+        });
+        if cut != from {
+            inspect.resume.clear();
+        }
+        let mut stops = flatten(ties, |_| None);
+        stops.sort_by_key(|s| (s.at.edge, site_order(s.site), s.occurrence, s.rule_id));
+        stops.dedup_by_key(|s| (s.at, s.site, s.occurrence, s.rule_id));
+        if stops.is_empty() {
+            RunOutcome::Reached(cut)
+        } else {
+            RunOutcome::Stopped { cut, stops }
+        }
+    }
+
+    fn pce_probe_pass<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        pass: Pass,
+        from: Time,
+        target: Time,
+    ) -> (Time, Vec<crate::exec::Hit<Vec<RuleMatch<R>>>>)
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.machine.begin_provisional();
+        let mut run = Execution::new_reference(inspect, target, &TABLE);
+        run.pass = pass;
+        run.from = from.edge;
+        run.with_exact_matches();
+        self.machine.sys.run(&mut run, from.edge, &mut ());
+        let edge = if pass == Pass::Ties {
+            from.edge
+        } else {
+            run.stop_at
+        };
+        let mut ties = Vec::new();
+        take_ties(&mut run.requests, edge, &mut ties);
+        (Time::pce(edge), ties)
+    }
+}

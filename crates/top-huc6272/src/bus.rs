@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MPL-2.0
 //! Asynchronous SCSI signals between KING and the CD target. See KING note 7.
 
 /// Target phase, with the three asserted phase lines packed as MSG, C/D, I/O.
@@ -30,8 +31,11 @@ impl ScsiPhase {
 }
 
 /// Initiator-driven signals. True denotes asserted, independent of wire polarity.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "RST, SEL, ATN and ACK are independent signal lines"
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[expect(clippy::struct_excessive_bools, reason = "independent SCSI signals")]
 pub struct ScsiInitiator {
     pub rst: bool,
     pub sel: bool,

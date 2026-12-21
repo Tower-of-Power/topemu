@@ -123,26 +123,27 @@ fn read_image(path: &std::path::Path, kind: CartridgeKind) -> io::Result<Vec<u8>
                 .get_ref()
                 .is_some_and(|inner| inner.is::<top_content::ArchiveError>())
                 && let Ok((_, _, resolution)) = source.read_family(FamilyChoice::Auto, None)
-                && resolution.family == Family::Lynx
+                && matches!(resolution.family, Family::Lynx | Family::Atari5200)
             {
-                return Err(unsupported_lynx());
+                return Err(unsupported_family(resolution.family));
             }
             return Err(error);
         }
     };
-    if identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
-        .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
-        .is_ok_and(|resolution| resolution.family == Family::Lynx)
+    if let Ok(resolution) =
+        identify_family(Some(selected.game_path()), &bytes, bytes.len() as u64, None)
+            .and_then(|candidates| candidates.resolve(FamilyChoice::Auto))
+        && matches!(resolution.family, Family::Lynx | Family::Atari5200)
     {
-        return Err(unsupported_lynx());
+        return Err(unsupported_family(resolution.family));
     }
     Ok(bytes)
 }
 
-fn unsupported_lynx() -> io::Error {
+fn unsupported_family(family: Family) -> io::Error {
     io::Error::new(
         io::ErrorKind::Unsupported,
-        top_session::UnsupportedCartridgeFamily(Family::Lynx.label()),
+        top_session::UnsupportedCartridgeFamily(family.label()),
     )
 }
 

@@ -197,6 +197,12 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>, explicit: bool) -> 
         Some(DiscFamily::Tdo) => {
             return Err("3DO disc detected. 3DO launch is not wired in this host yet.".into());
         }
+        Some(family @ (DiscFamily::JaguarCd | DiscFamily::PceCd)) => {
+            return Err(format!(
+                "{} disc detected. Select a matching disc host.",
+                family.label()
+            ));
+        }
         None => {
             if let DiscIdentification::Ambiguous { candidates } = evidence.identification {
                 let labels = candidates
