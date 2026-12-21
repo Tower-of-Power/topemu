@@ -179,3 +179,56 @@
 //! \[7\] `VJ`, `docs/jaguar-mouse-adapter-mapping.md` §4 to §7.
 //!
 //! \[8\] `VJ`, `src/jerry/jerry.c:542-552`, `:611-614`, `:698-703`, `:805-810`.
+
+use super::{bus::Beat, device::Device};
+use top_state::Pod;
+use top_time::JagStandard;
+
+pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JPRT", [5, 0, 0, 0]);
+
+/// Empty-port board interface for #642. Ports have neither a bus initiator
+/// nor IRQ. Host input is applied before tied MMIO, through this adapter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub(super) struct Ports {
+    #[id(1)]
+    row: u16,
+}
+
+impl Device for Ports {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl Ports {
+    pub fn access(
+        &mut self,
+        beat: Beat,
+        write: bool,
+        region: JagStandard,
+        eeprom_do: bool,
+    ) -> Option<u64> {
+        if write {
+            if beat.addr & !1 == 0xf1_4000 {
+                let (data, mask) = beat.word();
+                self.row = self.row & !mask | data;
+            }
+            return None;
+        }
+        let value = if beat.addr & !1 == 0xf1_4000 {
+            let code = self.row.to_le_bytes()[0];
+            let mut rows = 0xff;
+            if self.row & 0x8000 != 0 {
+                for (port, codes) in [[0xe, 0xd, 0xb, 7], [7, 0xb, 0xd, 0xe]].iter().enumerate() {
+                    if let Some(row) = codes.iter().position(|&x| x == (code >> (port * 4)) & 15) {
+                        rows &= !(1 << if port == 0 { row } else { 7 - row });
+                    }
+                }
+            }
+            0xff00 | u16::from(rows & 0xfe | u8::from(eeprom_do))
+        } else {
+            0xff6f | if region == JagStandard::Ntsc { 0x10 } else { 0 }
+        };
+        Some(beat.select_word(value))
+    }
+}

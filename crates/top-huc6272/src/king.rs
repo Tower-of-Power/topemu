@@ -2,7 +2,7 @@
 use top_state::{MemBlock, MemClass, StateError};
 
 use crate::{
-    KRAM_BANKS, KRAM_PAGES, KRAM_WORDS_PER_BANK_PAGE,
+    DmaEffect, DmaEvent, DmaLane, KRAM_BANKS, KRAM_PAGES, KRAM_WORDS_PER_BANK_PAGE,
     bg::LayerView,
     state::{FIRST_LATCHED, KRAM_ID, KingState, Request},
 };
@@ -42,7 +42,7 @@ pub enum KramPage {
 
 /// Word address with independent page, bank and 17-bit offset.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KramAddress(u32);
+pub struct KramAddress(pub(crate) u32);
 
 impl KramAddress {
     #[must_use]
@@ -230,7 +230,12 @@ impl King {
         true
     }
 
-    fn grant(&mut self, mut occupied: u8) {
+    pub(crate) fn cancel_kram(&mut self, client: KramClient) {
+        self.state.requests[client as usize] = None;
+        self.state.results[client as usize] = None;
+    }
+
+    fn grant(&mut self, mut occupied: u8, observe: &mut dyn FnMut(DmaEvent)) {
         for client in 0..=CPU {
             if client == KramClient::SoundBox as usize && self.active_display() {
                 continue;
@@ -248,6 +253,14 @@ impl King {
                 let _ = self.kram.set16w(address.0 as usize, word);
                 if client != CPU {
                     self.state.results[client] = Some(word);
+                }
+                if client == KramClient::Scsi as usize && self.state.dma.waiting() {
+                    observe(DmaEvent::scsi(
+                        DmaLane::Word,
+                        DmaEffect::KramWrite,
+                        address,
+                        word,
+                    ));
                 }
             } else {
                 self.state.results[client] = Some(self.physical_word(address));
@@ -283,7 +296,14 @@ impl King {
 
     /// Advances the normal-dot-clock console timing by V810 clocks.
     pub fn step(&mut self, clocks: u64) {
-        for _ in 0..clocks {
+        self.step_with_dma(clocks, &mut |_, _| {});
+    }
+
+    /// Advances the chip as in [`King::step`], reporting any observed DMA
+    /// write on the grant edge that makes it visible in KRAM. The callback
+    /// receives the zero-based clock offset within this step.
+    pub fn step_with_dma(&mut self, clocks: u64, observe: &mut dyn FnMut(u64, DmaEvent)) {
+        for elapsed in 0..clocks {
             let clock = self.state.clock;
             // Phase the dot grid from active start. Its phase restarts at HSYNC.
             if clock % CLOCKS_PER_DOT == ACTIVE_START % CLOCKS_PER_DOT {
@@ -292,7 +312,7 @@ impl King {
                 } else {
                     self.fetch_dot(clock)
                 };
-                self.grant(occupied);
+                self.grant(occupied, &mut |event| observe(elapsed, event));
             }
             self.state.clock += 1;
             if self.state.clock == CLOCKS_PER_LINE {
@@ -340,6 +360,7 @@ impl King {
 
     /// Latches DMA END and raises the DMA request if enabled in R0B.
     pub const fn complete_scsi_dma(&mut self) {
+        self.state.regs[0x0b] &= !1;
         self.state.dma_end = true;
         if self.state.regs[0x0b] & 2 != 0 {
             self.state.pending |= DMA_IRQ;
@@ -407,6 +428,7 @@ impl King {
             (0, false) => u16::from(self.state.scsi_data),
             (4, false) => u16::from(self.state.scsi_lines),
             (5, false) => self.scsi_status(),
+            (5, true) | (6, false) => u16::from(self.state.pio.latch()),
             (7, false) => 0xff,
             (8, false) => u16::from(self.state.subcode),
             (0x0b, false) => u16::from(self.state.dma_end),
@@ -427,10 +449,11 @@ impl King {
         let phase_match = u32::from(phase) == self.state.regs[3];
         let scsi_irq = (self.state.pending & SCSI_IRQ != 0 || self.state.scsi_lines & 0x80 != 0)
             && !self.state.dma_end;
-        (u16::from(scsi_irq) << 4)
+        (u16::from(self.state.pio.drq()) << 6)
+            | (u16::from(scsi_irq) << 4)
             | (u16::from(phase_match) << 3)
             | (half(control, false) & 2)
-            | ((half(control, false) >> 4) & 1)
+            | u16::from(self.scsi_ack())
     }
 
     /// Reads a mirrored halfword. For a stalled access, advance time and retry
@@ -438,6 +461,7 @@ impl King {
     pub fn read_port(&mut self, offset: u32) -> Option<u16> {
         if offset & 4 != 0 {
             match self.state.index {
+                0..=7 if self.state.dma.waiting() => return None,
                 0x0d if self.state.requests[CPU].is_some_and(|request| request.data.is_some()) => {
                     return None;
                 }
@@ -455,6 +479,7 @@ impl King {
         let value = self.peek_port(offset);
         match (offset & 6, self.state.index) {
             (0, _) => self.state.pending &= !(RASTER_IRQ | SUBCODE_IRQ),
+            (6, 5) => self.read_scsi_pseudo(),
             (4, 7) if self.state.scsi_lines & 0x80 == 0 => self.state.pending &= !SCSI_IRQ,
             (4, 8) => self.state.subcode = 0,
             (4, 0x0b) => self.clear_dma_end(),
@@ -503,21 +528,42 @@ impl King {
 
     fn write_data(&mut self, high: bool, value: u16) {
         let reg = usize::from(self.state.index);
+        // Permit reset and DMA-mode changes so the host can abort.
+        let dma_abort = !high && (reg == 2 || reg == 1 && value & 0x80 != 0);
+        if self.scsi_dma_active() && reg <= 7 && !dma_abort {
+            return;
+        }
+        match (reg, high) {
+            (5, false) => self.arm_scsi_send(),
+            (5, true) => self.write_scsi_pseudo(value.to_le_bytes()[0]),
+            (7, false) => self.arm_scsi_receive(),
+            _ => {}
+        }
         let shift = if high { 16 } else { 0 };
         let mask = register_mask(reg) & (0xffff << shift);
         if mask == 0 {
             return;
         }
         let latched = &mut self.state.regs[reg];
+        let old = *latched;
         *latched = (*latched & !mask) | ((u32::from(value) << shift) & mask);
         if high && reg != 0x0a {
             return;
         }
         match reg {
-            2 if value & 2 == 0 => self.state.pending &= !SCSI_IRQ,
+            1 => self.scsi_control_written(old),
+            2 if value & 2 == 0 => {
+                self.state.pending &= !SCSI_IRQ;
+                if old & 2 != 0 {
+                    self.scsi_mode_cleared();
+                }
+            }
             8 => self.state.pending &= !SUBCODE_IRQ,
             0x0a => *latched &= !1,
-            0x0b => self.clear_dma_end(),
+            0x0b => {
+                self.clear_dma_end();
+                self.disarm_scsi_dma();
+            }
             0x14 => {
                 if self.state.regs[0x15] == 0 {
                     let slot = self.state.regs[0x13] as usize;
@@ -525,7 +571,11 @@ impl King {
                     self.state.regs[0x13] = (self.state.regs[0x13] + 1) & 15;
                 }
             }
-            0x40 => self.state.pending &= !RASTER_IRQ,
+            0x40 => {
+                self.state.pending &= !RASTER_IRQ;
+                self.rainbow_control_written();
+            }
+            0x50 => self.sound_control_written(old),
             _ => {}
         }
     }

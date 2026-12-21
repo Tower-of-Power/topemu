@@ -1,0 +1,275 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Immutable firmware resolution before board construction (ADR-0035).
+
+use alloc::{boxed::Box, string::String};
+use sha1::{Digest, Sha1};
+use sha2::Sha256;
+use top_state::file::Medium;
+use top_time::JagStandard;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Board {
+    #[default]
+    Cart,
+    Cd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub board: Board,
+    pub region: JagStandard,
+}
+
+impl Default for Profile {
+    fn default() -> Self {
+        Self {
+            board: Board::Cart,
+            region: JagStandard::Ntsc,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Console {
+    #[default]
+    SeriesK,
+    ModelM,
+    Stubulator93,
+    Stubulator94,
+    Open,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Expansion {
+    #[default]
+    Retail,
+    Developer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Console,
+    Wave,
+    Expansion,
+}
+
+impl Role {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Console => "jag-console-boot",
+            Self::Wave => "jag-jerry-wave",
+            Self::Expansion => "jag-cd-expansion",
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BootError {
+    Pairing {
+        profile: Profile,
+        console: Console,
+        expansion: Expansion,
+    },
+    Image {
+        profile: Profile,
+        role: Role,
+        requested: &'static str,
+        expected_len: usize,
+        expected_sha1: Option<&'static str>,
+        found: Option<(usize, String)>,
+    },
+}
+
+impl core::fmt::Display for BootError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Pairing {
+                profile,
+                console,
+                expansion,
+            } => {
+                write!(
+                    f,
+                    "Jaguar {profile:?} cannot use {console:?} / {expansion:?} firmware"
+                )
+            }
+            Self::Image {
+                profile,
+                role,
+                requested,
+                expected_len,
+                expected_sha1,
+                found,
+            } => {
+                write!(
+                    f,
+                    "Jaguar {profile:?} needs {} ({requested}, {expected_len} bytes",
+                    role.name()
+                )?;
+                if let Some(hash) = expected_sha1 {
+                    write!(f, ", SHA-1 {hash}")?;
+                }
+                if let Some((len, hash)) = found {
+                    write!(f, "); found {len} bytes, SHA-1 {hash}")
+                } else {
+                    write!(f, "); image missing")
+                }
+            }
+        }
+    }
+}
+
+impl core::error::Error for BootError {}
+
+pub(super) struct Image {
+    pub bytes: Box<[u8]>,
+    pub medium: Medium,
+}
+
+impl Image {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self {
+            medium: Medium {
+                hash: Sha256::digest(bytes).into(),
+                len: bytes.len() as u64,
+            },
+            bytes: bytes.into(),
+        }
+    }
+
+    fn resolve(
+        profile: Profile,
+        role: Role,
+        requested: &'static str,
+        expected_len: usize,
+        expected_sha1: Option<&'static str>,
+        bytes: Option<&[u8]>,
+    ) -> Result<Self, BootError> {
+        let found = bytes.map(|b| (b.len(), alloc::format!("{:x}", Sha1::digest(b))));
+        if let (Some(bytes), Some((len, hash))) = (bytes, &found) {
+            if *len == expected_len && expected_sha1.is_none_or(|expected| expected == hash) {
+                return Ok(Self::new(bytes));
+            }
+        }
+        Err(BootError::Image {
+            profile,
+            role,
+            requested,
+            expected_len,
+            expected_sha1,
+            found,
+        })
+    }
+}
+
+/// Resolved input. The board sees immutable bytes and their role identities.
+pub struct Firmware {
+    pub(super) profile: Profile,
+    pub(super) console: Image,
+    pub(super) wave: Image,
+    pub(super) expansion: Option<Image>,
+    pub(super) console_class: Console,
+    pub(super) expansion_class: Expansion,
+}
+
+impl Firmware {
+    /// Resolve the explicitly selected image per socket. Callers with a
+    /// directory of candidates must identify a unique file for each role first.
+    ///
+    /// # Errors
+    /// A socket is missing, does not match the selected catalogue row, or
+    /// the specified combination is unsupported.
+    pub fn resolve(
+        profile: Profile,
+        console: Console,
+        expansion: Expansion,
+        console_bytes: Option<&[u8]>,
+        wave_bytes: Option<&[u8]>,
+        expansion_bytes: Option<&[u8]>,
+    ) -> Result<Self, BootError> {
+        let cd = profile.board == Board::Cd;
+        let stubulator = matches!(console, Console::Stubulator93 | Console::Stubulator94);
+        if (cd && console == Console::Open)
+            || (cd && stubulator && expansion == Expansion::Retail)
+            || (!cd && (expansion_bytes.is_some() || expansion != Expansion::Retail))
+        {
+            return Err(BootError::Pairing {
+                profile,
+                console,
+                expansion,
+            });
+        }
+        let (name, hash) = match console {
+            Console::SeriesK => ("Series K", Some("f8991b0c385f4e5002fa2a7e2f5e61e8c5213356")),
+            Console::ModelM => ("Model M", Some("af643900fea84234e08b616a6d27f03f0a61db96")),
+            Console::Stubulator93 => (
+                "Stubulator '93",
+                Some("8377ff6c6527721e2e7f8458314d782925ce4590"),
+            ),
+            Console::Stubulator94 => (
+                "Stubulator '94",
+                Some("4f87982b6e16072e58a5653a3f763c8b4b3bffcc"),
+            ),
+            Console::Open => ("explicit open replacement", None),
+        };
+        let console_rom =
+            Image::resolve(profile, Role::Console, name, 0x2_0000, hash, console_bytes)?;
+        if console == Console::Open {
+            // An explicit replacement must never misclassify a stock image.
+            let hash = alloc::format!("{:x}", Sha1::digest(&console_rom.bytes));
+            if [
+                "f8991b0c385f4e5002fa2a7e2f5e61e8c5213356",
+                "af643900fea84234e08b616a6d27f03f0a61db96",
+                "8377ff6c6527721e2e7f8458314d782925ce4590",
+                "4f87982b6e16072e58a5653a3f763c8b4b3bffcc",
+            ]
+            .contains(&hash.as_str())
+            {
+                return Err(BootError::Pairing {
+                    profile,
+                    console,
+                    expansion,
+                });
+            }
+        }
+        let wave = Image::resolve(
+            profile,
+            Role::Wave,
+            "Jerry wave",
+            0x1000,
+            Some("58117e11fd6478c521fbd3fdbe157f39567552f0"),
+            wave_bytes,
+        )?;
+        let cd_rom = if cd {
+            let (name, hash) = match expansion {
+                Expansion::Retail => ("retail CD BIOS", "73883e7a6e9b132452436f7ab1aeaeb0776428e5"),
+                Expansion::Developer => (
+                    "developer CD BIOS",
+                    "d61b7b5912118f114ef00cf44966a5ef62e455a5",
+                ),
+            };
+            Some(Image::resolve(
+                profile,
+                Role::Expansion,
+                name,
+                0x4_0000,
+                Some(hash),
+                expansion_bytes,
+            )?)
+        } else {
+            None
+        };
+        Ok(Self {
+            profile,
+            console: console_rom,
+            wave,
+            expansion: cd_rom,
+            console_class: console,
+            expansion_class: expansion,
+        })
+    }
+}
