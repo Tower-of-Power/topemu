@@ -267,6 +267,35 @@ impl<R: Aram> Smp<R> {
         self.state = state;
     }
 
+    /// Initialize S-SMP control and I/O latches from the `$00F0..=$00FF` page
+    /// of an `.spc` snapshot.
+    ///
+    /// Keeps `TEST` at its hardware default (`$0A`: RAM writable, timers
+    /// enabled, normal wait states) and restores inbound `$F4..=$F7` CPU port
+    /// latches without applying `CONTROL` port-clear strobes.
+    ///
+    /// # Panics
+    /// Never panics by construction: every index and sub-slice falls within
+    /// the fixed 16-byte `regs` array (`timers` has length `3`, so `0x0d + 2 < 16`).
+    pub fn load_spc_io(&mut self, regs: &[u8; 16]) {
+        self.state.test = TEST_RESET;
+        let control = regs[1];
+        self.state.ipl_enabled = control & 0x80 != 0;
+        for (index, timer) in self.state.timers.iter_mut().enumerate() {
+            timer.phase = 0;
+            timer.stage1 = false;
+            timer.divider = 0;
+            timer.target = regs[0x0a + index];
+            timer.enabled = control & (1 << index) != 0;
+            timer.output = regs[0x0d + index] & 0x0f;
+        }
+        self.state.dsp_address = regs[2];
+        self.state.cpu_to_smp.copy_from_slice(&regs[4..8]);
+        self.state.pending_cpu_to_smp = [None; 4];
+        self.state.smp_to_cpu = [0; 4];
+        self.state.aux.copy_from_slice(&regs[8..10]);
+    }
+
     #[must_use]
     pub const fn storage(&self) -> &R {
         &self.aram

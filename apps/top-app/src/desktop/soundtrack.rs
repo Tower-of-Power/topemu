@@ -64,11 +64,12 @@ use std::{
 };
 use top_content::{CddaReader, Family, ImportOptions, StreamOptions};
 use top_i18n::t;
-use top_platform_sdl::{CddaStream, SdlEditorAudio};
+use top_platform_sdl::{CddaStream, SdlAudio, SdlEditorAudio};
 use top_runtime::{
     MasterVolume, NeoGeoBoard,
     input::InputProvider,
     neogeo_soundtrack::{self, CaptureConfig, CapturedTrack, ProbeCache, ProbeConfig, ProbedTrack},
+    snes_spc::{SpcAudio, SpcFile, SpcPlayer},
 };
 use top_ui::{
     MediaKey, UiEvent,
@@ -82,6 +83,12 @@ const SAMPLES_PER_SECOND: u64 = 48_000;
 const SECTORS_PER_SECOND: u64 = 75;
 const DEFAULT_PREVIEW_SECS: u32 = 60;
 const MAX_TRACK_SECS: u32 = 600;
+const MAX_SPC_ALBUM_TRACKS: usize = 256;
+
+fn ms_to_sectors(ms: u32) -> u32 {
+    let sectors = u64::from(ms) * SECTORS_PER_SECOND / 1_000;
+    u32::try_from(sectors).unwrap_or(u32::MAX).max(1)
+}
 
 fn samples_to_sectors(samples: u64) -> u32 {
     let sectors =
@@ -153,9 +160,104 @@ struct NeoGeoAlbum {
     track_codes: Arc<[Option<u8>]>,
 }
 
+struct SpcTrackEntry {
+    path: PathBuf,
+}
+
+struct SpcAlbum {
+    entries: Vec<SpcTrackEntry>,
+    initial_selected: usize,
+    tracks: Arc<[AudioTrack]>,
+    track_names: Arc<[Option<String>]>,
+    track_subtitles: Arc<[Option<String>]>,
+}
+
 enum Album {
     Disc(DiscAlbum),
     NeoGeo(NeoGeoAlbum),
+    Spc(SpcAlbum),
+}
+
+fn collect_spc_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = listing
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| crate::library::is_spc_path(path))
+        .collect();
+    paths.sort_unstable();
+    paths.truncate(MAX_SPC_ALBUM_TRACKS);
+    paths
+}
+
+fn discover_spc_paths(source_path: &Path) -> Vec<PathBuf> {
+    if crate::library::is_spc_path(source_path) {
+        let mut paths = source_path
+            .parent()
+            .map_or_else(Vec::new, collect_spc_in_dir);
+        if !paths.iter().any(|path| path == source_path) {
+            paths.push(source_path.to_path_buf());
+            paths.sort_unstable();
+        }
+        return paths;
+    }
+    let Some(parent) = source_path.parent() else {
+        return Vec::new();
+    };
+    if let Some(stem) = source_path.file_stem() {
+        let companion = parent.join(format!("{}.spc", stem.to_string_lossy()));
+        if companion.is_file() {
+            return vec![companion];
+        }
+        let subfolder = parent.join(stem);
+        if subfolder.is_dir() {
+            let sub_paths = collect_spc_in_dir(&subfolder);
+            if !sub_paths.is_empty() {
+                return sub_paths;
+            }
+        }
+    }
+    collect_spc_in_dir(parent)
+}
+
+fn build_spc_album(paths: Vec<PathBuf>, selected_path: Option<&Path>) -> Result<SpcAlbum, String> {
+    let mut entries = Vec::new();
+    let mut tracks = Vec::new();
+    let mut track_names = Vec::new();
+    let mut track_subtitles = Vec::new();
+    let mut initial_selected = 0_usize;
+    for path in paths {
+        let Ok(meta) = SpcFile::metadata_from_file(&path) else {
+            continue;
+        };
+        let index = entries.len();
+        if selected_path.is_some_and(|target| target == path.as_path()) {
+            initial_selected = index;
+        }
+        let fallback = path
+            .file_stem()
+            .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+        tracks.push(AudioTrack {
+            number: u8::try_from(index + 1).unwrap_or(u8::MAX),
+            sectors: ms_to_sectors(meta.total_duration_ms()),
+        });
+        track_names.push(Some(meta.display_title(&fallback)));
+        track_subtitles.push(meta.subtitle());
+        entries.push(SpcTrackEntry { path });
+    }
+    if entries.is_empty() {
+        return Err("No valid SPC700 audio files found.".into());
+    }
+    Ok(SpcAlbum {
+        entries,
+        initial_selected,
+        tracks: tracks.into(),
+        track_names: track_names.into(),
+        track_subtitles: track_subtitles.into(),
+    })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -321,6 +423,16 @@ enum Playing {
         repeat: bool,
         volume: (MasterVolume, u8),
     },
+    Spc {
+        // Drop order: detach the SDL callback stream before joining the SPC worker.
+        stream: SdlAudio,
+        audio: SpcAudio,
+        track_index: usize,
+        base_frames: u64,
+        total_frames: u64,
+        repeat: bool,
+        volume: (MasterVolume, u8),
+    },
 }
 
 /// Who may use the audio output now: the arbitration rules in the module
@@ -385,6 +497,7 @@ pub(super) struct Player {
     loading: Option<Loading>,
     preparing: Option<Preparing>,
     cached_capture: Option<(usize, CapturedTrack)>,
+    paused_spc: Option<(usize, Box<SpcPlayer>)>,
     album: Option<Album>,
     playback: Option<Playing>,
     view: Soundtrack,
@@ -417,8 +530,24 @@ impl Player {
         if self.playback.is_none() && self.preparing.is_none() {
             return false;
         }
-        self.stop();
+        self.pause_playback();
         self.view.paused = true;
+        true
+    }
+
+    /// Stop standalone `.spc` playback when the player leaves the Music /
+    /// Soundtrack tab (E-SNES-MUSIC, #969).
+    fn stop_spc_on_leave(&mut self, selected: Option<GameId>) -> bool {
+        if !matches!(self.album, Some(Album::Spc(_))) || self.id == selected {
+            return false;
+        }
+        if self.playback.is_none() && !self.view.paused {
+            return false;
+        }
+        self.stop();
+        self.view.position = 0;
+        self.view.paused = false;
+        self.view.message = None;
         true
     }
 
@@ -467,6 +596,7 @@ impl Player {
         self.loading = browse.loading;
         self.album = browse.album;
         self.cached_capture = None;
+        self.paused_spc = None;
         self.view = browse.view;
         self.view.volume = volume;
         self.view.paused = false;
@@ -599,6 +729,7 @@ impl Player {
         master: MasterVolume,
         wake: Option<&Arc<dyn Fn() + Send + Sync>>,
     ) -> io::Result<()> {
+        let resume_spc = self.paused_spc.take();
         self.stop();
         self.view.paused = false;
         let Some(album) = &self.album else {
@@ -712,6 +843,45 @@ impl Player {
                 self.view.message = Some("Preparing track…".into());
                 Ok(())
             }
+            Album::Spc(spc_album) => {
+                let Some(entry) = spc_album.entries.get(index) else {
+                    return Ok(());
+                };
+                let volume = effective_volume(master, self.view.volume);
+                let (spc_audio, output, base_frames, total_frames) =
+                    if let Some((paused_idx, player)) = resume_spc
+                        && paused_idx == index
+                    {
+                        let base = player.position_frames();
+                        let total = player.total_frames();
+                        let (spc_audio, output) =
+                            SpcAudio::spawn_player(player, self.view.repeat, volume)?;
+                        (spc_audio, output, base, total)
+                    } else {
+                        let spc = SpcFile::from_file(&entry.path).map_err(io::Error::other)?;
+                        let player = Box::new(SpcPlayer::new(spc));
+                        let total = player.total_frames();
+                        let (spc_audio, output) =
+                            SpcAudio::spawn_player(player, self.view.repeat, volume)?;
+                        (spc_audio, output, 0, total)
+                    };
+                let stream = audio.ensure_output()?.attach_48khz(output)?;
+                self.view.playing = true;
+                self.view.loading = false;
+                self.view.seekable = false;
+                self.view.position = samples_to_sectors(base_frames);
+                self.view.message = None;
+                self.playback = Some(Playing::Spc {
+                    stream,
+                    audio: spc_audio,
+                    track_index: index,
+                    base_frames,
+                    total_frames,
+                    repeat: self.view.repeat,
+                    volume: (master, self.view.volume),
+                });
+                Ok(())
+            }
         }
     }
 
@@ -758,9 +928,26 @@ impl Player {
         Ok(())
     }
 
+    fn pause_playback(&mut self) {
+        self.preparing = None;
+        if let Some(Playing::Spc {
+            stream,
+            audio,
+            track_index,
+            ..
+        }) = self.playback.take()
+        {
+            drop(stream);
+            self.paused_spc = audio.pause_and_take().map(|player| (track_index, player));
+        }
+        self.view.playing = false;
+        self.view.loading = false;
+    }
+
     fn stop(&mut self) {
         self.preparing = None;
         self.playback = None;
+        self.paused_spc = None;
         self.view.playing = false;
         self.view.loading = false;
     }
@@ -777,13 +964,14 @@ impl Player {
         }
         match action {
             Transport::Play(index) if index < self.view.tracks.len() => {
+                self.paused_spc = None;
                 self.view.selected = index;
                 self.view.position = 0;
                 self.start(audio, master, wake)?;
             }
             Transport::Play(_) => (),
             Transport::Toggle if self.view.playing || self.preparing.is_some() => {
-                self.stop();
+                self.pause_playback();
                 self.view.paused = true;
                 self.view.message = None;
             }
@@ -817,7 +1005,7 @@ impl Player {
                         stream.seek(start_sample.saturating_add(offset))?;
                         *cursor_base = offset;
                     }
-                    None => (),
+                    Some(Playing::Spc { .. }) | None => (),
                 }
                 if restart_disc {
                     self.start(audio, master, wake)?;
@@ -825,9 +1013,16 @@ impl Player {
             }
             Transport::Repeat => {
                 self.view.repeat = !self.view.repeat;
-                if let Some(Playing::NeoGeo { stream, repeat, .. }) = &mut self.playback {
-                    stream.set_loop(self.view.repeat)?;
-                    *repeat = self.view.repeat;
+                match &mut self.playback {
+                    Some(Playing::NeoGeo { stream, repeat, .. }) => {
+                        stream.set_loop(self.view.repeat)?;
+                        *repeat = self.view.repeat;
+                    }
+                    Some(Playing::Spc { audio, repeat, .. }) => {
+                        audio.set_repeat(self.view.repeat)?;
+                        *repeat = self.view.repeat;
+                    }
+                    Some(Playing::Disc { .. }) | None => (),
                 }
             }
             Transport::Shuffle => {
@@ -980,6 +1175,33 @@ impl Player {
                     ended = true;
                 }
             }
+            Playing::Spc {
+                audio,
+                base_frames,
+                total_frames,
+                repeat,
+                volume,
+                ..
+            } => {
+                if *volume != (master, self.view.volume) {
+                    audio.set_master_volume(effective_volume(master, self.view.volume));
+                    *volume = (master, self.view.volume);
+                }
+                if *repeat != self.view.repeat {
+                    audio.set_repeat(self.view.repeat)?;
+                    *repeat = self.view.repeat;
+                }
+                let delivered = base_frames.saturating_add(audio.frames_delivered());
+                let pos_frames = if self.view.repeat && *total_frames > 0 {
+                    delivered % *total_frames
+                } else {
+                    delivered.min(*total_frames)
+                };
+                self.view.position = samples_to_sectors(pos_frames);
+                if !self.view.repeat && audio.drained() {
+                    ended = true;
+                }
+            }
         }
         if ended {
             self.stop();
@@ -1075,6 +1297,7 @@ fn receive(
                 Album::Disc(disc) => {
                     view.tracks = disc.tracks.clone();
                     view.track_names = Arc::default();
+                    view.track_subtitles = Arc::default();
                     view.track_codes = Arc::default();
                     view.source_label = None;
                     view.seekable = true;
@@ -1082,8 +1305,19 @@ fn receive(
                 Album::NeoGeo(ng) => {
                     view.tracks = ng.tracks.clone();
                     view.track_names = ng.track_names.clone();
+                    view.track_subtitles = Arc::default();
                     view.track_codes = ng.track_codes.clone();
                     view.source_label = Some("YM2610".into());
+                    view.seekable = false;
+                }
+                Album::Spc(spc) => {
+                    view.tracks = spc.tracks.clone();
+                    view.track_names = spc.track_names.clone();
+                    view.track_subtitles = spc.track_subtitles.clone();
+                    view.track_codes = Arc::default();
+                    view.source_label = Some("SPC700".into());
+                    view.selected = spc.initial_selected;
+                    view.position = 0;
                     view.seekable = false;
                 }
             }
@@ -1149,6 +1383,7 @@ fn name_tracks(
             }
             true
         }
+        Album::Spc(_) => false,
     }
 }
 
@@ -1163,6 +1398,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if family == Some(Family::NeoGeo) {
             return self.neogeo_soundtrack_load(id, source);
         }
+        let is_spc = crate::library::is_spc_path(&source.path);
+        let is_snes = family == Some(Family::Snes) && source.member.is_none();
         let config = &self.config.settings;
         let local = self.library_data.local(id);
         let pack = local
@@ -1182,14 +1419,26 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .name("library audio tracks".into())
             .spawn(move || {
                 let cancelled = || flag.load(Ordering::Relaxed);
-                let options = ImportOptions::cancelling(&cancelled);
-                let album = resolve(
-                    source.path,
-                    pack.as_deref(),
-                    disc.as_deref(),
-                    source.member.is_some(),
-                )
-                .and_then(|media| load(&media, &options, &streaming));
+                let spc_paths = if is_spc || is_snes {
+                    discover_spc_paths(&source.path)
+                } else {
+                    Vec::new()
+                };
+                let album = if !spc_paths.is_empty() {
+                    build_spc_album(spc_paths, is_spc.then_some(source.path.as_path()))
+                        .map(Album::Spc)
+                } else if is_spc {
+                    Err("Could not read SPC700 audio file.".into())
+                } else {
+                    let options = ImportOptions::cancelling(&cancelled);
+                    resolve(
+                        source.path,
+                        pack.as_deref(),
+                        disc.as_deref(),
+                        source.member.is_some(),
+                    )
+                    .and_then(|media| load(&media, &options, &streaming))
+                };
                 if send.send(album).is_ok()
                     && let Some(wake) = wake
                 {
@@ -1422,6 +1671,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         if gate != Gate::Open {
             changed |= self.soundtrack.yield_audio();
         }
+        changed |= self.soundtrack.stop_spc_on_leave(selected);
         if let Select::Load(game) = self.soundtrack.select(selected) {
             let browse = self.soundtrack_browse(game);
             self.soundtrack.browse = Some(browse);
@@ -2134,5 +2384,145 @@ FILE "b.bin" BINARY
             .unwrap();
         assert!(player.playback.is_none());
         assert_eq!(player.view.position, 0);
+    }
+
+    fn synthetic_spc_file(title: &str, game: &str, artist: &str, play_secs: u32) -> Vec<u8> {
+        let mut raw = vec![0_u8; top_runtime::snes_spc::SPC_MIN_LEN];
+        raw[..top_runtime::snes_spc::SPC_MAGIC.len()]
+            .copy_from_slice(top_runtime::snes_spc::SPC_MAGIC);
+        raw[0x21] = 0x1a;
+        raw[0x22] = 0x1a;
+        raw[0x23] = 0x1a;
+        raw[0x24] = 30;
+        raw[0x25..0x27].copy_from_slice(&0x0200_u16.to_le_bytes());
+        raw[0x2b] = 0xef;
+        let copy = |dst: &mut [u8], text: &str| {
+            let bytes = text.as_bytes();
+            let n = dst.len().min(bytes.len());
+            dst[..n].copy_from_slice(&bytes[..n]);
+        };
+        copy(&mut raw[0x2e..0x4e], title);
+        copy(&mut raw[0x4e..0x6e], game);
+        copy(&mut raw[0x9e..0xa9], "12/21/2026");
+        copy(&mut raw[0xa9..0xac], &play_secs.to_string());
+        copy(&mut raw[0xac..0xb1], "1000");
+        copy(&mut raw[0xb1..0xd1], artist);
+        raw[0xd2] = b'1';
+        // Hand-assembled SPC700 driver at $0200 + looping BRR tone at $0400.
+        raw[0x0300..0x0308].copy_from_slice(&[0x8f, 0x4c, 0xf2, 0x8f, 0x01, 0xf3, 0x2f, 0xfe]);
+        raw[0x0400..0x0404].copy_from_slice(&[0x00, 0x04, 0x00, 0x04]);
+        raw[0x0500..0x0509]
+            .copy_from_slice(&[0xb3, 0x77, 0x77, 0x77, 0x77, 0x99, 0x99, 0x99, 0x99]);
+        raw[0x10100] = 0x7f; // V0VOLL
+        raw[0x10101] = 0x7f; // V0VOLR
+        raw[0x10103] = 0x10; // V0PITCHH
+        raw[0x10107] = 0x7f; // V0GAIN
+        raw[0x1010c] = 0x7f; // MVOLL
+        raw[0x1011c] = 0x7f; // MVOLR
+        raw[0x1015d] = 0x03; // DIR = $0300
+        raw[0x1016c] = 0x20; // FLG = unmuted, echo writes disabled
+        raw
+    }
+
+    #[test]
+    fn spc_album_discovery_and_playback_stop_on_leaving_music_tab() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("01_title.spc");
+        let second = dir.path().join("02_stage.spc");
+        fs::write(
+            &first,
+            synthetic_spc_file("Title Theme", "Star Quest", "Composer A", 45),
+        )
+        .unwrap();
+        fs::write(
+            &second,
+            synthetic_spc_file("Stage 1", "Star Quest", "Composer B", 90),
+        )
+        .unwrap();
+
+        let paths = discover_spc_paths(&second);
+        assert_eq!(paths, vec![first, second.clone()]);
+        let album = build_spc_album(paths, Some(&second)).unwrap();
+        assert_eq!(album.initial_selected, 1);
+        assert_eq!(album.tracks.len(), 2);
+        assert_eq!(album.track_names[0].as_deref(), Some("Title Theme"));
+        assert_eq!(album.track_names[1].as_deref(), Some("Stage 1"));
+        assert_eq!(
+            album.track_subtitles[0].as_deref(),
+            Some("Star Quest · Composer A")
+        );
+        assert_eq!(album.tracks[0].sectors, (45 + 1) * 75);
+
+        let _lock = crate::SDL_TEST_LOCK.lock().unwrap();
+        let _dummy = top_platform_sdl::init_headless().unwrap();
+        let sdl = top_platform_sdl::init().unwrap();
+        let mut audio = DesktopAudio::new(Ok(sdl.audio().unwrap()));
+        let master = MasterVolume::default();
+        let mut player = Player {
+            id: Some(GameId(7)),
+            view: Soundtrack {
+                tracks: album.tracks.clone(),
+                track_names: album.track_names.clone(),
+                track_subtitles: album.track_subtitles.clone(),
+                source_label: Some("SPC700".into()),
+                selected: album.initial_selected,
+                seekable: false,
+                ..Soundtrack::default()
+            },
+            album: Some(Album::Spc(album)),
+            ..Player::default()
+        };
+
+        player
+            .command(
+                command(7, Transport::Play(0)),
+                Gate::Open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.playing());
+        // Toggle pauses while retaining the SPC player state for resume.
+        player
+            .command(
+                command(7, Transport::Toggle),
+                Gate::Open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(!player.playing());
+        assert!(player.view.paused);
+        assert!(player.paused_spc.is_some());
+        // Toggle resumes and Repeat toggles live on the SPC stream.
+        player
+            .command(
+                command(7, Transport::Toggle),
+                Gate::Open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.playing());
+        player
+            .command(
+                command(7, Transport::Repeat),
+                Gate::Open,
+                &mut audio,
+                master,
+                None,
+            )
+            .unwrap();
+        assert!(player.view.repeat);
+        // Staying on the same album's Music tab keeps playing; leaving stops cleanly.
+        assert!(!player.stop_spc_on_leave(Some(GameId(7))));
+        assert!(player.playing());
+        assert!(player.stop_spc_on_leave(None));
+        assert!(!player.playing());
+        assert!(!player.view.paused);
+        assert!(player.paused_spc.is_none());
     }
 }

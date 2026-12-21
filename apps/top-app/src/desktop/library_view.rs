@@ -746,6 +746,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.refuse(&source, None, crate::load_error::unreadable(&missing));
             return;
         }
+        if crate::library::is_spc_path(&source.path) {
+            self.shell.library.open_soundtrack(id);
+            return;
+        }
         self.request_library(id, &source);
     }
 }

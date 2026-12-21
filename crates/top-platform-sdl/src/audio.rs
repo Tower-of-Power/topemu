@@ -287,6 +287,20 @@ impl SdlAudioOutput {
         })
     }
 
+    /// Bind a caller-owned 48 kHz [`AudioOutput`] onto a new SDL playback
+    /// stream. SDL converts to the physical device format when needed.
+    ///
+    /// # Errors
+    /// Returns SDL stream creation or binding errors.
+    pub fn attach_48khz(&self, output: AudioOutput) -> io::Result<SdlAudio> {
+        let (stream, _) = self.create_stream(NonZeroU32::new(SAMPLE_RATE))?;
+        stream.with_playback(|playback| {
+            playback.start(output);
+            Ok(())
+        })?;
+        Ok(stream)
+    }
+
     fn editor_track(&self, volume: MasterVolume) -> io::Result<EditorTrack> {
         let (editor, output) = EditorAudio::spawn(volume)?;
         let (stream, _) = self.create_stream(NonZeroU32::new(SAMPLE_RATE))?;
