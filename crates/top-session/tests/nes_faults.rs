@@ -411,7 +411,7 @@ fn mmc3_pattern_table_rule_checks_armed_irq_and_sprite_size() {
         let session = pair(
             &program.image(4, 0, false, true),
             NesConsoleProfile::Nes001,
-            3,
+            4,
         );
         let kind = Kind::NesMmc3InvertedPatternTables;
         if expected {
@@ -593,9 +593,9 @@ fn watchpoint_tie_pass_cannot_publish_a_fault_from_the_exclusive_cut() {
     let id = session
         .nes_breakpoint(
             NesBreak::Memory {
-                space: NesMemory::Wram,
-                range: 7..=7,
-                access: NesAccess::Read,
+                space: NesMemory::CpuBus,
+                range: usize::from(ENTRY)..=usize::from(ENTRY),
+                access: NesAccess::Execute,
             },
             None,
         )
@@ -604,9 +604,9 @@ fn watchpoint_tie_pass_cannot_publish_a_fault_from_the_exclusive_cut() {
     baseline
         .nes_breakpoint(
             NesBreak::Memory {
-                space: NesMemory::Wram,
-                range: 7..=7,
-                access: NesAccess::Read,
+                space: NesMemory::CpuBus,
+                range: usize::from(ENTRY)..=usize::from(ENTRY),
+                access: NesAccess::Execute,
             },
             None,
         )

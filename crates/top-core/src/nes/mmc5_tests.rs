@@ -268,45 +268,48 @@ fn commercial_and_extended_sram_geometries() {
     let elrom = direct_board(Mmc5Revision::Mmc5, 0, 0, true);
     assert_eq!(elrom.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
 
-    let mut ekrom = direct_board(Mmc5Revision::Mmc5, 0, 0x2000, true);
-    let _ = ekrom.write_cpu(0x5102, 2, 0);
-    let _ = ekrom.write_cpu(0x5103, 1, 0);
-    let _ = ekrom.write_cpu(0x5113, 3, 0); // selectors 0..=3 alias single 8 KiB chip
-    let _ = ekrom.write_cpu(0x6000, 0x42, 0);
-    let _ = ekrom.write_cpu(0x5113, 0, 0);
-    assert_eq!(ekrom.peek_cpu(0x6000, 0), CpuReadResult::Driven(0x42));
-    let _ = ekrom.write_cpu(0x5113, 4, 0); // selectors 4..=7 open bus on EKROM
-    assert_eq!(ekrom.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    let mut ek_single_ram = direct_board(Mmc5Revision::Mmc5, 0, 0x2000, true);
+    let _ = ek_single_ram.write_cpu(0x5102, 2, 0);
+    let _ = ek_single_ram.write_cpu(0x5103, 1, 0);
+    let _ = ek_single_ram.write_cpu(0x5113, 3, 0); // selectors 0..=3 alias single 8 KiB chip
+    let _ = ek_single_ram.write_cpu(0x6000, 0x42, 0);
+    let _ = ek_single_ram.write_cpu(0x5113, 0, 0);
+    assert_eq!(
+        ek_single_ram.peek_cpu(0x6000, 0),
+        CpuReadResult::Driven(0x42)
+    );
+    let _ = ek_single_ram.write_cpu(0x5113, 4, 0); // selectors 4..=7 open bus on EKROM
+    assert_eq!(ek_single_ram.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
 
-    let mut etrom = direct_board(Mmc5Revision::Mmc5, 0x2000, 0x2000, true);
-    let _ = etrom.write_cpu(0x5102, 2, 0);
-    let _ = etrom.write_cpu(0x5103, 1, 0);
-    let _ = etrom.write_cpu(0x5113, 4, 0); // chip 1 (volatile)
-    let _ = etrom.write_cpu(0x6000, 0x77, 0);
-    assert!(!etrom.nvram_dirty());
-    let _ = etrom.write_cpu(0x5113, 0, 0); // chip 0 (battery)
-    assert_eq!(etrom.peek_cpu(0x6000, 0), CpuReadResult::Driven(0));
-    let _ = etrom.write_cpu(0x6000, 0x88, 0);
-    assert!(etrom.nvram_dirty());
-    etrom.clear_nvram_dirty();
-    assert!(!etrom.nvram_dirty());
+    let mut et_split_ram = direct_board(Mmc5Revision::Mmc5, 0x2000, 0x2000, true);
+    let _ = et_split_ram.write_cpu(0x5102, 2, 0);
+    let _ = et_split_ram.write_cpu(0x5103, 1, 0);
+    let _ = et_split_ram.write_cpu(0x5113, 4, 0); // chip 1 (volatile)
+    let _ = et_split_ram.write_cpu(0x6000, 0x77, 0);
+    assert!(!et_split_ram.nvram_dirty());
+    let _ = et_split_ram.write_cpu(0x5113, 0, 0); // chip 0 (battery)
+    assert_eq!(et_split_ram.peek_cpu(0x6000, 0), CpuReadResult::Driven(0));
+    let _ = et_split_ram.write_cpu(0x6000, 0x88, 0);
+    assert!(et_split_ram.nvram_dirty());
+    et_split_ram.clear_nvram_dirty();
+    assert!(!et_split_ram.nvram_dirty());
 
-    let mut ewrom = direct_board(Mmc5Revision::Mmc5, 0, 0x8000, true);
-    let _ = ewrom.write_cpu(0x5102, 2, 0);
-    let _ = ewrom.write_cpu(0x5103, 1, 0);
+    let mut ew_quad_ram = direct_board(Mmc5Revision::Mmc5, 0, 0x8000, true);
+    let _ = ew_quad_ram.write_cpu(0x5102, 2, 0);
+    let _ = ew_quad_ram.write_cpu(0x5103, 1, 0);
     for bank in 0u8..4 {
-        let _ = ewrom.write_cpu(0x5113, bank, 0);
-        let _ = ewrom.write_cpu(0x6000, 0xa0 + bank, 0);
+        let _ = ew_quad_ram.write_cpu(0x5113, bank, 0);
+        let _ = ew_quad_ram.write_cpu(0x6000, 0xa0 + bank, 0);
     }
     for bank in 0u8..4 {
-        let _ = ewrom.write_cpu(0x5113, bank, 0);
+        let _ = ew_quad_ram.write_cpu(0x5113, bank, 0);
         assert_eq!(
-            ewrom.peek_cpu(0x6000, 0),
+            ew_quad_ram.peek_cpu(0x6000, 0),
             CpuReadResult::Driven(0xa0 + bank)
         );
     }
-    let _ = ewrom.write_cpu(0x5113, 4, 0);
-    assert_eq!(ewrom.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
+    let _ = ew_quad_ram.write_cpu(0x5113, 4, 0);
+    assert_eq!(ew_quad_ram.peek_cpu(0x6000, 0), CpuReadResult::OpenBus);
 }
 
 #[test]
@@ -510,7 +513,7 @@ fn vertical_split_screen_left_right_scroll_wrap_and_sl_cl_wiring() {
     assert_eq!(cart.save_state().split_y, 0);
 
     // Right split ($5200.6 = 1, threshold = 20) + 239 -> 0 wrap.
-    let _ = cart.write_cpu(0x5200, 0xc0 | 20, 0);
+    let _ = cart.write_cpu(0x5200, 0xc0 | 0x14, 0);
     let _ = cart.write_cpu(0x5201, 239, 0);
     cart.observe_cpu(0x2001, CpuBusOp::Write, 0x00, 0); // exit frame
     trigger_scanline(&mut cart, 0x2000, &CIRAM);

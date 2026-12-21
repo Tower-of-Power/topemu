@@ -69,7 +69,7 @@
 //!    half pull at full pull or release. The RC release tail is of order
 //!    100 ms. The full-pull mechanism must return to the released position
 //!    before it can fire again. Mesen2 and ares directly reflect a Boolean
-//!    host trigger, with no RC timing. For the TopEmu trigger model, accept
+//!    host trigger, with no RC timing. For the `TopEmu` trigger model, accept
 //!    timestamped released, half and full positions. Arm on release and
 //!    assert at an armed half pull. Leaving half starts a clear deadline
 //!    at 100 emulated ms, rounded up to a domain tick. Full pull disarms
@@ -79,7 +79,7 @@
 //!    half-pull assertion and starts its release deadline on that tick.
 //!    Reads and strobes leave the latch and deadline alone.
 //!    \[4]\[5]\[7]\[8]\[9] (documented polarity, consensus for the
-//!    Boolean reference approximation, TopEmu policy for the position
+//!    Boolean reference approximation, `TopEmu` policy for the position
 //!    latch and nominal deadline, U-1170 for measured timing).
 //!
 //! 3. **Zapper light and decay.** D3 reads zero while light is detected and
@@ -93,7 +93,7 @@
 //!    overlays, display shaders and presentation cadence have no input to
 //!    this path. Same-tick aim changes precede beam emission, which precedes
 //!    the CPU read effect at the same tick. \[2]\[7]\[8]\[9]\[10]
-//!    (TopEmu policy).
+//!    (`TopEmu` policy).
 //!
 //!    Model persistence as a luminance-dependent deadline that represents
 //!    the time at which the combined CRT and sensor response falls below
@@ -132,7 +132,7 @@
 //!    through the tick before expiry. It decays during blanking and over
 //!    cuts without any read needed. Off-screen aim is always dark and
 //!    clears the previous optical pulse. Other aim changes affect future
-//!    acquisition. Keep the optical deadline independent of D4. NESdev
+//!    acquisition. Keep the optical deadline independent of D4. `NESdev`
 //!    reports about 19, 24 and 26 scanlines for dark gray, light gray and
 //!    white. The anchor voltages and pulse policy are modelling choices.
 //!    Mesen2 uses a fixed lookback of up to 20 lines and default-palette
@@ -140,7 +140,7 @@
 //!    ares counts bright pixels over a 17×17 neighbourhood with a window
 //!    under 18 lines, using a distinct brightness test. Neither models
 //!    luminance-dependent persistence. \[5]\[7]\[8]\[9]\[10]\[11]
-//!    (published test observations, TopEmu optical approximation, U-1170).
+//!    (published test observations, `TopEmu` optical approximation, U-1170).
 //!
 //! 4. **Four Score.** The console side occupies both 7-pin jacks. In 4P
 //!    mode OUT0 high resets both report positions and loads the pads.
@@ -167,7 +167,7 @@
 //!    report positions there. A high level already present at the cut
 //!    permits the change immediately.
 //!    \[12]\[13] (single-source (Mesen2) for the 4P baseline, documented
-//!    2P behavior and approximate turbo cadence, TopEmu phase policy,
+//!    2P behavior and approximate turbo cadence, `TopEmu` phase policy,
 //!    U-1171).
 //!
 //! 5. **Hori 4 Players Adapter.** The DA-15 uses OUT0 pin 12 for all four
@@ -220,7 +220,7 @@
 //!    positions, with each fire bit on its own lane. There is no
 //!    topology that attaches both native Vaus plugs on a stock profile
 //!    with both fully wired. \[1]\[2]\[3]\[4]\[6]
-//!    (documented routes, TopEmu attachment policy).
+//!    (documented routes, `TopEmu` attachment policy).
 //!
 //! 7. **Power Pad.** Two parallel 8-bit reports share OUT0 and one
 //!    read clock. OUT0 high loads the contact levels and keeps the
@@ -268,7 +268,7 @@
 //!    an immediate threshold bit at `$4016` D2. Its analogue input also
 //!    feeds the RF Famicom audio path. Pad 2 has no Select or Start.
 //!    Stock AV Famicom, NES-001, NES-101, PAL NES and timing-only Dendy
-//!    have no mic. The default TopEmu host input is push-to-talk, silent
+//!    have no mic. The default `TopEmu` host input is push-to-talk, silent
 //!    when released and pulsed while held. Use frame ordinal modulo 3,
 //!    high at zero, following Mesen2's cadence. This yields a pulse
 //!    with one high frame and two low frames, independent of strobe
@@ -281,7 +281,7 @@
 //!    in its Dendy model. Use recorded input phase, while leaving any
 //!    analog monitor mix to the audio path. \[1]\[2]\[9]\[18]\[19]
 //!    (documented hardware input, single-source (Mesen2) cadence,
-//!    TopEmu host policy).
+//!    `TopEmu` host policy).
 //!
 //!    A passive SNES Mouse adapter connects SNES pins 7→NES 1 (GND),
 //!    1→5 (+5V), 2→2 (clock), 3→3 (latch) and 4→4 (data). NES 6/7
@@ -316,7 +316,7 @@
 //!    Original mice can vary in power-up state and motion response.
 //!    The Hyper Click clone has different clock, tail and sensitivity
 //!    behavior. \[4]\[20]\[21] (documented report and adapter,
-//!    single-source (Mesen2) clamp and mapping, TopEmu consumption
+//!    single-source (Mesen2) clamp and mapping, `TopEmu` consumption
 //!    rule, U-1174 for hardware timing and saturation).
 //!
 //! 10. **Attachments and cuts.** Matrix entries are native connector
@@ -344,12 +344,12 @@
 //!     compatible wiring. AV Famicom's J1/J2 expose D0 only, sufficient
 //!     for Four Score and the mouse. NES and Famicom do not change
 //!     their open-bus masks when a device is attached.
-//!     \[1]\[2]\[3]\[4]\[6]\[12]\[20] (documented wiring and TopEmu policy).
+//!     \[1]\[2]\[3]\[4]\[6]\[12]\[20] (documented wiring and `TopEmu` policy).
 //!
 //!     Accept a live topology request only for a valid exposed
 //!     connector and a fully compatible route. Queue it for the first
 //!     exclusive frame cut that has not been executed. At that cut
-//!     (VBlank line 241 dot 1 for NTSC/PAL, 291 dot 1 for Dendy), the
+//!     (`VBlank` line 241 dot 1 for NTSC/PAL, 291 dot 1 for Dendy), the
 //!     stopped snapshot still has the old attachment and the pending
 //!     event. On resume consume the event at phase 0 before PPU or
 //!     CPU effects at the cut tick. Apply queued events in recorded
@@ -363,7 +363,7 @@
 //!     The console keeps running with the same game and tick origin.
 //!     Record the target tick and order for replay, and persist the
 //!     mode, edge and deadline state across cuts and savestates.
-//!     \[1]\[2] (TopEmu cut and attachment policy).
+//!     \[1]\[2] (`TopEmu` cut and attachment policy).
 //!
 //! 11. **DPCM interaction.** Use the actual /OE transitions produced by
 //!     the S-NES-SYS §§3–5 DMA rules. A normal colliding read can delete
@@ -389,23 +389,23 @@
 //!
 //! # References
 //!
-//! \[1] TopEmu, S-NES-SYS, `crates/top-core/src/nes/mod.rs:103-152`
+//! \[1] `TopEmu`, S-NES-SYS, `crates/top-core/src/nes/mod.rs:103-152`
 //! (controller wiring, masks and hot-plug), `crates/top-core/src/nes/mod.rs:154-163`
 //! (arbiter), `crates/top-core/src/nes/mod.rs:215-282` (DMA read effects).
 //!
-//! \[2] TopEmu, ADR-0029, `docs/adr/0029-nes-family.md:47-60` (profiles),
+//! \[2] `TopEmu`, ADR-0029, `docs/adr/0029-nes-family.md:47-60` (profiles),
 //! `docs/adr/0029-nes-family.md:206-213` (tie order),
 //! `docs/adr/0029-nes-family.md:232` (cut), and
 //! `docs/adr/0029-nes-family.md:357` (host-event recording).
 //!
-//! \[3] NESdev, [Controller Reading](https://www.nesdev.org/wiki/Controller_Reading)
+//! \[3] `NESdev`, [Controller Reading](https://www.nesdev.org/wiki/Controller_Reading)
 //! and [Input devices](https://www.nesdev.org/wiki/Input_devices).
 //!
-//! \[4] NESdev, [Controller port pinout](https://www.nesdev.org/wiki/Controller_port_pinout),
+//! \[4] `NESdev`, [Controller port pinout](https://www.nesdev.org/wiki/Controller_port_pinout),
 //! [7-pin jack numbering](https://www.nesdev.org/wiki/FamicomBox#Joypad_port_2_(FP-3)),
 //! and [Expansion port](https://www.nesdev.org/wiki/Expansion_port).
 //!
-//! \[5] NESdev, [Zapper](https://www.nesdev.org/wiki/Zapper) and
+//! \[5] `NESdev`, [Zapper](https://www.nesdev.org/wiki/Zapper) and
 //! [Understanding how the Zapper works](https://forums.nesdev.org/viewtopic.php?t=23570).
 //!
 //! \[6] Mesen2 at `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
@@ -417,7 +417,7 @@
 //! `Core/NES/Input/Zapper.h:54-95`, `Core/Shared/SettingTypes.h:613`,
 //! `Core/NES/NesPpu.cpp:1514-1519` and `Core/NES/NesDefaultVideoFilter.cpp:106-110`.
 //!
-//! \[8] NESdev, [Zapper test ROMs](https://forums.nesdev.org/viewtopic.php?t=13021)
+//! \[8] `NESdev`, [Zapper test ROMs](https://forums.nesdev.org/viewtopic.php?t=13021)
 //! and [NTSC video, terminated measurements](https://www.nesdev.org/wiki/NTSC_video#Terminated_measurement).
 //!
 //! \[9] ares at `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`,
@@ -426,16 +426,16 @@
 //! `ares/fc/cpu/memory.cpp:30-55`, `ares/fc/system/controls.cpp:1-8`.
 //! The pinned FC controller module has gamepad and Zapper for comparison.
 //!
-//! \[10] TopEmu, `crates/top-io/src/gun.rs:235-272` and
+//! \[10] `TopEmu`, `crates/top-io/src/gun.rs:235-272` and
 //! `crates/top-io/src/gun.rs:307-357` (aim, raster acquisition and deadlines),
 //! `crates/top-ppu/src/lib.rs:446-478` (canonical driven pixels and blanking),
 //! `docs/adr/0029-nes-family.md:238-245` (palette and emphasis tokens).
 //!
-//! \[11] NESdev, [Colour emphasis](https://www.nesdev.org/wiki/Colour_emphasis)
+//! \[11] `NESdev`, [Colour emphasis](https://www.nesdev.org/wiki/Colour_emphasis)
 //! and [Emulator tests, input tests](https://www.nesdev.org/wiki/Emulator_tests#Input_Tests)
 //! (Zap Ruder, allpads, Vaus and DMA test descriptions).
 //!
-//! \[12] NESdev, [Four player adapters](https://www.nesdev.org/wiki/Four_player_adapters)
+//! \[12] `NESdev`, [Four player adapters](https://www.nesdev.org/wiki/Four_player_adapters)
 //! and [Controller detection](https://www.nesdev.org/wiki/Controller_detection).
 //!
 //! \[13] Mesen2 at the revision in \[6], `Core/NES/Input/FourScore.h:20-76`,
@@ -446,12 +446,12 @@
 //! \[14] Mesen2 at the revision in \[6], `Core/NES/Input/ArkanoidController.h:37-50`
 //! and `Core/NES/Input/ArkanoidController.h:57-86`.
 //!
-//! \[15] NESdev, [Nestech, Paddles](https://www.nesdev.org/wiki/Nestech.txt#Paddles),
+//! \[15] `NESdev`, [Nestech, Paddles](https://www.nesdev.org/wiki/Nestech.txt#Paddles),
 //! [Vaus adjustment and teardown](https://forums.nesdev.org/viewtopic.php?t=14032),
 //! [Vaus Test](https://forums.nesdev.org/viewtopic.php?t=10662) and
 //! [Arkanoid controller range discussion](https://www.nesdev.org/wiki/Talk:Arkanoid_controller).
 //!
-//! \[16] NESdev, [Power Pad and Family Trainer Mat](https://www.nesdev.org/wiki/Power_Pad).
+//! \[16] `NESdev`, [Power Pad and Family Trainer Mat](https://www.nesdev.org/wiki/Power_Pad).
 //!
 //! \[17] Mesen2 at the revision in \[6], `Core/NES/Input/PowerPad.h:21-49`,
 //! `Core/NES/Input/PowerPad.h:58-82`, and `Core/NES/Input/FamilyMatTrainer.h:18-45`.
@@ -459,10 +459,10 @@
 //! \[18] Mesen2 at the revision in \[6], `Core/NES/Input/NesController.h:56-58`,
 //! `Core/NES/Input/NesController.h:82-86` and `Core/NES/Input/NesController.h:102-120`.
 //!
-//! \[19] NESdev, [Famicom microphone test](https://forums.nesdev.org/viewtopic.php?t=18314)
+//! \[19] `NESdev`, [Famicom microphone test](https://forums.nesdev.org/viewtopic.php?t=18314)
 //! and [Famicom microphone threshold and strobe discussion](https://forums.nesdev.org/viewtopic.php?t=19943).
 //!
-//! \[20] NESdev, [Super NES Mouse](https://www.nesdev.org/wiki/Super_NES_Mouse)
+//! \[20] `NESdev`, [Super NES Mouse](https://www.nesdev.org/wiki/Super_NES_Mouse)
 //! and [Controller reading, DPCM conflict](https://www.nesdev.org/wiki/Controller_Reading#DPCM_conflict).
 //!
 //! \[21] Mesen2 at the revision in \[6], `Core/NES/NesControlManager.cpp:89-109`,
@@ -853,12 +853,12 @@ pub const fn zapper_pixel_persistence_ticks(code: PixelCode, timing: NesTimingPr
 pub const fn zapper_trigger_release_ticks(timing: NesTimingProfile) -> u64 {
     let (num, den) = NesTimebase::new(timing).ticks_per_second_ratio();
     let denom = (den as u128) * 10;
-    (((num as u128) + denom - 1) / denom) as u64
+    (num as u128).div_ceil(denom) as u64
 }
 
 const fn zapper_deadline(at: u64, delta: u64) -> u64 {
     let end = at.saturating_add(delta);
-    if end >= NEVER { NEVER - 1 } else { end }
+    if end == NEVER { NEVER - 1 } else { end }
 }
 
 /// Serializable deterministic state of one NES / Famicom Zapper (`S-NES-IO` notes 2–3).
@@ -1074,7 +1074,7 @@ pub const fn four_score_turbo_half_period_ticks(timing: NesTimingProfile) -> u64
     let (tps_num, tps_den) = NesTimebase::new(timing).ticks_per_second_ratio();
     let num = (FOUR_SCORE_TURBO_NTSC_DOTS as u128) * NTSC_PPU_HZ_DEN * (tps_num as u128);
     let den = NTSC_PPU_HZ_NUM * (tps_den as u128);
-    ((num + den - 1) / den) as u64
+    num.div_ceil(den) as u64
 }
 
 /// Serializable deterministic state of an NES Four Score multitap (`S-NES-IO` notes 4–5).
@@ -2075,7 +2075,7 @@ mod tests {
         fs.on_out0_high();
 
         // 4P stream: 8 bits socket 1/2, 8 bits socket 3/4, 8-bit signature, then 1s.
-        let mut read_26 = |state: &mut FourScoreState, port: usize, at: u64| {
+        let read_26 = |state: &mut FourScoreState, port: usize, at: u64| {
             let mut bits = [0u8; 26];
             for slot in &mut bits {
                 *slot = state.peek_bit(port, false, at, ntsc);
@@ -2117,8 +2117,7 @@ mod tests {
         for read_idx in 0..36usize {
             let bit = fs.peek_bit(0, false, suppressed_at, ntsc);
             let expected = match read_idx {
-                0 | 1 | 32 | 33 => 0,
-                2..=7 => 0,
+                0..=7 | 32 | 33 => 0,
                 _ => 1,
             };
             assert_eq!(bit, expected, "2P suppressed read_idx={read_idx}");
@@ -2216,16 +2215,16 @@ mod tests {
         }
 
         // Side A tables: D3=[3,4,8,12,7,11,10,6], D4=[1,2,9,5,-,-,-,-].
-        let side_a_d3 = [3u16, 4, 8, 12, 7, 11, 10, 6];
-        let side_a_d4 = [1u16, 2, 9, 5];
+        let mat_a_d3 = [3u16, 4, 8, 12, 7, 11, 10, 6];
+        let mat_a_d4 = [1u16, 2, 9, 5];
         for pos in 1..=12u16 {
             let mut pad = PowerPadState::cold();
             pad.set_contacts(1u16 << (pos - 1));
             pad.reload(MatSide::SideA);
             for read in 0..10usize {
                 let bits = pad.peek_d3_d4(false, MatSide::SideA);
-                let exp_d3 = u8::from(read >= 8 || side_a_d3[read] == pos);
-                let exp_d4 = u8::from(read >= 4 || side_a_d4[read] == pos);
+                let exp_d3 = u8::from(read >= 8 || mat_a_d3[read] == pos);
+                let exp_d4 = u8::from(read >= 4 || mat_a_d4[read] == pos);
                 assert_eq!(
                     bits,
                     (exp_d3 << 3) | (exp_d4 << 4),
@@ -2251,19 +2250,19 @@ mod tests {
         assert_eq!(trainer.read_bits(0x07, MatSide::SideA), 0x1e);
 
         let row_out = [0x03u8, 0x05u8, 0x06u8]; // OUT2=0, OUT1=0, OUT0=0
-        let side_b_col_bits = [0x10u8, 0x08, 0x04, 0x02];
-        let side_a_col_bits = [0x02u8, 0x04, 0x08, 0x10];
-        for row in 0..3usize {
+        let side_b_cols = [0x10u8, 0x08, 0x04, 0x02];
+        let flipped_cols = [0x02u8, 0x04, 0x08, 0x10];
+        for (row, &out_bits) in row_out.iter().enumerate() {
             for col in 0..4usize {
                 let bit = row * 4 + col;
                 trainer.set_contacts(1u16 << bit);
                 assert_eq!(
-                    trainer.read_bits(row_out[row], MatSide::SideB),
-                    0x1e & !side_b_col_bits[col]
+                    trainer.read_bits(out_bits, MatSide::SideB),
+                    0x1e & !side_b_cols[col]
                 );
                 assert_eq!(
-                    trainer.read_bits(row_out[row], MatSide::SideA),
-                    0x1e & !side_a_col_bits[col]
+                    trainer.read_bits(out_bits, MatSide::SideA),
+                    0x1e & !flipped_cols[col]
                 );
             }
         }
@@ -2293,9 +2292,9 @@ mod tests {
         assert_eq!(snes_mouse_magnitude(-200, 0), 127);
         let exp1 = [0u8, 1, 2, 3, 8, 10, 12, 21, 21];
         let exp2 = [0u8, 1, 4, 9, 12, 20, 24, 28, 28];
-        for d in 0..=8i16 {
-            assert_eq!(snes_mouse_magnitude(d, 1), exp1[usize::from(d as u8)]);
-            assert_eq!(snes_mouse_magnitude(-d, 2), exp2[usize::from(d as u8)]);
+        for d in 0..=8u8 {
+            assert_eq!(snes_mouse_magnitude(i16::from(d), 1), exp1[usize::from(d)]);
+            assert_eq!(snes_mouse_magnitude(-i16::from(d), 2), exp2[usize::from(d)]);
         }
 
         let mut mouse = SnesMouseState::cold();
@@ -2326,7 +2325,10 @@ mod tests {
             word
         };
         let word = read_u32(&mut mouse);
-        assert_eq!(word.to_be_bytes(), [0x00, 0b1101_0001, 0x80 | 8, 0x80 | 10]);
+        assert_eq!(
+            word.to_be_bytes(),
+            [0x00, 0b1101_0001, 0x80 | 0x08, 0x80 | 0x0a]
+        );
         // After 32 bits, line reads 1.
         assert_eq!(mouse.read_bit(false), 1);
 

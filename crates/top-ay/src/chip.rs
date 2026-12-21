@@ -369,7 +369,7 @@ impl AyChip {
     }
 
     fn on_quarter_prescaler_edge(&mut self) {
-        let eighth_edge = (self.prescaler & 7) == 0;
+        let eighth_edge = self.prescaler.trailing_zeros() >= 3;
         let sixteenth_edge = self.prescaler == 0;
 
         if eighth_edge {

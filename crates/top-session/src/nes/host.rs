@@ -61,8 +61,7 @@ impl FrameSink for NesOutput {
             previous.raster == span.raster
                 && previous.period == span.period
                 && previous.start
-                    + u64::try_from(self.pixels.len() - offset).unwrap_or(0)
-                        * u64::from(previous.period)
+                    + u64::try_from(self.pixels.len() - offset).unwrap_or(0) * previous.period
                     == span.start
         });
         if !contiguous {
@@ -104,6 +103,10 @@ impl NesSession {
     ///
     /// # Errors
     /// Refuses invalid ports, unsupported events and unavailable queue space.
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "matches CoreSession::push_event signature"
+    )]
     pub fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
         let kind = match event.kind {
             HostEventKind::Pad { port, buttons } => NesHostEvent::Pad {

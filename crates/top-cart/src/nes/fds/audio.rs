@@ -363,7 +363,9 @@ mod tests {
         audio.write(0x4040, 0xff);
         audio.write(0x4041, 0x1f);
         assert_eq!(audio.peek(0x4041).resolve(0x80), 0x9f);
-        audio.write(0x4088, 3);
+        for _ in 0..32 {
+            audio.write(0x4088, 3);
+        }
         audio.write(0x4084, 0xa0);
         audio.write(0x4085, 0x7f);
         audio.write(0x4082, 0xff);

@@ -3,7 +3,7 @@
 //!
 //! # Register map
 //!
-//! - UxROM, CNROM, AxROM, Color Dreams, BNROM, and GxROM latch on ROM writes.
+//! - `UxROM`, CNROM, `AxROM`, Color Dreams, BNROM, and `GxROM` latch on ROM writes.
 //! - NINA-001 writes PRG and separate 4 KiB CHR selectors at $7FFD–$7FFF.
 //! - BF9093 latches PRG on ROM writes. BF9097 splits the ROM write aperture
 //!   at $C000 between mirroring and PRG selection.
@@ -184,12 +184,11 @@ impl DiscreteBoard {
     ) -> Result<Self, DiscreteLoadError> {
         let variant = config.variant;
         let (unit, limit) = variant.prg_geometry();
-        if prg_rom.is_empty() || prg_rom.len() > unit * limit || !prg_rom.len().is_multiple_of(unit)
-        {
+        if prg_rom.is_empty() || prg_rom.len() > unit * limit || prg_rom.len() % (unit) != 0 {
             return Err(DiscreteLoadError::PrgRom);
         }
         let (unit, limit) = variant.chr_geometry();
-        if chr_rom.len() > unit * limit || !chr_rom.len().is_multiple_of(unit) {
+        if chr_rom.len() > unit * limit || chr_rom.len() % (unit) != 0 {
             return Err(DiscreteLoadError::ChrRom);
         }
         if chr_rom.is_empty() && variant.max_chr_ram_banks() == 0 {
@@ -197,7 +196,7 @@ impl DiscreteBoard {
         }
         let valid_chr_ram = if chr_rom.is_empty() {
             (1..=variant.max_chr_ram_banks()).contains(&(config.chr_ram_len / CHR_8K))
-                && config.chr_ram_len.is_multiple_of(CHR_8K)
+                && config.chr_ram_len % (CHR_8K) == 0
         } else {
             config.chr_ram_len == 0
         };
@@ -218,14 +217,14 @@ impl DiscreteBoard {
         } else {
             MemClass::Volatile
         };
-        let mut prg_ram = ram_block(1, prg_class, config.prg_ram_len);
+        let mut wram = ram_block(1, prg_class, config.prg_ram_len);
         if let Some(trainer) = trainer {
-            let ram = prg_ram.as_mut().filter(|ram| ram.len() == PRG_RAM_8K);
+            let ram = wram.as_mut().filter(|ram| ram.len() == PRG_RAM_8K);
             if !ram.is_some_and(|ram| ram.write(0x1000, trainer)) {
                 return Err(DiscreteLoadError::Trainer);
             }
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.battery)
             .map(|ram| Box::from(ram.bytes()));
@@ -234,7 +233,7 @@ impl DiscreteBoard {
             state: DiscreteState::cold(config.cold_mirroring()),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
         })

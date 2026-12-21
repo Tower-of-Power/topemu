@@ -384,18 +384,23 @@ Enforce **one dispatch-time integrity gate** in `top-session` and `top-runtime` 
 
 ---
 
-### 10. Provisional performance budget (harness landed in `#617`; measured numbers pending consolidated Epic `#353` run)
+### 10. Provisional performance budget (measured baseline recorded; Play-mode optimization tracked in `#1557`)
 
 Following [ADR-0011], [ADR-0013], and [ADR-0027], measure `System<Nes>` via `top-bench` in the workspace release profile (`lto = "fat"`, `codegen-units = 1`), pinned to one host core, using `perf_event_open` user-mode retired host instructions per emulated second (median of 9 warmed runs, normalized against the exact NTSC half-master ratio `472,500,000 / 11 Hz`) alongside wall-clock throughput, with canonical `NESV` v1 video capture and 48 kHz `AUD1` PCM verification enabled.
 
-#### 10.1 Matched synthetic scenes, provisional targets, and measurement status
+#### 10.1 Matched synthetic scenes, targets, and measured baseline
 
-| `top-bench` scenario | Workload exercised | `Play` (debugger off) | `Inspect` trace-only (single `Observer`) | `Inspect` armed miss (single `Observer`) | Measured status |
+Measured across 600 fields after 120 warm-up fields (`428,839,200` half-master ticks = `9.9836` emulated seconds; `9/9` identical `ticks`, `state`, and `sha1` per scene). Because stock `MMC3` carries no expansion audio, `nes-mmc3-a12` exercises `MMC3` `A12`-filtered scanline IRQs with active 2A03 audio, and `nes-mmc3-a12-exp-audio` exercises `VRC7a` (`FamicomRf`) scanline IRQs with active 2A03 audio plus 6-channel OPLL expansion audio and 48 kHz mixing. Target columns remain unchanged; closing the `Play` throughput gap is tracked in `#1557` (`P-NES-PERF`).
+
+| `top-bench` scenario | Workload exercised | `Play` target | `Inspect` trace-only target | `Inspect` armed-miss target | Measured baseline (median of 9, normalized host insns/emu-s) |
 | --- | --- | --- | --- | --- | --- |
-| `nes-idle-nrom` | NROM-256 idle loop, rendering enabled, quiet APU (scheduler + PPU raster floor) | `>= 20×` real time | `<= 2.5× Play` host insns/emu-s | `<= 2.2× Play` host insns/emu-s | Pending consolidated Epic `#353` benchmark run |
-| `nes-scroll-sprites-midframe` | Scrolling BG + 64 sprites + sprite-0 hit + two mid-frame `$2006`/`$2005` splits | `>= 15×` real time | `<= 2.5× Play` host insns/emu-s | `<= 2.2× Play` host insns/emu-s | Pending consolidated Epic `#353` benchmark run |
-| `nes-heavy-oam-dmc-dma` | Per-frame `$4014` OAM DMA overlapping rate-`$F` (54-cyc) DMC DMA + `$4016`/`$4017` polls | `>= 15×` real time | `<= 2.5× Play` host insns/emu-s | `<= 2.2× Play` host insns/emu-s | Pending consolidated Epic `#353` benchmark run |
-| `nes-mmc3-a12-exp-audio` | MMC3 `A12` filtered scanline IRQs + active APU + expansion audio (VRC7/5B) + 48 kHz mix | `>= 12×` real time | `<= 2.5× Play` host insns/emu-s | `<= 2.2× Play` host insns/emu-s | Refused with `Error::NotImplemented { issue: 647 }` until `#647` (MMC3) and `#757` (expansion audio) land |
+| `nes-idle-nrom` | NROM-256 idle loop, rendering enabled, quiet APU (scheduler + PPU raster floor) | `>= 20×` real time | `<= 2.5× Play` | `<= 2.2× Play` | `Play` `5,845,836,618` (`> 1×`, `1.61×` wall, below target — `#1557`); trace `5,375,209,692` (`0.919×`, PASS); armed `5,658,877,481` (`0.968×`, PASS) |
+| `nes-scroll-sprites-midframe` | Scrolling BG + 64 sprites + sprite-0 hit + two mid-frame `$2006`/`$2005` splits | `>= 15×` real time | `<= 2.5× Play` | `<= 2.2× Play` | `Play` `5,915,733,352` (`> 1×`, `1.47×` wall, below target — `#1557`); trace `5,441,527,217` (`0.920×`, PASS); armed `5,724,470,550` (`0.968×`, PASS) |
+| `nes-heavy-oam-dmc-dma` | Per-frame `$4014` OAM DMA overlapping rate-`$F` (54-cyc) DMC DMA + `$4016`/`$4017` polls | `>= 15×` real time | `<= 2.5× Play` | `<= 2.2× Play` | `Play` `5,910,564,172` (`> 1×`, `1.44×` wall, below target — `#1557`); trace `5,431,339,530` (`0.919×`, PASS); armed `5,713,933,880` (`0.967×`, PASS) |
+| `nes-mmc3-a12` | `MMC3` `A12`-filtered scanline IRQs + 64 sprites + active 2A03 Pulse 1 / Triangle audio | `>= 12×` real time | `<= 2.5× Play` | `<= 2.2× Play` | `Play` `6,184,914,889` (`> 1×`, `1.39×` wall, below target — `#1557`); trace `5,708,864,143` (`0.923×`, PASS); armed `5,991,812,762` (`0.969×`, PASS) |
+| `nes-mmc3-a12-exp-audio` | `VRC7a` (`FamicomRf`) scanline IRQs + active 2A03 + 6-channel OPLL expansion audio + 48 kHz mix | `>= 12×` real time | `<= 2.5× Play` | `<= 2.2× Play` | `Play` `6,737,212,036` (`> 1×`, `1.33×` wall, below target — `#1557`); trace `6,251,303,985` (`0.928×`, PASS); armed `6,536,094,206` (`0.970×`, PASS) |
+
+All five scenes exceed `1×` real time and **pass** both `Inspect` ceilings (`0.919×–0.928×` trace-only `<= 2.5× Play`; `0.967×–0.970×` armed-miss `<= 2.2× Play`). `Inspect` measures below `1.0× Play` because `nes-play` captures full-raster `NESV` v1 video (`FieldWriter::span` + `nesv_digest` + `ZapperBeamTap`) whereas the `Inspect` passes use `DiscardOutput`. The `Play` unbatched per-edge baseline gap is tracked in `#1557` (`P-NES-PERF`).
 
 #### 10.2 `top-bench` CLI invocation and 3-mode budget check rules
 
@@ -412,8 +417,8 @@ Supported flags for NES scenarios: `--warmup FIELDS` (minimum `6` frames for fix
   - `nes-play`: `System<Nes>::nes_run_frame_video` (`Play`) capturing full-raster `NESV` v1 via `FieldWriter` + `nesv_digest` while the core executes the Ricoh DAC and 48 kHz resampler on every APU edge. Checks wall-clock throughput against the scene's real-time target (`20×` / `15×` / `12×`).
   - `nes-inspect-trace`: `System<Nes>::run_until` (`Inspect`, `stopping = false`, `TableKind::Exact`) with a single non-generic `Observer` struct. Checks `trace_ips / play_ips <= 2.5×`.
   - `nes-inspect-armed-miss`: `System<Nes>::nes_run_frame_stoppable` (`Inspect`, `stopping = true`, `TableKind::Exact`) with the same non-generic `Observer` struct armed with unreachable PC/write probes (zero hits). Checks `armed_ips / play_ips <= 2.2×`.
-  - `AUD1` replay verification: `System<Nes>::nes_run_until_audio` across the identical frame cuts verifies 48 kHz `PcmBatch` delivery and canonical `AUD1` digests (`audio_digest`). Once `NesSession` (`#678`) and `NesSharedObserver` (`#707`) land, the consolidated Epic `#353` benchmark run will record measured host instructions/emulated second and wall-clock throughput into §10.1 (and add `nes-mmc3-a12-exp-audio` after `#647`/`#757`).
-- **Gate (`#617`, `F-NES-PERF`, before C4 board expansion):** Issue `#617` lands the self-contained NROM-256 fixtures, 3-mode `top-bench` harness, and `--json`/`--compare` schema wiring (`stages` rows: `nes-play`, `nes-inspect-trace`, `nes-inspect-armed-miss`). Measured numbers will replace the pending entries in §10.1 during the consolidated Epic `#353` benchmark run **before C4 tier-2 board expansion begins**. Any row failing the `Play` throughput target, exceeding the `2.5× Play` trace-only ceiling, or exceeding the `2.2× Play` armed-miss ceiling requires optimization or explicit architecture review before opening C4.
+  - `AUD1` replay verification: `System<Nes>::nes_run_until_audio` across the identical frame cuts verifies 48 kHz `PcmBatch` delivery and canonical `AUD1` digests (`audio_digest`), with `non-silent=true` asserted on `nes-heavy-oam-dmc-dma`, `nes-mmc3-a12`, and `nes-mmc3-a12-exp-audio`.
+- **Gate (`#617`, `F-NES-PERF`, followed up by `#1557` `P-NES-PERF`):** All five self-contained fixtures (`nes-idle-nrom`, `nes-scroll-sprites-midframe`, `nes-heavy-oam-dmc-dma`, `nes-mmc3-a12`, `nes-mmc3-a12-exp-audio`), the 3-mode `top-bench` harness, and `--json`/`--compare` schema wiring (`stages` rows: `nes-play`, `nes-inspect-trace`, `nes-inspect-armed-miss`) are active. Targets are retained verbatim in §10.1; the behaviour-identical `Play`-mode optimization cut is tracked in `#1557`.
 
 ---
 

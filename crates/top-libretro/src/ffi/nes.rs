@@ -205,7 +205,7 @@ impl SaveStore {
     fn write(&self, bytes: &[u8]) -> Result<(), Box<dyn Error>> {
         match self {
             Self::Battery { directory, region } => {
-                content::write_battery(directory, region.confirmed(bytes)?)?
+                content::write_battery(directory, region.confirmed(bytes)?)?;
             }
             Self::Disk(path) => content::write_fds_delta(path, bytes)?,
         }

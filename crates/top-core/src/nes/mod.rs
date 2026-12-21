@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Ricoh RP2A03 / RP2A07 / Dendy UA6527P SoC and NES / Famicom system board
+//! Ricoh RP2A03 / RP2A07 / Dendy UA6527P `SoC` and NES / Famicom system board
 //!
 //! # Used in
 //!
@@ -149,7 +149,7 @@
 //! pads attached, and apply the Dendy board's declared connector topology.
 //! These are input topology rules for the emulator. Live electrical
 //! transients are outside the device model. \[2]\[10]\[14] (documented
-//! topology, TopEmu policy for hot-plug, U-1103 for Dendy).
+//! topology, `TopEmu` policy for hot-plug, U-1103 for Dendy).
 //!
 //! ## 3. Shared DMA arbiter
 //!
@@ -198,7 +198,7 @@
 //! get phase is conditional on the overlap. ares agrees on regular get
 //! priority and realignment but simplifies the DMC setup path.
 //! \[5]\[6]\[11] (consensus for priority, single-source (Mesen2) with the
-//! NESdev timing examples for overlap endpoints).
+//! `NESdev` timing examples for overlap endpoints).
 //!
 //! Stopping the DMC reader on either cycle of the APU cycle before a
 //! scheduled reload can allow the halt strobe but abort before dummy or
@@ -242,7 +242,7 @@
 //! get from any $XX15/$XX16/$XX17 can therefore select $4015/$4016/$4017
 //! internally while the actual DMA address is driven externally. With the
 //! held CPU address outside that window, even an OAM get in $4000–$401F
-//! does not select the SoC registers. Unmapped external bytes then
+//! does not select the `SoC` registers. Unmapped external bytes then
 //! return open bus. \[5]\[11]\[13] (hw-measured).
 //!
 //! If the split decode selects $4015, the DMC/OAM byte is the internal
@@ -309,7 +309,7 @@
 //! second get after the write (+3 CPU cycles on GET / even cycle, +4 on PUT / odd cycle,
 //! hardware timing discussed in \[19]).
 //! See S-NES-APU for frame/DMC counters. \[5]\[15]\[19] (hw-measured for
-//! the NES-CPU-07 baseline, TopEmu policy for deterministic inputs,
+//! the NES-CPU-07 baseline, `TopEmu` policy for deterministic inputs,
 //! U-1105 for cross-board startup phase).
 //!
 //! NES-001 and the PAL front-loader route reset to CPU/APU and PPU.
@@ -333,7 +333,7 @@
 //! its §§9–10. \[5]\[6]\[15]\[19] (consensus).
 //!
 //! The board owns timing and physical strobes under the frozen
-//! `top-6502` protocol. \[15] (TopEmu contract).
+//! `top-6502` protocol. \[15] (`TopEmu` contract).
 //!
 //! - On each denied read, call `hold(id, lines)` with that clock's
 //!   sampled levels. Advance board time, APU phase and the PPU while the
@@ -404,7 +404,7 @@
 //! reset and audio loop require board data (U-1103). Use the stock
 //! detachable, no-mic 2A03 reference I/O configuration for a timing-only
 //! Dendy profile and require explicit wiring for a named board.
-//! \[5]\[10]\[18] (hw-measured for divider variants, TopEmu policy for
+//! \[5]\[10]\[18] (hw-measured for divider variants, `TopEmu` policy for
 //! timing-only wiring).
 //!
 //! ## 8. Regression media
@@ -438,14 +438,14 @@
 //!
 //! # References
 //!
-//! 1. NESdev community, [CPU pinout](https://www.nesdev.org/wiki/CPU_pin_out_and_signal_description),
+//! 1. `NESdev` community, [CPU pinout](https://www.nesdev.org/wiki/CPU_pin_out_and_signal_description),
 //!    [CPU variants](https://www.nesdev.org/wiki/CPU_variants) and
 //!    [CPU memory map](https://www.nesdev.org/wiki/CPU_memory_map).
-//! 2. NESdev community, [Cartridge connector](https://www.nesdev.org/wiki/Cartridge_connector),
+//! 2. `NESdev` community, [Cartridge connector](https://www.nesdev.org/wiki/Cartridge_connector),
 //!    [Expansion port](https://www.nesdev.org/wiki/Expansion_port) and
 //!    [Family Computer](https://www.nesdev.org/wiki/Famicom).
-//! 3. NESdev community, [Famicom Disk System](https://www.nesdev.org/wiki/Famicom_Disk_System).
-//! 4. NESdev community, [Cycle reference chart](https://www.nesdev.org/wiki/Cycle_reference_chart),
+//! 3. `NESdev` community, [Famicom Disk System](https://www.nesdev.org/wiki/Famicom_Disk_System).
+//! 4. `NESdev` community, [Cycle reference chart](https://www.nesdev.org/wiki/Cycle_reference_chart),
 //!    [PPU frame timing](https://www.nesdev.org/wiki/PPU_frame_timing) and
 //!    [PPU rendering](https://www.nesdev.org/wiki/PPU_rendering).
 //! 5. Sour, [Mesen2 CPU, clocking and DMA](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES),
@@ -459,22 +459,22 @@
 //!    `ares/fc/system/system.cpp:49–73,118–127`, `ares/fc/ppu/ppu.hpp:22`,
 //!    `ares/fc/cpu/memory.cpp:9–81`, `ares/fc/cpu/timing.cpp:1–122` and
 //!    `ares/fc/apu/dmc.cpp:1–42`.
-//! 7. NESdev community, [Open bus behavior](https://www.nesdev.org/wiki/Open_bus_behavior),
+//! 7. `NESdev` community, [Open bus behavior](https://www.nesdev.org/wiki/Open_bus_behavior),
 //!    [APU Status](https://www.nesdev.org/wiki/APU_Status) and
 //!    [CPU Test Mode](https://www.nesdev.org/wiki/CPU_Test_Mode).
 //! 8. Sour, [Mesen2 CPU bus handlers](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES),
 //!    `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
 //!    `Core/NES/NesMemoryManager.cpp:18–39,50–57,125–143,171–179`,
 //!    `Core/NES/OpenBusHandler.h:8–19,27–45`, `Core/NES/APU/NesApu.cpp:74–145`.
-//! 9. NESdev community, [MMC5](https://www.nesdev.org/wiki/MMC5), PPU port
+//! 9. `NESdev` community, [MMC5](https://www.nesdev.org/wiki/MMC5), PPU port
 //!    observation. Sour, Mesen2 `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
 //!    [MMC5 port routing](https://github.com/SourMesen/Mesen2/blob/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES/Mappers/Nintendo/MMC5.h#L339-L369),
 //!    `Core/NES/Mappers/Nintendo/MMC5.h:339–369`.
-//! 10. NESdev community, [Controller reading](https://www.nesdev.org/wiki/Controller_reading),
+//! 10. `NESdev` community, [Controller reading](https://www.nesdev.org/wiki/Controller_reading),
 //!     [Standard controller](https://www.nesdev.org/wiki/NES_controller),
 //!     [Input devices](https://www.nesdev.org/wiki/Input_devices) and
 //!     [Controller port pinout](https://www.nesdev.org/wiki/Controller_port_pinout).
-//! 11. NESdev community, [DMA](https://www.nesdev.org/wiki/DMA), including
+//! 11. `NESdev` community, [DMA](https://www.nesdev.org/wiki/DMA), including
 //!     cycle traces, register conflicts and 2A07 OAM halt readback. Fiskbit,
 //!     [CPU/APU notes](https://www.nesdev.org/wiki/User:Fiskbit), OUT and APU phase.
 //! 12. Sour, [Mesen2 controller I/O](https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES),
@@ -485,11 +485,11 @@
 //!     `1de8bbccff1487e16a247c1f03627b515823df7d`, `README.md:208–251,302–324,384–390,818–844`. bunnyboy et al., [DPCM generates extra $4016 read pulse](https://forums.nesdev.org/viewtopic.php?t=4116).
 //! 14. Nintendo, [NES Control Deck instruction manual](https://www.retrogames.cz/manualy/konzole/NES_-_Manual.pdf#page=15),
 //!     controller installation.
-//! 15. TopEmu contributors, frozen [CPU specification](https://github.com/Tower-of-Power/topemu/blob/b18ff8101b370c829b2e396ca6a3cdda7ec67530/crates/top-6502/src/lib.rs),
+//! 15. `TopEmu` contributors, frozen [CPU specification](https://github.com/Tower-of-Power/topemu/blob/b18ff8101b370c829b2e396ca6a3cdda7ec67530/crates/top-6502/src/lib.rs),
 //!     `crates/top-6502/src/lib.rs:45–71,366–457,665–830`,
 //!     `crates/top-6502/src/bus.rs:43–106,177–286` and
 //!     `crates/top-6502/src/cpu.rs:494–517,528–554,628–689`. See U-1402–U-1404.
-//! 16. NESdev community, [PPU registers](https://www.nesdev.org/wiki/PPU_registers)
+//! 16. `NESdev` community, [PPU registers](https://www.nesdev.org/wiki/PPU_registers)
 //!     and [PPU OAM](https://www.nesdev.org/wiki/PPU_OAM). Sour, Mesen2
 //!     `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
 //!     [PPU ports and timing](https://github.com/SourMesen/Mesen2/blob/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES/NesPpu.cpp),
@@ -500,7 +500,7 @@
 //!     [UA6527P ÷16 report](https://forums.nesdev.org/viewtopic.php?p=283517),
 //!     and [Dendy architecture and programming](https://dendy.migera.ru/files/dendy.pdf),
 //!     controller port descriptions (PDF page 20).
-//! 19. NESdev community, [CPU power up state](https://www.nesdev.org/wiki/CPU_power_up_state),
+//! 19. `NESdev` community, [CPU power up state](https://www.nesdev.org/wiki/CPU_power_up_state),
 //!     [PPU power up state](https://www.nesdev.org/wiki/PPU_power_up_state),
 //!     [IRQ](https://www.nesdev.org/wiki/IRQ) and blargg,
 //!     [Power-up and reset measurements](https://forums.nesdev.org/viewtopic.php?p=5483),
@@ -509,7 +509,7 @@
 //!     `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
 //!     `Core/Shared/SettingTypes.h:638–659`, `Core/Shared/EmuSettings.cpp:558–576`
 //!     and `Core/NES/NesConsole.cpp:648–652`.
-//! 20. TopEmu contributors, NES regression manifest `corpus/testroms/nes.sha256:2–6,56–70,127–132`.
+//! 20. `TopEmu` contributors, NES regression manifest `corpus/testroms/nes.sha256:2–6,56–70,127–132`.
 //!     blargg et al., [nes-test-roms](https://github.com/christopherpow/nes-test-roms/tree/95d8f621ae55cee0d09b91519a8989ae0e64753b),
 //!     `95d8f621ae55cee0d09b91519a8989ae0e64753b`.
 //!
@@ -532,7 +532,7 @@ mod fault_probe;
 mod joy;
 mod machine;
 mod nrom;
-pub mod nsf;
+mod nsf;
 mod ppu_regs;
 mod ppu_view;
 mod profile;

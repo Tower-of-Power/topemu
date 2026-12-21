@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Nintendo Sound Format (NSF v1, NSF2, and NSFe)
+//! Nintendo Sound Format (NSF v1, NSF2, and `NSFe`)
 //!
 //! # Used in
 //!
-//! TopEmu's Music tab and NES-family music player board (M-NES C13, #860).
+//! `TopEmu`'s Music tab and NES-family music player board (M-NES C13, #860).
 //! The input is a music container, handled outside the game cartridge and FDS
 //! disk-image loaders. (Project contract.) \[1]
 //!
@@ -13,11 +13,11 @@
 //! parameters. The player runs that code on the selected NES-family CPU/APU
 //! profile and mixes the APU with the requested expansion audio. NSF v1 and
 //! NSF2 use the same fixed header. NSF2 adds feature flags and an optional
-//! chunk suffix. NSFe uses chunks for both the program and metadata.
+//! chunk suffix. `NSFe` uses chunks for both the program and metadata.
 //! (Published format.) \[2]\[3]\[4]
 //!
 //! The evidence labels below identify published format rules, behavior
-//! observed in a single reference implementation, and TopEmu policy where
+//! observed in a single reference implementation, and `TopEmu` policy where
 //! the player has discretion. Pinned Mesen2 is the legacy playback reference.
 //! The published extensions supply the contract for features it lacks. \[2]\[3]\[4]\[5]\[6]\[7]
 //!
@@ -57,7 +57,7 @@
 //! also load and place its entry points at $6000–$7FFF. Suppressed PLAY
 //! has no callable entry to validate. Fixed fields hold at most 31 text bytes
 //! plus NUL and use <?> for unknown values. NSF v1 has legacy ASCII, CP932 and
-//! CP1252 material. NSF2 and NSFe use UTF-8 by convention, with ASCII in the
+//! CP1252 material. NSF2 and `NSFe` use UTF-8 by convention, with ASCII in the
 //! fixed fields for legacy readers. \[2]\[3]\[4]
 //!
 //! CPU bus view. The audio ports exist only for their selected device.
@@ -90,8 +90,8 @@
 //! $FFFE-$FFFF    R/W     Guest IRQ vector overlay with NSF2 bit 4
 //! ~~~
 //!
-//! NSFe framing starts with the ASCII magic "NSFE". Each chunk has a u32
-//! little-endian payload length, a case-sensitive ASCII FourCC, then exactly
+//! `NSFe` framing starts with the ASCII magic "NSFE". Each chunk has a u32
+//! little-endian payload length, a case-sensitive ASCII `FourCC`, then exactly
 //! that many payload bytes. There is no alignment padding. Offsets below
 //! are relative to the payload. (Published format.) \[4]
 //!
@@ -206,7 +206,7 @@
 //! 5. **Region and cadence** (published format, Mesen2 compatibility, and
 //!    project clock policy). Without regn, NSF/NSFe bit 0 chooses the only
 //!    region or suggests a preference if dual. Older players may ignore the
-//!    dual-region preference. In TopEmu, regn replaces the legacy mask and
+//!    dual-region preference. In `TopEmu`, regn replaces the legacy mask and
 //!    preference. Use a valid selected region, then a supported preferred
 //!    region, then the first supported one in NTSC/PAL/Dendy order. RATE
 //!    overrides the corresponding header rates when present. For missing or
@@ -214,14 +214,14 @@
 //!    19,997 (PAL). Mesen2 also normalizes the legacy NSF values 16,666/16,667
 //!    NTSC and 20,000 PAL to those defaults and uses the PAL period on Dendy.
 //!    Keep this legacy NSF normalization separate from explicit NSF2/NSFe
-//!    custom rates. NSFe without RATE uses nominal video cadence. Dendy uses
+//!    custom rates. `NSFe` without RATE uses nominal video cadence. Dendy uses
 //!    its RATE word when provided and otherwise the resolved PAL cadence.
 //!    For a microsecond period p, the call frequency is 1,000,000/p Hz. On
-//!    NesTimebase the period is p times the active half-master tick frequency
+//!    `NesTimebase` the period is p times the active half-master tick frequency
 //!    divided by 1,000,000. The NTSC tick frequency is 472,500,000/11 Hz;
 //!    PAL and Dendy use 53,203,425 Hz. The CPU cycle spans 24, 32, or 30
 //!    ticks respectively. Carry the rational phase in integer arithmetic
-//!    across deadlines on DomainId::Nes and align delivery to the CPU's
+//!    across deadlines on `DomainId::Nes` and align delivery to the CPU's
 //!    available boundary. For nominal video cadence use the profile's exact
 //!    frame interval (NTSC full frame 714,736 ticks with rendering off,
 //!    PAL/Dendy 1,063,920). Keep PLAY deadlines independent of audio sample
@@ -262,22 +262,22 @@
 //!    returning INIT. A legacy player can be recognized by INIT Y values
 //!    other than $80/$81 when the guest provides a fallback. \[3]
 //!
-//! 8. **Chunk validation** (published format and TopEmu validation policy).
+//! 8. **Chunk validation** (published format and `TopEmu` validation policy).
 //!    Require one INFO, then DATA at some point after INFO, then NEND for
-//!    standalone NSFe. BANK is a singleton that can be resolved before mapping
+//!    standalone `NSFe`. BANK is a singleton that can be resolved before mapping
 //!    DATA. The published placement for time, fade, tlbl, taut and regn is
-//!    after INFO. Apply that order to standalone NSFe, and use the fixed NSF
+//!    after INFO. Apply that order to standalone `NSFe`, and use the fixed NSF
 //!    header as INFO for a suffix. Check that each eight-byte chunk header
 //!    and full payload fit before inspecting fields. An unknown chunk with
-//!    an uppercase ASCII initial is mandatory in standalone NSFe and required
+//!    an uppercase ASCII initial is mandatory in standalone `NSFe` and required
 //!    NSF2 suffixes. Other initials allow skipping by length. BANK, RATE,
 //!    NSF2 and VRC7 thus have optional presence but mandatory interpretation
-//!    when encountered there. Stop at NEND even if bytes remain. TopEmu
+//!    when encountered there. Stop at NEND even if bytes remain. `TopEmu`
 //!    rejects duplicate known chunks before NEND and refuses invalid
 //!    mandatory field layouts. For RATE, accept one to three complete LE
 //!    words as described by its field table, including its Dendy extension.
 //!    For an optional malformed metadata stream, the NSF header remains
-//!    usable without its suffix. An optional NSFe field with malformed
+//!    usable without its suffix. An optional `NSFe` field with malformed
 //!    contents can be ignored without discarding the rest of the container
 //!    if its chunk boundaries are valid. Validate song references against
 //!    the physical track count and preserve repetitions within valid lists.
@@ -296,7 +296,7 @@
 //!    for device 1, a pulse-like FM patch for VRC7, single-channel N163,
 //!    and 5B volume 12. Omitted devices retain the selected mixer defaults.
 //!    Ignore unknown device IDs and apply the last entry for an ID repeated
-//!    within a valid mixe chunk (TopEmu metadata policy). \[4]
+//!    within a valid mixe chunk (`TopEmu` metadata policy). \[4]
 //!
 //! 10. **Music tab handoff** (project contract and mapping policy). The
 //!     top-music parser consumes bytes and yields the program and a normalized
@@ -321,28 +321,28 @@
 //!     degrading to a different device. File and archive I/O and UI actions
 //!     stay on the host side of top-core. Use integer/rational arithmetic
 //!     for board cadence and metadata-to-time conversion. The top-music
-//!     crate denies clippy::float_arithmetic. \[1]\[3]\[4]
+//!     crate denies `clippy::float_arithmetic`. \[1]\[3]\[4]
 //!
 //! # Known unknowns
 //!
 //! None identified within this format scope. The public format contract,
-//! reference player behavior, and explicitly stated TopEmu policies cover
+//! reference player behavior, and explicitly stated `TopEmu` policies cover
 //! the decisions required by #860. \[1]\[2]\[3]\[4]\[5]\[6]\[7]\[8]
 //!
 //! # References
 //!
-//! - \[1] TopEmu [Music player board and Music tab (#860)](https://github.com/Tower-of-Power/topemu/issues/860)
+//! - \[1] `TopEmu` [Music player board and Music tab (#860)](https://github.com/Tower-of-Power/topemu/issues/860)
 //!   and [approved M-NES plan](https://plans.paulo.dev/p/m-nes-nes-famicom-plan-fb73e55c)
 //!   (C13). Project source: docs/adr/0029-nes-family.md:29-45, :115-137,
 //!   :139-147, :304-311; crates/top-cart/src/nes/mod.rs:317-329;
 //!   crates/top-music/src/lib.rs:1-4.
-//! - \[2] NESdev Wiki contributors, [NSF, revision 23612](https://www.nesdev.org/w/index.php?title=NSF&oldid=23612)
+//! - \[2] `NESdev` Wiki contributors, [NSF, revision 23612](https://www.nesdev.org/w/index.php?title=NSF&oldid=23612)
 //!   (Header Overview, Loading a tune into RAM, Initializing a tune, Playing
 //!   a tune, Sound Chip Support, Caveats, and Pseudo-IRQ Technique).
-//! - \[3] NESdev Wiki contributors, [NSF2, revision 20370](https://www.nesdev.org/w/index.php?title=NSF2&oldid=20370)
+//! - \[3] `NESdev` Wiki contributors, [NSF2, revision 20370](https://www.nesdev.org/w/index.php?title=NSF2&oldid=20370)
 //!   (File Format, IRQ Support/IRQ Timer, Non-Returning INIT, Suppressed PLAY,
 //!   Metadata, and Notes).
-//! - \[4] NESdev Wiki contributors, [NSFe](https://www.nesdev.org/wiki/NSFe)
+//! - \[4] `NESdev` Wiki contributors, [NSFe](https://www.nesdev.org/wiki/NSFe)
 //!   (Structure and Chunks, including the named chunk subsections).
 //! - \[5] Sour, [Mesen2 NSF loader](https://github.com/SourMesen/Mesen2/blob/b9fa69ddc6d0a331fb103fdb5eef6904305703c2/Core/NES/Loaders/NsfLoader.cpp)
 //!   (b9fa69ddc6d0a331fb103fdb5eef6904305703c2).
@@ -1664,7 +1664,7 @@ fn parse_song_list(payload: &[u8], song_count: u8) -> Option<Vec<u8>> {
 }
 
 fn parse_durations(payload: &[u8], tracks: &mut [NsfTrackMetadata], is_fade: bool) {
-    if !payload.len().is_multiple_of(4) {
+    if payload.len() % 4 != 0 {
         return;
     }
     for (track, chunk) in tracks.iter_mut().zip(payload.chunks_exact(4)) {
@@ -1706,7 +1706,7 @@ fn parse_auth_chunk(payload: &[u8], metadata: &mut NsfMetadata) {
 }
 
 fn parse_mixe_chunk(payload: &[u8], mix: &mut NsfMixOverrides) {
-    if !payload.len().is_multiple_of(3) {
+    if payload.len() % 3 != 0 {
         return;
     }
     for record in payload.chunks_exact(3) {
@@ -1767,9 +1767,9 @@ mod tests {
         raw
     }
 
-    fn push_chunk(dst: &mut Vec<u8>, id: &[u8; 4], payload: &[u8]) {
+    fn push_chunk(dst: &mut Vec<u8>, id: [u8; 4], payload: &[u8]) {
         dst.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_le_bytes());
-        dst.extend_from_slice(id);
+        dst.extend_from_slice(&id);
         dst.extend_from_slice(payload);
     }
 
@@ -1828,17 +1828,17 @@ mod tests {
         );
 
         // Append valid metadata suffix with tlbl, time, fade, regn, NEND.
-        push_chunk(&mut raw, b"tlbl", b"Intro\0Stage 1\0");
+        push_chunk(&mut raw, *b"tlbl", b"Intro\0Stage 1\0");
         let mut times = Vec::new();
         times.extend_from_slice(&0i32.to_le_bytes()); // explicit 0 ms!
         times.extend_from_slice(&45_000i32.to_le_bytes());
-        push_chunk(&mut raw, b"time", &times);
+        push_chunk(&mut raw, *b"time", &times);
         let mut fades = Vec::new();
         fades.extend_from_slice(&0i32.to_le_bytes());
         fades.extend_from_slice(&2_500i32.to_le_bytes());
-        push_chunk(&mut raw, b"fade", &fades);
-        push_chunk(&mut raw, b"regn", &[0x07, 0x02]); // NTSC|PAL|Dendy, prefer Dendy
-        push_chunk(&mut raw, b"NEND", &[]);
+        push_chunk(&mut raw, *b"fade", &fades);
+        push_chunk(&mut raw, *b"regn", &[0x07, 0x02]); // NTSC|PAL|Dendy, prefer Dendy
+        push_chunk(&mut raw, *b"NEND", &[]);
 
         let parsed = NsfContainer::parse(&raw).unwrap();
         assert_eq!(parsed.format, NsfFormat::Nsf2);
@@ -1871,23 +1871,23 @@ mod tests {
         info.push(NsfExpansion::FDS | NsfExpansion::VRC7);
         info.push(3); // 3 songs
         info.push(2); // start song 2
-        push_chunk(&mut raw, b"INFO", &info);
+        push_chunk(&mut raw, *b"INFO", &info);
         // All-zero BANK still enables banking in NSFe!
-        push_chunk(&mut raw, b"BANK", &[0, 0, 0, 0, 0, 0, 0, 0]);
-        push_chunk(&mut raw, b"DATA", &[0x60; 16]);
+        push_chunk(&mut raw, *b"BANK", &[0, 0, 0, 0, 0, 0, 0, 0]);
+        push_chunk(&mut raw, *b"DATA", &[0x60; 16]);
         let mut rate = Vec::new();
         rate.extend_from_slice(&16_000u16.to_le_bytes());
         rate.extend_from_slice(&19_500u16.to_le_bytes());
         rate.extend_from_slice(&19_800u16.to_le_bytes());
-        push_chunk(&mut raw, b"RATE", &rate);
+        push_chunk(&mut raw, *b"RATE", &rate);
         let mut vrc7 = vec![1u8]; // YM2413
         vrc7.extend_from_slice(&[0u8; 152]);
         vrc7[9] = 0x42; // custom patch 1 byte 0
-        push_chunk(&mut raw, b"VRC7", &vrc7);
-        push_chunk(&mut raw, b"plst", &[2, 0, 2]); // repeats allowed
-        push_chunk(&mut raw, b"tlbl", b"One\0Two\0Three\0");
-        push_chunk(&mut raw, b"taut", b"Alice\0\0Charlie\0");
-        push_chunk(&mut raw, b"auth", b"Suite\0Composer\01989\0Ripper\0");
+        push_chunk(&mut raw, *b"VRC7", &vrc7);
+        push_chunk(&mut raw, *b"plst", &[2, 0, 2]); // repeats allowed
+        push_chunk(&mut raw, *b"tlbl", b"One\0Two\0Three\0");
+        push_chunk(&mut raw, *b"taut", b"Alice\0\0Charlie\0");
+        push_chunk(&mut raw, *b"auth", b"Suite\0Composer\x001989\0Ripper\0");
         let mut mixe = Vec::new();
         mixe.push(3);
         mixe.extend_from_slice(&1_200i16.to_le_bytes());
@@ -1895,9 +1895,9 @@ mod tests {
         mixe.extend_from_slice(&950i16.to_le_bytes()); // last entry wins
         mixe.push(99);
         mixe.extend_from_slice(&500i16.to_le_bytes()); // unknown device ignored
-        push_chunk(&mut raw, b"mixe", &mixe);
-        push_chunk(&mut raw, b"xxxx", b"unknown optional skipped");
-        push_chunk(&mut raw, b"NEND", &[]);
+        push_chunk(&mut raw, *b"mixe", &mixe);
+        push_chunk(&mut raw, *b"xxxx", b"unknown optional skipped");
+        push_chunk(&mut raw, *b"NEND", &[]);
         raw.extend_from_slice(b"TRAILING IGNORED");
 
         let parsed = NsfContainer::parse(&raw).unwrap();
@@ -1920,10 +1920,10 @@ mod tests {
 
         // Unknown uppercase chunk must be rejected.
         let mut bad = NSFE_MAGIC.to_vec();
-        push_chunk(&mut bad, b"INFO", &info);
-        push_chunk(&mut bad, b"DATA", &[0x60]);
-        push_chunk(&mut bad, b"XXXX", &[1, 2]);
-        push_chunk(&mut bad, b"NEND", &[]);
+        push_chunk(&mut bad, *b"INFO", &info);
+        push_chunk(&mut bad, *b"DATA", &[0x60]);
+        push_chunk(&mut bad, *b"XXXX", &[1, 2]);
+        push_chunk(&mut bad, *b"NEND", &[]);
         assert_eq!(
             NsfContainer::parse(&bad),
             Err(NsfError::UnsupportedMandatoryChunk(*b"XXXX"))
@@ -1939,7 +1939,7 @@ mod tests {
         nsf2[0x7c] = Nsf2Features::IRQ; // bit 7 clear
         let len_bytes = u32::try_from(program.len()).unwrap().to_le_bytes();
         nsf2[0x7d..0x80].copy_from_slice(&len_bytes[..3]);
-        push_chunk(&mut nsf2, b"XXXX", &[1, 2, 3]); // unknown uppercase in optional suffix
+        push_chunk(&mut nsf2, *b"XXXX", &[1, 2, 3]); // unknown uppercase in optional suffix
         let parsed = NsfContainer::parse(&nsf2).unwrap();
         assert_eq!(parsed.format, NsfFormat::Nsf2);
         assert_eq!(parsed.metadata.title.as_deref(), Some("Test Album"));
@@ -1949,8 +1949,8 @@ mod tests {
         nsf2_req[5] = 2;
         nsf2_req[0x7c] = Nsf2Features::METADATA_REQUIRED;
         nsf2_req[0x7d..0x80].copy_from_slice(&len_bytes[..3]);
-        push_chunk(&mut nsf2_req, b"BANK", &[0; 8]);
-        push_chunk(&mut nsf2_req, b"NEND", &[]);
+        push_chunk(&mut nsf2_req, *b"BANK", &[0; 8]);
+        push_chunk(&mut nsf2_req, *b"NEND", &[]);
         assert_eq!(
             NsfContainer::parse(&nsf2_req),
             Err(NsfError::ForbiddenSuffixChunk(*b"BANK"))
@@ -1958,8 +1958,8 @@ mod tests {
 
         // Standalone NSFe: DATA before INFO rejected; duplicate tlbl rejected.
         let mut out_of_order = NSFE_MAGIC.to_vec();
-        push_chunk(&mut out_of_order, b"DATA", &[0x60]);
-        push_chunk(&mut out_of_order, b"NEND", &[]);
+        push_chunk(&mut out_of_order, *b"DATA", &[0x60]);
+        push_chunk(&mut out_of_order, *b"NEND", &[]);
         assert_eq!(
             NsfContainer::parse(&out_of_order),
             Err(NsfError::OutOfOrderChunk(*b"DATA"))
@@ -1971,11 +1971,11 @@ mod tests {
         info.extend_from_slice(&0x8000u16.to_le_bytes());
         info.extend_from_slice(&0x8003u16.to_le_bytes());
         info.extend_from_slice(&[0, 0, 1, 0]);
-        push_chunk(&mut dup, b"INFO", &info);
-        push_chunk(&mut dup, b"DATA", &[0x60; 8]);
-        push_chunk(&mut dup, b"tlbl", b"A\0");
-        push_chunk(&mut dup, b"tlbl", b"B\0");
-        push_chunk(&mut dup, b"NEND", &[]);
+        push_chunk(&mut dup, *b"INFO", &info);
+        push_chunk(&mut dup, *b"DATA", &[0x60; 8]);
+        push_chunk(&mut dup, *b"tlbl", b"A\0");
+        push_chunk(&mut dup, *b"tlbl", b"B\0");
+        push_chunk(&mut dup, *b"NEND", &[]);
         assert_eq!(
             NsfContainer::parse(&dup),
             Err(NsfError::DuplicateChunk(*b"tlbl"))

@@ -55,10 +55,10 @@ fn make_nrom128(
 }
 
 /// Build an NROM-256 (32 KiB PRG-ROM) iNES 1.0 image with code at `$8000` and `$C000`.
-fn make_nrom256(code_at_8000: &[u8], code_at_c000: &[u8], reset_vector: u16) -> Vec<u8> {
+fn make_nrom256(code_at_8000: &[u8], upper_code: &[u8], reset_vector: u16) -> Vec<u8> {
     let mut prg = vec![0xea_u8; 32_768];
     prg[..code_at_8000.len()].copy_from_slice(code_at_8000);
-    prg[16_384..16_384 + code_at_c000.len()].copy_from_slice(code_at_c000);
+    prg[16_384..16_384 + upper_code.len()].copy_from_slice(upper_code);
     let [lo, hi] = reset_vector.to_le_bytes();
     prg[0x7ffc] = lo;
     prg[0x7ffd] = hi;

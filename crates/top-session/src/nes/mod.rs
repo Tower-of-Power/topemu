@@ -148,6 +148,7 @@ impl NesSession {
         self.gate.check_entry(self.cut().edge)?;
         self.check_integrity_eligibility()?;
         self.gate.enter(claim);
+        self.rewind = None;
         Ok(())
     }
 

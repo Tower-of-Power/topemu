@@ -42,7 +42,7 @@ pub(crate) fn apply_prerender_oam_row_copy(state: &PpuState, bus: &mut impl PpuB
     if state.oam_addr >= 8 {
         let base = state.oam_addr & 0xf8;
         for offset in 0..8u8 {
-            let byte = bus.read_oam(base.wrapping_add(offset));
+            let byte = bus.read_oam_mut(base.wrapping_add(offset));
             bus.write_oam(offset, byte);
         }
     }
@@ -50,13 +50,13 @@ pub(crate) fn apply_prerender_oam_row_copy(state: &PpuState, bus: &mut impl PpuB
 
 /// Step cycle-accurate secondary OAM clear (`dots 1..=64`) and sprite evaluation
 /// (`dots 65..=256`) on visible scanline `line` (`0..=239`; `S-NES-PPU` §7).
-pub(crate) fn step_evaluation(state: &mut PpuState, line: u16, dot: u16, bus: &impl PpuBus) {
+pub(crate) fn step_evaluation(state: &mut PpuState, line: u16, dot: u16, bus: &mut impl PpuBus) {
     if (1..=64).contains(&dot) {
         step_secondary_clear(state, dot);
     } else if (65..=256).contains(&dot) {
         if (dot & 1) == 1 {
             let oam_idx = (state.eval_n << 2) | (state.eval_m & 3);
-            let raw = bus.read_oam(oam_idx);
+            let raw = bus.read_oam_mut(oam_idx);
             state.oam_read_latch = if (oam_idx & 3) == 2 { raw & 0xe3 } else { raw };
         } else {
             step_evaluation_even(state, line, dot);

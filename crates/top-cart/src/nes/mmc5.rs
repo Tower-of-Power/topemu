@@ -724,16 +724,16 @@ impl Mmc5Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Mmc5LoadError> {
         if !(4 * PRG_BANK_BYTES..=128 * PRG_BANK_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_BANK_BYTES)
+            || prg_rom.len() % (PRG_BANK_BYTES) != 0
         {
             return Err(Mmc5LoadError::PrgRom);
         }
-        if chr_rom.len() > 1024 * CHR_1K_BYTES || !chr_rom.len().is_multiple_of(CHR_1K_BYTES) {
+        if chr_rom.len() > 1024 * CHR_1K_BYTES || chr_rom.len() % (CHR_1K_BYTES) != 0 {
             return Err(Mmc5LoadError::ChrRom);
         }
         let valid_chr_ram = if chr_rom.is_empty() {
             (8 * CHR_1K_BYTES..=256 * CHR_1K_BYTES).contains(&config.chr_ram_len)
-                && config.chr_ram_len.is_multiple_of(CHR_1K_BYTES)
+                && config.chr_ram_len % (CHR_1K_BYTES) == 0
         } else {
             config.chr_ram_len == 0
         };
@@ -747,7 +747,7 @@ impl Mmc5Board {
             return Err(Mmc5LoadError::Mirroring);
         }
 
-        let (mut prg_ram, extra_prg_ram) = if config.prg_nvram_len == 0 {
+        let (mut wram, extra_prg_ram) = if config.prg_nvram_len == 0 {
             (ram_block(1, MemClass::Volatile, config.prg_ram_len), None)
         } else {
             (
@@ -756,7 +756,7 @@ impl Mmc5Board {
             )
         };
         if let Some(trainer) = trainer {
-            let Some(ram) = prg_ram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
+            let Some(ram) = wram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
                 return Err(Mmc5LoadError::Trainer);
             };
             for (index, &byte) in trainer.iter().enumerate() {
@@ -764,7 +764,7 @@ impl Mmc5Board {
                 debug_assert!(written);
             }
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.prg_nvram_len != 0)
             .map(|ram| Box::from(ram.bytes()));
@@ -774,7 +774,7 @@ impl Mmc5Board {
             state: Mmc5State::cold(config.mirroring),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             extra_prg_ram,
             exram: MemBlock::new(
@@ -1463,11 +1463,7 @@ impl NesBoardTrait for Mmc5Board {
                         self.state.set_flag(FLAG_CHR_LAST_SET_B, false);
                     }
                 }
-                1 => {
-                    if (data & 0x18) == 0 {
-                        self.exit_frame_preserve_irq();
-                    }
-                }
+                1 if (data & 0x18) == 0 => self.exit_frame_preserve_irq(),
                 _ => {}
             }
         }

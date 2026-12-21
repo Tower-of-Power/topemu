@@ -328,11 +328,11 @@ impl NsfVrc7Unit {
             OpllCore::Ym2413(chip) => {
                 let [mo, ro] = chip.clock_with_patches(self.custom_patches.as_ref());
                 let c_mo = if mo > 0 { mo - 1 } else { mo };
-                let c_ro = if ro > 0 { ro - 1 } else { ro };
+                let prev_ro = if ro > 0 { ro - 1 } else { ro };
                 self.partial_sum = self
                     .partial_sum
                     .saturating_add(i32::from(c_mo))
-                    .saturating_add(i32::from(c_ro));
+                    .saturating_add(i32::from(prev_ro));
                 if chip.step() == 0 {
                     let scaled = self.partial_sum.saturating_mul(i32::from(VRC7_GAIN));
                     self.partial_sum = 0;
@@ -833,6 +833,10 @@ impl NsfPlayerBoard {
     /// # Errors
     /// Returns [`NsfBoardError`] if expansion flags request unsupported chips,
     /// entry/load addresses are invalid, or a microsecond `PLAY` cadence is zero.
+    ///
+    /// # Panics
+    /// Never panics in practice; the internal linear ROM buffer allocation is fixed at
+    /// `LINEAR_ROM_LEN`.
     pub fn new(config: NsfBoardConfig, program: &[u8]) -> Result<Self, NsfBoardError> {
         if config.expansion.has_unsupported() {
             return Err(NsfBoardError::UnsupportedExpansion(config.expansion.bits()));
@@ -859,7 +863,10 @@ impl NsfPlayerBoard {
             config,
             cpu_ram: Box::new([0u8; CPU_RAM_LEN]),
             work_ram: Box::new([0u8; WORK_RAM_LEN]),
-            linear_rom: Box::new([0u8; LINEAR_ROM_LEN]),
+            linear_rom: alloc::vec![0u8; LINEAR_ROM_LEN]
+                .into_boxed_slice()
+                .try_into()
+                .expect("exact LINEAR_ROM_LEN"),
             banked_mem,
             banks: config.init_banks,
             fds_banks: [config.init_banks[6], config.init_banks[7]],
@@ -1223,12 +1230,10 @@ impl NsfPlayerBoard {
                     self.dmc_dma = NsfDmcDma::Pending;
                 }
             }
-            Some(DmcDmaAction::Abort) => {
-                if self.dmc_dma == NsfDmcDma::Pending {
-                    self.dmc_dma = NsfDmcDma::Idle;
-                }
+            Some(DmcDmaAction::Abort) if self.dmc_dma == NsfDmcDma::Pending => {
+                self.dmc_dma = NsfDmcDma::Idle;
             }
-            None => {}
+            Some(DmcDmaAction::Abort) | None => {}
         }
         self.bus.tick_irq_timer();
         if let Some(vrc6) = &mut self.bus.vrc6 {

@@ -51,7 +51,7 @@ pub struct NesScalars {
     #[id(1)]
     pub cpu: CpuSnapshot,
     #[id(2)]
-    pub ppu: PpuRegState,
+    pub ppu: top_ppu::PpuState,
     #[id(3)]
     pub apu: ApuState,
     #[id(4)]
@@ -117,7 +117,7 @@ impl Stateful for NesMachine {
         self.load_core_scalars(&src.bus.core);
         self.host = src.bus.host;
         if let (Some(vrc7), Some(state)) = (&mut self.vrc7_audio, &src.bus.vrc7_audio) {
-            vrc7.load_state(*state);
+            vrc7.load_state(state);
             self.audio.set_sample(vrc7.held_sample());
         }
         if let Some(device) = &mut self.family_basic {
@@ -888,8 +888,8 @@ impl QueuedEvent {
                 buttons,
             } => {
                 let [dx_byte] = dx.to_le_bytes();
-                let [dy_byte] = dy.to_le_bytes();
-                (20, port, buttons, dx_byte, dy_byte)
+                let [delta_y_byte] = dy.to_le_bytes();
+                (20, port, buttons, dx_byte, delta_y_byte)
             }
         };
         Self {
@@ -1025,14 +1025,14 @@ impl QueuedEvent {
             (19, 0, value @ 0..=1, 0, 0) if profile.has_pad2_mic() => {
                 Some(NesHostEvent::MicrophoneLevel(value != 0))
             }
-            (20, port, buttons, dx_byte, dy_byte)
+            (20, port, buttons, dx_byte, delta_y_byte)
                 if (buttons & !0x03) == 0
                     && JoyPortsState::mouse_port_supported(profile, usize::from(port)) =>
             {
                 Some(NesHostEvent::Mouse {
                     port,
                     dx: i8::from_le_bytes([dx_byte]),
-                    dy: i8::from_le_bytes([dy_byte]),
+                    dy: i8::from_le_bytes([delta_y_byte]),
                     buttons,
                 })
             }
@@ -1103,7 +1103,7 @@ impl HostInputs {
         let event = self.events[0].event(profile);
         self.len -= 1;
         let len = usize::from(self.len);
-        self.events.copy_within(1..len + 1, 0);
+        self.events.copy_within(1..=len, 0);
         self.events[len] = QueuedEvent::EMPTY;
         event
     }
@@ -1882,8 +1882,8 @@ impl System<Nes> {
     #[must_use]
     pub const fn nes_seed(&self) -> u64 {
         let bytes = self.nes_config().ram_pattern.identity_bytes();
-        let [_, a, b, c, d, e, f, g, h] = bytes;
-        u64::from_le_bytes([a, b, c, d, e, f, g, h])
+        let [_, b0, b1, b2, b3, b4, b5, b6, b7] = bytes;
+        u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7])
     }
 
     /// Allocate the tools required to stage portable files.

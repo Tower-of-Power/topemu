@@ -195,7 +195,7 @@
 //!      and have a fixed 16-byte header followed by an optional 512-byte trainer
 //!      (when byte 6 bit 2 is set, loaded into `$7000–$71FF` of PRG-RAM/work RAM
 //!      if present), then PRG-ROM bytes, then CHR-ROM bytes \[1]\[3].
-//!    - Header classification follows the NESdev clean-header hierarchy
+//!    - Header classification follows the `NESdev` clean-header hierarchy
 //!      (`consensus` \[1]\[3]):
 //!      - **NES 2.0:** `(byte7 & $0C) == $08` **and** the declared PRG + CHR +
 //!        trainer (+ misc ROMs) size fits within the file (does not exceed the
@@ -211,7 +211,7 @@
 //!        (`0..15`), and the loader emits a diagnostic warning that dirty header
 //!        bytes were sanitized \[3]. Note: Mesen2 (`NesHeader.cpp:85-93`) checks
 //!        only `(byte7 & $0C) == $00` without testing bytes `$0C–$0F` for zero;
-//!        TopEmu applies the stricter NESdev zero check on `$0C–$0F` so trailing
+//!        `TopEmu` applies the stricter `NESdev` zero check on `$0C–$0F` so trailing
 //!        garbage whose byte 7 happens to have bits 3..2 == `00` cannot corrupt
 //!        the upper mapper nibble (`consensus` \[1]\[3]).
 //!    - In iNES 1.0 / archaic iNES, a PRG count byte of `0` represents `256`
@@ -265,7 +265,7 @@
 //!      non-PRG/non-CHR ROM blocks appended after CHR-ROM (e.g., PlayChoice-10
 //!      INST-ROM/PROM or embedded microcontroller ROMs) \[3]. Note that Mesen2
 //!      (`iNesLoader.cpp:29-45`, consuming header fields without reading byte 14
-//!      anywhere in the loader) does not parse byte 14 explicitly; TopEmu
+//!      anywhere in the loader) does not parse byte 14 explicitly; `TopEmu`
 //!      validates byte 14 and emits an unsupported-misc-ROM diagnostic when a
 //!      board does not consume misc ROM blocks (`consensus` \[3]).
 //!    - **Default expansion device (byte 15 bits 6..0):** Encodes expected
@@ -301,7 +301,7 @@
 //!      `206`) \[1]\[2]\[4]. Unrecognized `MAPR` strings fail with a typed
 //!      unsupported-board diagnostic rather than falling back to NROM.
 //!    - `MIRR` (`0..5`), `BATR` (non-zero -> battery), and `TVCI` (`0` NTSC,
-//!      `1` PAL, `2` MultiRegion) populate container metadata; `NAME`, `DINF`,
+//!      `1` PAL, `2` `MultiRegion`) populate container metadata; `NAME`, `DINF`,
 //!      and deprecated `WRTR` are non-authoritative metadata only \[1]\[4].
 //!
 //! 4. **Headerless dumps (`project contract`, compare \[1]\[2]).**
@@ -311,7 +311,7 @@
 //!      full-payload cryptographic digest (`SHA-256`, or `SHA-1` for MAME/No-Intro
 //!      fact-table interoperability) matches a verified entry in the hash table.
 //!    - Whereas Mesen2 (`RomLoader.cpp:63-69`) looks up headerless files by
-//!      32-bit CRC32, TopEmu requires cryptographic SHA-256/SHA-1 identity to
+//!      32-bit CRC32, `TopEmu` requires cryptographic SHA-256/SHA-1 identity to
 //!      eliminate collision risk (`project contract`).
 //!
 //! ## 2. Staged loader rules (Plan D6)
@@ -347,11 +347,11 @@
 //!         - `bus_conflicts` (`bool`)
 //!         - `expansion_audio` (`bool`)
 //!         - `default_expansion_device`
-//!         Hash correction rows follow the **ADR-0015 A-SG** two-tier policy
-//!         (`docs/adr/0015-sms-gg-family.md` §"System resolution, board
-//!         resolution and persistence") \[10]:
+//!           Hash correction rows follow the **ADR-0015 A-SG** two-tier policy
+//!           (`docs/adr/0015-sms-gg-family.md` §"System resolution, board
+//!           resolution and persistence") \[10]:
 //!         - **Board-evidence exception:** ties the payload SHA-256 to confirmed
-//!           PCB/cartridge wiring (e.g., NesCartDB / No-Intro / MAME `nes.xml`
+//!           PCB/cartridge wiring (e.g., `NesCartDB` / No-Intro / MAME `nes.xml`
 //!           PCB record).
 //!         - **Provisional compatibility exception:** allowed only when no
 //!           structural rule (such as NES 2.0 header bytes) can decide, PCB
@@ -387,7 +387,7 @@
 //!         - **Never sniff filenames** for `(E)`, `(Europe)`, `(J)`, or `(Vs)`
 //!           tags (unlike Mesen2 `RomLoader.cpp:82-92`, which mutates system
 //!           selection from filename substrings; filename metadata is forbidden
-//!           from influencing machine identity in TopEmu).
+//!           from influencing machine identity in `TopEmu`).
 //!
 //! 3. **Stage 3 — Board selection and provenance (`project contract`).**
 //!    - **Explicit board override:** validated against image geometry (PRG-ROM
@@ -410,7 +410,7 @@
 //!      for:
 //!      - `UnsupportedConsole::VsSystem { ppu, hardware }` (tracked in `#315`)
 //!      - `UnsupportedConsole::PlayChoice10` (tracked in `#316`)
-//!      - `UnsupportedConsole::Extended(code)` (e.g., EPSM, VTxx, UM6578, FNS)
+//!      - `UnsupportedConsole::Extended(code)` (e.g., EPSM, `VTxx`, UM6578, FNS)
 //!      - `UnsupportedBoard { mapper, submapper }` / `UnsupportedUnifBoard(String)`
 //!      - `UnsupportedSubmapper { mapper, submapper }` (explicitly refuses
 //!        unknown/unqualified submappers rather than guessing)
@@ -459,13 +459,13 @@
 //!    - The PPU invokes `observe_ppu_addr(addr14, m2_cycle)` on **every**
 //!      transition of the 14-bit external PPU address bus (`A13..A0`), not only
 //!      on `/RD` or `/WR` strobes. In particular, when rendering is disabled (or
-//!      during VBlank lines `240–260`), the PPU places its internal VRAM address
+//!      during `VBlank` lines `240–260`), the PPU places its internal VRAM address
 //!      register `v` directly onto `A13..A0` on:
 //!      - the second write to `$2006` (after the 2–3 dot `t -> v` update delay),
 //!      - every `$2007` read or write auto-increment (`+1` or `+32`),
 //!      - transitioning from rendering enabled to disabled via `$2001` (`NesPpu.cpp:1414,1438,1489`) \[1].
-//!      `MMC3`'s `A12` scanline counter depends directly on these address-only
-//!      transitions (`mmc3_test_2` test 3 `3-A12_clocking.nes`) \[1]\[9].
+//!        `MMC3`'s `A12` scanline counter depends directly on these address-only
+//!        transitions (`mmc3_test_2` test 3 `3-A12_clocking.nes`) \[1]\[9].
 //!    - Raw addresses in `$3000–$3EFF` MUST be delivered to `observe_ppu_addr`
 //!      before CIRAM nametable mirroring maps them onto `$2000–$2EFF`, so `A12`
 //!      (`$1000`) edges are never distorted (`NesPpu.cpp:647-652`, `BaseMapper.cpp:799-805`) \[1].
@@ -551,7 +551,7 @@
 //!      `$C000–$FFFF` strobes to the sibling `C9` 5B audio unit once C9 lands).
 //!      Note that both Mesen2 (`SunsoftFme7.h:28,128-130`) and ares
 //!      (`sunsoft-5b.cpp:110-118`) unconditionally instantiate the 5B synth on
-//!      Mapper 69; TopEmu gates it by board capability.
+//!      Mapper 69; `TopEmu` gates it by board capability.
 //!
 //! 2. **Mapper 85 — Konami VRC7 boards lacking audio circuitry (`hw-measured` \[6]).**
 //!    - Although `VRC7` is a tier-2 mapper (audio gated to `C9`), its board
@@ -592,7 +592,7 @@
 //!     cycle (`m2_cycle - last_write_cycle < 2`). In Mesen2 (`MMC1.h:201-210`),
 //!     a write with bit 7 set (`reset`) bypasses the filter (required by
 //!     *Shinsenden*), whereas ares (`hvc-sxrom.cpp:162-164`) suppresses all
-//!     consecutive writes including reset. TopEmu adopts Mesen2's baseline
+//!     consecutive writes including reset. `TopEmu` adopts Mesen2's baseline
 //!     (`single-source (Mesen2)`) and tracks silicon confirmation in `U-1140`.
 //!   - **Bit 7 = `1` (reset):** Clears shift count (`0`) and shift register,
 //!     and forces Control bits 3..2 to `11` (`PRG mode 3`: `$8000` switchable,
@@ -673,7 +673,7 @@
 //! - **Bus conflicts by submapper:** Submapper `1` = no conflicts; Submapper
 //!   `2` = bitwise AND conflicts (`CNROM.h:17`); Submapper `0` = Mesen2
 //!   defaults to no conflicts unless overridden by DB (ares `hvc-cnrom.cpp:43-48`
-//!   always enables AND conflicts). TopEmu follows Mesen2 for submapper `0`
+//!   always enables AND conflicts). `TopEmu` follows Mesen2 for submapper `0`
 //!   (`inferred`) and relies on NES 2.0 submapper `2` or verified hash rows
 //!   for conflict-dependent titles such as *Cybernoid* (`U-1143`).
 //!
@@ -824,7 +824,7 @@
 //! - **Bus conflicts:** Enabled (bitwise AND) by default (Mesen2
 //!   `ColorDreams.h:10` returns `HasBusConflicts() == true` unconditionally,
 //!   relying on database overrides only). Per NES 2.0 submapper policy \[5],
-//!   TopEmu disables conflicts on submapper `1` (e.g., *Free Fall* prototype)
+//!   `TopEmu` disables conflicts on submapper `1` (e.g., *Free Fall* prototype)
 //!   and enforces AND conflicts on submapper `2` and submapper `0` (`U-1143`).
 //!
 //! ### 6.10 Mapper 34 — `BNROM` vs `NINA-001` (`consensus` \[1]\[2]\[5])
@@ -860,7 +860,7 @@
 //! - **Bus conflicts:** Commercial `GNROM`/`MHROM` PCBs exhibit bitwise AND bus
 //!   conflicts (`hw-measured` \[6]). Note both Mesen2 (`GxRom.h:1-22`, unless
 //!   overridden by DB) and ares (`hvc-gxrom.cpp:35-39`) omit bus conflicts by
-//!   default; TopEmu honours NES 2.0 submapper `1` (no conflicts) / `2` (AND
+//!   default; `TopEmu` honours NES 2.0 submapper `1` (no conflicts) / `2` (AND
 //!   conflicts) and tracks submapper `0` policy in `U-1143`.
 //!
 //! ### 6.12 Mapper 71 — `Camerica` / `BF909x` (`consensus` \[1]\[2]\[5], `U-1145`)
@@ -873,11 +873,11 @@
 //!   - Fixed 8 KiB CHR-RAM; hardwired H/V mirroring; **no bus conflicts**.
 //! - **`Fire Hawk` (`BF9097`, NES 2.0 submapper 1):**
 //!   - `$C000–$FFFF` writes select the 16 KiB PRG bank at `$8000–$BFFF`.
-//!   - Mirroring register (`$8000–$9FFF` in NESdev and ares
+//!   - Mirroring register (`$8000–$9FFF` in `NESdev` and ares
 //!     `camerica-bf909x.cpp:54-55,62-64`, `$8000–$BFFF` in Mesen2 `BF909x.h:35-38`)
 //!     selects single-screen mirroring via bit 4. Mesen2 and ares disagree on
 //!     bit 4 polarity (`1 -> Screen A` in Mesen2 vs `1 -> Screen B` in ares)
-//!     and decode range; TopEmu adopts Mesen2 as baseline for submapper `1`
+//!     and decode range; `TopEmu` adopts Mesen2 as baseline for submapper `1`
 //!     while avoiding unprompted auto-detection mutation in strict NES 2.0 mode
 //!     (`U-1145`).
 //!
@@ -938,7 +938,7 @@
 //!   `(addr & $F000) | (A1 << 1) | A0` \[1]\[2]\[7]. Submapper `0` on Mappers
 //!   21, 23, and 25 ORs the paired board address lines as a legacy fallback and
 //!   MUST be tagged `Inferred`. Note Mesen2 (`VRC2_4.h:54-59`) omits an
-//!   explicit `case 1` for `23.1` (`VRC4f`), whereas NES 2.0 and TopEmu
+//!   explicit `case 1` for `23.1` (`VRC4f`), whereas NES 2.0 and `TopEmu`
 //!   implement `23.1` explicitly as `VRC4f` (`A0 = CPU A0`, `A1 = CPU A1`)
 //!   \[5]\[7].
 //! - **PRG-ROM banking (8 KiB banks, bits 4..0 -> up to 256 KiB):**
@@ -1044,12 +1044,12 @@
 //! - `U-1143` (`docs/unknowns/U-1143-nes-discrete-bus-conflicts-default-and-analog-dominance.md`): Discrete-board submapper 0 bus-conflict default and analog pull-down dominance.
 //! - `U-1144` (`docs/unknowns/U-1144-nes-vrc2-vrc4-wram-enable-microwire-and-poweron.md`): VRC4 `$9002` bit-0 WRAM enable, VRC2 1-bit Microwire latch address range, and VRC2/VRC4 power-on state.
 //! - `U-1145` (`docs/unknowns/U-1145-nes-bf9097-mirroring-polarity-and-decode-range.md`): Camerica `BF9097` (Mapper 71 submapper 1) mirroring bit-4 polarity and `$8000–$9FFF` vs `$8000–$BFFF` decode range.
-//! - `U-1146` (`docs/unknowns/U-1146-nes-dxrom-namco108-decode-mask-and-poweron.md`): DxROM / Namco 108 (Mapper 206) `$8000–$9FFF` vs `$8000–$FFFF` decode mask and power-on `R0–R7` state.
+//! - `U-1146` (`docs/unknowns/U-1146-nes-dxrom-namco108-decode-mask-and-poweron.md`): `DxROM` / Namco 108 (Mapper 206) `$8000–$9FFF` vs `$8000–$FFFF` decode mask and power-on `R0–R7` state.
 //! - `U-1147` (`docs/unknowns/U-1147-nes-board-poweron-ram-and-latch-undefined-state.md`): Tier-1 board power-on latch/RAM undefined state and soft-reset (`M2`-only) retention.
 //!
 //! # References
 //!
-//! 1. **Mesen2** (SourMesen), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`:
+//! 1. **Mesen2** (`SourMesen`), <https://github.com/SourMesen/Mesen2>, pinned commit `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`:
 //!    - `Core/NES/NesHeader.h:1-52`, `Core/NES/NesHeader.cpp:6-251` (iNES 1.0 / NES 2.0 parsing, sizes, console/timing/expansion device)
 //!    - `Core/NES/Loaders/RomLoader.cpp:20-95`, `Core/NES/Loaders/iNesLoader.cpp:11-157`, `Core/NES/Loaders/UnifLoader.cpp:12-371`
 //!    - `Core/NES/GameDatabase.cpp:1-300`, `Core/NES/MapperFactory.cpp:277-669`, `Core/NES/NesTypes.h:383-471`
@@ -1061,22 +1061,22 @@
 //!    - `mia/medium/famicom.cpp:1-967` (iNES 1.0, NES 2.0, UNIF, SHA-256 database lookup)
 //!    - `ares/fc/cartridge/cartridge.cpp:1-82`, `ares/fc/cartridge/board/board.hpp:1-39`
 //!    - `ares/fc/cartridge/board/hvc-nrom.cpp:1-68`, `hvc-sxrom.cpp:1-241`, `hvc-uxrom.cpp:1-87`, `hvc-cnrom.cpp:1-92`, `hvc-txrom.cpp:1-296`, `hvc-hkrom.cpp:1-204`, `hvc-axrom.cpp:1-68`, `hvc-pxrom.cpp:1-106`, `hvc-fxrom.cpp:1-98`, `colordreams-74x377.cpp:1-66`, `hvc-bnrom.cpp:1-61`, `ave-nina-001.cpp:1-63`, `hvc-gxrom.cpp:1-74`, `camerica-bf909x.cpp:1-99`, `namco-118.cpp:1-132`, `sunsoft-5b.cpp:1-179`, `konami-vrc2.cpp:1-143`, `konami-vrc4.cpp:1-188`, `konami-vrc7.cpp:1-206`
-//! 3. **NESdev Wiki — iNES and NES 2.0 specifications**, <https://www.nesdev.org/wiki/INES> and <https://www.nesdev.org/wiki/NES_2.0> (header layout, DiskDude/dirty-header cleaning, exponent-multiplier ROM sizing, shift-count RAM/NVRAM, console/timing/misc/expansion device bytes).
-//! 4. **NESdev Wiki — UNIF specification**, <https://www.nesdev.org/wiki/UNIF> (32-byte header, `MAPR`/`PRGn`/`CHRn`/`MIRR`/`BATR`/`TVCI`/`NAME`/`DINF`/`WRTR` chunk formats).
-//! 5. **NESdev Wiki — NES 2.0 Submappers**, <https://www.nesdev.org/wiki/NES_2.0_submappers> (submappers for Mappers `001`, `002`, `003`, `004`, `007`, `011`, `021`, `023`, `025`, `034`, `066`, `071`).
-//! 6. **NESdev Wiki — Tier-1 Mapper Hardware References**, <https://www.nesdev.org/wiki/MMC1>, <https://www.nesdev.org/wiki/MMC2>, <https://www.nesdev.org/wiki/MMC3>, <https://www.nesdev.org/wiki/MMC4>, <https://www.nesdev.org/wiki/INES_Mapper_071>, <https://www.nesdev.org/wiki/INES_Mapper_206>, <https://www.nesdev.org/wiki/Sunsoft_FME-7>, <https://www.nesdev.org/wiki/VRC7>.
-//! 7. **NESdev Wiki — Konami VRC2 and VRC4**, <https://www.nesdev.org/wiki/VRC2_and_VRC4> (40-pin DIP pinout, A0/A1 PCB wiring variants, `$9002` WRAM control, VRC2 Microwire 1-bit latch).
+//! 3. **`NESdev` Wiki — iNES and NES 2.0 specifications**, <https://www.nesdev.org/wiki/INES> and <https://www.nesdev.org/wiki/NES_2.0> (header layout, DiskDude/dirty-header cleaning, exponent-multiplier ROM sizing, shift-count RAM/NVRAM, console/timing/misc/expansion device bytes).
+//! 4. **`NESdev` Wiki — UNIF specification**, <https://www.nesdev.org/wiki/UNIF> (32-byte header, `MAPR`/`PRGn`/`CHRn`/`MIRR`/`BATR`/`TVCI`/`NAME`/`DINF`/`WRTR` chunk formats).
+//! 5. **`NESdev` Wiki — NES 2.0 Submappers**, <https://www.nesdev.org/wiki/NES_2.0_submappers> (submappers for Mappers `001`, `002`, `003`, `004`, `007`, `011`, `021`, `023`, `025`, `034`, `066`, `071`).
+//! 6. **`NESdev` Wiki — Tier-1 Mapper Hardware References**, <https://www.nesdev.org/wiki/MMC1>, <https://www.nesdev.org/wiki/MMC2>, <https://www.nesdev.org/wiki/MMC3>, <https://www.nesdev.org/wiki/MMC4>, <https://www.nesdev.org/wiki/INES_Mapper_071>, <https://www.nesdev.org/wiki/INES_Mapper_206>, <https://www.nesdev.org/wiki/Sunsoft_FME-7>, <https://www.nesdev.org/wiki/VRC7>.
+//! 7. **`NESdev` Wiki — Konami VRC2 and VRC4**, <https://www.nesdev.org/wiki/VRC2_and_VRC4> (40-pin DIP pinout, A0/A1 PCB wiring variants, `$9002` WRAM control, VRC2 Microwire 1-bit latch).
 //! 8. **Holy Mapperel v0.02** (Damian Yerrick / pinobatch), <https://github.com/pinobatch/holy-mapperel/releases/tag/v0.02>, pinned digests in `corpus/testroms/nes.sha256:7-46`.
 //! 9. **nes-test-roms** (`mmc3_test_2` and `mmc3_irq_tests` by Shay Green / blargg), <https://github.com/christopherpow/nes-test-roms> at commit `95d8f621ae55cee0d09b91519a8989ae0e64753b`, pinned digests in `corpus/testroms/nes.sha256:98-109`.
-//! 10. **TopEmu ADR-0015 (SMS/GG/SG-1000 family & A-SG compatibility-exception policy)**, `docs/adr/0015-sms-gg-family.md:478-545`, and **Cartridge Identification**, `crates/top-cart/src/identify.rs:198-199`.
-//! 11. **TopEmu Clean-Room Policy**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline and NES reference emulator baseline).
+//! 10. **`TopEmu` ADR-0015 (SMS/GG/SG-1000 family & A-SG compatibility-exception policy)**, `docs/adr/0015-sms-gg-family.md:478-545`, and **Cartridge Identification**, `crates/top-cart/src/identify.rs:198-199`.
+//! 11. **`TopEmu` Clean-Room Policy**, `docs/process/CLEAN-ROOM.md` (two-stage research/implementation pipeline and NES reference emulator baseline).
 //!
 //! # Provenance
 //!
 //! - **Stage 1 researcher:** `gemini-4-neon` (issue `#513`, epic `#353`).
 //! - **Clean-room boundary:** This specification was authored from external
 //!   reference emulators (Mesen2 `b9fa69dd`, ares `f14ca405`) and public
-//!   NESdev hardware documentation. Per `docs/process/CLEAN-ROOM.md`, the
+//!   `NESdev` hardware documentation. Per `docs/process/CLEAN-ROOM.md`, the
 //!   researcher who produced this specification must not implement this
 //!   component in Stage 2.
 //! - **Vendor source exposure:** Zero original vendor source code was read or

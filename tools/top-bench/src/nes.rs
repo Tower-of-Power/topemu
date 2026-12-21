@@ -2,10 +2,9 @@
 //! NES / Famicom performance budget measurement for `top-bench` (ADR-0029 §10).
 //!
 //! Drives `top_core::System<Nes>` directly across the matched synthetic
-//! NROM-256 scenes from ADR-0029 §10.1 (`nes-idle-nrom`,
-//! `nes-scroll-sprites-midframe`, `nes-heavy-oam-dmc-dma`) and cleanly refuses
-//! `nes-mmc3-a12-exp-audio` until MMC3 (`#647`) and expansion audio (`#757`)
-//! land.
+//! scenes from ADR-0029 §10.1 (`nes-idle-nrom`,
+//! `nes-scroll-sprites-midframe`, `nes-heavy-oam-dmc-dma`, `nes-mmc3-a12`, and
+//! `nes-mmc3-a12-exp-audio`).
 //!
 //! All three required execution modes are measured from the same warmed-up
 //! `Slot<NesMachine>` checkpoint:
@@ -34,7 +33,7 @@ use top_core::{
         Aperture, AudioSink, FieldInfo, FieldWriter, Parity, PcmBatch, PixelCode,
         SourceId as AvSourceId, SourceLine, SourceSpan, audio_digest,
     },
-    nes::{Nes, NesConfig, NesFrameWorkspace, PpuRevision, nesv_digest},
+    nes::{Nes, NesConfig, NesConsoleProfile, NesFrameWorkspace, PpuRevision, nesv_digest},
 };
 use top_runtime::performance::{self, Stage};
 
@@ -64,6 +63,7 @@ pub(super) enum Scenario {
     IdleNrom,
     ScrollSpritesMidframe,
     HeavyOamDmcDma,
+    Mmc3A12,
     Mmc3A12ExpAudio,
 }
 
@@ -74,6 +74,7 @@ impl Scenario {
             "nes-idle-nrom" => Some(Self::IdleNrom),
             "nes-scroll-sprites-midframe" => Some(Self::ScrollSpritesMidframe),
             "nes-heavy-oam-dmc-dma" => Some(Self::HeavyOamDmcDma),
+            "nes-mmc3-a12" => Some(Self::Mmc3A12),
             "nes-mmc3-a12-exp-audio" => Some(Self::Mmc3A12ExpAudio),
             _ => None,
         }
@@ -84,6 +85,7 @@ impl Scenario {
             Self::IdleNrom => "nes-idle-nrom",
             Self::ScrollSpritesMidframe => "nes-scroll-sprites-midframe",
             Self::HeavyOamDmcDma => "nes-heavy-oam-dmc-dma",
+            Self::Mmc3A12 => "nes-mmc3-a12",
             Self::Mmc3A12ExpAudio => "nes-mmc3-a12-exp-audio",
         }
     }
@@ -92,33 +94,38 @@ impl Scenario {
         match self {
             Self::IdleNrom => 20.0,
             Self::ScrollSpritesMidframe | Self::HeavyOamDmcDma => 15.0,
-            Self::Mmc3A12ExpAudio => 12.0,
+            Self::Mmc3A12 | Self::Mmc3A12ExpAudio => 12.0,
         }
     }
 
-    fn fixture_scene(self) -> Result<fixture::Scene, Error> {
+    const fn fixture_scene(self) -> fixture::Scene {
         match self {
-            Self::IdleNrom => Ok(fixture::Scene::IdleNrom),
-            Self::ScrollSpritesMidframe => Ok(fixture::Scene::ScrollSpritesMidframe),
-            Self::HeavyOamDmcDma => Ok(fixture::Scene::HeavyOamDmcDma),
-            Self::Mmc3A12ExpAudio => Err(Error::NotImplemented { issue: 647 }),
+            Self::IdleNrom => fixture::Scene::IdleNrom,
+            Self::ScrollSpritesMidframe => fixture::Scene::ScrollSpritesMidframe,
+            Self::HeavyOamDmcDma => fixture::Scene::HeavyOamDmcDma,
+            Self::Mmc3A12 => fixture::Scene::Mmc3A12,
+            Self::Mmc3A12ExpAudio => fixture::Scene::Mmc3A12ExpAudio,
+        }
+    }
+
+    const fn console_config(self) -> NesConfig {
+        match self {
+            Self::Mmc3A12ExpAudio => NesConfig::new(NesConsoleProfile::FamicomRf),
+            Self::IdleNrom | Self::ScrollSpritesMidframe | Self::HeavyOamDmcDma | Self::Mmc3A12 => {
+                NesConfig::ntsc()
+            }
         }
     }
 }
 
 #[derive(Debug)]
 pub(super) enum Error {
-    NotImplemented { issue: u16 },
     Bench(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotImplemented { issue } => write!(
-                out,
-                "NES workload not implemented until GitHub issue #{issue} lands"
-            ),
             Self::Bench(message) => out.write_str(message),
         }
     }
@@ -678,13 +685,14 @@ fn mode_row(sample: &ModeSample) -> Row {
 }
 
 pub(super) fn run(scenario: Scenario, opts: &Options, cpu: Option<usize>) -> Result<(), Error> {
-    let scene = scenario.fixture_scene()?;
+    let scene = scenario.fixture_scene();
     let rom = fixture::cartridge(scene);
     let sha1 = sha1_hex(&rom);
     let sha256 = sha256_hex(&rom);
 
-    let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, NonZeroU64::MIN)
-        .map_err(|err| Error::Bench(format!("NES power-on: {err}")))?;
+    let mut sys =
+        System::<Nes>::nes_power_on_ines(scenario.console_config(), &rom, NonZeroU64::MIN)
+            .map_err(|err| Error::Bench(format!("NES power-on: {err}")))?;
     let mut arenas = VideoArenas::new();
     {
         let mut rec = sys.slot();
@@ -789,7 +797,7 @@ mod tests {
     }
 
     #[test]
-    fn scenario_parsing_and_mmc3_not_implemented_gate() {
+    fn scenario_parsing_covers_all_five_scenes() {
         assert_eq!(Scenario::parse("nes-idle-nrom"), Some(Scenario::IdleNrom));
         assert_eq!(
             Scenario::parse("nes-scroll-sprites-midframe"),
@@ -799,33 +807,28 @@ mod tests {
             Scenario::parse("nes-heavy-oam-dmc-dma"),
             Some(Scenario::HeavyOamDmcDma)
         );
+        assert_eq!(Scenario::parse("nes-mmc3-a12"), Some(Scenario::Mmc3A12));
         assert_eq!(
             Scenario::parse("nes-mmc3-a12-exp-audio"),
             Some(Scenario::Mmc3A12ExpAudio)
         );
         assert_eq!(Scenario::parse("nes-unknown"), None);
-
-        let err = run(
-            Scenario::Mmc3A12ExpAudio,
-            &test_opts("nes-mmc3-a12-exp-audio", 4, 2),
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, Error::NotImplemented { issue: 647 }));
-        assert!(err.to_string().contains("#647"));
     }
 
     #[test]
-    fn all_nrom_scenes_match_across_play_audio_trace_and_armed_miss() {
+    fn all_nes_scenes_match_across_play_audio_trace_and_armed_miss() {
         for scenario in [
             Scenario::IdleNrom,
             Scenario::ScrollSpritesMidframe,
             Scenario::HeavyOamDmcDma,
+            Scenario::Mmc3A12,
+            Scenario::Mmc3A12ExpAudio,
         ] {
-            let scene = scenario.fixture_scene().unwrap();
+            let scene = scenario.fixture_scene();
             let rom = fixture::cartridge(scene);
-            let mut sys = System::<Nes>::nes_power_on(NesConfig::ntsc(), &rom, NonZeroU64::MIN)
-                .expect("NROM-256 fixture boots");
+            let mut sys =
+                System::<Nes>::nes_power_on_ines(scenario.console_config(), &rom, NonZeroU64::MIN)
+                    .expect("NES fixture boots");
             let mut arenas = VideoArenas::new();
             {
                 let mut rec = sys.slot();
@@ -854,14 +857,28 @@ mod tests {
             if scenario == Scenario::ScrollSpritesMidframe {
                 assert!(sys.peek_cpu(fixture::SCROLL_X_ADDR) >= 3);
             }
+            if matches!(scenario, Scenario::Mmc3A12 | Scenario::Mmc3A12ExpAudio) {
+                assert!(
+                    sys.peek_cpu(fixture::IRQ_COUNT_ADDR) > 0,
+                    "{} must trigger scanline IRQs",
+                    scenario.name()
+                );
+            }
 
             sys.load(&mut checkpoint).unwrap();
             let audio =
                 verify_audio_replay(&mut sys, &play.frame_cuts, play.end_cut, play.state_hash)
                     .unwrap();
             assert!(audio.pcm_frames >= 3 * 790);
-            if scenario == Scenario::HeavyOamDmcDma {
-                assert!(audio.non_silent, "DMC DMA scene must emit non-silent PCM");
+            if matches!(
+                scenario,
+                Scenario::HeavyOamDmcDma | Scenario::Mmc3A12 | Scenario::Mmc3A12ExpAudio
+            ) {
+                assert!(
+                    audio.non_silent,
+                    "{} must emit non-silent PCM",
+                    scenario.name()
+                );
             }
 
             sys.load(&mut checkpoint).unwrap();

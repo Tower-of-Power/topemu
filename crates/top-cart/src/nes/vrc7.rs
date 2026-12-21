@@ -3,8 +3,8 @@
 //!
 //! # Used in
 //!
-//! Konami VRC7a (*Lagrange Point*, submapper 2, A4 wiring, audio populated)
-//! and VRC7b (*Tiny Toon Adventures 2*, submapper 1, A3 wiring, audio
+//! Konami `VRC7a` (*Lagrange Point*, submapper 2, A4 wiring, audio populated)
+//! and `VRC7b` (*Tiny Toon Adventures 2*, submapper 1, A3 wiring, audio
 //! unpopulated) Famicom cartridges, plus unresolved legacy mapper 85.0 images.
 //!
 //! # Overview
@@ -18,7 +18,7 @@
 //!
 //! # Register map
 //!
-//! Let `x` be `$008` (VRC7b, A3), `$010` (VRC7a, A4), or `$008 | $010`
+//! Let `x` be `$008` (`VRC7b`, A3), `$010` (`VRC7a`, A4), or `$008 | $010`
 //! (legacy 85.0 fallback). On page `$9000`, CPU `A5` (`$0020`) separates
 //! OPLL register select (`A5 = 0`) from register data (`A5 = 1`).
 //!
@@ -243,16 +243,16 @@ impl Vrc7Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Vrc7LoadError> {
         if !(4 * PRG_BANK_BYTES..=64 * PRG_BANK_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_BANK_BYTES)
+            || prg_rom.len() % (PRG_BANK_BYTES) != 0
         {
             return Err(Vrc7LoadError::PrgRom);
         }
-        if chr_rom.len() > 256 * CHR_BANK_BYTES || !chr_rom.len().is_multiple_of(CHR_BANK_BYTES) {
+        if chr_rom.len() > 256 * CHR_BANK_BYTES || chr_rom.len() % (CHR_BANK_BYTES) != 0 {
             return Err(Vrc7LoadError::ChrRom);
         }
         let valid_chr_ram = if chr_rom.is_empty() {
             (8 * CHR_BANK_BYTES..=256 * CHR_BANK_BYTES).contains(&config.chr_ram_len)
-                && config.chr_ram_len.is_multiple_of(CHR_BANK_BYTES)
+                && config.chr_ram_len % (CHR_BANK_BYTES) == 0
         } else {
             config.chr_ram_len == 0
         };
@@ -271,9 +271,9 @@ impl Vrc7Board {
         } else {
             MemClass::Volatile
         };
-        let mut prg_ram = ram_block(1, prg_class, config.prg_ram_len);
+        let mut wram = ram_block(1, prg_class, config.prg_ram_len);
         if let Some(trainer) = trainer {
-            let Some(ram) = prg_ram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
+            let Some(ram) = wram.as_mut().filter(|ram| ram.len() >= trainer.len()) else {
                 return Err(Vrc7LoadError::Trainer);
             };
             for (index, &byte) in trainer.iter().enumerate() {
@@ -281,7 +281,7 @@ impl Vrc7Board {
                 debug_assert!(written);
             }
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.battery)
             .map(|ram| Box::from(ram.bytes()));
@@ -291,7 +291,7 @@ impl Vrc7Board {
             state: Vrc7State::cold(config.mirroring),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
         })

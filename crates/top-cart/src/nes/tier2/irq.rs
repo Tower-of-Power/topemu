@@ -299,11 +299,14 @@ impl Irq {
     }
 
     fn tick_jaleco(&mut self) {
-        let mask = match self.width {
-            width if width & 8 != 0 => 0x000f,
-            width if width & 4 != 0 => 0x00ff,
-            width if width & 2 != 0 => 0x0fff,
-            _ => 0xffff,
+        let mask = if self.width & 8 != 0 {
+            0x000f
+        } else if self.width & 4 != 0 {
+            0x00ff
+        } else if self.width & 2 != 0 {
+            0x0fff
+        } else {
+            0xffff
         };
         let next = (self.counter & mask).wrapping_sub(1) & mask;
         self.counter = (self.counter & !mask) | next;

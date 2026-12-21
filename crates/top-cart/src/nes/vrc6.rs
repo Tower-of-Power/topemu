@@ -479,11 +479,11 @@ impl Vrc6Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Vrc6LoadError> {
         if !(2 * PRG_16K_BYTES..=16 * PRG_16K_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_16K_BYTES)
+            || prg_rom.len() % (PRG_16K_BYTES) != 0
         {
             return Err(Vrc6LoadError::PrgRom);
         }
-        if chr_rom.len() > 256 * CHR_BANK_BYTES || !chr_rom.len().is_multiple_of(CHR_BANK_BYTES) {
+        if chr_rom.len() > 256 * CHR_BANK_BYTES || chr_rom.len() % (CHR_BANK_BYTES) != 0 {
             return Err(Vrc6LoadError::ChrRom);
         }
         if config.prg_ram_len > PRG_8K_BYTES {
@@ -491,7 +491,7 @@ impl Vrc6Board {
         }
         let valid_chr_ram = if chr_rom.is_empty() {
             (8 * CHR_BANK_BYTES..=256 * CHR_BANK_BYTES).contains(&config.chr_ram_len)
-                && config.chr_ram_len.is_multiple_of(CHR_BANK_BYTES)
+                && config.chr_ram_len % (CHR_BANK_BYTES) == 0
         } else {
             config.chr_ram_len == 0
         };

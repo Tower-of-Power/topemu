@@ -7,7 +7,8 @@
 //! (key `"fds-bios"`). High-level BIOS emulation is prohibited.
 
 use std::{
-    fmt, fs,
+    fmt::{self, Write},
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
 };
@@ -192,7 +193,10 @@ fn load_verified_bios_file(
     fixed.copy_from_slice(&bytes);
     let digest = Sha256::digest(fixed);
     let sha256: [u8; 32] = digest.into();
-    let sha256_hex = format!("{digest:x}");
+    let sha256_hex = sha256.iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    });
     if sha256 != expected_sha256 {
         return Err(FdsFirmwareError::UnverifiedHash {
             path: path.to_path_buf(),

@@ -246,13 +246,11 @@ impl Vrc24Board {
         trainer: Option<&[u8; 512]>,
     ) -> Result<Self, Vrc24LoadError> {
         if !(4 * PRG_BANK_BYTES..=32 * PRG_BANK_BYTES).contains(&prg_rom.len())
-            || !prg_rom.len().is_multiple_of(PRG_BANK_BYTES)
+            || prg_rom.len() % (PRG_BANK_BYTES) != 0
         {
             return Err(Vrc24LoadError::PrgRom);
         }
-        if chr_rom.len() > config.variant.chr_rom_limit()
-            || !chr_rom.len().is_multiple_of(CHR_BANK_BYTES)
-        {
+        if chr_rom.len() > config.variant.chr_rom_limit() || chr_rom.len() % (CHR_BANK_BYTES) != 0 {
             return Err(Vrc24LoadError::ChrRom);
         }
         if config.prg_ram_len > PRG_BANK_BYTES {
@@ -274,9 +272,9 @@ impl Vrc24Board {
         } else {
             MemClass::Volatile
         };
-        let mut prg_ram = ram_block(1, prg_class, config.prg_ram_len);
+        let mut wram = ram_block(1, prg_class, config.prg_ram_len);
         if let Some(trainer) = trainer {
-            let ram = prg_ram
+            let ram = wram
                 .as_mut()
                 .filter(|ram| ram.len() >= trainer.len())
                 .ok_or(Vrc24LoadError::Trainer)?;
@@ -285,7 +283,7 @@ impl Vrc24Board {
                 let _ = ram.set(offset, value);
             }
         }
-        let confirmed_prg_ram = prg_ram
+        let confirmed_prg_ram = wram
             .as_ref()
             .filter(|_| config.battery)
             .map(|ram| Box::from(ram.bytes()));
@@ -294,7 +292,7 @@ impl Vrc24Board {
             state: Vrc24State::cold(config.mirroring),
             prg_rom,
             chr_rom,
-            prg_ram,
+            prg_ram: wram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
         })

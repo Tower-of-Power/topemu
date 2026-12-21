@@ -1024,8 +1024,9 @@ impl Core {
 }
 
 fn supports_achievements(session: &Session) -> bool {
-    // All currently exported systems have RetroAchievements console IDs (ADR-0022 §4):
+    // Exported systems with RetroAchievements console IDs (ADR-0022 §4):
     // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56, Neo Geo = 27.
+    // NES/FDS is not yet enrolled in libretro achievements.
     match session {
         Session::Nes(_) => false,
         Session::Md(_)

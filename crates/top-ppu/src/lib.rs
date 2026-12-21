@@ -11,11 +11,11 @@
 //!
 //! # Overview
 //!
-//! The board feeds a common master clock to the CPU and PPU. A TopEmu tick
+//! The board feeds a common master clock to the CPU and PPU. A `TopEmu` tick
 //! is half a master period. The PPU fetches background and sprite data on
 //! the cartridge bus, resolves their pixels through internal palette RAM,
 //! drives composite video on VOUT and pulls the CPU's /NMI line low when
-//! enabled during VBlank. TopEmu exposes the digital dot stream in §10.
+//! enabled during `VBlank`. `TopEmu` exposes the digital dot stream in §10.
 //! Clock dividers and raster dimensions are consensus \[1]\[5]\[12]\[20].
 //!
 //! ```text
@@ -87,30 +87,30 @@
 //! enable through a delayed dot update. Exact pin ordering during a
 //! transition is unknown (U-1115, single-source (Mesen2) \[1]).
 //!
-//! ## 2. VBlank, status and NMI
+//! ## 2. `VBlank`, status and NMI
 //!
-//! The PPU sinks /NMI while both the VBlank flag and PPUCTRL.7 are set.
-//! Reading $2002 clears VBlank and w after sampling the status bits.
+//! The PPU sinks /NMI while both the `VBlank` flag and PPUCTRL.7 are set.
+//! Reading $2002 clears `VBlank` and w after sampling the status bits.
 //! Writing it drives the I/O latch alone. Pre-render dot 1 clears the
-//! VBlank, sprite-zero hit and overflow flags. Mesen2 clears the sprite
+//! `VBlank`, sprite-zero hit and overflow flags. Mesen2 clears the sprite
 //! flags on entry to pre-render and ares places internal status events on
 //! different dots. Use the documented RP2C02 timing (hw-measured
 //! \[1]\[2]\[5]\[8]\[11]\[12]\[13]).
 //!
-//! On NTSC, a $2002 read at VBlank line dot 0 returns bit 7 clear and
+//! On NTSC, a $2002 read at `VBlank` line dot 0 returns bit 7 clear and
 //! inhibits the pending set and NMI for the frame. A read at dot 1 or 2
 //! returns bit 7 set, clears it and shortens /NMI enough to suppress CPU
 //! recognition in the documented alignment. Further from the edge the
 //! read samples and clears normally. Turning NMI enable off near the
 //! assertion can likewise end the low pulse before CPU sampling. An
 //! enable transition from 0 to 1 with the flag still set pulls /NMI
-//! low again, including late in VBlank. Writing enable=1 again while
+//! low again, including late in `VBlank`. Writing enable=1 again while
 //! the line stays low produces no new edge. An edge already captured by
 //! the CPU survives a subsequent PPU deassertion. At the closing edge,
-//! an enable can assert only for the time the VBlank flag is still set.
+//! an enable can assert only for the time the `VBlank` flag is still set.
 //! Keep the PPU line and CPU sampling separate on the shared tick grid.
 //! The NTSC race is hw-measured. Use the same flag rules at each
-//! profile's VBlank line pending regional sampling measurements
+//! profile's `VBlank` line pending regional sampling measurements
 //! (U-1111, single-source (Mesen2) \[1]\[2]\[5]\[8]\[11]\[12]\[21]).
 //!
 //! ## 3. Power-up and reset
@@ -118,7 +118,7 @@
 //! On PPU reset, control, mask, t, x, w and the memory read buffer clear.
 //! Reset restarts raster, divider, parity and video phase. v and the
 //! palette retain their contents on reset. Cold v and OAMADDR start
-//! at zero, while initial VBlank, palette, OAM and external RAM
+//! at zero, while initial `VBlank`, palette, OAM and external RAM
 //! contents have unspecified portions. The NES-001 reset button resets
 //! the PPU and CPU. The NES-101 and Famicom buttons reset the CPU while
 //! the PPU continues. See S-NES-SYS for board wiring. Use deterministic
@@ -218,7 +218,7 @@
 //! scroll-glitch model also lets coincident first $2005/$2006 writes
 //! take affected X/nametable bits from the CPU bus on dot 257. When the
 //! delayed second $2006 write collides with scroll events, the affected
-//! bits can be ANDed with the competing v value. Mesen2's optional
+//! bits can be `ANDed` with the competing v value. Mesen2's optional
 //! approximation ANDs all bits on dot 257 and the horizontal mask
 //! on an eight-dot increment, then reflects the result in t. ares
 //! also models the AND on the vertical field at its increment.
@@ -332,7 +332,7 @@
 //! OAM accesses. A sufficiently long forced blank permits decay.
 //! RP2C07 forces refresh on lines 265–310 even with PPUMASK.3/.4
 //! clear. Reads and DMA can collide with that refresh, so the clean
-//! VBlank write window ends before line 265. Prolonged forced blank leaves a potential
+//! `VBlank` write window ends before line 265. Prolonged forced blank leaves a potential
 //! decay window outside those lines. PAL retention in that window
 //! remains a measurement question (U-1112). Mesen2
 //! starts refresh at 265 and approximates it with the evaluation
@@ -414,7 +414,7 @@
 //! address consistent with the first BG low-plane fetch. The
 //! short NTSC frame uses that dot for the pending dummy read.
 //! On entry to post-render, and when rendering shuts off mid-line,
-//! the PPU returns the bus to v. During forced blank or VBlank,
+//! the PPU returns the bus to v. During forced blank or `VBlank`,
 //! CPU $2007 transfers are the only ordinary external strobes.
 //! Publish address-only changes when the delayed second $2006
 //! write takes effect and after a $2007 increment while rendering
@@ -424,7 +424,7 @@
 //! external /WR, while palette reads issue the external refill
 //! read. The ordinary post-render address takeover is documented
 //! on line 240 dot 1 in die evidence. Mesen2 approximates it one
-//! dot early and ares schedules it relative to its VBlank line.
+//! dot early and ares schedules it relative to its `VBlank` line.
 //! Use the documented ordering for RP2C02G and track inactive
 //! ALE/edge details across revisions in U-1115 (consensus address
 //! visibility \[1]\[2]\[3]\[5]\[6]\[12]\[13], exact edge exceptions
@@ -445,7 +445,7 @@
 //!
 //! ## 10. Canonical digital output
 //!
-//! The TopEmu dot contract carries either a driven 6-bit palette
+//! The `TopEmu` dot contract carries either a driven 6-bit palette
 //! code after grayscale plus three logical R/G/B emphasis bits,
 //! or an explicit blanking interval. A driven backdrop or forced
 //! black in the video picture/border is a colour sample. Encoder
@@ -469,7 +469,7 @@
 //! 257–267, and the following line's left border from dot 327
 //! through its dot 0. Dot 326 drives a one-dot grayscale backdrop
 //! pulse. Lines 240–241 continue the backdrop even though the
-//! fetch engine is idle and the VBlank flag sets on line 241.
+//! fetch engine is idle and the `VBlank` flag sets on line 241.
 //! Vertical sync occupies lines 245–247. RP2C07's active span is
 //! dots 5–256 on lines 1–239, with vertical sync on lines 270–272.
 //! On ordinary lines, both profiles use horizontal sync at
@@ -496,7 +496,7 @@
 //! frame-start phase with raster state, then derive each line
 //! locally. A per-line phase array is unnecessary. Mesen2 derives
 //! NTSC phase from elapsed time and uses a simpler PAL approximation.
-//! The TopEmu phase rule follows the published oscillator ratios
+//! The `TopEmu` phase rule follows the published oscillator ratios
 //! and line timing (hw-measured basis \[12]\[16]\[17], Mesen2
 //! comparison \[1]).
 //!
@@ -511,7 +511,7 @@
 //! These are media identifiers for later runs, with no results
 //! claimed here.
 //!
-//! - `ppu_vbl_nmi/ppu_vbl_nmi.nes` (VBlank, NMI and frame parity)
+//! - `ppu_vbl_nmi/ppu_vbl_nmi.nes` (`VBlank`, NMI and frame parity)
 //!   `8dbab1be785585c399cf055ef02147b788ab75fd80e81cf9568a2feafc03fb7d`.
 //! - `ppu_open_bus/ppu_open_bus.nes` (I/O latch)
 //!   `d4208a3ff6340532dd0fced7f9d408d5b6585853a0ddc9c1f64ee1722ef08e67`.
@@ -581,78 +581,78 @@
 //! `ares/fc/ppu/sprite.cpp:1–93`, `ares/fc/ppu/scroll.cpp:1–79`.
 //!
 //! \[7] [Cycle reference chart](https://www.nesdev.org/wiki/Cycle_reference_chart),
-//! NESdev Wiki contributors, oscillator ratios and regional timings.
+//! `NESdev` Wiki contributors, oscillator ratios and regional timings.
 //!
 //! \[8] [PPU registers](https://www.nesdev.org/wiki/PPU_registers),
-//! NESdev Wiki contributors, port fields, readback and register races.
+//! `NESdev` Wiki contributors, port fields, readback and register races.
 //!
 //! \[9] [PPU scrolling](https://www.nesdev.org/wiki/PPU_scrolling),
-//! NESdev Wiki contributors, live/staged address and scroll clock rules.
+//! `NESdev` Wiki contributors, live/staged address and scroll clock rules.
 //!
 //! \[10] [PPU power up state](https://www.nesdev.org/wiki/PPU_power_up_state),
-//! NESdev Wiki contributors, initial register values table and OAMADDR
+//! `NESdev` Wiki contributors, initial register values table and OAMADDR
 //! note 1, NTSC measurements by blargg and PAL follow-up by nocash and
 //! contributors.
 //!
 //! \[11] [PPU frame timing](https://www.nesdev.org/wiki/PPU_frame_timing),
-//! NESdev Wiki contributors, RP2C02 frame shortening and status-read tests.
+//! `NESdev` Wiki contributors, RP2C02 frame shortening and status-read tests.
 //!
 //! \[12] [PPU pinout](https://www.nesdev.org/wiki/PPU_pinout),
-//! NESdev Wiki contributors, video, reset, interrupt and memory bus signals.
+//! `NESdev` Wiki contributors, video, reset, interrupt and memory bus signals.
 //!
 //! \[13] [PPU rendering](https://www.nesdev.org/wiki/PPU_rendering) and
-//! [PPU signals](https://www.nesdev.org/wiki/PPU_signals), NESdev Wiki
+//! [PPU signals](https://www.nesdev.org/wiki/PPU_signals), `NESdev` Wiki
 //! contributors, RP2C02 fetch pipeline and die-derived signal timing.
 //!
 //! \[14] [PPU sprite evaluation](https://www.nesdev.org/wiki/PPU_sprite_evaluation),
-//! NESdev Wiki contributors, timed OAM reads corroborated with Visual 2C02.
+//! `NESdev` Wiki contributors, timed OAM reads corroborated with Visual 2C02.
 //!
 //! \[15] [PPU OAM](https://www.nesdev.org/wiki/PPU_OAM) and
 //! [PPU programmer reference](https://www.nesdev.org/wiki/PPU_programmer_reference),
-//! NESdev Wiki contributors, OAM port restrictions and PAL refresh measurements.
+//! `NESdev` Wiki contributors, OAM port restrictions and PAL refresh measurements.
 //!
 //! \[16] [NTSC video](https://www.nesdev.org/wiki/NTSC_video) and
 //! [Colour emphasis](https://www.nesdev.org/wiki/Colour_emphasis),
-//! NESdev Wiki contributors, RP2C02 waveform, border, phase and
+//! `NESdev` Wiki contributors, RP2C02 waveform, border, phase and
 //! PAL/Dendy emphasis measurements.
 //!
 //! \[17] [PAL video](https://www.nesdev.org/wiki/PAL_video),
-//! NESdev Wiki contributors, RP2C07-0 decoder analysis and 6538 capture.
+//! `NESdev` Wiki contributors, RP2C07-0 decoder analysis and 6538 capture.
 //!
 //! \[18] [PPU sprite priority](https://www.nesdev.org/wiki/PPU_sprite_priority),
-//! NESdev Wiki contributors, sprite selection before BG priority.
+//! `NESdev` Wiki contributors, sprite selection before BG priority.
 //!
 //! \[19] [PPU memory map](https://www.nesdev.org/wiki/PPU_memory_map) and
 //! [Cartridge connector](https://www.nesdev.org/wiki/Cartridge_connector),
-//! NESdev Wiki contributors, address ownership, CIRAM wiring and edge signals.
+//! `NESdev` Wiki contributors, address ownership, CIRAM wiring and edge signals.
 //!
 //! \[20] [PPU variants](https://www.nesdev.org/wiki/PPU_variants),
-//! NESdev Wiki contributors, system and part identification.
+//! `NESdev` Wiki contributors, system and part identification.
 //!
-//! \[21] [NMI](https://www.nesdev.org/wiki/NMI), NESdev Wiki contributors,
+//! \[21] [NMI](https://www.nesdev.org/wiki/NMI), `NESdev` Wiki contributors,
 //! line drive, re-enabling and CPU edge recognition.
 //!
-//! \[22] [Errata](https://www.nesdev.org/wiki/Errata), NESdev Wiki
+//! \[22] [Errata](https://www.nesdev.org/wiki/Errata), `NESdev` Wiki
 //! contributors, palette, scroll, OAM and reset edge cases.
 //!
 //! \[23] [NES verification media](https://github.com/Tower-of-Power/topemu/blob/37bed993244512ccabd7f208609a46b44b74d361/corpus/testroms/nes.sha256),
-//! TopEmu manifest, `corpus/testroms/nes.sha256:69,100,111,114–116,137–138,145`,
+//! `TopEmu` manifest, `corpus/testroms/nes.sha256:69,100,111,114–116,137–138,145`,
 //! pinned `37bed993244512ccabd7f208609a46b44b74d361`.
 //!
 //! \[24] [Visual 2C02](https://www.nesdev.org/wiki/Visual_2C02), Quietust and
-//! NESdev contributors, RP2C02 die analysis, and
+//! `NESdev` contributors, RP2C02 die analysis, and
 //! [mapper fetch discussion](https://forums.nesdev.org/viewtopic.php?p=120636),
 //! ulfalizer and lidnariq, two NT reads in the sprite fetch sequence.
 //!
 //! \[25] [NES CPU PPU Internal/External questions](https://forums.nesdev.org/viewtopic.php?t=25289),
-//! Fiskbit and NESdev contributors, idle address visibility and ALE caveat.
+//! Fiskbit and `NESdev` contributors, idle address visibility and ALE caveat.
 //! [NTSC and sprite 0 hit](https://forums.nesdev.org/viewtopic.php?p=145811),
-//! Anes and NESdev contributors, pipeline timing convention.
+//! Anes and `NESdev` contributors, pipeline timing convention.
 //!
 //! \[26] [MMC3](https://www.nesdev.org/wiki/MMC3),
 //! [MMC5](https://www.nesdev.org/wiki/MMC5),
 //! [MMC2](https://www.nesdev.org/wiki/MMC2) and
-//! [MMC4](https://www.nesdev.org/wiki/MMC4), NESdev Wiki contributors,
+//! [MMC4](https://www.nesdev.org/wiki/MMC4), `NESdev` Wiki contributors,
 //! board-visible fetch and address semantics.
 //!
 //! # Provenance

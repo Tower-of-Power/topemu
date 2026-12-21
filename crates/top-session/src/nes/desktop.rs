@@ -1106,11 +1106,7 @@ impl NesSession {
                 "NES guest-fault detectors are enabled.",
             ));
         }
-        if self.run_ahead.is_some()
-            || self.rewind.is_some()
-            || self.movie.is_some()
-            || self.debugger.is_some()
-        {
+        if self.run_ahead.is_some() || self.movie.is_some() || self.debugger.is_some() {
             return Err(DebugError::IntegrityOption(
                 "NES timeline modifications are enabled.",
             ));
@@ -1645,6 +1641,16 @@ impl NesSession {
             };
         let battery = self.saves.confirmed.as_deref();
         let recorded_tape = self.confirmed_tape_image();
+        // Refuse rebooting from an ineligible cut or post-restore state if doing so
+        // would discard a non-empty working tape without leaking partial samples.
+        if recorded_tape.is_none()
+            && self.system.nes_config().family_basic
+            && let Some(current) = self.system.nes_tape_image()
+            && current.packed().1 > 0
+            && source.tape.as_ref() != Some(&current)
+        {
+            return Err(EventError::Refused);
+        }
         let tape = recorded_tape.as_ref().or(source.tape.as_ref());
         config.family_basic = config.profile.has_famicom_expansion()
             && (config.family_basic || source.family_basic || tape.is_some());
@@ -1672,7 +1678,7 @@ impl NesSession {
         if !self.cheats.is_empty() {
             let _ = self.system.set_cheats(&self.cheats);
         }
-        self.states = Box::new(super::state::States::new(&self.system));
+        *self.states = super::state::States::new(&self.system);
         if let Some(debug) = &mut self.debugger {
             debug.timeline_change();
         }
@@ -1822,14 +1828,14 @@ impl NesSession {
         } else {
             u8::try_from(port).map_err(|_| EventError::Unsupported)?
         };
-        let dx_i8 = i8::try_from(dx.clamp(-127, 127)).unwrap_or(0);
-        let dy_i8 = i8::try_from(dy.saturating_neg().clamp(-127, 127)).unwrap_or(0);
+        let delta_x = i8::try_from(dx.clamp(-127, 127)).unwrap_or(0);
+        let delta_y = i8::try_from(dy.saturating_neg().clamp(-127, 127)).unwrap_or(0);
         self.push_port_event(
             at,
             NesHostEvent::Mouse {
                 port: core_port,
-                dx: dx_i8,
-                dy: dy_i8,
+                dx: delta_x,
+                dy: delta_y,
                 buttons: buttons & 0x03,
             },
         )
@@ -1968,9 +1974,8 @@ impl CoreSession for NesSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         let start = self.cut();
-        let target = match super::horizon(&self.system) {
-            Ok(target) => target,
-            Err(_) => return RunOutcome::Stopped(stopped(start, start)),
+        let Ok(target) = super::horizon(&self.system) else {
+            return RunOutcome::Stopped(stopped(start, start));
         };
         let observed_field = self.observed_field;
         self.observed_field |= ctl.phase != ExecutionPhase::Retained;
@@ -1992,15 +1997,12 @@ impl CoreSession for NesSession {
         }
         drop(core_scope);
 
-        let aligned = match advanced {
-            Ok(aligned) => aligned,
-            Err(_) => {
-                let cut = self.cut();
-                if cut == start {
-                    self.observed_field = observed_field;
-                }
-                return RunOutcome::Stopped(stopped(cut, target));
+        let Ok(aligned) = advanced else {
+            let cut = self.cut();
+            if cut == start {
+                self.observed_field = observed_field;
             }
+            return RunOutcome::Stopped(stopped(cut, target));
         };
         let end = self.cut();
         self.desktop.field_index = self.desktop.field_index.wrapping_add(1);

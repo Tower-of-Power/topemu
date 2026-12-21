@@ -441,7 +441,6 @@ impl NesSession {
                 }
                 *cut
             }
-            RunOutcome::StateError(_) => return Err(StateError::Invalid),
             _ => return Err(StateError::Invalid),
         };
 
@@ -482,7 +481,7 @@ impl NesSession {
             .iter()
             .rev()
             .copied()
-            .find(|cut| cut.edge < from.edge && cut.edge >= anchor.cut.edge)
+            .find(|cut| cut.edge.saturating_add(1) < from.edge && cut.edge >= anchor.cut.edge)
             .ok_or(DebugError::Unavailable)?;
         self.system
             .save(&mut self.states.at_ceiling)
@@ -1323,7 +1322,9 @@ mod tests {
         let fixed = &mut payload[3 * 0x4000..4 * 0x4000];
         fixed[..8].copy_from_slice(&[0xa9, 1, 0x8d, 0, 0x80, 0x4c, 5, 0xc0]);
         fixed[0x3ffa..].copy_from_slice(&[0, 0xc0, 0, 0xc0, 0, 0xc0]);
-        let mut session = NesSession::boot(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap();
+        let mut session = NesSession::from_system(
+            top_core::System::nes_power_on_ines(NesConfig::ntsc(), &rom, NonZeroU64::MIN).unwrap(),
+        );
         let dbg = concat!(
             "version\tmajor=2,minor=0\n",
             "file\tid=0,name=\"banks.s\"\n",
@@ -1396,7 +1397,9 @@ mod tests {
     fn nes_symbol_views_preserve_pending_irqs_and_ppu_latches() {
         // Set the scroll write latch and spin with IRQs masked.
         let mut session = session(&[0xa9, 0x42, 0x8d, 0x05, 0x20, 0x4c, 0x05, 0xc0]);
-        session.nes_step(NesStep::Frame).unwrap();
+        for _ in 0..2 {
+            session.nes_step(NesStep::Frame).unwrap();
+        }
         let id = session
             .nes_breakpoint(
                 NesBreak::Raster {

@@ -190,8 +190,8 @@ fn irq_wrap_acknowledge_and_m2_only_reset_preserve_the_right_latches() {
     assert_eq!(cart.save_state().irq_counter, 0xfffd);
 }
 
-fn unif_chunk(image: &mut Vec<u8>, tag: &[u8; 4], bytes: &[u8]) {
-    image.extend_from_slice(tag);
+fn unif_chunk(image: &mut Vec<u8>, tag: [u8; 4], bytes: &[u8]) {
+    image.extend_from_slice(&tag);
     image.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_le_bytes());
     image.extend_from_slice(bytes);
 }
@@ -206,9 +206,9 @@ fn sunsoft_unif_variants_gate_audio_and_keep_control_active() {
         unif[..4].copy_from_slice(b"UNIF");
         let rom = image(2, 1, 0);
         let chr_start = HEADER + 4 * PRG_BANK_BYTES;
-        unif_chunk(&mut unif, b"MAPR", name);
-        unif_chunk(&mut unif, b"PRG0", &rom[HEADER..chr_start]);
-        unif_chunk(&mut unif, b"CHR0", &rom[chr_start..]);
+        unif_chunk(&mut unif, *b"MAPR", name);
+        unif_chunk(&mut unif, *b"PRG0", &rom[HEADER..chr_start]);
+        unif_chunk(&mut unif, *b"CHR0", &rom[chr_start..]);
         let Load::Cartridge(resolved) = loader::load(&unif, &HardwareFields::default()).unwrap()
         else {
             panic!("UNIF fixture must resolve as a cartridge");

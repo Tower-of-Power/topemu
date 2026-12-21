@@ -18,7 +18,6 @@
 //! [3] `crates/top-cart/src/nes/board.rs:114`, `board.rs:376`.
 
 use alloc::vec::Vec;
-use core::cell::RefCell;
 use top_6502::{AccessKind, Registers};
 use top_ppu::{Ppu, PpuBus, PpuRevision};
 use top_state::MemBlock;
@@ -501,6 +500,9 @@ impl NesMachine {
         hook: NesDebugHook<X>,
         at: u64,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         let line = self.ppu.state.line;
         let dot = self.ppu.state.dot;
         if hook(
@@ -525,6 +527,9 @@ impl NesMachine {
         at: u64,
         event: NesDebugEvent,
     ) {
+        if !X::OBSERVED {
+            return;
+        }
         if hook(exec.exec, NesDebugView(self), event, at) {
             let (addr, value) = event.operand().unwrap_or_default();
             let kind = if matches!(
@@ -639,7 +644,7 @@ fn ppu_capture<'a>(
             cycle,
             render: true,
             palette_port: None,
-            journal: RefCell::new(journal),
+            journal,
         },
     )
 }
@@ -654,7 +659,7 @@ struct PpuBusCapture<'a> {
     cycle: u64,
     render: bool,
     palette_port: Option<u16>,
-    journal: RefCell<&'a mut Vec<NesDebugEvent>>,
+    journal: &'a mut Vec<NesDebugEvent>,
 }
 
 impl PpuBusCapture<'_> {
@@ -666,8 +671,8 @@ impl PpuBusCapture<'_> {
         }
     }
 
-    fn storage(&self, space: NesMemory, offset: usize, value: u8, write: bool) {
-        self.journal.borrow_mut().push(NesDebugEvent::Storage {
+    fn storage(&mut self, space: NesMemory, offset: usize, value: u8, write: bool) {
+        self.journal.push(NesDebugEvent::Storage {
             space,
             offset,
             value,
@@ -706,7 +711,7 @@ impl PpuBus for PpuBusCapture<'_> {
             (None, Some((was_high, low_edges, ready))) => (high && !was_high && ready, low_edges),
             (None, None) => (false, 0),
         };
-        self.journal.get_mut().push(NesDebugEvent::PpuAddr {
+        self.journal.push(NesDebugEvent::PpuAddr {
             address: addr14,
             render: self.render,
             irq_clocked,
@@ -721,7 +726,7 @@ impl PpuBus for PpuBusCapture<'_> {
             .try_into()
             .expect("CIRAM window fits its backing block");
         let value = self.board.read_ppu(address, window, self.cycle);
-        self.journal.get_mut().push(NesDebugEvent::Ppu {
+        self.journal.push(NesDebugEvent::Ppu {
             address,
             value,
             write: false,
@@ -742,7 +747,7 @@ impl PpuBus for PpuBusCapture<'_> {
             let written = self.ciram.write(start, &window);
             debug_assert!(written);
         }
-        self.journal.get_mut().push(NesDebugEvent::Ppu {
+        self.journal.push(NesDebugEvent::Ppu {
             address,
             value,
             write: true,
@@ -751,6 +756,10 @@ impl PpuBus for PpuBusCapture<'_> {
     }
 
     fn read_oam(&self, index: u8) -> u8 {
+        self.oam.get(usize::from(index)).unwrap_or(0)
+    }
+
+    fn read_oam_mut(&mut self, index: u8) -> u8 {
         let offset = usize::from(index);
         let value = self.oam.get(offset).unwrap_or(0);
         self.storage(NesMemory::Oam, offset, value, false);
@@ -765,6 +774,10 @@ impl PpuBus for PpuBusCapture<'_> {
     }
 
     fn read_palette(&self, index: usize) -> u8 {
+        self.palette.get(index & 0x1f).unwrap_or(0) & 0x3f
+    }
+
+    fn read_palette_mut(&mut self, index: usize) -> u8 {
         let offset = index & 0x1f;
         let value = self.palette.get(offset).unwrap_or(0) & 0x3f;
         self.storage(NesMemory::Palette, offset, value, false);
@@ -777,7 +790,7 @@ impl PpuBus for PpuBusCapture<'_> {
         let written = self.palette.set(offset, value);
         debug_assert!(written);
         if let Some(address) = self.palette_port {
-            self.journal.get_mut().push(NesDebugEvent::Ppu {
+            self.journal.push(NesDebugEvent::Ppu {
                 address,
                 value,
                 write: true,

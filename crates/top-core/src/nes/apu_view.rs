@@ -572,7 +572,7 @@ impl NesExpansionAudioSample {
                 pulse2,
                 saw,
             } => i16::from(pulse1 + pulse2 + saw).saturating_mul(VRC6_STEP_Q15),
-            Self::Fds { sample } => sample,
+            Self::Fds { sample } | Self::Raw(sample) => sample,
             Self::Vrc7 { channels, disabled } => {
                 if disabled {
                     0
@@ -589,7 +589,6 @@ impl NesExpansionAudioSample {
                 pulse2,
                 pcm,
             } => mix_mmc5_audio(pulse1, pulse2, pcm),
-            Self::Raw(sample) => sample,
         }
     }
 }

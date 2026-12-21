@@ -42,8 +42,8 @@ fn image(
     rom[..4].copy_from_slice(b"NES\x1a");
     rom[4] = u8::try_from(prg_banks_8k / 2).unwrap();
     rom[5] = u8::try_from(chr_banks_1k / 8).unwrap();
-    rom[6] = ((85 & 0x0f) << 4) | (u8::from(battery) << 1);
-    rom[7] = (85 & 0xf0) | 0x08;
+    rom[6] = ((0x55 & 0x0f) << 4) | (u8::from(battery) << 1);
+    rom[7] = (0x55 & 0xf0) | 0x08;
     rom[8] = submapper << 4;
     rom[10] = prg_mem_byte;
     rom[11] = if chr_banks_1k == 0 { 7 } else { 0 };
@@ -670,6 +670,57 @@ impl Put for Bytes {
     }
 }
 
+fn invalid_vrc7_cart_cases(
+    valid_cart: &NesCartState,
+    valid_sound_disable: bool,
+) -> [NesCartState; 6] {
+    let mut wrong_board = NesCartState::cold_nrom();
+    wrong_board.kind = 1;
+    let mut bad_prg = *valid_cart;
+    bad_prg.vrc7.prg_banks[0] = 0x40;
+    let mut bad_irq_ctrl = *valid_cart;
+    bad_irq_ctrl.vrc7.irq_control = 8;
+    let mut bad_prescaler = *valid_cart;
+    bad_prescaler.vrc7.irq_prescaler = 342;
+    let mut bad_pending = *valid_cart;
+    bad_pending.vrc7.irq_control = 0;
+    bad_pending.vrc7.irq_pending = true;
+    let mut mismatched_mute = *valid_cart;
+    mismatched_mute.vrc7.sound_disable = !valid_sound_disable;
+    [
+        wrong_board,
+        bad_prg,
+        bad_irq_ctrl,
+        bad_prescaler,
+        bad_pending,
+        mismatched_mute,
+    ]
+}
+
+fn invalid_vrc7_nvrc_cases(valid_nvrc: &Vrc7AudioState) -> [Vrc7AudioState; 6] {
+    let mut bad_rem = *valid_nvrc;
+    bad_rem.phase_rem = 1; // >= Q_step (1) on NTSC
+    let mut bad_ratio = *valid_nvrc;
+    bad_ratio.floor_tick += 1;
+    let mut bad_busy_max = *valid_nvrc;
+    bad_busy_max.write_busy_clocks = 88;
+    let mut bad_busy_align = *valid_nvrc;
+    bad_busy_align.write_busy_clocks = 5;
+    let mut bad_stem = *valid_nvrc;
+    bad_stem.held_stem = 24_577;
+    let mut bad_muted_stem = *valid_nvrc;
+    bad_muted_stem.sound_disable = true;
+    bad_muted_stem.held_stem = 16;
+    [
+        bad_rem,
+        bad_ratio,
+        bad_busy_max,
+        bad_busy_align,
+        bad_stem,
+        bad_muted_stem,
+    ]
+}
+
 #[test]
 fn invalid_vrc7_nesc_and_nvrc_scalars_are_rejected_atomically() {
     let rom = audio_irq_rom(2);
@@ -708,32 +759,11 @@ fn invalid_vrc7_nesc_and_nvrc_scalars_are_rejected_atomically() {
     let valid_nvrc = source.machine.sys.vrc7_audio.as_ref().unwrap().save_state();
     assert_eq!(valid_cart.kind, 10);
 
-    let mut wrong_board = NesCartState::cold_nrom();
-    wrong_board.kind = 1;
-    let mut bad_prg = valid_cart;
-    bad_prg.vrc7.prg_banks[0] = 0x40;
-    let mut bad_irq_ctrl = valid_cart;
-    bad_irq_ctrl.vrc7.irq_control = 8;
-    let mut bad_prescaler = valid_cart;
-    bad_prescaler.vrc7.irq_prescaler = 342;
-    let mut bad_pending = valid_cart;
-    bad_pending.vrc7.irq_control = 0;
-    bad_pending.vrc7.irq_pending = true;
-    let mut mismatched_mute = valid_cart;
-    mismatched_mute.vrc7.sound_disable = !valid_nvrc.sound_disable;
-
     let mut target = System::<Nes>::nes_power_on_ines(config, &rom, INSTANCE).unwrap();
     let before = state_digest(&mut target);
 
     // 1. Tamper NESC (Vrc7State) in both File and Positional.
-    for bad in [
-        wrong_board,
-        bad_prg,
-        bad_irq_ctrl,
-        bad_prescaler,
-        bad_pending,
-        mismatched_mute,
-    ] {
+    for bad in invalid_vrc7_cart_cases(&valid_cart, valid_nvrc.sound_disable) {
         let mut bad_file = portable.clone();
         let mut raw = Bytes(Vec::new());
         bad.put_file(&mut raw);
@@ -758,28 +788,7 @@ fn invalid_vrc7_nesc_and_nvrc_scalars_are_rejected_atomically() {
     }
 
     // 2. Tamper NVRC (Vrc7AudioState) in both File and Positional.
-    let mut bad_rem = valid_nvrc;
-    bad_rem.phase_rem = 1; // >= Q_step (1) on NTSC
-    let mut bad_ratio = valid_nvrc;
-    bad_ratio.floor_tick += 1;
-    let mut bad_busy_max = valid_nvrc;
-    bad_busy_max.write_busy_clocks = 88;
-    let mut bad_busy_align = valid_nvrc;
-    bad_busy_align.write_busy_clocks = 5;
-    let mut bad_stem = valid_nvrc;
-    bad_stem.held_stem = 24_577;
-    let mut bad_muted_stem = valid_nvrc;
-    bad_muted_stem.sound_disable = true;
-    bad_muted_stem.held_stem = 16;
-
-    for bad in [
-        bad_rem,
-        bad_ratio,
-        bad_busy_max,
-        bad_busy_align,
-        bad_stem,
-        bad_muted_stem,
-    ] {
+    for bad in invalid_vrc7_nvrc_cases(&valid_nvrc) {
         let mut bad_file = portable.clone();
         let mut raw = Bytes(Vec::new());
         bad.put_file(&mut raw);

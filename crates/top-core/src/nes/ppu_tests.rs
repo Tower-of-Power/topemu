@@ -122,7 +122,8 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     assert_eq!(ev0.lines, 242); // Lines 0..=241 up to dot 1
 
     // Run one more frame to clear warm-up at (261, 0) and reach the next VBlank cut.
-    let _ = capture_one_frame(&mut sys, 1);
+    // Entering ev2, frame_count is now 1 (odd).
+    let (_, _, cut1) = capture_one_frame(&mut sys, 1);
     assert!(!sys.machine.sys.ppu.state.in_warm_up());
 
     // Populate nametable 0 with tile 1, palette entries, and sprite 0 at (x=16, y=10).
@@ -141,9 +142,11 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     sys.machine.sys.ppu.state.ctrl = 0x08;
     sys.machine.sys.ppu.state.mask = 0x1e;
 
-    // Frame 2 (even -> odd transition): full rendering frame from (241, 1) to next (241, 1).
+    // Frame 2 (odd rendering frame): NTSC skips pre-render dot (261, 340) -> 89,341 dots!
     let (ev2, codes2, cut2) = capture_one_frame(&mut sys, 2);
-    assert_eq!(ev2.dots, 89_342);
+    assert_eq!(ev2.dots, 89_341);
+    assert!(ev2.metadata.short_frame);
+    assert_eq!(cut2.edge - cut1.edge, NesTimebase::NTSC_SHORT_FRAME_TICKS);
     assert!(
         sys.machine.sys.ppu.state.sprite0_hit(),
         "rendering frame must latch sprite-0 hit where sprite 0 overlaps BG tile 1"
@@ -167,14 +170,14 @@ fn system_nes_renders_bg_sprite0_hit_and_emits_canonical_nesv_v1() {
     );
     assert!(codes2.iter().any(|&c| (c.0 & PixelCode::SOURCE_BLANK) != 0));
 
-    // Frame 3 (odd rendering frame): NTSC skips pre-render dot (261, 340) -> 89,341 dots!
+    // Frame 3 (even rendering frame): full 89,342-dot frame from (241, 1) to next (241, 1).
     let (ev3, _, cut3) = capture_one_frame(&mut sys, 3);
-    assert_eq!(ev3.dots, 89_341);
-    assert!(ev3.metadata.short_frame);
-    assert_eq!(cut3.edge - cut2.edge, NesTimebase::NTSC_SHORT_FRAME_TICKS);
-    // Verify carrier phase origin advanced by +4 across the full frame (ev2 -> ev3).
+    assert_eq!(ev3.dots, 89_342);
+    assert!(!ev3.metadata.short_frame);
+    assert_eq!(cut3.edge - cut2.edge, NesTimebase::NTSC_FULL_FRAME_TICKS);
+    // Verify carrier phase origin advanced by +8 across the short frame (89,341 * 8 ≡ 8 mod 12).
     assert_eq!(
-        (ev2.metadata.phase_origin_mod12 + 4) % 12,
+        (ev2.metadata.phase_origin_mod12 + 8) % 12,
         ev3.metadata.phase_origin_mod12
     );
     let (phase_reconstructed, _) = carrier_phase_at_dot(ev3.metadata, 1, 0, 0);
@@ -219,6 +222,9 @@ impl NesBoardTrait for RecordingBoard {
 #[test]
 fn board_visible_rendering_fetch_stream_reaches_nes_board_seam() {
     let mut ppu = PpuRegs::cold(Mirroring::Vertical);
+    for s in 0..64usize {
+        assert!(ppu.oam.set(s * 4, 0xff));
+    }
     ppu.state.flags = 0;
     ppu.state.ctrl = 0x08; // BG $0000, Sprites $1000
     ppu.state.mask = 0x1e; // Rendering enabled

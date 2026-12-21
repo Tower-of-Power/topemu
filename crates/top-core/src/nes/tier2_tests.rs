@@ -94,7 +94,7 @@ fn round_trip_and_refuse_corruption(source: &mut System<Nes>, rom: &[u8]) {
         .position(|bytes| bytes == b"NESC\x03\x00\x00\x00\x01")
         .unwrap();
     let end = frame + 23 + NesCartState::FILE_LEN;
-    image[end - Tier2State::FILE_LEN] = 0xff;
+    image[end - Tier2State::FILE_LEN + 7] = 0xff;
     let checksum = xxh64(0, &image[frame..end]);
     image[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
     assert_eq!(
