@@ -681,11 +681,11 @@ fn the_shipped_catalogue_lists_every_set_and_supports_none_unreviewed() {
     let catalogue = top_content::neogeo::recipe::builtin().unwrap();
     let inventory = top_content::neogeo::inventory::builtin().unwrap();
     let importer = Importer::new(catalogue).with_inventory(inventory);
-    // The synthetic archive has none of kof98a's bytes: the name still selects
-    // the recipe, and the recipe is listed-only, so nothing is guessed or run.
+    // The name selects the listed-only cthd2003 bootleg recipe (#972) even with
+    // synthetic archive contents.
     let archive = MemoryStore::new().with("x.bin", &pattern(1, 8));
     let error = importer
-        .import_set(None, &Collection::new("kof98a.zip", &archive))
+        .import_set(None, &Collection::new("cthd2003.zip", &archive))
         .unwrap_err();
     assert_eq!(unsupported(error), Unsupported::ListedOnly);
 }
