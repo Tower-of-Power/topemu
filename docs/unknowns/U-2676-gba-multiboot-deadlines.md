@@ -18,6 +18,10 @@ Capture exchanges with a real parent and one to three children, then inject one 
 
 ## Current implementation choice
 
-Use the documented protocol and the explicit open-image timeout.
+Use the documented protocol and the explicit open-image timeout. The open
+receiver alternates between Normal32 and Multiplayer until it reads a probe,
+because the way a stock receiver picks the mode is not recorded. The JOY Bus
+upload protocol before entry `020000E0` is not specified, so the open image has
+no JOY Bus boot.
 
 See the [firmware header](../../crates/top-core/src/gba/firmware.rs), [SIO header](../../crates/top-core/src/gba/sio.rs) and [open BIOS specification](../../firmware/gba-openbios/README.md) for cited behavior.

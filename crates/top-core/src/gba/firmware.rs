@@ -8,7 +8,7 @@
 //! | AGB (original) | ARM7TDMI, 16,777,216 Hz, 16 KiB BIOS, EXT link port | DMG/CGB cartridge switch and dual-voltage slot |
 //! | AGS (SP) | Same GBA firmware ABI and link protocol | DMG/CGB switch retained, front-lit AGS-001 or backlit AGS-101 panel |
 //! | OXY (Micro) | GBA ABI, Micro link connector with adapter for GBA cables | No DMG/CGB slot switch, 256 KiB WRAM fails at the faster WRAM setting |
-//! | GBP (DOL-017 Game Boy Player) | GBA execution and native link port | DMG/CGB compatible slot, GameCube startup disc and host handle presentation/control |
+//! | GBP (DOL-017 Game Boy Player) | GBA execution and native link port | DMG/CGB compatible slot, `GameCube` startup disc and host handle presentation/control |
 //!
 //! ## Overview
 //!
@@ -46,7 +46,7 @@
 //!    take the debug path, so a branch to zero and power cycling differ.
 //! 2. **Direct entry** (system stacks consensus, transient phase single-source,
 //!    NanoBoyAdvance \[2]\[3]). Start at ARM instruction 08000000 with
-//!    SP_sys/user=03007F00, SP_irq=03007FA0 and SP_svc=03007FE0. Set POSTFLG=1
+//!    `SP_sys/user=03007F00`, `SP_irq=03007FA0` and `SP_svc=03007FE0`. Set POSTFLG=1
 //!    as at stock handoff, and keep WAITCNT=0 (4/2 WS0 waits, no prefetch),
 //!    IRQ sources and DMA/timers disabled, DISPSTAT IRQ enables clear and
 //!    SOUNDBIAS=0200. Use the normal reset display/event phase until an

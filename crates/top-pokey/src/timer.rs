@@ -1,0 +1,153 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Divider visits, three-clock borrow pipelines and delayed reload strobes.
+
+use top_state::pod_struct;
+
+use crate::audio::Audio;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Timers {
+    pub(crate) audf: [u8; 4],
+    counters: [u8; 4],
+    borrow: [u8; 4],
+    reload: [u8; 4],
+    paired_low_reload: [u8; 2],
+    prescale: [u8; 2],
+    stimer_delay: u8,
+    stimer_reload: Option<[u8; 4]>,
+    resync: u8,
+}
+
+pod_struct!(Timers {
+    1 => audf: [u8; 4],
+    2 => counters: [u8; 4],
+    3 => borrow: [u8; 4],
+    4 => reload: [u8; 4],
+    5 => prescale: [u8; 2],
+    6 => stimer_delay: u8,
+    7 => stimer_reload: Option<[u8; 4]>,
+    8 => resync: u8,
+    9 => paired_low_reload: [u8; 2],
+});
+
+impl Timers {
+    pub(crate) const fn strobe(&mut self) {
+        self.stimer_delay = 3;
+    }
+
+    pub(crate) const fn schedule_resync(&mut self) {
+        self.resync |= 2;
+    }
+
+    pub(crate) const fn restart_prescalers(&mut self) {
+        self.prescale = [22, 81];
+    }
+
+    pub(crate) const fn before_pot_tap(&self, init: bool) -> bool {
+        !init && self.prescale[1] == 1
+    }
+
+    pub(crate) fn hold_serial_pair(&mut self) {
+        self.counters[2..].copy_from_slice(&self.audf[2..]);
+    }
+
+    pub(crate) fn prescalers(&mut self, init: bool) -> [bool; 2] {
+        if init {
+            return [false; 2];
+        }
+        core::array::from_fn(|i| {
+            self.prescale[i] = self.prescale[i].saturating_sub(1);
+            if self.prescale[i] == 0 {
+                self.prescale[i] = [28, 114][i];
+                true
+            } else {
+                false
+            }
+        })
+    }
+
+    pub(crate) fn clock(
+        &mut self,
+        audctl: u8,
+        taps: [bool; 2],
+        hold_serial: bool,
+        audio: &mut Audio,
+    ) -> [bool; 4] {
+        let stimer = self.stimer_reload.take();
+        if self.stimer_delay != 0 {
+            self.stimer_delay -= 1;
+            if self.stimer_delay == 0 {
+                self.stimer_reload = Some(self.audf);
+            }
+        }
+        let resync = self.resync & 1 != 0;
+        self.resync >>= 1;
+        if let Some(bytes) = stimer {
+            self.counters = bytes;
+            self.borrow = [0; 4];
+            audio.preset();
+            return [false; 4];
+        }
+
+        let slow = taps[usize::from(audctl & 1)];
+        let mut pulses = [false; 4];
+        for pair in 0..2 {
+            let low = pair * 2;
+            let high = low + 1;
+            if pair == 0 && resync {
+                self.counters[..2].copy_from_slice(&self.audf[..2]);
+                self.borrow[..2].fill(0);
+                continue;
+            }
+
+            let held = pair == 1 && hold_serial;
+            let linked = audctl & (0x10 >> pair) != 0;
+            let fast = audctl & (0x40 >> pair) != 0;
+            pulses[low] = self.clock_byte(low, !held && (fast || slow), linked);
+            let high_visit = if linked { pulses[low] } else { slow };
+            pulses[high] = self.clock_byte(high, !held && high_visit, false);
+            if linked && pulses[high] {
+                self.counters[low] = self.paired_low_reload[pair];
+                self.borrow[low] = 0;
+            }
+            if held {
+                self.hold_serial_pair();
+            }
+        }
+        pulses
+    }
+
+    fn clock_byte(&mut self, channel: usize, visit: bool, free_run: bool) -> bool {
+        let pending = self.borrow[channel];
+        if pending != 0 {
+            self.borrow[channel] -= 1;
+            if pending == 2 {
+                self.reload[channel] = self.audf[channel];
+                // A high borrow can become linked after its reload deadline.
+                // Keep its low-byte snapshot available in either mode.
+                if channel & 1 != 0 {
+                    self.paired_low_reload[channel / 2] = self.audf[channel - 1];
+                }
+            }
+            if pending == 1 && !free_run {
+                self.counters[channel] = self.reload[channel];
+            }
+        }
+        if visit && (pending == 0 || free_run) {
+            let (count, underflow) = self.counters[channel].overflowing_sub(1);
+            self.counters[channel] = count;
+            if underflow {
+                self.borrow[channel] = 3;
+            }
+        }
+        pending == 1
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.borrow.iter().all(|&b| b <= 3)
+            && self.prescale[0] <= 28
+            && self.prescale[1] <= 114
+            && self.stimer_delay <= 3
+            && self.resync <= 3
+    }
+}

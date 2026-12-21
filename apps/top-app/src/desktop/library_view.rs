@@ -40,6 +40,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
+        Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
         _ if game.pbc => top_content::PBC_LABEL,
         // The full names do not fit the list's chip; the sidebar keeps them.
@@ -243,7 +244,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Fds), false) => System::Fds,
         (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
-        (None, false) => System::Unidentified,
+        (None | Some(Family::GameBoyAdvance), false) => System::Unidentified,
     }
 }
 
@@ -369,7 +370,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         Some(ListedDisc::Tdo) => System::Tdo,
-                        Some(ListedDisc::Ambiguous | ListedDisc::PceCd) => System::Unidentified,
+                        Some(ListedDisc::Ambiguous | ListedDisc::PceCd | ListedDisc::JaguarCd) => {
+                            System::Unidentified
+                        }
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -518,17 +521,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .name("library game settings".into())
             .spawn(move || {
                 let settings = match disc {
-                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd | ListedDisc::PceCd) => {
-                        crate::launch::stage_game_traced(
-                            &config,
-                            &folders,
-                            &source,
-                            None,
-                            &crate::load_trace::Trace::default(),
-                        )
-                        .map(|staged| (staged.key, staged.source))
-                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
-                    }
+                    Some(
+                        ListedDisc::MegaCd
+                        | ListedDisc::X32Cd
+                        | ListedDisc::PceCd
+                        | ListedDisc::JaguarCd,
+                    ) => crate::launch::stage_game_traced(
+                        &config,
+                        &folders,
+                        &source,
+                        None,
+                        &crate::load_trace::Trace::default(),
+                    )
+                    .map(|staged| (staged.key, staged.source))
+                    .map_err(|refusal| io::Error::other(refusal.problem.summary)),
                     Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
