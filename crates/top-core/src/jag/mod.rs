@@ -267,14 +267,13 @@ mod device;
 mod firmware;
 mod gpu;
 mod jerry;
-pub use machine::EPOCH as BEHAVIOUR_EPOCH;
 mod machine;
 mod op;
 mod state;
 mod tom;
 
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
-pub use machine::{Jag, JagBootError, JagMachine};
+pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
 

@@ -569,6 +569,13 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
             (4, [4660, -4660])
         ]
     );
+    // AUD1 of the authored NTSC vector above. Derive the mixed box from
+    // the two clock periods; the other four boxes hold a constant level.
+    let pairs: Vec<_> = expected.0.iter().map(|&(_, pair)| pair).collect();
+    assert_eq!(
+        top_bus::av::audio_digest(0, &pairs),
+        Some(0x345c_9359_c764_1794)
+    );
     assert!(exact.obs.0.iter().any(|&(master, event)| master == DSP
         && matches!(
             event,
