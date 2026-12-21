@@ -1304,7 +1304,7 @@ fn init_cgb_handover(
         board,
         ppu,
         GbTimerState::handover(div_counter),
-        GbJoypadState::handover(),
+        GbJoypadState::handover_cgb(),
         serial,
         GbDmaState::cold(profile),
     )
@@ -1394,10 +1394,10 @@ fn cgb_compat_handover(profile: GbProfile, rom: &[u8], ppu: &mut GbPpu) -> (Regi
         sp: 0xfffe,
         pc: 0x0100,
     };
-    let div = if matches!(profile, GbProfile::Cgb0) {
-        0x2800
-    } else {
-        0x2600
+    let div = match profile {
+        GbProfile::Cgb0 => 0x2884,
+        GbProfile::Agb => 0x267c,
+        _ => 0x2678,
     };
     (regs, div)
 }
@@ -1663,6 +1663,28 @@ impl Machine {
         }
     }
 
+    pub(super) const fn arbitration_strobe_at(&self, at: u64) -> ArbitrationStrobe {
+        let mode = self.ppu.physical_mode_at(at);
+        ArbitrationStrobe {
+            profile: self.profile(),
+            double_speed: self.board.double_speed,
+            ppu_mode: mode,
+            ppu_vram_read_open: self.ppu.vram_read_open_at(at),
+            ppu_vram_write_open: self.ppu.vram_write_open_at(at),
+            ppu_oam_read_open: self.ppu.oam_read_open_at(at),
+            ppu_oam_write_open: self.ppu.oam_write_open_at(at),
+            ppu_oam_row: self.ppu.oam_scan_row_at(at),
+            oam_dma_transferring: self.dma.transferring,
+            oam_dma_warmup_oam_write_blocked: self.dma.warmup_oam_write_blocked(),
+            oam_dma_source_bus_addr: self.dma.last_driven_source,
+            oam_dma_next_source: self.dma.next_source,
+            vram_dma_holding_cpu: self.dma.vram.holding_cpu(),
+            vram_dma_source_addr: self.dma.vram.src,
+            ppu_fetching_vram: self.ppu.lcd_enabled() && mode == 3,
+            ppu_fetching_oam: self.ppu.lcd_enabled() && matches!(mode, 2 | 3),
+        }
+    }
+
     pub(super) const fn arbitration_strobe(&self) -> ArbitrationStrobe {
         let mode = self.ppu.physical_mode();
         ArbitrationStrobe {
@@ -1796,6 +1818,11 @@ impl Machine {
             if !effect_taken {
                 if let Some(eff) = timing.effect {
                     next = next.min(eff);
+                } else if !self.timer.stopped {
+                    let internal_at = timing.start.saturating_add(self.board.cpu_t_ticks() * 3);
+                    if internal_at >= self.board.next_div_tick_at {
+                        next = next.min(internal_at);
+                    }
                 }
             }
             next = next.min(timing.end);
@@ -1901,42 +1928,33 @@ impl Machine {
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
             self.check_stop_wake(at);
 
-            // Step 1: Physical gates, PPU dot, joypad settling.
+            // Step 1 (M-cycle boundary at `at`): complete M-cycle ending at `at`
+            // (sampling IRQ lines raised during `[start, end)`) and grant the next M-cycle.
+            self.step_cpu_boundary_and_grant::<X, DEBUG>(exec, at, observer.as_deref_mut());
+
+            // Step 2: Physical gates, PPU dot, joypad settling, and PPU IRQ publication.
             self.step_devices_phase1::<O, DEBUG>(at, output, observer.as_deref_mut());
+            self.flush_ppu_irqs::<DEBUG>(at, observer.as_deref_mut());
 
-            // Step 2: Granted CPU strobe if due at `at`.
+            // Step 3: Granted CPU strobe if due at `at` (T3), followed by immediate PPU IRQ flush.
+            let reload_before = self.timer.reload_phase;
             self.step_cpu_strobe::<X, O, DEBUG>(exec, at, output, observer.as_deref_mut());
+            self.flush_ppu_irqs::<DEBUG>(at, observer.as_deref_mut());
 
-            // Step 3: PPU compare, STAT OR-gate and VBlank IRQ publication.
-            let pre_stat = if DEBUG {
-                self.sample_stat_pre(observer.as_deref())
-            } else {
-                None
-            };
-            let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
-            if vblank_irq {
-                self.board.if_reg |= 0x01;
-            }
-            if stat_irq {
-                self.board.if_reg |= 0x02;
-            }
-            if DEBUG && let (Some(pre), Some(obs)) = (pre_stat, observer.as_deref_mut()) {
-                let fallback_pc = self.banked_address(self.cpu.registers().pc);
-                obs.on_frame_stat_flush(at, pre, &self.ppu, vblank_irq, stat_irq, fallback_pc);
-            }
-
-            // Step 4–6: Divider / TIMA, DIV-APU seam, and Serial divider shift.
+            // Step 4: Divider / TIMA, DIV-APU seam, and Serial divider shift for T-cycle `at`.
             if !self.timer.stopped && self.board.next_div_tick_at == at {
+                let skip_reload = matches!(reload_before, ReloadPhase::Idle)
+                    && matches!(self.timer.reload_phase, ReloadPhase::Pending);
                 let tap_before = self.apu_div_level();
-                let edges = self.timer.tick_t_cycle(self.board.double_speed);
+                let edges = self
+                    .timer
+                    .tick_t_cycle_after_strobe(self.board.double_speed, skip_reload);
                 self.apply_divider_edges(edges, tap_before);
                 self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
             }
 
-            // Step 7: CPU boundary — sample IRQ & commit M-cycle after device steps 1–6
-            // (ADR-0025 §3.2 step 7), release ended DMA slot, handle mid-cycle HALT sample,
-            // and grant the next M-cycle (initiating its DMA byte copy if active).
-            self.step_cpu_boundary_and_grant::<X, DEBUG>(exec, at, observer.as_deref_mut());
+            // Step 5: Mid-cycle HALT sample on DMG/MGB after device and strobe steps at `at`.
+            self.step_halt_sample(at);
             if O::EMBEDDED {
                 output.stems(at, self.apu.current_stems([0; 2]));
             }
@@ -2174,13 +2192,31 @@ impl Machine {
         }
     }
 
-    fn step_cpu_boundary_and_grant<X: Exec, const DEBUG: bool>(
+    fn flush_ppu_irqs<const DEBUG: bool>(
         &mut self,
-        exec: &mut Execution<'_, X>,
         at: u64,
-        mut observer: Option<&mut GbSharedObserver>,
+        observer: Option<&mut GbSharedObserver>,
     ) {
-        // Mid-cycle HALT sample on DMG/MGB after device steps 1–6 (ADR-0025 §3.2 step 7).
+        let pre_stat = if DEBUG {
+            self.sample_stat_pre(observer.as_deref())
+        } else {
+            None
+        };
+        let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
+        if vblank_irq {
+            self.board.if_reg |= 0x01;
+        }
+        if stat_irq {
+            self.board.if_reg |= 0x02;
+        }
+        if DEBUG && let (Some(pre), Some(obs)) = (pre_stat, observer) {
+            let fallback_pc = self.banked_address(self.cpu.registers().pc);
+            obs.on_frame_stat_flush(at, pre, &self.ppu, vblank_irq, stat_irq, fallback_pc);
+        }
+    }
+
+    fn step_halt_sample(&mut self, at: u64) {
+        // Mid-cycle HALT sample on DMG/MGB after device and strobe steps at `at`.
         if matches!(self.cpu.dormant(), Some(Dormant::Halted)) && self.board.halt_sample_at == at {
             let _ = self.cpu.sample_dormant(self.cpu_inputs());
             self.board.halt_sample_at = u64::MAX;
@@ -2188,8 +2224,15 @@ impl Machine {
                 self.check_hdma_halt_wake();
             }
         }
+    }
 
-        // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated by steps 0–6.
+    fn step_cpu_boundary_and_grant<X: Exec, const DEBUG: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        mut observer: Option<&mut GbSharedObserver>,
+    ) {
+        // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated during `[start, end)`.
         let mut completed_at = None;
         if let Some((timing, _)) = self.cpu.granted() {
             if timing.end != at {
@@ -2379,17 +2422,6 @@ impl Machine {
         {
             obs.on_frame_oam_dma_byte();
         }
-        if proposal.kind == Kind::Internal {
-            let strobe = self.arbitration_strobe();
-            let faults = if DEBUG {
-                observer
-                    .as_deref_mut()
-                    .and_then(GbSharedObserver::fault_probe)
-            } else {
-                None
-            };
-            self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
-        }
 
         if DEBUG
             && at_insn_start
@@ -2474,10 +2506,12 @@ impl Machine {
                         let resume_at = at.saturating_add(pause);
                         self.board.speed_switch_until = resume_at;
                         self.board.cpu_next_at = resume_at;
-                        self.board.next_div_tick_at = resume_at;
+                        self.board.next_div_tick_at =
+                            resume_at.saturating_sub(self.board.cpu_t_ticks());
                     } else {
                         self.board.speed_switch_until = 0;
-                        self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
+                        self.timer.div_counter = 1;
+                        self.board.next_div_tick_at = at;
                     }
                 }
             }
@@ -2546,7 +2580,7 @@ impl Machine {
                 None
             };
             let bus = BoardPpuBus {
-                strobe: self.arbitration_strobe(),
+                strobe: self.arbitration_strobe_at(at),
                 vram: self.vram.bytes(),
                 oam: self.oam.bytes(),
             };
@@ -2651,7 +2685,7 @@ impl Machine {
 
         let dst_addr = 0x8000 | (self.dma.vram.dst & 0x1fff);
         let bank = self.dma.vram.latched_vbk & 1;
-        if self.ppu.vram_write_open() {
+        if self.ppu.vram_write_open_at(at) {
             let off = self.vram_offset(bank, dst_addr);
             let written = self.vram.set(off, byte);
             debug_assert!(written, "VRAM DMA write in bounds");
@@ -2659,7 +2693,7 @@ impl Machine {
             let allow_write = self.board.double_speed
                 || matches!(self.profile(), GbProfile::CgbE | GbProfile::Agb);
             if allow_write {
-                let eff_addr = if self.ppu.physical_mode() == 3 {
+                let eff_addr = if self.ppu.physical_mode_at(at) == 3 {
                     0x8000 | ((dst_addr & self.ppu.mode3.last_pattern_addr) & 0x1fff)
                 } else {
                     dst_addr
@@ -2697,6 +2731,23 @@ impl Machine {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
         };
+        if timing.effect.is_none()
+            && at == timing.start.saturating_add(self.board.cpu_t_ticks() * 3)
+        {
+            let proposal = self.cpu.proposal().expect("granted proposal");
+            if proposal.kind == Kind::Internal {
+                let strobe = self.arbitration_strobe_at(at);
+                let faults = if DEBUG {
+                    observer
+                        .as_deref_mut()
+                        .and_then(GbSharedObserver::fault_probe)
+                } else {
+                    None
+                };
+                self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
+            }
+            return;
+        }
         if effect_taken || timing.effect != Some(at) {
             return;
         }
@@ -2793,6 +2844,14 @@ impl Machine {
             return;
         }
         for event in proposal.bus_events().into_iter().flatten() {
+            if event.kind == Kind::Internal
+                && matches!(
+                    self.ppu.oam_scan_edge_at(at),
+                    top_gb_ppu::OamScanEdge::Terminal
+                )
+            {
+                continue;
+            }
             let corr = oam_corruption(strobe, event);
             let (kind, row) = match corr {
                 OamCorruptionEvent::None => continue,
@@ -2805,7 +2864,7 @@ impl Machine {
             let mut buf = [0u8; OAM_LEN];
             buf.copy_from_slice(self.oam.bytes());
             self.ppu
-                .apply_oam_corruption(&mut buf, kind, event.addr, row);
+                .apply_oam_corruption_at(at, &mut buf, kind, event.addr, row);
             if buf != self.oam.bytes() {
                 let written = self.oam.write(0, &buf);
                 debug_assert!(written, "OAM corruption writeback in bounds");
@@ -2821,7 +2880,7 @@ impl Machine {
         output: &mut impl GbOutput,
         mut faults: Option<&mut fault_probe::FaultProbe>,
     ) -> (u8, CpuAccessDecision, ArbitrationStrobe) {
-        let strobe = self.arbitration_strobe();
+        let strobe = self.arbitration_strobe_at(at);
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
         if DEBUG && let Some(faults) = faults.as_deref_mut() {
             faults.arbitrate(&strobe, proposal, decision, at);
@@ -2999,7 +3058,7 @@ impl Machine {
                 let context = self.apu_bus_context(addr);
                 self.apu.read_gb_reg(context.address_bus_low, context)
             }
-            0xff00..=0xff0f | 0xff40..=0xff75 | 0xff78..=0xff7f => self.read_io(addr),
+            0xff00..=0xff0f | 0xff40..=0xff75 | 0xff78..=0xff7f => self.read_io_at(addr, at),
             0xff80..=0xfffe => self.hram.get(usize::from(addr - 0xff80)).unwrap_or(0xff),
             0xffff => self.board.ie_reg,
         }
@@ -3054,6 +3113,10 @@ impl Machine {
     }
 
     fn read_io(&self, addr: u16) -> u8 {
+        self.read_io_at(addr, self.ppu.next_dot_at)
+    }
+
+    fn read_io_at(&self, addr: u16, at: u64) -> u8 {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
         match addr {
@@ -3087,9 +3150,9 @@ impl Machine {
             0xff55 if native => self.dma.vram.read_ff55(),
             0xff56 => self.board.read_rp(self.profile(), native),
             0xff68 => self.ppu.read_bcps(),
-            0xff69 => self.ppu.read_bcpd(),
+            0xff69 => self.ppu.read_bcpd_at(at),
             0xff6a => self.ppu.read_ocps(),
-            0xff6b => self.ppu.read_ocpd(),
+            0xff6b => self.ppu.read_ocpd_at(at),
             0xff6c => self.ppu.read_opri(),
             0xff70 => self.board.read_svbk(self.profile(), native),
             0xff72 if color => self.board.ff72,
@@ -3137,10 +3200,14 @@ impl Machine {
                     self.serial.incoming_line = self.barcode.incoming_line();
                 }
             }
-            0xff04 => self.timer.stage_div_reset(),
+            0xff04 => {
+                let tap_before = self.apu_div_level();
+                let edges = self.timer.write_div(self.board.double_speed);
+                self.apply_divider_edges(edges, tap_before);
+            }
             0xff05 => self.timer.write_tima(value),
             0xff06 => self.timer.write_tma(value),
-            0xff07 => self.timer.stage_tac_write(value),
+            0xff07 => self.timer.write_tac(value),
             0xff0f => self.board.if_reg = value & 0x1f,
             0xff10..=0xff3f => {
                 let context = self.apu_bus_context(addr);
@@ -3198,9 +3265,9 @@ impl Machine {
             }
             0xff56 => self.board.write_rp(self.profile(), value),
             0xff68 => self.ppu.write_bcps(value),
-            0xff69 => self.ppu.write_bcpd(value),
+            0xff69 => self.ppu.write_bcpd_at(value, at),
             0xff6a => self.ppu.write_ocps(value),
-            0xff6b => self.ppu.write_ocpd(value),
+            0xff6b => self.ppu.write_ocpd_at(value, at),
             0xff6c => self.ppu.write_opri(value),
             0xff70 => self.board.write_svbk(self.profile(), native, value),
             0xff72 if color => self.board.ff72 = value,

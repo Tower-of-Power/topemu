@@ -1836,23 +1836,28 @@ pub(super) fn step_seat<X: Exec>(
     panel: &mut impl GbOutput,
 ) -> Option<bool> {
     board.check_stop_wake(at);
-    board.step_devices_phase1::<_, false>(at, panel, None);
     let initial = board.serial;
+    board.step_cpu_boundary_and_grant::<_, false>(exec, at, None);
+    let after_boundary = board.serial;
+    board.step_devices_phase1::<_, false>(at, panel, None);
+    board.flush_ppu_irqs::<false>(at, None);
+    let reload_before = board.timer.reload_phase;
     board.step_cpu_strobe::<_, _, false>(exec, at, panel, None);
-    let after_strobe = board.serial;
-
-    let (vblank, stat) = board.ppu.flush_irqs();
-    board.board.if_reg |= u8::from(vblank) | (u8::from(stat) << 1);
+    board.flush_ppu_irqs::<false>(at, None);
     if !board.timer.stopped && board.board.next_div_tick_at == at {
+        let skip_reload = matches!(reload_before, super::ReloadPhase::Idle)
+            && matches!(board.timer.reload_phase, super::ReloadPhase::Pending);
         let tap_before = board.apu_div_level();
-        let edges = board.timer.tick_t_cycle(board.board.double_speed);
+        let edges = board
+            .timer
+            .tick_t_cycle_after_strobe(board.board.double_speed, skip_reload);
         board.apply_divider_edges(edges, tap_before);
         board.board.next_div_tick_at = at.saturating_add(board.board.cpu_t_ticks());
     }
     let after_divider = board.serial;
-    board.step_cpu_boundary_and_grant::<_, false>(exec, at, None);
-    shifted(initial, after_strobe)
-        .or_else(|| shifted(after_strobe, after_divider))
+    board.step_halt_sample(at);
+    shifted(initial, after_boundary)
+        .or_else(|| shifted(after_boundary, after_divider))
         .or_else(|| shifted(after_divider, board.serial))
 }
 

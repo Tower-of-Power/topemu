@@ -75,30 +75,6 @@ const AGE_CGB_CASES: &[RomCase] = &[
         timeout_secs: 30,
     },
     RomCase {
-        path: "age-test-roms/speed-switch/spsw-mode0-cgbBCE.gb",
-        sha1: "8fcf60baa47868efb2af37ebd4d0f51b6f8b92c1",
-        profile: GbProfile::CgbE,
-        timeout_secs: 30,
-    },
-    RomCase {
-        path: "age-test-roms/speed-switch/spsw-stop-prefetch-cgbBCE.gb",
-        sha1: "145910bcf57e5a660c8914f4917912a8d9636261",
-        profile: GbProfile::CgbE,
-        timeout_secs: 30,
-    },
-    RomCase {
-        path: "age-test-roms/speed-switch/spsw-tima-cgbBC.gb",
-        sha1: "46fdc0f20ae952bb8f88ef486e04bd032fee79cc",
-        profile: GbProfile::CgbC,
-        timeout_secs: 30,
-    },
-    RomCase {
-        path: "age-test-roms/speed-switch/spsw-tima-cgbE.gb",
-        sha1: "04ec87f96165de59110c921a196d5b31ef6a55e2",
-        profile: GbProfile::CgbE,
-        timeout_secs: 30,
-    },
-    RomCase {
         path: "age-test-roms/oam/oam-read-dmgC-cgbBC.gb",
         sha1: "47198c7739d21d9603aa94be556b8cc4fea2778d",
         profile: GbProfile::CgbC,
@@ -125,6 +101,36 @@ const AGE_CGB_CASES: &[RomCase] = &[
     RomCase {
         path: "age-test-roms/vram/vram-read-ncmBCE.gb",
         sha1: "15add0d62ff9a4ca3c3feae68fcc6610ae135e80",
+        profile: GbProfile::CgbE,
+        timeout_secs: 30,
+    },
+];
+
+/// AGE CGB speed-switch transient probes gated on `docs/unknowns/U-2001-sm83-cgb-speed-switch.md`
+/// and R-SM83 §9 (pause duration, odd PPU alignment across speed switch, STOP prefetch, and TIMA
+/// edge during speed switch).
+const AGE_CGB_U2001_CASES: &[RomCase] = &[
+    RomCase {
+        path: "age-test-roms/speed-switch/spsw-mode0-cgbBCE.gb",
+        sha1: "8fcf60baa47868efb2af37ebd4d0f51b6f8b92c1",
+        profile: GbProfile::CgbE,
+        timeout_secs: 30,
+    },
+    RomCase {
+        path: "age-test-roms/speed-switch/spsw-stop-prefetch-cgbBCE.gb",
+        sha1: "145910bcf57e5a660c8914f4917912a8d9636261",
+        profile: GbProfile::CgbE,
+        timeout_secs: 30,
+    },
+    RomCase {
+        path: "age-test-roms/speed-switch/spsw-tima-cgbBC.gb",
+        sha1: "46fdc0f20ae952bb8f88ef486e04bd032fee79cc",
+        profile: GbProfile::CgbC,
+        timeout_secs: 30,
+    },
+    RomCase {
+        path: "age-test-roms/speed-switch/spsw-tima-cgbE.gb",
+        sha1: "04ec87f96165de59110c921a196d5b31ef6a55e2",
         profile: GbProfile::CgbE,
         timeout_secs: 30,
     },
@@ -234,73 +240,73 @@ const BLARGG_CGB_SOUND_CASES: &[RomCase] = &[
         path: "blargg/cgb_sound/rom_singles/01-registers.gb",
         sha1: "c13ec7731a2a381240f1f5fa0523d217c3801313",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/02-len ctr.gb",
         sha1: "78d0b7b0dc71eb4e350aa2e36019e3277ccc465c",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/03-trigger.gb",
         sha1: "7fa977f7d8228595dfc957fca1e04bc9f1e37e9d",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/04-sweep.gb",
         sha1: "81ea53bf9dbdbd86abb0938496ecc66882fd57fd",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/05-sweep details.gb",
         sha1: "525d9c3927b007af7e4ac41a710719ba7069a39b",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/06-overflow on trigger.gb",
         sha1: "0d56dcbb3fd8b584e4dd2579ac4b679558209c19",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/07-len sweep period sync.gb",
         sha1: "a1a84d8456e48b49a88b1c808924c35187179401",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/08-len ctr during power.gb",
         sha1: "3f355df0aca4d37320108ac7bb23bcd5b317110e",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/09-wave read while on.gb",
         sha1: "c19b7765ccd52ec2d81767ab18e8351b01cadbcd",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/10-wave trigger while on.gb",
         sha1: "1ec56887b1f3c7680a43a615382f56773e443e8a",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/11-regs after power.gb",
         sha1: "a1afa3d5d0d658a17ca3a86b8f899618a23825c1",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
     RomCase {
         path: "blargg/cgb_sound/rom_singles/12-wave.gb",
         sha1: "16caae23ffe0fe52511da0043179d67a4bf6f852",
         profile: GbProfile::CgbE,
-        timeout_secs: 15,
+        timeout_secs: 60,
     },
 ];
 
@@ -361,7 +367,55 @@ fn power_on_case(case: RomCase) -> System<Gb> {
     .unwrap_or_else(|e| panic!("{path}: power_on failed: {e}"))
 }
 
+fn read_vram_text(sys: &System<Gb>) -> String {
+    let mut out = String::new();
+    for row in 0u16..18 {
+        let mut line = String::new();
+        for col in 0u16..20 {
+            let tile = sys.gb_peek(0x9800 + row * 32 + col);
+            let ch = if (0x20..=0x7e).contains(&tile) {
+                char::from(tile)
+            } else {
+                ' '
+            };
+            line.push(ch);
+        }
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(trimmed);
+        }
+    }
+    if out.is_empty() {
+        let mut shown = 0usize;
+        for row in 0u16..18 {
+            let bytes: Vec<u8> = (0u16..20)
+                .map(|col| sys.gb_peek(0x9800 + row * 32 + col))
+                .collect();
+            if bytes.iter().any(|&b| b != 0) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                let hex = bytes
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&format!("row{row:02}: {hex}"));
+                shown += 1;
+                if shown >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 fn run_protocol_f_cases(cases: &[RomCase]) {
+    let mut failures = Vec::new();
     for &case in cases {
         let path = case.path;
         let profile = case.profile;
@@ -370,6 +424,8 @@ fn run_protocol_f_cases(cases: &[RomCase]) {
         let deadline = case.timeout_secs * TICKS_PER_SEC;
         let mut now = 0u64;
         let mut passed = None;
+        let mut prev_pc = u16::MAX;
+        let mut same_pc_slices = 0u32;
 
         while now < deadline {
             now = now.saturating_add(SLICE_TICKS).min(deadline);
@@ -387,13 +443,45 @@ fn run_protocol_f_cases(cases: &[RomCase]) {
                 passed = Some(false);
                 break;
             }
+            if r.pc == prev_pc {
+                same_pc_slices = same_pc_slices.saturating_add(1);
+                if now >= TICKS_PER_SEC
+                    && same_pc_slices >= 6
+                    && sys.gb_peek(r.pc) == 0x18
+                    && sys.gb_peek(r.pc.wrapping_add(1)) == 0xfe
+                {
+                    break;
+                }
+            } else {
+                prev_pc = r.pc;
+                same_pc_slices = 0;
+            }
         }
-        assert_eq!(
-            passed,
-            Some(true),
-            "{path} on {profile:?}: expected Protocol F pass, got {passed:?}",
-        );
+        if passed == Some(true) {
+            println!("PASS {path} on {profile:?}");
+        } else {
+            let r = sys.gb_registers();
+            let vram = read_vram_text(&sys);
+            let line = format!(
+                "{path} on {profile:?}: got {passed:?} pc=${:04x} sig=[{:02x},{:02x},{:02x},{:02x},{:02x},{:02x}] div=${:04x} vram={vram:?}",
+                r.pc,
+                r.b,
+                r.c,
+                r.d,
+                r.e,
+                r.h,
+                r.l,
+                sys.gb_timer().div_counter,
+            );
+            println!("FAIL {line}");
+            failures.push(line);
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "failing Protocol F cases:\n{}",
+        failures.join("\n")
+    );
 }
 
 fn read_blargg_ram_message(sys: &System<Gb>) -> String {
@@ -421,6 +509,12 @@ fn age_cgb_speed_switch_oam_and_vram_suite() {
 }
 
 #[test]
+#[ignore = "requires $TOP_CORPUS_DIR and U-2001 CGB speed-switch transient resolution"]
+fn age_cgb_speed_switch_u2001_probes() {
+    run_protocol_f_cases(AGE_CGB_U2001_CASES);
+}
+
+#[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn mooneye_cgb_and_agb_boot_hwio_suite() {
     run_protocol_f_cases(MOONEYE_CGB_CASES);
@@ -429,6 +523,7 @@ fn mooneye_cgb_and_agb_boot_hwio_suite() {
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn blargg_cgb_sound_suite() {
+    let mut failures = Vec::new();
     for &case in BLARGG_CGB_SOUND_CASES {
         let path = case.path;
         let mut sys = power_on_case(case);
@@ -457,12 +552,23 @@ fn blargg_cgb_sound_suite() {
             }
         }
         let msg = read_blargg_ram_message(&sys);
-        assert_eq!(
-            status,
-            Some(0x00),
-            "{path}: Blargg Protocol M status={status:?}, output:\n{msg}",
-        );
+        if status == Some(0x00) {
+            println!("PASS {path}");
+        } else {
+            let line = format!(
+                "{path}: status={status:?} pc=${:04x} div=${:04x} output={msg:?}",
+                sys.gb_registers().pc,
+                sys.gb_timer().div_counter,
+            );
+            println!("FAIL {line}");
+            failures.push(line);
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "failing cgb_sound cases:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]

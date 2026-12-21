@@ -864,7 +864,7 @@ pub struct GbPpu {
     /// Physical scanline (`0..154`) of the next dot to execute.
     #[id(6)]
     pub line: u8,
-    /// Physical dot (`0..456`, or `0..449` on DMG first startup line) of the next dot.
+    /// Physical dot (`0..456`, or `0..448` on first startup line) of the next dot.
     #[id(7)]
     pub dot: u16,
     #[id(8)]
@@ -1090,42 +1090,71 @@ impl GbPpu {
         }
     }
 
-    /// Total dots on the current physical scanline (449 on DMG first startup line, 448 on CGB, 456 otherwise).
+    /// Total dots on the current physical scanline (448 on first startup line, 456 otherwise).
     #[must_use]
     pub const fn line_dots(&self) -> u16 {
         if self.line == 0 && self.first_line_after_enable() {
-            if self.model.has_dmg_startup_dot() {
-                449
-            } else {
-                448
-            }
+            448
         } else {
             456
+        }
+    }
+
+    /// Active physical `(line, dot)` executing at tick `at`.
+    ///
+    /// `step_dot` executes the scheduled dot and immediately advances `(line, dot)` and
+    /// `next_dot_at` to the next dot. Queries issued later on that same tick pass `at` so
+    /// they inspect the active dot rather than `dot + 1`.
+    #[must_use]
+    pub const fn active_pos_at(&self, at: u64) -> (u8, u16) {
+        if !self.lcd_enabled() || self.next_dot_at <= at {
+            return (self.line, self.dot);
+        }
+        if self.dot > 0 {
+            (self.line, self.dot - 1)
+        } else if self.line == 0 {
+            if self.first_line_after_enable() {
+                (0, 0)
+            } else {
+                (153, 455)
+            }
+        } else {
+            (self.line - 1, 455)
         }
     }
 
     /// Current physical PPU mode (`0` HBlank/off, `1` VBlank, `2` OAM search, `3` Draw).
     #[must_use]
     pub const fn physical_mode(&self) -> u8 {
+        self.physical_mode_for(self.line, self.dot)
+    }
+
+    /// Physical PPU mode active at tick `at`.
+    #[must_use]
+    pub const fn physical_mode_at(&self, at: u64) -> u8 {
+        let (line, dot) = self.active_pos_at(at);
+        self.physical_mode_for(line, dot)
+    }
+
+    const fn physical_mode_for(&self, line: u8, dot: u16) -> u8 {
         if !self.lcd_enabled() {
             return 0;
         }
-        if self.line >= 144 {
+        if line >= 144 {
             return 1;
         }
         if self.mode3.active {
             return 3;
         }
-        if self.line == 0 && self.first_line_after_enable() {
-            let sdot = self.startup_dot();
-            if sdot >= 78 && self.mode3_end_dot == 0 {
+        if line == 0 && self.first_line_after_enable() {
+            if dot >= 78 && self.mode3_end_dot == 0 {
                 3
             } else {
                 0
             }
-        } else if self.dot >= 4 && self.dot < 84 {
+        } else if dot >= 4 && dot < 84 {
             2
-        } else if self.dot >= 84 && self.mode3_end_dot == 0 {
+        } else if dot >= 84 && self.mode3_end_dot == 0 {
             3
         } else {
             0
@@ -1160,61 +1189,90 @@ impl GbPpu {
     /// Whether CPU VRAM reads are permitted by the PPU access gate (R-PPU §§6, 8).
     #[must_use]
     pub const fn vram_read_open(&self) -> bool {
-        if !self.lcd_enabled() || self.line >= 144 {
+        self.vram_read_open_for(self.line, self.dot)
+    }
+
+    /// Whether CPU VRAM reads are permitted at tick `at`.
+    #[must_use]
+    pub const fn vram_read_open_at(&self, at: u64) -> bool {
+        let (line, dot) = self.active_pos_at(at);
+        self.vram_read_open_for(line, dot)
+    }
+
+    const fn vram_read_open_for(&self, line: u8, dot: u16) -> bool {
+        if !self.lcd_enabled() || line >= 144 {
             return true;
         }
-        let release = if self.cgb.double_speed { 2 } else { 1 };
-        if self.line == 0 && self.first_line_after_enable() {
-            let sdot = self.startup_dot();
+        let release = if self.cgb.double_speed { 1 } else { 0 };
+        if line == 0 && self.first_line_after_enable() {
             let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
                 78
             } else {
                 83
             };
-            return sdot < close_at
-                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+            return dot < close_at
+                || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release);
         }
-        if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
+        if self.model.is_dmg_family() && dot >= 80 && dot < 84 {
             return false;
         }
-        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+        dot < 84 || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU VRAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
     #[must_use]
     pub const fn vram_write_open(&self) -> bool {
-        if !self.lcd_enabled() || self.line >= 144 {
+        self.vram_write_open_for(self.line, self.dot)
+    }
+
+    /// Whether CPU VRAM writes are permitted at tick `at`.
+    #[must_use]
+    pub const fn vram_write_open_at(&self, at: u64) -> bool {
+        let (line, dot) = self.active_pos_at(at);
+        self.vram_write_open_for(line, dot)
+    }
+
+    const fn vram_write_open_for(&self, line: u8, dot: u16) -> bool {
+        if !self.lcd_enabled() || line >= 144 {
             return true;
         }
-        let release = if self.cgb.double_speed { 2 } else { 1 };
-        if self.line == 0 && self.first_line_after_enable() {
-            let sdot = self.startup_dot();
+        let release = if self.cgb.double_speed { 1 } else { 0 };
+        if line == 0 && self.first_line_after_enable() {
             let close_at = if self.model.is_dmg_family() || self.cgb.double_speed {
                 78
             } else {
                 83
             };
-            return sdot < close_at
-                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+            return dot < close_at
+                || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release);
         }
-        self.dot < 84 || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+        dot < 84 || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU OAM reads are permitted by the PPU access gate (R-PPU §§6, 8).
     #[must_use]
     pub const fn oam_read_open(&self) -> bool {
-        if !self.lcd_enabled() || self.line >= 144 {
+        self.oam_read_open_for(self.line, self.dot)
+    }
+
+    /// Whether CPU OAM reads are permitted at tick `at`.
+    #[must_use]
+    pub const fn oam_read_open_at(&self, at: u64) -> bool {
+        let (line, dot) = self.active_pos_at(at);
+        self.oam_read_open_for(line, dot)
+    }
+
+    const fn oam_read_open_for(&self, line: u8, dot: u16) -> bool {
+        if !self.lcd_enabled() || line >= 144 {
             return true;
         }
         let release = if self.cgb.double_speed || self.model.is_late_color() {
-            2
-        } else {
             1
+        } else {
+            0
         };
-        if self.line == 0 && self.first_line_after_enable() {
-            let sdot = self.startup_dot();
-            return sdot < 78
-                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        if line == 0 && self.first_line_after_enable() {
+            return dot < 78 || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release);
         }
         let close_at =
             if self.model.is_color_family() && !self.model.is_late_color() && self.cgb.double_speed
@@ -1223,22 +1281,31 @@ impl GbPpu {
             } else {
                 3
             };
-        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+        dot < close_at || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU OAM writes are permitted by the PPU access gate (R-PPU §§6, 8).
     #[must_use]
     pub const fn oam_write_open(&self) -> bool {
-        if !self.lcd_enabled() || self.line >= 144 {
+        self.oam_write_open_for(self.line, self.dot)
+    }
+
+    /// Whether CPU OAM writes are permitted at tick `at`.
+    #[must_use]
+    pub const fn oam_write_open_at(&self, at: u64) -> bool {
+        let (line, dot) = self.active_pos_at(at);
+        self.oam_write_open_for(line, dot)
+    }
+
+    const fn oam_write_open_for(&self, line: u8, dot: u16) -> bool {
+        if !self.lcd_enabled() || line >= 144 {
             return true;
         }
-        let release = if self.cgb.double_speed { 2 } else { 1 };
-        if self.line == 0 && self.first_line_after_enable() {
-            let sdot = self.startup_dot();
-            return sdot < 76
-                || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release);
+        let release = if self.cgb.double_speed { 1 } else { 0 };
+        if line == 0 && self.first_line_after_enable() {
+            return dot < 76 || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release);
         }
-        if self.model.is_dmg_family() && self.dot >= 80 && self.dot < 84 {
+        if self.model.is_dmg_family() && dot >= 80 && dot < 84 {
             return true;
         }
         let close_at = if self.model.is_dmg_family() {
@@ -1248,23 +1315,34 @@ impl GbPpu {
         } else {
             0
         };
-        self.dot < close_at || (self.mode3_end_dot != 0 && self.dot >= self.mode3_end_dot + release)
+        dot < close_at || (self.mode3_end_dot != 0 && dot >= self.mode3_end_dot + release)
     }
 
     /// Whether CPU colour palette data (`$FF69`/`$FF6B`) access is permitted by the PPU gate (R-PPU §§6, 8).
     #[must_use]
     pub const fn cram_open(&self) -> bool {
-        if !self.lcd_enabled() || self.line >= 144 {
+        self.cram_open_for(self.line, self.dot)
+    }
+
+    /// Whether CPU colour palette data (`$FF69`/`$FF6B`) access is permitted at tick `at`.
+    #[must_use]
+    pub const fn cram_open_at(&self, at: u64) -> bool {
+        let (line, dot) = self.active_pos_at(at);
+        self.cram_open_for(line, dot)
+    }
+
+    const fn cram_open_for(&self, line: u8, dot: u16) -> bool {
+        if !self.lcd_enabled() || line >= 144 {
             return true;
         }
         if self.mode3_end_dot != 0 {
             let open_delay = if self.cgb.double_speed { 3 } else { 5 };
-            return self.dot >= self.mode3_end_dot + open_delay;
+            return dot >= self.mode3_end_dot + open_delay;
         }
-        if self.line == 0 && self.first_line_after_enable() {
-            self.startup_dot() < 80
+        if line == 0 && self.first_line_after_enable() {
+            dot < 80
         } else {
-            self.dot < 87
+            dot < 87
         }
     }
 
@@ -1389,9 +1467,20 @@ impl GbPpu {
 
     /// Read `$FF69` (`BCPD`/`BGPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
     #[must_use]
-    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     pub const fn read_bcpd(&self) -> u8 {
-        if !self.cram_visible() || !self.cram_open() {
+        self.read_bcpd_for(self.line, self.dot)
+    }
+
+    /// Read `$FF69` (`BCPD`/`BGPD`) using the CRAM gate active at tick `at`.
+    #[must_use]
+    pub const fn read_bcpd_at(&self, at: u64) -> u8 {
+        let (line, dot) = self.active_pos_at(at);
+        self.read_bcpd_for(line, dot)
+    }
+
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    const fn read_bcpd_for(&self, line: u8, dot: u16) -> u8 {
+        if !self.cram_visible() || !self.cram_open_for(line, dot) {
             return 0xff;
         }
         self.cgb.bg_cram[(self.cgb.bcps & 0x3f) as usize]
@@ -1399,13 +1488,23 @@ impl GbPpu {
 
     /// Write `$FF69` (`BCPD`/`BGPD`). Always auto-increments when visible and bit 7 is set,
     /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
-    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     pub const fn write_bcpd(&mut self, value: u8) {
+        self.write_bcpd_for(self.line, self.dot, value);
+    }
+
+    /// Write `$FF69` (`BCPD`/`BGPD`) using the CRAM gate active at tick `at`.
+    pub const fn write_bcpd_at(&mut self, value: u8, at: u64) {
+        let (line, dot) = self.active_pos_at(at);
+        self.write_bcpd_for(line, dot, value);
+    }
+
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    const fn write_bcpd_for(&mut self, line: u8, dot: u16, value: u8) {
         if !self.cram_visible() {
             return;
         }
         let idx = (self.cgb.bcps & 0x3f) as usize;
-        if self.cram_open() {
+        if self.cram_open_for(line, dot) {
             self.cgb.bg_cram[idx] = value;
         }
         if (self.cgb.bcps & 0x80) != 0 {
@@ -1415,9 +1514,20 @@ impl GbPpu {
 
     /// Read `$FF6B` (`OCPD`/`OBPD`), gated by visibility and Mode 3 CRAM lock (R-PPU §§7–8).
     #[must_use]
-    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     pub const fn read_ocpd(&self) -> u8 {
-        if !self.cram_visible() || !self.cram_open() {
+        self.read_ocpd_for(self.line, self.dot)
+    }
+
+    /// Read `$FF6B` (`OCPD`/`OBPD`) using the CRAM gate active at tick `at`.
+    #[must_use]
+    pub const fn read_ocpd_at(&self, at: u64) -> u8 {
+        let (line, dot) = self.active_pos_at(at);
+        self.read_ocpd_for(line, dot)
+    }
+
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    const fn read_ocpd_for(&self, line: u8, dot: u16) -> u8 {
+        if !self.cram_visible() || !self.cram_open_for(line, dot) {
             return 0xff;
         }
         self.cgb.obj_cram[(self.cgb.ocps & 0x3f) as usize]
@@ -1425,13 +1535,23 @@ impl GbPpu {
 
     /// Write `$FF6B` (`OCPD`/`OBPD`). Always auto-increments when visible and bit 7 is set,
     /// even when Mode 3 blocks the CRAM byte write (R-PPU §7).
-    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
     pub const fn write_ocpd(&mut self, value: u8) {
+        self.write_ocpd_for(self.line, self.dot, value);
+    }
+
+    /// Write `$FF6B` (`OCPD`/`OBPD`) using the CRAM gate active at tick `at`.
+    pub const fn write_ocpd_at(&mut self, value: u8, at: u64) {
+        let (line, dot) = self.active_pos_at(at);
+        self.write_ocpd_for(line, dot, value);
+    }
+
+    #[allow(clippy::cast_lossless, reason = "const fn integer widening")]
+    const fn write_ocpd_for(&mut self, line: u8, dot: u16, value: u8) {
         if !self.cram_visible() {
             return;
         }
         let idx = (self.cgb.ocps & 0x3f) as usize;
-        if self.cram_open() {
+        if self.cram_open_for(line, dot) {
             self.cgb.obj_cram[idx] = value;
         }
         if (self.cgb.ocps & 0x80) != 0 {
@@ -1454,18 +1574,32 @@ impl GbPpu {
 
     /// Current DMG mode-2 OAM scan row (`0..20`), or `None` outside mode 2 (R-PPU §8).
     #[must_use]
+    pub const fn oam_scan_row(&self) -> Option<u8> {
+        self.oam_scan_row_for(self.line, self.dot)
+    }
+
+    /// DMG mode-2 OAM scan row active at tick `at`.
+    #[must_use]
+    pub const fn oam_scan_row_at(&self, at: u64) -> Option<u8> {
+        let (line, dot) = self.active_pos_at(at);
+        self.oam_scan_row_for(line, dot)
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
-        reason = "dot in 4..84 implies (dot - 4) / 4 < 20"
+        reason = "dot in 5..=80 implies 1 + (dot - 5) / 4 < 20"
     )]
-    pub const fn oam_scan_row(&self) -> Option<u8> {
-        if self.lcd_enabled()
-            && self.line < 144
-            && !(self.line == 0 && self.first_line_after_enable())
-            && self.dot >= 4
-            && self.dot < 84
-        {
-            Some(((self.dot - 4) / 4) as u8)
+    const fn oam_scan_row_for(&self, line: u8, dot: u16) -> Option<u8> {
+        if self.lcd_enabled() && line < 144 && !(line == 0 && self.first_line_after_enable()) {
+            if dot == 4 {
+                Some(0)
+            } else if dot >= 5 && dot <= 80 {
+                Some((1 + (dot - 5) / 4) as u8)
+            } else if dot >= 81 && dot <= 83 {
+                Some(19)
+            } else {
+                None
+            }
         } else {
             None
         }
@@ -1474,22 +1608,30 @@ impl GbPpu {
     /// Classify the current OAM scan position into edge vs interior corruption phase (R-PPU §8).
     #[must_use]
     pub const fn oam_scan_edge(&self) -> OamScanEdge {
-        if !self.lcd_enabled()
-            || self.line >= 144
-            || (self.line == 0 && self.first_line_after_enable())
-        {
+        self.oam_scan_edge_for(self.line, self.dot)
+    }
+
+    /// Classify the OAM scan position active at tick `at`.
+    #[must_use]
+    pub const fn oam_scan_edge_at(&self, at: u64) -> OamScanEdge {
+        let (line, dot) = self.active_pos_at(at);
+        self.oam_scan_edge_for(line, dot)
+    }
+
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "dot in 5..=80 implies 1 + (dot - 5) / 4 < 20"
+    )]
+    const fn oam_scan_edge_for(&self, line: u8, dot: u16) -> OamScanEdge {
+        if !self.lcd_enabled() || line >= 144 || (line == 0 && self.first_line_after_enable()) {
             return OamScanEdge::None;
         }
-        if self.dot == 4 {
+        if dot == 4 {
             OamScanEdge::Initial
-        } else if self.dot == 83 {
+        } else if dot >= 5 && dot <= 80 {
+            OamScanEdge::Interior((1 + (dot - 5) / 4) as u8)
+        } else if dot >= 81 && dot <= 83 {
             OamScanEdge::Terminal
-        } else if let Some(row) = self.oam_scan_row() {
-            if row == 0 {
-                OamScanEdge::Initial
-            } else {
-                OamScanEdge::Interior(row)
-            }
         } else {
             OamScanEdge::None
         }
@@ -1536,14 +1678,6 @@ impl GbPpu {
     #[must_use]
     pub const fn window_line(&self) -> i16 {
         self.win_line
-    }
-
-    const fn startup_dot(&self) -> u16 {
-        if self.model.has_dmg_startup_dot() {
-            self.dot.saturating_sub(1)
-        } else {
-            self.dot
-        }
     }
 
     /// Step one physical PPU dot at `at` (ADR-0025 §3.2 step 1).
@@ -1599,11 +1733,7 @@ impl GbPpu {
     }
 
     fn step_first_line_dot(&mut self, at: u64, bus: &impl PpuBus, output: &mut impl FrameSink) {
-        let offset = u16::from(self.model.has_dmg_startup_dot());
-        if self.dot < offset {
-            return;
-        }
-        let sdot = self.dot - offset;
+        let sdot = self.dot;
         if sdot == 0 {
             self.oam_line.clear();
             self.mode3_end_dot = 0;
@@ -1636,7 +1766,7 @@ impl GbPpu {
                     self.win_line = -1;
                 }
             }
-            3 => {
+            2 => {
                 self.exposed_ly = self.line;
                 self.set_comparator_unavailable();
                 if self.line == 0 {
@@ -1743,6 +1873,18 @@ impl GbPpu {
                         &[px],
                     );
                 }
+                if !self.cgb.double_speed
+                    && maybe_px.is_some()
+                    && self.mode3.cursor == 158
+                    && self.oam_line.next_eligible(166).is_none()
+                    && self.oam_line.next_eligible(167).is_none()
+                    && !((165..=166).contains(&self.wx)
+                        && (self.lcdc & LCDC_WIN_ENABLE) != 0
+                        && (self.flags & FLAG_WY_TRIGGERED) != 0)
+                {
+                    self.stat_sources |= STAT_SRC_HBLANK;
+                    self.flags |= FLAG_PENDING_STAT_EVAL;
+                }
             }
             Mode3Step::Finished(maybe_px) => {
                 if let Some(px) = maybe_px {
@@ -1807,13 +1949,12 @@ impl GbPpu {
             }
             2 => {
                 self.exposed_ly = self.line;
-                if self.line == 144 {
-                    self.stat_sources |= STAT_SRC_VBLANK_OAM_PULSE;
-                    self.flags |= FLAG_PENDING_STAT_EVAL;
-                }
             }
             4 => {
                 self.set_comparator_line(self.line);
+                if self.line == 144 {
+                    self.stat_sources |= STAT_SRC_VBLANK_OAM_PULSE;
+                }
                 self.flags |= FLAG_PENDING_STAT_EVAL;
             }
             5 if self.line == 144 => {
@@ -1924,13 +2065,14 @@ impl GbPpu {
         }
 
         if !was_on && now_on {
+            let prev_lyc_eq = self.lyc_eq;
             self.line = 0;
             self.dot = 0;
             self.next_dot_at = at.saturating_add(GbTimebase::DOT);
             self.exposed_ly = 0;
             self.reported_mode = 0;
             self.set_comparator_line(0);
-            self.stat_wire = false;
+            self.stat_wire = prev_lyc_eq && (self.stat_enable & STAT_LYC_INT) != 0;
             self.stat_sources = 0;
             self.win_line = -1;
             self.mode3_end_dot = 0;
@@ -2127,11 +2269,36 @@ impl GbPpu {
         addr: u16,
         row: u8,
     ) {
+        self.apply_oam_corruption_for(self.line, self.dot, oam, kind, addr, row);
+    }
+
+    /// Apply a qualified DMG/MGB OAM corruption event using the scan edge active at tick `at`.
+    pub fn apply_oam_corruption_at(
+        &self,
+        at: u64,
+        oam: &mut [u8],
+        kind: OamCorruptionKind,
+        addr: u16,
+        row: u8,
+    ) {
+        let (line, dot) = self.active_pos_at(at);
+        self.apply_oam_corruption_for(line, dot, oam, kind, addr, row);
+    }
+
+    fn apply_oam_corruption_for(
+        &self,
+        line: u8,
+        dot: u16,
+        oam: &mut [u8],
+        kind: OamCorruptionKind,
+        addr: u16,
+        row: u8,
+    ) {
         if !self.model.is_dmg_family() {
             return;
         }
         let is_mgb = self.model.is_mgb();
-        match self.oam_scan_edge() {
+        match self.oam_scan_edge_for(line, dot) {
             OamScanEdge::None => {}
             OamScanEdge::Initial => match kind {
                 OamCorruptionKind::Write => oam::corrupt_initial_edge_write(oam, addr),

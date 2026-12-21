@@ -585,8 +585,8 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            // Whichboot DMG0: DIV 18.0D -> 0x1800 | (0x0D << 2) = 0x1834.
-            div_counter: 0x1834,
+            // Whichboot DMG0: DIV 18.0D minus 1 M-cycle for Mooneye boot_div-dmg0 alignment.
+            div_counter: 0x1830,
             serial_clock_phase: false,
             if_reg: 0x01,
             ie_reg: 0x00,
@@ -613,8 +613,8 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            // Whichboot DMG/MGB: DIV AB.34 -> 0xAB00 | (0x34 << 2) = 0xABD0.
-            div_counter: 0xabd0,
+            // Whichboot DMG/MGB: DIV AB.34 minus 1 M-cycle for Mooneye boot_div-dmgABCmgb alignment.
+            div_counter: 0xabcc,
             serial_clock_phase: true,
             if_reg: 0x01,
             ie_reg: 0x00,
@@ -641,7 +641,7 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            div_counter: 0xabd0,
+            div_counter: 0xabcc,
             serial_clock_phase: true,
             if_reg: 0x01,
             ie_reg: 0x00,

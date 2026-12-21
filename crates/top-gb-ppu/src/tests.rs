@@ -434,7 +434,7 @@ fn stat_fine_vblank_144_plus_5_and_line_153_quirk() {
         }
     }
     assert_eq!(vblank_at_dot, Some(5));
-    assert_eq!(oam_stat_at_dot, Some(2));
+    assert_eq!(oam_stat_at_dot, Some(4));
 
     // Advance to line 153, dot 0 and verify the exact line-153 LY & LYC=153/0 schedule!
     while ppu.line != 153 || ppu.dot != 0 {
@@ -498,7 +498,7 @@ fn stat_or_gate_blocking_and_dmg_write_bug() {
 }
 
 // ===========================================================================
-// 5. LCD Off/On, First Startup Line (449 dots, mode 3 at 78, mode 0 at 250)
+// 5. LCD Off/On, First Startup Line (448 dots, mode 3 at 78, mode 0 at 250)
 // ===========================================================================
 
 #[test]
@@ -526,7 +526,7 @@ fn lcd_off_on_first_line_timing_and_suppressed_first_frame() {
     ppu.bgp = 0xe4;
     assert!(ppu.suppressed_first_frame());
     assert!(ppu.first_line_after_enable());
-    assert_eq!(ppu.line_dots(), 449); // 1 DMG startup dot + 448 scheduled dots
+    assert_eq!(ppu.line_dots(), 448); // 448 scheduled dots (1-dot startup delay is in next_dot_at)
 
     let bus = SlicePpuBus {
         vram: &vram,
@@ -534,17 +534,17 @@ fn lcd_off_on_first_line_timing_and_suppressed_first_frame() {
     };
     let mut mode3_sdot = None;
     let mut mode0_sdot = None;
-    for d in 0u16..449 {
+    for d in 0u16..448 {
         let at = ppu.next_dot_at;
         let prev_mode = ppu.read_stat(false) & 0x03;
         ppu.step_dot(at, &bus, &mut sink);
         let _ = ppu.flush_irqs();
         let cur_mode = ppu.read_stat(false) & 0x03;
         if prev_mode == 0 && cur_mode == 3 {
-            mode3_sdot = Some(d.saturating_sub(1));
+            mode3_sdot = Some(d);
         }
         if prev_mode == 3 && cur_mode == 0 {
-            mode0_sdot = Some(d.saturating_sub(1));
+            mode0_sdot = Some(d);
         }
     }
     assert_eq!(mode3_sdot, Some(78));
@@ -983,20 +983,22 @@ fn cgb_double_speed_mode0_release_and_savestate_roundtrip() {
     ppu.write_bcps(0x84);
     ppu.write_bcpd(0x55);
 
+    let mut end_at = 0;
     while ppu.mode3_end_dot == 0 {
         let at = ppu.next_dot_at;
+        end_at = at;
         ppu.step_dot(at, &bus, &mut sink);
     }
     // Double speed reports mode 0 and releases VRAM/OAM one dot later (R-PPU §§5, 8)!
     assert_eq!(ppu.read_stat(false) & 0x03, 3);
-    assert!(!ppu.vram_read_open());
-    assert!(!ppu.oam_write_open());
+    assert!(!ppu.vram_read_open_at(end_at));
+    assert!(!ppu.oam_write_open_at(end_at));
 
     let at1 = ppu.next_dot_at;
     ppu.step_dot(at1, &bus, &mut sink);
     assert_eq!(ppu.read_stat(false) & 0x03, 0);
-    assert!(ppu.vram_read_open());
-    assert!(ppu.oam_write_open());
+    assert!(ppu.vram_read_open_at(at1));
+    assert!(ppu.oam_write_open_at(at1));
     // Double speed reopens CRAM at end + 3 (2 more dots -> end + 3).
     assert!(!ppu.cram_open());
     let at2 = ppu.next_dot_at;

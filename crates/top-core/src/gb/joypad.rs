@@ -144,6 +144,18 @@ impl GbJoypadState {
         Self::cold()
     }
 
+    /// CGB/AGB handover state (`P1 = $FF` with both matrix rows deselected).
+    #[must_use]
+    pub const fn handover_cgb() -> Self {
+        Self {
+            select: 0x30,
+            pressed: 0x00,
+            settling_old_select: 0x30,
+            settling_ticks: 0,
+            last_sensed: 0x0f,
+        }
+    }
+
     /// Select transition settling delay in nominal 4.194304 MHz T-cycles (quirk 3).
     #[must_use]
     pub const fn settling_delay(profile: GbProfile, old_sel: u8, new_sel: u8) -> u8 {

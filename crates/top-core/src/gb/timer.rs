@@ -248,6 +248,52 @@ impl GbTimerState {
         self.pending_tac_write = Some(value & 0x07);
     }
 
+    /// Apply a CPU write to `$FF04` (`DIV`) immediately on the CPU strobe T-cycle.
+    pub fn write_div(&mut self, double_speed: bool) -> DividerEdges {
+        self.pending_div_reset = false;
+        let old_div = self.div_counter;
+        let old_sig = Self::timer_signal(old_div, self.tac);
+        self.div_counter = 0;
+        if old_sig {
+            self.clock_tima();
+        }
+        let div_apu_bit = if double_speed { 13 } else { 12 };
+        DividerEdges {
+            tima_irq: false,
+            div_apu_fall: bit_fell(old_div, 0, div_apu_bit),
+            serial_slow_fall: bit_fell(old_div, 0, 7),
+            serial_fast_fall: bit_fell(old_div, 0, 2),
+        }
+    }
+
+    /// Apply a CPU write to `$FF07` (`TAC`) immediately on the CPU strobe T-cycle.
+    pub fn write_tac(&mut self, value: u8) {
+        let new_tac = value & 0x07;
+        let old_tac = self.tac;
+        self.tac = new_tac;
+        self.pending_tac_write = None;
+        if !self.stopped && self.div_hold_ticks == 0 {
+            let new_div = self.div_counter;
+            let old_div = new_div.wrapping_sub(1);
+            let old_before = Self::timer_signal(old_div, old_tac);
+            let old_after = Self::timer_signal(new_div, old_tac);
+            if old_before && !old_after {
+                return;
+            }
+            let new_before = Self::timer_signal(old_div, new_tac);
+            let new_after = Self::timer_signal(new_div, new_tac);
+            if (old_before && !new_before) || (new_before && !new_after) {
+                self.clock_tima();
+            }
+        } else {
+            let old_sig = Self::timer_signal(self.div_counter, old_tac);
+            let new_sig = Self::timer_signal(self.div_counter, new_tac);
+            if old_sig && !new_sig {
+                self.clock_tima();
+            }
+        }
+    }
+
     /// Apply a CPU write to `$FF05` (`TIMA`).
     ///
     /// - During `Pending`, stores `value` and cancels both the reload and `IF.2`.
@@ -303,25 +349,37 @@ impl GbTimerState {
     /// the mature reload pipeline, then applies the natural divider increment or
     /// staged `DIV` reset and any resulting falling-edge `TIMA` increment.
     pub fn tick_t_cycle(&mut self, double_speed: bool) -> DividerEdges {
+        self.tick_t_cycle_after_strobe(double_speed, false)
+    }
+
+    /// Variant of [`Self::tick_t_cycle`] that skips advancing `reload_ticks` on the
+    /// exact tick where a preceding CPU strobe (`write_div`/`write_tac`) opened `Pending`.
+    pub fn tick_t_cycle_after_strobe(
+        &mut self,
+        double_speed: bool,
+        skip_reload: bool,
+    ) -> DividerEdges {
         // 1. Advance an already-open reload phase by one T-cycle.
         let mut tima_irq = false;
         let mut matured_now = false;
-        match self.reload_phase {
-            ReloadPhase::Idle => {}
-            ReloadPhase::Pending => {
-                self.reload_ticks -= 1;
-                if self.reload_ticks == 0 {
-                    self.tima = self.tma;
-                    self.reload_phase = ReloadPhase::Reloading;
-                    self.reload_ticks = 4;
-                    tima_irq = true;
-                    matured_now = true;
+        if !skip_reload {
+            match self.reload_phase {
+                ReloadPhase::Idle => {}
+                ReloadPhase::Pending => {
+                    self.reload_ticks -= 1;
+                    if self.reload_ticks == 0 {
+                        self.tima = self.tma;
+                        self.reload_phase = ReloadPhase::Reloading;
+                        self.reload_ticks = 4;
+                        tima_irq = true;
+                        matured_now = true;
+                    }
                 }
-            }
-            ReloadPhase::Reloading => {
-                self.reload_ticks -= 1;
-                if self.reload_ticks == 0 {
-                    self.reload_phase = ReloadPhase::Idle;
+                ReloadPhase::Reloading => {
+                    self.reload_ticks -= 1;
+                    if self.reload_ticks == 0 {
+                        self.reload_phase = ReloadPhase::Idle;
+                    }
                 }
             }
         }
