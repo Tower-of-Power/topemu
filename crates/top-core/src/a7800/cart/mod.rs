@@ -45,7 +45,7 @@
 //! POKEY at `$4000` on stock boards mirrors its 16 registers across
 //! `$4000–$7fff`. A `$0440` and `$0450` pair has two independent 16-register
 //! apertures. The pin numbers relevant to the cart are 1 R/W, 2 HALT,
-//! 18 EAudio, 31 active-low IRQ and 32 Φ2. The connector has one IRQ input
+//! 18 `EAudio`, 31 active-low IRQ and 32 Φ2. The connector has one IRQ input
 //! into the console, separate from MARIA NMI. The connector and stock
 //! sound decode come from period and traced schematics. A7800 is the
 //! single source for the wider $0800 aperture. \[1\]\[2\]\[3\]\[6\]\[7\]\[8\]
@@ -77,12 +77,12 @@
 //!    and the last of the nine payload banks is fixed at `$c000`. Ordinary
 //!    RAM, EXRAM/A8, EXRAM/M2, EXRAM/X2 or a POKEY at `$4000` are alternative
 //!    low-window configurations, with write-only audio over ROM possible
-//!    where separately established. A7800's VersaBoard and MegaCart+ use
+//!    where separately established. A7800's `VersaBoard` and MegaCart+ use
 //!    data bit 5 for EXRAM/X2 (two 16 KiB pages at `$4000–$7fff`)
 //!    and data bits 0–3 or 0–4 for the 256 or 512 KiB ROM selection,
 //!    respectively. Both page and ROM selection reset to zero.
 //!    Ordinary SuperGame is consensus. A7800 supplies the reset, EXFIX
-//!    default and large-board latch behavior as a single source. ProSystem
+//!    default and large-board latch behavior as a single source. `ProSystem`
 //!    uses a more restrictive bank-write range of values. \[3\]\[4\]\[5\]\[9\]
 //! 3. **RAM decode and durability.** Store physical length and decode as
 //!    separate properties. An ordinary 16 KiB device fills `$4000–$7fff`.
@@ -103,7 +103,7 @@
 //!    same address decoder as its volatile counterpart and the selected
 //!    battery-backed range persists across power cycles. The A78 v3/v4
 //!    encoding alone cannot distinguish battery from volatile, and
-//!    external HSC or SaveKey support does not make the cartridge RAM
+//!    external HSC or `SaveKey` support does not make the cartridge RAM
 //!    durable. Traced boards and period reports cover population and
 //!    decode. The RAM names come from the format definition. TopEmu
 //!    specifies how to configure persistence when the header is silent. \[3\]\[4\]\[6\]\[10\]\[14\]
@@ -111,13 +111,13 @@
 //!    32 KiB is fixed at `$8000–$ffff`. Payload bank 0 or 1 appears at
 //!    `$4000–$7fff`. Only a write to `$8000` changes the bank. Bit 0
 //!    selects bank 0 and wins when both bits are set. Bit 1 alone
-//!    selects bank 1. With both bits clear the bank is unchanged. ProSystem
+//!    selects bank 1. With both bits clear the bank is unchanged. `ProSystem`
 //!    accepts just the literal values 1 and 2. Activision uses a 128 KiB
 //!    image. Its banked window is `$a000–$dfff`. A write to `$ff80–$ff8f`
 //!    selects address bits 0–2 as the bank. Data is immaterial. The fixed
 //!    8 KiB windows at `$4000`, `$6000`, `$8000`, `$e000` begin at
 //!    image offsets `$1a000`, `$18000`, `$1e000`, `$1c000`, respectively.
-//!    ProSystem treats writes above `$ff8f` as hotspots too. The reset
+//!    `ProSystem` treats writes above `$ff8f` as hotspots too. The reset
 //!    selection is bank 0 for both boards. The maps and original hotspots
 //!    have consensus evidence. A7800 supplies the full hotspot decoding
 //!    and reset as a single source. \[3\]\[4\]\[9\]
@@ -159,11 +159,11 @@
 //!    address bit 7 chooses A/B. Selector bits 7–1 drive ROM bits 18–12,
 //!    selector bit 0 drives ROM bit 7, and the address supplies bits 11–8
 //!    and 6–0. Below `$8000` MARIA uses the ordinary map in every mode.
-//!    This is the ProSystem model for a board absent from A7800 v5.2.
-//!    BupChip audio and physical reset details remain independently
-//!    scoped. ProSystem is the single source for the model. The related
+//!    This is the `ProSystem` model for a board absent from A7800 v5.2.
+//!    `BupChip` audio and physical reset details remain independently
+//!    scoped. `ProSystem` is the single source for the model. The related
 //!    js7800 implementation corroborates the map, and the developer
-//!    identifies the separate BupChip. \[9\]\[11\]
+//!    identifies the separate `BupChip`. \[9\]\[11\]
 //! 7. **IRQ and mono output.** Each chip keeps its own internal interrupt
 //!    status whether or not its output is connected. Combine asserted,
 //!    connected cart/expansion sources at SALLY's active-low IRQ.

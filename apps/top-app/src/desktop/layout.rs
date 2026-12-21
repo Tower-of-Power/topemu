@@ -1305,6 +1305,12 @@ fn select_disc_family(
     use top_content::{DiscFamily, DiscIdentification};
     let families = match choice.probe.evidence.identification {
         DiscIdentification::Ambiguous { candidates } => candidates.as_slice().to_vec(),
+        DiscIdentification::AudioOnly => vec![
+            DiscFamily::NeoGeoCd,
+            DiscFamily::Sega,
+            DiscFamily::Tdo,
+            DiscFamily::JaguarCd,
+        ],
         _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],
     };
     let title = top_i18n::t!("dialog-choose-system-title", title = source.title());

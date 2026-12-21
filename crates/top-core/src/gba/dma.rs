@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Game Boy Advance four-channel DMA controller (AGB SoC).
+//! Game Boy Advance four-channel DMA controller (AGB `SoC`).
 //!
 //! **Used in** AGB-001, AGS-001/101 and OXY-001 GBA mode.
 //!
@@ -12,7 +12,7 @@
 //!
 //! Addresses below are offsets from `04000000`. Reset clears programmed
 //! registers, transfer latches and requests. Masks are hexadecimal. SAD/DAD
-//! read open bus. CNT_L reads zero at both byte lanes despite being write-only.
+//! read open bus. `CNT_L` reads zero at both byte lanes despite being write-only.
 //! Unused bits in readable control registers read zero and ignore writes.
 //!
 //! ```text
@@ -23,7 +23,7 @@
 //! 3    0D4  0D8  0DC   0DE    0FFFFFFF  0FFFFFFF  FFFF     FFE0
 //! ```
 //!
-//! SAD/DAD are 32-bit. CNT_L and CNT_H are 16-bit. CNT_H bits 5–6
+//! SAD/DAD are 32-bit. `CNT_L` and `CNT_H` are 16-bit. `CNT_H` bits 5–6
 //! select destination step (0 increment, 1 decrement, 2 fixed, 3 increment
 //! and reload on repeat). Bits 7–8 select source step (same first three, code
 //! 3 reserved and fixed in the baseline). The step magnitude is the unit
@@ -70,7 +70,7 @@
 //!    last write, request one IRQ for the channel when enabled. Non-repeating
 //!    transfers and immediate transfers clear enable. Other repeating modes
 //!    wait for another request with the current source, refreshed count from
-//!    CNT_L and current destination, except destination mode 3 reloads the
+//!    `CNT_L` and current destination, except destination mode 3 reloads the
 //!    current programmed DAD aligned to width. FIFO always reloads count 4
 //!    and keeps its fixed working destination. Disable clears pending/runnable
 //!    work in the baseline, including a request in the two-cycle startup
@@ -112,7 +112,7 @@
 //! Request time is the control-write completion or external trigger edge.
 //!
 //! 1. DMA3 control `FFFF` readback → `FFE0`; same DMA0 → `F7E0`, with
-//!    special DMA0 inert. Reading CNT_L after writing any value → zero. \[2\]
+//!    special DMA0 inert. Reading `CNT_L` after writing any value → zero. \[2\]
 //! 2. DMA3 immediate, two words IWRAM→EWRAM at t=0, no contention → runnable
 //!    at t=2, first read completes at t=4, writes at t=10 and t=17,
 //!    board released at t=18. Enable clears at t=17. \[2\]\[3\]
@@ -124,7 +124,7 @@
 //!    total from request to release 22 clocks. At `0801FFF8` → 8, 6 and
 //!    20 clocks. \[2\]\[3\]
 //! 5. DMA2 repeating HBlank, halfword count 1, destination reload. Set two
-//!    source halfwords to `4567,89AB`. Two visible HBlanks → same destination
+//!    source halfwords to `4567,89AB`. Two visible `HBlanks` → same destination
 //!    receives `4567` then `89AB`; enable remains set. \[1\]\[2\]
 //! 6. DMA1 special, halfword control/count 1, word-aligned IWRAM source,
 //!    FIFO A destination, repeat. FIFO A requests at t=0 → four word writes

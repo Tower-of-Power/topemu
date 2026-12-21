@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Game Boy Advance system bus and Game Pak wait-state controller (AGB SoC).
+//! Game Boy Advance system bus and Game Pak wait-state controller (AGB `SoC`).
 //!
 //! **Used in** AGB-001, AGS-001/101 and OXY-001 GBA mode. DS and DS Lite
 //! compatibility mode is mentioned only where its address decode differs.
@@ -102,14 +102,14 @@
 //! ```
 //!
 //! The PPU and APU rows give the board-facing masks and reset contract.
-//! DISPCNT bit 3 and BGxCNT bits 4–5 are stored/read in the reference,
+//! DISPCNT bit 3 and `BGxCNT` bits 4–5 are stored/read in the reference,
 //! although GBATEK labels the former CGB mode/read-only and the latter unused.
 //! BG0/1 ignore bit 13. Display status bits 0–2 are live. The affine
 //! coordinates use 28 bits, signed. FIFO writes supply bytes to the sound
 //! block, with a native halfword or word write passed as one transaction.
 //! Sound master enable gates PSG and FIFO writes as specified by the APU;
 //! SOUNDBIAS and the Direct Sound controls are independent of that gate.
-//! SOUNDCNT_H FIFO reset bits 11 and 15 and the PSG start bits read zero.
+//! `SOUNDCNT_H` FIFO reset bits 11 and 15 and the PSG start bits read zero.
 //! PPU reset phase is the reference's measured-handheld-compatibility
 //! starting point (VCOUNT 225 in HBlank/VBlank from a 3DS capture). \[1\]\[2\]\[7\]
 //!
@@ -161,7 +161,7 @@
 //!    transaction. Synchronize video before writes to `000–054`. Explicit
 //!    zero lanes in addition to the readable registers' reserved bits:
 //!    `066–067,06A–06B,06E–06F,076–077,07A–07B,07E–07F,086–087,08A–08B`,
-//!    DMA CNT_L, `136–137,142–143,15A–15B,206–207,209–20B,301–303`.
+//!    DMA `CNT_L`, `136–137,142–143,15A–15B,206–207,209–20B,301–303`.
 //!    All other holes, write-only video registers and FIFO reads in this
 //!    board baseline receive open bus per byte lane, even in a mixed word.
 //!    GBATEK describes zero lanes using the larger word's decode instead.

@@ -89,7 +89,7 @@
 //! 5. **One-button mode:** either button also pulls pin 6 low, so INPT4/5
 //!    read 0 while either is held. This is the single-button fallback that
 //!    2600 games use. Consensus, high \[1\]\[2\]\[3\]\[4\]. INPT0–3 still
-//!    follow the buttons \[1\]\[2\]; ProSystem and js7800 force them to 0
+//!    follow the buttons \[1\]\[2\]; `ProSystem` and js7800 force them to 0
 //!    \[3\]\[4\] (divergence, A7800 chosen, U-1842).
 //! 6. Each change of the resolved pin-6 level, from a button or from a mode
 //!    write, is published to the TIA with its timestamp, so the VBLANK D6
@@ -171,7 +171,7 @@
 //!     inputs like any button. Games may read the trigger before the first
 //!     displayed line \[4\]. Choice (determinism).
 //!
-//! Per-title crosshair offsets carried by ProSystem and js7800 databases
+//! Per-title crosshair offsets carried by `ProSystem` and js7800 databases
 //! (up to ±25 pixels/lines, different per region) \[3\]\[4\] are host
 //! calibration, not hardware. The core applies none; a host may offer
 //! calibration.

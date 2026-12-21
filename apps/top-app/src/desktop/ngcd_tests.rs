@@ -759,9 +759,13 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
     write_opera_test_label(&mut sectors[225], 240, 226);
     write_opera_empty_root(&mut sectors[226]);
     let paths = write_disc_formats(&scratch.0, "Collision", &[Some(&sectors)]);
-    let expected = DiscIdentification::Ambiguous {
-        candidates: DiscCandidates::all(),
-    };
+    let candidates = DiscCandidates::from_slice(&[
+        DiscFamily::Sega,
+        DiscFamily::NeoGeoCd,
+        DiscFamily::Tdo,
+        DiscFamily::PceCd,
+    ]);
+    let expected = DiscIdentification::Ambiguous { candidates };
     let resident = top_content::import_cue(&paths[0], &top_content::ImportOptions::new()).unwrap();
     assert_eq!(
         top_content::identify_disc(Some(&resident))
@@ -780,7 +784,7 @@ fn four_way_disc_collision_lists_every_candidate_and_retries_as_pce() {
         );
         let source = top_content::Source::file(path);
         let refusal = app.stage(&source).err().unwrap();
-        for candidate in DiscCandidates::all().iter() {
+        for candidate in &candidates {
             assert!(refusal.problem.summary.contains(candidate.label()));
         }
         let choice = refusal.disc_choice.map(|choice| *choice).unwrap();

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Game Boy Advance timer block (AGB SoC).
+//! Game Boy Advance timer block (AGB `SoC`).
 //!
 //! **Used in** AGB-001, AGS-001/101 and OXY-001 GBA mode.
 //!
@@ -21,8 +21,8 @@
 //! 0400010E   TM3CNT_H    00C7       00C7        0000
 //! ```
 //!
-//! CNT_L reads live counter and writes the independent reload latch (also
-//! zero at reset). CNT_H bits 0–1 select periods 1/64/256/1024 clocks, bit 2
+//! `CNT_L` reads live counter and writes the independent reload latch (also
+//! zero at reset). `CNT_H` bits 0–1 select periods 1/64/256/1024 clocks, bit 2
 //! selects cascade, bit 6 enables overflow IRQ and bit 7 enables counting.
 //! Unused bits ignore writes and read zero. Timer 0 ignores bit 2.
 //!
@@ -70,8 +70,8 @@
 //! Times below are absolute board ticks. A read sample refers to its bus
 //! completion. Use a fresh timer in each case.
 //!
-//! 1. Complete TM0CNT word write `00C4FFFE` at t=0 → CNT_H reads `00C0`
-//!    and CNT_L `FFFE` at t=1 and t=2; CNT_L `FFFF` at t=3 and `FFFE` at
+//! 1. Complete TM0CNT word write `00C4FFFE` at t=0 → `CNT_H` reads `00C0`
+//!    and `CNT_L` `FFFE` at t=1 and t=2; `CNT_L` `FFFF` at t=3 and `FFFE` at
 //!    t=4; IF bit 3 visible at t=5. \[2\]\[4\]
 //! 2. Complete reload `FFFE` and /64 enable word `0081FFFE` at t=9 →
 //!    e=10, first increment at t=65, wrap at t=129. \[2\]

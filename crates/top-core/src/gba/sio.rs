@@ -28,11 +28,11 @@
 //! | 0120/0122 | SIODATA32 | Normal32 shift register low/high, RW |
 //! | 0120/0122/0124/0126 | SIOMULTI0–3 | Multiplayer receive words, read-only by suite |
 //! | 0128 | SIOCNT | Serial controls and link status, mode-specific |
-//! | 012A | SIODATA8 / SIOMLT_SEND | Normal8/UART byte lane, or Multiplayer 16-bit transmit |
+//! | 012A | SIODATA8 / `SIOMLT_SEND` | Normal8/UART byte lane, or Multiplayer 16-bit transmit |
 //! | 0134 | RCNT | Pin states, GPIO controls and mode override |
 //! | 0140 | JOYCNT | JOY interrupt enable and W1C command flags |
-//! | 0150/0152 | JOY_RECV | JOY receive word |
-//! | 0154/0156 | JOY_TRANS | JOY transmit word |
+//! | 0150/0152 | `JOY_RECV` | JOY receive word |
+//! | 0154/0156 | `JOY_TRANS` | JOY transmit word |
 //! | 0158 | JOYSTAT | JOY status and user flags |
 //!
 //! | RCNT[15:14] | SIOCNT[13:12] | Effective mode |

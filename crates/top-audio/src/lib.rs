@@ -376,6 +376,7 @@ pub mod md;
 pub mod neogeo;
 mod ngcd;
 pub mod ngp;
+pub mod pce;
 pub mod sms;
 pub use neogeo::NeoGeoMixer;
 pub use ngcd::NgcdMixer;
