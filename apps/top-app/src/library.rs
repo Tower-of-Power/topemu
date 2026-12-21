@@ -66,6 +66,7 @@ pub(crate) enum ListedDisc {
     Tdo,
     MegaLd,
     PceCd,
+    JaguarCd,
     Ambiguous,
 }
 
@@ -291,6 +292,7 @@ fn inspect_disc(
             DiscIdentification::Identified(DiscFamily::NeoGeoCd) => Some(ListedDisc::NeoGeoCd),
             DiscIdentification::Identified(DiscFamily::Tdo) => Some(ListedDisc::Tdo),
             DiscIdentification::Identified(DiscFamily::PceCd) => Some(ListedDisc::PceCd),
+            DiscIdentification::Identified(DiscFamily::JaguarCd) => Some(ListedDisc::JaguarCd),
             DiscIdentification::Ambiguous { .. } => Some(ListedDisc::Ambiguous),
             DiscIdentification::Unidentified
             | DiscIdentification::AudioOnly

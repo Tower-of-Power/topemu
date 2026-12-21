@@ -34,9 +34,10 @@
 //! 2. **Identification precedence (TopEmu policy, ADR-0034 D6, \[1]\[4]).**
 //!    Apply explicit configuration (including no save), then matching board
 //!    catalog metadata, then scan ROM on four-byte boundaries from offset
-//!    zero, then settle on no save. The first matching prefix selects the device. Read only bytes
-//!    present in the image. Nintendo SDK strings normally have a three-digit
-//!    version suffix and zero padding, but prefix matching needs neither.
+//!    zero, then settle on no save. The first matching prefix selects the
+//!    device. Read only bytes present in the image. Nintendo SDK strings
+//!    normally have a three-digit version suffix and zero padding, but prefix
+//!    matching needs neither.
 //!
 //!    | Prefix | Result |
 //!    |---|---|

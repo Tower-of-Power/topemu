@@ -1859,11 +1859,11 @@ mod tests {
     #[test]
     fn banked_address_formats_as_bb_aaaa() {
         let rom0 = GbBankedAddress::new(GbMemoryRegion::Rom0, 0x00, 0x0150);
-        let romx = GbBankedAddress::new(GbMemoryRegion::RomX, 0x0a, 0x4000);
+        let banked = GbBankedAddress::new(GbMemoryRegion::RomX, 0x0a, 0x4000);
         let large = GbBankedAddress::new(GbMemoryRegion::RomX, 0x1ff, 0x7fff);
         let vram = GbBankedAddress::new(GbMemoryRegion::Vram, 0x01, 0x8000);
         assert_eq!(format!("{rom0}"), "00:0150");
-        assert_eq!(format!("{romx}"), "0A:4000");
+        assert_eq!(format!("{banked}"), "0A:4000");
         assert_eq!(format!("{large}"), "1FF:7FFF");
         assert_eq!(format!("{vram}"), "01:8000");
     }

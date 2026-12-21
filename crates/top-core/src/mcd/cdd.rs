@@ -410,7 +410,7 @@ pub struct MediaFault {
 /// cannot advance until the entire requested frame is available. The host
 /// must validate container CRCs before returning success.
 pub trait FrameSource: Send + Sync {
-    /// Canonical disc-canon-v1 identity of the admitted source.
+    /// Versioned canonical identity of the admitted source.
     fn identity(&self) -> [u8; 32];
     /// SHA-256 of raw bytes followed by subcode, computed with the identity pass.
     fn media_digest(&self) -> [u8; 32];
@@ -432,6 +432,7 @@ pub struct CdMedia {
     pub(super) media_digest: [u8; 32],
     pub(super) fingerprint: Option<[u8; 32]>,
     source: Option<Arc<dyn FrameSource>>,
+    layout: Option<Arc<crate::CdLayout>>,
     evidence: Option<Arc<dyn crate::SectorEvidenceSource>>,
 }
 /// Compatibility name for resident CUE/BIN callers.
@@ -468,10 +469,73 @@ impl CdMedia {
             ..Self::default()
         })
     }
+    /// Admit tracks with a validated session-aware layout.
+    ///
+    /// # Errors
+    /// Refuses inconsistent legacy track descriptors and session extents.
+    pub fn with_layout(
+        tracks: Box<[CdTrack]>,
+        layout: Arc<crate::CdLayout>,
+    ) -> Result<Self, &'static str> {
+        if tracks.len() != layout.tracks().len()
+            || tracks.iter().zip(layout.tracks()).any(|(track, extent)| {
+                track.start != extent.start || track.index_one != extent.index_one
+            })
+        {
+            return Err("CD track descriptors disagree with layout");
+        }
+        let lead_out = layout
+            .sessions()
+            .last()
+            .ok_or("missing CD session")?
+            .lead_out;
+        Ok(Self {
+            tracks,
+            lead_out,
+            layout: Some(layout),
+            ..Self::default()
+        })
+    }
+
+    /// Session and index extents when supplied by the importer.
+    #[must_use]
+    pub fn layout(&self) -> Option<&Arc<crate::CdLayout>> {
+        self.layout.as_ref()
+    }
+
+    /// Read the equivalent raw BIN main channel, with explicit provenance.
+    /// Synthesized frames supply normalized bytes. Unavailable frames return
+    /// zero bytes with unavailable status. Subcode is kept in the frame's
+    /// separate field. Use the normalized reader for audio playback.
+    ///
+    /// # Errors
+    /// Reports an address outside the timeline or a provider fault.
+    pub fn read_raw(&self, frame: u32, out: &mut Frame) -> Result<crate::CdRawStatus, MediaFault> {
+        if !self.contains_frame(frame) {
+            return Err(normalized_fault(frame, "frame outside admitted media"));
+        }
+        let status = self
+            .layout()
+            .map_or(crate::CdRawStatus::Unavailable, |layout| {
+                layout
+                    .track_at(frame)
+                    .map_or(crate::CdRawStatus::Synthesized, |(_, track)| {
+                        track
+                            .raw_status(frame)
+                            .unwrap_or(crate::CdRawStatus::Unavailable)
+                    })
+            });
+        self.read_normalized(frame, out)?;
+        if status == crate::CdRawStatus::Unavailable {
+            out.raw.fill(0);
+        }
+        Ok(status)
+    }
+
     /// Attach contiguous normalized sectors, beginning at the first track start.
     #[must_use]
     pub fn with_sectors(mut self, sectors: Box<[CdSector]>) -> Option<Self> {
-        let start = self.tracks.first()?.start;
+        let start = self.first_frame()?;
         if sectors.len() != (self.lead_out - start) as usize {
             return None;
         }
@@ -519,16 +583,17 @@ impl CdMedia {
     }
 
     pub(crate) fn contains_frame(&self, frame: u32) -> bool {
-        self.tracks
-            .first()
-            .is_some_and(|t| t.start <= frame && frame < self.lead_out)
+        self.first_frame()
+            .is_some_and(|start| start <= frame && frame < self.lead_out)
             && (self.source.is_some() || self.sector(frame).is_some())
     }
 
     pub(super) fn read_frame(&self, frame: u32, out: &mut Frame) -> Result<(), MediaFault> {
         self.read_normalized(frame, out)?;
-        let data = self.tracks[self.track(frame) - 1].data;
-        if data != (out.kind == SectorKind::Mode1) {
+        if self
+            .data_at(frame)
+            .is_some_and(|data| data != (out.kind == SectorKind::Mode1))
+        {
             return Err(normalized_fault(
                 frame,
                 "frame kind disagrees with admitted timeline",
@@ -562,7 +627,7 @@ impl CdMedia {
             let sector = self.sector(frame).expect("validated resident extent");
             out.raw = sector.raw;
             out.subcode = sector.subcode;
-            out.kind = if self.tracks[self.track(frame) - 1].data {
+            out.kind = if self.data_at(frame).unwrap_or_default() {
                 SectorKind::Mode1
             } else {
                 SectorKind::Audio
@@ -589,7 +654,7 @@ impl CdMedia {
         self.media_digest
     }
 
-    /// Attach the `disc-canon-v1` canonical fingerprint computed by the host
+    /// Attach the versioned canonical fingerprint computed by the host
     /// importer after all sectors have been finalized.
     #[must_use]
     pub fn with_fingerprint(mut self, fingerprint: [u8; 32]) -> Self {
@@ -597,7 +662,7 @@ impl CdMedia {
         self
     }
 
-    /// Canonical `disc-canon-v1` fingerprint, when supplied by a host importer.
+    /// Versioned canonical fingerprint, when supplied by a host importer.
     #[must_use]
     pub const fn fingerprint(&self) -> Option<[u8; 32]> {
         self.fingerprint
@@ -620,8 +685,29 @@ impl CdMedia {
     }
     pub(super) fn sector(&self, pos: u32) -> Option<&CdSector> {
         self.sectors
-            .get(pos.checked_sub(self.tracks.first()?.start)? as usize)
+            .get(pos.checked_sub(self.first_frame()?)? as usize)
     }
+    fn first_frame(&self) -> Option<u32> {
+        self.tracks.first().map(|track| {
+            if self.layout.is_some() {
+                0
+            } else {
+                track.start
+            }
+        })
+    }
+
+    fn data_at(&self, frame: u32) -> Option<bool> {
+        if let Some(layout) = self.layout() {
+            return layout
+                .track_at(frame)
+                .map(|(number, _)| self.tracks[usize::from(number) - 1].data);
+        }
+        self.track(frame)
+            .checked_sub(1)
+            .map(|index| self.tracks[index].data)
+    }
+
     fn track(&self, pos: u32) -> usize {
         self.tracks.partition_point(|t| t.start <= pos)
     }
