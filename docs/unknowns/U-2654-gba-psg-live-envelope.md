@@ -8,6 +8,6 @@
 
 **How it could be settled.** Write NRx2 around the 64 Hz envelope step, including period 0 and DAC-disable/re-enable pairs with and without trigger. Observe channel flags and PWM.
 
-**Current implementation choice.** Update native envelope parameters, gate off when the DAC enable expression clears, and require a new trigger to restart a disabled channel.
+**Current implementation choice.** Update native envelope parameters, gate off when the DAC enable expression clears, and require a new trigger to restart a disabled channel. CH4 is silent from its trigger until the first LFSR clock.
 
 Reference revisions and line numbers are in the [sound spec](../../crates/top-core/src/gba/sound.rs) and [native PSG spec](../../crates/top-gb-apu/src/lib.rs).
