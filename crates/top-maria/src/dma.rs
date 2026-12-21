@@ -261,7 +261,11 @@ impl Dma {
         match self.phase {
             Phase::Requested => *self == Self::requested(self.request, self.lead_in),
             Phase::FirstDll => {
-                self.lead_in && self.bytes_read < 3 && u16::from(self.bytes_read) == self.ordinal
+                self.lead_in
+                    && self.bytes_read < 3
+                    && u16::from(self.bytes_read) == self.ordinal
+                    && self.object == Self::IDLE.object
+                    && self.charge == BASE_CHARGE
             }
             Phase::NextDll => !self.lead_in && self.bytes_read < 3,
             Phase::Header => {
@@ -269,13 +273,23 @@ impl Dma {
                     && self.object.remaining == 0
                     && (self.bytes_read < 2 || self.bytes[1] & 0x5f != 0)
             }
-            Phase::Object => self.object.remaining > 0,
-            Phase::FirstPattern => self.object.indirect && self.object.remaining > 0,
-            Phase::SecondPattern => {
-                self.object.indirect && self.object.double_width && self.object.remaining > 0
+            Phase::Object => self.bytes_read == 0 && self.object.remaining > 0,
+            Phase::FirstPattern => {
+                self.bytes_read == 0 && self.object.indirect && self.object.remaining > 0
             }
-            Phase::LeadInLookahead => self.lead_in,
-            Phase::Shutdown | Phase::Complete => true,
+            Phase::SecondPattern => {
+                self.bytes_read == 0
+                    && self.object.indirect
+                    && self.object.double_width
+                    && self.object.remaining > 0
+            }
+            Phase::LeadInLookahead => self.bytes_read == 0 && self.lead_in,
+            Phase::Shutdown => match self.cutoff {
+                Cutoff::None => self.bytes_read == 2 && self.bytes[1] & 0x5f == 0,
+                Cutoff::Header => self.bytes_read == 0 && self.object.remaining == 0,
+                Cutoff::Graphics => self.bytes_read == 0 && self.object.remaining > 0,
+            },
+            Phase::Complete => self.bytes_read == 0,
             Phase::Idle | Phase::Hold => false,
         }
     }
@@ -581,5 +595,22 @@ impl Maria {
             ..Dma::IDLE
         };
         DmaStep::Complete(pass)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BASE_CHARGE, DMA_DOT, Dma, LINE_DOTS, Phase, Region};
+
+    #[test]
+    fn rejects_a_header_cursor_left_in_an_object() {
+        let request = 16 * u64::from(LINE_DOTS) + u64::from(DMA_DOT);
+        let mut dma = Dma::requested(request, true);
+        dma.phase = Phase::Object;
+        dma.charge = BASE_CHARGE + 8;
+        dma.object.remaining = 1;
+        assert!(dma.valid(request + 1, false, Region::Ntsc));
+        dma.bytes_read = u8::MAX;
+        assert!(!dma.valid(request + 1, false, Region::Ntsc));
     }
 }

@@ -140,7 +140,7 @@ fn short_and_long_headers_all_rm_wm_pairings() {
                 0, 0xbf, 0x40, 0, // Short, reset WM=0.
                 0, 0xc0, 0x40, 0xbf, 8, // Long sets WM=1.
                 0, 0xbf, 0x40, 16, // Short inherits WM=1, including on repeat.
-                0, 0xa0, // Terminator alias: bits 5 and 7 are ignored.
+                0, 0xa0, // Terminator with bits 5 and 7 set.
             ],
         );
         rig.memory.insert(0x4100, &[0x9b]);
