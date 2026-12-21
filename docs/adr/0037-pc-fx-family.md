@@ -189,7 +189,7 @@ A stage runs only when due. VDC-A precedes VDC-B wherever both are due.
 | 0. Cut and admission | Stop before the whole tick if required. Admit host events in acceptance order; reset supersedes old grants and deadlines as §3.2 says. |
 | 1. Close audio | Integrate the held levels up to t. Publish the 48 kHz pair due at t. |
 | 2. VDC dots | Finish fetch, SATB, VRAM DMA and pending CPU VRAM access slots due at t, in the quantum that precedes any raster transition. |
-| 3. Video timing | The HuC6261 line event at t. Clock 0: latch registers; run the Rainbow raster steps, including a due block fetch; evaluate the KING BG microprogram for the line; give both lines to the mixer. Clock 1024: compose the VDC line, mix, emit the span, assert `HSYNC`. Clock 1072: step the raster, run the KING raster compare; on wrap assert `VSYNC`, sample `DCC`, set `O/E`, end the field; release `VSYNC` at raster 3. Clock 1227 or 1237: release `HSYNC`. |
+| 3. Video timing | The HuC6261 line event at t. Clock 0: latch registers; run the Rainbow raster steps, including a due block fetch; evaluate the KING BG microprogram for the line; give both lines to the mixer. Clock 1024: compose the VDC line, mix, emit the span, assert `HSYNC`. Clock 1072: step the raster, run the KING raster compare; on wrap assert `VSYNC`, sample `DCC`, set `O/E`, end the field; release `VSYNC` at raster 3. Release `HSYNC` at clock 1227 (7 MHz) or 1237 (5 MHz). |
 | 4. SoundBox | ADPCM base tick, channel 0 then 1, including the KING word request, KRAM read, cursor and flags. |
 | 5. Drive and KING transfers | Sector timer and target buffer, SCSI phase and REQ/ACK settle, CD-DA pair and subcode symbol, then pseudo-DMA pump or real DMA byte, including its KRAM word write. |
 | 6. Board devices | PSG tick, timer underflow, K-port completion. |
@@ -199,7 +199,9 @@ A stage runs only when due. VDC-A precedes VDC-B wherever both are due.
 
 The KRAM order at one tick is therefore: BG line, Rainbow block, SoundBox
 word, SCSI DMA word, CPU access. Readers precede writers, and the CPU write
-is last. This agrees with the official arbitration ranks. **A KRAM slot and
+is last. The writers follow the official arbitration ranks. The HBlank rank
+puts SoundBox above Rainbow; both only read, so their order here is not
+observable while accesses are untimed. **A KRAM slot and
 a microprogram step are not timed events in revision 1**: the line's sixteen
 slots are evaluated atomically at clock 0, posted writes are visible at
 once, and KRAM never reads busy. A paced K-bus model (U-1726, U-1727) needs
