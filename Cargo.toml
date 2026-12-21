@@ -64,6 +64,7 @@ members = [
     "crates/top-v810",
     "crates/top-cortexm",
     "crates/top-sm83",
+    "crates/top-agb-ppu",
     "crates/top-gb-ppu",
     "crates/top-gb-apu",
     "crates/top-mikey",
