@@ -903,6 +903,7 @@ impl HostMap {
     }
 }
 
+#[inline]
 fn decode(address: u32, banks: [u8; 4], bw_bank: u8, sa1: bool) -> Target {
     let bank = usize::from(address.to_le_bytes()[2]);
     let addr = usize::from(offset(address));
@@ -1091,6 +1092,7 @@ impl Sa1Scalars {
         ]
     }
 
+    #[inline]
     pub(in crate::snes) fn host_map(&self) -> HostMap {
         HostMap {
             bank: self.banks(),
@@ -1100,6 +1102,7 @@ impl Sa1Scalars {
         }
     }
 
+    #[inline]
     pub(in crate::snes) fn host_access(&mut self, address: u32, fast: bool) {
         self.host_bus = self.host_map().target(address).class();
         self.host_fast = fast;
@@ -1136,6 +1139,7 @@ impl Sa1Scalars {
         }
     }
 
+    #[inline]
     pub(in crate::snes) fn host_peek(
         &self,
         cart: &Cartridge,
@@ -1162,6 +1166,37 @@ impl Sa1Scalars {
         })
     }
 
+    #[inline]
+    pub(in crate::snes) fn host_read_plain_rom(
+        &self,
+        cart: &Cartridge,
+        address: u32,
+    ) -> Option<u8> {
+        if matches!(address, 0xffea..=0xffeb | 0xffee..=0xffef) || !cart.cheats_empty() {
+            return None;
+        }
+        let map = self.host_map();
+        if map.vector_register(address).is_some() {
+            return None;
+        }
+        match map.target(address) {
+            Target::Rom(raw) => {
+                let len = cart.rom.len();
+                if len == 0 {
+                    return None;
+                }
+                let idx = if len.is_power_of_two() {
+                    raw & (len - 1)
+                } else {
+                    mirror(raw, len)
+                };
+                cart.rom.get(idx).copied()
+            }
+            _ => None,
+        }
+    }
+
+    #[inline]
     pub(in crate::snes) fn host_read(
         &mut self,
         cart: &Cartridge,
@@ -1213,6 +1248,7 @@ impl Sa1Scalars {
         }
     }
 
+    #[inline]
     fn target(&self, address: u32) -> Target {
         decode(address, self.banks(), self.reg(0x2225), true)
     }
@@ -1233,6 +1269,7 @@ impl Sa1Scalars {
         }
     }
 
+    #[inline]
     fn read_memory(
         &self,
         cart: &Cartridge,
@@ -1260,6 +1297,7 @@ impl Sa1Scalars {
         }
     }
 
+    #[inline]
     fn write_memory(
         &self,
         cart: &mut Cartridge,
@@ -1674,17 +1712,137 @@ impl Sa1Scalars {
         }
     }
 
+    /// Batch odd-master-edge SA-1 advancement over `[start_master, end_master)`
+    /// in Play mode without constructing `Sa1Cycle` trace records or copying
+    /// full register snapshots per cycle.
+    #[inline]
+    pub(in crate::snes) fn tick_batch_play(
+        &mut self,
+        cart: &mut Cartridge,
+        iram: &mut MemBlock,
+        start_master: u64,
+        end_master: u64,
+        pal: bool,
+    ) {
+        let mut edge = if start_master & 1 != 0 {
+            start_master
+        } else {
+            start_master + 1
+        };
+        if edge >= end_master {
+            return;
+        }
+        let mut timer_mode = self.reg(0x2210);
+        while edge < end_master {
+            if self.math.remaining != 0 {
+                self.tick_math();
+            }
+            if edge & 3 == 3 {
+                if timer_mode & 3 != 0 {
+                    self.tick_timer(pal);
+                } else {
+                    let (width, height) = if timer_mode & 0x80 == 0 {
+                        (341, if pal { 312 } else { 262 })
+                    } else {
+                        (512, 512)
+                    };
+                    self.h += 1;
+                    if self.h >= width {
+                        self.h = 0;
+                        self.v += 1;
+                        if self.v >= height {
+                            self.v = 0;
+                        }
+                    }
+                }
+            }
+            if self.paused() {
+                edge += 2;
+                continue;
+            }
+            if self.dma_active {
+                self.tick_dma(cart, iram);
+                edge += 2;
+                continue;
+            }
+            if self.prefetch != 0 {
+                self.prefetch -= 1;
+                if self.prefetch != 0 {
+                    edge += 2;
+                    continue;
+                }
+            }
+            if let Some(mut pending) = self.pending.take() {
+                pending.clocks -= 1;
+                if pending.clocks != 0 {
+                    self.pending = Some(pending);
+                    edge += 2;
+                    continue;
+                }
+                self.complete_play(cart, iram, pending.pins);
+                timer_mode = self.reg(0x2210);
+            }
+            if self.prefetch == 0 && !self.dma_active {
+                let lines = self.lines();
+                if let Some(pins) = self.cpu.propose_cycle(lines) {
+                    let clocks = self.cycle_clocks(pins);
+                    self.pending = Some(Pending { pins, clocks });
+                }
+            }
+            edge += 2;
+        }
+    }
+
+    #[inline]
+    fn complete_play(&mut self, cart: &mut Cartridge, iram: &mut MemBlock, pins: CycleProposal) {
+        let target = self.target(pins.addr);
+        let data = if pins.is_write() {
+            match target {
+                Target::Register(reg) => self.write_reg(iram, reg, pins.data, true),
+                _ => self.write_memory(cart, iram, target, pins.data, true),
+            }
+            pins.data
+        } else if pins.valid_address() {
+            match (pins.vector_pull(), pins.addr, target) {
+                (true, 0xffea..=0xffeb, _) => self.reg(0x2205 + (offset(pins.addr) - 0xffea)),
+                (true, 0xffee..=0xffef, _) => self.reg(0x2207 + (offset(pins.addr) - 0xffee)),
+                (true, 0xfffc..=0xfffd, _) => self.reg(0x2203 + (offset(pins.addr) - 0xfffc)),
+                (_, _, Target::Register(reg)) => self.read_reg(cart, iram, reg),
+                _ => self.read_memory(cart, iram, pins.addr, target, self.mdr),
+            }
+        } else {
+            self.mdr
+        };
+        self.mdr = data;
+        if pins.kind == CycleKind::ValidProgramFetch {
+            self.opcode = data;
+            self.branch_taken = branch_taken(data, self.cpu.registers().p);
+            self.instruction_active = true;
+        }
+        let lines = self.lines();
+        let _ = self.cpu.complete_cycle(CycleCompletion { data, lines });
+        if self.cpu.at_instruction_boundary() && self.instruction_active {
+            self.instruction_active = false;
+            self.prefetch = self.refill_clocks();
+        }
+    }
+
+    #[inline]
     fn refill_clocks(&self) -> u8 {
+        let is_jump = matches!(
+            self.opcode,
+            0x20 | 0x22 | 0x40 | 0x4c | 0x5c | 0x60 | 0x6b | 0x6c | 0x7c | 0xdc | 0xfc
+        );
+        if !is_jump && !self.branch_taken {
+            return 0;
+        }
         let pc = self.cpu.instruction_address();
         if self.target(pc).class() != ROM {
             0
-        } else if matches!(
-            self.opcode,
-            0x20 | 0x22 | 0x40 | 0x4c | 0x5c | 0x60 | 0x6b | 0x6c | 0x7c | 0xdc | 0xfc
-        ) {
+        } else if is_jump {
             1 + u8::from(self.host_bus == ROM)
         } else {
-            u8::from(self.branch_taken && pc & 1 != 0)
+            u8::from(pc & 1 != 0)
         }
     }
 

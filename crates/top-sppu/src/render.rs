@@ -59,13 +59,13 @@ impl MosaicBgSample {
 }
 
 impl PpuCore {
-    pub(crate) fn tick_dot(
+    pub(crate) fn tick_dot_with<S: PixelSink + ?Sized>(
         &mut self,
         raster: Raster,
         ram: &PpuRam,
         dot: u16,
         now: u64,
-        sink: &mut dyn PixelSink,
+        sink: &mut S,
     ) {
         if dot == 0 {
             self.begin_line(raster);
@@ -96,7 +96,7 @@ impl PpuCore {
 
         // 3. Staged pixel emission and composition on visible lines (H=23..=278, ADR-0028 §5).
         if raster.is_visible_line() && (23..=278).contains(&dot) {
-            self.step_output(raster, ram, dot, now, sink);
+            self.step_output_with(raster, ram, dot, now, sink);
         }
 
         // 4. OBJ attribute setup and VRAM row-word fetch (H=270..=339, spec §§2, 4).
@@ -604,13 +604,13 @@ impl PpuCore {
         (b << 10) | (g << 5) | r
     }
 
-    fn step_output(
+    fn step_output_with<S: PixelSink + ?Sized>(
         &mut self,
         raster: Raster,
         ram: &PpuRam,
         dot: u16,
         now: u64,
-        sink: &mut dyn PixelSink,
+        sink: &mut S,
     ) {
         // Emit any pixel prepared on the previous dot at its exact emission edge.
         if let Some(staged) = self.staged_pixel.take() {
@@ -712,43 +712,65 @@ impl PpuCore {
         );
         let main_eligible = self.layer_math_eligible(main_hit.kind);
 
-        // Resolve sub screen independently (fallback to fixed color if uncovered).
-        let sub_hit = self.resolve_screen(
-            ram, x, mode, extbg, self.ts, self.tsw, sub_bgs, obj_raw, false,
-        );
-        let sub_covered = !matches!(sub_hit.kind, WinnerKind::Backdrop);
+        // Resolve sub screen independently (skip when `ts == 0`: always uncovered fixed color).
+        let (sub_hit, sub_covered) = if self.ts == 0 {
+            (
+                ScreenHit {
+                    bgr555: self.fixed_color_bgr555(),
+                    kind: WinnerKind::Backdrop,
+                },
+                false,
+            )
+        } else {
+            let hit = self.resolve_screen(
+                ram, x, mode, extbg, self.ts, self.tsw, sub_bgs, obj_raw, false,
+            );
+            let covered = !matches!(hit.kind, WinnerKind::Backdrop);
+            (hit, covered)
+        };
         let bright = self.brightness();
+        let math_active = self.cgwsel & 0xf0 != 0 || self.cgadsub & 0x3f != 0;
 
         let result = if is_hires_out {
             // Spec §7: sub pairs with previous main sample (and previous main eligibility
             // and subscreen coverage) under the current position's color window;
             // main pairs with the current sub sample.
-            let sub_out_bgr = self.apply_color_math(
-                sub_hit.bgr555,
-                self.prev_main_bgr,
-                self.prev_main_eligible,
-                self.prev_sub_covered,
-                x,
-            );
-            let main_out_bgr = self.apply_color_math(
-                main_hit.bgr555,
-                sub_hit.bgr555,
-                main_eligible,
-                sub_covered,
-                x,
-            );
+            let (sub_out_bgr, main_out_bgr) = if math_active {
+                (
+                    self.apply_color_math(
+                        sub_hit.bgr555,
+                        self.prev_main_bgr,
+                        self.prev_main_eligible,
+                        self.prev_sub_covered,
+                        x,
+                    ),
+                    self.apply_color_math(
+                        main_hit.bgr555,
+                        sub_hit.bgr555,
+                        main_eligible,
+                        sub_covered,
+                        x,
+                    ),
+                )
+            } else {
+                (sub_hit.bgr555, main_hit.bgr555)
+            };
             (
                 canonical_pixel_code(sub_out_bgr, bright),
                 Some(canonical_pixel_code(main_out_bgr, bright)),
             )
         } else {
-            let main_out_bgr = self.apply_color_math(
-                main_hit.bgr555,
-                sub_hit.bgr555,
-                main_eligible,
-                sub_covered,
-                x,
-            );
+            let main_out_bgr = if math_active {
+                self.apply_color_math(
+                    main_hit.bgr555,
+                    sub_hit.bgr555,
+                    main_eligible,
+                    sub_covered,
+                    x,
+                )
+            } else {
+                main_hit.bgr555
+            };
             (canonical_pixel_code(main_out_bgr, bright), None)
         };
 
@@ -1019,6 +1041,7 @@ impl PpuCore {
             }
         }
         let obj = if enable_mask & 0x10 != 0
+            && obj_raw.0 != 0
             && !((window_mask & 0x10 != 0) && self.window_active(4, x))
         {
             obj_raw
@@ -1266,5 +1289,481 @@ fn mix_channel(primary: u8, secondary: u8, subtract: bool, half: bool) -> u8 {
         let sum = primary + secondary;
         let val = if half { sum >> 1 } else { sum };
         val.min(31)
+    }
+}
+
+impl PpuCore {
+    /// Fast uninterrupted visible scanline path for Mode 1 (no color math) and
+    /// Mode 7 (no EXTBG, fixed-color or no color math) when `mosaic == 0`,
+    /// `tmw == 0`, `tsw == 0`, `ts == 0`, not hires/force-blank, and no
+    /// external latch or staged half-dot is pending.
+    ///
+    /// Bit-identical to stepping `tick_clock_with` across dots `0..=last_dot`
+    /// (`278` when `full_output`, else `275`).
+    pub(crate) fn try_render_visible_line_fast<S: PixelSink + ?Sized>(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        line_start: u64,
+        full_output: bool,
+        master: &mut u64,
+        sink: &mut S,
+    ) -> bool {
+        let mode = self.bg_mode();
+        if mode == 7 && !raster.extbg() && self.cgwsel & 0xf2 == 0 {
+            self.render_mode7_line_fast(raster, ram, line_start, full_output, master, sink);
+            return true;
+        }
+        if mode == 1 && self.cgwsel & 0xf0 == 0 && self.cgadsub.trailing_zeros() >= 6 {
+            self.render_mode1_line_fast(raster, ram, line_start, full_output, master, sink);
+            return true;
+        }
+        false
+    }
+
+    fn eval_obj_line_fast(&mut self, raster: Raster, ram: &PpuRam) {
+        let oam = ram.oam();
+        let size_pair = usize::from((self.obsel >> 5) & 7);
+        let sizes = OBJ_SIZES[size_pair];
+        let obj_interlace = raster.obj_interlace();
+        let cur_y = raster.v.to_le_bytes()[0];
+        let start = self.obj_eval_start;
+        let mut last = ObjEvalSample::default();
+        for k in 0..128_u8 {
+            let entry = start.wrapping_add(k) & 0x7f;
+            let low_base = usize::from(entry) * 4;
+            let x_lo = oam.get(low_base).copied().unwrap_or(0);
+            let y = oam.get(low_base + 1).copied().unwrap_or(0);
+            let hi_byte = oam
+                .get(0x200 + usize::from(entry >> 2))
+                .copied()
+                .unwrap_or(0);
+            let shift = (entry & 3) * 2;
+            let x_hi = (hi_byte >> shift) & 1;
+            let large = usize::from((hi_byte >> (shift + 1)) & 1);
+            let x = if x_hi != 0 {
+                i16::from(x_lo) - 256
+            } else {
+                i16::from(x_lo)
+            };
+            let (width, height) = sizes[large];
+            last = ObjEvalSample {
+                valid: false,
+                entry,
+                x,
+                y,
+                width,
+                height,
+            };
+            let eval_h = if obj_interlace { height >> 1 } else { height };
+            let dy = cur_y.wrapping_sub(y);
+            if dy < eval_h && (x == -256 || x + i16::from(width) > 0) {
+                if self.obj_selected_count < 32 {
+                    self.obj_selected[usize::from(self.obj_selected_count)] = entry;
+                    self.obj_selected_count += 1;
+                } else {
+                    self.obj_range_overflow = true;
+                }
+            }
+        }
+        self.oam_active_entry = last.entry;
+        self.obj_eval_sample = last;
+        self.obj_fetch_spr_rem = self.obj_selected_count;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_line_fast<S: PixelSink + ?Sized>(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        line_start: u64,
+        full_output: bool,
+        master: &mut u64,
+        codes: &[u32; 256],
+        sink: &mut S,
+    ) {
+        let (last_dot, pixel_count, emit_count): (u16, usize, usize) = if full_output {
+            (278, 256, 256)
+        } else {
+            (275, 254, 253)
+        };
+        sink.pixel_run(raster.v, line_start + 92, 4, &codes[..emit_count]);
+        self.staged_pixel = if full_output {
+            None
+        } else {
+            let last_x = (pixel_count - 1).to_le_bytes()[0];
+            Some(StagedPixel {
+                v: raster.v,
+                x: last_x,
+                code: codes[pixel_count - 1],
+                hires_main: None,
+            })
+        };
+        if self.obj_selected_count > 0 {
+            for dot in 270..=last_dot {
+                self.step_obj_fetch(*raster, ram, dot);
+            }
+        }
+        raster.h = last_dot * 4;
+        *master = line_start + u64::from(raster.h) + 1;
+    }
+
+    #[allow(clippy::too_many_lines, clippy::many_single_char_names)]
+    fn render_mode7_line_fast<S: PixelSink + ?Sized>(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        line_start: u64,
+        full_output: bool,
+        master: &mut u64,
+        sink: &mut S,
+    ) {
+        let cur_raster = *raster;
+        self.begin_line(cur_raster);
+        self.eval_obj_line_fast(cur_raster, ram);
+        self.m7_hofs_latched = self.m7_hofs;
+        self.m7_vofs_latched = self.m7_vofs;
+
+        let pixel_count: usize = if full_output { 256 } else { 254 };
+        let flip_x = self.m7sel & 0x01 != 0;
+        let y_eff = if self.m7sel & 0x02 != 0 {
+            255_i32 - i32::from(cur_raster.v)
+        } else {
+            i32::from(cur_raster.v)
+        };
+        let dx = m7_clip(i32::from(self.m7_hofs_latched) - i32::from(self.m7x));
+        let dy = m7_clip(i32::from(self.m7_vofs_latched) - i32::from(self.m7y));
+        let a = i32::from(self.m7a);
+        let b = i32::from(self.m7b);
+        let c = i32::from(self.m7c);
+        let d = i32::from(self.m7d);
+        let org_x =
+            ((a * dx) & !63) + ((b * dy) & !63) + ((b * y_eff) & !63) + (i32::from(self.m7x) << 8);
+        let org_y =
+            ((c * dx) & !63) + ((d * dy) & !63) + ((d * y_eff) & !63) + (i32::from(self.m7y) << 8);
+        let mut cur_x = if flip_x { org_x + a * 255 } else { org_x };
+        let mut cur_y = if flip_x { org_y + c * 255 } else { org_y };
+        let step_x = if flip_x { -a } else { a };
+        let step_y = if flip_x { -c } else { c };
+
+        let clip_oob = self.m7sel & 0x80 != 0;
+        let repeat_tile0 = self.m7sel & 0x40 != 0;
+        let direct_color = self.cgwsel & 0x01 != 0;
+        let bg1_en = self.tm & 0x01 != 0;
+        let obj_en = self.tm & 0x10 != 0;
+        let bright = self.brightness();
+        let backdrop_bgr = ram.read_cgram_word(0);
+        let fixed_bgr = self.fixed_color_bgr555();
+        let fixed_r = (fixed_bgr & 0x1f).to_le_bytes()[0];
+        let fixed_g = ((fixed_bgr >> 5) & 0x1f).to_le_bytes()[0];
+        let fixed_b = ((fixed_bgr >> 10) & 0x1f).to_le_bytes()[0];
+        let subtract = self.cgadsub & 0x80 != 0;
+        let half = self.cgadsub & 0x40 != 0;
+        let bg1_math = self.cgadsub & 0x01 != 0;
+        let obj_math = self.cgadsub & 0x10 != 0;
+        let backdrop_math = self.cgadsub & 0x20 != 0;
+        let vram = ram.vram();
+        let mut cgram_addr = self.cgram_internal_addr;
+        let mut codes = [0u32; 256];
+        let mut last_bg1 = MosaicBgSample::TRANSPARENT;
+        let mut last_main_bgr = 0u16;
+        let mut last_eligible = false;
+
+        let mix = |bgr: u16| -> u16 {
+            let pr = (bgr & 0x1f).to_le_bytes()[0];
+            let pg = ((bgr >> 5) & 0x1f).to_le_bytes()[0];
+            let pb = ((bgr >> 10) & 0x1f).to_le_bytes()[0];
+            let r = mix_channel(pr, fixed_r, subtract, half);
+            let g = mix_channel(pg, fixed_g, subtract, half);
+            let b = mix_channel(pb, fixed_b, subtract, half);
+            (u16::from(b) << 10) | (u16::from(g) << 5) | u16::from(r)
+        };
+
+        for (x, dst) in codes[..pixel_count].iter_mut().enumerate() {
+            let src_x = cur_x >> 8;
+            let src_y = cur_y >> 8;
+            cur_x += step_x;
+            cur_y += step_y;
+
+            let byte1 = if !((0..1024).contains(&src_x) && (0..1024).contains(&src_y)) && clip_oob {
+                if repeat_tile0 {
+                    let px = (src_x & 7).to_le_bytes()[0];
+                    let py = (src_y & 7).to_le_bytes()[0];
+                    let word_addr = usize::from(py) * 8 + usize::from(px);
+                    vram.get(word_addr * 2 + 1).copied().unwrap_or(0)
+                } else {
+                    0
+                }
+            } else {
+                let wx = usize::from((src_x & 0x03ff).to_le_bytes()[0])
+                    | (usize::from((src_x & 0x03ff).to_le_bytes()[1]) << 8);
+                let wy = usize::from((src_y & 0x03ff).to_le_bytes()[0])
+                    | (usize::from((src_y & 0x03ff).to_le_bytes()[1]) << 8);
+                let map_addr = ((wy >> 3) << 7) | (wx >> 3);
+                let tile = usize::from(vram.get(map_addr * 2).copied().unwrap_or(0));
+                let char_addr = tile * 64 + (wy & 7) * 8 + (wx & 7);
+                vram.get(char_addr * 2 + 1).copied().unwrap_or(0)
+            };
+
+            let bg1_opaque = bg1_en && byte1 != 0;
+            let obj = if obj_en {
+                ObjPixel(self.obj_cur_line[x])
+            } else {
+                ObjPixel(0)
+            };
+            let obj_color = obj.color();
+            let obj_prio = obj.priority();
+
+            let (main_bgr, eligible) = if obj_color != 0 && obj_prio >= 1 {
+                let pal = obj.palette();
+                (
+                    ram.read_cgram_word(0x80 | (pal << 4) | obj_color),
+                    obj_math && pal >= 4,
+                )
+            } else if bg1_opaque {
+                let bgr = if direct_color {
+                    direct_color_bgr555(byte1, 0)
+                } else {
+                    ram.read_cgram_word(byte1)
+                };
+                (bgr, bg1_math)
+            } else if obj_color != 0 {
+                let pal = obj.palette();
+                (
+                    ram.read_cgram_word(0x80 | (pal << 4) | obj_color),
+                    obj_math && pal >= 4,
+                )
+            } else {
+                cgram_addr = 0;
+                (backdrop_bgr, backdrop_math)
+            };
+
+            let out_bgr = if eligible { mix(main_bgr) } else { main_bgr };
+            *dst = canonical_pixel_code(out_bgr, bright);
+            if x + 1 == pixel_count {
+                last_bg1 = if byte1 != 0 {
+                    MosaicBgSample {
+                        opaque: true,
+                        priority_hi: false,
+                        direct_color,
+                        index: byte1,
+                        palette: 0,
+                    }
+                } else {
+                    MosaicBgSample::TRANSPARENT
+                };
+                last_main_bgr = main_bgr;
+                last_eligible = eligible;
+            }
+        }
+
+        self.cgram_internal_addr = cgram_addr;
+        self.mosaic_bg = [
+            last_bg1,
+            MosaicBgSample::TRANSPARENT,
+            MosaicBgSample::TRANSPARENT,
+            MosaicBgSample::TRANSPARENT,
+        ];
+        self.prev_main_bgr = last_main_bgr;
+        self.prev_main_eligible = last_eligible;
+        self.prev_sub_covered = false;
+        self.finish_line_fast(raster, ram, line_start, full_output, master, &codes, sink);
+    }
+
+    fn fetch_mode1_group(&mut self, raster: Raster, ram: &PpuRam, group: u8, mask: u8) {
+        if mask & 0x04 != 0 {
+            self.fetch_bg_map(raster, ram, 2, group, 1);
+            self.fetch_bg_chr(raster, ram, 2, group, 0, 0, 8, None);
+        }
+        if mask & 0x02 != 0 {
+            self.fetch_bg_map(raster, ram, 1, group, 1);
+            self.fetch_bg_chr(raster, ram, 1, group, 0, 0, 16, None);
+            self.fetch_bg_chr(raster, ram, 1, group, 1, 1, 16, None);
+        }
+        if mask & 0x01 != 0 {
+            self.fetch_bg_map(raster, ram, 0, group, 1);
+            self.fetch_bg_chr(raster, ram, 0, group, 0, 0, 16, None);
+            self.fetch_bg_chr(raster, ram, 0, group, 1, 1, 16, None);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_mode1_line_fast<S: PixelSink + ?Sized>(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        line_start: u64,
+        full_output: bool,
+        master: &mut u64,
+        sink: &mut S,
+    ) {
+        let cur_raster = *raster;
+        self.begin_line(cur_raster);
+        self.eval_obj_line_fast(cur_raster, ram);
+        self.m7_hofs_latched = self.m7_hofs;
+        self.m7_vofs_latched = self.m7_vofs;
+
+        let pixel_count: usize = if full_output { 256 } else { 254 };
+        let tm = self.tm;
+        let bright = self.brightness();
+        let backdrop_bgr = ram.read_cgram_word(0);
+        let backdrop_code = canonical_pixel_code(backdrop_bgr, bright);
+        let mut cgram_addr = self.cgram_internal_addr;
+        let mut codes = [0u32; 256];
+        let mut last_main_bgr = 0u16;
+
+        let early_mask = tm & 0x07;
+        for group in 0..=2_u8 {
+            self.fetch_mode1_group(cur_raster, ram, group, early_mask);
+        }
+
+        if tm == 0x01 {
+            let fine_h = self.bg_hofs[0] & 7;
+            for chunk in 0..32_u8 {
+                let next_group = chunk + 2;
+                if chunk >= 1 && next_group <= 32 {
+                    let mask = if next_group >= 29 { 0x07 } else { 0x01 };
+                    self.fetch_mode1_group(cur_raster, ram, next_group, mask);
+                }
+                let base_x = usize::from(chunk) * 8;
+                if base_x >= pixel_count {
+                    break;
+                }
+                let end_x = (base_x + 8).min(pixel_count);
+                for (x, dst) in codes.iter_mut().enumerate().take(end_x).skip(base_x) {
+                    let sx = u16::from(x.to_le_bytes()[0]) + fine_h;
+                    let slot = self.bg_slots[0][usize::from((sx >> 3) & 3)];
+                    let px = (sx & 7).to_le_bytes()[0];
+                    let bit = if slot.map_word & 0x4000 != 0 {
+                        px
+                    } else {
+                        7 - px
+                    };
+                    let [p0, p1] = slot.planes[0].to_le_bytes();
+                    let [p2, p3] = slot.planes[1].to_le_bytes();
+                    let color = ((p0 >> bit) & 1)
+                        | (((p1 >> bit) & 1) << 1)
+                        | (((p2 >> bit) & 1) << 2)
+                        | (((p3 >> bit) & 1) << 3);
+                    if color != 0 {
+                        let palette = ((slot.map_word >> 10) & 7).to_le_bytes()[0];
+                        let idx = palette * 16 + color;
+                        let bgr = ram.read_cgram_word(idx);
+                        cgram_addr = idx;
+                        last_main_bgr = bgr;
+                        *dst = canonical_pixel_code(bgr, bright);
+                    } else {
+                        cgram_addr = 0;
+                        last_main_bgr = backdrop_bgr;
+                        *dst = backdrop_code;
+                    }
+                }
+            }
+        } else {
+            let bg1_en = tm & 0x01 != 0;
+            let bg2_en = tm & 0x02 != 0;
+            let bg3_en = tm & 0x04 != 0;
+            let obj_en = tm & 0x10 != 0;
+            let bg3_boost = self.bgmode & 0x08 != 0;
+            for chunk in 0..32_u8 {
+                let next_group = chunk + 2;
+                if chunk >= 1 && next_group <= 32 {
+                    let mask = if next_group >= 29 { 0x07 } else { early_mask };
+                    self.fetch_mode1_group(cur_raster, ram, next_group, mask);
+                }
+                let base_x = usize::from(chunk) * 8;
+                if base_x >= pixel_count {
+                    break;
+                }
+                let end_x = (base_x + 8).min(pixel_count);
+                for (x, dst) in codes.iter_mut().enumerate().take(end_x).skip(base_x) {
+                    let xu8 = x.to_le_bytes()[0];
+                    let b0 = if bg1_en {
+                        self.sample_bg_tiled(0, xu8, 1)
+                    } else {
+                        MosaicBgSample::TRANSPARENT
+                    };
+                    let b1 = if bg2_en {
+                        self.sample_bg_tiled(1, xu8, 1)
+                    } else {
+                        MosaicBgSample::TRANSPARENT
+                    };
+                    let b2 = if bg3_en {
+                        self.sample_bg_tiled(2, xu8, 1)
+                    } else {
+                        MosaicBgSample::TRANSPARENT
+                    };
+                    if b0.opaque {
+                        cgram_addr = b0.index;
+                    }
+                    if b1.opaque {
+                        cgram_addr = b1.index;
+                    }
+                    if b2.opaque {
+                        cgram_addr = b2.index;
+                    }
+                    let obj = if obj_en {
+                        ObjPixel(self.obj_cur_line[x])
+                    } else {
+                        ObjPixel(0)
+                    };
+                    let obj_color = obj.color();
+                    let obj_pal = obj.palette();
+                    let obj_prio = obj.priority();
+                    let obj_bgr = |prio: u8| {
+                        (obj_color != 0 && obj_prio == prio)
+                            .then(|| ram.read_cgram_word(0x80 | (obj_pal << 4) | obj_color))
+                    };
+                    let bg_bgr = |sample: MosaicBgSample, hi: bool| {
+                        (sample.opaque && sample.priority_hi == hi)
+                            .then(|| ram.read_cgram_word(sample.index))
+                    };
+                    let hit = if bg3_boost {
+                        bg_bgr(b2, true)
+                            .or_else(|| obj_bgr(3))
+                            .or_else(|| bg_bgr(b0, true))
+                            .or_else(|| bg_bgr(b1, true))
+                            .or_else(|| obj_bgr(2))
+                            .or_else(|| bg_bgr(b0, false))
+                            .or_else(|| bg_bgr(b1, false))
+                            .or_else(|| obj_bgr(1))
+                            .or_else(|| obj_bgr(0))
+                            .or_else(|| bg_bgr(b2, false))
+                    } else {
+                        obj_bgr(3)
+                            .or_else(|| bg_bgr(b0, true))
+                            .or_else(|| bg_bgr(b1, true))
+                            .or_else(|| obj_bgr(2))
+                            .or_else(|| bg_bgr(b0, false))
+                            .or_else(|| bg_bgr(b1, false))
+                            .or_else(|| obj_bgr(1))
+                            .or_else(|| bg_bgr(b2, true))
+                            .or_else(|| obj_bgr(0))
+                            .or_else(|| bg_bgr(b2, false))
+                    };
+                    let bgr = if let Some(color) = hit {
+                        color
+                    } else {
+                        cgram_addr = 0;
+                        backdrop_bgr
+                    };
+                    last_main_bgr = bgr;
+                    *dst = canonical_pixel_code(bgr, bright);
+                }
+            }
+        }
+
+        let last_x = (pixel_count - 1).to_le_bytes()[0];
+        self.mosaic_bg = [
+            self.sample_bg_tiled(0, last_x, 1),
+            self.sample_bg_tiled(1, last_x, 1),
+            self.sample_bg_tiled(2, last_x, 1),
+            MosaicBgSample::TRANSPARENT,
+        ];
+        self.cgram_internal_addr = cgram_addr;
+        self.prev_main_bgr = last_main_bgr;
+        self.prev_main_eligible = false;
+        self.prev_sub_covered = false;
+        self.finish_line_fast(raster, ram, line_start, full_output, master, &codes, sink);
     }
 }

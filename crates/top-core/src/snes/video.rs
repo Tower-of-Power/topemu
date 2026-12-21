@@ -447,7 +447,16 @@ impl SnesAvStage {
         let mut writer = FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
         writer.resume(self.video_prefix);
         let mut first_line_origin = self.first_line_origin;
-        let outcome = {
+        let outcome = if observer.is_noop_play()
+            && hooks.is_noop()
+            && request.is_empty()
+            && target != SnesTimebase::TERMINAL
+            && sys.machine.sys.can_run_play_fast()
+        {
+            let mut sink =
+                DirectVideoSink::new(&mut writer, &mut first_line_origin, cut_line_origin);
+            sys.run_snes_play_fast(target, &mut sink, &mut self.pcm, &mut self.pcm_stereo)
+        } else {
             let mut stage_obs = StageObserver {
                 inner: observer,
                 writer: &mut writer,
@@ -565,6 +574,118 @@ impl SnesAvStage {
             pixel_aspect: SNES_PIXEL_ASPECT_RATIO,
             buffer_pixel_aspect: SNES_HIRES_PIXEL_ASPECT_RATIO,
         })
+    }
+}
+
+pub(super) struct DirectVideoSink<'a, 'w> {
+    writer: &'a mut FieldWriter<'w>,
+    first_line_origin: &'a mut Option<u64>,
+    cut_line_origin: Option<(u16, u64)>,
+    buf: [PixelCode; SNES_PRESENT_WIDTH],
+    len: usize,
+    raster: u16,
+    start: u64,
+    next_master: u64,
+    period: u32,
+}
+
+impl<'a, 'w> DirectVideoSink<'a, 'w> {
+    pub(super) fn new(
+        writer: &'a mut FieldWriter<'w>,
+        first_line_origin: &'a mut Option<u64>,
+        cut_line_origin: Option<(u16, u64)>,
+    ) -> Self {
+        Self {
+            writer,
+            first_line_origin,
+            cut_line_origin,
+            buf: [PixelCode(0); SNES_PRESENT_WIDTH],
+            len: 0,
+            raster: 0,
+            start: 0,
+            next_master: 0,
+            period: 0,
+        }
+    }
+
+    pub(super) fn flush(&mut self) {
+        if self.len == 0 {
+            return;
+        }
+        if self.first_line_origin.is_none() {
+            let origin = match self.cut_line_origin {
+                Some((cut_raster, cut_origin)) if cut_raster == self.raster => cut_origin,
+                _ => self.start.saturating_sub(92),
+            };
+            *self.first_line_origin = Some(origin);
+        }
+        self.writer.span(
+            Span {
+                raster: self.raster,
+                start: self.start,
+                period: u64::from(self.period),
+            },
+            &self.buf[..self.len],
+        );
+        self.len = 0;
+    }
+}
+
+impl top_sppu::PixelSink for DirectVideoSink<'_, '_> {
+    fn pixel(&mut self, raster: u16, master: u64, code: u32) {
+        self.pixel_with_period(raster, master, 4, code);
+    }
+
+    fn pixel_with_period(&mut self, raster: u16, master: u64, period: u32, code: u32) {
+        if self.len > 0
+            && self.raster == raster
+            && self.period == period
+            && self.next_master == master
+            && self.len < self.buf.len()
+        {
+            self.buf[self.len] = PixelCode(code);
+            self.len += 1;
+            self.next_master += u64::from(period);
+            return;
+        }
+        self.flush();
+        self.raster = raster;
+        self.start = master;
+        self.period = period;
+        self.next_master = master + u64::from(period);
+        self.buf[0] = PixelCode(code);
+        self.len = 1;
+    }
+
+    fn pixel_run(&mut self, raster: u16, master: u64, period: u32, codes: &[u32]) {
+        if codes.is_empty() {
+            return;
+        }
+        self.flush();
+        if self.first_line_origin.is_none() {
+            let origin = match self.cut_line_origin {
+                Some((cut_raster, cut_origin)) if cut_raster == raster => cut_origin,
+                _ => master.saturating_sub(92),
+            };
+            *self.first_line_origin = Some(origin);
+        }
+        let step = u64::from(period);
+        let mut offset = 0usize;
+        while offset < codes.len() {
+            let n = (codes.len() - offset).min(self.buf.len());
+            for (dst, &src) in self.buf[..n].iter_mut().zip(&codes[offset..offset + n]) {
+                *dst = PixelCode(src);
+            }
+            self.writer.span(
+                Span {
+                    raster,
+                    start: master + u64::try_from(offset).unwrap_or(0) * step,
+                    period: step,
+                },
+                &self.buf[..n],
+            );
+            offset += n;
+        }
     }
 }
 

@@ -24,10 +24,11 @@
 
 use super::audio::AudioClock;
 use crate::profile::{Hooks, Stage};
-use top_audio::SnesMixer;
+use top_audio::{SnesMixer, SnesSample};
 use top_sdsp::{Dsp, SampleStems};
 use top_spc700::{Access, Cycle, DspPort, RamDisable, Smp, SmpState};
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
+use top_time::Time;
 
 const SLOT_TICKS: u64 = 12;
 const WINDOW_TICKS: u64 = 24;
@@ -165,6 +166,74 @@ impl Apu {
             && PORTS.contains(&address)
         {
             phase.sampled_port = Some(self.peek(address));
+        }
+    }
+
+    pub(super) fn catch_up_slots(
+        &mut self,
+        phase: &mut ApuPhase,
+        mixer: &mut SnesMixer,
+        audio: AudioClock,
+        start_apu: u64,
+        end_apu: u64,
+        push_pcm: &mut impl FnMut(SnesSample),
+    ) {
+        if start_apu >= end_apu {
+            return;
+        }
+        let rem = (start_apu - phase.origin) % SLOT_TICKS;
+        let mut edge = if rem == 0 {
+            start_apu
+        } else {
+            start_apu + (SLOT_TICKS - rem)
+        };
+        let mut next_smp = phase.cycle_start + self.cycle_ticks();
+        while edge < end_apu {
+            let elapsed = edge - phase.origin;
+            if elapsed > 0 {
+                self.dsp.tick_aram_slot(self.smp.storage_mut());
+                if let Some(stems) = self.dsp.take_sample() {
+                    phase.stems = stems;
+                    let at = Time::snes_apu(edge);
+                    audio.publish(mixer, at, true, push_pcm);
+                    audio.change(mixer, at, stems.output);
+                }
+                if elapsed % WINDOW_TICKS == 0 {
+                    self.smp.commit_ports();
+                }
+                if edge == next_smp {
+                    let timing = self.smp.next_timing();
+                    self.smp.clock_timers(timing);
+                    let _ = self
+                        .smp
+                        .finish_cycle(&mut DspRegisters(&mut self.dsp), phase.sampled_port.take());
+                    phase.cycle_start = edge;
+                    next_smp = phase.cycle_start + self.cycle_ticks();
+                }
+            }
+            if edge + SLOT_TICKS == next_smp
+                && let Some(Access::Read(address)) = self.smp.cpu().request()
+                && PORTS.contains(&address)
+            {
+                phase.sampled_port = Some(self.peek(address));
+            }
+            edge += SLOT_TICKS;
+        }
+    }
+
+    pub(super) fn tick_slot_phase1_only(
+        &mut self,
+        phase: &mut ApuPhase,
+        mixer: &mut SnesMixer,
+        audio: AudioClock,
+        edge: u64,
+        push_pcm: &mut impl FnMut(SnesSample),
+    ) {
+        let (sample, _, _) = self.tick(phase, edge, None, ());
+        if let Some(stems) = sample {
+            let at = Time::snes_apu(edge);
+            audio.publish(mixer, at, true, push_pcm);
+            audio.change(mixer, at, stems.output);
         }
     }
 }

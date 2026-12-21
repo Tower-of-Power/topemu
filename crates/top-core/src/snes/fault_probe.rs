@@ -311,10 +311,33 @@ impl FaultProbe {
     }
 }
 
+pub(super) trait BusAccess {
+    const WANTS_METADATA: bool;
+    fn read(&mut self, m: &mut Machine, beat: BusBeat) -> u8;
+    fn write(&mut self, m: &mut Machine, beat: BusBeat, math_finished: bool);
+    fn fault(&mut self, event: FaultEvent);
+}
+
 pub(super) struct BoardBus<'a> {
     pub(super) strobe: &'a mut dyn FnMut(BusBeat),
     pub(super) faults: Option<&'a mut FaultProbe>,
     pub(super) events: Option<&'a mut alloc::vec::Vec<super::RasterEvent>>,
+}
+
+impl BusAccess for BoardBus<'_> {
+    const WANTS_METADATA: bool = true;
+
+    fn read(&mut self, m: &mut Machine, beat: BusBeat) -> u8 {
+        BoardBus::read(self, m, beat)
+    }
+
+    fn write(&mut self, m: &mut Machine, beat: BusBeat, math_finished: bool) {
+        BoardBus::write(self, m, beat, math_finished);
+    }
+
+    fn fault(&mut self, event: FaultEvent) {
+        BoardBus::fault(self, event);
+    }
 }
 
 impl BoardBus<'_> {

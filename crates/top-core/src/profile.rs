@@ -190,6 +190,12 @@ pub trait Hooks: Copy {
     /// Compile-time gate for VDP FIFO/DMA telemetry (`vdp_fifo`). Plain
     /// Play instantiates `()` hooks, so every call site is erased.
     const VDP_DMA_FIFO: bool = false;
+    /// Whether this hook type performs no profiling, observation, or work counting.
+    /// Only `()` overrides this to `true`, allowing Play fast paths without altering
+    /// instrumented or calibrated runs.
+    fn is_noop(self) -> bool {
+        false
+    }
     fn wants_vdp_fifo(self) -> bool {
         Self::VDP_DMA_FIFO
     }
@@ -274,6 +280,9 @@ impl<H: Hooks> Hooks for Inclusive<H> {
 // Plain Play instantiates a zero-sized guard with no destructor.
 impl Hooks for () {
     type Guard = ();
+    fn is_noop(self) -> bool {
+        true
+    }
     fn scope(self, _: Stage) {}
 }
 
