@@ -352,6 +352,15 @@
 //! deadline of dot 64, the held boundaries from dot 30 are four dots
 //! apart. The first grant after release is at dot 66 without WSYNC.
 //!
+//! **6. The CPU core keeps no clock.** The board drives §2 unchanged: it
+//! reads the proposal, decodes the cost and passes absolute edges to
+//! `grant`. A denied boundary is one or more `hold` calls (two when an
+//! NMI pulse is delivered in order), and the board alone advances
+//! time, by 8 master ticks under HALT and by the decoded cost in an RDY
+//! wait. There is no 7800 state or entry point in `top-6502`. The
+//! witnesses are `crates/top-vectors/tests/sally_a7800.rs` (project
+//! contract, high) \[19].
+//!
 //! ### 65SC02 variant (M-LYNX)
 //!
 //! Mikey integrates a CMOS 65C02-family CPU with a full 16-bit address bus,
