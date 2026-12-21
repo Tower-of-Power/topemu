@@ -16,6 +16,8 @@ extern crate self as top_core;
 mod topsound_expansion;
 
 pub mod a2600;
+pub mod a5200;
+pub mod a7800;
 mod cdrom;
 mod diagnostics;
 mod exec;
