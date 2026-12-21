@@ -4,7 +4,7 @@
 //! ## Used in
 //!
 //! Oversized Matrix-style GBA Video images. mGBA identifies this mapper when
-//! the original image exceeds 32 MiB and byte ACh of the ROM header is ASCII
+//! the original image exceeds 32 MiB and byte `ACh` of the ROM header is ASCII
 //! M. This is a catalog/loader heuristic. NanoBoyAdvance rejects files larger
 //! than 32 MiB, so mGBA supplies the mapper baseline. \[1]\[2]
 //!
@@ -56,7 +56,7 @@
 //!    read physical 0000h–0FFFh. Bytes 1000h–1FFFh read physical
 //!    0200h–11FFh. The final parameter latches are physical 0200h,
 //!    destination 1000h and length 1000h (8 pages). mGBA allocates a zeroed
-//!    16 MiB visible ROM span. Treat 2000h through FFFFFFh as zero backing
+//!    16 MiB visible ROM span. Treat 2000h through `FFFFFFh` as zero backing
 //!    and use the cartridge address pattern past that span for this model.
 //!
 //! ## Independent test vectors

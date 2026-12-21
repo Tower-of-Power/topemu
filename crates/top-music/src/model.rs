@@ -627,6 +627,10 @@ const fn default_lynx_pan() -> u8 {
     0xff
 }
 
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde passes the field by reference"
+)]
 const fn is_default_lynx_pan(pan: &u8) -> bool {
     *pan == 0xff
 }
