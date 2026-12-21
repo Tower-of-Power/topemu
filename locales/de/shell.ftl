@@ -358,6 +358,11 @@ shell-capture-keyboard-release-hint = Strg+Alt+Esc gibt die Tastatur frei
 shell-menu-open-tray = Lade öffnen
 # Context: Disc submenu item that closes the console's disc tray. Room: ~16 characters.
 shell-menu-close-tray = Lade schließen
+shell-menu-disk = Disk
+shell-menu-eject-disk = Disk auswerfen
+shell-menu-insert-disk = Disk einlegen
+shell-menu-disk-side = Seite { $number }
+shell-menu-fds-side-closed = Disk auswerfen, um die Seite zu wechseln.
 # Context: Disc submenu, Mega LD only: the LaserDisc sides to turn to. Room: ~16 characters.
 shell-menu-flip-side = Seite wenden
 # Context: Tooltip of the disabled Flip side submenu while the tray is closed. Room: one line.
@@ -622,6 +627,7 @@ shell-chip-audio-on = Ton an
 shell-chip-audio-on-description = Der Ton wird wiedergegeben.
 # Context: Status line chip while the disc tray is open. Room: ~12 characters.
 shell-chip-tray-open = Lade offen
+shell-chip-disk-ejected = Disk ausgeworfen
 # Context: Status line chip when the LaserDisc picture cannot be decoded. Room: ~32 characters.
 shell-chip-laserdisc-video = LaserDisc-Video fehlt
 # Context: Description of the LaserDisc video chip. Room: one sentence.

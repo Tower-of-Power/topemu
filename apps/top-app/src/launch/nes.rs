@@ -7,14 +7,15 @@
 use std::{
     io,
     num::{NonZeroU8, NonZeroU64},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use top_content::{
     Family, FamilyResolution, Source,
+    firmware::Slot,
     nes::{
         self as content_nes,
-        container::Header,
+        container::{HardwareFields, Header, OtherMedia},
         loader::{Load, LoadError, Provenance, ResolvedCartridge, UnsupportedConsole},
     },
 };
@@ -23,9 +24,10 @@ use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     nes::{
-        NesBoardAmbiguity, NesBoardChoice, NesLaunch, NesLaunchError, build_nes_session_from_bytes,
-        collect_non_stock_options, console_badge, detect_ambiguity, explicit_hardware_fields,
-        load_pal_file, mapper_label, region_badge,
+        FDS_BIOS_LEN, FdsLoadError, NesBoardAmbiguity, NesBoardChoice, NesLaunch, NesLaunchError,
+        build_nes_session_from_bytes, collect_non_stock_options, console_badge, detect_ambiguity,
+        explicit_hardware_fields, fds_container_label, fds_side_labels, load_pal_file,
+        mapper_label, region_badge, resolve_fds_bios, resolve_fds_bios_with_expected,
     },
 };
 use top_session::{
@@ -54,8 +56,9 @@ pub(crate) struct BoardChoicePrompt {
     pub candidates: Vec<NesBoardChoice>,
 }
 
-/// Staged NES / Famicom cartridge ready to spawn on the core thread.
+/// Staged NES / Famicom cartridge or FDS disk ready to spawn on the core thread.
 pub(crate) struct NesStart {
+    family: Family,
     bytes: Vec<u8>,
     canonical_payload: Vec<u8>,
     board_choice: NesBoardChoice,
@@ -73,6 +76,11 @@ pub(crate) struct NesStart {
     console_badge: &'static str,
     region_badge: &'static str,
     expected_battery_len: Option<usize>,
+    fds_bios: Option<[u8; FDS_BIOS_LEN]>,
+    fds_bios_sha256: Option<[u8; 32]>,
+    fds_bios_expected: Option<[u8; 32]>,
+    fds_sides: Vec<String>,
+    fds_write_protected: bool,
 }
 
 /// Read an effective NES setting (per-game override before global setting).
@@ -272,7 +280,16 @@ fn board_status(cart: &ResolvedCartridge<'_>, resolution: FamilyResolution) -> B
     }
 }
 
-/// Stage a NES / Famicom cartridge for desktop launch through the shared D6 pipeline.
+fn side_summary(sides: usize) -> String {
+    if sides == 1 {
+        "1 side".into()
+    } else {
+        format!("{sides} sides")
+    }
+}
+
+/// Stage a NES / Famicom cartridge or Famicom Disk System image for desktop
+/// launch through the shared D6 pipeline.
 #[allow(clippy::too_many_lines)] // Keep staged resolution, ambiguity prompt, and save preflight transactional.
 pub(crate) fn stage(
     config: &Config,
@@ -282,6 +299,9 @@ pub(crate) fn stage(
     bytes: Vec<u8>,
     resolution: FamilyResolution,
 ) -> Result<Staged, Refusal> {
+    if resolution.family == Family::Fds {
+        return stage_fds_with_expected(config, folders, source, key, bytes, resolution, None);
+    }
     let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
     let settings = resolve_settings(config, &key).map_err(&refuse)?;
     let launch_params = build_launch(&settings, None, true);
@@ -290,9 +310,15 @@ pub(crate) fn stage(
         content_nes::resolve(&bytes, &explicit).map_err(|error| refuse(load_problem(&error)))?;
     let cart = match resolved.media {
         Load::Cartridge(cart) => cart,
+        Load::Other(OtherMedia::Disk { .. }) => {
+            return Err(refuse(Problem::new(
+                "This file is a Famicom Disk System disk image. Open it as Famicom Disk System.",
+                "Load::Other(OtherMedia::Disk)",
+            )));
+        }
         Load::Other(other) => {
             return Err(refuse(Problem::new(
-                "This file is not an executable NES / Famicom cartridge (FDS disk support arrives separately in #857).",
+                "This file is not an executable NES / Famicom cartridge.",
                 format!("Load::Other({other:?})"),
             )));
         }
@@ -364,6 +390,7 @@ pub(crate) fn stage(
     }
 
     let start = NesStart {
+        family: Family::Nes,
         bytes: bytes.clone(),
         canonical_payload,
         board_choice: settings.board_choice,
@@ -381,6 +408,11 @@ pub(crate) fn stage(
         console_badge,
         region_badge,
         expected_battery_len,
+        fds_bios: None,
+        fds_bios_sha256: None,
+        fds_bios_expected: None,
+        fds_sides: Vec::new(),
+        fds_write_protected: false,
     };
 
     Ok(Staged {
@@ -402,9 +434,166 @@ pub(crate) fn stage(
     })
 }
 
+#[cfg(test)]
+pub(crate) fn stage_fds_for_test(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    expected_bios_sha256: [u8; 32],
+) -> Result<Staged, Refusal> {
+    stage_fds_with_expected(
+        config,
+        folders,
+        source,
+        key,
+        bytes,
+        FamilyResolution {
+            family: Family::Fds,
+            provenance: top_content::FamilyProvenance::Header,
+            conflicting_hints: false,
+        },
+        Some(expected_bios_sha256),
+    )
+}
+
+#[allow(clippy::too_many_lines)] // Keep FDS container, BIOS, delta sidecar, and preflight transactional.
+fn stage_fds_with_expected(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: FamilyResolution,
+    expected_bios_sha256: Option<[u8; 32]>,
+) -> Result<Staged, Refusal> {
+    let refuse = |problem| Refusal::new(&source, Some(key.clone()), problem);
+    let settings = resolve_settings(config, &key).map_err(&refuse)?;
+    let resolved = content_nes::resolve(&bytes, &HardwareFields::default())
+        .map_err(|error| refuse(load_problem(&error)))?;
+    let (kind, sides) = match resolved.media {
+        Load::Other(OtherMedia::Disk { kind, sides }) => (kind, sides),
+        Load::Cartridge(_) => {
+            return Err(refuse(Problem::new(
+                "This file is a NES / Famicom cartridge, not a Famicom Disk System disk image.",
+                "Load::Cartridge",
+            )));
+        }
+        Load::Other(other) => {
+            return Err(refuse(Problem::new(
+                "This file is not a valid Famicom Disk System disk image.",
+                format!("Load::Other({other:?})"),
+            )));
+        }
+    };
+
+    let bios_dir = folders.path(DataFolder::Bios, config);
+    let explicit_bios = crate::bios::path(config, Slot::FdsBios.key());
+    let bios = match expected_bios_sha256 {
+        Some(expected) => resolve_fds_bios_with_expected(explicit_bios, &bios_dir, expected),
+        None => resolve_fds_bios(explicit_bios, &bios_dir),
+    }
+    .map_err(|error| refuse(Problem::fds_firmware(error)))?;
+
+    let files = fds_save_files(folders, config, &key);
+    let on_disk = read_save(&files.save)
+        .map_err(|error| refuse(load_error::from_start(&error, &files.save)))?;
+
+    let mut preflight = build_launch(&settings, None, false);
+    preflight.fds_bios = Some(&bios.bytes);
+    preflight.fds_bios_sha256 = expected_bios_sha256;
+    preflight.fds_delta = on_disk.as_deref();
+    preflight.fds_write_protected = false;
+    build_nes_session_from_bytes(&bytes, &preflight).map_err(|error| match error {
+        NesLaunchError::Load(err) => refuse(load_problem(&err)),
+        NesLaunchError::Fds(FdsLoadError::InvalidDelta) => refuse(Problem::new(
+            format!(
+                "The FDS save delta at '{}' does not match this disk image.",
+                files.save.display()
+            ),
+            format!("{error:?}"),
+        )),
+        NesLaunchError::Fds(FdsLoadError::InvalidDisk) => refuse(Problem::new(
+            "This file is not a valid Famicom Disk System disk image.",
+            format!("{error:?}"),
+        )),
+        other => refuse(Problem::new(other.to_string(), format!("{other:?}"))),
+    })?;
+
+    let side_text = side_summary(sides);
+    let mut full = format!(
+        "Famicom Disk System ({}, {side_text}) · Famicom (NTSC).",
+        fds_container_label(kind),
+    );
+    if resolution.provenance == top_content::FamilyProvenance::Explicit {
+        let system = system_status(resolution);
+        full.push(' ');
+        full.push_str(&system.full);
+    }
+    let board = BoardStatus {
+        short: format!("FDS · {side_text}"),
+        full,
+        source: if resolution.provenance == top_content::FamilyProvenance::Explicit {
+            BoardSource::Explicit
+        } else {
+            BoardSource::Header
+        },
+        sms_profile: None,
+    };
+
+    let start = NesStart {
+        family: Family::Fds,
+        bytes: bytes.clone(),
+        canonical_payload: bytes.clone(),
+        board_choice: settings.board_choice,
+        region: settings.region,
+        console: settings.console,
+        power_on_ram: settings.power_on_ram,
+        expansion_routing: settings.expansion_routing,
+        palette_mode: settings.palette_mode,
+        custom_palette: settings.custom_palette,
+        crop: settings.crop,
+        filter: settings.filter,
+        aspect: settings.aspect,
+        run_ahead: settings.run_ahead,
+        machine_altering_options: settings.machine_altering_options,
+        console_badge: "Famicom",
+        region_badge: "NTSC",
+        expected_battery_len: None,
+        fds_bios: Some(bios.bytes),
+        fds_bios_sha256: Some(bios.sha256),
+        fds_bios_expected: expected_bios_sha256,
+        fds_sides: fds_side_labels(sides),
+        fds_write_protected: false,
+    };
+
+    Ok(Staged {
+        trace: crate::load_trace::Trace::start(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        svp_cartridge_boot: false,
+        family: Family::Fds,
+        disc_targets: Vec::new(),
+        launch: Launch::Nes(Box::new(start)),
+        save_enabled: true,
+        bytes,
+    })
+}
+
 impl NesStart {
     pub(crate) fn canonical_payload(&self) -> &[u8] {
         &self.canonical_payload
+    }
+
+    pub(crate) fn fds_titles(&self) -> Option<&[String]> {
+        (self.family == Family::Fds).then_some(self.fds_sides.as_slice())
     }
 
     pub(crate) fn spawn(
@@ -427,14 +616,22 @@ impl NesStart {
         let run_ahead = self.run_ahead;
         let machine_altering_options = self.machine_altering_options.clone();
         let expected_battery_len = self.expected_battery_len;
+        let fds_bios = self.fds_bios;
+        let fds_bios_expected = self.fds_bios_expected;
+        let fds_write_protected = self.fds_write_protected;
         Runtime::spawn_with(clock, save_path, options, move |save| {
-            if let (Some(save), Some(expected)) = (save, expected_battery_len)
-                && save.len() != expected
-            {
-                return Err(io::Error::other(
-                    "The battery save does not fit this NES cartridge.",
-                ));
-            }
+            let (initial_battery, fds_delta) = if fds_bios.is_some() {
+                (None, save)
+            } else {
+                if let (Some(save), Some(expected)) = (save, expected_battery_len)
+                    && save.len() != expected
+                {
+                    return Err(io::Error::other(
+                        "The battery save does not fit this NES cartridge.",
+                    ));
+                }
+                (save, None)
+            };
             let launch = NesLaunch {
                 board_choice,
                 region,
@@ -448,7 +645,11 @@ impl NesStart {
                 filter,
                 aspect,
                 run_ahead,
-                initial_battery: save,
+                initial_battery,
+                fds_bios: fds_bios.as_ref().map(<[u8; FDS_BIOS_LEN]>::as_slice),
+                fds_bios_sha256: fds_bios_expected,
+                fds_delta,
+                fds_write_protected,
                 patch_digests: &[],
                 machine_altering_options,
                 claim: None,
@@ -463,36 +664,55 @@ impl NesStart {
     }
 
     pub(crate) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
-        crate::diagnostic_log::Media {
-            system: Family::Nes.label(),
+        let mut info = crate::diagnostic_log::Media {
+            system: self.family.label(),
             region: Some(format!("{} ({})", self.console_badge, self.region_badge)),
             ..crate::diagnostic_log::Media::default()
+        };
+        if let Some(sha256) = self.fds_bios_sha256 {
+            info.firmware.push(crate::diagnostic_log::Firmware::sha256(
+                "Famicom Disk System BIOS",
+                &sha256,
+            ));
         }
+        info
     }
 }
 
-/// Build a headless NES session through the exact same staged loader and
+/// Build a headless NES or FDS session through the exact same staged loader and
 /// settings pipeline as desktop launches.
 pub(crate) fn headless_session(config: &Config, key: &str, bytes: &[u8]) -> io::Result<NesSession> {
     let settings =
         resolve_settings(config, key).map_err(|problem| io::Error::other(problem.summary))?;
-    let launch = build_launch(&settings, None, false);
+    let mut launch = build_launch(&settings, None, false);
+    if let Ok(resolved) = content_nes::resolve(bytes, &HardwareFields::default())
+        && matches!(resolved.media, Load::Other(OtherMedia::Disk { .. }))
+    {
+        let explicit_bios = crate::bios::path(config, Slot::FdsBios.key());
+        let bios_dir =
+            crate::bios::path(config, crate::bios::FOLDER).unwrap_or_else(|| Path::new(""));
+        let bios = resolve_fds_bios(explicit_bios, bios_dir)
+            .map_err(|err| io::Error::other(err.to_string()))?;
+        launch.fds_bios = Some(&bios.bytes);
+        return build_nes_session_from_bytes(bytes, &launch)
+            .map_err(|err| io::Error::other(err.to_string()));
+    }
     build_nes_session_from_bytes(bytes, &launch).map_err(|err| io::Error::other(err.to_string()))
 }
 
-/// Populate the Cartridge settings page for a NES / Famicom image.
+/// Populate the Cartridge settings page for a NES / Famicom or FDS image.
 pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &str, bytes: &[u8]) {
     let chosen = saved_board_choice(config, key);
-    page.choices = NesBoardChoice::ALL
-        .into_iter()
-        .map(|choice| (choice.key().to_owned(), choice.label().to_owned()))
-        .collect();
-    page.selected = chosen.key().to_owned();
-    let mut explicit = top_content::nes::container::HardwareFields::default();
+    let mut explicit = HardwareFields::default();
     chosen.apply(&mut explicit);
     match content_nes::resolve(bytes, &explicit) {
         Ok(res) => match res.media {
             Load::Cartridge(cart) => {
+                page.choices = NesBoardChoice::ALL
+                    .into_iter()
+                    .map(|choice| (choice.key().to_owned(), choice.label().to_owned()))
+                    .collect();
+                page.selected = chosen.key().to_owned();
                 let mapper = cart.board.mapper.value;
                 let submapper = cart.board.submapper.value;
                 let name = mapper_label(mapper, submapper);
@@ -510,12 +730,29 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
                 page.in_use = text;
                 page.problem = false;
             }
+            Load::Other(OtherMedia::Disk { kind, sides }) => {
+                page.choices.clear();
+                page.selected.clear();
+                page.in_use = format!(
+                    "Famicom Disk System ({}, {}) · Famicom (NTSC).",
+                    fds_container_label(kind),
+                    side_summary(sides),
+                );
+                page.problem = false;
+            }
             Load::Other(_) => {
-                page.in_use = "Not an executable NES cartridge image.".into();
+                page.choices.clear();
+                page.selected.clear();
+                page.in_use = "Not an executable NES cartridge or FDS disk image.".into();
                 page.problem = true;
             }
         },
         Err(error) => {
+            page.choices = NesBoardChoice::ALL
+                .into_iter()
+                .map(|choice| (choice.key().to_owned(), choice.label().to_owned()))
+                .collect();
+            page.selected = chosen.key().to_owned();
             page.in_use = load_problem(&error).summary;
             page.problem = true;
         }
@@ -525,7 +762,7 @@ pub(crate) fn cartridge_page(page: &mut CartridgePage, config: &Config, key: &st
 /// Short board summary shown in the library details Technical section.
 pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> Option<String> {
     let chosen = saved_board_choice(config, key);
-    let mut explicit = top_content::nes::container::HardwareFields::default();
+    let mut explicit = HardwareFields::default();
     chosen.apply(&mut explicit);
     let Load::Cartridge(cart) = content_nes::resolve(bytes, &explicit).ok()?.media else {
         return None;
@@ -540,14 +777,27 @@ pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> 
     ))
 }
 
+/// Short disk summary shown in the library details Technical section for FDS images.
+pub(crate) fn describe_fds_board_short(bytes: &[u8]) -> Option<String> {
+    let Load::Other(OtherMedia::Disk { kind, sides }) =
+        content_nes::resolve(bytes, &HardwareFields::default())
+            .ok()?
+            .media
+    else {
+        return None;
+    };
+    Some(format!(
+        "Famicom Disk System ({}, {}) · Famicom (NTSC)",
+        fds_container_label(kind),
+        side_summary(sides),
+    ))
+}
+
 /// Extract library console/region badges and optional UNIF title using the shared loader.
 pub(crate) fn inspect_library_entry(
     bytes: &[u8],
 ) -> Result<(Option<&'static str>, Option<&'static str>, Option<String>), LoadError> {
-    let resolved = content_nes::resolve(
-        bytes,
-        &top_content::nes::container::HardwareFields::default(),
-    )?;
+    let resolved = content_nes::resolve(bytes, &HardwareFields::default())?;
     let Load::Cartridge(cart) = resolved.media else {
         return Err(LoadError::ForeignUnidentified);
     };
@@ -558,13 +808,36 @@ pub(crate) fn inspect_library_entry(
     Ok((Some(console_badge(&cart)), Some(region_badge(&cart)), title))
 }
 
-/// Save/state paths for library details Saves tab.
+/// Validate an FDS library entry (`.fds` / `.qd`) through the shared container
+/// resolver and supply Famicom/NTSC metadata badges.
+pub(crate) fn inspect_fds_library_entry(
+    bytes: &[u8],
+) -> Result<(Option<&'static str>, Option<&'static str>), LoadError> {
+    let resolved = content_nes::resolve(bytes, &HardwareFields::default())?;
+    let Load::Other(OtherMedia::Disk { .. }) = resolved.media else {
+        return Err(LoadError::ForeignUnidentified);
+    };
+    Ok((Some("Famicom"), Some("NTSC")))
+}
+
+/// Save/state paths for NES library details Saves tab.
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
     GameFiles {
         save: saves.join(format!("nes-{key}.sav")),
         slots: std::array::from_fn(|i| states.join(format!("nes-{key}.slot{}.state", i + 1))),
+        notice: None,
+    }
+}
+
+/// Delta sidecar and state paths for FDS library details Saves tab.
+pub(crate) fn fds_save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
+    let saves = folders.path(DataFolder::Saves, config);
+    let states = folders.path(DataFolder::States, config);
+    GameFiles {
+        save: saves.join(format!("fds-{key}.fdsd")),
+        slots: std::array::from_fn(|i| states.join(format!("fds-{key}.slot{}.state", i + 1))),
         notice: None,
     }
 }

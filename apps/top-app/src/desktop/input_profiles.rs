@@ -215,7 +215,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::SnesPad | Profile::SnesMultitap | Profile::XbandKeyboard
                     ),
-                    System::Nes => p == Profile::NesPad,
+                    System::Nes | System::Fds => p == Profile::NesPad,
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600

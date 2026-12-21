@@ -529,6 +529,9 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     if family == Some(Family::Nes) && !refine_nes_entry(&mut game, system) {
         return None;
     }
+    if family == Some(Family::Fds) && !refine_fds_entry(&mut game, system) {
+        return None;
+    }
     Some(game)
 }
 
@@ -610,6 +613,27 @@ fn refine_nes_entry(game: &mut Listed, system: Option<&str>) -> bool {
     }
 }
 
+/// Validate a Famicom Disk System library candidate (`.fds` / `.qd`) through
+/// the shared container resolver (`top_content::nes::resolve`) and attach
+/// Famicom/NTSC metadata badges (ADR-0029 §§1.3–1.4, 6.2).
+fn refine_fds_entry(game: &mut Listed, system: Option<&str>) -> bool {
+    let Ok((bytes, _)) = game.source.read_library_payload_bounded() else {
+        return system == Some("fds");
+    };
+    match crate::launch::nes::inspect_fds_library_entry(&bytes) {
+        Ok((console, region)) => {
+            if let Some(console) = console {
+                game.details.console_badge = Some(console.into());
+            }
+            if let Some(region) = region {
+                game.region = Some(region.into());
+            }
+            true
+        }
+        Err(_) => system == Some("fds"),
+    }
+}
+
 /// Validate a Lynx library candidate (loose file or archive member) through
 /// the single shared `top_content::lynx::resolve` resolver (ADR-0027 §6.2).
 /// Keeps valid cartridges, ambiguous raw `.lyx` images (handled by the
@@ -683,6 +707,9 @@ fn scan_archive(
             refine_snes_entry(&mut game);
         }
         if game.family == Some(Family::Nes) && !refine_nes_entry(&mut game, choice) {
+            continue;
+        }
+        if game.family == Some(Family::Fds) && !refine_fds_entry(&mut game, choice) {
             continue;
         }
         games.push(game);

@@ -1787,6 +1787,14 @@ impl RuntimeSession for top_session::NesSession {
         top_session::NesSession::set_profiling(self, hooks);
     }
 
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        let count = self.image_count();
+        (count > 0)
+            .then(|| crate::CdTrayStatus::new(self.ejected(), count, self.image_index()))
+            .flatten()
+    }
+
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::NesSession::set_integrity_mode(self, enabled)
     }

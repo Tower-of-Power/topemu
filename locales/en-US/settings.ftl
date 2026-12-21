@@ -732,6 +732,11 @@ settings-ngcd-prepare-card-help = Starts Universe BIOS in the background to sele
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx boot ROM
 
+## Famicom Disk System BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: 8,192-byte Famicom Disk System BIOS ROM. Room: ~28 characters.
+settings-bios-slot-fds-bios = Famicom Disk System BIOS
+
 ## Libretro cores page and hosted core options (E3.8-2).
 
 # Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.

@@ -807,7 +807,7 @@ use top_state::{MemClass, MemId};
 use super::board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index};
 use audio::FdsAudio;
 use media::{Disk, VerifiedBios};
-pub use media::{FDS_BIOS_LEN, FdsLoadError};
+pub use media::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
 
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 const PRG_RAM_LEN: usize = 0x8000;

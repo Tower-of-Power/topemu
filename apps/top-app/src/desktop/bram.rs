@@ -12,7 +12,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         export: bool,
         window: &top_platform_sdl::Window,
     ) -> io::Result<()> {
-        let Some(game) = self.game.as_ref().filter(|game| game.cd.is_some()) else {
+        let Some(game) = self.game.as_ref().filter(|game| {
+            game.cd
+                .as_ref()
+                .is_some_and(|cd| cd.reading.kind != top_ui::shell::DiscKind::Fds)
+        }) else {
             return Ok(());
         };
         let id = game.id;
@@ -48,11 +52,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         export: bool,
         path: PathBuf,
     ) -> io::Result<()> {
-        let Some(game) = self
-            .game
-            .as_mut()
-            .filter(|game| game.id == id && game.cd.is_some())
-        else {
+        let Some(game) = self.game.as_mut().filter(|game| {
+            game.id == id
+                && game
+                    .cd
+                    .as_ref()
+                    .is_some_and(|cd| cd.reading.kind != top_ui::shell::DiscKind::Fds)
+        }) else {
             return Ok(());
         };
         if export {

@@ -574,7 +574,7 @@ pub use top_cart::nes::{
     NESC_CHUNK, NESC_VERSION, NesCartState,
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
-    fds::{FdsBoard, FdsDiskEvent, FdsLoadError},
+    fds::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsBoard, FdsDiskEvent, FdsLoadError},
     fme7::{Fme7Board, Fme7Config, Fme7State, Sunsoft5bState},
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},

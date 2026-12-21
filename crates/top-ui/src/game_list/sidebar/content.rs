@@ -946,6 +946,7 @@ fn report_system(system: System) -> (&'static str, &'static str) {
         System::GameBoy => ("GB", "sys:gb"),
         System::GameBoyColor => ("GBC", "sys:gbc"),
         System::Nes => ("NES", "sys:nes"),
+        System::Fds => ("FDS", "sys:fds"),
         System::Snes => ("SNES", "sys:snes"),
         System::Lynx => ("LYNX", "sys:lynx"),
         System::NeoGeo => ("NEO", "sys:neogeo"),
@@ -1042,6 +1043,7 @@ mod tests {
     #[test]
     fn nes_reports_use_the_games_repository_label() {
         assert_eq!(report_system(System::Nes), ("NES", "sys:nes"));
+        assert_eq!(report_system(System::Fds), ("FDS", "sys:fds"));
     }
 
     #[test]

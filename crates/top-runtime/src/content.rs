@@ -17,7 +17,7 @@ use top_session::{GgPairBootError, GgSeat};
 
 pub const CARTRIDGE_SYSTEM: &str = "cartridge_system";
 pub const CARTRIDGE_SYSTEM_PREFIX: &str = "cartridge_system_prefix";
-pub const CARTRIDGE_SYSTEMS: [(&str, &str); 24] = [
+pub const CARTRIDGE_SYSTEMS: [(&str, &str); 25] = [
     ("auto", "Auto"),
     ("md", "Mega Drive"),
     (PBC_KEY, PBC_LABEL),
@@ -28,6 +28,7 @@ pub const CARTRIDGE_SYSTEMS: [(&str, &str); 24] = [
     ("gb", Family::GameBoy.label()),
     ("gbc", Family::GameBoyColor.label()),
     ("nes", Family::Nes.label()),
+    ("fds", Family::Fds.label()),
     ("snes", Family::Snes.label()),
     ("neogeo", Family::NeoGeo.label()),
     ("ngp", Family::NeoGeoPocket.label()),
@@ -67,6 +68,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Lynx => "lynx",
         Family::Snes => "snes",
         Family::Nes => "nes",
+        Family::Fds => "fds",
     }
 }
 
@@ -105,6 +107,7 @@ pub fn family_choice(choice: Option<&str>) -> FamilyChoice {
         Some("lynx") => FamilyChoice::Explicit(Family::Lynx),
         Some("snes") => FamilyChoice::Explicit(Family::Snes),
         Some("nes") => FamilyChoice::Explicit(Family::Nes),
+        Some("fds") => FamilyChoice::Explicit(Family::Fds),
         Some("sc") => FamilyChoice::Explicit(Family::Sc3000),
         Some(key) => top_session::SmsBoard::SMS_PROFILES
             .into_iter()
@@ -396,8 +399,8 @@ fn is_media(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
         "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
-        "fig", "nes", "unf", "unif", "neo", "iso", "cue", "chd", "zip", "7z", "wav", "flac", "ogg",
-        "mp3", "m3u",
+        "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip", "7z", "wav",
+        "flac", "ogg", "mp3", "m3u",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

@@ -687,7 +687,8 @@ pub(crate) fn sms_settings(
         | Family::GameBoyColor
         | Family::Lynx
         | Family::Snes
-        | Family::Nes => {
+        | Family::Nes
+        | Family::Fds => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1451,7 +1452,7 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Snes {
         return snes::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family == Family::Nes {
+    if matches!(resolution.family, Family::Nes | Family::Fds) {
         return nes::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Lynx {
@@ -2116,6 +2117,13 @@ impl Staged {
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn fds_titles(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::Nes(nes) => nes.fds_titles(),
             _ => None,
         }
     }

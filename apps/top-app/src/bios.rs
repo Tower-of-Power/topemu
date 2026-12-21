@@ -633,6 +633,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Snes => key == Slot::SnesIpl.key(),
+        System::Fds => key == Slot::FdsBios.key(),
         System::NeoGeoPocket => ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngp),
         System::NeoGeoPocketColor => {
             ngp::bios_role(key) == Some(top_content::firmware::ngp::Role::Ngpc)
@@ -689,6 +690,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::SnesIpl => (
             "SNES stock S-SMP IPL ROM",
             "Optional 64-byte Sony S-SMP IPL dump (snes-smp-ipl). Built-in open IPL is used by default; Stock IPL is required for Hardcore, Ranked, and Verify.",
+        ),
+        Slot::FdsBios => (
+            "Famicom Disk System BIOS",
+            "Required 8,192-byte RP2C33 BIOS ROM (fds-bios).",
         ),
     }
 }

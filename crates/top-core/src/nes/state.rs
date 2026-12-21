@@ -703,6 +703,38 @@ impl HostInputs {
         event
     }
 
+    pub(super) fn effective_fds_status(
+        &self,
+        edge: u64,
+        profile: NesConsoleProfile,
+        (count, mut side, mut inserted): (u32, u8, bool),
+    ) -> (u32, u8, bool) {
+        let len = usize::from(self.len);
+        for queued in &self.events[..len] {
+            if queued.edge > edge {
+                break;
+            }
+            if queued.edge != edge {
+                continue;
+            }
+            if let Some(NesHostEvent::Disk(event)) = queued.event(profile) {
+                match event {
+                    FdsDiskEvent::Eject => inserted = false,
+                    FdsDiskEvent::InsertSelected => inserted = true,
+                    FdsDiskEvent::Insert(next) if u32::from(next) < count => {
+                        side = next;
+                        inserted = true;
+                    }
+                    FdsDiskEvent::Select(next) if u32::from(next) < count => {
+                        side = next;
+                    }
+                    FdsDiskEvent::Insert(_) | FdsDiskEvent::Select(_) => {}
+                }
+            }
+        }
+        (count, side, inserted)
+    }
+
     fn validate(&self, profile: NesConsoleProfile) -> Result<(), StateError> {
         let (pending, unused) = self
             .events

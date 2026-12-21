@@ -397,7 +397,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Err(CommandError::Load(top_session::GuardError::Load(
                             top_host_api::StateError::Incompatible,
                         ))),
-                    ) if game.cd.is_some() && game.hosted.is_none() => {
+                    ) if game.cd.as_ref().is_some_and(|cd| {
+                        cd.reading.kind != top_ui::shell::DiscKind::Fds
+                    }) && game.hosted.is_none() => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
@@ -592,6 +594,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Lynx
                             | top_content::Family::Snes
                             | top_content::Family::Nes
+                            | top_content::Family::Fds
                     ) =>
             {
                 (Command::RunField, None)
