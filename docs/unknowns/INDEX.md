@@ -52,6 +52,8 @@ U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #8
 
 U-1700..U-1759 are reserved for M-PCFX (NEC PC-FX, epic #856, 2026-12-21): V810 CPU U-1700..U-1711, board/system U-1712..U-1723, KING U-1724..U-1735, Rainbow/HuC6261 video U-1736..U-1745, SoundBox audio U-1746..U-1751, PC-FXGA U-1752..U-1759. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721..U-1723 stay free for board implementation questions.
+
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
 U-3000..U-3079 are reserved for M-SNES (epic #651, 2026-12-20): cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB), and tools. M-SNES uses this block because M-GB already reserved U-2000..U-2079. See [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
@@ -836,6 +838,15 @@ U-2800..U-2879 are reserved for M-JAG (Atari Jaguar / Jaguar CD, epic #523, 2026
 | [U-1557](U-1557-snes-sdsp-mute-dac-ramp-and-analog-output.md) | snes | S-DSP DAC / analog | What is the exact ~37-sample FLG.6 mute DAC transient and per-board analog frequency response across SHVC-SOUND, GPM/RGB, 1CHIP, and SNS-101? | low — host presentation (top-enhance) analog filters only. |
 | [U-1558](U-1558-snes-sdsp-mid-sample-smp-aram-phase-tiebreak.md) | snes | S-DSP ARAM bus | Within one 1.024 MHz step (3 ARAM slots), does the S-SMP access fall before, between, or after the two S-DSP accesses, and when does a $F3 write become visible? | medium — self-modifying BRR streaming and echo-buffer races. |
 | [U-1559](U-1559-snes-sdsp-canonical-resampling-kernel-choice.md) | snes | SNES canonical audio | Which all-integer resampling kernel (box integration, linear, or Q15 polyphase sinc) should project 32,040 Hz onto the ADR-0005 48,000 Hz grid? | medium — defines SNES canonical audio_projection() identity in ADR #869. |
+| [U-1712](U-1712-pcfx-bus-wait-states.md) | pcfx | bus timing | What does a bus access really cost on a PC-FX? | medium |
+| [U-1713](U-1713-pcfx-timer-request-and-zero-reload.md) | pcfx | timer | When do the timer request bit and line assert? | low |
+| [U-1714](U-1714-pcfx-interrupt-controller-reset-and-nmi.md) | pcfx | interrupt controller | What are the interrupt controller reset values, and how does the address-error NMI behave? | low |
+| [U-1715](U-1715-pcfx-kport-status-timing-and-mouse.md) | pcfx | K-port | How do the K-port status bits, END, transfer time and mouse buttons behave? | medium |
+| [U-1716](U-1716-pcfx-gate-array-version-and-ar-hold.md) | pcfx | gate array | What do the gate-array version register and the AR hold latches return? | low |
+| [U-1717](U-1717-pcfx-fxbmp-capacity-and-window.md) | pcfx | FX-BMP | What are the FX-BMP aperture, capacities, speed and battery window? | low |
+| [U-1718](U-1718-pcfx-bus-access-corner-cases.md) | pcfx | bus and backup | What do gated, odd, byte-wide and unmapped accesses return? | low |
+| [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
+| [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-2001](U-2001-sm83-cgb-speed-switch.md) | gb | CGB speed switch | How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including... | medium — Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or... |
 | [U-2002](U-2002-sm83-illegal-opcode-lockup.md) | gb | Illegal opcodes | What do the address, data and control pins do while the SM83 is locked after an illegal opcode, do IF bits and interrupts keep changing, and is there anything other... | low — Only crash behaviour of broken ROMs and test ROMs that deliberately execute an illegal opcode depend on it |
