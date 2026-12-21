@@ -136,6 +136,8 @@ CHIP_CRATES = {
     "top-sm83", "top-gb-ppu", "top-gb-apu",
     # Atari Lynx chips (M-LYNX): foundation deps only.
     "top-mikey", "top-suzy",
+    # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
+    "top-tom",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.

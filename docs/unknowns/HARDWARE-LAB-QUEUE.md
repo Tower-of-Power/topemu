@@ -353,6 +353,16 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
 - [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
+## Atari Jaguar Tom
+
+- **Blocked** — U-2835. Trigger OP passes while forcing page transitions and RELEASE changes. Correlate DRAM strobes, line-buffer writes, GPU IRQ3 and delayed OBF with the next HDB edge.
+- **Blocked** — U-2836. On a resettable fixture, issue null and cyclic links, misaligned headers, reserved object types and invalid depths. Record last fetched addresses and line-buffer or IRQ effects.
+- **Blocked** — U-2837. Draw striped objects across the buffer boundaries at fractional and zero scale. Sweep FIRSTPIX, reflect and 24-bit depth, then read the mutated phrases.
+- **Blocked** — U-2838. Seed A/B with distinct patterns, write through the current alias and 32-bit aperture immediately around both HDB events, and correlate reads and scanout with BGEN.
+- **Blocked** — U-2839. Sweep VDE, VI and HDB2 across field and blanking edges on NTSC and PAL boards. Capture HC/VC, CPU IRQ, sync and RGB.
+- **Blocked** — U-2840. Capture digital RGB ahead of the encoder for every CRY chroma at multiple intensities, including 0, 1, 254 and 255. Sweep bit 0 and green levels in VARMOD.
+- **Blocked** — U-2841. Sample PIT register readback just before and after reload, and time CPU/GPU IRQs after byte and word writes to both registers.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
