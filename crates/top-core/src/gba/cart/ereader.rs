@@ -113,8 +113,10 @@
 //!    0 = black, 1 = white. mGBA's synthetic raw-dot path uses the
 //!    opposite polarity. Use the documented polarity at the bus and keep
 //!    optical dots as 1 = black internally. Software normally copies
-//!    20 incrementing halfwords via DMA3 to RAM, with count/control
-//!    80000014h, after ready. Ready is independent of the interrupt
+//!    20 incrementing halfwords via DMA3 to RAM after ready. Set source
+//!    (040000D4h) to 0DFC0000h, destination (040000D8h) to the RAM row,
+//!    and count/control (040000DCh) to 80000014h for immediate 16-bit
+//!    transfer. Ready is independent of the interrupt
 //!    controller's IF bit 13. Reading line data does not advance it.
 //!    A software write of 1 to ready preserves that bit. A write of 0
 //!    clears it. Raise the Game Pak request on a ready 0→1 transition
@@ -245,7 +247,6 @@
 //!    savestates, with the normal schema-version rules when implemented.
 //!    File loading and UI time stay outside the core. One physical swipe
 //!    is one strip, even for applications spanning multiple strips.
-//EOF
 //!
 //! 5. **Optical raster (documented, corroborated for the data cells by
 //!    mGBA, [6][7]).** A short strip has 18 blocks and a long strip has
@@ -467,8 +468,8 @@
 //! 3. **Geometry.** Boundary words A[1], A[2], A[8], A[19], A[25],
 //!    A[32], A[53] are 0496, 0A44, 227A, 4E27, 6619, 8282, D597h.
 //!    A first raw byte of 37h places `1001010110` in x=7..16 of
-//!    y=4, black for 1. Word 11111 is an erased nibble, so its byte
-//!    is an erasure. A long bordered BMP has 124 bytes per row and
+//!    y=4, black for 1. The illegal five-bit symbol `11111b` marks its
+//!    containing byte as an erasure. A long bordered BMP has 124 bytes per row and
 //!    5456 pixel bytes before headers. Reversing its palette entries
 //!    and inverting only the image bits yields the same optical mask.
 //! 4. **Reed–Solomon and interleave.** For data 00h through 2Fh in
@@ -528,7 +529,7 @@
 //! 5. CaitSith2, [US e-Reader save format](https://www.caitsith2.com/ereader/ereader%20save%20format.txt),
 //!    lines 2–36. S-GBA-CART [TopEmu #1606](https://github.com/Tower-of-Power/topemu/pull/1606),
 //!    `crates/top-core/src/gba/cart/{mod.rs:11–30,49–58,backup.rs:24–33,59–69,flash.rs:26–51}`
-//!    at `d313936c1492072677aa663c91d36efe2b5f9eb2`.
+//!    at `a33662d8845356784360485c91c68f36d1bb01f7`.
 //! 6. Martin Korth, [GBATEK dotcode](https://problemkaputt.de/gbatek.htm#gbacartereaderdotcodeformat),
 //!    local `gbatek.htm:5039–5259,5302–5327,5944–6058,6081–6135`.
 //!    Pinned HTML SHA-256 `d22096bb7a35d5ada5f345c9d8e38d011d6e39d7e9292b76d09509579865ac4d`.
