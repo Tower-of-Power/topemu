@@ -81,6 +81,8 @@ U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crate
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
+U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1959 remain available for #469 and later implementation questions.
+
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
 S-GBA-PPU (#468) filed the following hardware questions.
