@@ -29,3 +29,5 @@
 47424150 1 134650d4fd30ae88
 # GBA ARM7TDMI standalone CPU and continuation (GBA-1 through GBA-7).
 41524d37 1 3d4a784c380db2c9
+# Hudson HuC6271 standalone RAINBOW decoder (PC-FX).
+52424f57 1 729d200d5427cb48
