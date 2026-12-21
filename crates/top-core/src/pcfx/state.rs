@@ -68,9 +68,17 @@ impl Parameters {
         let mut bytes = [0; 15];
         bytes[1] = self.profile.bios() as u8;
         bytes[2] = 2;
-        bytes[3..7].copy_from_slice(&(PCFX_RAM_SIZE as u32).to_le_bytes());
+        bytes[3..7].copy_from_slice(
+            &u32::try_from(PCFX_RAM_SIZE)
+                .expect("stock DRAM size")
+                .to_le_bytes(),
+        );
         if self.profile.fxbmp() {
-            bytes[7..11].copy_from_slice(&(PCFX_FXBMP_SIZE as u32).to_le_bytes());
+            bytes[7..11].copy_from_slice(
+                &u32::try_from(PCFX_FXBMP_SIZE)
+                    .expect("stock backup card size")
+                    .to_le_bytes(),
+            );
             bytes[11..15].copy_from_slice(&0xe800_0000u32.to_le_bytes());
         }
         bytes

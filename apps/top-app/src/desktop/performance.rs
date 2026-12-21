@@ -138,7 +138,10 @@ impl System {
             | Stage::PceSound
             | Stage::PceInput
             | Stage::PceExpansion
-            | PcfxCpu | PcfxVideo | PcfxKing | PcfxAudio => false,
+            | PcfxCpu
+            | PcfxVideo
+            | PcfxKing
+            | PcfxAudio => false,
         }
     }
 

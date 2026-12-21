@@ -110,12 +110,12 @@ mod tests {
     #[test]
     fn foreign_domains_are_refused_in_both_comparison_positions() {
         let local = Time::pcfx(0);
-        let foreign = Time::lynx(0);
+        let foreign = Time::pce(0);
         assert_eq!(PcfxTimebase.reference_bounds(local, foreign), None);
         assert_eq!(PcfxTimebase.reference_bounds(foreign, local), None);
         assert!(catch_unwind(|| PcfxTimebase.cmp(local, foreign)).is_err());
         assert!(catch_unwind(|| PcfxTimebase.cmp(foreign, local)).is_err());
-        assert!(catch_unwind(|| crate::LynxTimebase.cmp(local, foreign)).is_err());
-        assert!(catch_unwind(|| crate::LynxTimebase.cmp(foreign, local)).is_err());
+        assert!(catch_unwind(|| crate::PceTimebase.cmp(local, foreign)).is_err());
+        assert!(catch_unwind(|| crate::PceTimebase.cmp(foreign, local)).is_err());
     }
 }

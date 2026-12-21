@@ -40,5 +40,5 @@ const Q: u64 = PcfxTimebase::CLOCK;
 const RUN_HORIZON: u64 = PcfxTimebase::HORIZON - timer::MAX_PERIOD;
 
 fn valid_clock_deadline(edge: u64, cut: u64, window: u64) -> bool {
-    edge >= cut && edge < PcfxTimebase::HORIZON && edge - cut <= window && edge.is_multiple_of(Q)
+    edge >= cut && edge < PcfxTimebase::HORIZON && edge - cut <= window && edge % Q == 0
 }

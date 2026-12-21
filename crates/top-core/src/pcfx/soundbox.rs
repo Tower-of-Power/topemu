@@ -782,6 +782,10 @@ pub(super) struct SoundBoxSlot;
 
 impl super::devices::Device for SoundBoxSlot {}
 
+#[allow(
+    clippy::unused_self,
+    reason = "CORE1 mounts this device slot without chip state"
+)]
 impl SoundBoxSlot {
     /// ADPCM runs before drive/KING transfer writes. The board lends KING for word fetches.
     pub fn service_adpcm(&mut self, _king: &mut super::king::King, at: u64) {

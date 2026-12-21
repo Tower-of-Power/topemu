@@ -147,7 +147,7 @@ impl Event {
         }
         match self.kind {
             Kind::Reset => {
-                self.address == 0 && self.data == 0 && self.at.is_multiple_of(PcfxTimebase::CLOCK)
+                self.address == 0 && self.data == 0 && self.at % PcfxTimebase::CLOCK == 0
             }
             Kind::None | Kind::PadDevice | Kind::MouseDevice => self.address < 2 && self.data == 0,
             Kind::Pad => self.address < 2 && self.data & !u32::from(PAD_MASK) == 0,
@@ -156,8 +156,8 @@ impl Event {
                 let PcfxHostEvent::Write { width, .. } = self.decode() else {
                     unreachable!()
                 };
-                self.at.is_multiple_of(PcfxTimebase::CLOCK)
-                    && self.address.is_multiple_of(width.bytes())
+                self.at % PcfxTimebase::CLOCK == 0
+                    && self.address % width.bytes() == 0
                     && match width {
                         Width::Byte => self.data <= 0xff,
                         Width::Half => self.data <= 0xffff,

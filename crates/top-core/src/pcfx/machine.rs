@@ -442,7 +442,7 @@ impl PcfxMachine {
                     }
                 }
                 super::PcfxHostEvent::Device { port, device } => {
-                    self.bus.kport.ports[usize::from(port)].set_device(device)
+                    self.bus.kport.ports[usize::from(port)].set_device(device);
                 }
                 super::PcfxHostEvent::Pad { port, buttons } => {
                     let port = &mut self.bus.kport.ports[usize::from(port)];
@@ -488,33 +488,37 @@ impl PcfxMachine {
         }
     }
 
+    fn complete_due<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+        if let Some(mut receipt) = self
+            .clock
+            .receipt
+            .filter(|receipt| receipt.result.is_none() && receipt.effect == at)
+        {
+            let grant = receipt.grant();
+            let (result, open) = {
+                let _scope = run.exec.hooks().scope(Stage::BusDecode);
+                self.bus.access(grant.beat, at)
+            };
+            let sampled = match result {
+                BusResult::Read(data) => data,
+                BusResult::Written => 0,
+            };
+            assert!(self.cpu.complete_bus(grant, result).is_ok());
+            receipt.result = Some(sampled);
+            self.clock.receipt = Some(receipt);
+            if grant.beat.lock == Lock::Release {
+                self.clock.locked = false;
+            }
+            if X::OBSERVED {
+                debug::applied(run, receipt, open);
+            }
+            self.interrupts(run, at, 8);
+        }
+    }
+
     fn cpu_edge<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         loop {
-            if let Some(mut receipt) = self
-                .clock
-                .receipt
-                .filter(|receipt| receipt.result.is_none() && receipt.effect == at)
-            {
-                let grant = receipt.grant();
-                let (result, open) = {
-                    let _scope = run.exec.hooks().scope(Stage::BusDecode);
-                    self.bus.access(grant.beat, at)
-                };
-                let sampled = match result {
-                    BusResult::Read(data) => data,
-                    BusResult::Written => 0,
-                };
-                assert!(self.cpu.complete_bus(grant, result).is_ok());
-                receipt.result = Some(sampled);
-                self.clock.receipt = Some(receipt);
-                if grant.beat.lock == Lock::Release {
-                    self.clock.locked = false;
-                }
-                if X::OBSERVED {
-                    debug::applied(run, receipt, open);
-                }
-                self.interrupts(run, at, 8);
-            }
+            self.complete_due(run, at);
             let event = {
                 let _scope = run.exec.hooks().scope(Stage::PcfxCpu);
                 self.cpu.advance(&self.bus)

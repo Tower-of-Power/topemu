@@ -11,6 +11,10 @@ pub(super) struct Rainbow;
 
 impl Device for Rainbow {}
 
+#[allow(
+    clippy::unused_self,
+    reason = "CORE1 mounts this device slot without chip state"
+)]
 impl Rainbow {
     /// Advance the decoder's raster steps with access to the board-owned KING slot.
     pub fn latch_line(&mut self, _king: &super::king::King, _raster: u16, _at: u64) {}

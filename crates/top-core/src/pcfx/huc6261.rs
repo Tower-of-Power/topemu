@@ -425,9 +425,9 @@ impl Timing {
         self.edge
     }
 
-    pub const fn sync(self) -> (bool, bool) {
+    pub fn sync(self) -> (bool, bool) {
         let horizontal = matches!(self.edge, Edge::Raster | Edge::Release);
-        let vertical = self.opened != self.reset && self.raster < VSYNC_END_RASTER as u16;
+        let vertical = self.opened != self.reset && u32::from(self.raster) < VSYNC_END_RASTER;
         (horizontal, vertical)
     }
 
@@ -483,10 +483,8 @@ impl Timing {
             u16::from(self.ar)
                 | (self.raster << 5)
                 | (u16::from(self.odd) << 14)
-                | (u16::from(
-                    matches!(self.edge, Edge::Mix)
-                        && (22..262).contains(&self.raster),
-                ) << 15)
+                | (u16::from(matches!(self.edge, Edge::Mix) && (22..262).contains(&self.raster))
+                    << 15)
         } else {
             match self.ar {
                 0 => self.control,
@@ -580,8 +578,8 @@ impl Timing {
             || self.opened > cut
             || self.ar >= 32
             || self.index > cut / (u64::from(SHORT_FIELD_LINES) * LINE) + 1
-            || !self.reset.is_multiple_of(CLOCK)
-            || !self.opened.is_multiple_of(CLOCK)
+            || self.reset % CLOCK != 0
+            || self.opened % CLOCK != 0
             || !super::valid_clock_deadline(self.next, cut, LINE)
             || !super::valid_clock_deadline(self.wrap, cut, u64::from(LONG_FIELD_LINES) * LINE)
             || self.position(self.next) != expected_position

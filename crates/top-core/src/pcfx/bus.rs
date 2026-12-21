@@ -76,7 +76,7 @@ pub(super) struct Gates {
 impl Gates {
     pub fn valid(self, cut: u64) -> bool {
         self.page <= 0x00ff_f800
-            && self.page.is_multiple_of(PCFX_DRAM_PAGE_SIZE)
+            && self.page % PCFX_DRAM_PAGE_SIZE == 0
             && self.backup <= 3
             && self.irq.valid()
             && self.timer.valid(cut)
@@ -102,7 +102,7 @@ pub(super) struct BoardBus {
 
 impl Bus for BoardBus {
     fn word_bus(&self, space: Space, address: u32, write: bool) -> WordBus {
-        self.part.claim(space, address, write).unwrap_or_else(|| {
+        self.part.claim(space, address, write).unwrap_or({
             match (space, address >> 24, write) {
                 (Space::Io, ..) => WordBus::Split16,
                 (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => WordBus::Native32,
@@ -230,10 +230,10 @@ impl BoardBus {
         receipt.token < next_token
             && receipt.token.checked_add(1) == Some(next_token)
             && receipt.grant < cut
-            && receipt.grant.is_multiple_of(PcfxTimebase::CLOCK)
+            && receipt.grant % PcfxTimebase::CLOCK == 0
             && receipt.effect < PcfxTimebase::HORIZON
             && receipt.page_before <= 0x00ff_f800
-            && receipt.page_before.is_multiple_of(PCFX_DRAM_PAGE_SIZE)
+            && receipt.page_before % PCFX_DRAM_PAGE_SIZE == 0
             && gates.page == page
             && Self::console_wait(beat, target, receipt.page_before) == receipt.wait
             && receipt
@@ -373,7 +373,12 @@ impl BoardBus {
                         .and_then(|device| device.read(chip_port(chip, port, width), width, at));
                     chip_value(chip, port, width, raw)
                 }
-                Target::Part => Some(self.part.read_access(beat.space, beat.address, beat.width, at)),
+                Target::Part => {
+                    Some(
+                        self.part
+                            .read_access(beat.space, beat.address, beat.width, at),
+                    )
+                }
                 _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
             };
             if let Target::KPort(port) = target {
@@ -396,7 +401,7 @@ impl BoardBus {
                     .write(beat.address as usize, &bytes[..beat.width.bytes() as usize])
             ),
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
-                self.encoder.write(port, low)
+                self.encoder.write(port, low);
             }
             Target::Chip(chip, port) | Target::Data(chip, port) => {
                 if matches!(chip, Chip::VdcA | Chip::VdcB) && port & 4 == 0 {
@@ -415,14 +420,14 @@ impl BoardBus {
             Target::Irq(port) => self.gates.irq.write(port, low),
             Target::Timer(port) if !byte => self.gates.timer.write(port, low, at),
             Target::ExpReset(port) if !byte || port & 1 == 0 => {
-                self.gates.expanding_reset = low & 1 != 0
+                self.gates.expanding_reset = low & 1 != 0;
             }
             Target::Sys(port) if port & 0xc0 == 0x80 && (!byte || port & 1 == 0) => {
                 self.gates.backup = bytes[0] & 3;
             }
             Target::Internal => {
                 self.internal
-                    .write(beat.address, beat.width, bytes[0], self.gates.backup)
+                    .write(beat.address, beat.width, bytes[0], self.gates.backup);
             }
             Target::Card => {
                 if let Some(card) = &mut self.card {

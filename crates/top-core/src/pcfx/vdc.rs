@@ -11,6 +11,10 @@ pub(super) struct Vdc;
 
 impl Device for Vdc {}
 
+#[allow(
+    clippy::unused_self,
+    reason = "CORE1 mounts this device slot without chip state"
+)]
 impl Vdc {
     /// Update the line inputs after the encoder's stage, following this tick's dot.
     pub fn sync(&mut self, _horizontal: bool, _vertical: bool, _at: u64) {}

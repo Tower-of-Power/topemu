@@ -97,7 +97,7 @@ impl Timer {
     pub fn valid(self, cut: u64) -> bool {
         self.control <= 7
             && self.frozen <= MAX_PERIOD
-            && self.frozen.is_multiple_of(PcfxTimebase::CLOCK)
+            && self.frozen % PcfxTimebase::CLOCK == 0
             && (self.control & ENABLE_COUNT != 0) == self.deadline.is_some()
             && self.deadline.is_none_or(|edge| {
                 self.frozen == 0 && super::valid_clock_deadline(edge, cut, MAX_PERIOD)

@@ -11,6 +11,10 @@ pub(super) struct King;
 
 impl Device for King {}
 
+#[allow(
+    clippy::unused_self,
+    reason = "CORE1 mounts this device slot without chip state"
+)]
 impl King {
     /// Evaluate the raster comparator at the board's raster step.
     pub fn raster(&mut self, _raster: u16, _at: u64) {}

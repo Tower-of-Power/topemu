@@ -192,14 +192,17 @@ impl Stage {
             | Self::ShSlave
             | Self::Tlcs900
             | Self::SnesCpu
-            | Self::SnesSmp | Self::PcfxCpu => "instructions",
+            | Self::SnesSmp
+            | Self::PcfxCpu => "instructions",
             Self::Video | Self::SnesPpu | Self::PceVideo => "dots",
             Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
             Self::PceCpu => "master clocks",
             Self::PceBoard | Self::PceExpansion => "service edges",
-            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::PcfxAudio => "PCM frames",
+            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::PcfxAudio => {
+                "PCM frames"
+            }
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu => "device updates",
