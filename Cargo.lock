@@ -3697,6 +3697,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-v810",
 ]
 
 [[package]]
@@ -3967,6 +3968,9 @@ dependencies = [
 [[package]]
 name = "top-v810"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-vdp"

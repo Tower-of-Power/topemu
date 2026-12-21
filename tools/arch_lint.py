@@ -276,7 +276,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-tablegen": set(),
     # Pure-logic session/media layer (ADR-0001 layer 2).
     "top-media": FOUNDATION | {"top-core"},
-    "top-probe": FOUNDATION | {"top-core"},
+    # V810 listings share the CPU decoder before the PC-FX board exists.
+    "top-probe": FOUNDATION | {"top-core", "top-v810"},
     "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
