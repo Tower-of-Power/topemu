@@ -488,6 +488,7 @@ const fn name(family: Family) -> &'static str {
         Family::Snes => "snes",
         Family::Nes => "nes",
         Family::Fds => "fds",
+        Family::GameBoyAdvance => "gba",
         Family::Lynx => "lynx",
     }
 }

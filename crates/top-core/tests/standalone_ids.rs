@@ -1529,3 +1529,19 @@ fn gba_arm7_cpu_identity() {
         (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
     );
 }
+
+#[test]
+fn gba_shared_tags_are_append_only() {
+    use top_core::{
+        av::SourceId,
+        gba::{GBA_AUDIO_SOURCE, GBA_VIDEO_SOURCE, GbaCut},
+    };
+    use top_time::{DomainId, Time};
+
+    assert_eq!(Time::from(GbaCut::new(0)).domain, DomainId::Gba);
+    assert_eq!(DomainId::Gba as u8, 14);
+    assert_eq!(GBA_VIDEO_SOURCE, SourceId::GbaLcd);
+    assert_eq!(GBA_VIDEO_SOURCE as u8, 18);
+    assert_eq!(GBA_AUDIO_SOURCE, SourceId::GbaSound);
+    assert_eq!(GBA_AUDIO_SOURCE as u8, 19);
+}
