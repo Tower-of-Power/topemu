@@ -7,5 +7,9 @@ license.workspace = true
 rust-version.workspace = true
 description = "HuC6280 family programmable sound generator (PC Engine, PC-FX) for TopEmu"
 
+[dependencies]
+top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
+
 [lints]
 workspace = true

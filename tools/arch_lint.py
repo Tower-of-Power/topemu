@@ -149,6 +149,8 @@ CHIP_CRATES = {
     "top-madam", "top-clio", "top-dspp",
     # PC Engine CPU (M-PCE): foundation deps only.
     "top-huc6280",
+    # PC Engine PSG, shared with PC-FX (M-PCE): foundation deps only.
+    "top-hucpsg",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
     "top-w65c816", "top-spc700", "top-sdsp", "top-sppu", "top-gsu", "top-upd77c25", "top-hg51b",
     # PC Engine video chips with a VDC shared by PC-FX.
@@ -234,7 +236,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-vectors": FOUNDATION | CHIP_CRATES,
     # MD mixer feed extraction (ADR-0018 D4) plus the SMS FM chip, beside
     # the OPN2/PSG chips whose pins the mixer likewise accumulates.
-    "top-audio": FOUNDATION | {"top-opn2", "top-psg", "top-ym2413"},
+    "top-audio": FOUNDATION | {"top-hucpsg", "top-opn2", "top-psg", "top-ym2413"},
     "top-sound-rig": {"top-audio", "top-gb-apu", "top-mikey", "top-ngp", "top-opn2", "top-opnb", "top-psg", "top-state", "top-tia", "top-time"},
     "top-music": {"top-gb-apu", "top-ngp", "top-sound-rig"},
     "top-music-cli": {"top-music"},
