@@ -451,11 +451,24 @@ option-nes-expansion-audio-mod-nes001-mod = Mod de áudio NES-001 EXP6
 option-nes-expansion-audio-mod-adapter-passthrough = Passagem de áudio do adaptador
 
 option-nes-port1 = Porta de controle 1
-    .help = Periférico conectado à porta de controle 1 (Zapper em conectores NES / Dendy).
+    .help = Periférico conectado à porta de controle 1 (Zapper, Vaus, Power Pad, Four Score ou Mouse SNES).
 option-nes-port1-pad = Controle NES / Famicom
 option-nes-port1-zapper = Zapper
+option-nes-port1-four-score = Four Score (4J)
+option-nes-port1-vaus = Arkanoid Vaus
+option-nes-port1-power-pad-b = Power Pad (Lado B)
+option-nes-port1-power-pad-a = Power Pad (Lado A)
+option-nes-port1-snes-mouse = Mouse SNES
 
 option-nes-port2 = Porta de controle 2
-    .help = Periférico conectado à porta de controle 2 (ou porta de expansão Famicom DA-15). Zapper: mire com o mouse, clique esquerdo atira.
+    .help = Periférico conectado à porta de controle 2 (ou porta de expansão Famicom DA-15).
 option-nes-port2-pad = Controle NES / Famicom
 option-nes-port2-zapper = Zapper
+option-nes-port2-four-score = Four Score (4J)
+option-nes-port2-hori-4p = Adaptador Hori 4 jogadores
+option-nes-port2-vaus = Arkanoid Vaus
+option-nes-port2-power-pad-b = Power Pad (Lado B)
+option-nes-port2-power-pad-a = Power Pad (Lado A)
+option-nes-port2-family-trainer-b = Family Trainer (Lado B)
+option-nes-port2-family-trainer-a = Family Trainer (Lado A)
+option-nes-port2-snes-mouse = Mouse SNES

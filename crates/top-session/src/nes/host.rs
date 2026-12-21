@@ -154,7 +154,7 @@ impl NesSession {
     }
 }
 
-fn pad_bits(buttons: u16) -> u8 {
+pub(super) fn pad_bits(buttons: u16) -> u8 {
     [8, 0, 2, 3, 4, 5, 6, 7]
         .into_iter()
         .enumerate()

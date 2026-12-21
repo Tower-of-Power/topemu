@@ -554,16 +554,42 @@ option-nes-expansion-audio-mod-adapter-passthrough = Adapter audio passthrough
 
 # Context: NES / Famicom Controls tab, controller port 1 device. Room: ~24 characters.
 option-nes-port1 = Controller Port 1
-    .help = Peripheral attached to controller port 1 (Zapper on NES / Dendy jacks).
+    .help = Peripheral attached to controller port 1 (Zapper, Vaus, Power Pad, Four Score, or SNES Mouse).
 # Context: NES / Famicom port 1 choice. Room: ~28 characters.
 option-nes-port1-pad = NES / Famicom Controller
 # Context: NES / Famicom port 1 choice. Room: ~16 characters.
 option-nes-port1-zapper = Zapper
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-four-score = Four Score (4P)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-power-pad-b = Power Pad (Side B)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-power-pad-a = Power Pad (Side A)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-snes-mouse = SNES Mouse
 
 # Context: NES / Famicom Controls tab, controller port 2 / DA-15 device. Room: ~24 characters.
 option-nes-port2 = Controller Port 2
-    .help = Peripheral attached to controller port 2 (or Famicom DA-15 expansion port). Zapper: aim with mouse, left-click fires.
+    .help = Peripheral attached to controller port 2 (or Famicom DA-15 expansion port).
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-pad = NES / Famicom Controller
 # Context: NES / Famicom port 2 choice. Room: ~16 characters.
 option-nes-port2-zapper = Zapper
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-four-score = Four Score (4P)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-hori-4p = Hori 4 Players Adapter
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-power-pad-b = Power Pad (Side B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-power-pad-a = Power Pad (Side A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-family-trainer-b = Family Trainer (Side B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-family-trainer-a = Family Trainer (Side A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-snes-mouse = SNES Mouse

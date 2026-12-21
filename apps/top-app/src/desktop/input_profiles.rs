@@ -30,11 +30,13 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::Justifier
         | Profile::EaTap
         | Profile::XbandKeyboard
-        | Profile::SnesMultitap => &[1],
+        | Profile::SnesMultitap
+        | Profile::NesHori4p => &[1],
         Profile::ScKeyboard
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
-        | Profile::NeoGeoKizuna4p => &[0],
+        | Profile::NeoGeoKizuna4p
+        | Profile::NesFourScore => &[0],
         _ => &[0, 1],
     }
 }
@@ -151,7 +153,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::NeoGeoKizuna4p
         | Profile::NeoGeoDial => "Neo Geo",
         Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
-        Profile::NesPad => "NES / Famicom",
+        Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
         _ => "Master System",
     }
 }
@@ -215,7 +217,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::SnesPad | Profile::SnesMultitap | Profile::XbandKeyboard
                     ),
-                    System::Nes | System::Fds => p == Profile::NesPad,
+                    System::Nes | System::Fds => matches!(
+                        p,
+                        Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
+                    ),
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
@@ -370,6 +375,10 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 BindingRow {
                     action: if profile == Profile::SnesMultitap {
                         format!("Player {} {name}", action / 16 + 2)
+                    } else if profile == Profile::NesFourScore {
+                        format!("Player {} {name}", action / 16 + 1)
+                    } else if profile == Profile::NesHori4p {
+                        format!("Player {} {name}", action / 16 + 3)
                     } else if matches!(
                         profile,
                         Profile::TeamPlayer

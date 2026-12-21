@@ -363,9 +363,22 @@ impl System<Nes> {
         self.machine.sys.joy.set_pad(port, buttons);
     }
 
-    /// Update live controller-2 microphone input (`FamicomRf`).
+    /// Update live controller-2 microphone push-to-talk input (`FamicomRf`, pulsed `frame % 3 == 0`).
     pub fn set_pad2_mic(&mut self, active: bool) {
-        self.machine.sys.joy.set_mic(active);
+        let profile = self.machine.sys.config.profile;
+        self.machine.sys.joy.set_mic_ptt(profile, active);
+    }
+
+    /// Update live controller-2 direct digital microphone threshold level (`FamicomRf`).
+    pub fn set_pad2_mic_level(&mut self, active: bool) {
+        let profile = self.machine.sys.config.profile;
+        self.machine.sys.joy.set_mic_level(profile, active);
+    }
+
+    /// Current RF Famicom controller-2 microphone input mode.
+    #[must_use]
+    pub const fn nes_mic_mode(&self) -> top_io::nes::MicInputMode {
+        self.machine.sys.joy.mic_mode
     }
 
     /// Currently attached device on controller jack `0` (J1) or `1` (J2).
@@ -389,6 +402,69 @@ impl System<Nes> {
     pub const fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState> {
         if self.machine.sys.joy.zapper_attached(port) {
             Some(self.machine.sys.joy.zappers[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Four Score state, if attached across `J1+J2`.
+    #[must_use]
+    pub const fn nes_four_score_state(&self) -> Option<top_io::nes::FourScoreState> {
+        if self.machine.sys.joy.four_score_attached() {
+            Some(self.machine.sys.joy.four_score)
+        } else {
+            None
+        }
+    }
+
+    /// Live Hori 4 Players Adapter state, if attached on DA-15.
+    #[must_use]
+    pub const fn nes_hori_state(&self) -> Option<top_io::nes::Hori4PlayersState> {
+        if matches!(
+            self.machine.sys.joy.expansion_device,
+            top_io::nes::NesExpansionDevice::Hori4Players
+        ) {
+            Some(self.machine.sys.joy.hori)
+        } else {
+            None
+        }
+    }
+
+    /// Live Arkanoid Vaus state on slot `port` (`0` = J1, `1` = J2 or DA-15), if attached.
+    #[must_use]
+    pub const fn nes_vaus_state(&self, port: usize) -> Option<top_io::nes::VausState> {
+        if self.machine.sys.joy.vaus_attached(port) {
+            Some(self.machine.sys.joy.vaus[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Power Pad state on jack `port` (`0` = J1, `1` = J2), if attached.
+    #[must_use]
+    pub const fn nes_power_pad_state(&self, port: usize) -> Option<top_io::nes::PowerPadState> {
+        if self.machine.sys.joy.power_pad_attached(port) {
+            Some(self.machine.sys.joy.power_pads[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Family Trainer state on DA-15, if attached.
+    #[must_use]
+    pub const fn nes_family_trainer_state(&self) -> Option<top_io::nes::FamilyTrainerState> {
+        if self.machine.sys.joy.family_trainer_attached() {
+            Some(self.machine.sys.joy.trainer)
+        } else {
+            None
+        }
+    }
+
+    /// Live SNES Mouse state on slot `port` (`0` = J1, `1` = J2, `2` = DA-15), if attached.
+    #[must_use]
+    pub const fn nes_mouse_state(&self, port: usize) -> Option<top_io::nes::SnesMouseState> {
+        if self.machine.sys.joy.mouse_attached(port) {
+            Some(self.machine.sys.joy.mice[port])
         } else {
             None
         }

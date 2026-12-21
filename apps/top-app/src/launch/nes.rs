@@ -33,9 +33,9 @@ use top_runtime::{
 use top_session::{
     NES_3D_KEY, NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
     NES_OVERSCAN_CROP_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS,
-    NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_ZAPPER, Nes3dView, NesAspectMode,
+    NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, Nes3dView, NesAspectMode,
     NesConsoleChoice, NesCropPreset, NesCustomPalette, NesPaletteMode, NesPowerOnRamChoice,
-    NesRegionChoice, NesSession, NtscFilter,
+    NesRegionChoice, NesSession, NtscFilter, nes_port_device_from_option,
 };
 use top_ui::{
     settings::{CartridgePage, DataFolder},
@@ -168,9 +168,10 @@ fn resolve_settings(config: &Config, key: &str) -> Result<ResolvedSettings, Prob
         Some("2") => NonZeroU8::new(2),
         _ => None,
     };
-    let port_devices = std::array::from_fn(|port| match option(config, key, NES_PORT_KEYS[port]) {
-        Some("zapper") => NES_ZAPPER,
-        _ => NES_JOYPAD,
+    let port_devices = std::array::from_fn(|port| {
+        option(config, key, NES_PORT_KEYS[port])
+            .and_then(nes_port_device_from_option)
+            .unwrap_or(NES_JOYPAD)
     });
     let (expansion_routing, machine_altering_options) =
         collect_non_stock_options(|name| option(config, key, name));

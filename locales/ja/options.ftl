@@ -451,11 +451,24 @@ option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 音声改造
 option-nes-expansion-audio-mod-adapter-passthrough = アダプター音声パススルー
 
 option-nes-port1 = コントローラーポート 1
-    .help = コントローラーポート 1 に接続する周辺機器（NES / Dendy 端子の Zapper）。
+    .help = コントローラーポート 1 に接続する周辺機器（Zapper・Vaus・Power Pad・Four Score・SNES マウス）。
 option-nes-port1-pad = NES / Famicom コントローラー
 option-nes-port1-zapper = Zapper
+option-nes-port1-four-score = Four Score（4P）
+option-nes-port1-vaus = アルカノイド Vaus
+option-nes-port1-power-pad-b = Power Pad（B 面）
+option-nes-port1-power-pad-a = Power Pad（A 面）
+option-nes-port1-snes-mouse = SNES マウス
 
 option-nes-port2 = コントローラーポート 2
-    .help = コントローラーポート 2（または Famicom DA-15 拡張ポート）に接続する周辺機器。Zapper：マウスで照準、左クリックで発射。
+    .help = コントローラーポート 2（または Famicom DA-15 拡張ポート）に接続する周辺機器。
 option-nes-port2-pad = NES / Famicom コントローラー
 option-nes-port2-zapper = Zapper
+option-nes-port2-four-score = Four Score（4P）
+option-nes-port2-hori-4p = ホリ 4 プレイヤーアダプター
+option-nes-port2-vaus = アルカノイド Vaus
+option-nes-port2-power-pad-b = Power Pad（B 面）
+option-nes-port2-power-pad-a = Power Pad（A 面）
+option-nes-port2-family-trainer-b = ファミリートレーナー（B 面）
+option-nes-port2-family-trainer-a = ファミリートレーナー（A 面）
+option-nes-port2-snes-mouse = SNES マウス

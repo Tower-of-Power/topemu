@@ -1456,19 +1456,7 @@ impl Input {
             self.latch_snes_pointer(cut, devices, &mut push)?;
         }
         if self.layout == Layout::Nes {
-            let input = self.provider.gun().unwrap_or_default();
-            for (port, device) in [0u32, 1].into_iter().zip(devices) {
-                if device == Some(top_session::NES_ZAPPER) {
-                    push(HostEvent {
-                        at: Some(cut),
-                        kind: HostEventKind::Gun {
-                            port,
-                            secondary: false,
-                            input,
-                        },
-                    })?;
-                }
-            }
+            self.latch_nes_peripherals(cut, devices, &mut push)?;
         }
         if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
             let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
@@ -1565,6 +1553,95 @@ impl Input {
                     },
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    fn latch_nes_peripherals(
+        &mut self,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if devices.contains(&Some(top_session::NES_SNES_MOUSE)) {
+            let mouse = self.provider.mouse();
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if device == Some(top_session::NES_SNES_MOUSE) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: mouse.buttons & 3,
+                        },
+                    })?;
+                }
+            }
+        }
+        if devices
+            .iter()
+            .any(|d| matches!(d, Some(top_session::NES_ZAPPER | top_session::NES_VAUS)))
+        {
+            let input = self.provider.gun().unwrap_or_default();
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if matches!(
+                    device,
+                    Some(top_session::NES_ZAPPER | top_session::NES_VAUS)
+                ) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Gun {
+                            port,
+                            secondary: false,
+                            input,
+                        },
+                    })?;
+                }
+            }
+        }
+        if devices[0] == Some(top_session::NES_FOUR_SCORE) {
+            self.latch_nes_multitap(cut, true, 0, Profile::NesFourScore, 0, &mut push)?;
+        }
+        if devices[1] == Some(top_session::NES_HORI_4P) {
+            self.latch_nes_multitap(cut, false, 1, Profile::NesHori4p, 2, &mut push)?;
+        }
+        Ok(())
+    }
+
+    fn latch_nes_multitap(
+        &self,
+        cut: Time,
+        ea: bool,
+        port: u32,
+        profile: Profile,
+        first_slot: u8,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        let port_idx = usize::try_from(port).unwrap_or(0);
+        let map = self.profiles.devices.get(&(port_idx, profile));
+        for socket in 0..4u8 {
+            let slot = first_slot + socket;
+            let mut buttons = 0u16;
+            for button in BUTTONS {
+                let action = 16 * u16::from(socket) + button as u16;
+                let control = map
+                    .and_then(|rows| rows.get(&action))
+                    .copied()
+                    .unwrap_or(Some(Control::Gamepad(slot, button)));
+                if control.is_some_and(|c| self.pressed.contains(&c)) {
+                    buttons |= 1 << (button as u16);
+                }
+            }
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::TapPad {
+                    ea,
+                    port,
+                    socket,
+                    buttons,
+                },
+            })?;
         }
         Ok(())
     }

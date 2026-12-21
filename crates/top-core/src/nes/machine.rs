@@ -30,7 +30,7 @@ use super::{
     dma::{
         DmaArbiter, DmaBusContext, DmaState, DmaStepOutcome, DmcRequestKind, DmcTransfer,
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
-        sample_joy_port_no_shift,
+        sample_joy_port_no_shift_at,
     },
     family_basic::{FamilyBasic, NesTapeImage},
     fault_probe::{BusAccess, NesFaultProbe},
@@ -672,9 +672,13 @@ impl NesMachine {
             0x4015 => self.apu.peek_status(self.board.open_bus),
             0x4016 | 0x4017 => {
                 let port = usize::from(addr == 0x4017);
-                self.joy
-                    .peek_port(port, self.config.profile, self.board.open_bus)
-                    | self.family_basic_port(port, self.mixer.at())
+                self.joy.peek_port_at(
+                    port,
+                    self.config.profile,
+                    self.board.open_bus,
+                    self.mixer.at(),
+                    self.ppu.state.frame_count,
+                ) | self.family_basic_port(port, self.mixer.at())
             }
             0x4000..=0x401f => self.board.open_bus,
             0x4020..=0xffff => self
@@ -1022,13 +1026,9 @@ impl NesMachine {
 
     fn apply_host_events(&mut self, edge: u64, mut faults: Option<&mut NesFaultProbe>) {
         let profile = self.config.profile;
-        let timing = profile.timing();
+        let frame_ordinal = self.ppu.state.frame_count;
         while let Some(event) = self.host.pop(edge, profile) {
             match event {
-                NesHostEvent::Pad { port, buttons } => {
-                    self.joy.set_pad(usize::from(port), buttons);
-                }
-                NesHostEvent::Microphone(active) => self.joy.set_mic(active),
                 NesHostEvent::Reset => {
                     self.warm_reset_at(edge);
                     if let Some(probe) = faults.as_deref_mut() {
@@ -1050,48 +1050,99 @@ impl NesMachine {
                         device.transport(edge, key);
                     }
                 }
-                NesHostEvent::Attach { port, connected } => {
-                    let device = if connected {
-                        NesPortDevice::StandardPad
-                    } else {
-                        NesPortDevice::Unplugged
-                    };
-                    self.joy.attach_port(
-                        usize::from(port),
-                        device,
-                        self.dma.state.oe_active,
-                        profile,
-                    );
-                }
-                NesHostEvent::AttachPort { port, device } => {
-                    self.joy.attach_port(
-                        usize::from(port),
-                        device,
-                        self.dma.state.oe_active,
-                        profile,
-                    );
-                }
-                NesHostEvent::AttachExpansion(device) => {
-                    self.joy
-                        .attach_expansion(device, self.dma.state.oe_active, profile);
-                }
-                NesHostEvent::Zapper {
-                    port,
-                    x,
-                    y,
-                    offscreen,
-                    trigger,
-                } => {
-                    self.joy
-                        .set_zapper(usize::from(port), x, y, offscreen, trigger, edge, timing);
-                }
                 NesHostEvent::Disk(event) => {
                     if let Some(board) = self.cart.fds_mut() {
                         let applied = board.disk_event(event);
                         debug_assert!(applied);
                     }
                 }
+                other => self.apply_joy_host_event(other, edge, frame_ordinal),
             }
+        }
+    }
+
+    fn apply_joy_host_event(&mut self, event: NesHostEvent, edge: u64, frame_ordinal: u64) {
+        let profile = self.config.profile;
+        let timing = profile.timing();
+        match event {
+            NesHostEvent::Pad { port, buttons } => self.joy.set_pad(usize::from(port), buttons),
+            NesHostEvent::Microphone(active) => self.joy.set_mic_ptt(profile, active),
+            NesHostEvent::MicrophoneLevel(active) => self.joy.set_mic_level(profile, active),
+            NesHostEvent::Attach { port, connected } => {
+                let device = if connected {
+                    NesPortDevice::StandardPad
+                } else {
+                    NesPortDevice::Unplugged
+                };
+                self.joy.attach_port_at(
+                    usize::from(port),
+                    device,
+                    self.dma.state.oe_active,
+                    profile,
+                    edge,
+                    frame_ordinal,
+                );
+            }
+            NesHostEvent::AttachPort { port, device } => {
+                self.joy.attach_port_at(
+                    usize::from(port),
+                    device,
+                    self.dma.state.oe_active,
+                    profile,
+                    edge,
+                    frame_ordinal,
+                );
+            }
+            NesHostEvent::AttachExpansion(device) => {
+                self.joy.attach_expansion_at(
+                    device,
+                    self.dma.state.oe_active,
+                    profile,
+                    edge,
+                    frame_ordinal,
+                );
+            }
+            NesHostEvent::Zapper {
+                port,
+                x,
+                y,
+                offscreen,
+                trigger,
+            } => self
+                .joy
+                .set_zapper(usize::from(port), x, y, offscreen, trigger, edge, timing),
+            NesHostEvent::FourScorePad { socket, buttons } => {
+                self.joy.set_four_score_pad(usize::from(socket), buttons);
+            }
+            NesHostEvent::FourScoreConfig {
+                mode,
+                turbo_a,
+                turbo_b,
+            } => self.joy.configure_four_score(mode, turbo_a, turbo_b),
+            NesHostEvent::HoriPad { socket, buttons } => {
+                self.joy.set_hori_pad(usize::from(socket), buttons);
+            }
+            NesHostEvent::HoriMode(mode) => self.joy.set_hori_mode(mode),
+            NesHostEvent::Vaus {
+                port,
+                position,
+                fire,
+            } => self.joy.set_vaus(usize::from(port), position, fire),
+            NesHostEvent::PowerPad { port, contacts } => {
+                self.joy.set_power_pad(usize::from(port), contacts);
+            }
+            NesHostEvent::FamilyTrainer { contacts } => self.joy.set_family_trainer(contacts),
+            NesHostEvent::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } => self.joy.set_mouse(usize::from(port), dx, dy, buttons),
+            NesHostEvent::Reset
+            | NesHostEvent::FamilyBasicAttach(_)
+            | NesHostEvent::FamilyBasicKey { .. }
+            | NesHostEvent::FamilyBasicTape(_)
+            | NesHostEvent::Disk(_) => {}
         }
     }
 
@@ -1481,6 +1532,7 @@ impl NesMachine {
             expansion: [self.family_basic_port(0, at), self.family_basic_port(1, at)],
             profile,
             is_put: self.board.is_put(),
+            at,
             m2_cycle: self.board.m2_cycle,
             wram: &self.wram,
             ppu: &mut self.ppu,
@@ -1760,11 +1812,25 @@ impl NesCpuBus<'_> {
             0x2000..=0x3fff => self.ppu_port(addr, Direction::Read),
             0x4016 | 0x4017 if !oam_dma => {
                 let port = usize::from(addr == 0x4017);
+                let frame_ordinal = self.ppu.state.frame_count;
                 let byte = if contiguous_controller_oe(self.profile) {
                     cycle_oe = 1u8 << port;
-                    sample_joy_port_no_shift(self.joy, port, self.profile, *self.open_bus)
+                    sample_joy_port_no_shift_at(
+                        self.joy,
+                        port,
+                        self.profile,
+                        *self.open_bus,
+                        self.at,
+                        frame_ordinal,
+                    )
                 } else {
-                    self.joy.read_port(port, self.profile, *self.open_bus)
+                    self.joy.read_port_at(
+                        port,
+                        self.profile,
+                        *self.open_bus,
+                        self.at,
+                        frame_ordinal,
+                    )
                 };
                 byte | self
                     .family_basic
