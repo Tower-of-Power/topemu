@@ -142,10 +142,10 @@
 //!    elevated blitter, DSP DMA and eligible refresh still beat the
 //!    boosted CPU. A rank change while a request waits is reflected at
 //!    the next grant boundary. Reserve the external rank for a
-//!    board-supplied request/grant handshake on BR/BG/BGACK
+//!    board-supplied request/grant handshake on BR/BG/BGACK (U-2816)
 //!    (official \[1] pp. 8, 16–17, 37, 58–59, 75, 108–109, 122).
 //!    INT2 byte/word effect is also supported by Virtual Jaguar
-//!    (single-source \[3], U-2810, U-2816).
+//!    (single-source \[3], U-2810, U-2814).
 //!
 //! 5. **Grant, hold and release.** A request waits until visible on the
 //!    arbiter's clock and eligible. Ownership can change between memory

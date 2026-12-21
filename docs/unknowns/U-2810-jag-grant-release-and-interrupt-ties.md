@@ -20,7 +20,7 @@ This affects deterministic grants when a transfer ends as priority changes.
 8](https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf) pp. 8, 17, 29, 121–122
 defines ordering and safe transfer boundaries (official). [Virtual Jaguar libretro
 v3.16.0](https://github.com/libretro/virtualjaguar-libretro/tree/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e)
-uses aggregate stall charges rather than pin-level grants.
+uses aggregate stall charges.
 
 ## How it could be settled
 
