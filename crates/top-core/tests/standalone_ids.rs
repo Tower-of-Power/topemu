@@ -173,6 +173,7 @@ fn jaguar_core_state_identity() {
     for (tag, digest) in [
         (*b"JAGB", 0xd1cb_c3e3_8548_1429),
         (*b"JBUS", 0x7f2e_8aa9_7490_e732),
+        (*b"JBLT", 0x7ccc_9feb_5db0_ff90),
         (*b"JG68", 0x686e_e6c0_6b07_9e5d),
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),

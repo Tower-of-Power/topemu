@@ -13,7 +13,7 @@ use top_state::{
 use top_time::{Ratio, Time};
 
 use super::{
-    Jag, JagMachine, JagStandard, JagTimebase, Profile,
+    Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
     board::BoardState,
     bus::BusState,
     firmware::{Firmware, Image},
@@ -152,6 +152,8 @@ pub struct JagScalars {
     gpu: top_jrisc::Continuation,
     #[id(6)]
     ports: Ports,
+    #[id(7)]
+    blitter: blitter::State,
 }
 
 impl JagMachine {
@@ -165,6 +167,7 @@ impl JagMachine {
             tom: self.board.tom,
             gpu: self.board.gpu.state().continuation(),
             ports: self.board.ports,
+            blitter: self.board.blitter.state(),
         }
     }
 }
@@ -196,6 +199,8 @@ impl Stateful for JagMachine {
         self.cpu.load_scalars(&s.cpu);
         self.board.tom = s.tom;
         self.board.ports = s.ports;
+        self.board.blitter =
+            blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
         self.board.gpu_host_busy = false;
         let mut sram = [0; 2048];
         for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
@@ -212,6 +217,7 @@ impl Stateful for JagMachine {
         describe::<Tom>(w, super::tom::CHUNK);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK);
         describe::<Ports>(w, super::ports::CHUNK);
+        describe::<blitter::State>(w, blitter::CHUNK);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -227,6 +233,7 @@ impl Stateful for JagMachine {
         hash!(super::tom::CHUNK, s.tom);
         hash!(gpu::CHUNK, s.gpu);
         hash!(super::ports::CHUNK, s.ports);
+        hash!(blitter::CHUNK, s.blitter);
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
@@ -234,6 +241,7 @@ impl Stateful for JagMachine {
         s.gpu.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || !s.tom.valid()
+            || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
         {
             return Err(StateError::InvalidScalar);
@@ -254,6 +262,8 @@ impl Stateful for JagMachine {
             || s.gpu.now() > cut.edge.div_ceil(period)
             || !s.bus.valid_at(cut)
             || !s.bus.matches_gpu(s.gpu.pending())
+            || !blitter::Blitter::from_state(&s.blitter)
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, s.board.unlocked))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -298,7 +308,8 @@ impl FileMachine for JagMachine {
         )?;
         visit(v, super::tom::CHUNK, &mut s.tom)?;
         visit(v, gpu::CHUNK, &mut s.gpu)?;
-        visit(v, super::ports::CHUNK, &mut s.ports)
+        visit(v, super::ports::CHUNK, &mut s.ports)?;
+        visit(v, blitter::CHUNK, &mut s.blitter)
     }
 }
 
@@ -414,6 +425,7 @@ fn registered_file_layouts_match_descriptors() {
         (super::tom::CHUNK.0, layout::<Tom>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
         (super::ports::CHUNK.0, layout::<Ports>()),
+        (blitter::CHUNK.0, layout::<blitter::State>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }

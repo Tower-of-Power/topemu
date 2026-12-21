@@ -479,3 +479,19 @@
 //!
 //! Research provenance: public Atari documentation and pinned emulator
 //! source only. The original vendor implementation was not consulted.
+
+// #619 implements the colour path through address generation, alignment,
+// clipping and merge. Commands that request deferred data-path controls are
+// latched and reported to the host without starting a partial operation.
+
+mod address;
+mod colour;
+mod registers;
+mod schedule;
+mod snapshot;
+
+pub use schedule::{Action, Blitter, Slot, Transfer, Unsupported};
+pub use snapshot::Image;
+
+#[cfg(test)]
+mod tests;
