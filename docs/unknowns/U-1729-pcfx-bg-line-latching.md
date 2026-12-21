@@ -19,3 +19,8 @@ Sweep fixed-point fractions around zero, force accumulator carries, change BG st
 **Current implementation choice**
 
 Use the header's integer transform and the reference line boundary for baseline rendering. Use the documented main/sub mapping for the expected valid coordinate range.
+
+Part A numbers clocks from the raster counter change, treated as HSYNC.
+It latches the line inputs and evaluates raster compare at that edge,
+with active output 293 clocks later. It exposes the first visible
+pixel at raster 22 in either field length.
