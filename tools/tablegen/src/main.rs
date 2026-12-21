@@ -7,6 +7,7 @@ mod locks;
 mod model;
 mod sh7604;
 mod tlcs900;
+mod v810;
 mod validate;
 mod z80;
 
@@ -166,6 +167,61 @@ fn generate(
     }))
 }
 
+// Keep V810 development possible when an unrelated CPU lock on main is
+// between revisions. The default CI command still validates every section.
+fn v810_only(root: &Path, args: &[String]) -> Result<()> {
+    let (check, trusted) = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        ["--v810", "--update-locks"] => (false, None),
+        ["--v810", "--check"] => (true, None),
+        ["--v810", "--check", "--base-actions"] => {
+            let mut trusted = String::new();
+            std::io::stdin()
+                .read_to_string(&mut trusted)
+                .map_err(|e| e.to_string())?;
+            (true, Some(trusted))
+        }
+        _ => {
+            return Err(
+                "usage: tablegen --v810 [--check [--base-actions] | --update-locks]".into(),
+            );
+        }
+    };
+    let actions_file = root.join("actions.lock");
+    let cont_file = root.join("continuations.lock");
+    let actions = read(&actions_file)?;
+    let continuations = read(&cont_file)?;
+    let (other_actions, old) = v810::split(&actions);
+    let (other_continuations, previous) = v810::split(&continuations);
+    let base = trusted
+        .as_deref()
+        .map(|lock| v810::split(lock).1)
+        .filter(|lock| !lock.is_empty());
+    let output = v810::generate(root, old, previous, base)?;
+    if check {
+        let generated = read(&output.file)?;
+        require(
+            output.actions == old
+                && output.continuations == previous
+                && generated == output.generated,
+            || "stale V810 generated output".into(),
+        )?;
+    } else {
+        write(&actions_file, &format!("{other_actions}{}", output.actions))?;
+        write(
+            &cont_file,
+            &format!("{other_continuations}{}", output.continuations),
+        )?;
+        write(&output.file, &output.generated)?;
+    }
+    println!("{}", output.summary);
+    Ok(())
+}
+
 fn jrisc_digest(root: &Path) -> Result<()> {
     let chip = root.join("crates/top-jrisc");
     let actions = locks::parse_actions(&read(&chip.join("actions.txt"))?)?;
@@ -179,6 +235,9 @@ fn jrisc_digest(root: &Path) -> Result<()> {
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    if args.iter().any(|arg| arg == "--v810") {
+        return v810_only(&root, &args);
+    }
     let (check, update, trusted) = match args
         .iter()
         .map(String::as_str)
@@ -215,17 +274,24 @@ fn run() -> Result<()> {
     let cont_file = root.join("continuations.lock");
     let old_actions = previous(&actions_file, update)?;
     let old_cont = previous(&cont_file, update)?;
-    let (legacy, arm60_actions) = arm60::split(&old_actions);
+    let (legacy, v810_actions) = v810::split(&old_actions);
+    let (legacy, arm60_actions) = arm60::split(legacy);
+    let (legacy_cont, v810_cont) = v810::split(&old_cont);
+    let (trusted, base_v810) = trusted.as_deref().map_or((None, None), |lock| {
+        let (legacy, part) = v810::split(lock);
+        (Some(legacy), (!part.is_empty()).then_some(part))
+    });
     let (legacy, sh_actions) = sh7604::split(legacy);
     let (legacy, tlcs_actions) = tlcs900::split(legacy);
-    let (old_cont_legacy, tlcs_cont) = tlcs900::split(&old_cont);
+    let (old_cont_legacy, tlcs_cont) = tlcs900::split(legacy_cont);
     let (m68k_actions, z80_actions) = locks::split_cpu_sections(legacy);
     let (m68k_cont, z80_cont) = locks::split_cpu_sections(old_cont_legacy);
-    let (base_m68k, base_z80, base_tlcs) = trusted.as_deref().map_or((None, None, None), |lock| {
+    let (base_m68k, base_z80, base_tlcs) = trusted.map_or((None, None, None), |lock| {
         let (legacy, tlcs) = tlcs900::split(sh7604::split(arm60::split(lock).0).0);
         let (m68k, z80) = locks::split_cpu_sections(legacy);
         (Some(m68k), Some(z80), (!tlcs.is_empty()).then_some(tlcs))
     });
+    let v810 = v810::generate(&root, v810_actions, v810_cont, base_v810)?;
     let outputs = [
         generate(&root, "m68000", m68k_actions, m68k_cont, base_m68k, false)?
             .expect("generation mode"),
@@ -238,19 +304,20 @@ fn run() -> Result<()> {
         .map(|output| output.actions.as_str())
         .collect();
     let base = trusted
-        .as_deref()
         .map(|lock| sh7604::split(arm60::split(lock).0).1)
         .filter(|part| !part.is_empty());
     new_actions += &sh7604::generate(&root, sh_actions, base, check)?;
-    let base_arm60 = trusted.as_deref().and_then(|lock| {
+    let base_arm60 = trusted.and_then(|lock| {
         let (_, part) = arm60::split(lock);
         (!part.is_empty()).then_some(part)
     });
     new_actions += &arm60::generate(&root, arm60_actions, base_arm60, check)?;
-    let new_cont: String = outputs
+    new_actions += &v810.actions;
+    let mut new_cont: String = outputs
         .iter()
         .map(|output| output.continuations.as_str())
         .collect();
+    new_cont += &v810.continuations;
 
     if update {
         for (file, content) in [(actions_file, new_actions.as_str()), (cont_file, &new_cont)] {
@@ -262,6 +329,10 @@ fn run() -> Result<()> {
                 .into()
         })?;
     }
+    install(outputs.into_iter().chain([v810]), check)
+}
+
+fn install(outputs: impl IntoIterator<Item = Output>, check: bool) -> Result<()> {
     for output in outputs {
         if check {
             require(read(&output.file)? == output.generated, || {
