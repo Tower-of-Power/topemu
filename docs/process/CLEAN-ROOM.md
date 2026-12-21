@@ -68,7 +68,7 @@ When manuals are silent or incomplete:
   that a hardware test should confirm later. It never blocks implementation
   when an emulator already models the behaviour.
 
-Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677):
+Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator under the owner's delegation, 2026-12-11; Neo Geo Pocket and NES / Famicom / Famicom Disk System rows added the same way, 2026-12-17; Atari 2600 row added the same way, 2026-12-17; Neo Geo AES / MVS cartridge row added the same way, 2026-12-17; Game Boy row added the same way, 2026-12-17; 3DO row added the same way, 2026-12-20, #423; Atari Lynx row added the same way, 2026-12-20, #375; SNES / Super Famicom row added the same way, 2026-12-20, #677; Atari Jaguar row added the same way, 2026-12-21, #528; Atari 5200 and 7800 rows added the same way, 2026-12-21, #441 and #538):
 
 | Scope | Reference | Then compare with |
 |---|---|---|
@@ -81,11 +81,15 @@ Reference emulators (owner, 2026-12-09; Neo Geo CD row added by the orchestrator
 | NES / Famicom / Famicom Disk System | [Mesen2](https://github.com/SourMesen/Mesen2) ([`b9fa69ddc6d0a331fb103fdb5eef6904305703c2`](https://github.com/SourMesen/Mesen2/commit/b9fa69ddc6d0a331fb103fdb5eef6904305703c2)) | puNES, Nestopia UE, ares, MAME |
 | SNES / Super Famicom | [Mesen2](https://github.com/SourMesen/Mesen2) ([`20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/commit/20ba206cef5ba207c21203176d02cb9f43dda9fb)) | ares, bsnes v115, MAME, and snes9x (black box only, with its compatibility tweaks excluded from the contract) |
 | Atari 2600 (6507, TIA, RIOT and cartridge schemes) | Stella (https://github.com/stella-emu/stella) | Gopher2600, MAME (`a2600`). CPU vectors: SingleStepTests `6502` (NMOS, decimal mode). Supercharger with its real BIOS and tape signal: MAME and hardware documentation, because Stella loads Supercharger images at a high level. |
+| Atari 5200 (SALLY, ANTIC, GTIA, POKEY and cartridge boards) | [Altirra 4.40](https://virtualdub.org/altirra.html) | Atari800, MAME (`a5200`). Documentation: [Altirra Hardware Reference Manual, 2026-01-02](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf). CPU vectors: SingleStepTests `6502`, shared with Atari 2600 and NES. |
+| Atari 7800 (SALLY, MARIA and cartridge boards) | [A7800 v5.2](https://github.com/7800-devtools/a7800/tree/4dbf85ea90fb79dbf76cb1e8184f2ac8cd205dd2) | MAME (`a7800`), ProSystem, js7800. A7800 is a fork of MAME's Atari 7800 driver, so their agreement alone does not count as independent consensus. Stella remains the reference for Atari 2600 mode. |
 | Neo Geo AES / MVS cartridge (cartridge board, protection, encryption, MVS-only parts) | MAME ([`7713cf7196a5f412c206117ce2c0d01320e5379f`](https://github.com/mamedev/mame/commit/7713cf7196a5f412c206117ce2c0d01320e5379f): `src/mame/snk/neogeo.cpp`, `neopcb.cpp`, the `neogeo` software list). Shared Neo Geo chips (68000, Z80, LSPC2, YM2610) follow the Neo Geo CD row: Geolith ([`b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43`](https://github.com/libretro/geolith-libretro/commit/b165a0dfbfcb3b048f6da3f61cbeab2cc57f9a43)). | FBNeo as the third voice ([`c6e0c6995e71524e90757740645c857257cefd44`](https://github.com/finalburnneo/FBNeo/commit/c6e0c6995e71524e90757740645c857257cefd44)), with named revisions. Runnable oracle: MAME-for-ai ([`38d342ae00aeed50494d00697b8ca14d56c7bdc1`](https://github.com/paulomanrique/mame-for-ai/commit/38d342ae00aeed50494d00697b8ca14d56c7bdc1)). The MAME build it runs, its command line and the machine options are fixed per trace by ORACLE0 (M-NG plan, phase 0). Geolith runs only `.neo` files we export, so it confirms reproduction and never decryption. |
 | Game Boy / Game Boy Color (SM83, DMG/CGB PPU and APU, cartridges). Super Game Boy is a later phase. | [SameBoy](https://github.com/LIJI32/SameBoy) | Gambatte, mGBA, Mesen2, ares. CPU vectors: SingleStepTests `sm83`. Super Game Boy: Mesen2 and ares (LLE with the SNES side). BGB and Emulicious count only as public feature documentation for the debugger, never as behaviour authority. |
 | 3DO Interactive Multiplayer (ARM60, MADAM, CLIO/DSPP, XBUS/CD, PBUS) | [Opera libretro](https://github.com/libretro/opera-libretro) ([`ad9d717a44076282f059830ddf52f716bbd844d2`](https://github.com/libretro/opera-libretro/commit/ad9d717a44076282f059830ddf52f716bbd844d2)); the pinned revision exposes no per-game hack switches. Where Opera simplifies CEL engine or DSPP timing, period vendor documentation and hardware measurements take precedence and Opera serves as a comparison (M-3DO decision D1). | MAME `3do` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663), [`src/mame/misc/3do.cpp`](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc/3do.cpp)), FreeDO/4DO, and Phoenix (closed-source, black-box behaviour oracle only). |
 | Atari Lynx I / II (65SC02, Mikey, Suzy, ComLynx UART, cartridges and EEPROM) | [Gearlynx](https://github.com/drhelius/Gearlynx) ([`29d44b8045c45575d1b587188a3d3d2b8dc56ea9`](https://github.com/drhelius/Gearlynx/commit/29d44b8045c45575d1b587188a3d3d2b8dc56ea9)), with its accurate sprite-engine FSM (`LegacySpriteRendering=false`) and explicit Lynx I / Lynx II model selection. Because Gearlynx's author also wrote [`lynx-tests`](https://github.com/drhelius/lynx-tests) ([`a920f01164d37edff94939993fbc0551e5b7000b`](https://github.com/drhelius/lynx-tests/commit/a920f01164d37edff94939993fbc0551e5b7000b)), disputed claims need independent corroboration (see below). Headless automation oracle (research-side only): [LYNX-ORACLE.md](../tools/LYNX-ORACLE.md). | [Felix](https://github.com/laoo/Felix) ([`f5a9cda3d056ac5484fc0a3600dae4d574c62dc9`](https://github.com/laoo/Felix/commit/f5a9cda3d056ac5484fc0a3600dae4d574c62dc9), Windows-only; useful second voice on bus-cycle and Suzy coroutine timing, disqualified as primary due to pinned-revision audio/timer/display-flip defects), [Holani](https://github.com/LLeny/holani) ([`7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338`](https://github.com/LLeny/holani/commit/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338), Rust — research-only comparison because transliteration risk is high, and lacks Lynx I/II model separation). Legacy comparison only: Mednafen `lynx` (1.32.1, Handy-derived) and MAME `lynx` ([`043dda967f580d5d926124c2f866b9e5ce46f663`](https://github.com/mamedev/mame/commit/043dda967f580d5d926124c2f866b9e5ce46f663)). CPU vectors: SingleStepTests `65x02` (`wdc65c02`, accounting for Lynx I omitting Rockwell bit instructions). |
 | PC Engine / TurboGrafx-16 / SuperGrafx / CD-ROM² / LD-ROM² (HuC6280, HuC6270, HuC6260, HuC6202, MSM5205) | [Mesen2](https://github.com/SourMesen/Mesen2) ([`20ba206cef5ba207c21203176d02cb9f43dda9fb`](https://github.com/SourMesen/Mesen2/commit/20ba206cef5ba207c21203176d02cb9f43dda9fb)) | Mednafen (`pce`, never `pce_fast`), Geargrafx, ares, MAME. Mednafen `pce` is the named secondary for CD behaviour that the Mesen oracle cannot exercise. |
+| Atari Jaguar / Jaguar CD (68000, Tom, Jerry, Butch, cartridges, Memory Track) | [Virtual Jaguar libretro](https://github.com/libretro/virtualjaguar-libretro) v3.16.0 ([`128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`](https://github.com/libretro/virtualjaguar-libretro/commit/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e)), GPL-3.0, with the settings below. Bus arbitration and timing come first from Atari's period technical documentation, because no reference models them completely. | MAME `jaguar` ([`492ba87b59b1c76884736f05c209c36cf4d59270`](https://github.com/mamedev/mame/commit/492ba87b59b1c76884736f05c209c36cf4d59270), `src/mame/atari/jaguar.cpp`), then BigPEmu as a black box only (closed source: captures, never code). |
+| NEC PC-FX (V810, 2× HuC6270, HuC6272 KING, HuC6271 Rainbow, HuC6261, HuC6230 SoundBox) | [Mednafen](https://mednafen.github.io/) `pcfx`, release 1.32.1 (source archive SHA-256 `de7eb94ab66212ae7758376524368a8ab208234b33796625ca630547dbc83832`), with the settings [below](#nec-pc-fx-reference-settings-and-sources) | [PCFXemu](https://github.com/gameblabla/pcfxemu) ([`46e09734a9204c0bee09736bc54c68ba358abf55`](https://github.com/gameblabla/pcfxemu/commit/46e09734a9204c0bee09736bc54c68ba358abf55)) for behaviour it changed, and for the PC-FXGA. It derives from Mednafen, so agreement between the two is one voice. MAME `pcfx` only for specific points. |
 | Cross-system composition (the "tower": MD + CD + 32X together) | ares | the per-system references above |
 
 The per-system reference decides behaviour inside one system. ares decides how
@@ -182,6 +186,88 @@ Only research agents may read them. Record the exposure in the spec provenance,
 keep vendor material out of project artifacts, and assign implementation of the
 component to someone who has never read its vendor source. Use `snes` as the
 knowledge desk platform tag.
+
+### NEC PC-FX reference settings and sources
+
+Take reference traces from Mednafen 1.32.1 with every value below recorded in
+the trace. Several stock defaults must be changed.
+
+- `pcfx.cpu_emulation=accurate`. The default is `auto`, which falls
+  back to the fast mode for discs outside its database.
+- `pcfx.cdspeed=2`, the speed of the real drive.
+- `pcfx.nospritelimit=0`, `pcfx.rainbow.chromaip=0` and
+  `pcfx.high_dotclock_width=1024`.
+- `pcfx.adpcm.emulate_buggy_codec=0` and
+  `pcfx.adpcm.suppress_channel_reset_clicks=0`. The second is a hack that is
+  **on by default**.
+- `pcfx.disable_bram=0`, `pcfx.fxscsi=0`, and both multitap settings at `0`
+  (the multitap was never released).
+
+Behaviour seen only with a hack or enhancement setting never becomes part of
+the contract. Because the second voice shares the primary's lineage, record a
+claim supported only by Mednafen and PCFXemu as `single-source (Mednafen)`, not
+as `consensus`. Independent support has to come from NEC manuals, homebrew
+documentation with hardware measurements, or an implementation with a separate
+origin.
+
+Firmware is identified by hash and is never part of the repository:
+
+| Image | Size | SHA-1 |
+|---|---|---|
+| PC-FX console BIOS v1.00 | 1 MiB | `1a77fd83e337f906aecab27a1604db064cf10074` |
+| PC-FX console BIOS v1.01 | 1 MiB | `8b662f7548078be52a871565e19511ccca28c5c8` |
+| PC-FXGA BIOS (feasibility study only) | 1 MiB | `a9372202a5db302064c994fcda9b24d29bb1b41c` |
+| `fx-scsi.rom` (role identified by the board specification) | 512 KiB | `65482a23ac5c10a6095aee1db5824cca54ead6e5` |
+
+Use `pcfx` as the knowledge desk platform tag.
+
+### Atari Jaguar reference settings and sources
+
+Take reference traces from [Virtual Jaguar libretro v3.16.0](https://github.com/libretro/virtualjaguar-libretro/tree/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e)
+with these options, whose names and defaults come from its
+[option definitions](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/libretro_core_options.h#L133-L884).
+Some stock defaults have to be changed, so record every value with the trace.
+
+Options that must stay off or at their stock value:
+
+- `virtualjaguar_usefastblitter=disabled` (the accurate blitter).
+- `virtualjaguar_risc_idle_skip=disabled` (**on by default**) and
+  `virtualjaguar_blit_memo=disabled`.
+- `virtualjaguar_m68k_clock_scale=1x` and `virtualjaguar_risc_clock_scale=1x`.
+- `virtualjaguar_pertitle_defaults=disabled` (**on by default**),
+  `virtualjaguar_enhancement_hooks=disabled`,
+  `virtualjaguar_enhancement_profile=performance` (**`auto` by default**),
+  `virtualjaguar_true_color=disabled`, `virtualjaguar_internal_resolution=1x`,
+  `virtualjaguar_widescreen=disabled` and `virtualjaguar_texture_replace=disabled`.
+- `virtualjaguar_frameskip=disabled`, `virtualjaguar_hw_hazards=disabled` and
+  `virtualjaguar_cd_read_speed=2x`.
+
+Options that select the real boot path instead of the high-level one:
+
+- `virtualjaguar_bios=enabled` (**HLE by default**) with
+  `virtualjaguar_bios_type=k` or `m`, recorded per trace.
+- `virtualjaguar_cd_boot_mode=bios` (**HLE by default**) with
+  `virtualjaguar_cd_bios_type=retail`, or `dev` when the trace says so.
+
+Options that describe the emulated hardware. Set each one explicitly, never to
+`auto`, and record it per trace:
+
+- `virtualjaguar_pal` (NTSC by default).
+- `virtualjaguar_jgd=disabled` and `virtualjaguar_jgd_sd=disabled` unless the
+  trace is about the GameDrive (**`auto` and enabled by default**).
+- `virtualjaguar_memory_track` (**enabled by default**).
+- `virtualjaguar_p1_device` and `virtualjaguar_p2_device` (**`auto` by default**).
+
+`virtualjaguar_dram_timing`, `virtualjaguar_gpu_pipeline_timing` and
+`virtualjaguar_blitter_timing` are off by default, and the author describes them
+as experimental. Behaviour comparisons keep them off. A timing comparison may
+turn them on when the trace records it, but their numbers are one voice, never
+the contract on their own.
+
+Cite Atari's period technical documentation by title and revision, and record
+where each copy came from. Period source code follows the
+[original vendor source rule](#original-vendor-source-owner-2026-12-11). Use
+`jaguar` as the knowledge desk platform tag.
 
 ## Original vendor source (owner, 2026-12-11)
 
