@@ -122,28 +122,49 @@ existing runtime refresh lock when it satisfies that lock's tolerance.
 
 ## Board events and ties, revision 1
 
-Use the grant/effect/completion interface ([SALLY] lines 685–718).
-Decode the request and its speed at grant, even for dummy transfers.
-Keep the granted master, address/masks, speed, captured result and
-effect and completion flags in the receipt. At grant `g`, Φ2 rises after
-44 or 66 ticks and falls after 88 or 132 ticks. Bus strobe/read capture
-is one master period before falling, at `g+77` or `g+121`. Sample INPT
-after all input and delayed optical events at the capture tick. Return the
-actual completion tick to the core. It becomes the next CPU boundary
+Use `Cpu<Sally>` from #479 with the shared grant/effect/completion
+interface ([SALLY] lines 685–718, [Sally API] lines 98–115, 458–475).
+Decode the request and its speed from `proposal()` at grant, even for
+dummy transfers. Keep the granted master, address/masks, speed, captured
+result and effect and completion flags in the receipt. At grant `g`,
+Φ2 rises after 44 or 66 ticks and falls after 88 or 132 ticks. Bus
+strobe, read capture and pin sample are at `e=g+77` or `g+121`, one
+master period before falling. Use `grant(id, g, Timing::timed(e, e, end))`,
+then `effect` and `sample` in the order below. Sample INPT after all
+input and delayed optical events at the capture tick. At `end`, call
+`complete` with that absolute edge. Its result is elapsed service
+already accounted for by the board. Use `end` as the next CPU boundary
 unless the board withholds grant. Any additional wait belongs in the
-board receipt or pre-grant hold. Lines and speed changes never reset phase.
+board receipt or pre-grant hold. Lines and speed changes never reset
+phase. The receipt API requires both effect and sample strictly before
+end and consumes each once ([6502 bus API] lines 82–114 and 177–286).
 
-For this board, `/HALT` suppresses SALLY's internal cycle and transfer.
-The connector's clock schedule continues with one nominal fast cycle per
-DMA hold, independent of successful grants. During a MARIA RDY wait
-without HALT, use the pending read's decoded speed and the shared NMOS
-repeat-read semantics. In locked 2600 mode every cycle or wait uses the
-slow cadence. Stock cartridge POKEY follows this connector schedule,
-with half-clock edges at its phase midpoint, one input clock on each falling boundary
-(first completion, then one per full cycle), and writes applied at the
-strobe and tagged to the cycle ending at that boundary. The XM uses its
-own oscillator. This distinction follows [SALLY] lines 90–150, 280–353
-and [POKEY wiring] quirks 9–10 (U-1837).
+As in [Atari 5200] §3, HALT denies all proposals and RDY denies only
+`would_read_now()` proposals. Supply `hold(id, lines)` with pin samples
+on denied cycles. During a MARIA RDY wait without HALT the pending read
+drives its address at its decoded speed. Observe the held pins without
+repeating device effects. The successful retried read alone transfers and
+retires. HALT suppresses SALLY's internal cycle and transfer. It retains
+NMI edges without advancing the poll pipeline. Preserve a pulse that
+entirely crosses a hold by delivering its assertion and deassertion in
+order to the pending proposal through `hold`. If an access is already
+granted, stage its undelivered NMI edge for the next eligible sample.
+Use the live IRQ level on the first granted sample. The current core
+latches NMI during `on_hold` and polls IRQ when `complete` advances the
+CPU ([Sally API] lines 795–829 and 874–890).
+
+The 5200 clocks its one POKEY in fixed ANTIC slots and supplies live
+controller pins. On the 7800, the connector clock continues over slow
+accesses, DMA and RDY waits, with nominal fast periods during DMA, and
+cart POKEY has the idle/open pins in [POKEY wiring] quirk 16. In locked
+2600 mode every cycle or wait uses the slow cadence and cart POKEY is
+absent from the selected slot. Reuse #673's whole/half-clock native
+events, pin IRQ and four DAC stems as specified in [Atari 5200] §5.
+Give each connector POKEY one full-clock visit at the modeled late-Φ2
+strobe of each slot (real or held), with native half-clock edges at
+its phase midpoint. Tag a POKEY write to the same full-clock visit, after
+due chip events. The XM uses its own oscillator. [SALLY] lines 90–150
+and 280–353, [POKEY wiring] quirks 9–10 (U-1837).
 
 Process the following ties in order within an edge. A selected bus effect
 happens once. Advance independent chip deadlines and timestamped inputs
@@ -157,7 +178,7 @@ below. Same-tick host events use journal sequence.
 | Bank hotspot and MARIA read | Apply the granted CPU write at its strobe, including when ROM reads at that address are overlaid by BIOS. A pending/grant-denied write has no effect. Any following DMA read sees the resulting mapper state and its own master view. The old CPU receipt retains its grant-time decode and sampled byte. Witness both orderings at the first DMA read and an Activision write under the BIOS. |
 | WSYNC and dot 0 | Expire the old line's wait first. A MARIA WSYNC strobe at dot 0 arms the new line's wait. RDY holds the next read, while writes still complete. TIA WSYNC in 7800 mode leaves SALLY running. Use shared TIA WSYNC/RSYNC ordering in locked 2600 mode. Witness consecutive writes and a line release with HALT still asserted. |
 | DLI and WSYNC/HALT release | Interpret the first DLL entry and incoming-zone DLI per MARIA quirk 9. On the logical release deadline latch the NMI edge ahead of the first resumed cycle, even with RDY still low. The first grant is at the next eligible boundary on the continuing clock. Preserve pending edges through holds. For U-1902 choose the existing Sally cycle-5 loss provisionally (discard a DLI first sampled during the IRQ/BRK status push if cycle 4 chose IRQ/BRK). Apply the shared cycle 1–4 and 6–7 rules too. Witness a pulse within a hold, releases around a cycle boundary and a held status push. |
-| POKEY IRQ and CPU sample | Run chip timer events and same-edge register effects in the order specified by [POKEY] behaviour 7. Resolve active-low wired OR after both, and sample the result at CPU completion, including an RDY-clocked cycle. HALT retains NMI edges but has no IRQ poll. An IRQ pulse entirely within HALT is invisible. Disconnected chips still update IRQST. Witness IRQEN and timer completion around a CPU sample, and a disconnected or masked source. |
+| POKEY IRQ and CPU sample | Run chip timer events and same-edge register effects in the order specified by [POKEY] behaviour 7. Resolve active-low wired OR after both, and sample the result at the granted cycle's pin-sample edge; completion consumes that sample. RDY has pin samples but advances no CPU polls. HALT retains NMI edges and has no IRQ poll. An IRQ pulse entirely within HALT is invisible. Disconnected chips still update IRQST. Witness IRQEN and timer completion around a CPU sample, and a disconnected or masked source. |
 | INPTCTRL and bus/mux | At the first accepted write effect commit lock, MARIA enable, BIOS select and TIA video select together. Keep the current granted decode and never reissue its transfer. New selects, HALT/NMI eligibility, controller enables and output mux are visible to same-edge downstream work. If the lock disables MARIA, suppress undelivered MARIA requests and abandon new DMA work, preserving an already latched CPU NMI. The first subsequent grant uses the new decode and rate. Witness mode writes around a mux sample, a DLI/ownership decision and a later write after lock. |
 
 Test each row with the competing event at `t−1/t/t+1` in reference
@@ -477,6 +498,9 @@ LTO and scheduler-instantiation thresholds.
 [M-A78 #535]: https://github.com/Tower-of-Power/topemu/issues/535
 [#612]: https://github.com/Tower-of-Power/topemu/issues/612
 [SALLY]: ../../crates/top-6502/src/lib.rs#L75
+[Sally API]: ../../crates/top-6502/src/cpu.rs#L458
+[6502 bus API]: ../../crates/top-6502/src/bus.rs#L177
+[Atari 5200]: 0036-atari-5200-family.md
 [MARIA]: ../../crates/top-maria/src/lib.rs#L22
 [Board]: ../../crates/top-core/src/a7800/board.rs#L37
 [Cart]: ../../crates/top-core/src/a7800/cart/mod.rs#L8
