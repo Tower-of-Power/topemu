@@ -488,6 +488,159 @@ fn push_opt(session: &mut NesSession, key: &str, value: &str) -> Result<(), Even
     )
 }
 
+fn shutter_session(toggle: u8) -> NesSession {
+    let mut rom = vec![0xea; 16 + 0x4000];
+    rom[..16].fill(0);
+    rom[..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 1;
+    // Keep enabling NMI until PPU warm-up releases $2000 writes.
+    rom[16..24].copy_from_slice(&[0xa9, 0x80, 0x8d, 0x00, 0x20, 0x4c, 0x02, 0xc0]);
+    let nmi = [
+        0x48, // PHA
+        0xa5, 0x00, 0x49, toggle, 0x85, 0x00, 0x8d, 0x16, 0x40, // Update OUT1.
+        0xa9, 0x3f, 0x8d, 0x06, 0x20, 0xa9, 0x00, 0x8d, 0x06, 0x20, // Set $3F00.
+        0xa5, 0x00, 0x0a, 0x0a, 0x0a, 0x09, 0x0c, 0x8d, 0x07, 0x20, // $0C or $1C.
+        0xa9, 0x00, 0x8d, 0x06, 0x20, 0x8d, 0x06, 0x20, // Return VRAM address to $0000.
+        0x68, 0x40, // PLA; RTI
+    ];
+    rom[16 + 0x100..16 + 0x100 + nmi.len()].copy_from_slice(&nmi);
+    rom[16 + 0x3ffa..].copy_from_slice(&[0x00, 0xc1, 0x00, 0xc0, 0x02, 0xc0]);
+    let config = NesConfig::new(top_core::nes::NesConsoleProfile::FamicomRf);
+    NesSession::boot(config, &rom, NonZeroU64::MIN).unwrap()
+}
+
+fn shutter_frame(
+    session: &mut NesSession,
+    phase: top_host_api::ExecutionPhase,
+) -> (u32, top_host_api::Ratio, Vec<u8>) {
+    use top_host_api::{CoreSession, FrameOutputs, RunControl, RunOutcome, VideoOut};
+    let mut audio = TestAudio(Vec::new());
+    let mut effects = TestEffects;
+    let mut outputs = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut audio,
+        effects: &mut effects,
+    };
+    let ctl = RunControl {
+        video: true,
+        audio: false,
+        audio_never_needed: false,
+        phase,
+    };
+    assert_eq!(
+        CoreSession::run_frame(session, ctl, &mut outputs),
+        RunOutcome::FrameDone
+    );
+    let VideoOut::Software(frame) = outputs.video else {
+        panic!("expected software video");
+    };
+    assert_eq!(frame.pitch, frame.width * 4);
+    (frame.width, frame.aspect, frame.pixels.to_vec())
+}
+
+#[test]
+fn famicom_3d_maps_each_eye_to_anaglyph_channels_and_side_by_side_rows() {
+    use top_core::sms::ShutterEye::{Left, Right};
+    use top_host_api::ExecutionPhase::Retained;
+
+    let mut off = shutter_session(2);
+    let mut anaglyph = shutter_session(2);
+    let mut side = shutter_session(2);
+    push_opt(&mut anaglyph, super::NES_3D_KEY, "anaglyph-red-cyan").unwrap();
+    push_opt(&mut side, super::NES_3D_KEY, "side-by-side").unwrap();
+
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    for field in 0..6 {
+        let (_, _, raw) = shutter_frame(&mut off, Retained);
+        let (ana_width, _, composed) = shutter_frame(&mut anaglyph, Retained);
+        let (side_width, aspect, stereo) = shutter_frame(&mut side, Retained);
+        match off.system().nes_picture_shutter().0 {
+            Some(Left) => left = raw,
+            Some(Right) => right = raw,
+            None => (),
+        }
+        if field < 4 {
+            continue;
+        }
+        assert_eq!((ana_width, side_width), (256, 512));
+        assert_eq!((aspect.numerator, aspect.denominator.get()), (128, 49));
+        assert_ne!(left, right);
+        assert_eq!(composed.len(), left.len());
+        assert_eq!(composed.len(), right.len());
+        assert_eq!(stereo.len(), 2 * composed.len());
+        for ((target, l), r) in composed
+            .chunks_exact(4)
+            .zip(left.chunks_exact(4))
+            .zip(right.chunks_exact(4))
+        {
+            let l = u32::from_ne_bytes(l.try_into().unwrap());
+            let r = u32::from_ne_bytes(r.try_into().unwrap());
+            assert_eq!(
+                target,
+                ((l & 0x00ff_0000) | (r & 0x0000_ffff)).to_ne_bytes()
+            );
+        }
+        for ((row, l), r) in stereo
+            .chunks_exact(2048)
+            .zip(left.chunks_exact(1024))
+            .zip(right.chunks_exact(1024))
+        {
+            assert_eq!(&row[..1024], l);
+            assert_eq!(&row[1024..], r);
+        }
+        assert_eq!(off.state_hash().unwrap(), side.state_hash().unwrap());
+        assert!(
+            off.retained_output()
+                .video()
+                .eq(anaglyph.retained_output().video())
+        );
+    }
+
+    push_opt(&mut side, super::NES_3D_KEY, "off").unwrap();
+    assert_eq!(
+        shutter_frame(&mut side, Retained),
+        shutter_frame(&mut off, Retained)
+    );
+}
+
+#[test]
+fn famicom_3d_static_out1_passes_through_raw_video() {
+    use top_host_api::ExecutionPhase::Retained;
+
+    let mut off = shutter_session(0);
+    let mut side = shutter_session(0);
+    push_opt(&mut side, super::NES_3D_KEY, "side-by-side").unwrap();
+    for _ in 0..7 {
+        assert_eq!(
+            shutter_frame(&mut side, Retained),
+            shutter_frame(&mut off, Retained)
+        );
+    }
+}
+
+#[test]
+fn famicom_3d_history_skips_speculation_and_rebuilds_after_load() {
+    use top_host_api::ExecutionPhase::{Retained, Speculative};
+
+    let mut session = shutter_session(2);
+    for _ in 0..4 {
+        shutter_frame(&mut session, Retained);
+    }
+    push_opt(&mut session, super::NES_3D_KEY, "side-by-side").unwrap();
+    assert_eq!(shutter_frame(&mut session, Speculative).0, 256);
+    assert_eq!(shutter_frame(&mut session, Retained).0, 256);
+    assert_eq!(shutter_frame(&mut session, Retained).0, 512);
+
+    let snapshot = session.save_bytes(StateContext::File).unwrap();
+    session.load_bytes(StateContext::File, &snapshot).unwrap();
+    assert_eq!(shutter_frame(&mut session, Retained).0, 256);
+    assert_eq!(shutter_frame(&mut session, Retained).0, 512);
+
+    session.push_port_event(None, NesHostEvent::Reset).unwrap();
+    assert_eq!(shutter_frame(&mut session, Retained).0, 256);
+}
+
 fn boot_desktop_session(
     rom: &[u8],
     config: NesConfig,

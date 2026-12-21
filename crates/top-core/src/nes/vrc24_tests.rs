@@ -460,7 +460,7 @@ fn invalid_nesc_scalars_are_rejected_atomically() {
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let offset = header + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let offset = header + NesScalars::CART_OFFSET;
 
     let mut target = boot();
     let (mut hash_scratch, mut cache) = target.hash_tools();

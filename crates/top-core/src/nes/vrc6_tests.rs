@@ -815,7 +815,7 @@ fn invalid_vrc6_file_and_positional_snapshots_are_refused_atomically() {
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let offset = header + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let offset = header + NesScalars::CART_OFFSET;
 
     let mut target = System::<Nes>::nes_power_on_ines(cfg, &rom, INSTANCE).unwrap();
     let (mut hash_scratch, mut cache) = target.hash_tools();

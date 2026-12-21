@@ -507,7 +507,7 @@ fn invalid_mmc3_scalars_reject_file_and_positional_load_atomically() {
     let mut positional = vec![0; source.nes_positional_len()];
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart = header + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart = header + NesScalars::CART_OFFSET;
 
     let mut target = boot();
     let before = digest(&mut target);

@@ -498,6 +498,7 @@ impl NesSession {
         debug.inspect.invalidate_history();
         self.invalidate_nes_faults(true);
         self.invalidate_prediction();
+        self.desktop.clear_shutter_history();
         Ok(target)
     }
 

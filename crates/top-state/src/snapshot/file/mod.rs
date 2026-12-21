@@ -405,6 +405,11 @@ pub trait FileMachine: Stateful {
         Self::visit(s, v)
     }
 
+    /// Alternate boot fingerprint for an older File epoch with a known migration.
+    fn prior_file_fingerprint(&self, _epoch: u32) -> Option<[u8; 16]> {
+        None
+    }
+
     /// Whether a File block also needs the composition's Positional wire validation.
     fn needs_block_wire(&self, _id: crate::MemId) -> bool {
         false
@@ -690,13 +695,19 @@ pub fn decode<S: FileMachine>(
     // File is exact when the epoch, every chunk version and every
     // continuation key agree (§6.2), and a regenerated table moves the
     // digest without moving any of them.
-    if epoch != machine.behaviour_epoch {
+    let fingerprint = if epoch == machine.behaviour_epoch {
+        machine.identity
+    } else {
         r.migrated();
-    }
+        machine
+            .sys
+            .prior_file_fingerprint(epoch)
+            .unwrap_or(machine.identity)
+    };
     let cut = check_identity(
         id,
         (epoch, source_schema),
-        machine.identity,
+        fingerprint,
         r.fixed(IDENTITY, xxh64(0, ID_FORMAT))?,
     )?;
     machine.sys.save_scalars(&mut scratch.0);

@@ -700,7 +700,7 @@ fn invalid_vrc7_nesc_and_nvrc_scalars_are_rejected_atomically() {
     let mut scratch = source.state_scratch();
     source.nes_encode(&mut positional, &mut scratch).unwrap();
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let cart_pos_offset = header + NesScalars::WIRE_LEN - NesCartState::WIRE_LEN;
+    let cart_pos_offset = header + NesScalars::CART_OFFSET;
     let nvrc_pos_offset =
         header + NesContinuation::WIRE_LEN - <Option<Vrc7AudioState> as Pod>::WIRE_LEN;
 

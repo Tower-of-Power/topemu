@@ -56,6 +56,117 @@ fn save(machine: &System<Nes>) -> Vec<u8> {
 }
 
 #[test]
+fn famicom_shutter_commits_out1_and_latches_at_picture_start() {
+    use crate::sms::ShutterEye::{Left, Right};
+
+    // Single-source OUT1 polarity per S-NES-FAMIBASIC §6 and U-1179.
+    let image = rom(&[
+        0xa9, 0x05, 0x8d, 0x16, 0x40, // OUT0 and OUT2 high, OUT1 low.
+        0xa9, 0x06, 0x8d, 0x16, 0x40, // OUT0 falls and OUT1 rises.
+        0x2c, 0x02, 0x20, 0x10, 0xfb, // Wait for VBlank.
+        0xa9, 0x01, 0x8d, 0x16, 0x40, // OUT1 falls, OUT0 rises.
+        0x4c, 0x14, 0xc0, // Idle.
+    ]);
+    let config = NesConfig::new(super::NesConsoleProfile::FamicomRf);
+    let boot = || System::nes_power_on(config, &image, INSTANCE).unwrap();
+    let mut source = boot();
+    assert_eq!(source.nes_shutter_eye(), None);
+    assert_eq!(source.nes_picture_shutter(), (None, 0));
+
+    for edge in 1..=600 {
+        run(&mut source, Time::nes(edge));
+        if source.machine.sys.shutter.write_pending {
+            break;
+        }
+    }
+    assert!(source.machine.sys.shutter.write_pending);
+    assert_eq!(source.nes_shutter_eye(), None);
+
+    let mut restored = boot();
+    let mut tools = restored.nes_file_tools().unwrap();
+    restored.nes_load_file(&save(&source), &mut tools).unwrap();
+    assert!(restored.machine.sys.shutter.write_pending);
+    assert_eq!(restored.nes_shutter_eye(), None);
+    let after_commit = Time::nes(source.cut().edge + 2 * config.profile.timebase().cpu_ticks());
+    for machine in [&mut source, &mut restored] {
+        run(machine, after_commit);
+        assert_eq!(machine.nes_shutter_eye(), Some(Left));
+        let next = machine.next_frame_cut();
+        run(machine, next);
+        assert_eq!(machine.nes_shutter_eye(), Some(Right));
+        assert_eq!(machine.nes_picture_shutter(), (None, 0));
+        let next = machine.next_frame_cut();
+        run(machine, next);
+        assert_eq!(machine.nes_shutter_eye(), Some(Left));
+        assert_eq!(machine.nes_picture_shutter(), (Some(Left), 0));
+    }
+    let mut finished = boot();
+    finished
+        .nes_load_file(&save(&restored), &mut tools)
+        .unwrap();
+    assert_eq!(finished.nes_shutter_eye(), Some(Left));
+    assert_eq!(finished.nes_picture_shutter(), (Some(Left), 0));
+    assert_eq!(save(&source), save(&finished));
+}
+
+#[test]
+fn famicom_shutter_portable_v5_migration_keeps_board_state() {
+    use super::shutter::Shutter;
+    use top_state::{Pod, file, xxh64};
+
+    fn payload_end(bytes: &[u8], frame: usize) -> usize {
+        let len = u32::from_be_bytes(bytes[frame + 19..frame + 23].try_into().unwrap());
+        frame + 23 + usize::try_from(len).unwrap()
+    }
+
+    fn update_checksum(bytes: &mut [u8], frame: usize, end: usize) {
+        let checksum = xxh64(0, &bytes[frame..end]);
+        bytes[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    let config = NesConfig::new(super::NesConsoleProfile::FamicomRf);
+    let mut source = boot(config);
+    let cut = Time::nes(12_345);
+    run(&mut source, cut);
+    assert!(source.nes_shutter_eye().is_some());
+
+    // Rewrite the epoch, fingerprint, and board chunk. The File reader uses
+    // per-chunk layouts and permits a different writer Positional digest.
+    let mut prior = save(&source);
+    let epoch = 17u32.to_be_bytes();
+    prior[6..10].copy_from_slice(&epoch);
+    let id = 22;
+    assert_eq!(&prior[id..id + 4], b"IDEN");
+    let end = payload_end(&prior, id);
+    let body = id + 23;
+    prior[body..body + 4].copy_from_slice(&epoch);
+    prior[body + 14..body + 18].copy_from_slice(&epoch);
+    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine.sys, 17).unwrap();
+    prior[end - 25..end - 9].copy_from_slice(&fingerprint);
+    update_checksum(&mut prior, id, end);
+
+    let board = end + 8;
+    assert_eq!(&prior[board..board + 4], b"NESB");
+    let end = payload_end(&prior, board);
+    let previous_end = end - 7 - Shutter::FILE_LEN;
+    drop(prior.drain(previous_end..end));
+    prior[board + 9..board + 11].copy_from_slice(&5u16.to_be_bytes());
+    prior[board + 11..board + 19].copy_from_slice(&0xe52d_8a6a_691b_9b53u64.to_be_bytes());
+    let len = u32::try_from(previous_end - (board + 23)).unwrap();
+    prior[board + 19..board + 23].copy_from_slice(&len.to_be_bytes());
+    update_checksum(&mut prior, board, previous_end);
+
+    let mut loaded = boot(config);
+    let mut tools = loaded.nes_file_tools().unwrap();
+    let report = loaded.nes_load_file(&prior, &mut tools).unwrap();
+    assert_eq!(report.compatibility, file::Compatibility::Migrated);
+    assert_eq!(loaded.cut(), cut);
+    assert_eq!(loaded.nes_picture_shutter(), (None, 0));
+    source.machine.sys.shutter = Shutter::cold();
+    assert_eq!(save(&loaded), save(&source));
+}
+
+#[test]
 fn public_file_restores_cpu_ppu_apu_and_oam_tie_edges() {
     for mut config in [NesConfig::ntsc(), NesConfig::pal(), NesConfig::dendy()] {
         for initial_put_phase in [false, true] {

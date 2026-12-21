@@ -110,7 +110,8 @@ fn round_trip_and_refuse_corruption(source: &mut System<Nes>, rom: &[u8]) {
     assert_eq!(digest(&mut restored), expected);
 
     let header = 4 + 2 + 4 + 4 + 8 + 16 + 1 + 8;
-    let offset = header + super::state::NesScalars::WIRE_LEN - Tier2State::WIRE_LEN;
+    let offset = header + super::state::NesScalars::CART_OFFSET + NesCartState::WIRE_LEN
+        - Tier2State::WIRE_LEN;
     positional[offset] = 0xff;
     assert_eq!(
         restored.nes_decode(&positional, &mut scratch),

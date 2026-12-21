@@ -23,6 +23,7 @@ use top_core::{
         ZAPPER_APERTURE_WIDTH, ZapperTrigger,
     },
     profile::{Callbacks, Hooks as _, Stage},
+    sms::ShutterEye,
 };
 use top_host_api::{
     AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
@@ -41,6 +42,7 @@ use crate::{
         NesPalError, NesPalette, NesPresentationSettings, NesPresenter, NtscFilter,
     },
     system::stopped,
+    video::anaglyph::{Anaglyph, EyeHistory, EyeOrder, Stereo},
 };
 
 /// Console timing / TV standard override (`auto`, `ntsc`, `pal`, `dendy`).
@@ -62,6 +64,8 @@ pub const NES_OVERSCAN_CROP_KEY: &str = "nes.overscan_crop";
 pub const NES_NTSC_FILTER_KEY: &str = "nes.ntsc_filter";
 /// Presentation pixel aspect ratio (`native`, `pal-11-8`, `square`).
 pub const NES_ASPECT_KEY: &str = "nes.aspect";
+/// Famicom 3D System presentation mode.
+pub const NES_3D_KEY: &str = "nes.3d";
 /// Run-ahead prediction depth in fields (`0`, `1`, `2`; refused under claims).
 pub const NES_RUN_AHEAD_KEY: &str = "nes.run_ahead";
 /// Non-stock expansion-audio hardware mod (`off`, `nes001-mod`, `adapter-passthrough`).
@@ -349,6 +353,7 @@ pub struct NesBootOptions {
     pub crop: NesCropPreset,
     pub filter: NtscFilter,
     pub aspect: NesAspectMode,
+    pub stereo: Nes3dView,
     pub region_choice: NesRegionChoice,
     pub console_choice: NesConsoleChoice,
     pub power_on_ram_seed: u64,
@@ -366,6 +371,7 @@ impl Default for NesBootOptions {
             crop: NesCropPreset::Ntsc8,
             filter: NtscFilter::Off,
             aspect: NesAspectMode::NativePar,
+            stereo: Nes3dView::Off,
             region_choice: NesRegionChoice::Auto,
             console_choice: NesConsoleChoice::Auto,
             power_on_ram_seed: 0x544f_5045_4d55_0001,
@@ -373,6 +379,55 @@ impl Default for NesBootOptions {
             port_devices: [NES_JOYPAD, NES_JOYPAD],
             conflicting_board_override: false,
             machine_altering_options: Vec::new(),
+        }
+    }
+}
+
+/// Presentation for the Famicom 3D System adapter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Nes3dView {
+    #[default]
+    Off,
+    RedBlue,
+    RedCyan,
+    GreenMagenta,
+    SideBySide,
+}
+
+impl Nes3dView {
+    const VALUES: [(Self, &'static str, &'static str); 5] = [
+        (Self::Off, "off", "Off"),
+        (Self::RedBlue, "anaglyph-red-blue", "Red/blue glasses"),
+        (Self::RedCyan, "anaglyph-red-cyan", "Red/cyan glasses"),
+        (
+            Self::GreenMagenta,
+            "anaglyph-green-magenta",
+            "Green/magenta glasses",
+        ),
+        (Self::SideBySide, "side-by-side", "Side by side"),
+    ];
+
+    #[must_use]
+    pub fn parse(key: &str) -> Option<Self> {
+        Self::VALUES
+            .into_iter()
+            .find_map(|(view, value, _)| (value == key).then_some(view))
+    }
+
+    fn key(self) -> &'static str {
+        Self::VALUES
+            .into_iter()
+            .find_map(|(view, key, _)| (view == self).then_some(key))
+            .unwrap_or("off")
+    }
+
+    const fn mode(self) -> Option<Stereo> {
+        match self {
+            Self::Off => None,
+            Self::RedBlue => Some(Stereo::Anaglyph(Anaglyph::RedBlue)),
+            Self::RedCyan => Some(Stereo::Anaglyph(Anaglyph::RedCyan)),
+            Self::GreenMagenta => Some(Stereo::Anaglyph(Anaglyph::GreenMagenta)),
+            Self::SideBySide => Some(Stereo::SideBySide),
         }
     }
 }
@@ -441,6 +496,9 @@ pub(super) struct NesDesktop {
     pub(super) reboot: Option<RebootSource>,
     pub(super) profiling: Option<Callbacks>,
     presenter: NesPresenter,
+    stereo: Nes3dView,
+    eyes: EyeHistory,
+    shutter_generation: Option<u64>,
     arenas: FieldArenas,
     xrgb: Vec<[u8; 4]>,
     width: u32,
@@ -511,6 +569,9 @@ impl NesDesktop {
             reboot: None,
             profiling: None,
             presenter: NesPresenter::new(),
+            stereo: opts.stereo,
+            eyes: EyeHistory::default(),
+            shutter_generation: None,
             arenas: FieldArenas::new(),
             xrgb: vec![[0; 4]; usize::try_from(width * height).unwrap_or(0)],
             width,
@@ -523,6 +584,7 @@ impl NesDesktop {
     }
 
     pub(super) fn sync_palette(&mut self, config: NesConfig) {
+        self.eyes.clear();
         let rev = PpuRevision::from_timing(config.profile.timing());
         self.presentation.palette =
             resolve_palette(rev, self.palette_mode, self.custom_palette.as_ref());
@@ -537,14 +599,15 @@ impl NesDesktop {
         self.aspect = crate::nes_video::display_aspect_ratio(width, height, par);
     }
 
-    pub(super) fn render_output(
+    fn render_output(
         &mut self,
         output: &NesOutput,
         meta: NesVideoMetadata,
         start: Time,
         end: Time,
         aligned: bool,
-    ) {
+        shutter: Option<(Option<ShutterEye>, u64)>,
+    ) -> bool {
         let rev = PpuRevision::from_timing(meta.timing);
         let dot_ticks = rev.dot_ticks();
         let vblank_line = rev.vblank_start_line();
@@ -585,7 +648,9 @@ impl NesDesktop {
             SourceId::NesPpu,
             first_origin.unwrap_or(start.edge),
         );
+        let complete = field.info.complete;
         let scope = self.profiling.map(|hooks| hooks.scope(Stage::NesVideo));
+        let mut paired = false;
         if let Some(presented) = self.presenter.present(&field, meta, &self.presentation) {
             self.width = presented.width();
             self.height = presented.height();
@@ -595,6 +660,15 @@ impl NesDesktop {
             self.xrgb.reserve(px_count);
             for chunk in presented.xrgb8888_bytes().chunks_exact(4) {
                 self.xrgb.push([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            }
+            let pixel_aspect = presented.pixel_aspect();
+            if let Some(shutter) = shutter {
+                // A field resumed after loading during active video may be a suffix.
+                let full_picture = output
+                    .video()
+                    .next()
+                    .is_some_and(|(span, _)| span.raster >= vblank_line);
+                paired = self.present_stereo(shutter, pixel_aspect, aligned && full_picture);
             }
             if let Some(hooks) = self.profiling {
                 hooks.work(Stage::NesVideo, u64::from(self.height));
@@ -606,12 +680,42 @@ impl NesDesktop {
                 parity: Parity::Progressive,
                 aligned,
                 start_cut: None,
-                complete: field.info.complete,
+                complete,
                 standard,
                 aperture: Aperture::FullRaster,
             });
         }
         drop(scope);
+        paired
+    }
+
+    fn present_stereo(
+        &mut self,
+        (eye, generation): (Option<ShutterEye>, u64),
+        pixel_aspect: Ratio,
+        full_picture: bool,
+    ) -> bool {
+        if self.shutter_generation != Some(generation) || eye.is_none() {
+            self.eyes.clear();
+        }
+        self.shutter_generation = Some(generation);
+        let Some((eye, mode)) = eye.zip(self.stereo.mode()).filter(|_| full_picture) else {
+            return false;
+        };
+        let paired = self.eyes.present_packed(
+            &mut self.xrgb,
+            usize::try_from(self.width).unwrap_or(0),
+            self.field_index,
+            eye,
+            mode,
+            EyeOrder::Normal,
+        );
+        if paired && matches!(mode, Stereo::SideBySide) {
+            self.width *= 2;
+            self.aspect =
+                crate::nes_video::display_aspect_ratio(self.width, self.height, pixel_aspect);
+        }
+        paired
     }
 
     pub(super) fn frame(&self) -> Option<FrameRef<'_>> {
@@ -629,7 +733,13 @@ impl NesDesktop {
         })
     }
 
+    pub(super) fn clear_shutter_history(&mut self) {
+        self.eyes.clear();
+        self.shutter_generation = None;
+    }
+
     pub(super) fn clear_picture(&mut self) {
+        self.clear_shutter_history();
         self.xrgb.fill([0; 4]);
         self.field_info = None;
     }
@@ -1124,6 +1234,42 @@ impl NesSession {
             .is_some_and(|history| history.accept(result))
     }
 
+    fn present_frame(
+        &mut self,
+        phase: ExecutionPhase,
+        video: bool,
+        start: Time,
+        end: Time,
+        aligned: bool,
+    ) {
+        let meta = self.system.nes_video_metadata();
+        let stereo = phase != ExecutionPhase::Speculative && self.desktop.stereo != Nes3dView::Off;
+        if stereo {
+            let shutter = self.system.nes_picture_shutter();
+            let paired = self.desktop.render_output(
+                &self.retained,
+                meta,
+                start,
+                end,
+                aligned,
+                Some(shutter),
+            );
+            // Present retained stereo when paired and predicted video when unpaired.
+            if video
+                && !paired
+                && let Some(prediction) = self.prediction.as_ref().filter(|p| !p.output.is_empty())
+            {
+                self.desktop
+                    .render_output(&prediction.output, meta, start, end, aligned, None);
+            }
+        } else if video {
+            let prediction = self.prediction.as_ref().filter(|p| !p.output.is_empty());
+            let output = prediction.map_or(&self.retained, |p| &p.output);
+            self.desktop
+                .render_output(output, meta, start, end, aligned, None);
+        }
+    }
+
     pub(super) fn re_present_retained(&mut self) {
         let output = self
             .prediction
@@ -1136,11 +1282,21 @@ impl NesSession {
         let meta = self.system.nes_video_metadata();
         let end = self.cut();
         let start = self.opening;
-        self.desktop.render_output(output, meta, start, end, true);
+        self.desktop
+            .render_output(output, meta, start, end, true, None);
     }
 
     fn apply_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         match key {
+            NES_3D_KEY => {
+                let stereo = Nes3dView::parse(value).ok_or(EventError::Unsupported)?;
+                if self.desktop.stereo != stereo {
+                    self.desktop.stereo = stereo;
+                    self.desktop.eyes.clear();
+                    self.re_present_retained();
+                }
+                Ok(())
+            }
             NES_PALETTE_KEY => {
                 let mode = NesPaletteMode::parse(value).ok_or(EventError::Unsupported)?;
                 self.desktop.palette_mode = mode;
@@ -1167,6 +1323,7 @@ impl NesSession {
                     "composite" => NtscFilter::Composite,
                     _ => return Err(EventError::Unsupported),
                 };
+                self.desktop.eyes.clear();
                 self.re_present_retained();
                 Ok(())
             }
@@ -1370,7 +1527,11 @@ impl CoreSession for NesSession {
         AvInfo {
             width: self.desktop.width,
             height: self.desktop.height,
-            max_width: NES_ACTIVE_WIDTH,
+            max_width: if self.desktop.stereo == Nes3dView::SideBySide {
+                NES_ACTIVE_WIDTH * 2
+            } else {
+                NES_ACTIVE_WIDTH
+            },
             max_height: NES_ACTIVE_HEIGHT,
             aspect: self.desktop.aspect,
             fps,
@@ -1538,15 +1699,8 @@ impl CoreSession for NesSession {
             });
         }
 
+        self.present_frame(ctl.phase, ctl.video, start, end, aligned);
         if ctl.video {
-            let meta = self.system.nes_video_metadata();
-            let output = self
-                .prediction
-                .as_ref()
-                .filter(|p| !p.output.is_empty())
-                .map_or(&self.retained, |p| &p.output);
-            self.desktop
-                .render_output(output, meta, start, end, aligned);
             out.video = self
                 .desktop
                 .frame()
@@ -1623,6 +1777,10 @@ impl CoreSession for NesSession {
             ),
         ];
         let mut enhancements = Vec::new();
+        if self.desktop.stereo != Nes3dView::Off {
+            options.push((NES_3D_KEY.into(), self.desktop.stereo.key().into()));
+            enhancements.push(EnhancementClass::FinalPresentation);
+        }
         let non_stock_exp = cfg.expansion_routing != cfg.profile.default_expansion_routing();
         if non_stock_exp {
             options.push((
@@ -1677,6 +1835,7 @@ impl OptionSet for NesSession {
     fn value(&self, key: &str) -> Option<&str> {
         let cfg = self.system.nes_config();
         match key {
+            NES_3D_KEY => Some(self.desktop.stereo.key()),
             NES_REGION_KEY => Some(self.desktop.region_choice.as_str()),
             NES_CONSOLE_KEY => Some(self.desktop.console_choice.as_str()),
             NES_POWER_ON_RAM_KEY => {
@@ -2016,6 +2175,19 @@ pub fn nes_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 },
             ],
             default: "ntsc-8".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::FinalPresentation),
+        },
+        OptionDef {
+            key: NES_3D_KEY.into(),
+            label: "Famicom 3D System".into(),
+            description: "Combine alternating left and right shutter pictures.".into(),
+            category: Some("video".into()),
+            values: Nes3dView::VALUES
+                .into_iter()
+                .map(|(_, key, label)| OptionValue { key: key.into(), label: label.into() })
+                .collect(),
+            default: "off".into(),
             takes_effect_on_load: false,
             enhancement: Some(EnhancementClass::FinalPresentation),
         },
