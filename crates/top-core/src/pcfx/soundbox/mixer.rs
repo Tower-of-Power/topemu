@@ -16,6 +16,8 @@ pub const VERSION: u16 = 1;
 
 /// Grid ticks per 48 kHz output pair.
 pub const PAIR_TICKS: u64 = 551_250;
+/// Area divisor: `256 * PAIR_TICKS`.
+const DIVISOR: i64 = 256 * 551_250;
 /// DC block feedback in Q16.
 const DC_FEEDBACK: i64 = 64768;
 /// Largest held magnitude: PSG, two ADPCM channels and the line, in Q8.
@@ -24,12 +26,12 @@ const MAX_HELD: i32 = (32768 + 2 * 16384 + 16384) * 256;
 /// Integrator state: the `FXMX` chunk.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mixer {
-    index: u64,
-    at: u64,
-    area: [i64; 2],
-    held: [i32; 2],
-    previous_in: [i64; 2],
-    previous_out: [i64; 2],
+    pub(super) index: u64,
+    pub(super) at: u64,
+    pub(super) area: [i64; 2],
+    pub(super) held: [i32; 2],
+    pub(super) previous_in: [i64; 2],
+    pub(super) previous_out: [i64; 2],
 }
 
 top_state::pod_struct!(Mixer {
@@ -61,7 +63,7 @@ impl Mixer {
             let end = self.next_due();
             self.integrate(end);
             let pair = core::array::from_fn(|side| {
-                let x = self.area[side] / (256 * PAIR_TICKS.cast_signed());
+                let x = self.area[side] / DIVISOR;
                 let y = x - self.previous_in[side] + DC_FEEDBACK * self.previous_out[side] / 65536;
                 self.previous_in[side] = x;
                 self.previous_out[side] = y;
@@ -88,7 +90,7 @@ impl Mixer {
 
     fn integrate(&mut self, to: u64) {
         // At most one pair interval: below 2^45 with the MAX_HELD bound.
-        let span = (to - self.at).cast_signed();
+        let span = i64::try_from(to - self.at).unwrap_or(0);
         for (area, held) in self.area.iter_mut().zip(self.held) {
             *area += i64::from(held) * span;
         }
@@ -108,7 +110,7 @@ impl Mixer {
         let bound = i64::from(MAX_HELD);
         let history = 1i64 << 32;
         let ok = within.is_some_and(|d| {
-            let limit = bound * d.cast_signed();
+            let limit = bound * i64::try_from(d).unwrap_or(0);
             self.area.iter().all(|a| (-limit..=limit).contains(a))
         }) && self.held.iter().all(|v| (-MAX_HELD..=MAX_HELD).contains(v))
             && self

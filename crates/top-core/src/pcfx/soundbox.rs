@@ -392,12 +392,12 @@ struct Channel {
 }
 
 top_state::pod_struct!(Channel {
-    1 => predictor: i16 => -16384..16384,
+    1 => predictor: i16 => (-16384)..16384,
     2 => index: u8 => 0..49,
     3 => word: u16,
     4 => valid: bool,
     5 => nibble: u8 => 0..4,
-    6 => increment: i16 => -12416..12417,
+    6 => increment: i16 => (-12416)..12417,
     7 => count: u8 => 0..9,
 });
 
@@ -615,9 +615,7 @@ impl SoundBox {
             let divider = 1u8 << ((king_r50 >> 2) & 3);
             self.countdown = divider;
             for (n, channel) in self.channels.iter_mut().enumerate() {
-                if !channel.valid
-                    && let Some(grant) = fetch(n)
-                {
+                if let Some(grant) = (!channel.valid).then(|| fetch(n)).flatten() {
                     channel.word = grant.word;
                     channel.valid = true;
                     channel.nibble = 0;
@@ -707,7 +705,9 @@ impl SoundBox {
                 + i32::from(self.adpcm_level[0][side])
                 + i32::from(self.adpcm_level[1][side]);
             // At most 32768 * 32768, which fits; division truncates to zero.
-            let gain = line_gain(self.line_volume[side]).cast_signed();
+            // At most 32768.
+            #[allow(clippy::cast_possible_wrap)]
+            let gain = line_gain(self.line_volume[side]) as i32;
             chips * 256 + i32::from(self.line[side]) * gain / 256
         })
     }

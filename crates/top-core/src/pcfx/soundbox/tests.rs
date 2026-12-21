@@ -165,9 +165,11 @@ fn predictor_and_index_saturate() {
     let mut stream = Stream::new(0x0007);
     assert_eq!(predictors(&mut chip, &mut stream, 0, 1), [16383]);
     assert_eq!(chip.view().channels[0].step_index, 48);
+    let mut chip = SoundBox::new();
     chip.channels[0].predictor = -16000;
+    chip.channels[0].index = 48;
     let mut stream = Stream::new(0x000F);
-    assert_eq!(predictors(&mut chip, &mut stream, 0, 1), [16383 - 12416]);
+    assert_eq!(predictors(&mut chip, &mut stream, 0, 1), [-16384]);
 }
 
 #[test]
@@ -178,10 +180,10 @@ fn rate_changes_apply_at_the_next_reload() {
     // Divider 8 for the first reload, then 2 written during the countdown.
     stream.tick(&mut chip, 0x0C);
     let changes: Vec<usize> = (1..13)
-        .filter_map(|tick| {
+        .filter(|_| {
             let before = chip.view().channels[0].predictor;
             stream.tick(&mut chip, 0x04);
-            (chip.view().channels[0].predictor != before).then_some(tick)
+            chip.view().channels[0].predictor != before
         })
         .collect();
     assert_eq!(changes, [8, 10, 12]);
@@ -192,7 +194,7 @@ fn every_divider_paces_nibbles() {
     for (r50, period) in [(0x00, 1), (0x04, 2), (0x08, 4), (0x0C, 8)] {
         let mut chip = SoundBox::new();
         let mut stream = Stream::new(0x1111);
-        for tick in 0..3 * period + 1 {
+        for tick in 0..=3 * period {
             stream.tick(&mut chip, r50);
             assert_eq!(
                 usize::from(chip.view().channels[0].nibble),
