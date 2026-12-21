@@ -253,4 +253,5 @@
 //! [alpine]: https://www.jagware.org/jag_uploads/dev/glenn_bruner_atarishowroom/alpine.htm
 //! [plan]: https://plans.paulo.dev/p/m-jag-atari-jaguar-e-jaguar-cd-2da3dea0
 
+pub mod bus;
 pub mod ports;
