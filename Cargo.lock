@@ -3438,6 +3438,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-huc6271"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
 name = "top-i18n"
 version = "0.1.0"
 dependencies = [
