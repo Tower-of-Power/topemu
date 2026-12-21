@@ -354,7 +354,8 @@
 //!
 //! **6. The CPU core keeps no clock.** The board drives §2 unchanged: it
 //! reads the proposal, decodes the cost and passes absolute edges to
-//! `grant`. A denied boundary is one `hold`, and the board alone advances
+//! `grant`. A denied boundary is one or more `hold` calls (two when an
+//! NMI pulse is delivered in order), and the board alone advances
 //! time, by 8 master ticks under HALT and by the decoded cost in an RDY
 //! wait. There is no 7800 state or entry point in `top-6502`. The
 //! witnesses are `crates/top-vectors/tests/sally_a7800.rs` (project
