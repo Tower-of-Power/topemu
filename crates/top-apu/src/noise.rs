@@ -27,9 +27,9 @@ pub(crate) struct Noise {
     #[id(1)]
     pub(crate) envelope: Envelope,
     #[id(2)]
-    lfsr: u16,
+    pub(crate) lfsr: u16,
     #[id(3)]
-    timer: u16,
+    pub(crate) timer: u16,
     #[id(4)]
     pub(crate) control: u8,
 }

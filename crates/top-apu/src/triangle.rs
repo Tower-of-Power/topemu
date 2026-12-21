@@ -8,15 +8,15 @@ pub(crate) struct Triangle {
     #[id(1)]
     pub(crate) control: u8,
     #[id(2)]
-    period: u16,
+    pub(crate) period: u16,
     #[id(3)]
-    timer: u16,
+    pub(crate) timer: u16,
     #[id(4)]
-    linear: u8,
+    pub(crate) linear: u8,
     #[id(5)]
-    reload: bool,
+    pub(crate) reload: bool,
     #[id(6)]
-    position: u8,
+    pub(crate) position: u8,
     #[id(7)]
     pub(crate) level: u8,
 }

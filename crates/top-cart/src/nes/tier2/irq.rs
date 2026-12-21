@@ -10,6 +10,20 @@ const A12_HIGH: u8 = 8;
 const CPU_MODE: u8 = 16;
 const FORCE_CLOCK: u8 = 32;
 
+/// Side-effect-free peek snapshot of a Tier-2 mapper IRQ counter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tier2IrqDebug {
+    pub counter: u16,
+    pub latch: u16,
+    /// `bit 0 = enabled`, `bit 1 = pending`, `bit 2 = reload pending`,
+    /// `bit 3 = A12 high`, `bit 4 = CPU mode (RAMBO-1)`, `bit 5 = force clock (RAMBO-1)`.
+    pub flags: u8,
+    pub width: u8,
+    pub delay: u8,
+    pub low: u8,
+    pub divider: u8,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Irq {
     #[id(1)]
@@ -77,6 +91,30 @@ impl Irq {
 
     pub(super) const fn pending(self) -> bool {
         self.has(PENDING)
+    }
+
+    pub(super) const fn debug(self) -> Tier2IrqDebug {
+        Tier2IrqDebug {
+            counter: self.counter,
+            latch: self.latch,
+            flags: self.flags,
+            width: self.width,
+            delay: self.delay,
+            low: self.low,
+            divider: self.divider,
+        }
+    }
+
+    pub(super) const fn a12_filter(self, mapper: u16) -> Option<(bool, u8, bool)> {
+        match mapper {
+            48 => Some((self.has(A12_HIGH), self.low, self.low == 3)),
+            64 => Some((
+                self.has(A12_HIGH),
+                self.low,
+                self.low == 31 && !self.has(CPU_MODE | FORCE_CLOCK),
+            )),
+            _ => None,
+        }
     }
 
     fn acknowledge(&mut self) {

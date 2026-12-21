@@ -563,6 +563,59 @@ impl NesMachine {
             .unwrap_or_else(|| self.audio.held_sample())
     }
 
+    #[must_use]
+    pub(super) fn expansion_audio_sample(&self) -> super::NesExpansionAudioSample {
+        if let Some(unit) = self.audio.sunsoft5b() {
+            return super::NesExpansionAudioSample::Sunsoft5b {
+                channels: unit.output().channels(),
+            };
+        }
+        if let Some(vrc7) = &self.vrc7_audio {
+            return super::NesExpansionAudioSample::Vrc7 {
+                channels: vrc7.channel_outputs(),
+                disabled: vrc7.save_state().sound_disable,
+            };
+        }
+        match &self.cart {
+            NesBoard::N163(board) if board.config().expansion_audio => {
+                let state = board.save_state();
+                super::NesExpansionAudioSample::N163 {
+                    channel: board.last_audio_channel(),
+                    raw_dac: state.held_dac,
+                    gain: board.audio_level().gain(),
+                    disabled: state.sound_disable,
+                }
+            }
+            NesBoard::Vrc6(board) if board.has_expansion_audio() => {
+                let state = board.save_state();
+                super::NesExpansionAudioSample::Vrc6 {
+                    pulse1: state.pulses[0].output(),
+                    pulse2: state.pulses[1].output(),
+                    saw: state.saw.output(),
+                }
+            }
+            NesBoard::Fds(board) => super::NesExpansionAudioSample::Fds {
+                sample: board.save_state().expansion_sample(),
+            },
+            NesBoard::Mmc5(board) if board.has_expansion_audio() => {
+                let state = board.save_state();
+                super::NesExpansionAudioSample::Mmc5 {
+                    pulse1: state.audio.pulses[0].output(),
+                    pulse2: state.audio.pulses[1].output(),
+                    pcm: state.audio.pcm_dac,
+                }
+            }
+            _ => {
+                let sample = self.expansion_sample();
+                if sample == 0 {
+                    super::NesExpansionAudioSample::None
+                } else {
+                    super::NesExpansionAudioSample::Raw(sample)
+                }
+            }
+        }
+    }
+
     /// Side-effect-free view of the sibling Sunsoft `5B` PSG unit, when mounted.
     #[must_use]
     pub const fn sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
@@ -733,6 +786,18 @@ impl NesMachine {
         let mut expansion = self.expansion_sample();
         let level = self.mixed_audio_level(stems);
         self.mixer.hold(level);
+        let mut exp_sample = hook.map(|_| self.expansion_audio_sample());
+        if let (Some(hook), Some(expansion_sample)) = (hook, exp_sample) {
+            hook(
+                exec.exec,
+                NesDebugView(self),
+                NesDebugEvent::Audio {
+                    stems,
+                    expansion: expansion_sample,
+                },
+                from,
+            );
+        }
 
         let mut debug_ppu_accesses = alloc::vec::Vec::new();
         loop {
@@ -797,6 +862,19 @@ impl NesMachine {
                 expansion = self.expansion_sample();
                 let level = self.mixed_audio_level(stems);
                 self.mixer.hold(level);
+                if let Some(hook) = hook {
+                    let next_exp = self.expansion_audio_sample();
+                    exp_sample = Some(next_exp);
+                    hook(
+                        exec.exec,
+                        NesDebugView(self),
+                        NesDebugEvent::Audio {
+                            stems,
+                            expansion: next_exp,
+                        },
+                        at,
+                    );
+                }
             }
 
             // Phase 2: PPU dot edge.
@@ -847,7 +925,11 @@ impl NesMachine {
             if at == vrc7_at
                 && let Some(vrc7) = &mut self.vrc7_audio
             {
-                vrc7.step(timing);
+                if hook.is_some() {
+                    vrc7.step_observed(timing);
+                } else {
+                    vrc7.step(timing);
+                }
                 self.audio.set_sample(vrc7.held_sample());
             }
 
@@ -905,11 +987,27 @@ impl NesMachine {
             if apu_edge {
                 let next = self.apu.stems();
                 let next_expansion = self.expansion_sample();
-                if next != stems || next_expansion != expansion {
+                let stems_changed = next != stems;
+                if stems_changed || next_expansion != expansion {
                     let level = self.mixed_audio_level(next);
                     self.mixer.hold(level);
                     stems = next;
                     expansion = next_expansion;
+                }
+                if let Some(hook) = hook {
+                    let next_exp_sample = self.expansion_audio_sample();
+                    if stems_changed || exp_sample != Some(next_exp_sample) {
+                        exp_sample = Some(next_exp_sample);
+                        hook(
+                            exec.exec,
+                            NesDebugView(self),
+                            NesDebugEvent::Audio {
+                                stems,
+                                expansion: next_exp_sample,
+                            },
+                            at,
+                        );
+                    }
                 }
             }
         }

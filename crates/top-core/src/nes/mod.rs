@@ -521,7 +521,9 @@
 //! to an independent Stage 2 implementer using the spec and tests.
 
 mod apu_stub;
+mod apu_view;
 mod board;
+mod board_view;
 mod cheats;
 mod debug;
 mod dma;
@@ -581,7 +583,11 @@ mod vrc7_tests;
 #[cfg(test)]
 mod zapper_tests;
 
-pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
+pub use top_apu::{
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuStems, ApuTriangleView, ExpansionAudioRouting, NES_APU_SOURCE, NesApuRevision,
+    NesMixerRevision, Resampler, mix_versioned,
+};
 pub use top_cart::nes::{
     NESC_CHUNK, NESC_VERSION, NesCartState,
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
@@ -593,7 +599,7 @@ pub use top_cart::nes::{
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
     mmc5::{
         Mmc5AudioState, Mmc5Board, Mmc5Config, Mmc5LoadError, Mmc5PulseState, Mmc5Revision,
-        Mmc5State,
+        Mmc5State, mix_mmc5_audio,
     },
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
     n163::{N163AudioLevel, N163Board, N163Config, N163LoadError, N163State},
@@ -616,7 +622,18 @@ pub use top_ppu::{
 pub use top_time::NesTimingProfile;
 
 pub use apu_stub::ApuFrameState;
+pub use apu_view::{
+    NesApuSnapshot, NesDmcDmaSnapshot, NesExpansionAudioSample, NesExpansionAudioSnapshot,
+    NesFdsAudioSnapshot, NesFdsEnvelopeView, NesMmc5AudioSnapshot, NesMmc5PcmView,
+    NesMmc5PulseView, NesN163AudioSnapshot, NesN163ChannelView, NesSunsoft5bAudioSnapshot,
+    NesSunsoft5bChannelView, NesVrc6AudioSnapshot, NesVrc6PulseView, NesVrc6SawView,
+    NesVrc7AudioSnapshot, NesVrc7ChannelView,
+};
 pub use board::NesBoard;
+pub use board_view::{
+    NesBoardIrqState, NesBoardKind, NesBoardRegisters, NesBoardSnapshot, NesNametableSlot,
+    NesPrgBacking, NesPrgWindow,
+};
 pub use debug::{
     NesDebugEvent, NesDebugHook, NesDebugState, NesDebugView, NesEditError, NesMemory,
     NesMemoryChange,

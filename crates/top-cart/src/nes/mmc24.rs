@@ -211,6 +211,11 @@ impl Mmc24Board {
     }
 
     #[must_use]
+    pub const fn config(&self) -> Mmc24Config {
+        self.config
+    }
+
+    #[must_use]
     pub const fn payload_sha256(&self) -> [u8; 32] {
         self.config.payload_sha256
     }

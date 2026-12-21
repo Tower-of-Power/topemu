@@ -40,7 +40,7 @@
 use top_cart::nes::vrc7::{VRC7_AUDIO_ADDR_PORT, VRC7_AUDIO_CTRL_PORT, VRC7_AUDIO_DATA_PORT};
 use top_state::{Pod, StateError};
 use top_time::NesTimingProfile;
-use top_ym2413::{CLOCKS_PER_STEP, STEPS, Vrc7Opll};
+use top_ym2413::{CLOCKS_PER_STEP, OutputSource, STEPS, Vrc7Opll};
 
 use super::AudioStrobe;
 
@@ -58,8 +58,9 @@ const ADDR_BUSY_CLOCKS: u8 = 12;
 const DATA_BUSY_CLOCKS: u8 = 84;
 const SOUND_DISABLE_BIT: u8 = 0x40;
 
+/// Integer gain scaling centered 6-channel VRC7 sums into signed Q15.
+pub(crate) const VRC7_GAIN: i16 = 16;
 const MAX_PARTIAL: i16 = 6 * 256;
-const VRC7_GAIN: i16 = 16;
 const MAX_STEM: i16 = MAX_PARTIAL * VRC7_GAIN;
 
 /// Exact rational `(P_step, Q_step)` half-master ticks per 4-clock OPLL step.
@@ -182,8 +183,15 @@ impl Vrc7AudioState {
 }
 
 /// Live sibling VRC7 OPLL audio unit owned by [`NesMachine`](super::NesMachine).
+///
+/// The `obs_*` fields are non-serialized debugger-only mirrors updated solely
+/// during `Inspect` stepping so `Play` has zero overhead and `NVRC` v1 `Pod`
+/// layout stays byte-identical.
 pub(crate) struct Vrc7Audio {
     state: Vrc7AudioState,
+    obs_step: u64,
+    obs_partial: [i16; 6],
+    obs_held: [i16; 6],
 }
 
 impl Vrc7Audio {
@@ -191,6 +199,9 @@ impl Vrc7Audio {
     pub(crate) fn cold() -> Self {
         Self {
             state: Vrc7AudioState::cold(),
+            obs_step: 0,
+            obs_partial: [0; 6],
+            obs_held: [0; 6],
         }
     }
 
@@ -211,10 +222,76 @@ impl Vrc7Audio {
 
     pub(crate) fn load_state(&mut self, state: Vrc7AudioState) {
         self.state = state;
+        self.obs_step = u64::MAX;
+        self.obs_partial = [0; 6];
+        self.obs_held = [0; 6];
     }
 
-    /// Advance one 4-master-clock VRC7 operator step at its scheduled tick.
+    /// Side-effect-free centered output codes (`-256..=+255`) for all 6 VRC7 melody channels.
+    ///
+    /// Returns the exact held per-channel breakdown when tracked in lockstep
+    /// during `Inspect`, or runs a pure stack-copy dry-run over one 18-step
+    /// OPLL frame when peeked after `Play` or `load_state`.
+    #[must_use]
+    pub(crate) fn channel_outputs(&self) -> [i16; 6] {
+        if self.state.sound_disable {
+            return [0; 6];
+        }
+        if self.obs_step == self.state.resonator_step {
+            let sum = self
+                .obs_held
+                .into_iter()
+                .fold(0i16, i16::saturating_add)
+                .clamp(-MAX_PARTIAL, MAX_PARTIAL);
+            if sum.saturating_mul(VRC7_GAIN) == self.state.held_stem {
+                return self.obs_held;
+            }
+        }
+        let mut probe = self.state.opll;
+        let mut channels = [0i16; 6];
+        for _ in 0..STEPS {
+            let src = probe.output_source();
+            let mo = probe.clock();
+            if let Some(OutputSource::Melody(ch)) = src
+                && let Some(slot) = channels.get_mut(usize::from(ch))
+            {
+                *slot = if mo > 0 { mo - 1 } else { mo };
+            }
+        }
+        channels
+    }
+
+    /// Advance one 4-master-clock VRC7 operator step at its scheduled tick (`Play` fast path).
     pub(crate) fn step(&mut self, timing: NesTimingProfile) {
+        let _ = self.step_inner(timing);
+    }
+
+    /// Advance one 4-master-clock VRC7 operator step and record per-channel stems (`Inspect` only).
+    pub(crate) fn step_observed(&mut self, timing: NesTimingProfile) {
+        if self.obs_step != self.state.resonator_step {
+            self.obs_partial = [0; 6];
+            self.obs_held = [0; 6];
+        }
+        let src = self.state.opll.output_source();
+        let mo = self.step_inner(timing);
+        self.obs_step = self.state.resonator_step;
+        if self.state.sound_disable {
+            self.obs_partial = [0; 6];
+            self.obs_held = [0; 6];
+            return;
+        }
+        if let Some(OutputSource::Melody(ch)) = src
+            && let Some(slot) = self.obs_partial.get_mut(usize::from(ch))
+        {
+            *slot = if mo > 0 { mo - 1 } else { mo };
+        }
+        if self.state.opll.step() == 0 {
+            self.obs_held = self.obs_partial;
+            self.obs_partial = [0; 6];
+        }
+    }
+
+    fn step_inner(&mut self, timing: NesTimingProfile) -> i16 {
         let (p_step, q_step) = step_ratio(timing);
         let sum = u64::from(self.state.phase_rem) + p_step;
         self.state.floor_tick = self.state.floor_tick.saturating_add(sum / q_step);
@@ -237,6 +314,7 @@ impl Vrc7Audio {
                 self.state.held_stem = sum.saturating_mul(VRC7_GAIN);
             }
         }
+        mo
     }
 
     /// Commit a board-forwarded `$9010`, `$9030`, or `$E000` audio strobe at Phase 4.
@@ -252,6 +330,8 @@ impl Vrc7Audio {
                         self.state.addr_latch = 0;
                         self.state.partial_sum = 0;
                         self.state.held_stem = 0;
+                        self.obs_partial = [0; 6];
+                        self.obs_held = [0; 6];
                     }
                 }
                 VRC7_AUDIO_ADDR_PORT => {

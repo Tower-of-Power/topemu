@@ -18,12 +18,12 @@ const PAL_4STEP: [u16; 6] = [8_313, 16_627, 24_939, 33_252, 33_253, 33_254];
 /// PAL `RP2A07` 5-step frame counter CPU-cycle milestones (`S-NES-APU` §6.1).
 const PAL_5STEP: [u16; 6] = [8_313, 16_627, 24_939, 33_253, 41_565, 41_566];
 
-const FLAG_MODE_5STEP: u8 = 1 << 0;
-const FLAG_IRQ_INHIBIT: u8 = 1 << 1;
-const FLAG_FRAME_IRQ: u8 = 1 << 2;
-const FLAG_FRAME_IRQ_LINE: u8 = 1 << 3;
-const FLAG_PENDING_MODE_5STEP: u8 = 1 << 4;
-const FLAG_HAS_PENDING_MODE: u8 = 1 << 5;
+pub(crate) const FLAG_MODE_5STEP: u8 = 1 << 0;
+pub(crate) const FLAG_IRQ_INHIBIT: u8 = 1 << 1;
+pub(crate) const FLAG_FRAME_IRQ: u8 = 1 << 2;
+pub(crate) const FLAG_FRAME_IRQ_LINE: u8 = 1 << 3;
+pub(crate) const FLAG_PENDING_MODE_5STEP: u8 = 1 << 4;
+pub(crate) const FLAG_HAS_PENDING_MODE: u8 = 1 << 5;
 
 /// Serializable scalar state of the APU frame counter and shared length counters.
 ///

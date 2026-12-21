@@ -68,6 +68,38 @@ impl Envelope {
     }
 }
 
+/// Side-effect-free peek snapshot of one `RP2C33` FDS audio envelope.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FdsEnvelopeDebug {
+    pub control: u8,
+    pub gain: u8,
+    pub timer: u32,
+}
+
+/// Side-effect-free peek snapshot of the `RP2C33` FDS wavetable synthesizer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FdsAudioDebug {
+    pub wave: [u8; 64],
+    pub modulation: [u8; 64],
+    pub wave_freq: u16,
+    pub mod_freq: u16,
+    pub wave_accum: u16,
+    pub mod_accum: u16,
+    pub wave_pos: u8,
+    pub mod_pos: u8,
+    pub mod_counter: i8,
+    pub wave_control: u8,
+    pub mod_halted: bool,
+    pub volume_control: u8,
+    pub master_speed: u8,
+    pub volume: FdsEnvelopeDebug,
+    pub depth: FdsEnvelopeDebug,
+    pub effective_pitch: i32,
+    pub dac: u8,
+    pub filter: i32,
+    pub sample: i16,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct FdsAudio {
     #[id(1)]
@@ -277,6 +309,38 @@ impl FdsAudio {
     #[must_use]
     pub fn sample(&self) -> i16 {
         i16::try_from((self.filter + (1 << (FILTER_SHIFT - 1))) >> FILTER_SHIFT).unwrap_or(0)
+    }
+
+    pub(super) fn debug_snapshot(&self) -> FdsAudioDebug {
+        FdsAudioDebug {
+            wave: self.wave,
+            modulation: self.modulation,
+            wave_freq: self.wave_freq,
+            mod_freq: self.mod_freq,
+            wave_accum: self.wave_accum,
+            mod_accum: self.mod_accum,
+            wave_pos: self.wave_pos,
+            mod_pos: self.mod_pos,
+            mod_counter: self.mod_counter,
+            wave_control: self.wave_control,
+            mod_halted: self.mod_halted,
+            volume_control: self.volume_control,
+            master_speed: self.master_speed,
+            volume: FdsEnvelopeDebug {
+                control: self.volume.control,
+                gain: self.volume.gain,
+                timer: self.volume.timer,
+            },
+            depth: FdsEnvelopeDebug {
+                control: self.depth.control,
+                gain: self.depth.gain,
+                timer: self.depth.timer,
+            },
+            effective_pitch: self.pitch(),
+            dac: self.dac,
+            filter: self.filter,
+            sample: self.sample(),
+        }
     }
 }
 

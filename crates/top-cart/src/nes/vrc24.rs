@@ -109,7 +109,9 @@ impl Vrc24Variant {
         }
     }
 
-    const fn has_irq(self) -> bool {
+    /// Whether this variant includes the `VRC4` IRQ counter and extended features.
+    #[must_use]
+    pub const fn has_irq(self) -> bool {
         !matches!(self, Self::Vrc2a | Self::Vrc2b | Self::Vrc2c)
     }
 
@@ -296,6 +298,11 @@ impl Vrc24Board {
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
         })
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> Vrc24Config {
+        self.config
     }
 
     #[must_use]

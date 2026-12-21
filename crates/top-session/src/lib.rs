@@ -120,15 +120,25 @@ pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
 pub use nes::{
-    NES_3D_KEY, NES_ASPECT_KEY, NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD,
-    NES_NTSC_FILTER_KEY, NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY,
-    NES_PALETTE_FILE_KEY, NES_PALETTE_KEY, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY,
-    NES_POWER_ON_RAM_KEY, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY, NES_ZAPPER,
-    Nes3dView, NesBootError, NesBootOptions, NesBreak, NesChrBankMap, NesChrBankSelect,
-    NesChrPaletteSelect, NesChrView, NesConsoleChoice, NesCropPreset, NesEventFrame, NesEventGrid,
-    NesEventKind, NesEventsView, NesFrameEvent, NesMemory, NesNametableView, NesOamView,
-    NesPaletteMode, NesPaletteView, NesPowerOnRamChoice, NesPpuSnapshot, NesPpuView,
-    NesRegionChoice, NesSession, NesStep, NesStop, encode_pal_hex, nes_option_schema,
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuStems, ApuTriangleView, MAX_NES_A12_LOG, MAX_NES_DMC_FETCH_LOG, NES_3D_KEY, NES_ASPECT_KEY,
+    NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_NTSC_FILTER_KEY,
+    NES_OVERCLOCK_KEY, NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY,
+    NES_PALETTE_KEY, NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_ON_RAM_KEY,
+    NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SPRITE_LIMIT_KEY, NES_ZAPPER, Nes3dView,
+    NesA12EdgeDirection, NesA12EdgeEntry, NesA12LogView, NesApuMix, NesApuRevision, NesApuSnapshot,
+    NesApuView, NesAudioChannel, NesBoardIrqState, NesBoardKind, NesBoardRegisters,
+    NesBoardSnapshot, NesBoardView, NesBootError, NesBootOptions, NesBreak, NesChrBankMap,
+    NesChrBankSelect, NesChrPaletteSelect, NesChrView, NesConsoleChoice, NesCropPreset,
+    NesDmcDmaSnapshot, NesDmcFetchEntry, NesDmcFetchLogView, NesEventFrame, NesEventGrid,
+    NesEventKind, NesEventsView, NesExpansionAudioSample, NesExpansionAudioSnapshot,
+    NesFdsAudioSnapshot, NesFdsEnvelopeView, NesFrameEvent, NesMemory, NesMmc5AudioSnapshot,
+    NesMmc5PcmView, NesMmc5PulseView, NesN163AudioSnapshot, NesN163ChannelView, NesNametableSlot,
+    NesNametableView, NesOamView, NesPaletteMode, NesPaletteView, NesPowerOnRamChoice,
+    NesPpuSnapshot, NesPpuView, NesPrgBacking, NesPrgWindow, NesRegionChoice, NesSession, NesStep,
+    NesStop, NesSunsoft5bAudioSnapshot, NesSunsoft5bChannelView, NesVrc6AudioSnapshot,
+    NesVrc6PulseView, NesVrc6SawView, NesVrc7AudioSnapshot, NesVrc7ChannelView, encode_pal_hex,
+    nes_option_schema,
 };
 mod neogeo;
 pub mod neogeo_persist;

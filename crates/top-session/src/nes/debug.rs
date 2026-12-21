@@ -29,6 +29,8 @@ use crate::{
             NesAccess, NesBreak, NesCdl, NesProfileEntry, NesProfileKey, NesSharedObserver,
             NesStep, NesStop, NesTraceEntry, Rule,
         },
+        nes_apu::{NesApuMix, NesApuView, NesDmcFetchLogView, build_apu_view},
+        nes_board::{NesA12LogView, NesBoardView, build_board_view, initial_a12_high},
         nes_cpu::{NesCpuView, NesListingRow},
         nes_events::NesEventsView,
         nes_ppu::{
@@ -107,6 +109,8 @@ impl Debugger {
         self.inspect.obs.step = None;
         self.inspect.obs.reset_profile_span();
         self.inspect.obs.discontinuity_events();
+        self.inspect.obs.discontinuity_a12();
+        self.inspect.obs.discontinuity_apu();
         self.inspect.invalidate_history();
         self.search = None;
         self.last_run = None;
@@ -347,17 +351,10 @@ impl NesSession {
             .map_err(|_| DebugError::Unavailable)
     }
 
-    pub(super) fn run_native_debug(
-        &mut self,
-        horizon: Time,
-        observe_faults: bool,
-    ) -> Result<NesFrameRun<NesStop>, StateError> {
-        if self.cut() == self.opening {
-            self.capture_rewind()?;
-        }
-        self.apply_nes_freezes();
-        let from = self.cut();
+    fn ensure_debug_anchor(&mut self, from: Time) -> Result<(), StateError> {
+        let initial_a12 = initial_a12_high(self.system.nes_debug_view());
         let debug = self.debugger.as_mut().ok_or(StateError::Invalid)?;
+        debug.inspect.obs.ensure_a12_baseline(initial_a12);
         if debug
             .anchor
             .as_ref()
@@ -376,6 +373,27 @@ impl NesSession {
             });
             debug.inspect.obs.history.clear();
         }
+        Ok(())
+    }
+
+    pub(super) fn run_native_debug(
+        &mut self,
+        horizon: Time,
+        observe_faults: bool,
+    ) -> Result<NesFrameRun<NesStop>, StateError> {
+        if self.cut() == self.opening {
+            self.capture_rewind()?;
+        }
+        self.apply_nes_freezes();
+        let from = self.cut();
+        let config = self.system.nes_config();
+        let aligned_resampler = self
+            .system
+            .nes_debug_view()
+            .mixer_snapshot()
+            .align_silence();
+        self.ensure_debug_anchor(from)?;
+        let debug = self.debugger.as_mut().ok_or(StateError::Invalid)?;
 
         let raster = self.system.raster_position();
         let lines = self
@@ -428,10 +446,14 @@ impl NesSession {
         };
 
         let frame_seq = self.system.raster_position().frame;
-        debug
-            .inspect
-            .obs
-            .commit(from, cut, result.frame_cut, frame_seq);
+        debug.inspect.obs.commit(
+            from,
+            cut,
+            result.frame_cut,
+            frame_seq,
+            config,
+            aligned_resampler,
+        );
         if cut != from {
             self.observed_field = true;
             self.invalidate_prediction();
@@ -494,7 +516,10 @@ impl NesSession {
             .retain(|row| row.at.edge < target.edge);
         debug.inspect.obs.step = None;
         debug.inspect.obs.reset_profile_span();
+        let baseline_a12 = initial_a12_high(self.system.nes_debug_view());
         debug.inspect.obs.truncate_events_from(target);
+        debug.inspect.obs.truncate_a12_from(target, baseline_a12);
+        debug.inspect.obs.truncate_apu_from(target);
         debug.inspect.invalidate_history();
         self.invalidate_nes_faults(true);
         self.invalidate_prediction();
@@ -949,6 +974,198 @@ impl NesSession {
             .inspect
             .obs
             .clear_events(cut)
+    }
+
+    /// Peek-only NES board panel view: live PRG/CHR/nametable bank maps across
+    /// all merged boards, mapper IRQ counter/reload state, board latches, and
+    /// the optional passive `A12` edge log.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_board_view(&self) -> Result<NesBoardView, DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        let a12_log = self
+            .debugger
+            .as_ref()
+            .and_then(|debug| debug.inspect.obs.a12_log_view(cut));
+        Ok(build_board_view(self.system.nes_debug_view(), cut, a12_log))
+    }
+
+    /// Enable or disable passive PPU `A12` edge logging into the bounded ring buffer.
+    ///
+    /// Disabling detaches the debugger when no other debugger tools are active
+    /// so subsequent frames run in zero-overhead `Play`.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_a12_log_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        let initial_high = initial_a12_high(self.system.nes_debug_view());
+        if enabled {
+            self.attach_debug()?
+                .inspect
+                .obs
+                .set_a12_log_enabled(true, initial_high);
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.set_a12_log_enabled(false, initial_high);
+            if !debug.has_active_state() {
+                self.debugger = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether passive PPU `A12` edge logging is currently enabled.
+    #[must_use]
+    pub fn nes_a12_log_active(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debug| debug.inspect.obs.a12_log_enabled())
+    }
+
+    /// Owned snapshot of passively captured PPU `A12` transitions.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    pub fn nes_a12_log_view(&self) -> Result<NesA12LogView, DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        self.debugger
+            .as_ref()
+            .and_then(|debug| debug.inspect.obs.a12_log_view(cut))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained `A12` edge entries and advance the capture epoch.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    pub fn nes_clear_a12_log(&mut self) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        let initial_high = initial_a12_high(self.system.nes_debug_view());
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .inspect
+            .obs
+            .clear_a12_log(initial_high)
+    }
+
+    /// Peek-only NES APU and expansion-audio panel view: 2A03/2A07 channels,
+    /// frame counter, DMC DMA state and fetch log, Namco `163` / Sunsoft `5B`
+    /// expansion channels, and tool-only per-channel mute outputs.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_apu_view(&self) -> Result<NesApuView, DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        let mix = self.nes_apu_mix();
+        let dmc_fetches = self
+            .debugger
+            .as_ref()
+            .and_then(|debug| debug.inspect.obs.dmc_log_view(cut));
+        Ok(build_apu_view(
+            self.system.nes_debug_view(),
+            cut,
+            mix,
+            dmc_fetches,
+        ))
+    }
+
+    /// Current tool-only per-channel mute/solo mask (`all_audible` when detached).
+    #[must_use]
+    pub fn nes_apu_mix(&self) -> NesApuMix {
+        self.debugger
+            .as_ref()
+            .map_or_else(NesApuMix::all_audible, |debug| debug.inspect.obs.apu_mix())
+    }
+
+    /// Update the debugger tool-only per-channel mute/solo mask.
+    ///
+    /// Never alters deterministic core simulation state, IRQ flags, DMC fetches,
+    /// savestates, or `StateHash`. Restoring [`NesApuMix::all_audible`] detaches
+    /// the debugger when no other debugger tools are active.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_set_apu_mix(&mut self, mix: NesApuMix) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if !mix.is_all_audible() {
+            self.attach_debug()?.inspect.obs.set_apu_mix(mix);
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.set_apu_mix(mix);
+            if !debug.has_active_state() {
+                self.debugger = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Enable or disable passive DMC sample-fetch ring-buffer logging.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims and movie recording.
+    pub fn nes_dmc_log_enabled(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        if enabled {
+            self.attach_debug()?.inspect.obs.set_dmc_log_enabled(true);
+        } else if let Some(debug) = self.debugger.as_mut() {
+            debug.inspect.obs.set_dmc_log_enabled(false);
+            if !debug.has_active_state() {
+                self.debugger = None;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether passive DMC sample-fetch logging is currently enabled.
+    #[must_use]
+    pub fn nes_dmc_log_active(&self) -> bool {
+        self.debugger
+            .as_ref()
+            .is_some_and(|debug| debug.inspect.obs.dmc_log_enabled())
+    }
+
+    /// Owned snapshot of passively captured DMC DMA sample fetches.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    pub fn nes_dmc_log_view(&self) -> Result<NesDmcFetchLogView, DebugError> {
+        self.debug_admit()?;
+        let cut = self.cut();
+        self.debugger
+            .as_ref()
+            .and_then(|debug| debug.inspect.obs.dmc_log_view(cut))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    /// Clear retained DMC sample-fetch entries and advance the capture epoch.
+    ///
+    /// # Errors
+    /// Refuses active `ADR-0005` integrity claims, movie recording, or disabled logging.
+    pub fn nes_clear_dmc_log(&mut self) -> Result<(), DebugError> {
+        self.debug_admit()?;
+        self.debugger
+            .as_mut()
+            .ok_or(DebugError::Unavailable)?
+            .inspect
+            .obs
+            .clear_dmc_log()
+    }
+
+    /// 48 kHz PCM for debugger tool / host presentation: returns tool-remixed
+    /// PCM with muted channels zeroed when [`Self::nes_apu_mix`] has active
+    /// mutes or solos, or canonical [`Self::retained_output`] PCM otherwise.
+    #[must_use]
+    pub fn nes_apu_tool_pcm(&self) -> Option<(u64, &[[i16; 2]])> {
+        if let Some(debug) = self.debugger.as_ref()
+            && !debug.inspect.obs.apu_mix().is_all_audible()
+        {
+            return debug.inspect.obs.apu_tool_pcm();
+        }
+        self.retained.pcm()
     }
 }
 

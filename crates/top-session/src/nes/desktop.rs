@@ -1708,7 +1708,7 @@ impl CoreSession for NesSession {
         }
 
         if ctl.audio
-            && let Some((first, frames)) = self.retained.pcm()
+            && let Some((first, frames)) = self.nes_apu_tool_pcm()
             && !frames.is_empty()
         {
             out.audio.push(PcmBatch {

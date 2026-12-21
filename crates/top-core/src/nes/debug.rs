@@ -130,6 +130,12 @@ pub enum NesDebugEvent {
         write: bool,
         render: bool,
     },
+    PpuAddr {
+        address: u16,
+        render: bool,
+        irq_clocked: bool,
+        a12_low_edges: u8,
+    },
     Storage {
         space: NesMemory,
         offset: usize,
@@ -139,6 +145,10 @@ pub enum NesDebugEvent {
     Dmc {
         address: u16,
         value: u8,
+    },
+    Audio {
+        stems: top_apu::ApuStems,
+        expansion: super::NesExpansionAudioSample,
     },
     Raster {
         line: u16,
@@ -156,7 +166,11 @@ impl NesDebugEvent {
             | Self::Ppu { address, value, .. }
             | Self::Dmc { address, value } => Some((u32::from(address), value)),
             Self::Storage { offset, value, .. } => Some((u32::try_from(offset).ok()?, value)),
-            Self::Instruction(_) | Self::Raster { .. } | Self::Signals(_) => None,
+            Self::Instruction(_)
+            | Self::PpuAddr { .. }
+            | Self::Audio { .. }
+            | Self::Raster { .. }
+            | Self::Signals(_) => None,
         }
     }
 }
@@ -294,6 +308,33 @@ impl<'a> NesDebugView<'a> {
     #[must_use]
     pub fn peek_chr_bank(self, select: super::NesChrBankSelect) -> Option<Vec<u8>> {
         super::ppu_view::peek_chr_bank(self.0, select)
+    }
+
+    /// Capture a strictly peek-only snapshot of mounted board bank maps,
+    /// nametable routing, mapper IRQ counter/reload state, and latches.
+    #[must_use]
+    pub fn board_snapshot(self) -> super::NesBoardSnapshot {
+        super::board_view::capture(self.0)
+    }
+
+    /// Capture a strictly peek-only snapshot of live 2A03/2A07 APU channels,
+    /// frame counter, DMC DMA state, and merged expansion-audio channels.
+    #[must_use]
+    pub fn apu_snapshot(self) -> super::NesApuSnapshot {
+        super::apu_view::capture(self.0)
+    }
+
+    /// Peek-only copy of the canonical 48 kHz resampler state (for phase-locked
+    /// tool-only monitor remixing outside machine state).
+    #[must_use]
+    pub const fn mixer_snapshot(self) -> top_apu::Resampler {
+        self.0.mixer
+    }
+
+    /// Active immutable boot configuration for this machine.
+    #[must_use]
+    pub const fn config(self) -> super::NesConfig {
+        self.0.config
     }
 }
 
@@ -637,7 +678,40 @@ impl PpuBusCapture<'_> {
 
 impl PpuBus for PpuBusCapture<'_> {
     fn observe_addr(&mut self, address: u16) {
-        self.board.observe_ppu_addr(address & 0x3fff, self.cycle);
+        let addr14 = address & 0x3fff;
+        let mmc3_before = match &*self.board {
+            NesBoard::Mmc3(board) => Some((board.config().revision, board.save_state())),
+            _ => None,
+        };
+        let tier2_before = match &*self.board {
+            NesBoard::Tier2(board) => board.peek_a12_filter(),
+            _ => None,
+        };
+        self.board.observe_ppu_addr(addr14, self.cycle);
+        let high = (addr14 & 0x1000) != 0;
+        let (irq_clocked, a12_low_edges) = match (mmc3_before, tier2_before) {
+            (Some((revision, before)), _) => {
+                let was_high = (before.signals & 0x01) != 0;
+                let clocked = match revision {
+                    super::Mmc3Revision::DxRom => false,
+                    super::Mmc3Revision::McAcc => !high && was_high && before.prescaler == 0,
+                    super::Mmc3Revision::Standard
+                    | super::Mmc3Revision::Mmc6
+                    | super::Mmc3Revision::Alternate => {
+                        high && !was_high && before.a12_low_edges == 3
+                    }
+                };
+                (clocked, before.a12_low_edges)
+            }
+            (None, Some((was_high, low_edges, ready))) => (high && !was_high && ready, low_edges),
+            (None, None) => (false, 0),
+        };
+        self.journal.get_mut().push(NesDebugEvent::PpuAddr {
+            address: addr14,
+            render: self.render,
+            irq_clocked,
+            a12_low_edges,
+        });
     }
 
     fn read_vram(&mut self, address: u16) -> u8 {
@@ -726,8 +800,12 @@ impl NesMachine {
     ) -> super::ppu_regs::DotEvent {
         let revision = PpuRevision::from_timing(self.config.profile.timing());
         let secondary = secondary_access(&self.ppu.state, revision);
+        let rendering_dot = (self.ppu.state.line < 240
+            || self.ppu.state.line == revision.pre_render_line())
+            && self.ppu.state.effective_rendering();
         let (state, mut bus) =
             ppu_capture(&mut self.ppu, &mut self.cart, self.board.m2_cycle, journal);
+        bus.render = rendering_dot;
         let dot = Ppu::tick_dot(state, revision, at, &mut bus, output);
         for event in journal.drain(..) {
             self.debug_after(exec, hook, at, event);

@@ -962,6 +962,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+mod debug;
 mod dmc;
 mod frame;
 mod mixer;
@@ -974,6 +975,10 @@ mod triangle;
 #[cfg(test)]
 mod tests;
 
+pub use debug::{
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuTriangleView,
+};
 pub use dmc::{DmcDmaAction, DmcDmaKind};
 pub use frame::FrameState;
 pub use mixer::{
