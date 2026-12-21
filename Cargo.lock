@@ -3450,6 +3450,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-huc6270"
+version = "0.1.0"
+
+[[package]]
 name = "top-huc6280"
 version = "0.1.0"
 
@@ -3471,6 +3475,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-jrisc"
+version = "0.1.0"
 
 [[package]]
 name = "top-k2ge"
@@ -3955,6 +3963,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-v810"
+version = "0.1.0"
 
 [[package]]
 name = "top-vdp"
