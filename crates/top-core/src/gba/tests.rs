@@ -145,6 +145,8 @@ fn cpu_and_dma_compete_with_prefetch() {
     let rom = [0x46c0; 32];
     let mut internal = rom_cpu(&rom, true, true);
     let mut external = rom_cpu(&rom, true, true);
+    internal.run_to(cut(4), &mut ()).unwrap();
+    external.run_to(cut(4), &mut ()).unwrap();
     internal.machine.sys.seed_dma_fixture(3, 0x0300_0000, 1);
     external.machine.sys.seed_dma_fixture(3, 0x0800_0020, 1);
 
@@ -186,18 +188,25 @@ fn stopped_between_arm_prefetch_halfwords_retains_only_the_low_beat() {
     assert_eq!(result.reasons.len(), 1);
     assert_eq!(trace.physical(GbaWriter::Prefetch), [(0x0800_0004, 11, 0)]);
     assert_eq!(trace.fetches(), [(0, 8)]);
-    let suffix = traced(&mut system, GbaCut::new(cut(14).edge() + 1));
+    trace.events.clear();
+    let target = GbaCut::new(cut(14).edge() + 1);
+    let resumed = system
+        .run_stoppable(target, &mut workspace, &mut trace)
+        .unwrap();
+    assert_eq!(resumed.cut, target);
+    assert!(resumed.reasons.is_empty());
     assert_eq!(
-        suffix.physical(GbaWriter::Prefetch),
+        trace.physical(GbaWriter::Prefetch),
         [(0x0800_0006, 14, 0xe1a0)]
     );
-    assert_eq!(suffix.fetches(), [(4, 14)]);
+    assert_eq!(trace.fetches(), [(4, 14)]);
 }
 
 #[test]
 fn half_full_prefetch_restores_in_all_forms() {
     let rom = [0x46c0; 32];
     let mut system = rom_cpu(&rom, true, true);
+    system.run_to(cut(4), &mut ()).unwrap();
     system.machine.sys.seed_dma_fixture(3, 0x0300_0000, 8);
     let entry = GbaCut::new(cut(17).edge() + 1);
     let prefix = traced(&mut system, entry);
@@ -240,6 +249,7 @@ fn half_full_prefetch_restores_in_all_forms() {
 #[test]
 fn split_ewram_word_is_visible_one_half_at_a_time() {
     let mut system = synthetic(&[0x46c0; 16]);
+    system.run_to(cut(1), &mut ()).unwrap();
     system.machine.sys.seed_split_fixture();
     // DMA3 activates at 2, reads IWRAM at 4 and spends two 3-clock
     // EWRAM beats. The upper half remains pending at cut 10.
@@ -316,4 +326,56 @@ fn sample_boundary_and_foreign_time_are_exclusive() {
         .run_stoppable(GbaCut::new(131_073), &mut workspace, &mut Trace::default())
         .unwrap();
     assert_eq!(exact.0, [(0, [0, 0])]);
+}
+
+#[test]
+fn post_effect_stop_retains_the_sample_prefix_and_admits_one_mutation() {
+    struct StopAfterSample;
+    impl GbaProbeSink for StopAfterSample {
+        fn should_stop(&mut self, event: GbaEvent) -> bool {
+            matches!(
+                event,
+                GbaEvent::Arm { event: ProbeEvent::After { .. }, at, .. }
+                    if at == cut(350)
+            )
+        }
+    }
+
+    let mut exact = synthetic(&[0x46c0; 16]);
+    let mut play = synthetic(&[0x46c0; 16]);
+    let mut exact_pcm = Samples::default();
+    let mut play_pcm = Samples::default();
+    // The sample at 131072 is accepted. The effect at 131250 is included
+    // by the strict successor even though the next oscillator edge is 131625.
+    let stop = exact
+        .run_stoppable(
+            cut(351),
+            &mut exact.gba_workspace(&mut exact_pcm),
+            &mut StopAfterSample,
+        )
+        .unwrap();
+    let expected = GbaCut::new(131_251);
+    assert_eq!(stop.cut, expected);
+    assert_eq!(stop.reasons.len(), 1);
+    play.run_to(expected, &mut play_pcm).unwrap();
+    assert_eq!(play_pcm.0, [(0, [0, 0])]);
+    assert_eq!(exact_pcm.0, play_pcm.0);
+    assert_eq!(exact.gba_cpu(), play.gba_cpu());
+    assert_eq!(exact.gba_pending_grant(), play.gba_pending_grant());
+
+    let wram = 0x0200_0000;
+    exact
+        .debug_write(
+            expected,
+            super::GbaDebugWrite {
+                address: wram,
+                size: Size::Word,
+                value: 0x4567,
+            },
+        )
+        .unwrap();
+    assert_eq!(exact.debug_peek(expected, wram, Size::Word), Ok(0));
+    let after = GbaCut::new(expected.edge() + 1);
+    exact.run_to(after, &mut exact_pcm).unwrap();
+    assert_eq!(exact.debug_peek(after, wram, Size::Word), Ok(0x4567));
 }

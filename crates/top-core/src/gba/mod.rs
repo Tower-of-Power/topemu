@@ -134,6 +134,16 @@ pub struct GbaRunWorkspace<'a> {
     recovery: GbaSlot,
     output: &'a mut dyn FrameSink,
     reasons: Vec<GbaEvent>,
+    resume: Option<Resume>,
+}
+
+struct Resume {
+    instance: u64,
+    cut: GbaCut,
+    history: u64,
+    inputs: u64,
+    revision: u64,
+    events: Vec<GbaEvent>,
 }
 
 /// # Errors
@@ -186,6 +196,7 @@ impl System<Gba> {
             recovery: self.gba_slot(),
             output,
             reasons: Vec::new(),
+            resume: None,
         }
     }
 
@@ -223,6 +234,7 @@ impl System<Gba> {
         };
         *next = Some(event);
         b.last_input = Some(event);
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
 
@@ -273,15 +285,37 @@ impl System<Gba> {
         }
         top_state::save(&mut self.machine, &mut workspace.recovery)?;
         workspace.reasons.clear();
+        let revision = probes.rules_revision();
+        let mut pending = workspace
+            .resume
+            .take()
+            .filter(|resume| {
+                resume.instance == self.machine.instance()
+                    && resume.cut == self.gba_cut()
+                    && resume.history == self.debug_epoch
+                    && resume.inputs == self.debug_admissions
+                    && resume.revision == revision
+            })
+            .map_or_else(Vec::new, |resume| resume.events);
+        let mut resumed = Vec::new();
         let mut accepted = target;
         loop {
             let edge = self.machine.sys.next();
-            if edge >= target.edge() || edge > accepted.edge() {
+            // Probe the accepted edge on disposable state for equal-cut
+            // pre-phase reasons. Replay still excludes that entire edge.
+            if edge == u64::MAX || edge > accepted.edge() {
                 break;
             }
             let mut discover = |event: GbaEvent| {
                 let cut = GbaCut::new(event.at().edge() + u64::from(event.committed()));
-                if cut > accepted || !probes.should_stop(event) {
+                if cut > accepted {
+                    return;
+                }
+                if let Some(index) = pending.iter().position(|key| *key == event) {
+                    resumed.push(pending.remove(index));
+                    return;
+                }
+                if !probes.should_stop(event) {
                     return;
                 }
                 if cut < accepted {
@@ -293,10 +327,35 @@ impl System<Gba> {
             self.machine.sys.step(edge, &mut (), Some(&mut discover));
         }
         top_state::load(&mut self.machine, &mut workspace.recovery)?;
-        let mut publish = |event| probes.committed(event);
+        let mut publish = |event| {
+            if let Some(index) = resumed.iter().position(|key| *key == event) {
+                resumed.remove(index);
+                probes.resumed(event);
+            } else {
+                probes.committed(event);
+            }
+        };
         self.replay_prefix(accepted, workspace.output, Some(&mut publish));
         self.machine.sys.mutation_admitted = !workspace.reasons.is_empty();
         workspace.reasons.sort_by_key(|event| event.rank());
+        resumed.retain(|event| event.at() == accepted);
+        resumed.extend(
+            workspace
+                .reasons
+                .iter()
+                .copied()
+                .filter(|event| !event.committed()),
+        );
+        if !resumed.is_empty() {
+            workspace.resume = Some(Resume {
+                instance: self.machine.instance(),
+                cut: accepted,
+                history: self.debug_epoch,
+                inputs: self.debug_admissions,
+                revision,
+                events: resumed,
+            });
+        }
         Ok(GbaStop {
             cut: accepted,
             reasons: core::mem::take(&mut workspace.reasons),

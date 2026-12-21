@@ -83,7 +83,7 @@ impl Prefetch {
         Some(result)
     }
 
-    pub(super) fn step(&mut self, enabled: bool, mut read: impl FnMut(u32, u8, u8) -> u16) {
+    pub(super) fn step(&mut self, enabled: bool, mut read: impl FnMut(u32, u8, u8, u8) -> u16) {
         if self.width == 0 {
             return;
         }
@@ -98,22 +98,22 @@ impl Prefetch {
         }
         self.remaining -= 1;
         if self.width == 4 && self.remaining == self.duty / 2 {
-            self.low = read(self.fill, 4, 0);
+            self.low = read(self.fill, 4, 0, self.duty - self.duty / 2);
         }
         if self.remaining == 0 {
             let value = if self.width == 4 {
-                u32::from(self.low) | (u32::from(read(self.fill, 4, 1)) << 16)
+                u32::from(self.low) | (u32::from(read(self.fill, 4, 1, self.duty / 2)) << 16)
             } else {
-                u32::from(read(self.fill, 2, 0))
+                u32::from(read(self.fill, 2, 0, self.duty))
             };
             self.push(value, enabled);
         }
     }
 
-    fn read_opcode(&self, read: &mut impl FnMut(u32, u8, u8) -> u16) -> u32 {
-        let low = u32::from(read(self.fill, self.width, 0));
+    fn read_opcode(&self, read: &mut impl FnMut(u32, u8, u8, u8) -> u16) -> u32 {
+        let low = u32::from(read(self.fill, self.width, 0, 0));
         if self.width == 4 {
-            low | (u32::from(read(self.fill, 4, 1)) << 16)
+            low | (u32::from(read(self.fill, 4, 1, 0)) << 16)
         } else {
             low
         }

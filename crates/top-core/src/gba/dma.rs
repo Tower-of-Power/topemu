@@ -184,7 +184,7 @@ pub(super) struct Channel {
     pub(super) data: u32,
     #[id(10)]
     ready: Option<u64>,
-    #[id(10)]
+    #[id(11)]
     runnable: bool,
 }
 
@@ -312,14 +312,6 @@ impl Dma {
         (0..4_u8).find(|&index| self.channels[usize::from(index)].runnable)
     }
 
-    pub(super) fn ready(&self, at: u64) -> Option<u8> {
-        (0..4_u8).find(|&index| {
-            self.channels[usize::from(index)]
-                .ready
-                .is_some_and(|time| time <= at)
-        })
-    }
-
     pub(super) fn read(&self, offset: u16) -> Option<u8> {
         let reg = offset - 0xb0;
         let ch = self.channels[usize::from(reg / 12)];
@@ -414,12 +406,25 @@ impl Dma {
         irq
     }
 
-    pub(super) fn valid(&self) -> bool {
+    pub(super) fn valid(&self, next: u64) -> bool {
         self.unit.is_none_or(|ch| ch < 4)
             && self.segment.is_none_or(|ch| ch < 4)
+            && self
+                .startup
+                .is_none_or(|due| due == next && self.segment.is_none())
+            && self.drain.is_none_or(|due| {
+                due == next
+                    && self.unit.is_none()
+                    && self.segment.is_none()
+                    && self.startup.is_none()
+            })
+            && self
+                .unit
+                .is_none_or(|channel| self.segment == Some(channel))
             && self.channels.iter().all(|ch| {
                 ch.total <= 65_536
                     && ch.remaining <= ch.total
+                    && ch.ready.is_none_or(|due| (next..=next + 1).contains(&due))
                     && !(ch.ready.is_some() && ch.runnable)
                     && (ch.ready.is_none() && !ch.runnable || ch.enabled() && ch.remaining > 0)
             })

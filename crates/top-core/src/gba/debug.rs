@@ -99,7 +99,7 @@ pub struct GbaGrant {
     pub end: Option<GbaCut>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaEvent {
     /// CPU logical events, with reference timestamps.
     Arm {
@@ -231,6 +231,17 @@ impl GbaEvent {
 /// A stoppable run queries stop policy during discovery and sends observations
 /// only on the accepted replay. Discovery callbacks should be repeatable.
 pub trait GbaProbeSink {
+    /// Change this revision when the stop rules change. A workspace uses it
+    /// to scope one-use resume keys to the same set of rules.
+    fn rules_revision(&self) -> u64 {
+        0
+    }
+
+    /// The pending event at the previous stop has now entered the prefix.
+    fn resumed(&mut self, event: GbaEvent) {
+        self.committed(event);
+    }
+
     fn should_stop(&mut self, _event: GbaEvent) -> bool {
         false
     }
@@ -248,7 +259,11 @@ pub struct GbaStop {
 impl System<Gba> {
     #[must_use]
     pub fn gba_cpu(&self) -> GbaSnapshot {
-        self.machine.sys.cpu.snapshot()
+        let mut snapshot = self.machine.sys.cpu.snapshot();
+        if let Some(request) = &mut snapshot.pending {
+            request.request = top_time::Time::gba(reference(request.request.edge));
+        }
+        snapshot
     }
 
     /// Saved context for attaching an observer during a held transaction.
@@ -304,6 +319,7 @@ impl System<Gba> {
             size: write.size,
             value: write.value,
         });
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
 }

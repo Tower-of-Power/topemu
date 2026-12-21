@@ -380,7 +380,7 @@ use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
 use top_agb_ppu::ports::{AgbPixelSink, Mmio, MmioReply, PortGrant, PortOp, VideoBeat, VideoSpace};
-use top_arm::gba::{GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
+use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
 use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
 use top_bus::av::{FrameSink, PixelCode, Span};
 use top_bus::{
@@ -1239,7 +1239,7 @@ impl Machine {
         let latch = &mut self.board.pak_latch;
         self.board.prefetch.step(
             self.board.waitcnt & WAIT_PREFETCH != 0,
-            |addr, width, index| {
+            |addr, width, index, clocks| {
                 let size = if width == 4 { Size::Long } else { Size::Word };
                 let raw_addr = addr.wrapping_add(u32::from(index) * 2);
                 let Region::Rom(window) = Region::at(raw_addr, 0) else {
@@ -1249,7 +1249,7 @@ impl Machine {
                 let edge = GbaCut::new(reference(at));
                 let beat = GbaBeat {
                     at: edge,
-                    grant: GbaCut::new(reference(at.saturating_sub(1))),
+                    grant: GbaCut::new(reference(at.saturating_sub(u64::from(clocks)))),
                     seat: SeatId(0),
                     writer: GbaWriter::Prefetch,
                     sequence: addr >> 1,
@@ -1301,19 +1301,20 @@ impl Machine {
             Region::Rom(_) if !tx.prefetch => Size::Word,
             _ => tx.beat_size(),
         };
+        let address = if tx.region() == Region::Backup {
+            tx.req.addr
+        } else {
+            aligned(address, size)
+        };
         GbaBeat {
             at: GbaCut::new(reference(at)),
             grant: GbaCut::new(reference(tx.beat_grant)),
             seat: SeatId(0),
             writer: tx.writer(),
             sequence: tx.req.seq,
-            address: if tx.region() == Region::Backup {
-                tx.req.addr
-            } else {
-                aligned(address, size)
-            },
+            address,
             size,
-            lanes: ((1 << size as u8) - 1) << (aligned(address, size) & 3),
+            lanes: ((1 << size as u8) - 1) << (address & 3),
             kind: tx.req.kind,
             requested_sequential: tx.req.fc & 1 != 0,
             effective_sequential: !tx.n || tx.index != 0,
@@ -1411,7 +1412,7 @@ impl Machine {
         }
         match tx.region() {
             Region::Bios if write.is_none() => {
-                if Region::at(tx.context.pc, self.board.wram) == Region::Bios {
+                if Region::at(tx.context.pc, tx.wram) == Region::Bios {
                     self.board.bios_latch =
                         read_bytes(&self.bios, (addr & 0x3ffc) as usize, Size::Long);
                 }
@@ -1580,6 +1581,9 @@ impl Machine {
         context: Context,
     ) -> MmioReply {
         if addr as u16 & !3 == 0x0800 {
+            if !self.has_wram_control() {
+                return MmioReply::default();
+            }
             if let Some(value) = data {
                 self.board.wram =
                     merge_bytes(self.board.wram, addr as u16 & 3, size, value) & WRAM_MASK;
@@ -1649,8 +1653,12 @@ impl Machine {
         MmioReply::default()
     }
 
+    const fn has_wram_control(&self) -> bool {
+        !matches!(self.identity.console, GbaConsole::Ds | GbaConsole::DsLite)
+    }
+
     fn peek_io(&self, at: u64, addr: u32, size: Size) -> MmioReply {
-        if addr as u16 & !3 == 0x0800 {
+        if self.has_wram_control() && addr as u16 & !3 == 0x0800 {
             return MmioReply {
                 value: extract(self.board.wram, addr, size),
                 decoded_lanes: (1 << size as u8) - 1,
@@ -1806,6 +1814,12 @@ impl Machine {
         if tx.req.kind.is_write() {
             let irq = self.dma.complete_unit(index, tx.req.size);
             self.board.irq.request(irq);
+            if irq != 0 {
+                emit(trace, || GbaEvent::IrqRequest {
+                    at: GbaCut::new(reference(at)),
+                    bits: irq,
+                });
+            }
         } else {
             let ch = &mut self.dma.channels[usize::from(index)];
             if tx.req.addr >= 0x0200_0000 {
@@ -1916,7 +1930,7 @@ impl Machine {
             && b.pak_latch <= 0x00ff_ffff
             && b.prefetch.valid()
             && b.irq.valid(next)
-            && dma.valid()
+            && dma.valid(next)
             && timers.valid(next)
             && (cpu.now() <= next
                 || b.held
@@ -1954,11 +1968,18 @@ impl Machine {
                         .is_none_or(|ch| ch < 4 && tx.req.master == ch + 1)
             })
             && b.held.and_then(|tx| tx.dma_channel) == dma.unit
-            && b.posted.map(|posted| posted.req).or_else(|| {
-                b.held
-                    .filter(|tx| tx.dma_channel.is_none())
-                    .map(|tx| tx.req)
-            }) == snapshot.pending
+            && match (
+                b.posted,
+                b.held.filter(|tx| tx.dma_channel.is_none()),
+                cpu.bus_receipt(),
+            ) {
+                (Some(posted), None, Some(GbaBusReceipt::Posted(req))) => posted.req == req,
+                (None, Some(tx), Some(GbaBusReceipt::Granted { request, effect })) => {
+                    tx.req == request && tx.end == effect
+                }
+                (None, None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -2124,5 +2145,28 @@ impl Machine {
         self.dma.write(0, 0xd4, Size::Long, 0x0300_0000);
         self.dma.write(0, 0xd8, Size::Long, 0x0200_0000);
         self.dma.write(0, 0xdc, Size::Long, 0x8400_0001);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Board, GbaConsole, Region, Size};
+
+    #[test]
+    fn wram_rows_resolve_aliases_and_lockup() {
+        let mut board = Board::cold(0);
+        assert!(Region::at(0x02ff_ffff, board.wram) == Region::Ewram);
+        assert_eq!(board.wait(Region::Ewram, true, GbaConsole::Agb001), 3);
+        board.wram = 0x0e00_0020;
+        assert_eq!(board.wait(Region::Ewram, true, GbaConsole::Ags101), 2);
+        assert_eq!(board.wait(Region::Ewram, false, GbaConsole::Oxy001), 0);
+        board.wram = 0x0f00_0020;
+        assert_eq!(board.wait(Region::Ewram, false, GbaConsole::Agb001), 0);
+        board.wram = 0x0d00_0000;
+        assert!(Region::at(0x0200_0000, board.wram) == Region::Iwram);
+        board.wram = 0x0d00_0021;
+        assert!(Region::at(0x0200_0000, board.wram) == Region::Bios);
+        assert!(Region::at(0x0000_0000, board.wram) == Region::Ewram);
+        assert_eq!(super::extract(board.wram, 0x04ff_0802, Size::Word), 0x0d00);
     }
 }

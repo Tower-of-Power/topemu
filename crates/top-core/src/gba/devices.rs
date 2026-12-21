@@ -4,6 +4,16 @@
 //! Replace the field type and construction here, then extend the corresponding
 //! edge/MMIO paths and state registration. The board owns bus timing throughout.
 
+//! - Video: `Machine::step` advances the raster, `apply_held` negotiates the
+//!   video port, and `effect` / `mmio` deliver committed transactions. Replace
+//!   the shell scalars and video blocks in `gba::state` when adding GBAV.
+//! - Audio: `Machine::step` opens sample boundaries and clocks PSG, timer
+//!   overflows and PWM in order. `Machine::mmio` forwards native FIFO writes.
+//!   The silent sample cursor lives in GBAB until GBAS owns sound.
+//! - Cartridge: `cart_edge`, `rom`, `prefetch_edge` and `effect` deliver
+//!   deadlines, ROM and backup beats. The linear endpoint has no mutable
+//!   cartridge state. Add GBAC and durable blocks with the actual mapper.
+
 use alloc::boxed::Box;
 use top_agb_ppu::ports::{Mmio, MmioReply};
 use top_bus::av::{FrameSink, PcmBatch};
