@@ -380,6 +380,15 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — U-2840. Capture digital RGB ahead of the encoder for every CRY chroma at multiple intensities, including 0, 1, 254 and 255. Sweep bit 0 and green levels in VARMOD.
 - **Blocked** — U-2841. Sample PIT register readback just before and after reload, and time CPU/GPU IRQs after byte and word writes to both registers.
 
+- **Blocked** — [U-2842, Active register writes and undocumented reads](U-2842-jag-blitter-active-register-writes.md). Trace byte, word and long writes to each register group in an active blit. Record the next address, inner count, status and post-blit readback.
+- **Blocked** — [U-2843, Address masks, depth offsets and step edges](U-2843-jag-blitter-address-step-edges.md). Sweep A2 wrap, Z offsets 0–7, UPDA1F/UPDA1 combinations and A1 DDA Y sign. Capture the transferred addresses and pointer readback.
+- **Blocked** — [U-2844, Collision stop timing and bus ownership](U-2844-jag-blitter-collision-stop-phase.md). Trigger each comparator on the first, middle and last pixel with and without Z writes. Record bus grant, status, pointers, count and the transfer after each strobe.
+- **Blocked** — [U-2845, Packed alignment and comparator modes](U-2845-jag-blitter-packed-colour-alignment.md). Sweep every source/destination offset at 1/2/4bpp, then expand walking bits into each phrase format using distinct source, pattern and destination bytes.
+- **Blocked** — [U-2846, Carry gates, arithmetic conflicts and pixel depth inhibit](U-2846-jag-blitter-adder-and-z-conflicts.md). Sweep carry boundaries and signed extremes with TOPBEN and TOPNEN independent, then vary Z controls and BKGWREN while recording lane data and write strobes.
+- **Blocked** — [U-2847, DMA cadence and Object Processor preemption](U-2847-jag-blitter-dma-cadence.md). Capture request, grant and write signals for each transfer port, alignment and page condition, including disabled DSTEN and BUSHI during an OP header.
+- **Blocked** — [U-2848, A1 clip timing and destination masks](U-2848-jag-blitter-clip-timing.md). Sweep both sides of each clip boundary with DSTA2, unaligned clip widths, CLIP_A1 clear, DDA jumps and DSTWRZ. Record colour and Z separately.
+- **Blocked** — [U-2849, Counter sign transitions and hung transfers](U-2849-jag-blitter-counter-hang.md). Capture counts zero, 1, $7FFF, $8000 and $FFFF with even and odd starts in sub-byte phrase mode. Trace continued writes, active count writes and reset.
+
 ## Atari Jaguar CD (M-JAG)
 
 - **Blocked** — [U-2860, Butch bus decode and FIFO phase](U-2860-butch-decode-and-fifo.md). On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full.
@@ -390,6 +399,8 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — [U-2865, CD EEPROM signaling and defaults](U-2865-butch-cd-eeprom.md). Scope register writes against CS, SK, DI and DO. Collect read-only hashes from untouched units by revision and record ready/busy timing on a sacrificial replacement chip.
 - **Blocked** — [U-2866, Physical Memory Track decode and handoff](U-2866-jaguar-memory-track-board.md). Trace address and byte strobes on original Atmel and AMD cartridges through cold boot, ID entry/exit, the RAM routine handoff, save, soft reset and reload.
 - **Blocked** — [U-2867, External serial clock behavior](U-2867-butch-external-serial-clock.md). Probe the serial bit/word clocks, data and DSP IRQ while toggling CD_jeri and SMODE during 1× audio, 2× data, pause and seek.
+- **Blocked** — [U-2868, Frog Feast and Robinson's Requiem session-2 addresses](U-2868-jaguar-cd-session-two-start.md). Capture full TOC and sub-Q across the session boundary from both original pressings.
+- **Blocked** — [U-2869, Missing pregap and lead-in bytes during boot](U-2869-jaguar-cd-missing-pregap-boot.md). Capture complete media from the identified pressings and unmodified BIOS boot traces on a retail Jaguar CD.
 
 ## All compositions
 
