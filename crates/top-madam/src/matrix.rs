@@ -22,7 +22,6 @@ const BIGNUM_POS_I128: i128 = 0x7FFF_FFFF;
 const BIGNUM_NEG_I128: i128 = -0x7FFF_FFFF;
 const I32_MAX_I128: i128 = 0x7FFF_FFFF;
 const I32_MIN_I128: i128 = -0x8000_0000;
-const U32_MAX_U128: u128 = 0xFFFF_FFFF;
 
 /// MADAM matrix control (`0x07F0` set / `0x07F4` clear) bit masks.
 pub mod matrix_ctrl {
@@ -32,9 +31,9 @@ pub mod matrix_ctrl {
     pub const EARLY_BUSY: u32 = 1 << 2;
     /// Bit 3: math ownership flag.
     pub const MATH_OWN: u32 = 1 << 3;
-    /// Bit 4: active vector bank selector (`0` = bank 0, `1` = bank 1).
+    /// Bit 4: logical B0 physical bank selector (`0` = bank 0, `1` = bank 1).
     pub const BANK: u32 = 1 << 4;
-    /// Bit 5: signed divide select (`1` = signed, `0` = unsigned for op `C`).
+    /// Bit 5: signed divide select (`1` = signed, `0` = unsigned for all divides).
     pub const SIGNED_DIV: u32 = 1 << 5;
     /// Bit 6: `BIGNUM` clamp enable (`0x7FFF_FFFF` / `0x8000_0001`).
     pub const BIGNUM_EN: u32 = 1 << 6;
@@ -72,7 +71,7 @@ pub mod matrix_op {
     pub const CCB_CONV: u32 = 0x8;
     /// `0x9`: Pre-divided corner-delta to CCB step conversion using reciprocals (`1/W`, `1/H`).
     pub const CCB_CONV_PREDIV: u32 = 0x9;
-    /// `0xC`: Short divide (`Q16.16 / Q16.16 -> Q16.16`, signed or unsigned).
+    /// `0xC`: Short divide (Q16.48 numerator, Q16.16 divisor and quotient).
     pub const SHORT_DIV: u32 = 0xC;
     /// `0xD`: Long divide (absent on stock silicon; completes cleanly as no-op).
     pub const LONG_DIV: u32 = 0xD;
@@ -102,6 +101,7 @@ pub struct MatrixSnapshot {
 }
 
 struct MatrixOpResult {
+    ccb_in: [u32; 3],
     out_mask: u8,
     ext_mask: u8,
     out: [u32; 4],
@@ -113,6 +113,7 @@ struct MatrixOpResult {
 impl MatrixOpResult {
     const fn empty() -> Self {
         Self {
+            ccb_in: [0; 3],
             out_mask: 0,
             ext_mask: 0,
             out: [0; 4],
@@ -147,6 +148,11 @@ impl MadamState {
         if self.matrix_pending_bank > 1
             || (self.matrix_pending_status & !MATRIX_STATUS_MASK) != 0
             || (self.matrix_pending_status & 0x03) != 0
+            || (!is_ccb_conversion(self.matrix_pending_status >> matrix_status::OP_SHIFT)
+                && (self.matrix_pending_ccb_in[0]
+                    | self.matrix_pending_ccb_in[1]
+                    | self.matrix_pending_ccb_in[2])
+                    != 0)
             || (self.matrix_pending_out_mask & !0x0F) != 0
             || (self.matrix_pending_ext_mask & !0x0F) != 0
         {
@@ -246,37 +252,26 @@ impl Madam {
     /// Executes a `0x07FC` matrix trigger synchronously (zero latency), used by
     /// raw clock-free [`Madam::write_word`] callers.
     pub(crate) fn trigger_matrix_sync(&mut self, value: u32) {
-        if self.state.matrix_phase != MatrixPhase::Idle {
-            self.commit_matrix_pending();
-        }
         let op = value & 0x0F;
-        if op == matrix_op::SWAP {
-            self.apply_matrix_swap();
-            return;
+        if let Some(bank) = self.start_matrix(op) {
+            let result = self.compute_matrix_op(op, bank);
+            self.apply_matrix_result(bank, op, &result);
         }
-        let bank = active_bank(self.state.matrix_ctrl);
-        let result = self.compute_matrix_op(op, bank);
-        self.apply_matrix_result(bank, op, &result);
     }
 
     /// Launches a timed `0x07FC` matrix operation at reference tick `at`,
     /// staging outputs in `MadamState` until [`Madam::advance_matrix`] commits
     /// them at `ready_at` (ADR-0026 Step 4).
     pub fn trigger_matrix_at(&mut self, value: u32, at: u64, bus_period: u64) {
-        if self.state.matrix_phase != MatrixPhase::Idle {
-            self.commit_matrix_pending();
-        }
         let op = value & 0x0F;
-        if op == matrix_op::SWAP {
-            self.apply_matrix_swap();
+        let Some(bank) = self.start_matrix(op) else {
             return;
-        }
-        let bank = active_bank(self.state.matrix_ctrl);
+        };
         let result = self.compute_matrix_op(op, bank);
         let (early_b, total_b) = op_latency_b_ticks(op, self.state.matrix_ctrl);
         let ready_at = at.saturating_add(total_b.saturating_mul(bus_period));
         let early_at = at.saturating_add(early_b.saturating_mul(bus_period));
-        if ready_at == u64::MAX || early_at == u64::MAX || total_b == 0 {
+        if ready_at == u64::MAX || early_at == u64::MAX || bus_period == 0 {
             self.apply_matrix_result(bank, op, &result);
             return;
         }
@@ -288,6 +283,7 @@ impl Madam {
         self.state.matrix_pending_status = settled_status(op, result.overflow, result.div_zero);
         self.state.matrix_pending_out_mask = result.out_mask;
         self.state.matrix_pending_ext_mask = result.ext_mask;
+        self.state.matrix_pending_ccb_in = result.ccb_in;
         self.state.matrix_pending_out = result.out;
         self.state.matrix_pending_ext = result.ext;
         self.state.matrix_status = ((op << matrix_status::OP_SHIFT)
@@ -328,14 +324,27 @@ impl Madam {
         }
     }
 
-    fn apply_matrix_swap(&mut self) {
+    fn start_matrix(&mut self, op: u32) -> Option<u8> {
+        if self.state.matrix_phase != MatrixPhase::Idle {
+            self.commit_matrix_pending();
+        }
+        let bank = cpu_bank(self.state.matrix_ctrl);
         self.state.matrix_ctrl ^= matrix_ctrl::BANK;
-        self.state.matrix_status = (self.state.matrix_status
-            & (matrix_status::OVERFLOW | matrix_status::DIV_ZERO))
-            & MATRIX_STATUS_MASK;
+        if matches!(op, 1..=5 | 8 | 9 | 0xC) {
+            Some(bank)
+        } else {
+            self.state.matrix_status = settled_status(op, false, false);
+            None
+        }
     }
 
     fn apply_matrix_result(&mut self, bank: u8, op: u32, result: &MatrixOpResult) {
+        if is_ccb_conversion(op) {
+            let base = bank_in_base(bank);
+            let [inv_hw, hdx, hdy] = result.ccb_in;
+            self.state.matrix_stack[base] = inv_hw;
+            self.state.matrix_stack[base + 2..base + 4].copy_from_slice(&[hdx, hdy]);
+        }
         let out_base = bank_out_base(bank);
         let ext_base = bank_ext_base(bank);
         for idx in 0..4usize {
@@ -351,18 +360,21 @@ impl Madam {
     }
 
     fn commit_matrix_pending(&mut self) {
-        let out_base = bank_out_base(self.state.matrix_pending_bank);
-        let ext_base = bank_ext_base(self.state.matrix_pending_bank);
-        for idx in 0..4usize {
-            let bit = 1u8 << idx;
-            if (self.state.matrix_pending_out_mask & bit) != 0 {
-                self.state.matrix_stack[out_base + idx] = self.state.matrix_pending_out[idx];
-            }
-            if (self.state.matrix_pending_ext_mask & bit) != 0 {
-                self.state.matrix_stack[ext_base + idx] = self.state.matrix_pending_ext[idx];
-            }
-        }
-        self.state.matrix_status = self.state.matrix_pending_status;
+        let status = self.state.matrix_pending_status;
+        let result = MatrixOpResult {
+            ccb_in: self.state.matrix_pending_ccb_in,
+            out_mask: self.state.matrix_pending_out_mask,
+            ext_mask: self.state.matrix_pending_ext_mask,
+            out: self.state.matrix_pending_out,
+            ext: self.state.matrix_pending_ext,
+            overflow: status & matrix_status::OVERFLOW != 0,
+            div_zero: status & matrix_status::DIV_ZERO != 0,
+        };
+        self.apply_matrix_result(
+            self.state.matrix_pending_bank,
+            status >> matrix_status::OP_SHIFT,
+            &result,
+        );
         self.clear_matrix_pending();
     }
 
@@ -374,6 +386,7 @@ impl Madam {
         self.state.matrix_pending_status = 0;
         self.state.matrix_pending_out_mask = 0;
         self.state.matrix_pending_ext_mask = 0;
+        self.state.matrix_pending_ccb_in = [0; 3];
         self.state.matrix_pending_out = [0; 4];
         self.state.matrix_pending_ext = [0; 4];
     }
@@ -394,18 +407,38 @@ impl Madam {
             stack[ext_base + 2],
             stack[ext_base + 3],
         ];
+        let out_base = bank_out_base(bank);
         let bignum = (self.state.matrix_ctrl & matrix_ctrl::BIGNUM_EN) != 0;
-        let signed_div = (self.state.matrix_ctrl & matrix_ctrl::SIGNED_DIV) != 0;
+        let divider = Divider {
+            numerator: (u64::from(ext_in[0]) << 32) | u64::from(ext_in[1]),
+            signed: (self.state.matrix_ctrl & matrix_ctrl::SIGNED_DIV) != 0,
+            bignum,
+        };
 
         match op {
             matrix_op::MAC_4X4 => eval_mac_4x4(stack, vec_in, bignum),
             matrix_op::MAC_3X3 => eval_mac_3x3(stack, vec_in, bignum),
-            matrix_op::MAC_3X3_NZ => eval_mac_3x3_nz(stack, vec_in, ext_in, bignum),
+            matrix_op::MAC_3X3_NZ => eval_mac_3x3_nz(stack, vec_in, &divider),
             matrix_op::MAC_4X1 => eval_mac_4x1(stack, vec_in, bignum),
             matrix_op::MUL_1X1X4 => eval_mul_1x1x4(stack, vec_in, bignum),
-            matrix_op::CCB_CONV => eval_ccb_conv(vec_in, ext_in, bignum),
-            matrix_op::CCB_CONV_PREDIV => eval_ccb_conv_prediv(vec_in, ext_in, bignum),
-            matrix_op::SHORT_DIV => eval_short_div(vec_in, signed_div, bignum),
+            matrix_op::CCB_CONV | matrix_op::CCB_CONV_PREDIV => eval_ccb_conv(
+                op,
+                vec_in,
+                [
+                    stack[out_base],
+                    stack[out_base + 1],
+                    stack[out_base + 2],
+                    stack[out_base + 3],
+                ],
+                [ext_in[2], ext_in[3]],
+                &divider,
+            ),
+            matrix_op::SHORT_DIV => {
+                let mut result = MatrixOpResult::empty();
+                result.ext_mask = 0x04;
+                result.ext[2] = divider.divide(vec_in[0], &mut result);
+                result
+            }
             _ => MatrixOpResult::empty(),
         }
     }
@@ -413,6 +446,7 @@ impl Madam {
 
 fn eval_mac_4x4(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpResult {
     let mut res = MatrixOpResult {
+        ccb_in: [0; 3],
         out_mask: 0x0F,
         ext_mask: 0x0F,
         out: [0; 4],
@@ -438,6 +472,7 @@ fn eval_mac_4x4(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpRe
 
 fn eval_mac_3x3(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpResult {
     let mut res = MatrixOpResult {
+        ccb_in: [0; 3],
         out_mask: 0x07,
         ext_mask: 0,
         out: [0; 4],
@@ -459,47 +494,14 @@ fn eval_mac_3x3(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpRe
     res
 }
 
-fn eval_mac_3x3_nz(
-    stack: &[u32; 40],
-    vec_in: [u32; 4],
-    ext_in: [u32; 4],
-    bignum: bool,
-) -> MatrixOpResult {
-    let base = eval_mac_3x3(stack, vec_in, bignum);
-    let x_q16 = i32_from_bits(base.out[0]);
-    let y_q16 = i32_from_bits(base.out[1]);
-    let z_q16 = i32_from_bits(base.out[2]);
-    let n_q32 = i64_from_be_words(ext_in[0], ext_in[1]);
-
-    let mut overflow = base.overflow;
-    let mut div_zero = false;
-    let scale_bits = if z_q16 == 0 {
-        // Spec note 11 / U-1035 (Opera baseline): Z == 0 uses unscaled N operand.
-        div_zero = true;
-        let (s, ovf) = narrow_signed_q16(i128::from(n_q32) >> 16, bignum);
-        overflow |= ovf;
-        s
-    } else {
-        let quot = i128::from(n_q32) / i128::from(z_q16);
-        let (s, ovf) = narrow_signed_q16(quot, bignum);
-        overflow |= ovf;
-        s
-    };
-    let scale_q16 = i32_from_bits(scale_bits);
-    let (sx, x_overflow) =
-        narrow_signed_q16((i128::from(x_q16) * i128::from(scale_q16)) >> 16, bignum);
-    let (sy, y_overflow) =
-        narrow_signed_q16((i128::from(y_q16) * i128::from(scale_q16)) >> 16, bignum);
-    overflow |= x_overflow || y_overflow;
-
-    MatrixOpResult {
-        out_mask: 0x07,
-        ext_mask: 0x04,
-        out: [sx, sy, base.out[2], 0],
-        ext: [0, 0, scale_bits, 0],
-        overflow,
-        div_zero,
-    }
+fn eval_mac_3x3_nz(stack: &[u32; 40], vec_in: [u32; 4], divider: &Divider) -> MatrixOpResult {
+    let mut result = eval_mac_3x3(stack, vec_in, divider.bignum);
+    let scale = divider.divide(result.out[2], &mut result);
+    result.ext_mask = 0x04;
+    result.ext[2] = scale;
+    result.out[0] = multiply_q16(result.out[0], scale, divider.bignum, &mut result.overflow);
+    result.out[1] = multiply_q16(result.out[1], scale, divider.bignum, &mut result.overflow);
+    result
 }
 
 fn eval_mac_4x1(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpResult {
@@ -512,6 +514,7 @@ fn eval_mac_4x1(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpRe
     let (q16, acc_64, overflow) = narrow_acc_to_q32_and_q16(acc, bignum);
     let (hi, lo) = high_low_u32_i64(acc_64);
     MatrixOpResult {
+        ccb_in: [0; 3],
         out_mask: 0x01,
         ext_mask: 0x03,
         out: [q16, 0, 0, 0],
@@ -523,6 +526,7 @@ fn eval_mac_4x1(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpRe
 
 fn eval_mul_1x1x4(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOpResult {
     let mut res = MatrixOpResult {
+        ccb_in: [0; 3],
         out_mask: 0x0F,
         ext_mask: 0x0F,
         out: [0; 4],
@@ -541,152 +545,95 @@ fn eval_mul_1x1x4(stack: &[u32; 40], vec_in: [u32; 4], bignum: bool) -> MatrixOp
     res
 }
 
-fn eval_ccb_conv(vec_in: [u32; 4], ext_in: [u32; 4], bignum: bool) -> MatrixOpResult {
-    let top_x = i32_from_bits(vec_in[0]);
-    let top_y = i32_from_bits(vec_in[1]);
-    let left_x = i32_from_bits(vec_in[2]);
-    let left_y = i32_from_bits(vec_in[3]);
-    let diff_x = i32_from_bits(ext_in[0]);
-    let diff_y = i32_from_bits(ext_in[1]);
-    let width_q16 = i32_from_bits(ext_in[2]);
-    let height_q16 = i32_from_bits(ext_in[3]);
-
-    let mut overflow = false;
-    let mut div_zero = false;
-
-    let (horiz_x, horiz_y) = if width_q16 == 0 {
-        div_zero = true;
-        (
-            div_zero_signed_clamp(top_x, bignum),
-            div_zero_signed_clamp(top_y, bignum),
-        )
+fn eval_ccb_conv(
+    op: u32,
+    [width, height, x01, y01]: [u32; 4],
+    [x03, y03, x0123, y0123]: [u32; 4],
+    reciprocals: [u32; 2],
+    divider: &Divider,
+) -> MatrixOpResult {
+    let mut result = MatrixOpResult::empty();
+    let [inv_w, inv_h] = if op == matrix_op::CCB_CONV {
+        let inv_w = divider.divide(width, &mut result);
+        let inv_h = divider.divide(height, &mut result);
+        result.ext_mask = 0x0C;
+        result.ext = [0, 0, inv_w, inv_h];
+        [inv_w, inv_h]
     } else {
-        let (x, ox) = narrow_signed_q16((i128::from(top_x) << 20) / i128::from(width_q16), bignum);
-        let (y, oy) = narrow_signed_q16((i128::from(top_y) << 20) / i128::from(width_q16), bignum);
-        overflow |= ox || oy;
-        (x, y)
+        reciprocals
     };
-
-    let (vert_x, vert_y) = if height_q16 == 0 {
-        div_zero = true;
-        (
-            div_zero_signed_clamp(left_x, bignum),
-            div_zero_signed_clamp(left_y, bignum),
-        )
-    } else {
-        let (x, ox) =
-            narrow_signed_q16((i128::from(left_x) << 16) / i128::from(height_q16), bignum);
-        let (y, oy) =
-            narrow_signed_q16((i128::from(left_y) << 16) / i128::from(height_q16), bignum);
-        overflow |= ox || oy;
-        (x, y)
-    };
-
-    let (persp_x, persp_y) = if width_q16 == 0 || height_q16 == 0 {
-        div_zero = true;
-        (
-            div_zero_signed_clamp(diff_x, bignum),
-            div_zero_signed_clamp(diff_y, bignum),
-        )
-    } else {
-        let wh = i128::from(width_q16) * i128::from(height_q16);
-        let (x, ox) = narrow_signed_q16((i128::from(diff_x) << 36) / wh, bignum);
-        let (y, oy) = narrow_signed_q16((i128::from(diff_y) << 36) / wh, bignum);
-        overflow |= ox || oy;
-        (x, y)
-    };
-
-    MatrixOpResult {
-        out_mask: 0x0F,
-        ext_mask: 0x03,
-        out: [horiz_x, horiz_y, vert_x, vert_y],
-        ext: [persp_x, persp_y, 0, 0],
-        overflow,
-        div_zero,
-    }
+    let mut multiply = |a, b| multiply_q16(a, b, divider.bignum, &mut result.overflow);
+    let inverse_area = multiply(inv_w, inv_h);
+    result.ccb_in = [inverse_area, multiply(inv_w, x01), multiply(inv_w, y01)];
+    result.out = [
+        multiply(inv_h, x03),
+        multiply(inv_h, y03),
+        multiply(inverse_area, x0123),
+        multiply(inverse_area, y0123),
+    ];
+    result.out_mask = 0x0F;
+    result
 }
 
-fn eval_ccb_conv_prediv(vec_in: [u32; 4], ext_in: [u32; 4], bignum: bool) -> MatrixOpResult {
-    let top_x = i32_from_bits(vec_in[0]);
-    let top_y = i32_from_bits(vec_in[1]);
-    let left_x = i32_from_bits(vec_in[2]);
-    let left_y = i32_from_bits(vec_in[3]);
-    let diff_x = i32_from_bits(ext_in[0]);
-    let diff_y = i32_from_bits(ext_in[1]);
-    let inv_w = i32_from_bits(ext_in[2]);
-    let inv_h = i32_from_bits(ext_in[3]);
-
-    let mut overflow = false;
-    let mut narrow = |val: i128| {
-        let (out, ovf) = narrow_signed_q16(val, bignum);
-        overflow |= ovf;
-        out
-    };
-    let horiz_x = narrow((i128::from(top_x) * i128::from(inv_w)) >> 12);
-    let horiz_y = narrow((i128::from(top_y) * i128::from(inv_w)) >> 12);
-    let vert_x = narrow((i128::from(left_x) * i128::from(inv_h)) >> 16);
-    let vert_y = narrow((i128::from(left_y) * i128::from(inv_h)) >> 16);
-    let inverse_area = i128::from(inv_w) * i128::from(inv_h);
-    let persp_x = narrow((i128::from(diff_x) * inverse_area) >> 28);
-    let persp_y = narrow((i128::from(diff_y) * inverse_area) >> 28);
-
-    MatrixOpResult {
-        out_mask: 0x0F,
-        ext_mask: 0x03,
-        out: [horiz_x, horiz_y, vert_x, vert_y],
-        ext: [persp_x, persp_y, 0, 0],
-        overflow,
-        div_zero: false,
-    }
+fn multiply_q16(a: u32, b: u32, bignum: bool, overflow: &mut bool) -> u32 {
+    let product = i64::from(i32_from_bits(a)) * i64::from(i32_from_bits(b));
+    let (value, product_overflow) = narrow_signed_q16(i128::from(product >> 16), bignum);
+    *overflow |= product_overflow;
+    value
 }
 
-fn eval_short_div(vec_in: [u32; 4], signed_div: bool, bignum: bool) -> MatrixOpResult {
-    let raw_num = vec_in[0];
-    let raw_den = vec_in[1];
-    if raw_den == 0 {
-        let out = if signed_div {
-            div_zero_signed_clamp(i32_from_bits(raw_num), bignum)
-        } else if bignum {
-            u32::MAX
-        } else {
-            0
-        };
-        return MatrixOpResult {
-            out_mask: 0x01,
-            ext_mask: 0,
-            out: [out, 0, 0, 0],
-            ext: [0; 4],
-            overflow: false,
-            div_zero: true,
-        };
-    }
+struct Divider {
+    numerator: u64,
+    signed: bool,
+    bignum: bool,
+}
 
-    let (quot, overflow) = if signed_div {
-        let num = i128::from(i32_from_bits(raw_num));
-        let den = i128::from(i32_from_bits(raw_den));
-        narrow_signed_q16((num << 16) / den, bignum)
-    } else {
-        let q = (u128::from(raw_num) << 16) / u128::from(raw_den);
-        if q > U32_MAX_U128 {
-            let clamped = if bignum { u32::MAX } else { low_u32_u128(q) };
-            (clamped, true)
-        } else {
-            (low_u32_u128(q), false)
+impl Divider {
+    fn divide(&self, divisor: u32, result: &mut MatrixOpResult) -> u32 {
+        let signed_num = i64::from_ne_bytes(self.numerator.to_ne_bytes());
+        if divisor == 0 {
+            result.div_zero = true;
+            return match (self.bignum, self.signed, signed_num < 0) {
+                (false, _, _) => 0,
+                (true, false, _) => u32::MAX,
+                (true, true, true) => MATRIX_BIGNUM_NEG,
+                (true, true, false) => MATRIX_BIGNUM_POS,
+            };
         }
-    };
 
-    MatrixOpResult {
-        out_mask: 0x01,
-        ext_mask: 0,
-        out: [quot, 0, 0, 0],
-        ext: [0; 4],
-        overflow,
-        div_zero: false,
+        let (q, min, max) = if self.signed {
+            let denom = i128::from(i32_from_bits(divisor)) << 16;
+            (
+                i128::from(signed_num) / denom,
+                BIGNUM_NEG_I128,
+                BIGNUM_POS_I128,
+            )
+        } else {
+            let denom = i128::from(divisor) << 16;
+            (i128::from(self.numerator) / denom, 0, i128::from(u32::MAX))
+        };
+        result.overflow |= !(min..=max).contains(&q);
+        low_u32_i128(if self.bignum { q.clamp(min, max) } else { q })
     }
 }
 
-fn active_bank(ctrl: u32) -> u8 {
+const fn is_ccb_conversion(op: u32) -> bool {
+    matches!(op, matrix_op::CCB_CONV | matrix_op::CCB_CONV_PREDIV)
+}
+
+fn cpu_bank(ctrl: u32) -> u8 {
     u8::from((ctrl & matrix_ctrl::BANK) != 0)
+}
+
+/// Decode a CPU stack address. Coefficients are shared and bit 4 selects
+/// the logical bank in each of the three vector register groups.
+pub(crate) fn matrix_stack_index(offset: u32, ctrl: u32) -> usize {
+    let physical_offset = if offset >= 0x0640 {
+        offset ^ (u32::from(cpu_bank(ctrl)) << 4)
+    } else {
+        offset
+    };
+    ((physical_offset - 0x0600) / 4) as usize
 }
 
 const fn bank_in_base(bank: u8) -> usize {
@@ -732,18 +679,6 @@ const fn settled_status(op: u32, overflow: bool, div_zero: bool) -> u32 {
     status & MATRIX_STATUS_MASK
 }
 
-const fn div_zero_signed_clamp(num: i32, bignum: bool) -> u32 {
-    if bignum {
-        if num < 0 {
-            MATRIX_BIGNUM_NEG
-        } else {
-            MATRIX_BIGNUM_POS
-        }
-    } else {
-        0
-    }
-}
-
 fn narrow_signed_q16(q16: i128, bignum: bool) -> (u32, bool) {
     if bignum {
         if q16 > BIGNUM_POS_I128 {
@@ -776,12 +711,6 @@ fn i32_from_bits(bits: u32) -> i32 {
     i32::from_be_bytes(bits.to_be_bytes())
 }
 
-fn i64_from_be_words(hi: u32, lo: u32) -> i64 {
-    let h = hi.to_be_bytes();
-    let l = lo.to_be_bytes();
-    i64::from_be_bytes([h[0], h[1], h[2], h[3], l[0], l[1], l[2], l[3]])
-}
-
 fn high_low_u32_i64(val: i64) -> (u32, u32) {
     let b = val.to_be_bytes();
     (
@@ -796,11 +725,6 @@ fn low_i64_i128(val: i128) -> i64 {
 }
 
 fn low_u32_i128(val: i128) -> u32 {
-    let b = val.to_be_bytes();
-    u32::from_be_bytes([b[12], b[13], b[14], b[15]])
-}
-
-fn low_u32_u128(val: u128) -> u32 {
     let b = val.to_be_bytes();
     u32::from_be_bytes([b[12], b[13], b[14], b[15]])
 }

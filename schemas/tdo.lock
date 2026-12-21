@@ -31,3 +31,5 @@
 4d414441 8 d048329174886ff7
 # 3DO MEI drive overrun reporting for ADR-0005 Fast CD (ADR-0026, #752)
 54445256 3 3692cd7161a6ce09
+# 3DO MADAM matrix CCB conversion pending input-group results (U-1036)
+4d414441 9 91d310ab2fb0a5ac

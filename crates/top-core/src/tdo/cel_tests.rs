@@ -80,7 +80,7 @@ const ROM_CEL_MID_DRAW_READ: &[(u32, u32)] = &[
     (0x00B8, 0x2000_0000), // CCOBCTL0 (bit0=math)
 ];
 
-// Enables CLIO INT0 bit 9 (SPR), unmasks FIQ, starts CCB at 0x0200, spins.
+// Enables CLIO INT0 bit 9 (TIMINT3), unmasks FIQ, starts CCB at 0x0200, spins.
 // FIQ handler at 0x00C0 records INT0 into r6, W1C acks, and increments r5.
 const ROM_CEL_SPR_FIQ: &[(u32, u32)] = &[
     (0x0000, 0xE59F_F018),
@@ -104,7 +104,7 @@ const ROM_CEL_SPR_FIQ: &[(u32, u32)] = &[
     (0x0060, 0xE59F_003C), // ldr r0, [pc, #60] ; CCOBCTL0
     (0x0064, 0xE581_0110), // str r0, [r1, #0x110]
     (0x0068, 0xE3A0_0C02), // mov r0, #0x200
-    (0x006C, 0xE582_0048), // str r0, [r2, #0x48]  ; SetInt0En = SPR (1<<9)
+    (0x006C, 0xE582_0048), // str r0, [r2, #0x48]  ; SetInt0En = TIMINT3 (1<<9)
     (0x0070, 0xE581_05A4), // str r0, [r1, #0x5A4] ; NEXTCCB = 0x200
     (0x0074, 0xE3A0_5000), // mov r5, #0
     (0x0078, 0xE3A0_6000), // mov r6, #0
@@ -350,7 +350,7 @@ fn install_vid2_golden_ccb_list(sys: &mut System<Tdo>) {
         2 << 16,
         0,
         (1 << 4) | (1 << 3) | 5, // VCNT=0, LINEAR, REP8=1, 8bpp
-        1,                       // TLHPCNT=1 (2 px)
+        (1 << 12) | 1,           // TLLSB=bit 0, TLHPCNT=1 (2 px)
     ];
     write_dram_words(sys, 0x0240, &ccb2);
 }
@@ -373,9 +373,9 @@ fn synthetic_ccb_list_golden_renders_pixel_exact_through_vid2() {
     );
     let field = sys.finish_tdo_field(f0, writer).unwrap();
 
-    // Verify SPR FIQ fired once and was acknowledged.
-    assert_eq!(sys.tdo_registers().r[5], 1);
-    assert_eq!(sys.tdo_registers().r[6], 1 << 9);
+    // CEL completion leaves TIMINT3 and FIQ clear.
+    assert_eq!(sys.tdo_registers().r[5], 0);
+    assert_eq!(sys.tdo_registers().r[6], 0);
     assert!(!sys.tdo_cel_busy());
 
     // NTSC active display starts at line 5, dot 120 (2 dots per 320px source col).
@@ -687,11 +687,17 @@ fn tie_witness_b_cel_vram_write_vs_cpu_read() {
 }
 
 #[test]
-fn tie_witness_c_cel_spr_irq_vs_arm60_fiq_sample() {
-    // Discover exact tick `t_irq` where the 1-pixel CEL completes and raises CLIO INT0 bit 9.
-    let mut probe = boot_cel_rom(ROM_CEL_SPR_FIQ);
-    super::tests::park_vint_comparators(&mut probe);
-    setup_single_pixel_cel(&mut probe, 0x7C00);
+fn tie_witness_c_cel_pause_has_no_clio_timer_interrupt() {
+    let make = || {
+        let mut rom = ROM_CEL_SPR_FIQ.to_vec();
+        rom.iter_mut().find(|word| word.0 == 0x0088).unwrap().1 = 0xE581_010C;
+        rom.push((0x008C, 0xEAFF_FFFE));
+        let mut sys = boot_cel_rom(&rom);
+        super::tests::park_vint_comparators(&mut sys);
+        install_vid2_golden_ccb_list(&mut sys);
+        sys
+    };
+    let mut probe = make();
     let line = u64::from(probe.tdo_timebase().line());
     let mut inspect = Inspect::trace(CelTrace::default(), TableKind::Exact);
     let mut slot = probe.slot();
@@ -699,37 +705,32 @@ fn tie_witness_c_cel_spr_irq_vs_arm60_fiq_sample() {
         probe.run_until(&mut inspect, Time::tdo(line), &mut slot),
         RunOutcome::Reached(Time::tdo(line))
     );
-    let t_irq = inspect
+    let edge = inspect
         .obs
         .applies
         .iter()
-        .find_map(|a| {
-            (a.source == BusSourceId::Master(MADAM_CEL_MASTER_ID) && a.class == Class::Sample)
-                .then_some(a.at.edge)
+        .find_map(|event| {
+            (event.source == BusSourceId::Master(MADAM_CEL_MASTER_ID)
+                && event.class == Class::Sample)
+                .then_some(event.at.edge)
         })
         .expect("CEL CCB-end hook recorded");
-
-    // t-1 (cut at t_irq): before Step 4 raises SPR IRQ -> FIQ not asserted, r5 == 0.
-    let mut sys = boot_cel_rom(ROM_CEL_SPR_FIQ);
-    super::tests::park_vint_comparators(&mut sys);
-    setup_single_pixel_cel(&mut sys, 0x7C00);
-    run_to(&mut sys, t_irq);
-    assert!(!sys.tdo_clio().fiq_asserted());
-    assert_eq!(sys.tdo_registers().r[5], 0);
-
-    // t (half-open [t_irq, t_irq + 1)): Step 4 raises INT0 bit 9 (SPR), Step 5
-    // samples pre-t_irq nFIQ (still 0), Step 6 settles fiq_line = true with fiq_since = t_irq + 1.
-    run_to(&mut sys, t_irq + 1);
-    assert!(sys.tdo_clio().fiq_asserted());
-    assert!(sys.machine.sys.bus.board.fiq_line);
-    assert_eq!(sys.machine.sys.bus.board.fiq_since, t_irq + 1);
-    assert_eq!(sys.tdo_registers().r[5], 0);
-
-    // t+1 and onward: next legal ARM60 sample edge accepts FIQ and runs W1C ack.
-    run_to(&mut sys, 2 * line);
-    assert_eq!(sys.tdo_registers().r[5], 1);
-    assert_eq!(sys.tdo_registers().r[6], 1 << 9);
-    assert_eq!(sys.tdo_clio().int0_pending_effective() & (1 << 9), 0);
+    let mut sys = make();
+    for cut in [edge, edge + 1, edge + 2] {
+        run_to(&mut sys, cut);
+        let status = sys.tdo_madam().peek_word(0x28) & 0xF0;
+        assert_eq!(
+            status,
+            if cut == edge {
+                cel_status::SPRON | cel_status::SPRPRQ
+            } else {
+                cel_status::SPRON | cel_status::SPRPAU | cel_status::SPREND
+            }
+        );
+        assert_eq!(sys.tdo_clio().int0_pending_effective() & (1 << 9), 0);
+        assert!(!sys.machine.sys.bus.board.fiq_line);
+        assert_eq!(sys.tdo_registers().r[5], 0);
+    }
 }
 
 fn verify_cel_cut_round_trips(
@@ -1069,8 +1070,8 @@ fn install_cel2_vid2_unpacked_ccbs(sys: &mut System<Tdo>) {
         0,
         0,
         1 << 16,
-        4,             // VCNT=0 (1 pair = 2 rows), coded 6bpp
-        (1 << 11) | 1, // LRFORM=1, TLHPCNT=1 (2 px)
+        4,                         // VCNT=0 (1 pair = 2 rows), coded 6bpp
+        (1 << 12) | (1 << 11) | 1, // TLLSB=bit 0, LRFORM=1, TLHPCNT=1
     ];
     write_dram_words(sys, 0x0200, &ccb_lr6);
 
@@ -1089,7 +1090,7 @@ fn install_cel2_vid2_unpacked_ccbs(sys: &mut System<Tdo>) {
         2 << 16,
         0,
         (1 << 24) | 3, // SKIPX=1, coded 4bpp
-        2,             // TLHPCNT=2 (3 total -> 2 retained)
+        (1 << 12) | 2, // TLLSB=bit 0, TLHPCNT=2 (3 total -> 2 retained)
     ];
     write_dram_words(sys, 0x0240, &ccb_4p);
 }
@@ -1172,8 +1173,8 @@ fn synthetic_cel2_coded_packed_plut_lrform_golden_through_vid2() {
     );
     let field = sys.finish_tdo_field(f0, writer).unwrap();
 
-    assert_eq!(sys.tdo_registers().r[5], 1);
-    assert_eq!(sys.tdo_registers().r[6], 1 << 9);
+    assert_eq!(sys.tdo_registers().r[5], 0);
+    assert_eq!(sys.tdo_registers().r[6], 0);
     assert!(!sys.tdo_cel_busy());
 
     let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
@@ -1693,7 +1694,7 @@ fn synthetic_cel3_pixc_blended_translucent_shadow_golden_through_vid2() {
     );
     let field = sys.finish_tdo_field(f0, writer).unwrap();
 
-    assert_eq!(sys.tdo_registers().r[5], 1);
+    assert_eq!(sys.tdo_registers().r[5], 0);
     assert!(!sys.tdo_cel_busy());
 
     let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
@@ -2162,19 +2163,19 @@ const DRAM_CEL4_MATRIX_SCENE: &[u32] = &[
     0xE591_07F8, // ldr r0, [r1, #0x7F8] ; poll Matrix Status
     0xE310_0002, // tst r0, #2           ; ACTUAL_BUSY?
     0x1AFF_FFFC, // bne #-16
-    0xE3A0_0000, // mov r0, #0
-    0xE581_07FC, // str r0, [r1, #0x7FC] ; Op 0 (Swap -> bank 1)
+    0xE1A0_0000, // nop
+    0xE1A0_0000, // next command exchanges the two banks
     0xE3A0_0008, // mov r0, #8
     0xE581_07FC, // str r0, [r1, #0x7FC] ; Op 8 (CCB conversion) on bank 1
     0xE591_07F8, // ldr r0, [r1, #0x7F8] ; poll Matrix Status
     0xE310_0002, // tst r0, #2           ; ACTUAL_BUSY?
     0x1AFF_FFFC, // bne #-16
-    0xE591_4670, // ldr r4, [r1, #0x670] ; HDX
-    0xE591_5674, // ldr r5, [r1, #0x674] ; HDY
-    0xE591_6678, // ldr r6, [r1, #0x678] ; VDX
-    0xE591_767C, // ldr r7, [r1, #0x67C] ; VDY
-    0xE591_8690, // ldr r8, [r1, #0x690] ; HDDX
-    0xE591_9694, // ldr r9, [r1, #0x694] ; HDDY
+    0xE591_4658, // ldr r4, [r1, #0x658] ; HDX
+    0xE591_565C, // ldr r5, [r1, #0x65C] ; HDY
+    0xE591_6670, // ldr r6, [r1, #0x670] ; VDX
+    0xE591_7674, // ldr r7, [r1, #0x674] ; VDY
+    0xE591_8678, // ldr r8, [r1, #0x678] ; HDDX
+    0xE591_967C, // ldr r9, [r1, #0x67C] ; HDDY
     0xE3A0_2C02, // mov r2, #0x200
     0xE582_4018, // str r4, [r2, #0x18]
     0xE582_501C, // str r5, [r2, #0x1C]
@@ -2270,7 +2271,7 @@ fn install_cel4_scene_tail_ccbs(sys: &mut System<Tdo>, base_flags: u32) {
     ];
     write_dram_words(sys, 0x0280, &ccb3);
 
-    // CCB #4 (0x02C0): off-screen ACSC super-clipped CEL; CCB #5 (0x0300): MARIA at (15, 0).
+    // CCB #4 (0x02C0): off-screen ACSC super-clipped CEL; CCB #5 (0x0300): MARIA with both winding enables clear at (15, 0).
     let ccb4: [u32; 15] = [
         base_flags | ccb_flags::ACW | ccb_flags::ACSC,
         0x0300,
@@ -2323,13 +2324,13 @@ fn make_cel4_matrix_scene(enable_early_busy: bool) -> System<Tdo> {
     madam.write_word(0x0640, q16(10));
     madam.write_word(0x0644, q16(-4));
     madam.write_word(0x0648, q16(2));
-    madam.write_word(0x0680, 160);
-    madam.write_word(0x0684, 0);
-    madam.write_word(0x0650, q16(8));
-    madam.write_word(0x065C, q16(4));
-    madam.write_word(0x0690, q16(8));
-    madam.write_word(0x0698, q16(4));
-    madam.write_word(0x069C, q16(4));
+    madam.write_word(0x0680, q16(160));
+    madam.write_word(0x0650, q16(4));
+    madam.write_word(0x0654, q16(4));
+    madam.write_word(0x0658, 8 << 20);
+    madam.write_word(0x0678, 8 << 20);
+    madam.write_word(0x0674, q16(4));
+    madam.write_word(0x0690, q16(1));
 
     for (idx, &w) in [0x9BFE_u16, 0xE200, 0x9BFF, 0xFE00, 0x8380]
         .iter()
@@ -2417,7 +2418,7 @@ fn synthetic_cel4_matrix_perspective_shared_edge_scene_play_vs_exact_vid2_aud1()
             );
         }
     }
-    assert_eq!(dot_code_at(&play_field, 5, 150), rgb(0x00, 0xF8, 0x00));
+    assert_eq!(dot_code_at(&play_field, 5, 150), rgb(0x10, 0x20, 0x30));
 
     let mut aud_play_sys = make_cel4_matrix_scene(false);
     let end_aud = Time::tdo(20 * u64::from(aud_play_sys.tdo_timebase().cdda_pair()));
@@ -2473,7 +2474,7 @@ fn tie_witness_matrix_commit_vs_cpu_status_and_output_read() {
             code.push(0xE581_27FC); // str r2, [r1, #0x7FC]
             code.resize(code.len() + nops, 0xE1A0_0000);
             code.push(0xE591_57F8); // ldr r5, [r1, #0x7F8] ; Matrix Status
-            code.push(0xE591_6660); // ldr r6, [r1, #0x660] ; Output X
+            code.push(0xE591_6670); // ldr r6, [r1, #0x670] ; Output X
             code.push(0xEAFF_FFFE); // b .
             write_dram_words(&mut sys, 0x0400, &code);
 
@@ -2491,7 +2492,7 @@ fn tie_witness_matrix_commit_vs_cpu_status_and_output_read() {
             let (_, t_poll, _) =
                 find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_07F8, CycleKind::Read);
             let (_, t_out, _) =
-                find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_0660, CycleKind::Read);
+                find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_0670, CycleKind::Read);
             let t_commit = t_trig + (16 + u64::from(delay)) * bus_p;
             let status = sys.tdo_registers().r[5];
             let out_x = sys.tdo_registers().r[6];
@@ -2852,4 +2853,140 @@ fn guest_faults_check_cel_header_and_live_pointer_ranges() {
             (found, _) => panic!("{name}: {found:?}"),
         }
     }
+}
+
+#[test]
+fn arm_cel_chain_inherits_stepped_regis_geometry_at_the_ccb_boundary() {
+    let mut sys = boot_cel_rom(ROM_CEL_DRAM_LAUNCH);
+    super::tests::park_vint_comparators(&mut sys);
+    write_dram_words(
+        &mut sys,
+        0x0400,
+        &[
+            0xE581_0100, // str r0, [r1, #0x100] ; SPRSTRT
+            0xE591_0028, // ldr r0, [r1, #0x28] ; STATBITS
+            0xE310_0010, // tst r0, #0x10 ; SPRON
+            0x1AFF_FFFC, // bne poll
+            0xE591_5140, // ldr r5, [r1, #0x140] ; XYPOSH
+            0xE591_6150, // ldr r6, [r1, #0x150] ; DXYH
+            0xEAFF_FFFE,
+        ],
+    );
+    let flags = ccb_flags::SPABS | ccb_flags::CCBPRE | ccb_flags::ACW;
+    write_dram_words(
+        &mut sys,
+        0x0200,
+        &[
+            flags | ccb_flags::NPABS | ccb_flags::YOXY | ccb_flags::LDSIZE | ccb_flags::LDPRS,
+            0x0240,
+            0x1000,
+            0,
+            0,
+            0,
+            1 << 20,
+            0,
+            1 << 16,
+            1 << 16,
+            1 << 20,
+            0,
+            0x16,
+            1 << 12,
+        ],
+    );
+    write_dram_words(
+        &mut sys,
+        0x0240,
+        &[flags | ccb_flags::LAST, 0, 0x1040, 0, 0, 0, 0x16, 1 << 12],
+    );
+    write_dram_words(&mut sys, 0x1000, &[0x7C00_0000, 0]);
+    write_dram_words(&mut sys, 0x1040, &[0x03E0_0000, 0]);
+
+    let line = u64::from(sys.tdo_timebase().line());
+    let mut trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut slot = sys.slot();
+    assert_eq!(
+        sys.run_until(&mut trace, Time::tdo(line), &mut slot),
+        RunOutcome::Reached(Time::tdo(line))
+    );
+    assert_eq!(sys.tdo_registers().r[5], 0x0002_0002);
+    assert_eq!(sys.tdo_registers().r[6], 0x0030_0000);
+    // The second CCB inherits X=1, Y=1 and HDX=2. VRAM pairs adjacent scanlines.
+    assert_eq!(sys.tdo_peek_word(0x0020_0004) & 0xFFFF, 0x03E0);
+    assert_eq!(sys.tdo_peek_word(0x0020_0008) & 0xFFFF, 0x03E0);
+    assert_eq!(sys.tdo_peek_word(0x0020_000C) & 0xFFFF, 0);
+}
+
+#[test]
+fn arm_matrix_prediv_short_div_and_reserved_bank_transitions() {
+    let mut sys = boot_cel_rom(ROM_CEL_DRAM_LAUNCH);
+    let madam = &mut sys.machine.sys.bus.madam;
+    // Op 9 will consume the second bank. First use the ARM set/clear alias
+    // and a reserved trigger to make that bank B0.
+    for (addr, value) in [
+        (0x0650, 0x40000),
+        (0x0654, 0x80000),
+        (0x0658, 0x80000),
+        (0x0674, 0x40000),
+        (0x0698, 0x4000),
+        (0x069C, 0x2000),
+        (0x0640, 0),
+        (0x0680, 0xFFFF_0000),
+        (0x0684, 0x1234),
+        (0x068C, 0x5678),
+    ] {
+        madam.write_word(addr, value);
+    }
+    write_dram_words(
+        &mut sys,
+        0x0400,
+        &[
+            0xE3A0_0010, // mov r0, #BANK
+            0xE581_07F0, // set BANK
+            0xE591_5640, // read logical B0 width
+            0xE581_07F4, // clear BANK
+            0xE3A0_000D, // op D
+            0xE581_07FC,
+            0xE591_67F8, // status immediately reports D with no busy
+            0xE3A0_0009, // op 9
+            0xE581_07FC,
+            0xE591_07F8, // poll
+            0xE310_0002,
+            0x1AFF_FFFC,
+            0xE591_7650, // inv_hw
+            0xE591_8658, // hdx
+            0xE591_9674, // vdy
+            0xE3A0_0060, // signed and BIGNUM
+            0xE581_07F0,
+            0xE3A0_000C, // op C sees B0 divisor zero, negative N
+            0xE581_07FC,
+            0xE591_07F8, // poll
+            0xE310_0002,
+            0x1AFF_FFFC,
+            0xE591_A698, // op C quotient
+            0xE591_B694, // op C preserved numerator low word
+            0xE591_C7F8, // op C status
+            0xE3A0_000F, // reserved, swap and clear exception
+            0xE581_07FC,
+            0xE591_47F8,
+            0xEAFF_FFFE,
+        ],
+    );
+    let line = u64::from(sys.tdo_timebase().line());
+    run_to(&mut sys, line);
+    let regs = sys.tdo_registers().r;
+    assert_eq!(
+        &regs[4..=12],
+        &[
+            0xF0,
+            0x40000,
+            0xD0,
+            0x0800,
+            0x20000,
+            0x8000,
+            0x8000_0001,
+            0x1234,
+            0xC8
+        ]
+    );
+    assert_eq!(sys.tdo_madam().peek_word(0x068C), 0x5678);
 }
