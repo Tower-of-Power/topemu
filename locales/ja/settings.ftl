@@ -683,19 +683,29 @@ controls-hotkey-prompt = { $action }の新しいショートカットを押し�
 
 ## Game Boy / Game Boy Color boot ROM roles.
 
+# Context: BIOS settings button on a Game Boy boot ROM row to switch back to the open boot ROM. Room: ~24 characters.
 settings-bios-open-gb = オープンブート ROM を使う
+# Context: Accessible name of "Use open boot ROM"; $slot is the BIOS row's name. Read by screen readers only.
 settings-bios-open-gb-for = { $slot }にオープンブート ROM を使う
+# Context: BIOS settings row and launch-failure text: early DMG-CPU 0 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-dmg0 = Game Boy (DMG-0) ブート ROM
+# Context: BIOS settings row and launch-failure text: mainline DMG boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-dmg = Game Boy (DMG) ブート ROM
+# Context: BIOS settings row and launch-failure text: Game Boy Pocket boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-mgb = Game Boy Pocket (MGB) ブート ROM
+# Context: BIOS settings row and launch-failure text: Super Game Boy boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-sgb = Super Game Boy (SGB) ブート ROM
+# Context: BIOS settings row and launch-failure text: Super Game Boy 2 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-sgb2 = Super Game Boy 2 (SGB2) ブート ROM
 # Context: BIOS settings row and launch-failure text: Super Game Boy SNES program BIOS. Room: ~40 characters.
 settings-bios-slot-snes-sgb-bios = Super Game Boy (SGB) SNES プログラム BIOS
 # Context: BIOS settings row and launch-failure text: Super Game Boy 2 SNES program BIOS. Room: ~40 characters.
 settings-bios-slot-snes-sgb2-bios = Super Game Boy 2 (SGB2) SNES プログラム BIOS
+# Context: BIOS settings row and launch-failure text: early CGB-0 boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-cgb0 = Game Boy Color (CGB-0) ブート ROM
+# Context: BIOS settings row and launch-failure text: mainline Game Boy Color boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-cgb = Game Boy Color (CGB) ブート ROM
+# Context: BIOS settings row and launch-failure text: Game Boy Advance compatibility boot ROM. Room: ~32 characters.
 settings-bios-slot-gb-agb = Game Boy Advance (AGB) ブート ROM
 
 ## Audio buffer target (M-NGCD / #1018).
@@ -726,10 +736,12 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 ## Atari Lynx boot ROM (Settings → BIOS).
 
+# Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
+# Context: BIOS settings row and launch-failure text: 8,192-byte Famicom Disk System BIOS ROM. Room: ~28 characters.
 settings-bios-slot-fds-bios = Famicom Disk System BIOS
 
 ## Libretro cores page and hosted core options (E3.8-2).
@@ -798,45 +810,87 @@ settings-libretro-option-reset = リセット
 settings-libretro-option-reset-for = { $option } を標準に戻す
 
 # 3DO desktop settings and profile saves.
+# Context: 3DO system settings section heading.
 tdo-console = 3DO 本体
+# Context: 3DO system settings help text under the console heading.
 tdo-console-help = 機種によって地域と映像方式が決まります。ドライブは実機と同じ速度（最大 2 倍速）で動作します。
+# Context: 3DO system settings label for the console model selector.
 tdo-model = 本体の機種
+# Context: 3DO system settings help text for the console model selector.
 tdo-model-help = 機種を選ぶか、システム ROM1 から自動判別します。既定は米国向け Panasonic FZ-1 です。
+# Context: 3DO system settings choice that detects the console model automatically.
 tdo-auto = 自動
+# Context: 3DO system settings label for the ARM CPU clock multiplier selector.
 tdo-clock = ARM クロック倍率
+# Context: 3DO system settings warning under the ARM clock multiplier selector.
 tdo-clock-help = 1 倍を超える設定はエミュレーションのタイミングを変え、ハードコア、ランキング、検証を無効にします。
+# Context: 3DO system settings label for choosing where BIOS firmware is loaded from.
 tdo-firmware-source = ファームウェアの場所
+# Context: 3DO system settings help text for the firmware source selector.
 tdo-firmware-source-help = BIOS 設定で指定したファイルを使うか、BIOS フォルダーから機種に合う純正ファイルを名前で探します。
+# Context: 3DO firmware source option that uses the files chosen in BIOS settings.
 tdo-firmware-configured = BIOS 設定
+# Context: 3DO firmware source option that scans the BIOS folder by filename.
 tdo-firmware-folder = BIOS フォルダー
+# Context: 3DO BIOS settings validation error when an unsupported file is chosen; $role is the firmware slot name.
 tdo-firmware-invalid = { $role } に対応する純正ファイルを選んでください。
+# Context: 3DO BIOS settings status label when a required firmware file has not been provided.
 tdo-firmware-missing = ファイルが必要です
+# Context: 3DO BIOS settings note for firmware only needed by Japanese models.
 tdo-firmware-optional = 日本向け機種で使用します
+# Context: 3DO refusal message pointing the user to Settings → BIOS.
 tdo-firmware-setup = 設定 → BIOS で 3DO のファームウェアを確認してください。
+# Context: 3DO refusal detail listing accepted filenames; $role is the firmware slot and $files lists matching filenames.
 tdo-firmware-required = 設定 → BIOS で { $role } を選ぶか、対応ファイルを BIOS フォルダーに置いてください（{ $files }）。
+# Context: 3DO refusal detail when no compatible stock firmware is known; $model is the selected console model.
 tdo-firmware-unqualified = 別の機種を選んでください。{ $model } に対応する純正ファームウェアは登録されていません。
+# Context: 3DO controls page heading for a physical daisy-chained control port; $number is the port number.
 tdo-port = コントロールポート { $number }
+# Context: 3DO controls page help text explaining mouse, light gun, Flightstick, and Arcade Pod mappings.
 tdo-port-help = 割り当ては操作設定で変更できます。マウスと光線銃はポインターで操作します。フライトスティックでは X で発射し、Select + X で軸からハットとスロットルに切り替えます。アーケードポッドでは X でコインを入れ、Select でコインとスタートをプレイヤー 2 に切り替えます。
+# Context: 3DO control port device choice for an empty port.
 tdo-device-none = 未接続
+# Context: 3DO control port device choice for the standard controller.
 tdo-device-pad = 標準パッド
+# Context: 3DO control port device choice for the 3DO mouse.
 tdo-device-mouse = マウス
+# Context: 3DO control port device choice for the light gun.
 tdo-device-gun = 光線銃
+# Context: 3DO control port device choice for the Flightstick.
 tdo-device-flightstick = フライトスティック
+# Context: 3DO control port device choice for the Arcade Stick.
 tdo-device-arcade-stick = アーケードスティック
+# Context: 3DO control port device choice for the Extended Arcade Pod.
 tdo-device-arcade-pod = 拡張アーケードポッド
+# Context: Game menu item that boots a 3DO console without a disc inserted.
 tdo-start-console = 3DO（ディスクなし）
+# Context: Dialog and button title for managing saved files inside a 3DO NVRAM volume.
 tdo-nvram = 3DO のセーブデータを管理
+# Context: Button in the 3DO save manager that reloads the NVRAM directory.
 tdo-nvram-reload = セーブデータを更新
+# Context: Notice in the 3DO save manager when the console profile is running and cannot delete saves.
 tdo-nvram-in-use = セーブデータを削除する前に、この本体プロファイルを使用しているゲームを終了してください。
+# Context: Empty-state text in the 3DO save manager when no NVRAM volume exists yet.
 tdo-nvram-empty = この本体プロファイルには保存済みのボリュームがありません。
+# Context: Error text in the 3DO save manager when the NVRAM volume cannot be parsed.
 tdo-nvram-invalid = 保存済みボリュームは未フォーマットか破損しています。
+# Context: Free-space readout in the 3DO save manager; $bytes is the free byte count.
 tdo-nvram-free = 空き容量 { $bytes } バイト
+# Context: Row label for one file inside 3DO NVRAM; $name is the save name and $bytes is its size in bytes.
 tdo-nvram-file = { $name } · { $bytes } バイト
+# Context: Button in the 3DO save manager to export one save file.
 tdo-nvram-export = セーブデータを書き出す
+# Context: Button in the 3DO save manager to delete one save file.
 tdo-nvram-delete = セーブデータを削除
+# Context: Confirmation button in the 3DO save manager before permanently deleting a save.
 tdo-nvram-confirm = 削除を確定
+# Context: Button that exports the running session's working 3DO NVRAM image.
 tdo-nvram-working-export = 現在の 3DO NVRAM を書き出す
+# Context: Confirmation message after exporting 3DO NVRAM.
 tdo-nvram-exported = 3DO NVRAM を書き出しました。
+# Context: Validation error when the chosen NVRAM export path overwrites the console profile file.
 tdo-nvram-export-profile = 作業コピーには別の保存先を選んでください。このパスは本体プロファイルに使われています。
+# Context: Control binding label for the 3DO Fire action (light gun / Flightstick).
 tdo-control-fire = 発射
+# Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = コイン

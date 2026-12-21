@@ -488,3 +488,14 @@ pub const SATB_ENTRIES: usize = 64;
 
 /// Capacity of the sprite search result in 16-pixel-wide cells. \[1]\[7]
 pub const SPRITE_CELLS_PER_LINE: usize = 16;
+
+extern crate alloc;
+
+mod state;
+mod vdc;
+
+pub use state::StateError;
+pub use vdc::{Access, Beam, Layer, Pixel, Port, RasterTick, Vdc, VramGeometry, Wait};
+
+#[cfg(test)]
+mod tests;

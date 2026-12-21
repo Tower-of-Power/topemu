@@ -527,7 +527,7 @@
 //! if that frame was armed and the channel is still enabled. At the
 //! following boundary, the reference checks the outgoing VCOUNT of 162
 //! before advancing it to 163. At this edge, latch DMA3 enable and
-//! start timing 3 (DMA3CNT_H bit 15 and bits 12..13) for the next frame.
+//! start timing 3 (`DMA3CNT_H` bit 15 and bits 12..13) for the next frame.
 //! An armed frame requests DMA3 once per line on lines 2..161 at c=3.
 //! Actual arbitration and the first DMA
 //! beat follow the DMA controller. Use normal source, destination,
@@ -767,3 +767,5 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod ports;

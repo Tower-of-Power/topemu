@@ -69,6 +69,7 @@ pub const fn family_key(family: Family) -> &'static str {
         Family::Snes => "snes",
         Family::Nes => "nes",
         Family::Fds => "fds",
+        Family::GameBoyAdvance => "gba",
     }
 }
 
