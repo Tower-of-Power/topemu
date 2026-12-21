@@ -3362,6 +3362,7 @@ dependencies = [
  "top-tia",
  "top-time",
  "top-tlcs900",
+ "top-tom",
  "top-upd77c25",
  "top-vdp",
  "top-w65c816",
@@ -3985,6 +3986,10 @@ dependencies = [
 [[package]]
 name = "top-tom"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+]
 
 [[package]]
 name = "top-ui"

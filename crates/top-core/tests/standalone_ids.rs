@@ -180,6 +180,7 @@ fn jaguar_core_state_identity() {
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
 }
 
 #[test]

@@ -5,7 +5,7 @@
 use top_bus::{CycleKind, CycleStatus, Received};
 use top_jrisc::{Cpu, Variant};
 use top_state::{MemBlock, MemClass, MemId, Pod};
-use top_time::JagStandard;
+use top_time::{JagStandard, JagTimebase, Ratio};
 
 use super::{
     blitter::Blitter,
@@ -63,6 +63,8 @@ pub(super) struct Board {
 
 impl Board {
     pub fn new(firmware: Firmware, cart: Option<Image>) -> Self {
+        let grid =
+            JagTimebase::new(firmware.profile.region, Ratio::IDENTITY).expect("stock Jaguar grid");
         Self {
             state: BoardState::default(),
             dram: MemBlock::new(
@@ -86,7 +88,7 @@ impl Board {
             cart: Cart { image: cart },
             cd: firmware.expansion.map(|rom| CdUnit { rom }),
             gpu: Cpu::new(Variant::Gpu),
-            tom: Tom::default(),
+            tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor,
             blitter: Blitter,
             jerry: Jerry,
@@ -99,7 +101,7 @@ impl Board {
         }
     }
 
-    pub fn reset(&mut self, next_system: u64) {
+    pub fn reset(&mut self, at: u64, next_system: u64) {
         self.state = BoardState {
             next_system,
             ..BoardState::default()
@@ -107,7 +109,7 @@ impl Board {
         self.gpu = Cpu::new(Variant::Gpu);
         let written = self.gpu_ram.write(0, &[0; 0x1000]);
         debug_assert!(written);
-        self.tom.reset();
+        self.tom.reset_at(at);
         self.ports.reset();
         self.cart.reset();
         self.op.reset();
