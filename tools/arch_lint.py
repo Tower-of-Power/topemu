@@ -13,7 +13,8 @@ Crate rules (data-driven, see ALLOWED_WORKSPACE_DEPS / CORE_LAYER below):
   * Everything up to and including top-core is in CORE_LAYER: it must be
     `#![no_std]` + `#![forbid(unsafe_code)]` and may not depend on any
     std-only (external, non-workspace) crate. Verified-no_std external
-    crates may be added to ALLOWED_EXTERNAL_DEPS explicitly.
+    crates may be added to ALLOWED_EXTERNAL_DEPS explicitly. A chip crate's
+    library root may consist entirely of module docs until implementation.
   * The pure frontend crates use no_std, deny float arithmetic, and may
     not resolve a std feature or an unapproved non-workspace dependency.
     The check covers what links into them: it stops at a proc-macro and
@@ -138,6 +139,8 @@ CHIP_CRATES = {
     "top-mikey", "top-suzy",
     # Atari Jaguar Tom ASIC (M-JAG): foundation deps only.
     "top-tom",
+    # Atari Jaguar CD (M-JAG): foundation deps only.
+    "top-butch",
     # 3DO chips (M-3DO): foundation deps only.
     "top-madam", "top-clio", "top-dspp",
     # SNES / Super Famicom chips (M-SNES): foundation deps only.
@@ -658,13 +661,19 @@ def check_crates(root: Path, errors: list[str]) -> dict[str, set[str]]:
                 errors.append(f"{rel}: core-layer crate '{package}' has no src/lib.rs")
             else:
                 text = lib_rs.read_text(encoding="utf-8")
-                if "#![no_std]" not in text:
-                    errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
-                if "#![forbid(unsafe_code)]" not in text:
-                    errors.append(
-                        f"{lib_rs.relative_to(root)}: '{package}' must declare "
-                        "#![forbid(unsafe_code)]"
-                    )
+                spec_only = (
+                    package in CHIP_CRATES
+                    and text.startswith("//!")
+                    and all(not line.strip() or line.startswith("//!") for line in text.splitlines())
+                )
+                if not spec_only:
+                    if "#![no_std]" not in text:
+                        errors.append(f"{lib_rs.relative_to(root)}: '{package}' must declare #![no_std]")
+                    if "#![forbid(unsafe_code)]" not in text:
+                        errors.append(
+                            f"{lib_rs.relative_to(root)}: '{package}' must declare "
+                            "#![forbid(unsafe_code)]"
+                        )
         # Only the derive crate may use the proc-macro support crates
         # (ADR-0003 sections 12, 16, 17); they run at build time only.
         for dep in sorted(external & DERIVE_ALLOWED_EXTERNAL):

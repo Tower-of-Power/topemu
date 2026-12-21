@@ -363,6 +363,17 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - **Blocked** — U-2840. Capture digital RGB ahead of the encoder for every CRY chroma at multiple intensities, including 0, 1, 254 and 255. Sweep bit 0 and green levels in VARMOD.
 - **Blocked** — U-2841. Sample PIT register readback just before and after reload, and time CPU/GPU IRQs after byte and word writes to both registers.
 
+## Atari Jaguar CD (M-JAG)
+
+- **Blocked** — [U-2860, Butch bus decode and FIFO phase](U-2860-butch-decode-and-fifo.md). On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full.
+- **Blocked** — [U-2861, DSA wire replies and timing](U-2861-butch-dsa-wire-replies.md). Capture DATA, STROBE and ACK with guest bus cycles on stock units. Compare short/long seeks, both speeds, pause/resume, status, short/long TOCs and a multi-session disc.
+- **Blocked** — [U-2862, Subcode and Butch interrupts](U-2862-butch-subcode-and-irq.md). Capture both SUBDATA registers, SBCNTRL, SB_TIME and Jerry external IRQ around known audio and CD+G subcode, time matches and a recoverable read error.
+- **Blocked** — [U-2863, Lid, media change and reset](U-2863-butch-reset-and-media-change.md). Trace the lid switch, reset pins, FIFO, DSA traffic and TOC validity during empty boot, close-empty, insert, open during playback, and a stock BIOS 4.x disc swap.
+- **Blocked** — [U-2864, Stock CD firmware pairings](U-2864-jaguar-cd-firmware-pairings.md). Record console and CD ROM hashes, board revisions, first fetches, TOC availability and the guest handoff for known-good licensed media on the corresponding boards.
+- **Blocked** — [U-2865, CD EEPROM signaling and defaults](U-2865-butch-cd-eeprom.md). Scope register writes against CS, SK, DI and DO. Collect read-only hashes from untouched units by revision and record ready/busy timing on a sacrificial replacement chip.
+- **Blocked** — [U-2866, Physical Memory Track decode and handoff](U-2866-jaguar-memory-track-board.md). Trace address and byte strobes on original Atmel and AMD cartridges through cold boot, ID entry/exit, the RAM routine handoff, save, soft reset and reload.
+- **Blocked** — [U-2867, External serial clock behavior](U-2867-butch-external-serial-clock.md). Probe the serial bit/word clocks, data and DSP IRQ while toggling CD_jeri and SMODE during 1× audio, 2× data, pause and seek.
+
 ## All compositions
 
 - [U-0059 — Same-edge grant winners, tie priority, and reset clock phase per board](U-0059-all-same-edge-grants-reset-phase.md) (Bus arbitration (all systems); impact high — determinism claims rest on unmeasured ties; E-clock phase shares the U-0085 ROM)
