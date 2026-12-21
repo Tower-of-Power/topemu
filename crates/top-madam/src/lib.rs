@@ -546,19 +546,55 @@
 //!     over multiple callbacks. Extension/FMV channel completion bits
 //!     and per-channel register masks remain U-1037. \[2]\[3]\[8]\[9]\[12]
 //!
-//! 13. **Arbitration and PBUS (official ownership and design priority).**
-//!     MADAM handles player-port serial DMA and reports completion to
-//!     CLIO. The vendor notes that a completion may precede the
-//!     final serial word by four scanlines. The design prioritizes
-//!     an already granted CEL writer until yield, then mid-line video
-//!     where present, SlipStream/CLUT/start-video, refresh, control port,
-//!     CLIO requests, the CEL fetcher, a new CEL writer request and the
-//!     CPU. Interrupts can make the writer yield and allow the CPU
-//!     between CLIO and CEL activity. CLIO's internal order and ties
-//!     across clocks are U-1038. Opera emits a synthetic leading
-//!     all-ones word and updates pointers on the MCTL write. MAME
-//!     schedules PBUS words from RAM and stages controller input
-//!     separately. Neither is evidence for serial bit timing. \[1]\[2]\[7]\[8]
+//! 13. **Arbitration and PBUS (official ownership, design priority, and
+//!     settled Stage 2 channel-8 contract, U-1070).** MADAM handles
+//!     player-port serial DMA on channel 8 (`0x0570` `PBUS_DST`, `0x0574`
+//!     `PBUS_LEN` bytes-minus-4, `0x0578` `PBUS_SRC`; `0x057C` is DRAM
+//!     refresh, not reload) gated by `MCTL[15]` (`PLAYXEN`), and reports
+//!     completion to CLIO `INT1[0]` (`INT1_PLYINT`). The design
+//!     prioritizes an already granted CEL writer until yield, then
+//!     mid-line video where present, `SlipStream`/CLUT/start-video, refresh,
+//!     control port, CLIO requests, the CEL fetcher, a new CEL writer
+//!     request and the CPU. Interrupts can make the writer yield and allow
+//!     the CPU between CLIO and CEL activity. CLIO's internal order and
+//!     ties across clocks are U-1038.
+//!
+//!     **Official PBUS serial rate and Stage 2 pacing (`U-1070`):** Per
+//!     the official Opera specification (\[2] §3.19 pp. 96–98, Errata
+//!     DMA #2 p. 120), `PBCLK` issues a 16-scanline `VBlank` framing window
+//!     (8 lines high / `~0.5 ms` latching `Load` at line 12, 8 lines low
+//!     to line 19; `~1 ms` total, matching FZ-1's `~1000 us` slow clock)
+//!     and shifts at **8 bits per horizontal scan line** (`7.94 us` NTSC /
+//!     `8.00 us` PAL, **4 scan lines per 32-bit word**), shifting both
+//!     incoming and outgoing 32-bit words **MSB-first (bit 31 first, bit 0
+//!     last)**. The FZ-1 guide's `~12.7 us` print figure (\[1] §3-2
+//!     p. 3-6) is an erratum that would push Portfolio's 200-byte (`0xC4`,
+//!     50-word) transfer to `21.3 ms`, exceeding both NTSC (`16.65 ms`)
+//!     and PAL (`20.0 ms`) fields. On the 25 MHz `B`-tick grid, Stage 2
+//!     paces `Load` at **`12_500` clocks (`500 us`)** and serial bits at
+//!     **`200` clocks (`8.0 us/bit`, `125 kHz`, `6_400` clocks / `256 us`
+//!     ≈ 4 scan lines per word)** so a 50-word (`0xC4`) transfer commits
+//!     Beat 49 (clearing `PLAYXEN`, storing `0xFFFF_FFFC` in `PBUS_LEN`,
+//!     closing `frame_open`, and asserting `INT1[0]`) in `13.044 ms` and
+//!     finishes shifting the trailing 32-bit outgoing word `0.256 ms` (~4
+//!     scan lines) later at `13.300 ms`, well inside one NTSC field (and
+//!     even 60 words / `240 B` completes in `15.860 ms`).
+//!
+//!     **Descriptor rewrites and `PLAYXEN` edges (`U-1070`):** Portfolio's
+//!     `ControlPort` driver (`ControlPort.c:177-187,196-337` \[18]) writes
+//!     `0x0570`, `0x0578`, `0x0574`, and `MCTL |= PLAYXEN` every `VBlank`
+//!     (`INT_V1`, line 5–7, guarded by `(VCNT & 0xFF) <= 20`) without
+//!     clearing `PLAYXEN` first, relying on hardware completion to have
+//!     cleared `PLAYXEN` and set `PBUS_LEN = 0xFFFF_FFFC`. Clearing
+//!     `PLAYXEN` or writing a negative `PBUS_LEN` (bit 31 set) cancels
+//!     pending grants and closes `frame_open` so the next re-arm issues a
+//!     fresh `Load`. Active-frame rewrites (`PLAYXEN == 1`, `PBUS_LEN >=
+//!     0`, `frame_open == true`, prohibited by Errata DMA #6 p. 120)
+//!     update aligned descriptors for subsequent beats without a mid-frame
+//!     `Load`; re-arming during the 4-scanline tail waits for the wire to
+//!     finish before opening a fresh `Load`. See `top-core/src/tdo/pbus.rs`
+//!     §§1–2 for the full Event Broker login/debounce audit and Opera/MAME
+//!     divergences. \[1]\[2]\[3]\[7]\[8]\[18]
 //!
 //! 14. **SPORT / SVF windows, serial-clock gate, `ABORT` and `PRIV` contracts
 //!     (official + vendor source, settled Stage 2 contract, U-1039).**
@@ -857,15 +893,15 @@
 //! # References
 //!
 //! 1. Panasonic, [FZ-1 Technical Guide](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_technical_guide_us.pdf),
-//!    pp. 1-1, 3-1–3-5 and Appendix A. [FZ-1 Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual.pdf),
+//!    pp. 1-1, 3-1–3-7 (§3-2 Control Pad) and Appendix A (§4-4). [FZ-1 Service Manual](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual.pdf),
 //!    §§1-4–1-5, and [Main Logic Board supplement](https://3dodev.com/_media/documentation/manuals/panasonic_fz-1_-_service_manual_supplement_-_main_logic_board.pdf),
 //!    schematic and parts list. Official retail board evidence.
 //! 2. The 3DO Company, [Opera Hardware Specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf),
 //!    scan with 1993-11-16 footer. §§2.2–2.5 (pp. 15–29), 3.1–3.3
 //!    (pp. 30–38), 3.6–3.9 (pp. 44–69), 3.11 (pp. 69–73),
-//!    3.15–3.18 (pp. 78–95), 3.20–3.21 (pp. 102–103), appendix
-//!    performance and errata (pp. 117–120). Official design evidence,
-//!    including provisional and superseded material.
+//!    3.15–3.21 (pp. 78–103, incl. §3.19 Control Port pp. 96–102),
+//!    appendix performance and errata (pp. 117–120). Official design
+//!    evidence, including provisional and superseded material.
 //! 3. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf),
 //!    scan with 1993-11-16 footer, §§2.1–2.3 pp. 7–21 and CLIO interrupt
 //!    and DSPP register chapters. Official revision-specific map.
@@ -923,8 +959,12 @@
 //!     IMD9504003C2, system block description and Anvil pinout.
 //! 18. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
 //!     at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`,
-//!     `src/includes/madam.h:216–306`, `src/kernel/mem.c:314–386`,
+//!     `src/includes/madam.h:95–130,216–306,664`, `src/kernel/mem.c:314–386`,
 //!     `src/kernel/exceptions.c:45–73,199–244,289–340,412–441`,
+//!     `src/kernel/firq.c:71,262–280,370–385,489–535,1270–1375`,
+//!     `src/app/oper/ControlPort.c:153–469`,
+//!     `src/input/EventBroker.c:225–280,485–500,640–760,1249–1285,1574–2160`,
+//!     `src/input/ControlPadDriver.c:100–266`,
 //!     `src/app/oper/sportdev.c:52–61,114–138,288–326`,
 //!     `src/app/oper/sportxfer.s:108–119,178–192`,
 //!     `src/app/oper/ramdevice.c:248–275,417–466,585–599`,
@@ -938,9 +978,10 @@
 //! only, with no emulator runs or console measurements. FreeDO/4DO and
 //! Phoenix were not used as independent evidence. The Stage 1 researchers
 //! who authored and updated this specification (including the `U-1001` /
-//! cold-boot POST update and the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update)
-//! read pinned Opera, MAME, and Portfolio source and will **not implement**
-//! MADAM, board memory decode, or the VDLP behaviour covered here.
+//! cold-boot POST update, the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update,
+//! and the `U-1070` PBUS channel-8 timing/DMA update) read pinned Opera,
+//! MAME, and Portfolio source and will **not implement** MADAM, board
+//! memory decode, PBUS DMA, or the VDLP behaviour covered here.
 //! Implementation proceeds from this spec and project tests under the
 //! clean-room policy.
 

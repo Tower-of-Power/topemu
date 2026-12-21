@@ -34,11 +34,13 @@
 //! 1. **Control Port (PBUS / Player Bus):** A single 9-pin D-sub (DE-9) synchronous serial
 //!    daisy-chain bus driven by a dedicated MADAM DMA engine (`0x0330_0570..0x0330_057F`,
 //!    enabled via `MCTL` bit 15, completing on CLIO `INT1` bit 0). Each field during
-//!    vertical blanking, MADAM holds `PBCLK` high for a slow framing pulse (~1 ms) to latch
-//!    every daisy-chained peripheral's shift register and then shifts bidirectional serial
-//!    data (`PBDO` out, `PBDI` in) in 32-bit word transfers. The cable also routes buffered
-//!    stereo analog audio from the console DAC to controller headphone amplifiers, switched
-//!    by outgoing PBUS control bits (`official` \[3]\[4], `official (vendor source)` \[5]).
+//!    vertical blanking, MADAM emits a slow framing pulse (8 scan lines high / ~0.5 ms
+//!    followed by 8 scan lines low, ~1 ms total slow-clock window) to latch every
+//!    daisy-chained peripheral's shift register and then shifts bidirectional serial data
+//!    (`PBDO` out, `PBDI` in) at 8 bits per scan line (~8 us/bit) in 32-bit word transfers.
+//!    The cable also routes buffered stereo analog audio from the console DAC to controller
+//!    headphone amplifiers, switched by outgoing PBUS control bits (`official` \[3]\[4]\[9],
+//!    `official (vendor source)` \[5]).
 //! 2. **Battery-backed SRAM (NVRAM):** 32 KiB of 8-bit static RAM backed by a 3 V lithium
 //!    cell (`CR2354` + `BA6162F` supervisor on FZ-1). Mapped on MADAM's Slow Bus at
 //!    `0x0314_0000..0x0317_FFFF` (128 KiB base plus 128 KiB mirror) with a **4-byte CPU
@@ -65,11 +67,13 @@
 //! This specification was authored from reference emulator source (Opera libretro pinned
 //! at `ad9d717a44076282f059830ddf52f716bbd844d2` with all legacy per-game hacks disabled
 //! and absent; MAME pinned at `043dda967f580d5d926124c2f866b9e5ce46f663`), official period
-//! documentation (Panasonic FZ-1 Technical Guide and schematics, Patent WO 94/10636 A1,
-//! 3dodev.com hardware references), and period vendor OS source (`trapexit/portfolio_os`
-//! pinned at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`). Because the research author
+//! documentation (Official Opera Hardware Specification 1993-08-18 / 11-16-93, Opera
+//! Hardware Addresses 1993-10-20 / 11-16-93, Panasonic FZ-1 Technical Guide and schematics,
+//! Patent WO 94/10636 A1, 3dodev.com hardware references), and period vendor OS source
+//! (`trapexit/portfolio_os` pinned at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`). Because
+//! the research authors (including the `U-1070` PBUS timing and DMA specification update)
 //! inspected reference emulator source and period vendor source under
-//! `docs/process/CLEAN-ROOM.md`, **the author of this specification will NOT implement
+//! `docs/process/CLEAN-ROOM.md`, **the authors of this specification will NOT implement
 //! this component**. Implementation must work exclusively from this specification and
 //! independent tests.
 //!
@@ -79,17 +83,20 @@
 //!
 //! ```text
 //! Address        Chip   Name        Access  Bit fields / function
+//! 0x0330_0004    MADAM  MSYSBits    R/W     Bit 12 = PBTEST (1: high-speed PBUS test mode;
+//!                                           retail software leaves 0; Red/Green map)
 //! 0x0330_0008    MADAM  MCTL        R/W     Bit 15 = PLAYXEN (1: arm/active PBUS DMA;
 //!                                           cleared by hardware on DMA completion)
 //! 0x0330_0570    MADAM  PBUS_DST    R/W     Destination RAM address for incoming PBUS
 //!                                           words (word-aligned, increments by 4)
-//! 0x0330_0574    MADAM  PBUS_LEN    R/W     Transfer length in bytes minus 4 (e.g. 196
-//!                                           for 200-byte frame); decrements by 4 per
+//! 0x0330_0574    MADAM  PBUS_LEN    R/W     Transfer length in bytes minus 4 (e.g. 196 =
+//!                                           0xC4 for 200-byte frame); decrements by 4 per
 //!                                           word; idle/done sentinel is 0xFFFF_FFFC (-4)
 //! 0x0330_0578    MADAM  PBUS_SRC    R/W     Source RAM address for outgoing PBUS words
 //!                                           (word-aligned, increments by 4; Opera treats
 //!                                           as progress counter only — see §2)
-//! 0x0330_057C    MADAM  PBUS_REF    R/W     Subchannel 3 (DRAM refresh register slot)
+//! 0x0330_057C    MADAM  PBUS_REF    R/W     Subchannel 3 (DRAM refresh register slot;
+//!                                           not a PBUS reload register)
 //! 0x0340_0040    CLIO   INT0_SET    R/W1S   Bit 31 = secondary IRQ summary (INT1 pending)
 //! 0x0340_0060/64 CLIO   INT1_S/C    R/W     Bit 0 = INT1_PLYINT (PBUS DMA complete FIQ)
 //! 0x0340_0068/6C CLIO   INT1_EN_S/C R/W     Bit 0 = enable INT1_PLYINT
@@ -117,17 +124,22 @@
 //!
 //! ```text
 //! Incoming RAM buffer (at PBUS_DST, up to 200 B in Portfolio OS / 256 B in Opera):
-//! +0x00..+0x03   Leading 32-bit "sludge" word (stale shift-register unload; skipped)
-//! +0x04..+0x04+N Concatenated device reply packets, Pod 1 first through Pod K,
-//!                MSB-first within each byte, byte-aligned per device
+//! +0x00..+0x03   Leading 32-bit "sludge" word (stale shift-register unload; 0xFFFF_FFFF
+//!                baseline; skipped by Event Broker)
+//! +0x04..+0x04+N Concatenated device reply packets, Pod 1 first through Pod K, packed
+//!                big-endian into 32-bit RAM words (MSB-first per byte, byte-aligned per
+//!                device; e.g. single neutral pad = 0x80 0x00 + 0xFF 0xFF -> 0x8000_FFFF,
+//!                held A/B/C/P/X/RT/LT = 0x81 0xFC + 0xFF 0xFF -> 0x81FC_FFFF)
 //! +0x04+N..end   0xFF end-of-chain pull-up bytes (from R555 when no pod drives PBDI),
-//!                padded to 32-bit word boundary
+//!                padded to 32-bit word boundary (remaining words = 0xFFFF_FFFF)
 //!
 //! Outgoing RAM buffer (at PBUS_SRC, same byte length as incoming transfer):
-//! Packed from the END of the active transfer window backward toward word 0 (LSB-to-MSB
-//! within each 32-bit word), so Pod 1's output bits are clocked last and sit latched in
-//! Pod 1's output register when the next slow Load pulse fires. Portfolio OS maintains a
-//! parallel XOR flip-bit buffer to alternate fields (e.g. stereoscopic 3D glasses).
+//! MADAM reads words in ascending address order and shifts each 32-bit word out MSB-first
+//! (bit 31 first, bit 0 last). Portfolio OS therefore packs Pod 1 starting at bit 0 of the
+//! FINAL active word and fills upward toward bit 31, then backward toward word 0, so Pod 1's
+//! output bits are shifted LAST onto PBDO and sit latched in Pod 1's output register when
+//! the next slow Load pulse fires. Portfolio OS maintains a parallel XOR flip-bit buffer to
+//! alternate fields (e.g. stereoscopic 3D glasses).
 //! ```
 //!
 //! ## 4. PBUS device ID classes and framing rules
@@ -309,78 +321,225 @@
 //!    genders; retail consoles carry a female DE-9 socket matching page 1-4. On the FZ-1
 //!    mainboard (`CN540`), `PBDIN` is pulled up to `+5 V` through `R555` (150 kohm) so an
 //!    unterminated tail shifts `1` bits (`0xFF` bytes) into MADAM (`official` \[7]).
-//! 2. **Clock-framed load pulse (no dedicated CS pin):** PBUS uses three digital lines
-//!    (`PBCLK`, `PBDO`, `PBDI`) without a separate chip-select wire. Before shifting a
-//!    frame, MADAM holds `PBCLK` high for a slow interval (~1000 us on FZ-1). Inside each
-//!    controller, an open-drain inverter and RC network integrate the long high pulse to
-//!    assert `Load`, which simultaneously latches live switch inputs into the pod's output
-//!    shift register and commits the previously shifted outgoing control bits (such as the
-//!    2-bit headphone audio switch). During fast shifting (~12.7 us period on FZ-1), the
-//!    high phase is too short to charge the RC capacitor so `Load` stays deasserted
-//!    (`official` \[3] pp. 3-6..3-7).
-//! 3. **Shift edges and bit order:** In shipping hardware (FZ-1 `KYO` pad gate array and
-//!    Portfolio OS), data out of a pod (`PBDI` toward console and `XPBDO` downstream)
-//!    updates on the **falling edge** of `PBCLK`, and data into a pod (`PBDO` and `XPBDI`)
-//!    is sampled on the **rising edge** (`official` \[3] pp. 3-6..3-7). Bytes arrive
-//!    **MSB-first** with **active-high** button polarity (`1` = pressed) (`consensus`
-//!    \[1]\[2]\[5]\[6]).
+//! 2. **Clock-framed load pulse and official 8 bits/scanline serial rate:** PBUS uses three
+//!    digital lines (`PBCLK`, `PBDO`, `PBDI`) without a separate chip-select wire. Per the
+//!    official Opera Hardware Specification (`official` \[9] §3.19 pp. 96–98, Errata DMA #2
+//!    p. 120):
+//!    - **Slow `VBlank` framing (`Load`) pulse:** `PBCLK` is generated from video timing
+//!      (`VICK`) and held **high for 8 scan lines** (lines 4–11: `508.4 us` NTSC, `512.0 us`
+//!      PAL) and **low for 8 scan lines** (lines 12–19: `508.4 us` NTSC, `512.0 us` PAL),
+//!      forming a **16-scanline slow-clock period** (`1,016.9 us` NTSC / `1,024.0 us` PAL,
+//!      matching the FZ-1 Technical Guide's `~1000 us` slow-clock figure \[3] p. 3-6). Inside
+//!      each controller, an open-drain inverter and RC network integrate the long high phase
+//!      so `Load` asserts to latch live switch inputs into the pod's output shift register
+//!      and commit the previously shifted outgoing bits (such as the 2-bit headphone switch);
+//!      the specification places the `Load` latch edge at the falling edge of the 8-line high
+//!      pulse (start of scan line 12), with Beat 0 beginning on scan line 19.
+//!    - **Fast serial shift rate (8 bits per horizontal scan line):** During data transfer,
+//!      `PBCLK` runs at **8 clock periods per horizontal scan line** (`1/8` scanline =
+//!      **`7.944 us/bit`** / `125.87 kHz` NTSC; **`8.000 us/bit`** / `125.00 kHz` PAL),
+//!      yielding **4 scan lines per 32-bit word** (`254.2 us` NTSC / `256.0 us` PAL), a
+//!      246-line field capacity of `1,968` bits (`60` 32-bit words = `1,920` bits = `240`
+//!      scan lines), and **4 scan lines** for the final 32-bit word that shifts out after
+//!      `INT1_PLYINT`. During fast shifting, the ~4 us high half-cycle is too short to charge
+//!      the RC capacitor, so `Load` stays deasserted. `MSYSBits` bit 12 (`PBTEST`,
+//!      `0x0330_0004`) selects an undocumented high-speed PBUS test mode on Red/Green silicon
+//!      and remains `0` in retail software (`official` \[10] pp. 9–10).
+//!    - **Reconciliation of the Panasonic FZ-1 Technical Guide's `~12.7 us` figure:** The
+//!      FZ-1 Technical Guide (§3-2, p. 3-6 \[3]) prints *"Fast clock rate is about 12.7 us
+//!      and slow clock rate is about 1000 us"*. While `~1000 us` matches the 16-scanline
+//!      slow-clock window (`1,017 us`), **`12.7 us/bit` cannot be the shipping bit period**:
+//!      a full 200-byte (`PBUS_LEN = 0xC4`, 50-word, 1,600-bit) Portfolio transfer at
+//!      `12.7 us/bit` plus a `1.0 ms` `Load` pulse would require `20.9 ms` just to reach
+//!      Beat 49 (`INT1_PLYINT`) and `21.3 ms` total — exceeding **both** a `16.65–16.68 ms`
+//!      (262-line) NTSC field and a `20.0 ms` (312-line) PAL field. That rate prevents
+//!      Portfolio's 200-byte startup/debounce transfers (and permanent 200-byte frames on
+//!      `DiscOS < 1.3`) from ever reaching `PBUS_LEN = 0xFFFF_FFFC` or raising `INT1_PLYINT`.
+//!      The `12.7 us` figure is therefore treated as a manual erratum (numerically `1/5` NTSC
+//!      scanline `12.71 us`, or a period/frequency mix-up with the `~126 kHz` bit clock), and
+//!      the official Opera specification's **8 bits/scanline (~8 us/bit)** rate governs
+//!      emulation pending a real-console logic-analyzer capture (`U-1070`).
+//! 3. **Shift edges and bit order (both directions MSB-first):** In shipping hardware (FZ-1
+//!    `KYO` pad gate array, Opera MADAM, and Portfolio OS), data out of a pod (`PBDI` toward
+//!    console and `XPBDO` downstream) updates on the **falling edge** of `PBCLK`, and data
+//!    into a pod (`PBDO` and `XPBDI`) is sampled on the **rising edge** (`official` \[3]
+//!    pp. 3-6..3-7). Both incoming (`PBDI`) and outgoing (`PBDO`) 32-bit words shift
+//!    **MSB-first (bit 31 first, bit 0 last)** (`official` \[9] §3.19 p. 97; `official
+//!    (vendor source)` \[5] `EventBroker.c:1249-1282`), with **active-high** button polarity
+//!    (`1` = pressed) (`consensus` \[1]\[2]\[5]\[6]).
 //! 4. **Patent WO 94/10636 A1 vs shipping silicon divergence:** The 1992 patent \[4]
 //!    described an early prototype protocol with 2 clock cycles per scanline (448 bits/field
 //!    across 224 active lines after a 16-line sync window), LSB-first shifting, 8-bit
 //!    active-low joysticks, and all-zero end-of-chain termination. Shipping MADAM +
-//!    Portfolio OS hardware differs in every one of those details: fast ~12.7 us clock,
-//!    MSB-first bytes, active-high buttons, 16-bit base pads (`0x80`), and `0xFF` pull-up
-//!    termination (`official` \[3]\[4], `official (vendor source)` \[5]). Emulation MUST
-//!    follow shipping hardware, never the 1992 patent's bit layout.
+//!    Portfolio OS hardware differs in every one of those details: fast 8 bits/scanline
+//!    (~8 us) clock, MSB-first 32-bit words and bytes, active-high buttons, 16-bit base pads
+//!    (`0x80`), and `0xFF` pull-up termination (`official` \[3]\[4]\[9], `official (vendor
+//!    source)` \[5]). Emulation MUST follow shipping hardware, never the 1992 patent's bit
+//!    layout.
 //!
-//! ## 2. MADAM PBUS DMA mechanics, sludge word, and polling cadence
+//! ## 2. MADAM PBUS DMA mechanics, sludge word, timing contract, and polling cadence
 //!
 //! 1. **Single shared 32-bit shift register and leading sludge word:** MADAM implements
-//!    PBUS with one bidirectional 32-bit shift register serviced by DMA channel 8
-//!    (`0x0330_0570..0x0330_057F`). Each word service writes the shift register to
-//!    `PBUS_DST` (`0x0330_0570`) and reloads it from `PBUS_SRC` (`0x0330_0578`). Because
-//!    the first service unloads stale register contents before 32 serial bits have arrived
-//!    from `PBDI`, the first 32-bit word written to `PBUS_DST` is always garbage
-//!    ("sludge"), and Portfolio OS sets `PBUS_LEN = cpDMASize - 4` and begins parsing Pod 1
-//!    at byte offset `+4` of the receive buffer (`official (vendor source)` \[5]
-//!    `ControlPort.c:170-177`, `EventBroker.c:1609,1630`; `consensus` \[1]\[2]\[5]).
-//! 2. **`VBlank` setup and completion interrupt:** Portfolio OS's `ControlPort` driver hooks
-//!    `VBlank` (`INT_V1`), aborts setup if `(VCNT & 0xFF) > 20` (too late in blanking),
-//!    writes `PBUS_DST`, `PBUS_SRC`, `PBUS_LEN`, and sets `MCTL` bit 15 (`PLAYXEN`). When
-//!    `PBUS_LEN` decrements past zero (sign bit set, sentinel `0xFFFF_FFFC`), MADAM clears
-//!    `PLAYXEN` and asserts CLIO `INT1` bit 0 (`INT1_PLYINT`). Titles built against
-//!    Portfolio OS < 1.3 (e.g. *Who Shot Johnny Rock*) consume the receive buffer on the
-//!    *following* `VBlank` rather than immediately on `INT1_PLYINT` (`official (vendor
-//!    source)` \[5] `ControlPort.c:195-210,367-395`).
-//! 3. **Short frames and debounce:** Portfolio OS allocates a **200-byte** (50-word)
-//!    Control Port DMA buffer. Once the bus is stable and every online pod sets
-//!    `POD_ShortFramesOK`, Event Broker dynamically shrinks `cpDMASize` to
-//!    `align4(max(inBytes, outBytes) + 12) + 4` (minimum > 8, maximum 200) to reduce
-//!    polling latency; any bus change, login/logout (10-frame debounce), or pod veto
-//!    reverts to the full 200-byte transfer (`official (vendor source)` \[5]
-//!    `EventBroker.c:2100-2120`).
-//! 4. **Outgoing command stream and field flip-bits:** Outgoing bits are packed from the
-//!    high end of the active DMA window backward toward offset 0 so that Pod 1's bits are
-//!    shifted last and remain in Pod 1's register when `Load` pulses. Portfolio OS also
-//!    XORs the outgoing buffer with a flip-bit mask on every field (tracking `VCNT` bit 11)
-//!    so stereoscopic 3D glasses alternate eyes even if Event Broker slips a field
-//!    (`official (vendor source)` \[5] `ControlPort.c:250-290`, `EventBroker.c:1255-1285,
-//!    2124-2156`).
-//! 5. **Reference divergences (contract follows Opera \[1] for baseline, with outgoing
-//!    buffer support recommended for completeness; see U-1070):**
-//!    - **Opera \[1]** (`opera_madam.c:1431-1487`) completes the entire PBUS DMA
+//!    PBUS with one non-double-buffered bidirectional 32-bit shift register serviced by DMA
+//!    channel 8 (`0x0330_0570..0x0330_057F`, 1-word read+write burst, no reload/looping;
+//!    `0x057C` is the DRAM refresh slot). Each word service writes the shift register to
+//!    `PBUS_DST` (`0x0330_0570`), reloads it from `PBUS_SRC` (`0x0330_0578`), advances both
+//!    word-aligned pointers by `+4`, and decrements `PBUS_LEN` (`0x0330_0574`) by `4`.
+//!    Because Beat 0 unloads stale register contents before 32 serial bits have arrived from
+//!    `PBDI`, the first 32-bit word written to `PBUS_DST` is always garbage ("sludge",
+//!    `0xFFFF_FFFF` baseline), and Portfolio OS sets `PBUS_LEN = cpDMASize - 4` and begins
+//!    parsing Pod 1 at byte offset `+4` of the receive buffer (`official` \[9] §3.18.1 p. 93,
+//!    §3.19 pp. 96–97; `official (vendor source)` \[5] `ControlPort.c:177-187`,
+//!    `EventBroker.c:1609,1630`; `consensus` \[1]\[2]\[5]).
+//! 2. **Portfolio `ControlPort` `VBlank` vs `INT1_PLYINT` sequence (`official (vendor source)` \[5]):**
+//!    - **`ControlPortInit` (`ControlPort.c:385-469`):** Allocates three 200-byte DMA buffers
+//!      (`cpBufSize = cpDMASize = 200`), checks `DiscOsVersion(0) >= DiscOs_1_3` to set
+//!      `processAtDMADone`, registers `ControlPortSetup` on `INT_V1` (redirected by the
+//!      kernel `HLInt` manager to `DEFAULT_HLINT_LINE = 5`, `firq.c:71,262,374-377`),
+//!      registers `ControlPortDone` on `INT_DPLY` (CLIO `INT1` bit 0, `INT1_PLYINT`) when
+//!      `processAtDMADone` is true, calls `EnableControlPort()` once during init, and enables
+//!      `INT_DPLY` (`INT1_EN_SET` bit 0).
+//!    - **`EnableControlPort` (`ControlPort.c:177-187`):** Writes `0x0570` (`PBUS_DST`),
+//!      `0x0578` (`PBUS_SRC`), `0x0574` (`PBUS_LEN = cpDMASize - 4`, i.e. `0xC4` for 200 B),
+//!      and `*MCTL |= PLAYXEN` (bit 15) in that exact order — **without** clearing `PLAYXEN`
+//!      first, relying on hardware completion to have cleared `PLAYXEN` and set `PBUS_LEN =
+//!      0xFFFF_FFFC` during the previous field.
+//!    - **`ControlPortSetup` (`ControlPort.c:196-316`, runs every `VBlank` around line 5–7):**
+//!      Reads `*VCNT` and aborts without touching MADAM if `(VCNT & 0xFF) > 20` (too late for
+//!      the hardware `VBlank` window). On `DiscOS < 1.3` (`!processAtDMADone`, e.g. *Who Shot
+//!      Johnny Rock*), it calls `ControlPortDone()` right here at `VBlank` to deliver the
+//!      previous field's receive buffer. It then drains any queued `CMD_WRITE` requests
+//!      (updating `cpDMASize` from `ioi_CmdOptions >> 16` when `> 8`, `<= 200`, and 4-byte
+//!      aligned), applies field-parity XOR flip-bits when active, and calls
+//!      `EnableControlPort()`.
+//!    - **`ControlPortDone` (`ControlPort.c:319-351`, runs on `INT1_PLYINT` for `DiscOS >= 1.3`
+//!      or at `VBlank` for `< 1.3`):** Never writes MADAM registers; it copies
+//!      `min(iob_Len, cpDMASize)` bytes from `controlPortIn` to the first queued `CMD_READ`
+//!      `IOReq`, stamps `ioi_CmdOptions = *VCNT` and `ioi_Offset = timerdev_VBlankCount`, and
+//!      completes the `IOReq` (`cfirq` clears `INT1[0]` before invoking the handler,
+//!      `firq.c:489-535`).
+//! 3. **Settled Stage 2 serial-timing contract on the 25 MHz grid (`U-1070`, `official` \[9] +
+//!    `official (vendor source)` \[5]):**
+//!    - **Clock constants on the 25 MHz `B` (`dspp`) grid (`40 ns` per tick):**
+//!      - `LOAD_CLOCKS = 12_500` (`500.0 us`, representing the 8-scanline `PBCLK` high `Load`
+//!        pulse — `508.4 us` NTSC / `512.0 us` PAL — after which devices latch inputs and
+//!        commit outgoing commands and fast shifting begins).
+//!      - `BIT_CLOCKS = 200` (`8.000 us/bit` = exact `125.0 kHz`, matching exact `1/8` PAL
+//!        scanline, within `+0.7%` of `1/8` NTSC scanline `198.61` ticks, and matching the
+//!        official `"about 8 us"` period \[9] §3.19 p. 97). Each 32-bit word takes
+//!        `32 * 200 = 6,400` B-ticks (`256.0 us` ≈ `4.03` NTSC / `4.00` PAL scan lines).
+//!    - **Field-budget verification (262-line NTSC field = `16.652 ms`; Portfolio `INT_V1`
+//!      arms around line 5–7 = `0.32–0.44 ms`, worst-case guard line 20 = `1.27 ms`):**
+//!      - **Full 200-byte transfer (`PBUS_LEN = 0xC4`, 50 words: startup, debounce, pod
+//!        change, and permanent `DiscOS < 1.3`):** Beat 0 transfers the leading sludge word;
+//!        Stage 2 starts fast shifting after the `0.500 ms` high `Load` pulse (omitting the
+//!        official 8-line low wait), and 49 word
+//!        shifts (`49 * 0.256 = 12.544 ms`) commits Beat 49 at **`13.044 ms`** (clearing
+//!        `PLAYXEN`, setting `PBUS_LEN = 0xFFFF_FFFC`, closing `frame_open`, and firing CLIO
+//!        `INT1[0]`), followed by the 50th outgoing word shifting on the wire for **`0.256 ms`**
+//!        (~4 scan lines) to wire idle at **`13.300 ms`**. Armed at `VBlank` line 6, `INT1[0]`
+//!        fires near line 211 and the wire idles near line 215 — leaving **~47 scan lines
+//!        (`~2.97 ms`)** of margin before line 262 (and still **~33 scan lines / `~2.1 ms`**
+//!        even at the worst-case line-20 guard).
+//!      - **Spec-maximum 240-byte transfer (`PBUS_LEN = 0xEC`, 60 words):** `INT1[0]` at
+//!        `15.604 ms`, wire idle at `15.860 ms` (`0.381 + 15.860 = 16.241 ms < 16.652 ms`).
+//!      - **1-pad short frame (`cpDMASize = 20`, `PBUS_LEN = 0x10`, 5 words):** `INT1[0]` at
+//!        `1.524 ms`, wire idle at `1.780 ms` (~11.5 ms lower latency than a 200-byte frame).
+//!      - **Portfolio `< 1.3` (*Who Shot Johnny Rock*):** Full 200-byte frames finish ~3 ms
+//!        before the next `VBlank` so `ControlPortSetup()` reads a complete settled buffer.
+//!      - **Light-gun `Load`-based arming:** Armed at `VBlank` line 5–6, `Load` latches around
+//!        line 13–14 (closely matching hardware's start-of-line-12 `Load` edge and well ahead
+//!        of active display lines ~21–22).
+//! 4. **Channel 8 (`0x0570..=0x057C`) descriptor-rewrite and `MCTL[15]` (`PLAYXEN`) contract:**
+//!    - **Alignment and sign preservation:** `0x0570` (`PBUS_DST`), `0x0574` (`PBUS_LEN`),
+//!      and `0x0578` (`PBUS_SRC`) clear bits `[1:0]`; `PBUS_LEN` preserves sign bit 31 so
+//!      exhaustion stores `0xFFFF_FFFC` (`-4`). `0x057C` is independently readable/writable
+//!      for DRAM refresh and is never a PBUS reload slot (`official` \[9] §3.18.1 p. 93,
+//!      \[10] p. 17).
+//!    - **Fresh frame and `Load` edge:** Channel 8 requests DMA while `MCTL[15]` (`PLAYXEN`)
+//!      is `1` and `PBUS_LEN` bit 31 is `0`. When a DMA beat commits with `frame_open == false`,
+//!      MADAM unloads the baseline all-ones sludge word (`0xFFFF_FFFF`), loads `PBUS_SRC` into
+//!      the shifter, sets `frame_open = !complete`, and schedules `Load` (`LOAD_CLOCKS`), after
+//!      which `load_devices()` runs and 32 bits shift at `BIT_CLOCKS`. Subsequent beats while
+//!      `frame_open == true` unload the received word, load the next `PBUS_SRC` word, and shift
+//!      32 bits at `BIT_CLOCKS` **without** another `Load` pulse.
+//!    - **Completion edge:** When a beat commits with `PBUS_LEN == 0`, MADAM writes
+//!      `0xFFFF_FFFC` to `PBUS_LEN`, clears `MCTL[15]` (`PLAYXEN = 0`), sets `frame_open =
+//!      false`, raises CLIO `INT1` bit 0 (`INT1_PLYINT`), and continues shifting the final
+//!      32-bit outgoing word on the wire for `32 * BIT_CLOCKS` (`256 us` ≈ 4 scan lines) while
+//!      discarding the 32 trailing incoming bits (`official` \[9] §3.19 p. 97 step 5, Errata
+//!      DMA #2 p. 120).
+//!    - **Abort / disable:** Clearing `MCTL[15]` (`PLAYXEN = 0`) or writing a negative
+//!      `PBUS_LEN` (bit 31 set) immediately de-asserts the channel-8 request, cancels any
+//!      uncommitted grant, and closes `frame_open = false` so the next re-arm issues a fresh
+//!      `Load` pulse (consistent with MAME \[2] `3do_madam.cpp:489-493`).
+//!    - **Active-transfer rewrite and mid-tail re-arm:** Official Errata DMA #6 (\[9] p. 120)
+//!      prohibits rewriting active DMA descriptors while enabled, and Errata DMA #2 warns that
+//!      starting a new transfer during the 4-scanline trailing shift trashes those final 32
+//!      outgoing bits. If software writes `0x0570`/`0x0574`/`0x0578` while `PLAYXEN == 1` and
+//!      `frame_open == true` (with `PBUS_LEN` nonnegative — e.g. on the first `VBlank` if
+//!      `ControlPortInit` armed mid-field), the updated aligned values apply to subsequent
+//!      beats without forcing a mid-frame `Load`; the transfer completes within the field,
+//!      clears `PLAYXEN`, closes `frame_open`, and the next `VBlank` opens cleanly with a fresh
+//!      `Load`. If software re-arms `PLAYXEN = 1` with `frame_open == false` while the final
+//!      32-bit tail is still shifting, arbitration admits Beat 0 once the wire finishes those
+//!      remaining bits, starting a clean frame with a fresh `Load`. Exact silicon glitch
+//!      outcomes on illegal active rewrites remain under `U-1070`.
+//! 5. **Standard-pad framing, `EventBroker` login/debounce, and short-frame audit (`official
+//!    (vendor source)` \[5]):**
+//!    - **Big-endian wire-to-RAM packing:** Pod 1's 16-bit reply (`0x80 0x00` neutral;
+//!      `0x81 0xFC` with A/B/C/P/X/RT/LT held) shifts MSB-first and lands at `PBUS_DST + 4..5`
+//!      (Word 1 = `0x8000_FFFF` neutral, `0x81FC_FFFF` held, with `0xFF` pull-up fill).
+//!      `ControlPadDriver.c:142-145` unpacks `(((uint32)base[0] << 8) + base[1]) << 19`,
+//!      aligning `Down`..`LeftShift` to `event.h:183-193` (`0x8000_0000`..`0x0020_0000`).
+//!    - **Startup, 10-frame debounce, and short-frame lifecycle (`EventBroker.c:243,490,667,
+//!      725-755,1596-1603,1780-1836,1908-1909,2090-2120`, `poddriver.h:39`,
+//!      `ControlPadDriver.c:122-129`):** After `EventBroker` opens `ControlPort` unit 0
+//!      (`200` B = `50 * 4` B), it discards the first `bufferHoldoff = 5` completed reads,
+//!      detects Pod 1 on the next read (`POD_LoggingIn`, timer = `POD_LoginLogoutDelay = 10`),
+//!      requires **10 consecutive matching completed frames** (`POD_LoggingIn` ->
+//!      `POD_LoadDriver`), then loads `ControlPadDriver` (`POD_Online`, `PD_InitPod` sets
+//!      `AUDIO_Channels_Stereo = 0b11`, `POD_ShortFramesOK`, `pod_Blipvert = TRUE`, dispatches
+//!      `ControlPortChange` and initial pad events, and queues an outgoing `CMD_WRITE`). On the
+//!      next stable field (when `DiscOS >= 1.3`, i.e. `compatNoShortTransfers == 0`), Event
+//!      Broker shrinks `wantBufferSize` to `align4(max(inBytes, outBytes) + 12) + 4`
+//!      (`20` bytes / 5 words / `PBUS_LEN = 0x10` for 1 standard pad) and sends it via
+//!      `CMD_WRITE` (`ioi_CmdOptions >> 16`) for the following `VBlank`. Any bus change, logout
+//!      (`> 10` frames), or pod veto reverts to 200 bytes (`0xC4`).
+//!    - **No extra post-login hardware requirements:** `ControlPort.c`, `EventBroker.c`, and
+//!      `ControlPadDriver.c` require no other MADAM/CLIO/PBUS register side effects after pod
+//!      login beyond per-field DMA completion, CLIO `INT1[0]` -> `INT0[31]` dispatch,
+//!      `VCNT & 0xFF <= 20` at `INT_V1`, and big-endian MSB-first word framing.
+//! 6. **Outgoing command stream, MSB-first shift order, and field flip-bits:** Because MADAM
+//!    shifts outgoing 32-bit words **MSB-first (bit 31 first, bit 0 last)** (`official` \[9]
+//!    §3.19 p. 97), Portfolio's `PackControlBits` (`EventBroker.c:1249-1282,2103-2135`) packs
+//!    Pod 1 starting at bit 0 of the final active 32-bit word (`word[N - 1]`), progressing
+//!    upward toward bit 31 and then backward toward word 0, so Pod 1's bits clock out **last**
+//!    and sit latched in Pod 1 when the next `Load` pulse fires. Portfolio OS also XORs the
+//!    outgoing buffer with a flip-bit mask on every field (tracking `VCNT` bit 11) so
+//!    stereoscopic 3D glasses alternate eyes even if Event Broker slips a field (`official
+//!    (vendor source)` \[5] `ControlPort.c:250-305`). Stage 2 must shift outgoing words
+//!    MSB-first (without bit-reversing each word) so `PackControlBits` output bits land in
+//!    the matching pod positions.
+//! 7. **Reference divergences (settled Stage 2 contract above; hardware confirmation under
+//!    `U-1070`):**
+//!    - **Opera \[1]** (`opera_madam.c:1054-1056,1431-1487`) completes the entire PBUS DMA
 //!      synchronously on the `MCTL` write setting `PLAYXEN`, writes `0xFFFF_FFFF` for the
 //!      sludge word, copies words from its 256-byte staging buffer, fills any excess length
 //!      with `0xFFFF_FFFF`, writes `0xFFFF_FFFC` to `0x0330_0574`, clears `PLAYXEN`, and
-//!      fires `INT1` bit 0. It ignores outgoing data at `0x0330_0578` (incrementing it only
-//!      as a byte counter).
-//!    - **MAME \[2]** (`3do_madam.cpp:477-527`) paces DMA words on a 2-clock MADAM timer
-//!      and clears `PLAYXEN` / raises `INT1` bit 0 when bit 31 of `PBUS_LEN` sets, but
-//!      injects only 3 fixed words (12 bytes) by overwriting `PBUS_SRC + 4..12` and copying
+//!      fires `INT1` bit 0 (still clearing `PLAYXEN` and raising `INT1` bit 0 if `PBUS_LEN`
+//!      was negative). It ignores outgoing data at `0x0330_0578` (incrementing it only as a
+//!      byte counter).
+//!    - **MAME \[2]** (`3do_madam.cpp:405-424,475-540`) arms a 2-clock MADAM word timer on
+//!      `0 -> 1` of `PLAYXEN`, aborts on `1 -> 0`, clears `PLAYXEN` / raises `INT1` bit 0
+//!      when bit 31 of `PBUS_LEN` sets, masks `0x0400..0x05FF` to `0x003F_FFFC`, and injects
+//!      only 3 fixed words (12 bytes) by overwriting `PBUS_SRC + 4..12` and copying
 //!      `PBUS_SRC` to `PBUS_DST`.
-//!    - Neither emulator yet models the real ~1 ms Load + serial bit-shift wall time or
-//!      decodes outgoing commands; `U-1070` tracks exact hardware bit-clock timing because
-//!      1600 bits at 12.7 us/bit (20.3 ms) would exceed a 16.67 ms NTSC field.
+//!    - Neither reference emulator models `Load`/serial wire time or decodes outgoing commands;
+//!      `TopEmu` adopts the official 8 bits/scanline (`BIT_CLOCKS = 200`, `LOAD_CLOCKS =
+//!      12_500`) paced model with MSB-first outgoing shift decoding, while `U-1070` retains
+//!      residual real-silicon verification of `VICK`-locked `PBCLK` phase, the FZ-1 `12.7 us`
+//!      print discrepancy, `PBTEST`, and illegal active-rewrite edge cases.
 //!
 //! ## 3. Eight-pad limit versus mixed-device chains and byte budgets
 //!
@@ -677,9 +836,9 @@
 //!
 //! ## 12. Summary of reference divergences
 //!
-//! | Topic | Opera \[1] (reference) | MAME \[2] | Official / Vendor \[3]\[5] |
+//! | Topic | Opera \[1] (reference) | MAME \[2] | Official / Vendor \[3]\[5]\[9] |
 //! |---|---|---|---|
-//! | PBUS DMA timing | Instant on `MCTL.PLAYXEN` write | 2 MADAM clocks/word timer | ~1 ms Load + serial `PBCLK` (~12.7 us/bit) |
+//! | PBUS DMA timing | Instant on `MCTL.PLAYXEN` write | 2 MADAM clocks/word timer | 8-line (~0.5 ms) Load high + 8-line low (~1 ms window) + 8 bits/scanline (~8 us/bit, 4 lines/word; FZ-1 guide erratum prints ~12.7 us) |
 //! | PBUS outgoing (`0x0578`) | Ignored (used as progress counter) | Overwritten with fake inputs, copied to DST | Active serial output stream (audio, LEDs, glasses, splitter) |
 //! | PBUS buffer cap | 256 B staging | 12 B (3 words) hardcoded stub | 200 B Portfolio buffer (4 B sludge + 196 B stream) |
 //! | Light gun PAL / reload | NTSC constants only; retail reload forces `counter=0` | Approximate offset `4947`; P2 before P1 for ALG | Separate NTSC/PAL SDK constants; `LinePulseCount == 0` no-hit |
@@ -689,7 +848,7 @@
 //!
 //! # Known unknowns
 //!
-//! - U-1070 — PBUS DMA serial timing, `PBCLK` bit period vs 200-byte frame, and outgoing latency.
+//! - U-1070 — PBUS `VICK`-locked `PBCLK` phase, FZ-1 `12.7 us` print discrepancy, `PBTEST`, and illegal active-rewrite edges (Stage 2 contract settled: `LOAD_CLOCKS = 12_500`, `BIT_CLOCKS = 200`, MSB-first outgoing shift).
 //! - U-1071 — PBUS hot-plug mid-shift behavior, pull-up noise, and mixed-chain power limits.
 //! - U-1072 — 3DO Light Gun oscillator rate, `PBCLK` reset edge, luminance threshold, and PAL constants (compare U-0014).
 //! - U-1073 — Analog Flightstick calibration/output bits, Mouse overflow/axis sign, and 6-button/arcade IDs.
@@ -728,8 +887,9 @@
 //! 5. The 3DO Company, *Portfolio OS* period vendor source (archived at
 //!    `trapexit/portfolio_os` commit `bee7b0c8e4287083c73cb5497b658880c9e7af8e`; research
 //!    exposure only, per `docs/process/CLEAN-ROOM.md`):
-//!    `src/app/oper/ControlPort.c:165-415`, `src/input/EventBroker.c:360-410,1250-1290,1575-2160`,
-//!    `src/input/includes/event.h:165-260,690-830`, `src/input/includes/poddriver.h:30-143`,
+//!    `src/app/oper/ControlPort.c:153-469`, `src/kernel/firq.c:71,262-280,370-385,489-535,1270-1375`,
+//!    `src/input/EventBroker.c:225-280,355-425,485-500,640-760,1249-1285,1574-2160`,
+//!    `src/input/includes/event.h:165-260,545-575,690-830`, `src/input/includes/poddriver.h:30-143`,
 //!    `src/input/ControlPadDriver.c:100-266`, `src/input/MouseDriver.c:115-270`,
 //!    `src/input/StickDriver.c:105-275`, `src/input/LightGunRom.c:110-265`,
 //!    `src/input/SplitterDriver.c:80-210`, `src/examples/EventBroker/LightGun/lightgun.c:30-260,480-503`,
@@ -737,7 +897,7 @@
 //!    `src/filesystem/includes/filesystem.h:220-265`, `src/filesystem/format.c:80-185`,
 //!    `src/filesystem/LinkedMemFileSystem.c:1-350`,
 //!    `src/examples/Fonts/Kanji_FontViewer/ktextbox.h:16-100`, `ktextbox.c:90-175,1335-1385`,
-//!    `src/includes/madam.h:110-130,285-300,590-645`, `src/kernel/includes/clio.h:95-125,215-225,310-395`,
+//!    `src/includes/madam.h:95-130,230-300,590-670`, `src/kernel/includes/clio.h:95-125,215-225,310-395`,
 //!    `src/drivers/fmv/Woody.h:37-185`, `Woody.c:55-285`, `Hollywood.h:1-18`,
 //!    `CL450.h:50-140`, `FMVDriver.c:185-355`, `FMVVideoDriver.c:150-220,490-670`,
 //!    `FMVAudioDriver.c:300-315,635-660,885-900`, `src/dipir/fmvdev.c:20-145`,
@@ -753,3 +913,12 @@
 //! 8. `TopEmu` Mega Drive light-gun ledger entry
 //!    `docs/unknowns/U-0014-md-light-gun-latch-timing.md`, Epic #422, and sibling issues
 //!    #427, #433, #448, #796, #895, #903.
+//! 9. The 3DO Company, [Opera Hardware Specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf)
+//!    (1993-08-18, scan with 1993-11-16 footer): §3.2.7 (p. 37), §3.18.1 (p. 93),
+//!    §3.19 Control Port (pp. 96–102: 8 bits/scanline serial clock, lines 4–11 high /
+//!    12–19 low `Load` framing, Beat 0 sludge word, MSB-first outgoing shift order, 4
+//!    scan lines per 32-bit word), and Appendix Errata DMA #2 & #6 (p. 120).
+//! 10. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf)
+//!     (1993-10-20, scan with 1993-11-16 footer): `MSYSBits` bit 12 `PBTEST` and `MCTL`
+//!     bit 15 `PLAYXEN` (pp. 8–10), DMA stack `0x0570..0x057C` (p. 17), CLIO `INT1` bit 0
+//!     `PLYINT` (p. 25), and §4.0 DMA-only hardware registers (p. 37).
