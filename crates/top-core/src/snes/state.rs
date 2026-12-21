@@ -33,7 +33,7 @@ use super::{
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
         sgb::{
-            SgbBootError, SgbCartridge, SgbComposition, SgbScalars, admit_bios as admit_sgb_bios,
+            SgbBootError, SgbCartridge, SgbComposition, admit_bios as admit_sgb_bios,
             admit_stock_bios as admit_sgb_stock_bios,
         },
         st018::{St018, St018FirmwareError, St018Scalars},

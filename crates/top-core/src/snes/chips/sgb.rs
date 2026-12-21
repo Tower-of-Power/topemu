@@ -585,7 +585,7 @@ use top_cart::snes::{
     verify_sgb_bios_with_hasher, verify_stock_sgb_bios_with_hasher,
 };
 use top_gb_apu::PsgStems;
-use top_state::{MemBlock, MemClass, MemId, StateError, Stateful, pod_struct};
+use top_state::{MemBlock, MemClass, MemId, StateError, pod_struct};
 use top_time::{DomainId, Time};
 
 use crate::{

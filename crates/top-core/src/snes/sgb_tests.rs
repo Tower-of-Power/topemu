@@ -358,7 +358,7 @@ fn fixture1_rom_mirrors_icd2_open_bus_and_admission() {
     snes1.lda_long(0x07_8000);
     snes1.sta_abs(0x0100); // expect 7
     snes1.lda_long(0x08_8000);
-    snes1.sta_abs(0x0101); // expect 0 (wraps at 256 KiB)
+    snes1.sta_abs(0x0101); // expect 0xAF (wraps at 256 KiB to bank 0 offset 0: LDA long)
     snes1.lda_long(0xff_0000);
     snes1.sta_abs(0x0102); // expect 7 (lower mirror of bank 7)
     snes1.lda_long(0x80_fffc);
@@ -390,7 +390,7 @@ fn fixture1_rom_mirrors_icd2_open_bus_and_admission() {
     run_to(&mut sys1, Time::snes_master(50_000));
     let wram1 = sys1.snes_memory(Memory::Wram);
     assert_eq!(wram1[0x0100], 7);
-    assert_eq!(wram1[0x0101], 0);
+    assert_eq!(wram1[0x0101], 0xaf);
     assert_eq!(wram1[0x0102], 7);
     assert_eq!(wram1[0x0103], 0x00);
     assert_eq!(wram1[0x0104], 0x80);
@@ -414,7 +414,7 @@ fn fixture1_rom_mirrors_icd2_open_bus_and_admission() {
         Some(SnesLogicalTarget::DevicePort)
     );
 
-    // 1c. SGB2 (512 KiB) mirrors: $0F:8000 -> 15, $10:8000 -> 0, $FF:0000 -> 15.
+    // 1c. SGB2 (512 KiB) mirrors: $0F:8000 -> 15, $10:8000 -> 0xAF (wraps to bank 0 offset 0: LDA long), $FF:0000 -> 15.
     let mut snes2 = Asm65816::new();
     snes2.lda_long(0x0f_8000);
     snes2.sta_abs(0x0100);
@@ -434,7 +434,7 @@ fn fixture1_rom_mirrors_icd2_open_bus_and_admission() {
     run_to(&mut sys2, Time::snes_master(5_000));
     let wram2 = sys2.snes_memory(Memory::Wram);
     assert_eq!(wram2[0x0100], 15);
-    assert_eq!(wram2[0x0101], 0);
+    assert_eq!(wram2[0x0101], 0xaf);
     assert_eq!(wram2[0x0102], 15);
 
     // 1d. Admission rejections: missing, wrong role, wrong digest with valid size, bare mapper, test stub on stock.

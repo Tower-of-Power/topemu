@@ -2481,27 +2481,6 @@ const XBAND_NEC_SPACES: &[(AddressSpace, &str)] = &[
     (XBAND_SRAM, "XBAND SRAM"),
 ];
 
-const SGB_SPACES: &[(AddressSpace, &str)] = &[
-    (LOGICAL, "S-CPU"),
-    (WRAM, "WRAM"),
-    (SRAM, "SRAM"),
-    (ROM, "ROM"),
-    (ARAM, "ARAM (physical)"),
-    (SMP_LOGICAL, "SPC700 (logical)"),
-    (DSP, "S-DSP registers"),
-    (VRAM, "VRAM"),
-    (CGRAM, "CGRAM"),
-    (OAM, "OAM"),
-    (PPU_PORTS, "PPU last write strobes"),
-    (SGB_LOGICAL, "SGB SM83 (logical)"),
-    (SGB_ROM, "SGB GB ROM"),
-    (SGB_WRAM, "SGB GB WRAM"),
-    (SGB_HRAM, "SGB GB HRAM"),
-    (SGB_VRAM, "SGB GB VRAM"),
-    (SGB_OAM, "SGB GB OAM"),
-    (SGB_CART_RAM, "SGB GB Cart RAM"),
-];
-
 impl Probe for SnesDebugSession {
     fn snes_events_tracking(&self) -> Option<bool> {
         Some(self.events.is_some())
