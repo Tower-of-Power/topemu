@@ -239,6 +239,18 @@ fn audio_sample_subcode_pause_and_reset() {
             subcode: Some(0)
         }
     );
+    let mut restored = CdDrive::power_on();
+    restored.restore(drive.state(), drive.buffer()).unwrap();
+    let mut symbols = Vec::new();
+    for _ in 0..3500 {
+        let output = drive.clock(Some(&disc)).unwrap();
+        assert_eq!(restored.clock(Some(&disc)).unwrap(), output);
+        if let Some(symbol) = output.subcode {
+            symbols.push(symbol);
+        }
+    }
+    assert_eq!(symbols, [0x80]);
+    assert_eq!(disc.reads.get(), 1);
     let (q, status) = command(&mut drive, Some(&disc), &[0xdd, 10, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(status, 0);
     assert_eq!(q, [0, 1, 2, 1, 0, 0, 0, 0, 2, 3]);
