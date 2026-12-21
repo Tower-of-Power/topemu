@@ -416,11 +416,11 @@ pub(super) const ARM: ArmConfig = ArmConfig {
     master: Initiator::Arm as u8,
     domain: DomainId::Gba,
 };
-const DMA: [Initiator; 4] = [
-    Initiator::Dma0,
-    Initiator::Dma1,
-    Initiator::Dma2,
-    Initiator::Dma3,
+const DMA: [u8; 4] = [
+    Initiator::Dma0 as u8,
+    Initiator::Dma1 as u8,
+    Initiator::Dma2 as u8,
+    Initiator::Dma3 as u8,
 ];
 const CHANNELS: [DmaChannel; 4] = [
     DmaChannel::Dma0,
@@ -1858,7 +1858,7 @@ impl Machine {
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) {
         let req = arm_cycle_req(
-            DMA[usize::from(ch)] as u8,
+            DMA[usize::from(ch)],
             self.dma.seq,
             if data.is_some() {
                 CycleKind::Write
