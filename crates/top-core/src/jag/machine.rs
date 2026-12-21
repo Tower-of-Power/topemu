@@ -13,6 +13,7 @@ use top_time::{ClockDef, DomainId, Ratio, Time};
 
 use super::{
     JagTimebase, Profile,
+    av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
     device::{Device, Signals},
@@ -91,6 +92,7 @@ pub struct JagMachine {
     pub(super) board: Board,
     pub(super) bus: Arbiter,
     pub(super) cpu: M68000,
+    pub(super) av: AvCapture,
 }
 
 #[derive(Debug)]
@@ -286,6 +288,7 @@ impl Composition for Jag {
     }
 
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
+        machine.av.begin_pass();
         let mut cursor = from;
         while let Some(at) = machine.next(cursor, run.target) {
             machine.step(at, run);
@@ -320,6 +323,7 @@ impl System<Jag> {
                 params,
                 board: Board::new(firmware, cartridge),
                 bus: Arbiter::new(grid.system_period().get()),
+                av: AvCapture::default(),
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
             },
             instance,
