@@ -565,7 +565,7 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a CORE1 fixture from a normalized synthetic HuCard image.
+    /// Build a single-VDC PC Engine from a normalized linear HuCard image.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
@@ -576,8 +576,30 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
+        Self::new_pce_video(profile, rom, instance, true)
+    }
+
+    /// Build the original CORE1 fixture with a blank raster and silent mixer.
+    ///
+    /// # Errors
+    /// Rejects an image that cannot populate the selected linear aperture
+    /// or an invalid machine state layout.
+    pub fn new_pce_core1(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_video(profile, rom, instance, false)
+    }
+
+    fn new_pce_video(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+        single_video: bool,
+    ) -> Result<Self, PceError> {
         let card = SlotCard::linear(rom, profile.linear).ok_or(PceError::RomSize)?;
-        let params = Parameters::new(profile, card.bytes());
+        let params = Parameters::new(profile, card.bytes(), single_video);
         let fingerprint = params.machine_identity();
         let sys = Machine {
             params,
@@ -589,7 +611,11 @@ impl System<Pce> {
                 card,
                 input: Input::Pad(PadState::default()),
                 expansion: Expansion::Absent,
-                video: Video::Blank(Raster::default()),
+                video: if single_video {
+                    Video::single()
+                } else {
+                    Video::Blank(Raster::default())
+                },
                 sound: Sound::Silent(MixState::default()),
             },
         };

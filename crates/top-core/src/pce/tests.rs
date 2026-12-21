@@ -38,7 +38,7 @@ fn fixture() -> [u8; 8192] {
 }
 
 fn machine(profile: PceProfile) -> System<Pce> {
-    System::new_pce(profile, &fixture(), NonZeroU64::MIN).unwrap()
+    System::new_pce_core1(profile, &fixture(), NonZeroU64::MIN).unwrap()
 }
 
 fn seeded() -> System<Pce> {
@@ -334,7 +334,7 @@ fn tool0_mailbox_split_and_restored_digest() {
     ];
     rom[..code.len()].copy_from_slice(&code);
     rom[0x1ff6..].copy_from_slice(&[0x1c, 0xe0, 0x1c, 0xe0, 0x1c, 0xe0, 0x1c, 0xe0, 0x05, 0xe0]);
-    let create = || System::new_pce(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let create = || System::new_pce_core1(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
     // The oracle publishes the leading byte at master 1152, with no reset
     // cycle charge. The CPU's last write edge belongs to the retained prefix.
     let end = Time::pce(1152 * Grid::MASTER + 1);
@@ -400,7 +400,7 @@ fn pce_timer_irq_mask_and_acknowledgement_are_cpu_owned() {
     let mut rom = [0xff; 8192];
     rom[..asm.len()].copy_from_slice(&asm);
     rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
-    let mut sys = System::new_pce(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut sys = System::new_pce_core1(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
     assert_eq!(
         sys.run_pce(&mut Play, END, &mut ()),
         RunOutcome::Reached(END)

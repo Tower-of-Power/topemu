@@ -19,6 +19,10 @@ pub enum PceSpace {
     Input = 7,
     Interrupt = 8,
     Expansion = 9,
+    Vram = 10,
+    Satb = 11,
+    Palette = 12,
+    VdcRegisters = 13,
 }
 
 #[derive(Clone, Copy)]

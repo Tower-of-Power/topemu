@@ -310,11 +310,49 @@ wire_fields!(Scalar {
     render: Render,
 });
 
+/// Owner of a transfer on the local video memory bus.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum BusOwner {
+    /// Pattern or attribute fetch for the display pipeline.
+    #[default]
+    Display,
+    /// CPU data-port transaction.
+    Cpu,
+    /// VRAM-to-VRAM DMA.
+    VramDma,
+    /// VRAM-to-SATB DMA.
+    SatbDma,
+}
+
+/// One completed local bus transfer in hardware order.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BusTransfer {
+    /// Circuit that initiated the transfer.
+    pub owner: BusOwner,
+    /// Word index in the addressed memory.
+    pub address: u16,
+    /// Word on the bus.
+    pub word: u16,
+    /// True on a write strobe.
+    pub write: bool,
+    /// True for the on-chip SATB destination.
+    pub satb: bool,
+    /// False for an unpopulated VRAM address.
+    pub populated: bool,
+}
+
+// A search step can finish 16 four-plane cells, one BG fetch and two
+// DMA beats on one edge. Leave room for the CPU transaction as well.
+const EDGE_TRANSFERS: usize = 72;
+
 /// An independent `HuC6270` with word-addressed VRAM and on-chip SATB.
 pub struct Vdc {
     s: Scalar,
     vram: Box<[u16]>,
     satb: [u16; SATB_WORDS],
+    transfers: [BusTransfer; EDGE_TRANSFERS],
+    transfer_count: usize,
+    observe_reads: bool,
 }
 
 impl Scalar {
@@ -355,12 +393,16 @@ impl Vdc {
             s: Scalar::new(geometry as u8),
             vram: vec![0; geometry.words()].into_boxed_slice(),
             satb: [0; SATB_WORDS],
+            transfers: [BusTransfer::default(); EDGE_TRANSFERS],
+            transfer_count: 0,
+            observe_reads: false,
         }
     }
 
     /// Reset the scalar state. The board owns memory initialization policy.
     pub fn reset(&mut self) {
         self.s = Scalar::new(self.s.geometry);
+        self.transfer_count = 0;
     }
 
     /// Poll the chip's level IRQ independently of the current enable bits.
@@ -517,7 +559,7 @@ impl Vdc {
     /// # Errors
     /// Returns an error for malformed state or a different VRAM population.
     pub fn validate_scalar(&self, input: &[u8]) -> Result<(), StateError> {
-        self.decode_scalar(input).map(drop)
+        Self::decode_scalar(self.s.geometry, input).map(drop)
     }
 
     /// Restore the scalar image, including pending transfers and raster work.
@@ -525,13 +567,56 @@ impl Vdc {
     /// # Errors
     /// Returns an error for malformed state or a different VRAM population.
     pub fn restore_scalar(&mut self, input: &[u8]) -> Result<(), StateError> {
-        self.s = self.decode_scalar(input)?;
+        self.s = Self::decode_scalar(self.s.geometry, input)?;
+        self.transfer_count = 0;
         Ok(())
     }
 
-    fn decode_scalar(&self, input: &[u8]) -> Result<Scalar, StateError> {
+    /// Validate a saved chip and inspect its completed edge and IRQ level.
+    ///
+    /// # Errors
+    /// Rejects incompatible geometry or malformed scalar state.
+    pub fn inspect_scalar(
+        geometry: VramGeometry,
+        input: &[u8],
+    ) -> Result<(Beam, bool), StateError> {
+        let scalar = Self::decode_scalar(geometry as u8, input)?;
+        Ok((scalar.raster.beam(), scalar.status != 0))
+    }
+
+    /// Restore a VRAM or SATB block encoded as little-endian words.
+    ///
+    /// # Errors
+    /// Rejects an unknown block or incorrect byte count.
+    pub fn restore_le_block(&mut self, key: u16, bytes: &[u8]) -> Result<(), StateError> {
+        let words = match key {
+            Self::VRAM_BLOCK => &mut *self.vram,
+            Self::SATB_BLOCK => &mut self.satb,
+            _ => return Err(StateError::Block),
+        };
+        if bytes.len() != 2 * words.len() {
+            return Err(StateError::Length);
+        }
+        for (word, pair) in words.iter_mut().zip(bytes.chunks_exact(2)) {
+            *word = u16::from_le_bytes([pair[0], pair[1]]);
+        }
+        Ok(())
+    }
+
+    /// Observe transfers completed by the most recent clock call.
+    #[must_use]
+    pub fn bus_transfers(&self) -> &[BusTransfer] {
+        &self.transfers[..self.transfer_count]
+    }
+
+    fn record_bus(&mut self, transfer: BusTransfer) {
+        self.transfers[self.transfer_count] = transfer;
+        self.transfer_count += 1;
+    }
+
+    fn decode_scalar(geometry: u8, input: &[u8]) -> Result<Scalar, StateError> {
         let scalar = Scalar::decode(input)?;
-        if scalar.geometry != self.s.geometry {
+        if scalar.geometry != geometry {
             return Err(StateError::Geometry);
         }
         if scalar.selected >= 32
@@ -572,16 +657,40 @@ impl Vdc {
         };
     }
 
-    fn fetch_vram(&mut self, address: u16) -> u16 {
-        if let Some(&word) = self.vram.get(usize::from(address)) {
+    fn fetch_vram(&mut self, address: u16, owner: BusOwner) -> u16 {
+        let memory = self.vram.get(usize::from(address)).copied();
+        if let Some(word) = memory {
             self.s.vram_bus = word;
+        }
+        if self.observe_reads {
+            self.record_bus(BusTransfer {
+                owner,
+                address,
+                word: self.s.vram_bus,
+                write: false,
+                satb: false,
+                populated: memory.is_some(),
+            });
         }
         self.s.vram_bus
     }
 
-    fn store_vram(&mut self, address: u16, value: u16) {
-        if let Some(word) = self.vram.get_mut(usize::from(address)) {
+    fn store_vram(&mut self, address: u16, value: u16, owner: BusOwner) {
+        let populated = if let Some(word) = self.vram.get_mut(usize::from(address)) {
             *word = value;
+            true
+        } else {
+            false
+        };
+        if populated || self.observe_reads {
+            self.record_bus(BusTransfer {
+                owner,
+                address,
+                word: value,
+                write: true,
+                satb: false,
+                populated,
+            });
         }
     }
 
@@ -594,11 +703,11 @@ impl Vdc {
         }
         let step = self.cpu_step();
         if self.s.transfer.cpu_read {
-            self.s.vrr = self.fetch_vram(self.s.regs[MARR]);
+            self.s.vrr = self.fetch_vram(self.s.regs[MARR], BusOwner::Cpu);
             self.s.regs[MARR] = self.s.regs[MARR].wrapping_add(step);
             self.s.transfer.cpu_read = false;
         } else {
-            self.store_vram(self.s.regs[MAWR], self.s.transfer.cpu_word);
+            self.store_vram(self.s.regs[MAWR], self.s.transfer.cpu_word, BusOwner::Cpu);
             self.s.regs[MAWR] = self.s.regs[MAWR].wrapping_add(step);
             self.s.transfer.cpu_write = false;
         }
@@ -616,8 +725,17 @@ impl Vdc {
             while self.s.transfer.sat_running && self.s.transfer.sat_credit >= 4 * d {
                 self.s.transfer.sat_credit -= 4 * d;
                 let offset = self.s.transfer.sat_offset;
-                self.satb[usize::from(offset)] =
-                    self.fetch_vram(self.s.regs[DVSSR].wrapping_add(offset));
+                let word =
+                    self.fetch_vram(self.s.regs[DVSSR].wrapping_add(offset), BusOwner::SatbDma);
+                self.satb[usize::from(offset)] = word;
+                self.record_bus(BusTransfer {
+                    owner: BusOwner::SatbDma,
+                    address: offset,
+                    word,
+                    write: true,
+                    satb: true,
+                    populated: true,
+                });
                 self.s.transfer.sat_offset += 1;
                 if usize::from(self.s.transfer.sat_offset) == SATB_WORDS {
                     self.s.transfer.sat_running = false;
@@ -633,7 +751,8 @@ impl Vdc {
                 if self.s.transfer.vram_writing {
                     self.dma_write_half();
                 } else {
-                    self.s.transfer.vram_word = self.fetch_vram(self.s.regs[SOUR]);
+                    self.s.transfer.vram_word =
+                        self.fetch_vram(self.s.regs[SOUR], BusOwner::VramDma);
                     self.s.transfer.vram_writing = true;
                 }
             }
@@ -641,7 +760,11 @@ impl Vdc {
     }
 
     fn dma_write_half(&mut self) {
-        self.store_vram(self.s.regs[DESR], self.s.transfer.vram_word);
+        self.store_vram(
+            self.s.regs[DESR],
+            self.s.transfer.vram_word,
+            BusOwner::VramDma,
+        );
         let control = self.s.regs[DCR];
         self.s.regs[SOUR] =
             self.s.regs[SOUR].wrapping_add_signed(if control & 4 == 0 { 1 } else { -1 });

@@ -1613,7 +1613,7 @@ fn atari_5200_baseline_registration() {
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
-    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    let sys = System::new_pce_core1(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
@@ -1636,6 +1636,34 @@ fn pce_core1_identity() {
         (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
         (*b"PCEB", 1, 0xadd1_2aea_fcf9_8c25),
         (*b"PCVT", 1, 0x968a_694c_5909_0c09),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn pce_single_video_identity() {
+    use top_core::pce::PceProfile;
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xa0, 0xf4, 0xda, 0x32, 0x84, 0x93, 0xc3, 0xf7, 0x15, 0x92, 0xab, 0xb1, 0x77, 0x46,
+            0x96, 0x7a,
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    for expected in [
+        (*b"6260", 1, 0xfa8b_b4d9_a03c_c310),
+        (*b"6270", 1, 0x7677_1159_9a2e_84b2),
+        (*b"PCVT", 2, 0x61c7_a434_9647_908f),
     ] {
         assert!(
             chunks.contains(&expected),

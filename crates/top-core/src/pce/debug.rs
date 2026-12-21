@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Side-effect-free CPU and storage inspection for the PC Engine board.
 
+use alloc::vec::Vec;
+
 use top_bus::pce_observe::StorageByte;
+use top_huc6270::Beam;
 use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Speed, translate};
 use top_state::{Pod, Put};
 
-use super::{Pce, PceSpace, decode::PortRead};
+use super::{Pce, PceSpace, decode::PortRead, video};
 use crate::System;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,11 +192,12 @@ impl System<Pce> {
         }
     }
 
-    /// The stable core spaces for this installed topology.
+    /// The stable core spaces for this installed topology. The internal
+    /// video memory and register space lengths are in native words.
     #[must_use]
-    pub fn pce_spaces(&self) -> [PceSpaceInfo; 9] {
+    pub fn pce_spaces(&self) -> Vec<PceSpaceInfo> {
         let size = u32::try_from(self.machine.sys.devices.card.bytes().len()).unwrap_or_default();
-        [
+        let mut spaces = Vec::from([
             PceSpaceInfo {
                 id: PceSpace::Logical,
                 name: "CPU logical",
@@ -248,6 +252,172 @@ impl System<Pce> {
                 len: 4,
                 writable: true,
             },
-        ]
+        ]);
+        if let Some(view) = self.pce_video() {
+            spaces.extend([
+                video_space(PceSpace::Vram, "VDC VRAM", view.vram.len()),
+                video_space(PceSpace::Satb, "VDC SATB", view.satb.len()),
+                video_space(PceSpace::Palette, "VCE palette", view.palette.len()),
+                video_space(
+                    PceSpace::VdcRegisters,
+                    "VDC registers",
+                    view.registers.len(),
+                ),
+            ]);
+        }
+        spaces
+    }
+
+    /// Borrow the single VDC viewer data without reading a guest port.
+    #[must_use]
+    pub fn pce_video(&self) -> Option<PceVideoView<'_>> {
+        let chips = self.machine.sys.devices.video.chips()?;
+        let vdc = &chips.vdc;
+        let (field, field_start, field_end) = chips.field();
+        Some(PceVideoView {
+            registers: core::array::from_fn(|i| {
+                vdc.peek_register(i.to_le_bytes()[0]).unwrap_or_default()
+            }),
+            selected: vdc.selected_register(),
+            status: vdc.peek_port(top_huc6270::Port::ControlLow).to_le_bytes()[0],
+            vce_control: chips.vce.control(),
+            palette_address: chips.vce.palette_address(),
+            vram: vdc.block(top_huc6270::Vdc::VRAM_BLOCK)?,
+            satb: vdc.block(top_huc6270::Vdc::SATB_BLOCK)?,
+            palette: chips.vce.block(top_huc6270::vce::Vce::PALETTE_BLOCK)?,
+            raster: PceRasterView {
+                field,
+                field_start,
+                field_end,
+                beam: chips.beam(),
+                frame_lines: chips.vce.frame_lines(),
+                divider: chips.vce.divider(),
+            },
+        })
+    }
+
+    /// Inspect a byte lane at a native video word index. Lane zero is low.
+    #[must_use]
+    pub fn pce_peek_video(&self, space: PceSpace, word: u16, lane: u8) -> Option<PceVideoByte> {
+        let chips = self.machine.sys.devices.video.chips()?;
+        let (value, id) = match space {
+            PceSpace::Vram => (
+                *chips
+                    .vdc
+                    .block(top_huc6270::Vdc::VRAM_BLOCK)?
+                    .get(usize::from(word))?,
+                Some(video::VRAM),
+            ),
+            PceSpace::Satb => (
+                *chips
+                    .vdc
+                    .block(top_huc6270::Vdc::SATB_BLOCK)?
+                    .get(usize::from(word))?,
+                Some(video::SATB),
+            ),
+            PceSpace::Palette => (
+                *chips
+                    .vce
+                    .block(top_huc6270::vce::Vce::PALETTE_BLOCK)?
+                    .get(usize::from(word))?,
+                Some(video::PALETTE),
+            ),
+            PceSpace::VdcRegisters => (chips.vdc.peek_register(u8::try_from(word).ok()?)?, None),
+            _ => return None,
+        };
+        let value = *value.to_le_bytes().get(usize::from(lane))?;
+        let storage = id.map(|id| StorageByte {
+            id,
+            offset: u32::from(word) * 2 + u32::from(lane),
+            lane,
+        });
+        Some(PceVideoByte { value, storage })
+    }
+}
+
+fn video_space(id: PceSpace, name: &'static str, words: usize) -> PceSpaceInfo {
+    PceSpaceInfo {
+        id,
+        name,
+        len: u32::try_from(words).unwrap_or_default(),
+        writable: false,
+    }
+}
+
+/// Native video raster and prediction for a debugger snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PceRasterView {
+    pub field: u64,
+    pub field_start: u64,
+    pub field_end: u64,
+    pub beam: Beam,
+    pub frame_lines: u16,
+    pub divider: u8,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PceVideoByte {
+    pub value: u8,
+    pub storage: Option<StorageByte>,
+}
+
+/// Loaded VDC register state, BAT/pattern memory, SATB and VCE palette.
+pub struct PceVideoView<'a> {
+    pub registers: [u16; 32],
+    pub selected: u8,
+    pub status: u8,
+    pub vce_control: u8,
+    pub palette_address: u16,
+    pub vram: &'a [u16],
+    pub satb: &'a [u16],
+    pub palette: &'a [u16],
+    pub raster: PceRasterView,
+}
+
+impl PceVideoView<'_> {
+    /// Programmed BAT geometry in tiles.
+    #[must_use]
+    pub fn bat_size(&self) -> (u16, u16) {
+        let mwr = self.registers[9];
+        (
+            [32, 64, 128, 128][usize::from((mwr >> 4) & 3)],
+            if mwr & 0x40 == 0 { 32 } else { 64 },
+        )
+    }
+
+    /// BAT tile number and palette in programmed table coordinates.
+    #[must_use]
+    pub fn bat_entry(&self, x: u16, y: u16) -> Option<(u16, u8)> {
+        let (width, height) = self.bat_size();
+        if x >= width || y >= height {
+            return None;
+        }
+        let word = *self.vram.get(usize::from(y * width + x))?;
+        Some((word & 0x0fff, word.to_be_bytes()[0] >> 4))
+    }
+
+    /// Decode one raw four-plane BG tile row into eight color indices.
+    #[must_use]
+    pub fn tile_row(&self, tile: u16, row: u8) -> Option<[u8; 8]> {
+        if row >= 8 {
+            return None;
+        }
+        let offset = usize::from(tile) * 16 + usize::from(row);
+        let [p0, p1] = self.vram.get(offset)?.to_le_bytes();
+        let [p2, p3] = self.vram.get(offset + 8)?.to_le_bytes();
+        Some(core::array::from_fn(|x| {
+            let shift = 7 - x;
+            ((p0 >> shift) & 1)
+                | (((p1 >> shift) & 1) << 1)
+                | (((p2 >> shift) & 1) << 2)
+                | (((p3 >> shift) & 1) << 3)
+        }))
+    }
+
+    /// Native SATB words for one entry in evaluation order.
+    #[must_use]
+    pub fn sprite_entry(&self, index: u8) -> Option<[u16; 4]> {
+        let start = usize::from(index) * 4;
+        self.satb.get(start..start + 4)?.try_into().ok()
     }
 }

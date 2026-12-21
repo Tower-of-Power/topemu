@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board raster lattice and CPU port dispatch (ADR-0033 §§1–4).
 //!
-//! CORE1 retains the cold VCE geometry and drives electrical blank. Later
-//! topologies replace this device arm with the VCE/VDC slot and dot sources.
+//! CORE1 retains the cold VCE geometry. The single-chip topology clocks
+//! the fitted VDC and VCE together on the board master lattice.
 
+mod single;
+
+use alloc::boxed::Box;
 use top_bus::{
     arbitration::DmaChannel,
     av::{FrameSink, PixelCode, SourceId, Span},
 };
-use top_huc6280::Access;
+use top_huc6270::BusTransfer;
+use top_huc6280::{Access, Direction, Target};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
 
 use super::decode::{PortRead, PortWrite};
+use single::Single;
+pub(super) use single::{
+    Clock, PALETTE, SATB, Saved, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
+};
 
 pub(super) const PATH: [u8; 4] = *b"VIDT";
 pub(super) const CHUNK: [u8; 4] = *b"PCVT";
@@ -86,27 +94,59 @@ impl Raster {
 
 pub(super) enum Video {
     Blank(Raster),
+    Single(Box<Single>),
 }
 
 impl Video {
-    pub const fn next_edge(&self) -> u64 {
-        self.save().next_dot
+    pub fn single() -> Self {
+        Self::Single(Box::new(Single::new()))
+    }
+
+    pub fn next_edge(&self) -> u64 {
+        match self {
+            Self::Blank(raster) => raster.next_dot,
+            Self::Single(chips) => chips.next_edge(),
+        }
+    }
+
+    pub fn chips(&self) -> Option<&Single> {
+        match self {
+            Self::Blank(_) => None,
+            Self::Single(chips) => Some(chips),
+        }
+    }
+
+    pub fn chips_mut(&mut self) -> Option<&mut Single> {
+        match self {
+            Self::Blank(_) => None,
+            Self::Single(chips) => Some(chips),
+        }
     }
 
     pub const fn save(&self) -> Raster {
         match self {
             Self::Blank(raster) => *raster,
+            Self::Single(_) => Raster {
+                field: 0,
+                field_start: 0,
+                line_start: 0,
+                line: 0,
+                dot: 0,
+                next_dot: 0,
+            },
         }
     }
 
-    pub fn reset(&mut self, _at: u64) {
+    pub fn reset(&mut self, at: u64) {
         match self {
             Self::Blank(_) => {}
+            Self::Single(chips) => chips.reset(at),
         }
     }
 
-    pub const fn peek(&self, port: Port) -> PortRead {
+    pub fn peek(&self, port: Port) -> PortRead {
         match self {
+            Self::Single(chips) => chips.peek(port),
             Self::Blank(_) => match port {
                 Port::Vdc(0..=3) | Port::St(0 | 2 | 3) | Port::Vce(4) => PortRead::driven(0),
                 Port::Vce(5) => PortRead::driven(0xfe),
@@ -116,44 +156,70 @@ impl Video {
     }
 
     pub fn read(&mut self, port: Port, _at: u64) -> PortRead {
-        self.peek(port)
+        if let Self::Single(chips) = self {
+            chips.read(port)
+        } else {
+            self.peek(port)
+        }
     }
 
-    pub fn write(&mut self, _port: Port, _data: u8, _at: u64) -> PortWrite {
+    pub fn write(&mut self, port: Port, data: u8, _at: u64) -> PortWrite {
         match self {
             Self::Blank(_) => PortWrite::IGNORED,
+            Self::Single(chips) => chips.write(port, data),
         }
     }
 
-    pub const fn irq_level(&self) -> bool {
+    pub fn irq_level(&self) -> bool {
         match self {
             Self::Blank(_) => false,
+            Self::Single(chips) => chips.vdc.irq(),
         }
     }
 
-    pub const fn contends(&self, _access: Access) -> bool {
-        match self {
-            Self::Blank(_) => false,
-        }
+    pub fn contends(&self, access: Access) -> bool {
+        let Self::Single(chips) = self else {
+            return false;
+        };
+        let port = match access.target {
+            Target::Mapped {
+                physical: physical @ 0x1f_e000..=0x1f_e3ff,
+                ..
+            } => physical.to_le_bytes()[0] & 3,
+            Target::VdcPort(port) => port,
+            _ => return false,
+        };
+        let direction = match access.direction {
+            Direction::Read => top_huc6270::Access::Read,
+            Direction::Write(_) => top_huc6270::Access::Write,
+        };
+        !chips.ready(port, direction)
+    }
+
+    pub fn transfers(&self) -> &[BusTransfer] {
+        self.chips().map_or(&[], Single::transfers)
     }
 
     pub const fn dma_edge(&self, _channel: DmaChannel<Channel>) -> Option<u64> {
-        match self {
-            Self::Blank(_) => None,
-        }
+        // Both DMA engines service the chip's own master-clock lattice.
+        None
     }
 
-    pub fn service_slot(&mut self, _channel: DmaChannel<Channel>, _at: u64) {
-        match self {
-            Self::Blank(_) => {}
-        }
-    }
+    pub fn service_slot(&mut self, _channel: DmaChannel<Channel>, _at: u64) {}
 
-    pub fn service_raster(&mut self, at: u64, sink: &mut dyn FrameSink) -> Option<(u64, u16)> {
-        let Self::Blank(raster) = self;
-        if raster.next_dot != at {
-            return None;
+    pub fn service_raster(
+        &mut self,
+        at: u64,
+        sink: &mut dyn FrameSink,
+        observe: bool,
+    ) -> (Option<(u64, u16)>, u8) {
+        if self.next_edge() != at {
+            return (None, 0);
         }
+        let raster = match self {
+            Self::Blank(raster) => raster,
+            Self::Single(chips) => return chips.edge(at, sink, observe),
+        };
         let line = (raster.dot == 0).then_some((raster.field, raster.line));
         if sink.wants_pixels() {
             sink.span(
@@ -166,6 +232,9 @@ impl Video {
             );
         }
         *raster = Raster::at_cut(at + 1);
-        line
+        (line, 0)
     }
 }
+
+#[cfg(test)]
+mod tests;
