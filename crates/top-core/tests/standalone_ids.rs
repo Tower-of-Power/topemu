@@ -1518,3 +1518,14 @@ fn lynx_standalone_and_link_identity() {
         link.state_hash(&mut l_scratch, &mut l_cache).unwrap()
     );
 }
+
+#[test]
+fn gba_arm7_cpu_identity() {
+    use top_arm::gba::{GbaCpu, GbaState};
+    use top_state::{Stateful, file};
+
+    assert_eq!(
+        (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
+        (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
+    );
+}

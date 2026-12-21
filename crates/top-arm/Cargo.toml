@@ -14,3 +14,7 @@ top-time = { path = "../top-time" }
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "gba_ips"
+harness = false
