@@ -509,6 +509,7 @@ pub(super) fn select(
         Mapper::St018 if upper || (0x40..=0x6f).contains(&(bank & 0x7f)) => {
             (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
         }
+        Mapper::Sgb { .. } if upper || full => (bank & 0x7f) * 0x8000 + (offset & 0x7fff),
         Mapper::LoRom { .. } | Mapper::Obc1 { .. }
             if upper
                 || full

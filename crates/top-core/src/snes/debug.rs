@@ -16,6 +16,7 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
+        sgb::{SgbBootIdentity, SgbScalars, is_icd2_window},
         sufami_turbo::{
             SufamiAddressMap, SufamiBootIdentity, SufamiTarget, SufamiTurboScalars,
             decode_target as decode_sufami_target,
@@ -25,14 +26,19 @@ use super::{
     witness::RasterWrite,
     xband::{XbandAddressMap, XbandBootIdentity, XbandScalars},
 };
-use crate::System;
+use crate::{
+    System,
+    gb::sgb::{SgbClock, SgbStamp},
+};
 use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
 use top_hg51b::Registers as Cx4Registers;
+use top_sm83::Registers as Sm83Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
 use top_sppu::{
     BgLayerView, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView, SNES_PRESENT_WIDTH,
     SpriteEntryView, TilemapEntry, TilemapGeometry, WindowView,
 };
+use top_time::Time;
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
@@ -123,6 +129,9 @@ impl SnesAddressMap {
             });
         }
         if matches!(self.mapper, Mapper::Cx4 { .. }) && cx4_host_window(address) {
+            return Some(SnesLogicalTarget::DevicePort);
+        }
+        if matches!(self.mapper, Mapper::Sgb { .. }) && is_icd2_window(address) {
             return Some(SnesLogicalTarget::DevicePort);
         }
         if let Some(bsx) = self.bsx {
@@ -1550,6 +1559,139 @@ impl System<Snes> {
             .xband
             .as_ref()
             .map_or(0, |xband| xband.keyboard.queued())
+    }
+
+    /// Whether a Super Game Boy / Super Game Boy 2 composition is mounted.
+    #[must_use]
+    pub const fn snes_has_sgb(&self) -> bool {
+        self.machine.sys.sgb.is_some()
+    }
+
+    /// Resolved boot identity of the attached Super Game Boy composition, if present.
+    #[must_use]
+    pub fn snes_sgb_boot_identity(&self) -> Option<SgbBootIdentity> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.identity)
+    }
+
+    /// Side-effect-free snapshot of live SNES SGB scalars (including embedded GB scalars).
+    #[must_use]
+    pub fn snes_sgb_scalars(&self) -> Option<SgbScalars> {
+        let sgb = self.machine.sys.sgb.as_ref()?;
+        let mut scalars = self.machine.sys.state.sgb?;
+        scalars.device = sgb.device.scalars();
+        Some(scalars)
+    }
+
+    /// Active oscillator mapping for the mounted Super Game Boy, if present.
+    #[must_use]
+    pub fn snes_sgb_clock(&self) -> Option<SgbClock> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.clock())
+    }
+
+    /// Exclusive cut of the embedded Game Boy in the GB reference domain (`2^24 Hz`).
+    #[must_use]
+    pub fn snes_sgb_gb_cut(&self) -> Option<Time> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.gb_cut())
+    }
+
+    /// Exact timestamp of the next pending GB reference edge from the current cut.
+    #[must_use]
+    pub fn snes_sgb_next_edge(&self) -> Option<SgbStamp> {
+        let sgb = self.machine.sys.sgb.as_ref()?;
+        let scalars = self.machine.sys.state.sgb.as_ref()?;
+        let ratio_r = self.machine.sys.board.clocks().ratio().0;
+        sgb.device
+            .next_edge_fractional(scalars.cut_rem, scalars.phase_rem, ratio_r)
+    }
+
+    /// Volatile ICD2 4×320-byte active character-row buffer, if present.
+    #[must_use]
+    pub fn snes_sgb_row_buffer(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.row_buffer.bytes())
+    }
+
+    /// Architectural SM83 registers of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_registers(&self) -> Option<Sm83Registers> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_registers())
+    }
+
+    /// Interrupt master enable flag of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_ime(&self) -> Option<bool> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_ime())
+    }
+
+    /// Current 16-bit PC of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_pc(&self) -> Option<u16> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_pc())
+    }
+
+    /// Side-effect-free peek of the embedded Game Boy 16-bit logical bus.
+    #[must_use]
+    pub fn snes_sgb_peek_bus(&self, addr: u16) -> Option<u8> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.peek_bus(addr))
+    }
+
+    /// Child Game Boy cartridge ROM bytes, if present.
+    #[must_use]
+    pub fn snes_sgb_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.rom())
+    }
+
+    /// Child Game Boy WRAM bytes (8 KiB), if present.
+    #[must_use]
+    pub fn snes_sgb_wram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.wram())
+    }
+
+    /// Child Game Boy HRAM bytes (127 bytes), if present.
+    #[must_use]
+    pub fn snes_sgb_hram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.hram())
+    }
+
+    /// Child Game Boy VRAM bytes (8 KiB), if present.
+    #[must_use]
+    pub fn snes_sgb_vram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.vram())
+    }
+
+    /// Child Game Boy OAM bytes (160 bytes), if present.
+    #[must_use]
+    pub fn snes_sgb_oam(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.oam())
+    }
+
+    /// Optional child Game Boy cartridge RAM bytes (durable or volatile), if present.
+    #[must_use]
+    pub fn snes_sgb_cart_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .and_then(|sgb| sgb.device.cart_ram())
     }
 }
 

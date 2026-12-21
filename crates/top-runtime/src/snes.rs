@@ -9,12 +9,18 @@ use top_content::snes::{
     resolve_snes_file,
 };
 pub use top_core::snes::{
-    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, XBAND_JP, XBAND_US_V101,
+    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, SGB1_BIOS_V10, SGB1_BIOS_V11,
+    SGB1_BIOS_V12, SGB2_BIOS_V10, SgbBiosInput, SgbBiosSpec, SgbModel, XBAND_JP, XBAND_US_V101,
     XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
     identify_snes_xband_sha256,
 };
-use top_core::snes::{RtcPersistRecord, cart::Mapper};
-use top_session::{SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesXbandBoot};
+use top_core::{
+    gb::BootSource,
+    snes::{RtcPersistRecord, cart::Mapper},
+};
+use top_session::{
+    SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
+};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]
@@ -237,6 +243,67 @@ pub fn build_snes_xband_session_with_spec(
             peripherals: launch.base.peripherals,
             xband_keyboard_port2: launch.xband_keyboard_port2,
             machine_altering_options: launch.base.machine_altering_options.clone(),
+        },
+    )
+}
+
+/// Build a stock Super Game Boy / Super Game Boy 2 [`SnesSession`] from
+/// verified SNES BIOS and official GB boot ROM inputs.
+///
+/// # Errors
+/// Reports SNES SGB BIOS verification, GB boot/cartridge admission, IPL, or
+/// peripheral setup errors.
+pub fn build_snes_sgb_session(
+    bios: SgbBiosInput<'_>,
+    gb_boot: BootSource,
+    gb_rom: Box<[u8]>,
+    gb_save_ram: Option<&[u8]>,
+    launch: &SnesLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_sgb(SnesSgbBoot {
+        board: launch.board,
+        bios,
+        gb_boot,
+        gb_rom,
+        gb_save_ram,
+        power: launch.power,
+        instance: launch.instance,
+        ipl: launch.ipl,
+        mode: launch.mode,
+        peripherals: launch.peripherals,
+        machine_altering_options: launch.machine_altering_options.clone(),
+    })
+}
+
+/// Build an SGB [`SnesSession`] verified against an explicit SNES BIOS manifest
+/// specification (for synthetic fixtures without retail firmware).
+///
+/// # Errors
+/// See [`build_snes_sgb_session`].
+pub fn build_snes_sgb_session_with_spec(
+    expected: &SgbBiosSpec,
+    stock: bool,
+    bios: SgbBiosInput<'_>,
+    gb_boot: BootSource,
+    gb_rom: Box<[u8]>,
+    gb_save_ram: Option<&[u8]>,
+    launch: &SnesLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_sgb_spec(
+        expected,
+        stock,
+        SnesSgbBoot {
+            board: launch.board,
+            bios,
+            gb_boot,
+            gb_rom,
+            gb_save_ram,
+            power: launch.power,
+            instance: launch.instance,
+            ipl: launch.ipl,
+            mode: launch.mode,
+            peripherals: launch.peripherals,
+            machine_altering_options: launch.machine_altering_options.clone(),
         },
     )
 }

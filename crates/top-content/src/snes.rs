@@ -727,6 +727,7 @@ pub const fn snes_xband_mapper_board_status(mapper: Mapper) -> SnesXbandBoardSta
         Mapper::SharpRtc => SnesXbandBoardStatus::IncompatibleBoard("S-RTC"),
         Mapper::Bsx { .. } => SnesXbandBoardStatus::IncompatibleBoard("BS-X Satellaview"),
         Mapper::SufamiTurbo { .. } => SnesXbandBoardStatus::IncompatibleBoard("Sufami Turbo"),
+        Mapper::Sgb { .. } => SnesXbandBoardStatus::IncompatibleBoard("Super Game Boy"),
     }
 }
 

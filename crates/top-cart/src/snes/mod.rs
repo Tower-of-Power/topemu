@@ -389,6 +389,7 @@ mod cx4;
 mod msu1;
 mod nec;
 mod resolve;
+mod sgb;
 mod st018;
 mod sufami_turbo;
 mod xband;
@@ -438,6 +439,14 @@ pub use resolve::{
     SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
+pub use sgb::{
+    SGB1_BIOS_BYTES, SGB1_BIOS_V10, SGB1_BIOS_V11, SGB1_BIOS_V12, SGB1_V10_ROLE_ID,
+    SGB1_V11_ROLE_ID, SGB1_V12_ROLE_ID, SGB2_BIOS_BYTES, SGB2_BIOS_V10, SGB2_V10_ROLE_ID,
+    STOCK_SGB_BIOSES, SgbBiosError, SgbBiosInput, SgbBiosSpec, SgbModel, VerifiedSgbBios,
+    stock_sgb_bios_spec, verify_sgb_bios_with_hasher, verify_stock_sgb_bios_with_hasher,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use sgb::{verify_sgb_bios, verify_stock_sgb_bios};
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use st018::verify_st018_firmware;
 pub use st018::{
@@ -551,6 +560,10 @@ pub enum Mapper {
         slot_a: bool,
         slot_b: bool,
     },
+    /// Super Game Boy / Super Game Boy 2 (`SGB-N-10`/`SGB-R-10` or `SHVC-SGB2-01`) adapter.
+    Sgb {
+        sgb2: bool,
+    },
 }
 
 impl Mapper {
@@ -562,6 +575,14 @@ impl Mapper {
         }
         if let Self::SufamiTurbo { .. } = self {
             return rom > 0 && rom <= SUFAMI_BIOS_BYTES && rom % 0x8000 == 0 && sram == 0;
+        }
+        if let Self::Sgb { sgb2 } = self {
+            let max_rom = if sgb2 {
+                SGB2_BIOS_BYTES
+            } else {
+                SGB1_BIOS_BYTES
+            };
+            return rom > 0 && rom <= max_rom && rom % 0x8000 == 0 && sram == 0;
         }
         if let Self::SuperFx { revision, battery } = self {
             return rom > 0
@@ -592,7 +613,8 @@ impl Mapper {
             Self::SuperFx { .. }
             | Self::Cx4 { .. }
             | Self::Bsx { .. }
-            | Self::SufamiTurbo { .. } => false,
+            | Self::SufamiTurbo { .. }
+            | Self::Sgb { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
@@ -605,6 +627,7 @@ impl Mapper {
             | Self::Bsx { .. }
             | Self::St018
             | Self::SufamiTurbo { .. }
+            | Self::Sgb { .. }
             | Self::Sdd1
             | Self::Spc7110 { .. }
             | Self::Obc1 { .. } => 0,
@@ -648,6 +671,16 @@ impl Mapper {
                 slot_a: (tag & 1) != 0,
                 slot_b: (tag & 2) != 0,
             }),
+            _ => None,
+        }
+    }
+
+    /// Decode Super Game Boy wiring identifiers (`0x80` SGB1, `0x81` SGB2).
+    #[must_use]
+    pub const fn from_sgb_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x80 => Some(Self::Sgb { sgb2: false }),
+            0x81 => Some(Self::Sgb { sgb2: true }),
             _ => None,
         }
     }
@@ -713,6 +746,8 @@ impl Mapper {
             Self::SufamiTurbo { slot_a, slot_b } => {
                 0x70 + if slot_a { 1 } else { 0 } + if slot_b { 2 } else { 0 }
             }
+            Self::Sgb { sgb2: false } => 0x80,
+            Self::Sgb { sgb2: true } => 0x81,
         }
     }
 }

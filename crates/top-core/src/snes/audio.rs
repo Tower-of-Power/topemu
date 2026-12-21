@@ -42,6 +42,10 @@ impl AudioClock {
         self.width
     }
 
+    pub(super) const fn denominator(self) -> u64 {
+        self.denominator
+    }
+
     pub(super) fn position(self, at: Time) -> u128 {
         let factor = if at.domain == DomainId::SnesApu {
             self.apu

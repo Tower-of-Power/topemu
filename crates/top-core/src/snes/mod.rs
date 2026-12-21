@@ -60,6 +60,8 @@ mod nec_dsp_tests;
 #[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
+mod sgb_tests;
+#[cfg(test)]
 mod st018_tests;
 #[cfg(test)]
 mod st_tests;
@@ -90,6 +92,15 @@ pub use chips::nec_dsp::{
     admit_firmware as snes_nec_admit_firmware, chip_variant as snes_nec_chip_variant,
     clock_ratio as snes_nec_clock_ratio, digest_firmware_pair as snes_nec_digest_firmware_pair,
     instruction_budget as snes_nec_instruction_budget,
+};
+pub use chips::sgb::{
+    ICD2_REVISION, SGB_AUDIO_NOMINAL_SCALE, SGB_GB_CART_RAM_MEM_ID, SGB_GB_HRAM_MEM_ID,
+    SGB_GB_OAM_MEM_ID, SGB_GB_VRAM_MEM_ID, SGB_GB_WRAM_MEM_ID, SGB_ROW_BANK_ACTIVE_BYTES,
+    SGB_ROW_BANK_STRIDE, SGB_ROW_BANKS, SGB_ROW_BUFFER_BYTES, SGB_ROW_BUFFER_MEM_ID, SgbAudioMixer,
+    SgbBootError, SgbBootIdentity, SgbComposition, SgbScalars, admit_bios as snes_sgb_admit_bios,
+    admit_stock_bios as snes_sgb_admit_stock_bios, digest_bios as snes_sgb_digest_bios,
+    gb_audio_level as snes_sgb_audio_level, sgb_clock_for as snes_sgb_clock_for,
+    synthetic_bios as snes_sgb_synthetic_bios,
 };
 pub use chips::sufami_turbo::{
     SUFAMI_SLOT_A_SRAM_MEM_ID, SUFAMI_SLOT_B_SRAM_MEM_ID, SufamiBootError, SufamiBootIdentity,
@@ -146,6 +157,12 @@ pub use top_cart::snes::{
     CANONICAL_ST018_FIRMWARE, ST018_CART_ROM_BYTES, ST018_COMBINED_ROM_BYTES, ST018_DATA_ROM_BYTES,
     ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, St018BoardSpec, St018FirmwareError,
     St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests,
+};
+pub use top_cart::snes::{
+    SGB1_BIOS_BYTES, SGB1_BIOS_V10, SGB1_BIOS_V11, SGB1_BIOS_V12, SGB1_V10_ROLE_ID,
+    SGB1_V11_ROLE_ID, SGB1_V12_ROLE_ID, SGB2_BIOS_BYTES, SGB2_BIOS_V10, SGB2_V10_ROLE_ID,
+    STOCK_SGB_BIOSES, SgbBiosError, SgbBiosInput, SgbBiosSpec, SgbModel, VerifiedSgbBios,
+    stock_sgb_bios_spec,
 };
 pub use top_cart::snes::{
     VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,
