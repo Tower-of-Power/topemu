@@ -185,6 +185,16 @@ fn huc6280_only(root: &Path, check: bool) -> Result<()> {
     }
 }
 
+fn jrisc_digest(root: &Path) -> Result<()> {
+    let chip = root.join("crates/top-jrisc");
+    let actions = locks::parse_actions(&read(&chip.join("actions.txt"))?)?;
+    let mut input = validate::Digest::new();
+    input.frame(&actions.behaviour.rev.to_be_bytes());
+    let digest = locks::behaviour_digest(&chip, Path::new(""), input)?;
+    println!("jrisc behaviour_rev {} {digest}", actions.behaviour.rev);
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = env::args().skip(1).collect();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -206,6 +216,7 @@ fn run() -> Result<()> {
             (true, false, Some(trusted))
         }
         ["--update-locks"] => (false, true, None),
+        ["--jrisc-digest"] => return jrisc_digest(&root),
         ["--list-actions"] | ["--list-actions", "m68000"] => {
             generate(&root, "m68000", "", "", None, true)?;
             return Ok(());
@@ -216,7 +227,7 @@ fn run() -> Result<()> {
         }
         _ => {
             return Err(
-                "usage: tablegen [--check [--base-actions|huc6280] | --update-locks [huc6280] | --list-actions [m68000|z80|tlcs900]]".into(),
+                "usage: tablegen [--check [--base-actions|huc6280] | --update-locks [huc6280] | --jrisc-digest | --list-actions [m68000|z80|tlcs900]]".into(),
             );
         }
     };
