@@ -8,6 +8,44 @@ NES, Famicom and Famicom Disk System support is in development (M-NES).
 
 Owner-verified results: none recorded yet.
 
+## How to report
+
+Search [Tower-of-Power/games](https://github.com/Tower-of-Power/games) by the
+full SHA-1 and catalogue title. Comment on the existing game issue using the
+[test report template](https://github.com/Tower-of-Power/games/blob/main/templates/test-report.md).
+Use the [game entry form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
+if the game is missing. Open one issue per system, game and region, omit
+`(World)` from the title, and list revisions in the issue body.
+
+| System | Issue title | Games label |
+| --- | --- | --- |
+| NES / Famicom | `[NES] Game (Region)` | [`sys:nes`](https://github.com/Tower-of-Power/games/labels/sys%3Anes) |
+| Famicom Disk System | `[FDS] Game (Region)` | [`sys:fds`](https://github.com/Tower-of-Power/games/labels/sys%3Afds) |
+
+Include the edition, CRC32, MD5, SHA-1 and byte size for each dump. Identify
+the bytes hashed, such as a cartridge payload or a headered or headerless
+FDS image or Quick Disk image. Record the TopEmu version and full commit,
+OS, region or timing profile, cartridge mapper and submapper if known, and
+any enabled patches or cheats. For FDS, include the BIOS hash and disk side
+and describe any side swaps. Add the input steps and what you observed in
+video, audio, or saves. Share hashes and metadata only. File emulator bugs
+in the [TopEmu tracker](https://github.com/Tower-of-Power/topemu/issues) and
+link the game report.
+
+### Reporting legend
+
+Use the furthest state supported by evidence for the exact edition and build.
+
+| State | Evidence |
+| --- | --- |
+| `state:untested` | No accepted test evidence for this dump. |
+| `state:nothing` | Boot fails or shows no observable progress. |
+| `state:loads` | Execution begins. |
+| `state:intro` | A title or menu screen or a response to Start was verified. |
+| `state:ingame` | Gameplay was reached. Completion remains unverified or blocked. |
+| `state:playable` | A full playthrough completed with documented problems. |
+| `state:perfect` | A full playthrough completed without known problems in the tested configuration. |
+
 ## Static board census
 
 The census groups local files by the board families in the NES support plan.
