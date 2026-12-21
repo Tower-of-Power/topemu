@@ -121,7 +121,7 @@ impl NesSession {
         self.push_port_event(event.at, kind)
     }
 
-    /// Admit a NES input, including exposed-port attachment and microphone events.
+    /// Admit a NES input, including exposed-port attachment, keyboard contacts, and tape keys.
     ///
     /// # Errors
     /// Refuses past or foreign ticks, invalid inputs and full queues.

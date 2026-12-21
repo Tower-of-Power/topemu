@@ -18,8 +18,8 @@ use top_core::{
     },
     nes::{
         ExpansionAudioRouting, Nes, NesBootMedia, NesConfig, NesConsoleProfile, NesExpansionDevice,
-        NesFaultProbe, NesHostEvent, NesPortDevice, NesPowerOnError, NesVideoMetadata,
-        NromPrgRamPolicy, PowerOnRamPattern, PpuRevision, ZAPPER_APERTURE_HEIGHT,
+        NesFaultProbe, NesHostEvent, NesPortDevice, NesPowerOnError, NesTapeImage,
+        NesVideoMetadata, NromPrgRamPolicy, PowerOnRamPattern, PpuRevision, ZAPPER_APERTURE_HEIGHT,
         ZAPPER_APERTURE_WIDTH, ZapperTrigger,
     },
     profile::{Callbacks, Hooks as _, Stage},
@@ -456,6 +456,8 @@ pub(super) struct RebootSource {
     pub(super) rom_bytes: Box<[u8]>,
     pub(super) explicit_fields: HardwareFields,
     pub(super) patch_digests: Vec<[u8; 32]>,
+    tape: Option<NesTapeImage>,
+    family_basic: bool,
     pub(super) instance: NonZeroU64,
     pub(super) base_profile: NesConsoleProfile,
 }
@@ -907,6 +909,8 @@ impl NesSession {
             rom_bytes,
             explicit_fields,
             patch_digests: media.patch_digests.to_vec(),
+            tape: media.tape.cloned(),
+            family_basic: config.family_basic,
             instance,
             base_profile: config.profile,
         });
@@ -942,6 +946,7 @@ impl NesSession {
             states: Box::new(super::state::States::new(&system)),
             saves,
             opening: system.cut(),
+            confirmed_tape_cut: None,
             system,
             prefix: NesOutput::default(),
             retained: NesOutput::default(),
@@ -1442,7 +1447,7 @@ impl NesSession {
         }
     }
 
-    fn reboot_with_config(&mut self, config: NesConfig) -> Result<(), EventError> {
+    fn reboot_with_config(&mut self, mut config: NesConfig) -> Result<(), EventError> {
         let Some(source) = &self.desktop.reboot else {
             return Err(EventError::Unsupported);
         };
@@ -1464,18 +1469,28 @@ impl NesSession {
                 Load::Other(_) => return Err(EventError::Unsupported),
             };
         let battery = self.saves.confirmed.as_deref();
+        let recorded_tape = self.confirmed_tape_image();
+        let tape = recorded_tape.as_ref().or(source.tape.as_ref());
+        config.family_basic = config.profile.has_famicom_expansion()
+            && (config.family_basic || source.family_basic || tape.is_some());
         let system = System::nes_power_on_resolved(
             config,
             &resolved,
             NesBootMedia {
                 patch_digests: &source.patch_digests,
                 battery_ram: battery,
+                tape: tape.filter(|_| config.profile.has_famicom_expansion()),
             },
             source.instance,
         )
         .map_err(|_| EventError::Unsupported)?;
 
         self.system = system;
+        if let Some(tape) = recorded_tape
+            && let Some(source) = &mut self.desktop.reboot
+        {
+            source.tape = Some(tape);
+        }
         if let Some(probe) = self.faults.as_deref_mut() {
             *probe = NesFaultProbe::new(&self.system);
         }
@@ -1495,6 +1510,7 @@ impl NesSession {
         self.movie = None;
         self.observed_field = false;
         self.opening = self.system.cut();
+        self.confirmed_tape_cut = None;
         self.saves.reset_field(self.system.nes_battery_ram());
         self.desktop.sync_palette(config);
         self.desktop.clear_picture();

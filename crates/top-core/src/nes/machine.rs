@@ -32,6 +32,7 @@ use super::{
         NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcRequester, contiguous_controller_oe,
         sample_joy_port_no_shift,
     },
+    family_basic::{FamilyBasic, NesTapeImage},
     fault_probe::{BusAccess, NesFaultProbe},
     joy::JoyPortsState,
     nrom::{NromCart, NromLoadError},
@@ -374,6 +375,7 @@ pub struct NesMachine {
     pub(crate) dma: DmaArbiter,
     pub(crate) joy: JoyPortsState,
     pub(super) shutter: Shutter,
+    pub(super) family_basic: Option<FamilyBasic>,
     pub(crate) cart: NesBoard,
     pub(crate) cheats: top_cheats::Patches,
     pub(crate) audio: ExpansionAudio,
@@ -399,7 +401,15 @@ impl NesMachine {
         config: NesConfig,
         cart: NesBoard,
     ) -> Result<Self, NesPowerOnError> {
-        if !config.valid() {
+        Self::cold_with_board_media(config, cart, None)
+    }
+
+    pub(super) fn cold_with_board_media(
+        config: NesConfig,
+        cart: NesBoard,
+        tape: Option<&NesTapeImage>,
+    ) -> Result<Self, NesPowerOnError> {
+        if !config.valid() || (tape.is_some() && !config.family_basic) {
             return Err(NesPowerOnError::InvalidConfig);
         }
         let mut wram = MemBlock::new(
@@ -428,6 +438,9 @@ impl NesMachine {
             dma: DmaArbiter::cold(),
             joy: JoyPortsState::cold(),
             shutter: Shutter::cold(),
+            family_basic: config
+                .family_basic
+                .then(|| FamilyBasic::new(config.profile.timebase(), tape)),
             cart,
             cheats: top_cheats::Patches::new(),
             audio,
@@ -447,10 +460,15 @@ impl NesMachine {
     /// and DMA, and resets the PPU only on profiles whose reset button is wired
     /// to the PPU (`Nes001`, `PalNes`).
     pub fn warm_reset(&mut self) {
+        self.warm_reset_at(self.mixer.at());
+    }
+
+    fn warm_reset_at(&mut self, at: u64) {
         self.cpu.reset(true);
         self.cpu.reset(false);
         self.apu.reset_warm();
         self.dma.reset_warm();
+        self.commit_family_basic(at, 0);
         self.joy.reset_warm();
         self.shutter.reset();
         self.cart.reset_m2_only();
@@ -603,6 +621,7 @@ impl NesMachine {
                 let port = usize::from(addr == 0x4017);
                 self.joy
                     .peek_port(port, self.config.profile, self.board.open_bus)
+                    | self.family_basic_port(port, self.mixer.at())
             }
             0x4000..=0x401f => self.board.open_bus,
             0x4020..=0xffff => self
@@ -898,6 +917,9 @@ impl NesMachine {
         self.mixer
             .advance(exec.stop_at, timing, &mut PcmOutput(output));
         self.joy.expire_zappers(exec.stop_at);
+        if let Some(device) = &mut self.family_basic {
+            device.flush(exec.stop_at);
+        }
     }
 
     fn apply_host_events(&mut self, edge: u64, mut faults: Option<&mut NesFaultProbe>) {
@@ -910,9 +932,24 @@ impl NesMachine {
                 }
                 NesHostEvent::Microphone(active) => self.joy.set_mic(active),
                 NesHostEvent::Reset => {
-                    self.warm_reset();
+                    self.warm_reset_at(edge);
                     if let Some(probe) = faults.as_deref_mut() {
                         probe.reset_pending();
+                    }
+                }
+                NesHostEvent::FamilyBasicAttach(connected) => {
+                    if let Some(device) = &mut self.family_basic {
+                        device.connect(edge, self.joy.out_latched, connected);
+                    }
+                }
+                NesHostEvent::FamilyBasicKey { contact, pressed } => {
+                    if let Some(device) = &mut self.family_basic {
+                        device.key(contact, pressed);
+                    }
+                }
+                NesHostEvent::FamilyBasicTape(key) => {
+                    if let Some(device) = &mut self.family_basic {
+                        device.transport(edge, key);
                     }
                 }
                 NesHostEvent::Attach { port, connected } => {
@@ -1094,7 +1131,7 @@ impl NesMachine {
             self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
             self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, false);
             completed_at = Some(at);
-            self.tick_phase3_cpu_cycle();
+            self.tick_phase3_cpu_cycle(at);
 
             if X::OBSERVED && self.cpu.at_instruction_boundary() {
                 if prev_kind == AccessKind::Vector {
@@ -1114,7 +1151,7 @@ impl NesMachine {
             self.board.set_flag(BOARD_FLAG_HELD_CYCLE, false);
             self.board.set_flag(BOARD_FLAG_SAMPLE_TAKEN, false);
             self.board.set_flag(BOARD_FLAG_EFFECT_TAKEN, false);
-            self.tick_phase3_cpu_cycle();
+            self.tick_phase3_cpu_cycle(at);
         }
 
         // Deliver any scripted DMC events due on this M2 cycle before arbitration.
@@ -1239,7 +1276,7 @@ impl NesMachine {
         exec.count(|c| c.masters[0].cycles += 1);
     }
 
-    fn tick_phase3_cpu_cycle(&mut self) {
+    fn tick_phase3_cpu_cycle(&mut self, at: u64) {
         self.dma.tick_phase3();
         apu_stub::clock(&mut self.apu, &mut self.dma, self.board.is_put());
         self.board.m2_cycle = self.board.m2_cycle.wrapping_add(1);
@@ -1249,9 +1286,22 @@ impl NesMachine {
         let next_put = !self.board.is_put();
         self.board.set_flag(BOARD_FLAG_IS_PUT, next_put);
         if next_put {
+            self.commit_family_basic(at, self.joy.out_pending);
             self.joy.commit_out_on_put(self.config.profile);
             self.shutter.commit();
         }
+    }
+
+    fn commit_family_basic(&mut self, at: u64, pins: u8) {
+        if let Some(device) = &mut self.family_basic {
+            device.commit(at, self.joy.out_latched, pins);
+        }
+    }
+
+    fn family_basic_port(&self, port: usize, at: u64) -> u8 {
+        self.family_basic
+            .as_ref()
+            .map_or(0, |device| device.read(port, self.joy.out_latched, at))
     }
 
     fn execute_cpu_effect<'a>(
@@ -1262,6 +1312,7 @@ impl NesMachine {
     ) -> Transfer {
         let (cpu, mut bus) = self.cpu_bus();
         bus.journal = journal;
+        bus.at = at;
         cpu.effect(req.id, at, |proposal| {
             let addr = proposal.pin_address;
             match proposal.direction {
@@ -1286,6 +1337,8 @@ impl NesMachine {
                 dma: &mut self.dma,
                 joy: &mut self.joy,
                 shutter: &mut self.shutter,
+                family_basic: self.family_basic.as_ref(),
+                at: self.mixer.at(),
                 cart: &mut self.cart,
                 cheats: &self.cheats,
                 audio: &mut self.audio,
@@ -1327,6 +1380,7 @@ impl NesMachine {
         });
         let profile = self.config.profile;
         let mut ctx = DmaBusContext {
+            expansion: [self.family_basic_port(0, at), self.family_basic_port(1, at)],
             profile,
             is_put: self.board.is_put(),
             m2_cycle: self.board.m2_cycle,
@@ -1578,6 +1632,8 @@ pub(super) struct NesCpuBus<'a> {
     dma: &'a mut DmaArbiter,
     joy: &'a mut JoyPortsState,
     shutter: &'a mut Shutter,
+    family_basic: Option<&'a FamilyBasic>,
+    at: u64,
     cart: &'a mut NesBoard,
     cheats: &'a top_cheats::Patches,
     audio: &'a mut ExpansionAudio,
@@ -1606,12 +1662,15 @@ impl NesCpuBus<'_> {
             0x2000..=0x3fff => self.ppu_port(addr, Direction::Read),
             0x4016 | 0x4017 if !oam_dma => {
                 let port = usize::from(addr == 0x4017);
-                if contiguous_controller_oe(self.profile) {
+                let byte = if contiguous_controller_oe(self.profile) {
                     cycle_oe = 1u8 << port;
                     sample_joy_port_no_shift(self.joy, port, self.profile, *self.open_bus)
                 } else {
                     self.joy.read_port(port, self.profile, *self.open_bus)
-                }
+                };
+                byte | self
+                    .family_basic
+                    .map_or(0, |device| device.read(port, self.joy.out_latched, self.at))
             }
             0x4000..=0x401f => *self.open_bus,
             0x4020..=0xffff => {

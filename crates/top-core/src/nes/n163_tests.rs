@@ -369,6 +369,7 @@ fn internal_sound_ram_battery_persists_with_and_without_external_wram() {
         NesBootMedia {
             patch_digests: &[],
             battery_ram: Some(&initial_sound),
+            tape: None,
         },
         INSTANCE,
     )
@@ -400,6 +401,7 @@ fn internal_sound_ram_battery_persists_with_and_without_external_wram() {
         NesBootMedia {
             patch_digests: &[],
             battery_ram: Some(&combined),
+            tape: None,
         },
         INSTANCE,
     )

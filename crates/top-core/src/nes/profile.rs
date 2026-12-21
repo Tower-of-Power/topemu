@@ -102,6 +102,12 @@ impl NesConsoleProfile {
         matches!(self, Self::FamicomRf)
     }
 
+    /// Whether this profile declares the Famicom DA-15 expansion connector.
+    #[must_use]
+    pub const fn has_famicom_expansion(self) -> bool {
+        matches!(self, Self::FamicomRf | Self::AvFamicom)
+    }
+
     /// Default expansion-audio return routing for this console profile
     /// (ADR-0029 §1.2, §5.2, `S-NES-EXP` §7).
     ///
@@ -199,6 +205,8 @@ pub struct NesConfig {
     pub expansion_routing: ExpansionAudioRouting,
     /// Canonical integer mixer revision bound into machine identity (ADR-0029 §5.2, §7.1).
     pub mixer_revision: NesMixerRevision,
+    /// Reserve the DA-15 connection for the Family BASIC keyboard and recorder.
+    pub family_basic: bool,
 }
 
 impl NesConfig {
@@ -213,6 +221,7 @@ impl NesConfig {
             nrom_prg_ram: NromPrgRamPolicy::HeaderOnly,
             expansion_routing: profile.default_expansion_routing(),
             mixer_revision: NesMixerRevision::V1,
+            family_basic: false,
         }
     }
 
@@ -246,6 +255,7 @@ impl NesConfig {
             nrom_prg_ram: self.nrom_prg_ram,
             expansion_routing,
             mixer_revision: self.mixer_revision,
+            family_basic: self.family_basic,
         }
     }
 
@@ -260,10 +270,12 @@ impl NesConfig {
             nrom_prg_ram: self.nrom_prg_ram,
             expansion_routing: self.expansion_routing,
             mixer_revision,
+            family_basic: self.family_basic,
         }
     }
 
-    /// Stable identity byte encoding for machine fingerprints (ADR-0029 §7.1).
+    /// Stable base console identity (ADR-0029 §7.1). The optional DA-15
+    /// peripheral and its media are bound separately by the boot identity.
     #[must_use]
     #[allow(
         clippy::cast_lossless,
@@ -296,5 +308,6 @@ impl NesConfig {
         #[allow(clippy::cast_lossless)]
         let alignment = self.initial_ppu_alignment as u64;
         alignment < self.profile.timebase().ppu_dot_ticks()
+            && (!self.family_basic || self.profile.has_famicom_expansion())
     }
 }

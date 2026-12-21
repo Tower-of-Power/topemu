@@ -3,6 +3,7 @@
 //! snapshot fixture (`Core1Snapshot`) for split/restore tests.
 //!
 //! Portable and positional images use the NESB family (ADR-0029 §7).
+//! Family BASIC adds an optional NESK chunk and working tape memory.
 
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
@@ -22,9 +23,10 @@ use top_time::{DomainId, NesTimebase, Time};
 use crate::System;
 
 use super::{
-    FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard, NesBoardTrait, NesCartState,
-    apu_stub,
+    CassetteKey, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard,
+    NesBoardTrait, NesCartState, apu_stub,
     dma::DmaState,
+    family_basic::{self, FamilyBasicState, NesTapeImage},
     joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
     ppu_regs::PpuRegState,
@@ -94,7 +96,7 @@ impl NesMachine {
 }
 
 impl Stateful for NesMachine {
-    type Scalars = NesContinuation;
+    type Scalars = NesSnapshotScalars;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
     const VERSION: u16 = 6;
@@ -103,64 +105,133 @@ impl Stateful for NesMachine {
         &self.config
     }
 
-    fn save_scalars(&self, out: &mut NesContinuation) {
+    fn save_scalars(&self, out: &mut NesSnapshotScalars) {
         *out = self.continuation();
     }
 
-    fn load_scalars(&mut self, src: &NesContinuation) {
-        self.load_core_scalars(&src.core);
-        self.host = src.host;
-        if let (Some(vrc7), Some(state)) = (&mut self.vrc7_audio, &src.vrc7_audio) {
+    fn load_scalars(&mut self, src: &NesSnapshotScalars) {
+        self.load_core_scalars(&src.bus.core);
+        self.host = src.bus.host;
+        if let (Some(vrc7), Some(state)) = (&mut self.vrc7_audio, &src.bus.vrc7_audio) {
             vrc7.load_state(*state);
             self.audio.set_sample(vrc7.held_sample());
         }
+        if let Some(device) = &mut self.family_basic {
+            device.state = src.family_basic;
+        }
     }
 
-    fn validate(s: &NesContinuation, config: &NesConfig) -> Result<(), StateError> {
-        Self::validate_core(&s.core, config)?;
-        s.host.validate(config.profile)?;
-        if let Some(vrc7) = &s.vrc7_audio {
-            if s.core.cart.kind != 10
-                || vrc7.sound_disable != s.core.cart.vrc7.sound_disable
-                || s.core.expansion_sample != vrc7.held_stem
+    fn validate(s: &NesSnapshotScalars, config: &NesConfig) -> Result<(), StateError> {
+        Self::validate_core(&s.bus.core, config)?;
+        s.bus.host.validate(*config)?;
+        if let Some(vrc7) = &s.bus.vrc7_audio {
+            if s.bus.core.cart.kind != 10
+                || vrc7.sound_disable != s.bus.core.cart.vrc7.sound_disable
+                || s.bus.core.expansion_sample != vrc7.held_stem
             {
                 return Err(StateError::InvalidScalar);
             }
             vrc7.validate_shape(config.profile.timing())?;
         }
-        Ok(())
+        s.validate_family_basic(*config, s.bus.core.mixer.at())
     }
 
-    fn validate_cut(s: &NesContinuation, config: &NesConfig, cut: Time) -> Result<(), StateError> {
-        s.host.validate(config.profile)?;
-        if s.host.next_edge() < cut.edge {
+    fn validate_cut(
+        s: &NesSnapshotScalars,
+        config: &NesConfig,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        s.bus.host.validate(*config)?;
+        if s.bus.host.next_edge() < cut.edge {
             return Err(StateError::InvalidScalar);
         }
-        Self::validate_core_cut(&s.core, config, cut)?;
-        if let Some(vrc7) = &s.vrc7_audio {
-            if s.core.cart.kind != 10
-                || vrc7.sound_disable != s.core.cart.vrc7.sound_disable
-                || s.core.expansion_sample != vrc7.held_stem
+        Self::validate_core_cut(&s.bus.core, config, cut)?;
+        if let Some(vrc7) = &s.bus.vrc7_audio {
+            if s.bus.core.cart.kind != 10
+                || vrc7.sound_disable != s.bus.core.cart.vrc7.sound_disable
+                || s.bus.core.expansion_sample != vrc7.held_stem
             {
                 return Err(StateError::InvalidScalar);
             }
             vrc7.validate_at_cut(config.profile.timing(), cut.edge)?;
         }
-        validate_receipt(&s.core, *config, cut.edge)
+        s.validate_family_basic(*config, cut.edge)?;
+        validate_receipt(&s.bus.core, *config, cut.edge)
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        w.put(&[0; 4]);
+        w.put(&Self::CHUNK);
+        Self::VERSION.put(w);
+        NesBusContinuation::describe(w);
+    }
+
+    fn describe_positional<W: Put>(&self, w: &mut W) {
+        Self::describe_instances(w);
+        if self.config.family_basic {
+            w.put(&family_basic::PATH);
+            w.put(&family_basic::CHUNK);
+            family_basic::VERSION.put(w);
+            FamilyBasicState::describe(w);
+        }
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        NesBusContinuation::WIRE_LEN
+            + if self.config.family_basic {
+                FamilyBasicState::WIRE_LEN
+            } else {
+                0
+            }
+    }
+
+    fn put_positional<W: Put>(&self, scalars: &NesSnapshotScalars, w: &mut W) {
+        scalars.bus.put(w);
+        if self.config.family_basic {
+            scalars.family_basic.put(w);
+        }
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], top_state::ChunkId, u64)>(
+        scalars: &NesSnapshotScalars,
+        mut f: F,
+    ) {
+        f(
+            [0; 4],
+            Self::CHUNK,
+            top_state::scalar_hash([0; 4], Self::CHUNK, &scalars.bus),
+        );
+        if scalars.family_basic.fitted() {
+            f(
+                family_basic::PATH,
+                family_basic::CHUNK,
+                top_state::scalar_hash(
+                    family_basic::PATH,
+                    family_basic::CHUNK,
+                    &scalars.family_basic,
+                ),
+            );
+        }
     }
 
     fn get_positional<R: Get>(
         &self,
-        scalars: &mut NesContinuation,
+        scalars: &mut NesSnapshotScalars,
         r: &mut R,
     ) -> Result<(), StateError> {
-        scalars.get(r)?;
+        scalars.bus.get(r)?;
+        scalars.family_basic = FamilyBasicState::ABSENT;
+        if self.config.family_basic {
+            scalars.family_basic.get(r)?;
+        }
         self.validate_mounted(scalars)
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         // Strictly ascending `(path, key)` order:
-        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=4).
+        // ([0,0,0,0], 1) < ([2,0,0,0], 1..=3) < ([3,0,0,0], 1..=4)
+        // < ([7,0,0,0], 1). FDS disk and MMC5 ExRAM occupy cartridge
+        // path slots on their respective boards.
         f(&self.wram);
         f(&self.ppu.ciram);
         f(&self.ppu.oam);
@@ -179,6 +250,9 @@ impl Stateful for NesMachine {
         }
         if let Some(exram) = self.cart.exram_block() {
             f(exram);
+        }
+        if let Some(device) = &self.family_basic {
+            f(&device.tape);
         }
     }
 
@@ -202,16 +276,19 @@ impl Stateful for NesMachine {
         if let Some(exram) = self.cart.exram_block_mut() {
             f(exram);
         }
+        if let Some(device) = &mut self.family_basic {
+            f(&mut device.tape);
+        }
     }
 }
 
 impl NesMachine {
-    fn validate_mounted(&self, scalars: &NesContinuation) -> Result<(), StateError> {
-        if scalars.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
+    fn validate_mounted(&self, scalars: &NesSnapshotScalars) -> Result<(), StateError> {
+        if scalars.bus.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
             return Err(StateError::InvalidScalar);
         }
-        self.validate_cart_and_audio(&scalars.core)?;
-        if scalars.host.events.iter().any(|event| {
+        self.validate_cart_and_audio(&scalars.bus.core)?;
+        if scalars.bus.host.events.iter().any(|event| {
             event
                 .event(self.config.profile)
                 .is_some_and(|event| !event.supported_by(self.cart.fds()))
@@ -347,6 +424,9 @@ impl Core1Snapshot {
     /// # Errors
     /// Refuses boards outside the Core1 fixture format.
     pub(crate) fn capture(machine: &NesMachine, cut: Time) -> Result<Self, Core1SnapshotError> {
+        if machine.config.family_basic {
+            return Err(Core1SnapshotError::IdentityMismatch);
+        }
         let cart = machine
             .cart
             .nrom()
@@ -513,6 +593,7 @@ impl Core1Snapshot {
             .nrom()
             .ok_or(Core1SnapshotError::IdentityMismatch)?;
         if self.profile != machine.config.profile
+            || machine.config.family_basic
             || self.expansion_routing != machine.config.expansion_routing
             || self.mixer_revision != machine.config.mixer_revision
             || self.payload_sha256 != cart.payload_sha256()
@@ -622,6 +703,12 @@ pub enum NesHostEvent {
     Attach { port: u8, connected: bool },
     /// Eject, insert or select a side of the mounted FDS image.
     Disk(FdsDiskEvent),
+    /// Connect or disconnect the configured Family BASIC DA-15 device.
+    FamilyBasicAttach(bool),
+    /// Change one physical key. Contact IDs are `FamilyBasicKey` discriminants.
+    FamilyBasicKey { contact: u8, pressed: bool },
+    /// Operate the recorder's motor and transport.
+    FamilyBasicTape(CassetteKey),
     /// Attach or detach a device on NES jack 1 (`port == 0`) or jack 2 (`port == 1`).
     AttachPort { port: u8, device: NesPortDevice },
     /// Attach or detach a peripheral on the Famicom DA-15 expansion port.
@@ -638,6 +725,16 @@ pub enum NesHostEvent {
 }
 
 impl NesHostEvent {
+    fn supported_expansion(self, family_basic: bool) -> bool {
+        match self {
+            Self::FamilyBasicAttach(_) | Self::FamilyBasicKey { .. } | Self::FamilyBasicTape(_) => {
+                family_basic
+            }
+            Self::AttachExpansion(NesExpansionDevice::Zapper) => !family_basic,
+            _ => true,
+        }
+    }
+
     pub(super) fn supported_by(self, fds: Option<&FdsBoard>) -> bool {
         if let Self::Disk(event) = self {
             let Some(board) = fds else {
@@ -703,6 +800,11 @@ impl QueuedEvent {
             },
             NesHostEvent::AttachPort { port, device } => (6, port, device as u8, 0, 0),
             NesHostEvent::AttachExpansion(device) => (7, 0, device as u8, 0, 0),
+            NesHostEvent::FamilyBasicAttach(connected) => (9, 0, u8::from(connected), 0, 0),
+            NesHostEvent::FamilyBasicKey { contact, pressed } => {
+                (10, contact, u8::from(pressed), 0, 0)
+            }
+            NesHostEvent::FamilyBasicTape(key) => (11, 0, key as u8, 0, 0),
             NesHostEvent::Zapper {
                 port,
                 x,
@@ -780,6 +882,16 @@ impl QueuedEvent {
                     trigger,
                 })
             }
+            (9, 0, value @ 0..=1, 0, 0) => Some(NesHostEvent::FamilyBasicAttach(value != 0)),
+            (10, contact, value @ 0..=1, 0, 0) if contact < FamilyBasicKey::COUNT => {
+                Some(NesHostEvent::FamilyBasicKey {
+                    contact,
+                    pressed: value != 0,
+                })
+            }
+            (11, 0, value, 0, 0) => {
+                CassetteKey::from_wire(value).map(NesHostEvent::FamilyBasicTape)
+            }
             _ => None,
         }
     }
@@ -807,10 +919,15 @@ impl HostInputs {
         at: Time,
         cut: Time,
         event: NesHostEvent,
-        profile: NesConsoleProfile,
+        config: NesConfig,
     ) -> Result<(), NesHostEventError> {
+        let profile = config.profile;
         let event = QueuedEvent::new(at.edge, event);
-        if !profile.timebase().is_live(at) || event.event(profile).is_none() {
+        if !profile.timebase().is_live(at)
+            || !event
+                .event(profile)
+                .is_some_and(|event| event.supported_expansion(config.family_basic))
+        {
             return Err(NesHostEventError::Unsupported);
         }
         if at.edge < cut.edge {
@@ -879,16 +996,19 @@ impl HostInputs {
         (count, side, inserted)
     }
 
-    fn validate(&self, profile: NesConsoleProfile) -> Result<(), StateError> {
+    fn validate(&self, config: NesConfig) -> Result<(), StateError> {
+        let profile = config.profile;
         let (pending, unused) = self
             .events
             .split_at_checked(usize::from(self.len))
             .ok_or(StateError::InvalidScalar)?;
         let timebase = profile.timebase();
-        if pending
-            .iter()
-            .any(|e| !timebase.is_live(Time::nes(e.edge)) || e.event(profile).is_none())
-            || pending.windows(2).any(|w| w[0].edge > w[1].edge)
+        if pending.iter().any(|e| {
+            !timebase.is_live(Time::nes(e.edge))
+                || !e
+                    .event(profile)
+                    .is_some_and(|event| event.supported_expansion(config.family_basic))
+        }) || pending.windows(2).any(|w| w[0].edge > w[1].edge)
             || unused.iter().any(|e| *e != QueuedEvent::EMPTY)
         {
             return Err(StateError::InvalidScalar);
@@ -897,9 +1017,9 @@ impl HostInputs {
     }
 }
 
-/// Canonical continuation for Slot, Positional and File state.
+/// Stock NES scalar layout, including optional VRC7 audio.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub struct NesContinuation {
+pub struct NesBusContinuation {
     #[id(1)]
     core: NesScalars,
     #[id(2)]
@@ -908,15 +1028,44 @@ pub struct NesContinuation {
     vrc7_audio: Option<Vrc7AudioState>,
 }
 
+pub use NesBusContinuation as NesContinuation;
+
+/// Canonical continuation for Slot, Positional and File state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct NesSnapshotScalars {
+    #[id(1)]
+    bus: NesBusContinuation,
+    #[id(2)]
+    family_basic: FamilyBasicState,
+}
+
+impl NesSnapshotScalars {
+    fn validate_family_basic(&self, config: NesConfig, edge: u64) -> Result<(), StateError> {
+        if config.family_basic
+            && self.bus.core.joy.expansion_device != NesExpansionDevice::Unplugged
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        self.family_basic
+            .validate(config.family_basic, config.profile.timebase(), edge)
+    }
+}
+
 impl NesMachine {
-    pub(super) fn continuation(&self) -> NesContinuation {
-        NesContinuation {
-            core: self.scalars(),
-            host: self.host,
-            vrc7_audio: self
-                .vrc7_audio
+    pub(super) fn continuation(&self) -> NesSnapshotScalars {
+        NesSnapshotScalars {
+            bus: NesBusContinuation {
+                core: self.scalars(),
+                host: self.host,
+                vrc7_audio: self
+                    .vrc7_audio
+                    .as_ref()
+                    .map(super::vrc7_audio::Vrc7Audio::save_state),
+            },
+            family_basic: self
+                .family_basic
                 .as_ref()
-                .map(super::vrc7_audio::Vrc7Audio::save_state),
+                .map_or(FamilyBasicState::ABSENT, |device| device.state),
         }
     }
 }
@@ -952,14 +1101,14 @@ struct NesBoardFile {
 }
 
 impl FileMachine for NesMachine {
-    fn visit<V: Visitor>(s: &mut NesContinuation, v: &mut V) -> Result<(), Error> {
+    fn visit<V: Visitor>(s: &mut NesSnapshotScalars, v: &mut V) -> Result<(), Error> {
         let mut board = NesBoardFile {
-            clock: s.core.board,
-            joy: s.core.joy,
-            dma: s.core.dma,
-            host: s.host,
-            expansion_sample: s.core.expansion_sample,
-            shutter: s.core.shutter,
+            clock: s.bus.core.board,
+            joy: s.bus.core.joy,
+            dma: s.bus.core.dma,
+            host: s.bus.host,
+            expansion_sample: s.bus.core.expansion_sample,
+            shutter: s.bus.core.shutter,
         };
         v.instance(
             [0; 4],
@@ -1000,33 +1149,48 @@ impl FileMachine for NesMachine {
             [1, 0, 0, 0],
             Cpu::<Rp2a03>::CHUNK,
             Cpu::<Rp2a03>::VERSION,
-            &mut s.core.cpu,
+            &mut s.bus.core.cpu,
         )?;
-        visit(v, [2, 0, 0, 0], *b"NESP", 1, &mut s.core.ppu)?;
-        visit(v, [3, 0, 0, 0], NESC_CHUNK, NESC_VERSION, &mut s.core.cart)?;
-        visit(v, [4, 0, 0, 0], *b"NESA", 1, &mut s.core.apu)?;
-        visit(v, [5, 0, 0, 0], *b"NESM", 1, &mut s.core.mixer)?;
-        if let Some(vrc7) = &mut s.vrc7_audio {
+        visit(v, [2, 0, 0, 0], *b"NESP", 1, &mut s.bus.core.ppu)?;
+        visit(
+            v,
+            [3, 0, 0, 0],
+            NESC_CHUNK,
+            NESC_VERSION,
+            &mut s.bus.core.cart,
+        )?;
+        visit(v, [4, 0, 0, 0], *b"NESA", 1, &mut s.bus.core.apu)?;
+        visit(v, [5, 0, 0, 0], *b"NESM", 1, &mut s.bus.core.mixer)?;
+        if let Some(vrc7) = &mut s.bus.vrc7_audio {
             visit(v, [6, 0, 0, 0], NVRC_CHUNK, NVRC_VERSION, vrc7)?;
         }
-        s.core.board = board.clock;
-        s.core.joy = board.joy;
-        s.core.dma = board.dma;
-        s.host = board.host;
-        s.core.expansion_sample = board.expansion_sample;
-        s.core.shutter = board.shutter;
+        s.bus.core.board = board.clock;
+        s.bus.core.joy = board.joy;
+        s.bus.core.dma = board.dma;
+        s.bus.host = board.host;
+        s.bus.core.expansion_sample = board.expansion_sample;
+        s.bus.core.shutter = board.shutter;
         Ok(())
     }
 
     fn visit_configured<V: Visitor>(
         &self,
-        s: &mut NesContinuation,
+        s: &mut NesSnapshotScalars,
         v: &mut V,
     ) -> Result<(), Error> {
-        if s.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
+        if s.bus.vrc7_audio.is_some() != self.vrc7_audio.is_some() {
             return Err(Error::Scalar(StateError::InvalidScalar));
         }
         Self::visit(s, v)?;
+        if self.config.family_basic {
+            visit(
+                v,
+                family_basic::PATH,
+                family_basic::CHUNK,
+                family_basic::VERSION,
+                &mut s.family_basic,
+            )?;
+        }
         self.validate_mounted(s)?;
         Ok(())
     }
@@ -1065,6 +1229,8 @@ pub struct NesBootMedia<'a> {
     pub patch_digests: &'a [[u8; 32]],
     /// Initial raw battery RAM, if supplied by the host.
     pub battery_ram: Option<&'a [u8]>,
+    /// Optional base image for the configured Family BASIC recorder.
+    pub tape: Option<&'a NesTapeImage>,
 }
 
 pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
@@ -1082,6 +1248,7 @@ pub(super) struct BootIdentity {
     media_len: u64,
     patches: Box<[[u8; 32]]>,
     durable: [u8; 32],
+    family_basic: Option<[u8; 32]>,
 }
 
 struct BootCart<'a> {
@@ -1100,6 +1267,7 @@ impl BootIdentity {
         config: NesConfig,
         cart: &NesBoard,
         patch_digests: &[[u8; 32]],
+        tape: Option<&NesTapeImage>,
     ) -> Result<Self, NesPowerOnError> {
         let prg_battery = cart.battery();
         let internal_durable = cart.internal_battery_ram().unwrap_or(&[]);
@@ -1129,6 +1297,7 @@ impl BootIdentity {
                 internal_durable,
             },
             patch_digests,
+            tape,
         )
     }
 
@@ -1155,6 +1324,7 @@ impl BootIdentity {
                 internal_durable: &[],
             },
             &[],
+            None,
         )
     }
 
@@ -1162,6 +1332,7 @@ impl BootIdentity {
         config: NesConfig,
         cart: BootCart<'_>,
         patch_digests: &[[u8; 32]],
+        tape: Option<&NesTapeImage>,
     ) -> Result<Self, NesPowerOnError> {
         let [prg, chr, prg_ram, chr_ram] = cart.geometry.map(u32::try_from);
         let size_error = |_| NesPowerOnError::State(StateError::Layout);
@@ -1206,6 +1377,17 @@ impl BootIdentity {
             media_hash: cart.payload,
             media_len: cart.media_len,
             patches: Box::from(patch_digests),
+            family_basic: config.family_basic.then(|| {
+                let mut digest = Sha256::new().chain_update(b"Family BASIC/NESK-1");
+                if let Some(tape) = tape {
+                    let (rate, samples, bytes) = tape.packed();
+                    digest.update(rate.wire().to_be_bytes());
+                    digest.update(samples.to_be_bytes());
+                    digest.update(bytes);
+                }
+                digest.finalize().into()
+            }),
+
             durable: Sha256::new()
                 .chain_update(cart.durable)
                 .chain_update(cart.internal_durable)
@@ -1223,7 +1405,7 @@ impl BootIdentity {
     }
 
     fn fingerprint_for(&self, config_identity: [u8; 15], epoch: u32, version: u16) -> [u8; 16] {
-        let digest = Sha256::new()
+        let mut digest = Sha256::new()
             .chain_update(POLICY)
             .chain_update(&self.board)
             .chain_update(epoch.to_be_bytes())
@@ -1232,44 +1414,56 @@ impl BootIdentity {
             .chain_update(self.geometry)
             .chain_update(self.media_hash)
             .chain_update(self.durable)
-            .chain_update(self.patches.as_flattened())
-            .finalize();
+            .chain_update(self.patches.as_flattened());
+        if let Some(family_basic) = self.family_basic {
+            digest.update(family_basic);
+        }
+        let digest = digest.finalize();
         let mut fingerprint = [0; 16];
         fingerprint.copy_from_slice(&digest[..16]);
         fingerprint
     }
 
     fn with_file<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let fields = [
+            IdentityField {
+                name: "composition and audio model",
+                bytes: POLICY,
+            },
+            IdentityField {
+                name: "cartridge board and default wiring",
+                bytes: &self.board,
+            },
+            IdentityField {
+                name: "console and mixer configuration",
+                bytes: &self.config_identity,
+            },
+            IdentityField {
+                name: "silicon, timing and memory geometry",
+                bytes: &self.geometry,
+            },
+            IdentityField {
+                name: "ordered patch digests",
+                bytes: self.patches.as_flattened(),
+            },
+            IdentityField {
+                name: "initial battery RAM digest",
+                bytes: &self.durable,
+            },
+            IdentityField {
+                name: "Family BASIC wiring and initial tape",
+                bytes: self
+                    .family_basic
+                    .as_ref()
+                    .map_or(&[][..], |digest| &digest[..]),
+            },
+        ];
+        let count = fields.len() - usize::from(self.family_basic.is_none());
         f(&Identity {
             major: 1,
             release: BEHAVIOUR_EPOCH,
             power: self.power,
-            fields: &[
-                IdentityField {
-                    name: "composition and audio model",
-                    bytes: POLICY,
-                },
-                IdentityField {
-                    name: "cartridge board and default wiring",
-                    bytes: &self.board,
-                },
-                IdentityField {
-                    name: "console and mixer configuration",
-                    bytes: &self.config_identity,
-                },
-                IdentityField {
-                    name: "silicon, timing and memory geometry",
-                    bytes: &self.geometry,
-                },
-                IdentityField {
-                    name: "ordered patch digests",
-                    bytes: self.patches.as_flattened(),
-                },
-                IdentityField {
-                    name: "initial battery RAM digest",
-                    bytes: &self.durable,
-                },
-            ],
+            fields: &fields[..count],
             manifest: &[file::Medium {
                 hash: self.media_hash,
                 len: self.media_len,

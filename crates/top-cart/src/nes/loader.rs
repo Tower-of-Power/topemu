@@ -1243,7 +1243,10 @@ fn resolve<'a>(
         default_console(effective_timing.value, board.expansion_audio.value),
         source,
     );
-    if board.default_expansion_device.value > 1 {
+    let family_basic_available = matches!(board.default_expansion_device.value, 0x20 | 0x23)
+        && matches!(console.value, Console::Famicom | Console::AvFamicom)
+        && effective_timing.value == Timing::Ntsc;
+    if board.default_expansion_device.value > 1 && !family_basic_available {
         input.diagnostics.push(Diagnostic::UnsupportedPeripheral {
             code: board.default_expansion_device.value,
             provenance: board.default_expansion_device.provenance,

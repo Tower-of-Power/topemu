@@ -164,6 +164,7 @@ fn peer_identity_binds_patch_order_and_initial_battery_bytes() {
                 NesBootMedia {
                     patch_digests: digests,
                     battery_ram: battery,
+                    tape: None,
                 },
                 NonZeroU64::MIN,
             )
@@ -661,6 +662,7 @@ fn boot_desktop_session(
         NesBootMedia {
             patch_digests: &[],
             battery_ram: None,
+            tape: None,
         },
         opts,
         claim,
@@ -1062,4 +1064,36 @@ fn nes_session_zapper_hot_plug_crop_aiming_and_savestate_sync() {
     session.load_bytes(StateContext::File, &saved).unwrap();
     assert_eq!(PortSet::device(&session, 1), Some(super::NES_ZAPPER));
     assert_eq!(session.system().nes_port_device(1), NesPortDevice::Zapper);
+}
+
+#[test]
+fn family_basic_export_follows_confirmed_fields_through_prediction_and_load() {
+    use top_core::nes::{CassetteKey, NesConsoleProfile};
+
+    let mut config = NesConfig::new(NesConsoleProfile::FamicomRf);
+    config.family_basic = true;
+    let mut session = NesSession::boot(config, &battery_rom(), NonZeroU64::MIN).unwrap();
+    let first = session.system().next_frame_cut();
+    session
+        .push_port_event(
+            Some(first),
+            NesHostEvent::FamilyBasicTape(CassetteKey::Record),
+        )
+        .unwrap();
+    session.set_run_ahead(1).unwrap();
+    assert!(session.confirmed_tape_image().is_none());
+
+    session.run_frame().unwrap();
+    assert_eq!(session.cut(), first);
+    assert_eq!(session.confirmed_tape_image().unwrap().packed().1, 0);
+    session.run_frame().unwrap();
+    let tape = session.confirmed_tape_image().unwrap();
+    assert!(tape.packed().1 > 0);
+    let bytes = session.save_bytes(StateContext::SameBinary).unwrap();
+    session
+        .load_bytes(StateContext::SameBinary, &bytes)
+        .unwrap();
+    assert!(session.confirmed_tape_image().is_none());
+    session.run_frame().unwrap();
+    assert!(session.confirmed_tape_image().unwrap().packed().1 > tape.packed().1);
 }

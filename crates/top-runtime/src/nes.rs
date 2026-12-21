@@ -21,7 +21,7 @@ use top_content::nes::{
     loader::{Load, LoadError, Provenance, ResolvedCartridge},
 };
 pub use top_core::nes::{ExpansionAudioRouting, FdsLoadError, NromPrgRamPolicy};
-use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile};
+use top_core::nes::{FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile, NesTapeImage};
 use top_host_api::DebugError;
 use top_session::{
     IntegrityClaim, NES_EXPANSION_AUDIO_MOD_KEY, NES_JOYPAD, NES_OVERCLOCK_KEY,
@@ -503,6 +503,10 @@ pub struct NesLaunch<'a> {
     /// Base-bound disk delta from the FDS save file.
     pub fds_delta: Option<&'a [u8]>,
     pub fds_write_protected: bool,
+    /// Reserve the DA-15 port for Family BASIC even without a NES 2.0 device hint.
+    pub family_basic: bool,
+    /// Optional initial waveform for the Family BASIC recorder.
+    pub initial_tape: Option<&'a NesTapeImage>,
     pub patch_digests: &'a [[u8; 32]],
     pub machine_altering_options: Vec<String>,
     pub claim: Option<IntegrityClaim>,
@@ -535,6 +539,8 @@ impl Default for NesLaunch<'_> {
             fds_bios_sha256: None,
             fds_delta: None,
             fds_write_protected: false,
+            family_basic: false,
+            initial_tape: None,
             patch_digests: &[],
             machine_altering_options: Vec::new(),
             claim: None,
@@ -736,6 +742,7 @@ pub fn build_nes_session_from_bytes(
         NesBootMedia {
             patch_digests: launch.patch_digests,
             battery_ram: launch.initial_battery,
+            tape: launch.initial_tape,
         },
         boot_options(launch, conflicting_board_override),
         launch.claim,
@@ -748,6 +755,7 @@ fn launch_config(profile: NesConsoleProfile, launch: &NesLaunch<'_>) -> NesConfi
     let mut config = NesConfig::new(profile);
     config.ram_pattern = launch.power_on_ram.to_pattern(launch.power_on_ram_seed);
     config.nrom_prg_ram = launch.nrom_prg_ram;
+    config.family_basic = launch.family_basic || launch.initial_tape.is_some();
     if let Some(routing) = launch.expansion_routing {
         config.expansion_routing = routing;
     }
@@ -818,6 +826,7 @@ fn build_fds_session(bytes: &[u8], launch: &NesLaunch<'_>) -> Result<NesSession,
         NesBootMedia {
             patch_digests: launch.patch_digests,
             battery_ram: launch.initial_battery,
+            tape: launch.initial_tape,
         },
         launch.instance,
     )

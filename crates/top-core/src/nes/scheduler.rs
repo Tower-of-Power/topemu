@@ -22,7 +22,7 @@ use super::{
     profile::NesConfig,
     state::{
         BEHAVIOUR_EPOCH, BootIdentity, Core1Snapshot, Core1SnapshotError, HOST_EVENT_CAPACITY,
-        NesBootMedia, NesContinuation, NesHostEvent, NesHostEventError,
+        NesBootMedia, NesHostEvent, NesHostEventError, NesSnapshotScalars,
     },
     sunsoft5b::Sunsoft5bAudio,
 };
@@ -52,7 +52,7 @@ impl Composition for Nes {
             .reference_bounds(from, target)
     }
 
-    fn scalar_seed(machine: &NesMachine) -> NesContinuation {
+    fn scalar_seed(machine: &NesMachine) -> NesSnapshotScalars {
         machine.continuation()
     }
 
@@ -122,6 +122,7 @@ impl System<Nes> {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             instance,
         )
@@ -183,13 +184,13 @@ impl System<Nes> {
             }
             cart.clear_nvram_dirty();
         }
-        let identity = BootIdentity::new(config, &cart, media.patch_digests)?;
+        let identity = BootIdentity::new(config, &cart, media.patch_digests, media.tape)?;
         let fingerprint = identity.fingerprint();
         let initial_battery_ram = cart
             .prg_ram_block()
             .filter(|_| cart.battery())
             .map(|block| Box::from(block.bytes()));
-        let mut machine = NesMachine::cold_with_board(config, cart)?;
+        let mut machine = NesMachine::cold_with_board_media(config, cart, media.tape)?;
         machine.boot_identity = Some(identity);
         machine.initial_battery_ram = initial_battery_ram;
         let mut synced = Synced::new(
@@ -252,7 +253,7 @@ impl System<Nes> {
         if !event.supported_by(m.cart.fds()) {
             return Err(NesHostEventError::Unsupported);
         }
-        m.host.admit(at, cut, event, m.config.profile)?;
+        m.host.admit(at, cut, event, m.config)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -263,11 +264,16 @@ impl System<Nes> {
     /// Refuses unimplemented boards, incompatible image or RAM geometry, and
     /// invalid console configurations.
     pub fn nes_power_on_resolved(
-        config: NesConfig,
+        mut config: NesConfig,
         resolved: &ResolvedCartridge<'_>,
         media: NesBootMedia<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        if config.profile.has_famicom_expansion()
+            && matches!(resolved.board.default_expansion_device.value, 0x20 | 0x23)
+        {
+            config.family_basic = true;
+        }
         let board = NesBoard::from_resolved(resolved).map_err(NesPowerOnError::Load)?;
         Self::nes_power_on_board_media(config, board, media, instance)
     }
@@ -294,6 +300,7 @@ impl System<Nes> {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             instance,
         )
@@ -316,6 +323,14 @@ impl System<Nes> {
             self.machine.sys.config.profile,
             status,
         ))
+    }
+
+    /// Copy the recorder's working image at this cut. Execution flushes the
+    /// held output samples before every cut.
+    /// Hosts should persist only an image from a confirmed timeline.
+    #[must_use]
+    pub fn nes_tape_image(&self) -> Option<super::NesTapeImage> {
+        self.machine.sys.family_basic.as_ref()?.image()
     }
 
     /// Working battery RAM at this cut. A session confirms it only after

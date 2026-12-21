@@ -70,6 +70,7 @@ pub struct NesSession {
     states: Box<state::States>,
     prefix: NesOutput,
     opening: Time,
+    confirmed_tape_cut: Option<Time>,
     retained: NesOutput,
     rewind: Option<Ring>,
     prediction: Option<Box<state::Prediction>>,
@@ -281,11 +282,23 @@ impl NesSession {
             .map_or(&self.retained, |p| &p.output)
     }
 
+    /// Export the working cassette at a confirmed field cut.
+    ///
+    /// Partial, rewound and debugger-only cuts have no export until the next
+    /// confirmed field. The host chooses how and where to store the image.
+    #[must_use]
+    pub fn confirmed_tape_image(&self) -> Option<top_core::nes::NesTapeImage> {
+        (self.confirmed_tape_cut == Some(self.cut()))
+            .then(|| self.system.nes_tape_image())
+            .flatten()
+    }
+
     fn complete_field(&mut self, confirmed: bool) {
         core::mem::swap(&mut self.retained, &mut self.prefix);
         self.prefix.clear();
         self.observed_field = false;
         self.opening = self.cut();
+        self.confirmed_tape_cut = confirmed.then_some(self.opening);
         self.saves
             .finish_field(self.system.nes_battery_ram(), confirmed);
         self.saves.finish_disk(self.system.nes_fds(), confirmed);

@@ -1155,9 +1155,9 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_core::{
         RunOutcome, Time,
         nes::{
-            ExpansionAudioRouting, NESC_CHUNK, NESC_VERSION, NVRC_CHUNK, NVRC_VERSION, Nes,
-            NesCartState, NesConfig, NesContinuation, NesHostEvent, NesMachine, PowerOnRamPattern,
-            Vrc7AudioState,
+            ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION, NVRC_CHUNK,
+            NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent, NesMachine,
+            PowerOnRamPattern, Vrc7AudioState,
         },
     };
     use top_state::{Stateful, file};
@@ -1171,6 +1171,10 @@ fn nes_standalone_identity_and_file_round_trip() {
 
     assert_eq!((NVRC_CHUNK, NVRC_VERSION), (*b"NVRC", 1));
     assert_eq!(file::layout::<Vrc7AudioState>(), 0x123f_086e_6048_b62c);
+
+    let family_basic_layout = file::layout::<FamilyBasicState>();
+    assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);
+    file::assert_locked_layout(*b"NESK", 1, family_basic_layout);
 
     let mut rom = vec![0xea; 16 + 0x4000];
     rom[..16].fill(0);
@@ -1207,6 +1211,12 @@ fn nes_standalone_identity_and_file_round_trip() {
     let mut tools = base.nes_file_tools().unwrap();
     let mut bytes = vec![0; tools.bound];
     let len = base.nes_save_file(&mut bytes, &mut tools).unwrap();
+    let bus_frame = bytes[..len]
+        .windows(19)
+        .find(|header| header.starts_with(b"NESB\x00\x00\x00\x00\x01"))
+        .unwrap();
+    assert_eq!(bus_frame[9..11], NesMachine::VERSION.to_be_bytes());
+    assert_eq!(bus_frame[11..19], 0x9c65_1622_59a9_e4f6u64.to_be_bytes());
     let cart_frame = bytes[..len]
         .windows(19)
         .find(|header| header.starts_with(b"NESC\x03\x00\x00\x00\x01"))
