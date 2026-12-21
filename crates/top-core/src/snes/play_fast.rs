@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bit-exact Play-mode scheduler fast path for SNES (`SnesAvStage` with `()`,
-//! empty `DebugRequest`, no special cartridge coprocessor/media device, and no
-//! external latch or light gun).
+//! empty `DebugRequest`, no special cartridge coprocessor, overlay, or media
+//! device, and no external latch or light gun).
 //!
 //! Combines four semantics-preserving optimizations:
 //! 1. Concrete `DirectVideoSink` scanline run batching (eliminates per-pixel
@@ -24,6 +24,7 @@ use super::{
     SnesSample,
     audio::AudioClock,
     board::{BusSpeed, CpuStepping},
+    cart::Mapper,
     dma::Phase,
     fault_probe::{BusAccess, FaultEvent},
     machine::{
@@ -185,7 +186,14 @@ impl Machine {
             && self.nec_dsp.is_none()
             && self.cx4.is_none()
             && self.st018.is_none()
+            && self.xband.is_none()
+            && self.state.xband.is_none()
+            && self.bsx.is_none()
+            && self.state.bsx.is_none()
+            && self.sufami_turbo.is_none()
+            && self.state.sufami_turbo.is_none()
             && self.state.misc.is_none()
+            && !matches!(self.cart.mapper, Mapper::Obc1 { .. })
             && !self.state.ppu.has_external_latch()
             && !self.state.io.has_light_gun()
     }

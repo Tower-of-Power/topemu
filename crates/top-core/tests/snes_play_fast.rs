@@ -460,3 +460,137 @@ fn play_fast_matches_slow_pal_setini_and_mid_field_cuts() {
     assert_eq!(fast_pub.audio_digest, slow_pub.audio_digest);
     assert_eq!(fast_pub.audio, slow_pub.audio);
 }
+
+fn setup_mode1_multilayer(code: &mut Vec<u8>) {
+    for (reg, val) in [
+        (0x2115, 0x80),
+        (0x2105, 0x09), // Mode 1 + BG3 priority boost
+        (0x2107, 0x04), // BG1 map at $0400
+        (0x2108, 0x08), // BG2 map at $0800
+        (0x2109, 0x0c), // BG3 map at $0C00
+        (0x210b, 0x00),
+        (0x210c, 0x00),
+        (0x2101, 0x00),
+        (0x212c, 0x17), // BG1 + BG2 + BG3 + OBJ
+        (0x212d, 0x00),
+        (0x2130, 0x00),
+        (0x2131, 0x00),
+        (0x2133, 0x00),
+    ] {
+        push_write(code, reg, val);
+    }
+    // Non-zero fine horizontal scroll on all three BGs (BG1=5, BG2=3, BG3=7).
+    for (reg, fine) in [(0x210d, 5u8), (0x210f, 3), (0x2111, 7)] {
+        push_write(code, reg, fine);
+        push_write(code, reg, 0);
+    }
+    // Tile 1 character data at word $0010..$001F (also populates Mode 7 tile data).
+    for (reg, val) in [(0x2116, 0x10), (0x2117, 0x00)] {
+        push_write(code, reg, val);
+    }
+    for row in 0..16u8 {
+        push_write(code, 0x2118, row.wrapping_mul(17) ^ 0x5a);
+        push_write(code, 0x2119, row.wrapping_mul(31) ^ 0xa5);
+    }
+    // Map entries (tile 1, distinct palettes and priority bits) for BG1/BG2/BG3.
+    for (map_hi, attr) in [(0x04u8, 0x00u8), (0x08, 0x24), (0x0c, 0x20)] {
+        push_write(code, 0x2116, 0x00);
+        push_write(code, 0x2117, map_hi);
+        for _ in 0..32 {
+            push_write(code, 0x2118, 0x01);
+            push_write(code, 0x2119, attr);
+        }
+    }
+    // CGRAM backdrop, BG palettes, and OBJ palette 4 (eligible for math).
+    for (idx, color) in [
+        (0x00u8, 0x0421u16),
+        (0x01, 0x03e0),
+        (0x11, 0x7c00),
+        (0x81, 0x001f),
+        (0xc1, 0x7fff),
+    ] {
+        push_write(code, 0x2121, idx);
+        for byte in color.to_le_bytes() {
+            push_write(code, 0x2122, byte);
+        }
+    }
+    // One visible sprite at (4, 2), tile 1, priority 2, palette 4.
+    for (reg, val) in [
+        (0x2102, 0x00),
+        (0x2103, 0x00),
+        (0x2104, 4),
+        (0x2104, 2),
+        (0x2104, 1),
+        (0x2104, 0x28),
+    ] {
+        push_write(code, reg, val);
+    }
+}
+
+fn build_mode7_switch_nmi() -> Vec<u8> {
+    let mut nmi = vec![
+        0x48, // PHA
+        0xad, 0x10, 0x42, // LDA $4210 (ack NMI)
+        0xe6, 0x00, // INC $00
+        0xa5, 0x00, // LDA $00
+        0xc9, 0x02, // CMP #$02
+        0xd0, 0x00, // BNE skip (patched below)
+    ];
+    let branch_patch = nmi.len() - 1;
+    let body_start = nmi.len();
+    for (reg, val) in [
+        (0x2105, 0x07u8), // Mode 7
+        (0x212c, 0x11),   // BG1 + OBJ
+        (0x211a, 0x03),   // H+V flip
+        (0x211b, 0x80),
+        (0x211b, 0x01), // M7A = $0180
+        (0x211c, 0x40),
+        (0x211c, 0x00), // M7B = $0040
+        (0x211d, 0xc0),
+        (0x211d, 0xff), // M7C = -$0040
+        (0x211e, 0x00),
+        (0x211e, 0x01), // M7D = $0100
+        (0x211f, 0x40),
+        (0x211f, 0x00), // M7X = 64
+        (0x2120, 0x20),
+        (0x2120, 0x00), // M7Y = 32
+        (0x2130, 0x00), // Fixed-color math
+        (0x2131, 0x61), // Half + add on BG1 and backdrop
+        (0x2132, 0xe7), // Fixed color RGB(7, 7, 7)
+    ] {
+        push_write(&mut nmi, reg, val);
+    }
+    nmi[branch_patch] = u8::try_from(nmi.len() - body_start).unwrap();
+    nmi.extend([0x68, 0x40]); // PLA / RTI
+    nmi
+}
+
+#[test]
+fn play_fast_matches_slow_mode1_multilayer_mode7_flip_and_hirom() {
+    let mut rom = vec![0u8; 0x1_0000];
+    let mut code = vec![0x78, 0xd8, 0xe2, 0x30]; // SEI / CLD / SEP #$30
+    for (reg, val) in [(0x2100, 0x80), (0x4200, 0), (0x420c, 0), (0x420d, 0)] {
+        push_write(&mut code, reg, val);
+    }
+    setup_mode1_multilayer(&mut code);
+    push_write(&mut code, 0x0000, 0x00);
+    push_write(&mut code, 0x2100, 0x0f);
+    push_write(&mut code, 0x4200, 0x80); // Enable NMI to switch to Mode 7 on field 2.
+    code.extend([0xee, 0x01, 0x01, 0x80, 0xfb]); // INC $0101 / BRA -5
+    rom[0x8000..0x8000 + code.len()].copy_from_slice(&code);
+
+    let nmi = build_mode7_switch_nmi();
+    rom[0x9000..0x9000 + nmi.len()].copy_from_slice(&nmi);
+    rom[0xffea..0xffec].copy_from_slice(&0x9000u16.to_le_bytes());
+    rom[0xfffa..0xfffc].copy_from_slice(&0x9000u16.to_le_bytes());
+    rom[0xfffc..0xfffe].copy_from_slice(&0x8000u16.to_le_bytes());
+
+    assert_fields_match(
+        Board::Ntsc3Chip213,
+        Mapper::HiRom,
+        rom.into_boxed_slice(),
+        0,
+        4,
+        Some(0),
+    );
+}
