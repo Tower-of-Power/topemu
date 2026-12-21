@@ -36,8 +36,8 @@ pub enum PceLinear {
     Flat512K = 1,
 }
 
-/// A synthetic HuCard fixture with a single VDC/VCE, one digital pad and no
-/// expansion or firmware. Input bytes are already normalized to CPU order.
+/// Base settings for a board with one VDC/VCE and one digital pad. A CD
+/// composition supplies its expansion and normalized firmware separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,

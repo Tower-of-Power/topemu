@@ -306,8 +306,8 @@ pub(super) fn track_end(media: &CdMedia, lba: u32) -> Option<u32> {
     track_at(media, lba).map(|(_, end)| end - 1)
 }
 
-const fn decimal(bcd: u8) -> u32 {
-    (bcd >> 4) as u32 * 10 + (bcd & 15) as u32
+fn decimal(bcd: u8) -> u32 {
+    u32::from(bcd >> 4) * 10 + u32::from(bcd & 0x0f)
 }
 
 fn bcd(n: u32) -> u8 {

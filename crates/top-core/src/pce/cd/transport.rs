@@ -98,6 +98,7 @@ struct DataTransfer {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[allow(clippy::struct_excessive_bools)] // Independent bus pins and handshake latches.
 struct Wires {
     #[id(1)]
     phase: BusPhase,
@@ -368,7 +369,7 @@ impl Drive {
     fn drive_reset(&mut self, value: u8) {
         let s = &mut self.state;
         let was_held = s.wire.reset & RESET != 0;
-        s.wire.reset = value & 15;
+        s.wire.reset = value & 0x0f;
         if !was_held && value & RESET != 0 {
             s.command_len = 0;
             s.data = DataTransfer::default();
@@ -668,7 +669,7 @@ impl Drive {
     }
 
     fn start_read(&mut self, at: u64, cdb: [u8; 10]) {
-        let lba = u32::from_be_bytes([0, cdb[1] & 31, cdb[2], cdb[3]]);
+        let lba = u32::from_be_bytes([0, cdb[1] & 0x1f, cdb[2], cdb[3]]);
         if lba >= playback::lead_out(self.disc().expect("ready media")) {
             self.status(0);
             return;

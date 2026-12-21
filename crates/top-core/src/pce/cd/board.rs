@@ -260,9 +260,9 @@ impl CdBoard {
             FirmwareRole::GamesExpressBlue => len == 0x8000,
             FirmwareRole::GamesExpressGreen => len == 0x4000,
             FirmwareRole::IntegratedSystem3 => {
-                matches!(self.unit, CdUnit::SuperCd | CdUnit::Duo) && len == 0x40000
+                matches!(self.unit, CdUnit::SuperCd | CdUnit::Duo) && len == 0x4_0000
             }
-            _ => len == 0x40000,
+            _ => len == 0x4_0000,
         }
     }
 
@@ -271,8 +271,7 @@ impl CdBoard {
         matches!(
             self.firmware,
             FirmwareRole::GamesExpressBlue | FirmwareRole::GamesExpressGreen
-        ) && address >= 0x0d_0000
-            && address <= 0x0f_ffff
+        ) && matches!(address, 0x0d_0000..=0x0f_ffff)
     }
 }
 

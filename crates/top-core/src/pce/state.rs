@@ -402,7 +402,7 @@ impl Stateful for Machine {
         if s.card.linear != config.profile.linear as u8
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
-            || s.board.irq & !1 != 0
+            || s.board.irq > 1
             || s.cd.is_none() && (s.board.irq != 0 || s.board.irq_since != 0)
         {
             return Err(StateError::InvalidScalar);
