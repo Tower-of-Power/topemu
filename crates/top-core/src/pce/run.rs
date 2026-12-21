@@ -91,7 +91,10 @@ impl Machine {
         self.admit_inputs(run, at);
         let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
         if reset {
-            self.devices.reset();
+            if let Some(pins) = self.devices.reset(at) {
+                run.exec.hooks().work(Stage::PceInput, 1);
+                fact(run, at, CPU, PceFact::ControllerPins(pins));
+            }
             self.board.pending_reset = false;
             self.board.request = None;
             self.board.accepted_irq = None;
@@ -101,6 +104,9 @@ impl Machine {
             let _guard = hooks.scope(Stage::PceSound);
             if self.devices.sound.close_output(at, sink) {
                 hooks.work(Stage::PceSound, 1);
+            }
+            if reset {
+                self.devices.sound.reset(at);
             }
         }
         self.service_video(run, at, sink);
@@ -589,8 +595,9 @@ impl System<Pce> {
         }
         if Machine::live_cut(cut.edge + 1) {
             let mark = RunMark::take(inspect);
-            let (_, tied) = self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1));
-            ties.extend(tied);
+            let (_, frontier_requests) =
+                self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1));
+            ties.extend(frontier_requests);
             mark.restore(inspect);
             if let Err(error) = top_state::load(&mut self.machine, endpoint) {
                 return RunOutcome::StateError(error);

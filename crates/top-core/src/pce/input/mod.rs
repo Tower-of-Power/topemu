@@ -58,9 +58,8 @@ impl Input {
         pad.pressed = pressed.0;
     }
 
-    pub fn reset(&mut self) {
-        let Self::Pad(pad) = self;
-        pad.pins = 0;
+    pub fn reset(&mut self) -> Option<u8> {
+        self.write(0)
     }
 
     pub fn save(&self) -> PadState {

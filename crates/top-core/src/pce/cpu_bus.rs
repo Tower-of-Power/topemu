@@ -77,8 +77,8 @@ impl Bus for CpuBus<'_> {
         access.video_wait(speed)
     }
 
-    fn contend(&self, access: &Access) -> bool {
-        self.devices.video.contends(*access)
+    fn contend(&self, access: Access) -> bool {
+        self.devices.video.contends(access)
     }
 
     fn observe(&mut self, transfer: Transfer) {

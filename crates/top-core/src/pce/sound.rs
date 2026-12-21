@@ -60,7 +60,7 @@ impl Sound {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, _at: u64) {
         match self {
             Self::Silent(_) => {}
         }

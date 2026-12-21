@@ -552,13 +552,12 @@ impl Devices {
         }
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self, at: u64) -> Option<u8> {
         self.wram.fill(0, mapper::PAGE, 0);
         self.card.reset();
-        self.input.reset();
-        self.expansion.reset();
-        self.video.reset();
-        self.sound.reset();
+        self.expansion.reset(at);
+        self.video.reset(at);
+        self.input.reset()
     }
 }
 

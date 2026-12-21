@@ -389,8 +389,18 @@ impl PceScalars {
         }
         let (remaining, post_wait, interrupt) = cpu_timing(&self.cpu);
         let request_ok = match (board.request, cpu.pending_access()) {
-            (Some(start), Some(_)) => {
-                start <= last && start % Grid::MASTER == 0 && last - start < 2 * Grid::CPU_SLOW
+            (Some(start), Some(access)) if start <= last && start % Grid::MASTER == 0 => {
+                let elapsed = (last - start) / Grid::MASTER;
+                let clocks = elapsed + u64::from(remaining);
+                let nominal = u64::from(cpu.speed().ticks());
+                match cpu.phase() {
+                    Phase::Nominal => clocks == nominal,
+                    Phase::ReadWait => {
+                        let wait = u64::from(access.video_wait(cpu.speed()));
+                        wait != 0 && clocks == nominal + wait
+                    }
+                    _ => false,
+                }
             }
             (None, None) => true,
             _ => false,
