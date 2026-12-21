@@ -287,10 +287,13 @@
 //!    measures elapsed time as h−end for h > end and line period−end+h
 //!    otherwise. No cell reservations apply with sprites disabled or no
 //!    cells selected. In the free-slot path outside VDW, in burst, or with
-//!    no sprite work outside BG fetch, any running/armed DMA blocks CPU
-//!    VRAM transactions. Inside HSW additionally inhibit CPU VRAM access
-//!    for the first eight dots since HSW entry. Use the same slot ownership
-//!    even if a host skips visual presentation. \[3]\[4]
+//!    no sprite work outside BG fetch, a running DMA blocks CPU VRAM
+//!    transactions. LENR high marks a VRAM transfer running immediately,
+//!    even if it is waiting for its window. CPU slots stay available
+//!    after DVSSR high until the SATB transfer starts at the blanking
+//!    event. Inside HSW inhibit CPU VRAM access for the first eight dots
+//!    since HSW entry. Use the same slot ownership even if a host skips
+//!    visual presentation. \[3]\[4]
 //!
 //!    Pinned CPU service minimum delays in master clocks, in /4, /3, /2
 //!    order, are read 24, 24, 15 and write 21, 18, 12. Count them down in

@@ -30,7 +30,7 @@ the transfer.
 ## Current implementation choice
 
 Follow the PCE reference's two-dot read/write halves, four-dot SATB word,
-armed-access exclusions, SATB priority, and pause/resume policy from quirk 7 in
-the [HuC6270 spec].
+CPU exclusion while DMA is running, SATB priority, and pause/resume policy
+from quirks 5 and 7 in the [HuC6270 spec].
 
 [HuC6270 spec]: ../../crates/top-huc6270/src/lib.rs
