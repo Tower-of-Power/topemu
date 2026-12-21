@@ -71,6 +71,7 @@ pub(crate) mod snes_symbols;
 mod snes_tools;
 pub(crate) mod source;
 pub(crate) mod tdo_audio;
+pub(crate) mod tdo_portfolio;
 pub(crate) mod tdo_system;
 pub(crate) mod tdo_video;
 mod trace;

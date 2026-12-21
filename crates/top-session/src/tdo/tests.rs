@@ -741,3 +741,85 @@ fn guest_faults_keep_retained_state_and_av_identical_to_play() {
     run(&mut watched, ExecutionPhase::Retained);
     assert_eq!(watched.take_guest_diagnostics(), found);
 }
+
+fn boot_swi_and_fault_session() -> TdoSession {
+    let mut rom = vec![0; ROM_LEN];
+    for (offset, word) in [
+        (0, 0xe59f_f010_u32), // ldr pc, =0x03000040
+        (8, 0xe1b0_f00e),     // movs pc, lr
+        (0x10, 0xeaff_fffe),  // b . (data abort)
+        (0x18, 0x0300_0040),
+        (0x40, 0xef00_0010), // swi #OS_GetEnv
+        (0x44, 0xe59f_1004), // ldr r1, =0x03000000
+        (0x48, 0xe581_0000), // str r0, [r1]
+        (0x4c, 0xeaff_fffe), // b .
+        (0x50, 0x0300_0000),
+    ] {
+        rom[offset..offset + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    TdoSession::boot(
+        TdoConfig::default(),
+        TdoFirmware::synthetic(rom.into_boxed_slice(), None).unwrap(),
+        None,
+        NonZeroU64::MIN,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn portfolio_swi_follows_retained_session_and_checkpoint() {
+    let mut traced = boot_swi_and_fault_session();
+    let mut plain = boot_swi_and_fault_session();
+    traced.record_portfolio_swi(true).unwrap();
+    let mut before_swi = traced.checkpoint().unwrap();
+    let cut = Time::tdo(12_000_000);
+    traced.run_to_cut(cut).unwrap();
+    plain.run_to_cut(cut).unwrap();
+    let trace = traced.portfolio_trace().unwrap();
+    assert_eq!(trace.entries.len(), 1);
+    assert_eq!(trace.entries[0].function_name, Some("OS_GetEnv"));
+    assert!(plain.portfolio_trace().unwrap().entries.is_empty());
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert!(traced.portfolio_view().unwrap().kernel.is_none());
+    traced.restore_checkpoint(&mut before_swi).unwrap();
+    assert!(traced.portfolio_trace().unwrap().entries.is_empty());
+    traced.run_to_cut(cut).unwrap();
+    assert_eq!(traced.portfolio_trace().unwrap(), trace);
+}
+
+#[test]
+fn portfolio_swi_and_guest_faults_share_retained_execution() {
+    use top_host_api::guest::{GuestDetail, GuestDiagnosticKind};
+
+    let cut = Time::tdo(12_000_000);
+    let mut plain = boot_swi_and_fault_session();
+    plain.run_to_cut(cut).unwrap();
+    let expected = plain.state_hash().unwrap();
+    for (faults, swi) in [(true, false), (false, true), (true, true)] {
+        let mut watched = boot_swi_and_fault_session();
+        watched.set_tdo_faults(faults).unwrap();
+        watched.record_portfolio_swi(swi).unwrap();
+        watched.run_to_cut(cut).unwrap();
+
+        let found = watched.take_guest_diagnostics();
+        assert_eq!(found.len(), usize::from(faults));
+        if let Some(fault) = found.first() {
+            assert_eq!(fault.kind, GuestDiagnosticKind::TdoRomWrite);
+            assert_eq!(
+                fault.detail,
+                GuestDetail::TdoArm {
+                    pc: Some(0x0300_0048),
+                    value: 0
+                }
+            );
+        }
+        let trace = watched.portfolio_trace().unwrap();
+        assert_eq!(trace.entries.len(), usize::from(swi));
+        if let Some(entry) = trace.entries.first() {
+            assert_eq!(entry.pc, 0x0300_0040);
+            assert_eq!(entry.function_name, Some("OS_GetEnv"));
+        }
+        assert_eq!(watched.state_hash().unwrap(), expected);
+    }
+}

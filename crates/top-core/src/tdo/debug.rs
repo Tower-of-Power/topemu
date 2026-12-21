@@ -11,6 +11,10 @@
 //! each completed sample reports its actual X25M issue budget. Partial
 //! samples at the start of capture are omitted.
 
+mod swi;
+
+pub use swi::{ArmMemory, SwiContext, SwiEntry, SwiEvent, SwiResolver, SwiTrace};
+
 use alloc::{collections::BTreeMap, vec::Vec};
 use core::ops::RangeInclusive;
 
@@ -39,6 +43,10 @@ pub(super) trait Tap: DsppObserver {
     const FAULTS: bool = false;
 
     fn guest_fault(&mut self, _diagnostic: top_bus::guest::GuestDiagnostic) {}
+    fn wants_swi(&self) -> bool {
+        false
+    }
+    fn swi(&mut self, _event: SwiEvent, _memory: ArmMemory<'_>) {}
     fn dspp_tick(&mut self, _at: u64) {}
     fn arm_context(&mut self, _arm: &Arm60State) {}
     fn arm_probe(&mut self, _event: ProbeEvent) {}
@@ -390,6 +398,7 @@ struct Pass<'a> {
     recording: bool,
     nav: Navigation,
     journal: Vec<Journal>,
+    swi_batch: SwiTrace,
     candidate: Option<u64>,
     stops: Vec<Stop>,
     ordinal_at: [Option<u64>; 2],
@@ -397,6 +406,7 @@ struct Pass<'a> {
     dspp_at: u64,
     arm_word: u32,
     arm_flags: u32,
+    swi_resolver: Option<SwiResolver>,
 }
 
 impl<'a> Pass<'a> {
@@ -416,6 +426,8 @@ impl<'a> Pass<'a> {
             recording,
             nav,
             journal: Vec::new(),
+            swi_batch: SwiTrace::new(),
+            swi_resolver: None,
             candidate: None,
             stops: Vec::new(),
             ordinal_at: [None; 2],
@@ -624,6 +636,19 @@ fn instruction(space: Space, address: u32, at: u64, value: u32) -> Trace {
 }
 
 impl Tap for Pass<'_> {
+    fn wants_swi(&self) -> bool {
+        self.swi_resolver.is_some()
+    }
+
+    fn swi(&mut self, event: SwiEvent, memory: ArmMemory<'_>) {
+        if let Some(resolve) = self.swi_resolver {
+            self.swi_batch.push(SwiEntry {
+                event,
+                context: resolve(memory, event),
+            });
+        }
+    }
+
     fn dspp_tick(&mut self, at: u64) {
         self.dspp_at = at;
     }
@@ -792,6 +817,7 @@ impl Pass<'_> {
         PassResult {
             nav: self.nav,
             journal: self.journal,
+            swi_batch: self.swi_batch,
             candidate: self.candidate,
             stops: self.stops,
         }
@@ -801,6 +827,7 @@ impl Pass<'_> {
 struct PassResult {
     nav: Navigation,
     journal: Vec<Journal>,
+    swi_batch: SwiTrace,
     candidate: Option<u64>,
     stops: Vec<Stop>,
 }
@@ -846,6 +873,8 @@ pub struct Debugger {
     nav: Navigation,
     resume: Vec<Stop>,
     history: History,
+    swi_resolver: Option<SwiResolver>,
+    swi_history: SwiTrace,
     recovery: Option<Slot<TdoMachine>>,
     equality: Option<Slot<TdoMachine>>,
     next_id: u64,
@@ -863,6 +892,8 @@ impl Debugger {
             nav: Navigation::new(),
             resume: Vec::new(),
             history: History::new(),
+            swi_resolver: None,
+            swi_history: SwiTrace::new(),
             recovery: None,
             equality: None,
             next_id: 1,
@@ -981,6 +1012,30 @@ impl Debugger {
         }
         self.recording = enabled;
         Ok(())
+    }
+
+    /// Enable SWI tracing with a passive guest metadata resolver, or suspend it.
+    ///
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn record_swi(&mut self, resolver: Option<SwiResolver>) -> Result<(), Error> {
+        self.permit()?;
+        self.swi_resolver = resolver;
+        Ok(())
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn swi_trace(&self) -> Result<&SwiTrace, Error> {
+        self.permit()?;
+        Ok(&self.swi_history)
+    }
+
+    /// # Errors
+    /// Refuses integrity sessions.
+    pub fn system_view(&self) -> Result<&System<Tdo>, Error> {
+        self.permit()?;
+        Ok(&self.system)
     }
 
     /// # Errors
@@ -1177,7 +1232,7 @@ impl Debugger {
         video: &mut impl FrameSink,
         audio: &mut impl AudioSink,
     ) -> Result<Outcome, Error> {
-        if !self.armed() && !self.recording {
+        if !self.armed() && !self.recording && self.swi_resolver.is_none() {
             let from = self.validate_target(target)?;
             if from != target {
                 self.play(from, target, &mut SinkOut(video), audio, true);
@@ -1227,7 +1282,10 @@ impl Debugger {
         }
 
         let armed = self.armed();
-        let observed = armed || self.recording || matches!(capture, Capture::ArmPc);
+        let observed = armed
+            || self.recording
+            || self.swi_resolver.is_some()
+            || matches!(capture, Capture::ArmPc);
         if !observed {
             self.play(from, target, video, audio, pcm);
             return Ok(Outcome::Reached(target));
@@ -1272,6 +1330,7 @@ impl Debugger {
             self.history.record(item, period);
         }
         self.system.machine.sys.bus.pcm.finish(pcm, audio);
+        self.swi_history.append(result.swi_batch);
         self.nav = result.nav;
         self.arm_stop_pc = stops
             .iter()
@@ -1312,6 +1371,7 @@ impl Debugger {
             from.edge,
             matching,
         );
+        pass.swi_resolver = self.swi_resolver;
         // Borrow the session configuration and machine independently.
         drive(&mut self.system, from, target, video, pcm, &mut pass);
         pass.finish()

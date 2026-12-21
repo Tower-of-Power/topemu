@@ -356,6 +356,14 @@ pub enum Finish {
 /// `charge` counts clocks: a core advances by the clocks it returns times
 /// its `ClockDef::period`.
 pub trait Bus {
+    /// Request committed ARM software-interrupt observations.
+    fn wants_arm_swi(&self) -> bool {
+        false
+    }
+
+    /// A condition-passing ARM SWI at exception entry, before changing modes.
+    fn arm_swi(&mut self, _commit: u64, _pc: u32, _opcode: u32, _args: [u32; 4], _r12: u32) {}
+
     /// A guest instruction retired normally, at its instruction boundary.
     fn instruction_retired(&mut self, _at: u64) {}
 

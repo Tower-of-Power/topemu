@@ -1614,6 +1614,25 @@ impl<X: Exec, D: super::debug::Tap> Bus for TdoArmBus<'_, '_, X, D> {
         self.bus.board.arm_reset_held = false;
     }
 
+    fn wants_arm_swi(&self) -> bool {
+        D::ENABLED && self.debug.wants_swi()
+    }
+
+    fn arm_swi(&mut self, commit: u64, pc: u32, opcode: u32, args: [u32; 4], r12: u32) {
+        if D::ENABLED {
+            self.debug.swi(
+                super::debug::SwiEvent {
+                    stamp: raster_stamp(&self.bus.clio, commit),
+                    pc,
+                    opcode,
+                    args,
+                    r12,
+                },
+                super::debug::ArmMemory::new(self.bus),
+            );
+        }
+    }
+
     fn boundary(&mut self, master: MasterId, at: u64, handler: Option<u32>, commit: u64) {
         if D::ENABLED {
             self.debug.arm_boundary(at, handler, commit);
