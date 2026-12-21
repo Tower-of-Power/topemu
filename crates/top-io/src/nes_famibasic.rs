@@ -666,6 +666,7 @@ impl FamilyBasicMatrix {
         }
         let contacts = self
             .contacts
+            .as_slice()
             .get(usize::from(self.row))
             .copied()
             .unwrap_or(0);
