@@ -724,6 +724,10 @@ settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para ele
 
 settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
 
+## Famicom Disk System BIOS (Settings → BIOS).
+
+settings-bios-slot-fds-bios = BIOS de Famicom Disk System
+
 ## Libretro cores page and hosted core options (E3.8-2).
 
 # Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.

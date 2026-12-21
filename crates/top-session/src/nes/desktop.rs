@@ -1508,20 +1508,20 @@ impl PortSet for NesSession {
 impl MediaControl for NesSession {
     fn ejected(&self) -> bool {
         self.system
-            .nes_fds()
-            .is_some_and(|board| !board.disk_status().2)
+            .nes_fds_effective_status()
+            .is_some_and(|(_, _, inserted)| !inserted)
     }
 
     fn image_count(&self) -> u32 {
         self.system
-            .nes_fds()
-            .map_or(0, |board| board.disk_status().0)
+            .nes_fds_effective_status()
+            .map_or(0, |(count, _, _)| count)
     }
 
     fn image_index(&self) -> u32 {
         self.system
-            .nes_fds()
-            .map_or(0, |board| u32::from(board.disk_status().1))
+            .nes_fds_effective_status()
+            .map_or(0, |(_, side, _)| u32::from(side))
     }
 
     fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {

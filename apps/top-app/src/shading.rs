@@ -53,6 +53,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
         System::Nes => "shader.nintendo.nes",
+        System::Fds => "shader.nintendo.fds",
         System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
@@ -258,6 +259,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
         Family::Nes => System::Nes,
+        Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
@@ -611,6 +613,7 @@ impl DesktopOptions {
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
         const NGP_SHARED: &str = "Shared with Neo Geo Pocket and Pocket Color.";
         const GB_SHARED: &str = "Shared with Game Boy and Game Boy Color.";
+        const NES_SHARED: &str = "Shared with NES / Famicom and Famicom Disk System.";
 
         let (options, layout, shared_console, shared_controls, supports_enhanced_psg): (
             &dyn OptionSet,
@@ -664,7 +667,13 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
-            System::Nes => (&self.nes, Layout::Nes, None, None, false),
+            System::Nes | System::Fds => (
+                &self.nes,
+                Layout::Nes,
+                Some(NES_SHARED),
+                Some(NES_SHARED),
+                false,
+            ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),

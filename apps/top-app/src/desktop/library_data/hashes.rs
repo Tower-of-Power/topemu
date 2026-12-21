@@ -206,6 +206,7 @@ struct Saves<'a> {
     named: HashMap<String, String>,
     battery: HashSet<(String, String)>,
     nes_battery: HashSet<String>,
+    fds_delta: HashSet<String>,
     gb_battery: HashSet<String>,
     lynx_saves: HashSet<String>,
     states: HashSet<(String, String)>,
@@ -236,6 +237,20 @@ fn nes_battery_saves(dir: &Path) -> HashSet<String> {
             let name = entry.file_name();
             let stem = name.to_str()?.strip_suffix(".sav")?.strip_prefix("nes-")?;
             let key = stem.split_once('-').map_or(stem, |(k, _)| k);
+            (key.len() == 64).then(|| key.to_owned())
+        })
+        .collect()
+}
+
+fn fds_delta_saves(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let key = name.to_str()?.strip_suffix(".fdsd")?.strip_prefix("fds-")?;
             (key.len() == 64).then(|| key.to_owned())
         })
         .collect()
@@ -283,6 +298,7 @@ impl<'a> Saves<'a> {
             named: folders.library_save_names(config),
             battery: hashed_saves(&saves_dir, ".srm", '-'),
             nes_battery: nes_battery_saves(&saves_dir),
+            fds_delta: fds_delta_saves(&saves_dir),
             gb_battery: gb_battery_saves(&saves_dir),
             lynx_saves: lynx_durable_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
@@ -317,6 +333,10 @@ impl<'a> Saves<'a> {
             Some(Family::Nes) => {
                 self.nes_battery.contains(key)
                     || self.states.contains(&("nes".to_owned(), key.to_owned()))
+            }
+            Some(Family::Fds) => {
+                self.fds_delta.contains(key)
+                    || self.states.contains(&("fds".to_owned(), key.to_owned()))
             }
             _ => self.folders.library_has_save(
                 self.config,

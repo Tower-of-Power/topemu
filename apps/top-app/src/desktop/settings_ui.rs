@@ -699,7 +699,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         let remembered =
                             super::xband::remembered(config, &key).map(|source| source.title());
                         launch::snes::cartridge_page(&mut page, &source, &bytes, remembered);
-                    } else if resolution.family == Family::Nes {
+                    } else if matches!(resolution.family, Family::Nes | Family::Fds) {
                         launch::nes::cartridge_page(&mut page, config, &key, &bytes);
                     } else if pbc
                         .as_ref()
@@ -974,7 +974,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if changed_key == top_session::NES_PALETTE_FILE_KEY
             && let Some(game) = &mut self.game
-            && game.family == Family::Nes
+            && matches!(game.family, Family::Nes | Family::Fds)
         {
             if let Some(path) = launch::nes::option(
                 &self.config.settings,
@@ -1029,7 +1029,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
-            && (nes_key == (game.family == Family::Nes))
+            && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
@@ -1129,6 +1129,8 @@ pub(super) fn running_system(game: &Running) -> System {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if game.family == Family::Fds {
+        System::Fds
     } else if game.cd.is_some() {
         System::MegaCd
     } else if game.is_pbc() {

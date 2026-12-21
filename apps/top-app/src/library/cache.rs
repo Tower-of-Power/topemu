@@ -222,6 +222,7 @@ pub(super) mod family {
             Family::GameBoyColor,
             Family::Snes,
             Family::Nes,
+            Family::Fds,
             Family::Lynx,
         ]
         .into_iter()

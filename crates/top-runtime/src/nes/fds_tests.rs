@@ -234,3 +234,113 @@ fn portable_and_positional_refusals_leave_the_live_disk_and_cut_intact() {
         assert!(!original.fds_save_detached());
     }
 }
+
+#[test]
+fn runtime_exposes_fds_tray_status_and_handles_eject_select_insert() {
+    use crate::{Command, Event, MonotonicClock, NullAudioDevice, Runtime, RuntimeOptions};
+
+    let image = disk();
+    let (rt, _frames) = Runtime::spawn_with(
+        MonotonicClock::default(),
+        None,
+        RuntimeOptions {
+            audio_device: Box::new(NullAudioDevice::default()),
+            ..RuntimeOptions::default()
+        },
+        move |_| {
+            build_nes_session_from_bytes(
+                &image,
+                &NesLaunch {
+                    fds_bios: Some(&bios()),
+                    fds_bios_sha256: Some(BIOS_SHA256),
+                    ..NesLaunch::default()
+                },
+            )
+            .map_err(|err| std::io::Error::other(err.to_string()))
+        },
+    )
+    .unwrap();
+
+    let send_and_wait = |tag: u64, cmd: Command| {
+        rt.send(tag, cmd).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            for event in rt.events().drain() {
+                if let Event::Command { tag: got, result } = event
+                    && got == tag
+                {
+                    return result;
+                }
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "command {tag} timed out"
+            );
+            std::thread::yield_now();
+        }
+    };
+
+    assert_eq!(
+        rt.status().cd_tray.map(crate::CdTrayStatus::state),
+        Some((false, 2, 0))
+    );
+    assert!(
+        send_and_wait(
+            1,
+            Command::Input(HostEvent {
+                at: None,
+                kind: HostEventKind::DiscEjected(true),
+            }),
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        rt.status().cd_tray.map(crate::CdTrayStatus::state),
+        Some((true, 2, 0))
+    );
+    assert!(
+        send_and_wait(
+            2,
+            Command::Input(HostEvent {
+                at: None,
+                kind: HostEventKind::DiscIndex(1),
+            }),
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        rt.status().cd_tray.map(crate::CdTrayStatus::state),
+        Some((true, 2, 1))
+    );
+    assert!(
+        send_and_wait(
+            3,
+            Command::Input(HostEvent {
+                at: None,
+                kind: HostEventKind::DiscEjected(false),
+            }),
+        )
+        .is_ok()
+    );
+    assert_eq!(
+        rt.status().cd_tray.map(crate::CdTrayStatus::state),
+        Some((false, 2, 1))
+    );
+    // Advancing a frame commits the queued cut events without changing tray state.
+    assert!(send_and_wait(4, Command::RunField).is_ok());
+    assert_eq!(
+        rt.status().cd_tray.map(crate::CdTrayStatus::state),
+        Some((false, 2, 1))
+    );
+    assert_eq!(fds_side_labels(2), vec!["Side A", "Side B"]);
+    assert_eq!(
+        fds_side_labels(4),
+        vec![
+            "Disk 1 · Side A",
+            "Disk 1 · Side B",
+            "Disk 2 · Side A",
+            "Disk 2 · Side B",
+        ]
+    );
+    rt.shutdown().unwrap();
+}

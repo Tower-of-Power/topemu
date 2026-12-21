@@ -1410,7 +1410,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref())
             && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
         {
-            lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
+            lines.push(cd.reading.detail.clone());
+            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+                lines.push(disc::UNAVAILABLE.into());
+            }
         }
         if let Some(hosted) = self.game.as_ref().and_then(|game| game.hosted.as_ref()) {
             let mut summary = format!(

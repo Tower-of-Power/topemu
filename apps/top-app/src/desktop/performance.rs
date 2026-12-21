@@ -55,7 +55,7 @@ impl System {
                 Family::NeoGeoPocket | Family::NeoGeoPocketColor => Self::Pocket,
                 Family::GameBoy | Family::GameBoyColor => Self::GameBoy,
                 Family::Snes => Self::Snes,
-                Family::Nes => Self::Nes,
+                Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
@@ -468,6 +468,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::GameBoyColor, _) => "gbc",
                 (Family::Snes, _) => "snes",
                 (Family::Nes, _) => "nes",
+                (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
             }
         };

@@ -39,6 +39,7 @@ pub enum System {
     GameBoyColor,
     Lynx,
     Nes,
+    Fds,
     Snes,
     Tdo,
 }
@@ -68,11 +69,12 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 22] = [
+    pub const ROWS: [Self; 23] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
+        Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,
         Self::Nes,
@@ -94,6 +96,7 @@ impl System {
     ];
 
     #[must_use]
+    #[allow(clippy::too_many_lines)] // One metadata row per library system.
     pub const fn info(self) -> SystemInfo {
         let [md, mcd, s32x, sms, gg, sg] = DARK.system;
         match self {
@@ -139,6 +142,13 @@ impl System {
                 "NES / Famicom",
                 Color32::from_rgb(188, 102, 102),
                 "NES",
+            ),
+            Self::Fds => info(
+                "nintendo.fds",
+                "Nintendo - Famicom Disk System",
+                "Famicom Disk System",
+                Color32::from_rgb(196, 134, 82),
+                "FDS",
             ),
             Self::Snes => info(
                 "nintendo.snes",
@@ -212,10 +222,11 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 20] = [
+    pub const CATALOG: [Self; 21] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
+        Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,
         Self::Nes,

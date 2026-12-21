@@ -33,6 +33,7 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
+    FdsFirmware(top_runtime::nes::FdsFirmwareError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -223,6 +224,7 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
+            Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -348,6 +350,33 @@ fn lynx_firmware_text(
         }
         LynxFirmwareError::Unreadable { message, .. } => t!(
             locale => "error-lynx-firmware-unreadable",
+            slot = slot.as_str(),
+            detail = message.as_str()
+        ),
+    }
+}
+
+fn fds_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::nes::FdsFirmwareError,
+) -> String {
+    use top_runtime::nes::FdsFirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::FdsBios);
+    match error {
+        FdsFirmwareError::Missing { .. } => {
+            t!(locale => "error-fds-firmware-missing", slot = slot.as_str())
+        }
+        FdsFirmwareError::WrongSize { found, .. } => t!(
+            locale => "error-fds-firmware-wrong-size",
+            slot = slot.as_str(),
+            expected = top_runtime::nes::FDS_BIOS_SIZE.to_string(),
+            found = found.to_string()
+        ),
+        FdsFirmwareError::UnverifiedHash { .. } => {
+            t!(locale => "error-fds-firmware-unverified", slot = slot.as_str())
+        }
+        FdsFirmwareError::Unreadable { message, .. } => t!(
+            locale => "error-fds-firmware-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
         ),
@@ -560,6 +589,15 @@ impl Problem {
             firmware: true,
             firmware_system: Some(top_ui::game_list::System::Lynx),
             ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn fds_firmware(error: top_runtime::nes::FdsFirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Fds),
+            ..Self::typed(ProblemKind::FdsFirmware(error), "", detail)
         }
     }
 

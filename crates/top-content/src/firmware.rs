@@ -311,6 +311,7 @@
 //! 4. This repository's launch code at the time of the contract: `apps/top-app/src/{bios.rs,headless.rs,launch.rs}`, `crates/top-libretro/src/ffi.rs` (desktop/headless/libretro entry points named in section 3).
 //! 5. Machine identity and core inputs for the resolved BIOS: `crates/top-core/src/mcd/bios.rs`. BRAM contract: `crates/top-core/src/mcd/bram.rs`.
 pub mod a2600;
+pub mod fds;
 pub mod gb;
 pub mod lynx;
 pub mod neogeo;
@@ -340,6 +341,7 @@ pub enum Slot {
     Svp,
     LynxBoot,
     SnesIpl,
+    FdsBios,
 }
 
 impl Slot {
@@ -352,7 +354,7 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -363,6 +365,7 @@ impl Slot {
         Self::Svp,
         Self::LynxBoot,
         Self::SnesIpl,
+        Self::FdsBios,
     ];
 
     #[must_use]
@@ -378,6 +381,7 @@ impl Slot {
             Self::Svp => "svp",
             Self::LynxBoot => "lynx-boot",
             Self::SnesIpl => snes::STOCK_IPL_ID,
+            Self::FdsBios => fds::FDS_BIOS_ID,
         }
     }
 
@@ -389,6 +393,7 @@ impl Slot {
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::Tmss | Self::MarsMaster | Self::Svp => 2048,
+            Self::FdsBios => fds::FDS_BIOS_SIZE,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -820,7 +825,8 @@ impl Dump {
                 sha256_hex
                     .as_deref()
                     .and_then(|sha256| snes::identify(size, &hash, sha256))
-            });
+            })
+            .or_else(|| fds::identify(size, sha256_bytes));
         let pac = known
             .filter(|row| row.cd.is_some_and(|cd| cd.model == CdClass::LaserActive))
             .and_then(|_| SegaPacBios::identify(sha256_bytes));
@@ -847,6 +853,15 @@ impl Dump {
                     "Unverified SNES S-SMP IPL ROM (SHA-1 {}). Expected the 64-byte Sony S-SMP IPL dump (SHA-256 {}).",
                     self.sha1,
                     snes::STOCK_IPL_SHA256
+                ),
+            ));
+        }
+        if slot == Slot::FdsBios && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Unverified Famicom Disk System BIOS ROM (SHA-1 {}). Expected the verified 8,192-byte RP2C33A-01A BIOS dump.",
+                    self.sha1,
                 ),
             ));
         }
@@ -923,14 +938,15 @@ impl Folder {
     pub fn candidates(&self, slot: Slot) -> impl Iterator<Item = &Dump> {
         self.dumps.iter().filter(move |dump| {
             dump.size == slot.size()
-                && dump
-                    .known
-                    .map_or(!matches!(slot, Slot::LynxBoot | Slot::SnesIpl), |known| {
+                && dump.known.map_or(
+                    !matches!(slot, Slot::LynxBoot | Slot::SnesIpl | Slot::FdsBios),
+                    |known| {
                         known.slot == slot
                             && known
                                 .cd
                                 .is_none_or(|cd| cd.selection != CdSelection::Refused)
-                    })
+                    },
+                )
         })
     }
 

@@ -175,6 +175,13 @@ error-lynx-firmware-wrong-length = { $slot } に選択されたファイルは {
 error-lynx-firmware-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 error-lynx-firmware-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
 
+## Famicom Disk System BIOS firmware. $slot is the BIOS slot's name as the BIOS page shows it.
+
+error-fds-firmware-missing = { $slot } が見つかりませんでした。設定 → BIOS で検証済み 8,192 バイトイメージを選択してください。
+error-fds-firmware-wrong-size = { $slot } に選択されたファイルは { $found } バイトですが、{ $expected } バイトが必要です。設定 → BIOS で正しいイメージを選択してください。
+error-fds-firmware-unverified = { $slot } に選択されたファイルは検証済みの SHA-256 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
+error-fds-firmware-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+
 ## Hosted libretro cores (E3.8-2).
 
 # Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.

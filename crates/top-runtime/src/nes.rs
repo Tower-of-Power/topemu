@@ -11,14 +11,19 @@ use std::{
     path::Path,
 };
 
+pub use top_content::firmware::fds::{
+    FDS_BIOS_ID, FDS_BIOS_LEN, FDS_BIOS_SHA256, FDS_BIOS_SIZE, FdsFirmwareError, ResolvedFdsBios,
+    resolve_fds_bios, resolve_fds_bios_with_expected,
+};
 use top_content::nes::{
     self as content_nes,
-    container::{Console, HardwareFields, NesContainer, OtherMedia, Timing},
+    container::{Console, DiskKind, HardwareFields, NesContainer, OtherMedia, Timing},
     loader::{Load, LoadError, Provenance, ResolvedCartridge},
 };
+pub use top_core::nes::FdsLoadError;
 use top_core::nes::{
-    ExpansionAudioRouting, FdsBoard, FdsLoadError, NesBoard, NesBootMedia, NesConfig,
-    NesConsoleProfile, NromPrgRamPolicy,
+    ExpansionAudioRouting, FdsBoard, NesBoard, NesBootMedia, NesConfig, NesConsoleProfile,
+    NromPrgRamPolicy,
 };
 use top_host_api::DebugError;
 use top_session::{
@@ -339,6 +344,37 @@ pub const fn region_badge(cart: &ResolvedCartridge<'_>) -> &'static str {
         Timing::Dendy => "Dendy",
         Timing::MultiRegion => "Multi-region",
     }
+}
+
+/// Human-readable container label for Famicom Disk System images.
+#[must_use]
+pub const fn fds_container_label(kind: DiskKind) -> &'static str {
+    match kind {
+        DiskKind::FwNesHeadered => "fwNES (.fds)",
+        DiskKind::FwNesHeaderless => "fwNES headerless (.fds)",
+        DiskKind::Qd => "Quick Disk (.qd)",
+    }
+}
+
+/// Ordered side labels for an FDS disk image (`Side A`, `Side B`, or
+/// `Disk 1 · Side A`, `Disk 1 · Side B`, `Disk 2 · Side A`, ... for multi-disk sets).
+#[must_use]
+pub fn fds_side_labels(side_count: usize) -> Vec<String> {
+    if side_count <= 2 {
+        return (0..side_count)
+            .map(|index| {
+                let letter = if index == 0 { 'A' } else { 'B' };
+                format!("Side {letter}")
+            })
+            .collect();
+    }
+    (0..side_count)
+        .map(|index| {
+            let disk = index / 2 + 1;
+            let letter = if index % 2 == 0 { 'A' } else { 'B' };
+            format!("Disk {disk} · Side {letter}")
+        })
+        .collect()
 }
 
 /// Short human-readable mapper label for status bar and library details.

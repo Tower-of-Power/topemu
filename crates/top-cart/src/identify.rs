@@ -32,7 +32,7 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif",
+    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -117,6 +117,7 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     identify_md(name, head, len).map_err(Foreign::from)
 }
 
+#[allow(clippy::too_many_lines)] // Sequential magic and signature guards for legacy MD probing.
 fn identify_md(
     name: FileName<'_>,
     head: &[u8],
@@ -199,6 +200,9 @@ fn identify_md(
     if at(0, b"NES\x1a") {
         return Err(foreign(Foreign::OtherSystem("NES")));
     }
+    if at(0, b"FDS\x1a") || at(0, b"\x01*NINTENDO-HVC*") {
+        return Err(foreign(Foreign::OtherSystem("Famicom Disk System")));
+    }
     if at(0x104, &[0xce, 0xed, 0x66, 0x66, 0xcc, 0x0d]) {
         return Err(foreign(Foreign::OtherSystem("Game Boy")));
     }
@@ -267,6 +271,8 @@ pub enum Family {
     Snes,
     /// Nintendo Entertainment System / Famicom (ADR-0029 §1.3).
     Nes,
+    /// Famicom Disk System (ADR-0029 §1.3).
+    Fds,
 }
 
 impl From<sms::System> for Family {
@@ -310,7 +316,14 @@ impl Family {
             Self::Lynx => "Atari Lynx",
             Self::Snes => "Super Nintendo",
             Self::Nes => "NES / Famicom",
+            Self::Fds => "Famicom Disk System",
         }
+    }
+
+    /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
+    #[must_use]
+    pub const fn is_nes_family(self) -> bool {
+        matches!(self, Self::Nes | Self::Fds)
     }
 
     /// Either Pocket row: one native family, one session.
@@ -418,6 +431,8 @@ pub struct FamilyCandidates {
     gb_header: Option<Family>,
     /// A recognised iNES (`NES\x1a`) or UNIF (`UNIF`) header (ADR-0029 §6.2).
     nes_header: bool,
+    /// A recognised fwNES (`FDS\x1a`) or Quick Disk (`\x01*NINTENDO-HVC*`) header (ADR-0029 §6.2).
+    fds_header: bool,
     atari: AtariEvidence,
     md_error: Option<MdEvidenceError>,
 }
@@ -489,6 +504,11 @@ impl FamilyCandidates {
                     Family::Nes.label(),
                 )));
             }
+            if self.fds_header {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::Fds.label(),
+                )));
+            }
             if self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x))
                 || self.extension == Some(Family::S32x)
             {
@@ -520,6 +540,7 @@ impl FamilyCandidates {
                                 | Family::Lynx
                                 | Family::Snes
                                 | Family::Nes
+                                | Family::Fds
                         )
                     })
                     .map(Family::label)
@@ -620,6 +641,9 @@ impl FamilyCandidates {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_nes(choice)? {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_fds(choice)? {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_snes(choice)? {
@@ -838,6 +862,91 @@ impl FamilyCandidates {
                     .into_iter()
                     .flatten()
                     .any(|hint| hint != Family::Nes),
+        }))
+    }
+
+    /// Famicom Disk System disks routed by fwNES (`FDS\x1a`) or Quick Disk
+    /// (`\x01*NINTENDO-HVC*`) header, `.fds` / `.qd` extension, explicit
+    /// choice, or launcher declaration (ADR-0029 §§1.3–1.4, 6.2).
+    fn resolve_fds(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
+        let hard_foreign = matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason))
+                if !matches!(
+                    reason,
+                    Foreign::S32x | Foreign::OtherSystem("Famicom Disk System")
+                )
+        );
+        if hard_foreign {
+            return Ok(None);
+        }
+        let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
+        let other = adapter_header
+            .then_some(Family::S32x)
+            .or_else(|| {
+                self.sega_header
+                    .and_then(sms::Header::system)
+                    .map(Family::from)
+            })
+            .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive))
+            .or_else(|| (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600));
+        let provenance = match choice {
+            FamilyChoice::Explicit(Family::Fds) => FamilyProvenance::Explicit,
+            FamilyChoice::Auto => {
+                if self.fds_header {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: Family::Fds,
+                            second: competing,
+                        });
+                    }
+                    if let Some(declared) = self.declaration
+                        && declared != Family::Fds
+                    {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: Family::Fds,
+                        });
+                    }
+                    FamilyProvenance::Header
+                } else if self.extension == Some(Family::Fds) {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: Family::Fds,
+                            second: competing,
+                        });
+                    }
+                    if let Some(declared) = self.declaration
+                        && declared != Family::Fds
+                    {
+                        return Err(FamilyError::Ambiguous {
+                            first: declared,
+                            second: Family::Fds,
+                        });
+                    }
+                    FamilyProvenance::Extension
+                } else if self.declaration == Some(Family::Fds) {
+                    if let Some(competing) = other {
+                        return Err(FamilyError::Ambiguous {
+                            first: Family::Fds,
+                            second: competing,
+                        });
+                    }
+                    FamilyProvenance::Declaration
+                } else {
+                    return Ok(None);
+                }
+            }
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        Ok(Some(FamilyResolution {
+            family: Family::Fds,
+            provenance,
+            conflicting_hints: other.is_some()
+                || [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != Family::Fds),
         }))
     }
 
@@ -1065,22 +1174,8 @@ impl FamilyCandidates {
     }
 }
 
-/// Read cartridge hints from the ordinary prefix or a complete hash candidate. A path is
-/// optional and a declaration can come from the caller's manifest.
-///
-/// # Errors
-/// Returns identification errors encountered while collecting hints.
-pub fn identify_family(
-    name: FileName<'_>,
-    head: &[u8],
-    len: u64,
-    declared: Option<DeclaredSystem>,
-) -> Result<FamilyCandidates, FamilyError> {
-    let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
-    if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
-        return Err(FamilyError::Foreign(Foreign::NotCartridge));
-    }
-    let mut extension = sg_family(name).or_else(|| {
+fn extension_family(name: FileName<'_>) -> Option<Family> {
+    sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
             if ext.eq_ignore_ascii_case("a26") {
                 Some(Family::Atari2600)
@@ -1104,6 +1199,11 @@ pub fn identify_family(
                 .any(|known| ext.eq_ignore_ascii_case(known))
             {
                 Some(Family::Nes)
+            } else if ["fds", "qd"]
+                .iter()
+                .any(|known| ext.eq_ignore_ascii_case(known))
+            {
+                Some(Family::Fds)
             } else if ["md", "gen", "smd"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1113,7 +1213,25 @@ pub fn identify_family(
                 None
             }
         })
-    });
+    })
+}
+
+/// Read cartridge hints from the ordinary prefix or a complete hash candidate. A path is
+/// optional and a declaration can come from the caller's manifest.
+///
+/// # Errors
+/// Returns identification errors encountered while collecting hints.
+pub fn identify_family(
+    name: FileName<'_>,
+    head: &[u8],
+    len: u64,
+    declared: Option<DeclaredSystem>,
+) -> Result<FamilyCandidates, FamilyError> {
+    let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
+    if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
+        return Err(FamilyError::Foreign(Foreign::NotCartridge));
+    }
+    let mut extension = extension_family(name);
     // Only the licensed form, and only from the bytes: a suffix invites
     // inspection but decides nothing.
     let pocket = ngp::classify_prefix(head, len, false, false).ok();
@@ -1126,6 +1244,8 @@ pub fn identify_family(
     let legacy = identify_md(name, head, len);
     let gb_header = gb_header_family(head, len, name.extension);
     let nes_header = len >= 16 && (head.starts_with(b"NES\x1a") || head.starts_with(b"UNIF"));
+    let fds_header =
+        len >= 16 && (head.starts_with(b"FDS\x1a") || head.starts_with(b"\x01*NINTENDO-HVC*"));
     // Keep the existing MD recognition of verified copier formats. Sega
     // 8-bit metadata is parsed only from the extracted payload itself.
     let normalized = legacy
@@ -1165,6 +1285,7 @@ pub fn identify_family(
         ngp: pocket,
         gb_header,
         nes_header,
+        fds_header,
         // A non-constant prefix may prompt a choice. It never selects Atari.
         atari: if atari_catalogue {
             AtariEvidence::Catalogue
@@ -1371,6 +1492,17 @@ fn is_firmware(name: FileName<'_>, head: &[u8], normalized: &[u8], len: u64) -> 
                         | "fa5287e24b0fa533b3b5ef2b28a81245346c1a0f"
                 )
         );
+    }
+    if len == crate::nes::fds::FDS_BIOS_LEN as u64 && head.len() as u64 == len {
+        let digest = alloc::format!("{:x}", Sha1::digest(head));
+        if matches!(
+            digest.as_str(),
+            "57fe1bdee955bb48d357e463ccbf129496930b62"
+                | "af5af53f66982e749643fdf8b2acbb7d4d3ed229"
+                | "e4e41472c454f928e53eb10e0509bf7d1146ecc1"
+        ) {
+            return true;
+        }
     }
     // A Mega CD BIOS exceeds the scan prefix. Its header can identify it
     // without reading 128 KiB to compare a full-file digest.
@@ -1903,5 +2035,85 @@ mod tests {
             .resolve(FamilyChoice::Auto),
             Err(FamilyError::Foreign(Foreign::NotCartridge))
         );
+    }
+
+    #[test]
+    fn fds_family_uses_frame_cut_1_and_routes_fds_and_qd_containers() {
+        assert_eq!(Family::Fds.frame_cut(), 1);
+        assert_eq!(Family::Fds.label(), "Famicom Disk System");
+        assert!(Family::Fds.is_nes_family());
+        assert!(Family::Nes.is_nes_family());
+
+        // Headered fwNES (.fds) routes to Family::Fds by header regardless of extension.
+        let mut headered = alloc::vec![0u8; 16 + 65_500];
+        headered[..4].copy_from_slice(b"FDS\x1a");
+        headered[4] = 1;
+        headered[16..31].copy_from_slice(b"\x01*NINTENDO-HVC*");
+        headered[16 + 56] = 2;
+        assert_eq!(
+            identify(FileName::default(), &headered, headered.len() as u64),
+            Err(Foreign::OtherSystem("Famicom Disk System"))
+        );
+        for ext in [Some("fds"), Some("bin"), None] {
+            let candidates = identify_family(
+                FileName {
+                    base: None,
+                    extension: ext,
+                },
+                &headered[..HEAD],
+                headered.len() as u64,
+                None,
+            )
+            .unwrap();
+            let found = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(found.family, Family::Fds);
+            assert_eq!(found.provenance, FamilyProvenance::Header);
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    "Famicom Disk System"
+                )))
+            );
+        }
+
+        // Headerless fwNES and QD (.qd) both start with Block 1 magic and route to Family::Fds.
+        let mut qd = alloc::vec![0u8; 65_536];
+        qd[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
+        qd[58] = 2;
+        for ext in [Some("qd"), Some("fds"), None] {
+            let found = identify_family(
+                FileName {
+                    base: None,
+                    extension: ext,
+                },
+                &qd[..HEAD],
+                qd.len() as u64,
+                None,
+            )
+            .unwrap()
+            .resolve(FamilyChoice::Auto)
+            .unwrap();
+            assert_eq!(found.family, Family::Fds);
+            assert_eq!(found.provenance, FamilyProvenance::Header);
+        }
+
+        // Hard foreign formats renamed .fds or .qd stay Foreign.
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        for ext in ["fds", "qd"] {
+            assert_eq!(
+                identify_family(
+                    FileName {
+                        base: Some("fake"),
+                        extension: Some(ext),
+                    },
+                    png,
+                    png.len() as u64,
+                    None,
+                )
+                .unwrap()
+                .resolve(FamilyChoice::Auto),
+                Err(FamilyError::Foreign(Foreign::NotCartridge))
+            );
+        }
     }
 }

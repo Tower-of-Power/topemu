@@ -284,7 +284,8 @@ impl Core {
                 | Family::GameBoyColor
                 | Family::Lynx
                 | Family::Snes
-                | Family::Nes => {
+                | Family::Nes
+                | Family::Fds => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

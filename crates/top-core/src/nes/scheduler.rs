@@ -304,6 +304,19 @@ impl System<Nes> {
         self.machine.sys.cart.fds()
     }
 
+    /// Effective FDS drive status `(side_count, selected_side, inserted)` after
+    /// folding any host disk events already admitted for the current cut.
+    #[must_use]
+    pub fn nes_fds_effective_status(&self) -> Option<(u32, u8, bool)> {
+        let board = self.machine.sys.cart.fds()?;
+        let status = board.disk_status();
+        Some(self.machine.sys.host.effective_fds_status(
+            self.cut().edge,
+            self.machine.sys.config.profile,
+            status,
+        ))
+    }
+
     /// Working battery RAM at this cut. A session confirms it only after
     /// retained execution.
     #[must_use]

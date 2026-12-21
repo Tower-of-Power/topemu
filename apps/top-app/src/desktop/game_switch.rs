@@ -892,7 +892,30 @@ pub(super) fn staged_disc(staged: &launch::Staged) -> Option<super::disc::Mounte
             x32cd: false,
         })
     };
-    sega_cd().or_else(ngcd).or_else(mld).or_else(tdo)
+    let fds = || {
+        staged.fds_titles().map(|titles| super::disc::Mounted {
+            reading: top_ui::shell::DiscReading {
+                kind: top_ui::shell::DiscKind::Fds,
+                video_fault: false,
+                tray: None,
+                titles: titles.to_vec(),
+                short: titles
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| staged.board.short.clone()),
+                detail: staged.board.full.clone(),
+            },
+            slot_dir: String::new(),
+            warnings: false,
+            targets: Vec::new(),
+            x32cd: false,
+        })
+    };
+    sega_cd()
+        .or_else(ngcd)
+        .or_else(mld)
+        .or_else(tdo)
+        .or_else(fds)
 }
 
 /// The MD+ cartridge state a staged launch mounts.

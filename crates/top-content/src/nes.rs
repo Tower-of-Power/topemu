@@ -11,7 +11,7 @@ use std::{
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
-pub use top_cart::nes::{container, loader, save};
+pub use top_cart::nes::{container, fds, loader, save};
 use top_core::nes::NesConsoleProfile;
 
 use crate::{

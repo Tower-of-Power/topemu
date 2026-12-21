@@ -19,11 +19,13 @@ use super::{
 
 /// Exact length of firmware in the `fds-bios` slot.
 pub const FDS_BIOS_LEN: usize = 0x2000;
-#[cfg(any(feature = "identify", feature = "board-exceptions"))]
-pub(super) const BIOS_SHA256: [u8; 32] = [
+/// Verified SHA-256 digest of the retail `RP2C33A-01A` (`HVC-023`) FDS BIOS ROM.
+pub const FDS_BIOS_SHA256: [u8; 32] = [
     0x99, 0xc1, 0x84, 0x90, 0xed, 0x90, 0x02, 0xd9, 0xc6, 0xd9, 0x99, 0xb9, 0xd8, 0xd1, 0x5b, 0xe5,
     0xc0, 0x51, 0xbd, 0xfa, 0x7c, 0xc7, 0xe7, 0x33, 0x18, 0x05, 0x3c, 0x9a, 0x99, 0x4b, 0x01, 0x78,
 ];
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+pub(super) const BIOS_SHA256: [u8; 32] = FDS_BIOS_SHA256;
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 const START: u8 = 0x80;
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]

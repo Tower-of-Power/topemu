@@ -724,6 +724,10 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
 
+## Famicom Disk System BIOS (Settings → BIOS).
+
+settings-bios-slot-fds-bios = Famicom Disk System BIOS
+
 ## Libretro cores page and hosted core options (E3.8-2).
 
 # Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.

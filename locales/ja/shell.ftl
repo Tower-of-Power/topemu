@@ -357,6 +357,11 @@ shell-capture-keyboard-release-hint = Ctrl+Alt+Esc でキーボードを解放
 shell-menu-open-tray = トレイを開く
 # Context: Disc submenu item that closes the console's disc tray. Room: ~16 characters.
 shell-menu-close-tray = トレイを閉じる
+shell-menu-disk = ディスク
+shell-menu-eject-disk = ディスクを取り出す
+shell-menu-insert-disk = ディスクを挿入
+shell-menu-disk-side = 面 { $number }
+shell-menu-fds-side-closed = 面を変えるにはディスクを取り出してください。
 # Context: Disc submenu, Mega LD only: the LaserDisc sides to turn to. Room: ~16 characters.
 shell-menu-flip-side = 面を裏返す
 # Context: Tooltip of the disabled Flip side submenu while the tray is closed. Room: one line.
@@ -619,6 +624,7 @@ shell-chip-audio-on = 音声オン
 shell-chip-audio-on-description = 音声を再生しています。
 # Context: Status line chip while the disc tray is open. Room: ~12 characters.
 shell-chip-tray-open = トレイ開
+shell-chip-disk-ejected = ディスク未挿入
 # Context: Status line chip when the LaserDisc picture cannot be decoded. Room: ~32 characters.
 shell-chip-laserdisc-video = LaserDisc 映像は利用不可
 # Context: Description of the LaserDisc video chip. Room: one sentence.

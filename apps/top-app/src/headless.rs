@@ -579,7 +579,10 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
-        if resolution.family == top_content::Family::Nes {
+        if matches!(
+            resolution.family,
+            top_content::Family::Nes | top_content::Family::Fds
+        ) {
             let config = config.unwrap_or(&defaults).clone();
             self.game = Some(GameRuntime::new(Runtime::spawn_with(
                 MonotonicClock::default(),

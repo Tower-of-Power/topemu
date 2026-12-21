@@ -306,6 +306,7 @@ fn system_name(running: &Running) -> &'static str {
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
+            top_ui::shell::DiscKind::Fds => Family::Fds.label(),
         };
     }
     match running.family {
@@ -325,6 +326,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameBoyColor => "Game Boy Color",
         Family::Snes => Family::Snes.label(),
         Family::Nes => Family::Nes.label(),
+        Family::Fds => Family::Fds.label(),
         Family::Lynx => Family::Lynx.label(),
     }
 }
@@ -340,7 +342,7 @@ fn shared_store(running: &Running) -> Option<&'static str> {
     }
     running.cd.as_ref().and_then(|cd| {
         Some(match cd.reading.kind {
-            top_ui::shell::DiscKind::Tdo => return None,
+            top_ui::shell::DiscKind::Tdo | top_ui::shell::DiscKind::Fds => return None,
             top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
             top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
             top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
