@@ -37,12 +37,12 @@
 //! - **OBC1** (80-pin Nintendo object-buffer helper ASIC paired with MAD-1) —
 //!   1 retail title:
 //!   - *Metal Combat: Falcon's Revenge* (US/EU, 1993, Intelligent Systems /
-//!     Nintendo; Super Scope required; `SHVC-2E3M-01`, 2 MiB LoROM, 8 KiB
+//!     Nintendo; Super Scope required; `SHVC-2E3M-01`, 2 MiB `LoROM`, 8 KiB
 //!     battery-backed SRAM).
 //! - **Sharp S-RTC** (24-pin Sharp calendar real-time clock with nominal
 //!   32.768 kHz crystal; U-1578) — 1 retail title:
 //!   - *Daikaijuu Monogatari II* (JP, 1996, Birthday / Hudson Soft;
-//!     `SHVC-LJ3R-01`, 5 MiB ExHiROM, 8 KiB battery-backed SRAM).
+//!     `SHVC-LJ3R-01`, 5 MiB `ExHiROM`, 8 KiB battery-backed SRAM).
 //!
 //! None of these five parts contain user-supplied internal firmware ROMs (D6)
 //! \[1]\[10].
@@ -57,7 +57,7 @@
 //!   upper-half mirroring, and transparent DMA decompression driven by a
 //!   context-adaptive Golomb-Rice binary decoder. It is paced by console bus
 //!   cycles (`consensus` \[2]\[3]\[4]\[5]).
-//! - **SPC7110** separates a fixed 1 MiB HiROM Program ROM from up to 4 MiB
+//! - **SPC7110** separates a fixed 1 MiB `HiROM` Program ROM from up to 4 MiB
 //!   (retail; up to 8 MiB addressable) of Data ROM, adding a context-adaptive
 //!   binary arithmetic tile decompressor (`$4800–$480C`, `$50`/`$58`), an
 //!   auto-stepping Data ROM read port (`$4810–$481A`), a signed/unsigned
@@ -70,7 +70,7 @@
 //!   read-modify-write packing of the 2-bit high-OAM attributes. It is purely
 //!   bus-paced \[2]\[3]\[4]\[5]\[6].
 //! - **Sharp S-RTC** attaches a 4-bit command/data port pair (`$2800–$2801`)
-//!   to an ExHiROM board (`SHVC-LJ3R-01`), maintaining a 13-nibble Gregorian
+//!   to an `ExHiROM` board (`SHVC-LJ3R-01`), maintaining a 13-nibble Gregorian
 //!   calendar clock advancing at 1 Hz from a nominal 32.768 kHz crystal
 //!   \[3]\[4]\[5]\[6]\[7]\[9].
 //!
@@ -254,12 +254,12 @@
 //!
 //! 1. **S-DD1 bank mapping, mirroring, and unmapped I/O.**
 //!    At power-on and reset, `$4800 = $00`, `$4801 = $00`, and the four 1 MiB
-//!    HiROM bank registers `$4804–$4807` initialize to `0, 1, 2, 3`
+//!    `HiROM` bank registers `$4804–$4807` initialize to `0, 1, 2, 3`
 //!    (`consensus` \[2]\[3]\[4]\[5]). In banks `$C0–$FF`, bits `[3:0]` of
 //!    `$4804–$4807` select a 1 MiB slice of ROM mapped linearly over
 //!    `$C0–$CF`, `$D0–$DF`, `$E0–$EF`, and `$F0–$FF`, wrapped to physical ROM
 //!    size (`consensus` \[2]\[3]\[4]\[5]). In banks `$00–$3F:$8000–$FFFF` and
-//!    `$80–$BF:$8000–$FFFF`, ROM maps in LoROM 32 KiB pages from the lower
+//!    `$80–$BF:$8000–$FFFF`, ROM maps in `LoROM` 32 KiB pages from the lower
 //!    2 MiB, except that setting `$4805` bit 7 forces `$20–$3F:$8000–$FFFF` to
 //!    mirror `$00–$1F:$8000–$FFFF`, and setting `$4807` bit 7 forces
 //!    `$A0–$BF:$8000–$FFFF` to mirror `$80–$9F:$8000–$FFFF` (`consensus`
@@ -308,7 +308,7 @@
 //!      decode strictly byte-by-byte on demand (`consensus` \[2]\[3]\[4]),
 //!      preserving mid-DMA determinism and savestate cut fidelity; MAME
 //!      decompresses the full transfer into a 64 KiB buffer on the first byte
-//!      \[5]. TopEmu adopts byte-by-byte streaming.
+//!      \[5]. `TopEmu` adopts byte-by-byte streaming.
 //!    - **Unsettled silicon edges:** retail software always configures fixed
 //!      A-bus DMA (`$43x0.3 = 1`) targeting `$C0–$FF` on one active channel at
 //!      a time. Emulators do not distinguish CPU reads from DMA reads at the
@@ -343,6 +343,7 @@
 //!        and `mps_remaining = sum_{j=0}^{k-1} (1 - b_j) * 2^j` (the `k`-bit
 //!        one's-complemented, bit-reversed unsigned value of the suffix;
 //!        `0` for `k = 0`).
+//!
 //!      Each request to channel `k` emits symbol `0` (MPS) and decrements
 //!      `mps_remaining` if `mps_remaining > 0`, otherwise emits `1` (LPS) and
 //!      clears `pending_lps`. It signals `end_of_run = (mps_remaining == 0 &&
@@ -417,6 +418,7 @@
 //!      - 4bpp (`bpp = 4`): `buf[row*2 + 0] = plane0`, `buf[row*2 + 1] = plane1`,
 //!        `buf[row*2 + 16] = plane2`, `buf[row*2 + 17] = plane3` (standard SNES
 //!        4bpp 8×8 tile layout).
+//!
 //!      After storing each row, the DCU advances by `seek` decodes, where
 //!      `seek = $4807` if `$480B.0 == 1` else `1` (`consensus` \[2]\[3]\[4];
 //!      note `$4807 = 0` with `$480B.0 = 1` performs zero advances and repeats
@@ -461,6 +463,7 @@
 //!      Compare `input >= (split << 8)`:
 //!      - If `<` (`sym = MPS = 0`): `range = split`.
 //!      - If `>=` (`sym = LPS = 1`): `range -= split`, `input -= (split << 8)`.
+//!
 //!      Shift the decoded bit `(sym ^ ctx.invert)` into `output_bits` LSB.
 //!      While `range <= 127` (`0x7F`): update `ctx.state = evolution[orig_state].next[sym]`
 //!      (using the pre-loop table entry), shift `range <<= 1` and `input <<= 1`,
@@ -476,6 +479,7 @@
 //!        - 4bpp: `a = (pixel_shift >> 0) & 15` (1 pixel back, left),
 //!          `b = (pixel_shift >> 28) & 15` (8 pixels back, directly above),
 //!          `c = (pixel_shift >> 32) & 15` (9 pixels back, upper-left).
+//!
 //!        Classify equality `diff`: `0` if `a == b == c`, `1` if `b == c != a`,
 //!        `2` if `a == c != b`, `3` if `a == b != c`, `4` if all three differ.
 //!        Move `a` to the front of the persistent MTF list; copy the list to a
@@ -487,6 +491,7 @@
 //!        - 1bpp: `set = if i >= 4 { 1 } else { 0 }`;
 //!        - 2bpp: `set = diff`;
 //!        - 4bpp: `set = if plane >= 2 && hist <= 1 { diff } else { 0 }`.
+//!
 //!        Run the arithmetic step on `context[set][bit + hist - 1]`.
 //!      - Form `idx = output_bits & ((1 << bpp) - 1)`. In 1bpp, XOR `idx` with
 //!        `(pixel_shift >> 15) & 1` (the pixel two rows above). Push
@@ -539,7 +544,7 @@
 //!      quotient `$00000000` and remainder `dividend & $FFFF` (`consensus`
 //!      \[2]\[3]\[4]\[5]).
 //!    - **Signed overflow (`$80000000 / -1`):** unmeasured on SPC7110 silicon
-//!      and undefined/trapping in C++ host division (U-3037). The TopEmu core
+//!      and undefined/trapping in C++ host division (U-3037). The `TopEmu` core
 //!      must never panic; adopt deterministic wrapping quotient `$80000000`
 //!      and remainder `$0000` until hardware-measured.
 //!    - **Divergences:**
@@ -548,7 +553,7 @@
 //!         multiplication (`consensus` \[3]\[4]\[5]). Mesen2 (`Spc7110.cpp:323`)
 //!         inadvertently multiplies the full 32-bit dividend register by the
 //!         16-bit multiplier in unsigned mode (while casting to 16-bit in
-//!         signed mode) \[2]. TopEmu adopts the 16-bit multiplicand
+//!         signed mode) \[2]. `TopEmu` adopts the 16-bit multiplicand
 //!         (`consensus` \[3]\[4]\[5], recording the Mesen2 bug in U-3037).
 //!      2. *Busy latency and `$482F` flags:* Mesen2 completes immediately with
 //!         `$482F.7 = 0` and sets `$482F.0 = 1` on multiply (never clearing
@@ -579,7 +584,7 @@
 //!      \[2]. Because `$4830.7` is the documented hardware SRAM `/CE` gate
 //!      (exercised by *Far East of Eden Zero*'s startup self-test) and `$10–$3F`
 //!      Data ROM upper-half mirroring is verified on hardware (`spc7110-mcu`),
-//!      TopEmu records both divergences explicitly in U-3038; Stage 2 follows
+//!      `TopEmu` records both divergences explicitly in U-3038; Stage 2 follows
 //!      Mesen2's Data ROM size clipping while gating SRAM on `$4830.7` and
 //!      exposing `$10–$3F/$90–$BF` Data ROM upper halves per hardware wiring
 //!      (verify against *Far East of Eden Zero* self-test in `#930`).
@@ -634,7 +639,7 @@
 //!       timer fires when neither `STOP` nor `RESET` is set at rate
 //!       `0 = 1/64 s`, `1 = 1 s`, `2 = 1 min`, `3 = 1 h (3600 s)` (`official`
 //!       \[8]; note ares/bsnes \[3]\[4] contain a typo firing `RATE = 3` at
-//!       1440 s instead of 3600 s — TopEmu follows the official 3600 s period,
+//!       1440 s instead of 3600 s — `TopEmu` follows the official 3600 s period,
 //!       U-3040). Reading `$D` returns `irq_flag & !irq_mask` in bit 2 and
 //!       clears `irq_flag`; if `DUTY == 1`, `irq_flag` also auto-clears after
 //!       `1/128 s` (7.8125 ms).
@@ -670,7 +675,7 @@
 //!       silicon (for example, decimal units `0..8` and `12` increment by 1,
 //!       while `9, 10, 11, 13, 14, 15` carry and wrap to `0` on odd / `1` on
 //!       even, except seconds/minutes units which wrap to `0`; month lookup
-//!       spans all 32 values of `(month_hi << 4) | month_lo`) \[3]\[4]. TopEmu
+//!       spans all 32 values of `(month_hi << 4) | month_lo`) \[3]\[4]. `TopEmu`
 //!       adopts the hardware-measured BCD counter rules (never delegating to
 //!       host `gmtime` as Mesen2 does); see U-3041.
 //!
@@ -781,7 +786,7 @@
 //!
 //!     - **Important defect in ares / bsnes v115:** the day-rollover handler in
 //!       both ares (`time.cpp:20–34`) and bsnes v115 (`time.cpp:20–34`) fails
-//!       to increment `weekday` on midnight rollover \[3]\[4]. TopEmu fixes
+//!       to increment `weekday` on midnight rollover \[3]\[4]. `TopEmu` fixes
 //!       this defect by advancing `weekday = (weekday + 1) % 7` on every day
 //!       rollover so multi-day emulation and offline catch-up keep `weekday`
 //!       consistent with the date (U-3044 tracks silicon confirmation of
@@ -801,6 +806,7 @@
 //!     - **PAL (`21,281,370 Hz`):** 1 RTC second = `21,281,370` exact master
 //!       clocks; 1 crystal tick at `32,768 Hz` = `21,281,370 / 32,768` master
 //!       clocks.
+//!
 //!     Sub-second phase (in exact rational units) is part of the deterministic
 //!     chip state and savestate cut, driving RTC-4513's `1/64 s` / `1/128 s` /
 //!     `125 µs` (`30ADJ`) / serial-ready edges as well as 1 Hz calendar ticks.
@@ -917,10 +923,10 @@
 //!
 //! # References
 //!
-//! 1. TopEmu, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
+//! 1. `TopEmu`, [M-SNES epic #651](https://github.com/Tower-of-Power/topemu/issues/651)
 //!    (binding decisions D1–D12), [S-SNES-MISC #915](https://github.com/Tower-of-Power/topemu/issues/915),
 //!    and implementation cut [X5-SNES-MISC #930](https://github.com/Tower-of-Power/topemu/issues/930).
-//! 2. SourMesen, [Mesen2](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
+//! 2. `SourMesen`, [Mesen2](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
 //!    pinned at `20ba206cef5ba207c21203176d02cb9f43dda9fb` (primary SNES
 //!    reference per D1):
 //!    `Core/SNES/BaseCartridge.cpp:270-296,526-570`,
@@ -951,7 +957,7 @@
 //! 4. Near / byuu, [bsnes v115](https://github.com/bsnes-emu/bsnes/tree/8e80d2f8a43e34a82931e25143b279e5fbcfaedc)
 //!    pinned at `8e80d2f8a43e34a82931e25143b279e5fbcfaedc` (shares behavioural
 //!    lineage with ares \[3] across `bsnes/sfc/coprocessor/{sdd1,spc7110,epsonrtc,obc1,sharprtc}/`).
-//! 5. MAMEdev, [MAME 0.289](https://github.com/mamedev/mame/tree/mame0289/src/devices/bus/snes):
+//! 5. `MAMEdev`, [MAME 0.289](https://github.com/mamedev/mame/tree/mame0289/src/devices/bus/snes):
 //!    `src/devices/bus/snes/sdd1.cpp:24-605`,
 //!    `src/devices/bus/snes/spc7110.cpp:575-1694`,
 //!    `src/devices/bus/snes/rom.cpp:203-286` (OBC1),
@@ -971,7 +977,7 @@
 //!    [Snes Central PCB survey](https://snescentral.com/pcblisting.php)
 //!    (`SHVC-1N0N-01/-10`, `SNSP-1N0N-10`, `SHVC-LN3B-01`, `SHVC-BDH3B-01`,
 //!    `SHVC-LDH3C-01`, `SHVC-2E3M-01`, `SHVC-LJ3R-01`).
-//! 10. TopEmu sibling Stage 1 specs: `crates/top-cart/src/snes/mod.rs` (#859),
+//! 10. `TopEmu` sibling Stage 1 specs: `crates/top-cart/src/snes/mod.rs` (#859),
 //!     `crates/top-core/src/snes/cart.rs` (#859),
 //!     `crates/top-core/src/snes/sys.rs` (#865), and
 //!     `crates/top-core/src/snes/board.rs` (#778).
@@ -1036,13 +1042,13 @@
 //!   remainder `dividend & $FFFF`, signed overflow `$80000000 / -1` returning
 //!   deterministic non-panicking `$80000000` / `$0000`, and `$482E` writes
 //!   preserving `$4820–$482D`.
-//! - **`obc1-oam-staging-and-rmw`**: Synthetic LoROM + OBC1 fixture testing
+//! - **`obc1-oam-staging-and-rmw`**: Synthetic `LoROM` + OBC1 fixture testing
 //!   both staging bases (`$7FF5.0 = 0 -> $7C00`, `1 -> $7800`), all 128
 //!   indices (`$7FF6 = 0..127`), `$7FF0–$7FF3` writes matching direct SRAM
 //!   reads, `$7FF4` 2-bit RMW across all 4 sub-shifts `0, 2, 4, 6` preserving
 //!   the other 6 bits, `$7FF4` read returning the full unshifted byte,
 //!   non-incrementing `$7FF6`, and `$7FF5–$7FF7` SRAM readback.
-//! - **`srtc-protocol-and-calendar`**: Synthetic ExHiROM + S-RTC fixture
+//! - **`srtc-protocol-and-calendar`**: Synthetic `ExHiROM` + S-RTC fixture
 //!   verifying power-on `Read` state (`$2800` returns `$0F`, then 13 nibbles,
 //!   then `$0F`), `$0E -> $00` 12-nibble write with automatic weekday
 //!   computation (e.g. `2000-02-28` = Monday `1`, `1996-01-01` = Monday `1`),
@@ -1355,20 +1361,21 @@ impl Sdd1Decoder {
         (symbol, self.runs[channel] == 0 && !self.lps[channel])
     }
 
+    #[allow(clippy::similar_names)]
     fn plane_bit(&mut self, plane: usize, read: &impl Fn(u32) -> u8) -> u8 {
-        let h = self.history[plane];
+        let history = self.history[plane];
         let context = match (self.header >> 4) & 3 {
-            0 => ((h & 0x1c0) >> 5) | (h & 1),
-            1 => ((h & 0x180) >> 5) | (h & 1),
-            2 => ((h & 0xc0) >> 5) | (h & 1),
-            _ => ((h & 0x180) >> 5) | (h & 3),
+            0 => ((history & 0x1c0) >> 5) | (history & 1),
+            1 => ((history & 0x180) >> 5) | (history & 1),
+            2 => ((history & 0xc0) >> 5) | (history & 1),
+            _ => ((history & 0x180) >> 5) | (history & 3),
         };
         let context = ((plane & 1) << 4) | usize::from(context);
         let state = self.states[context];
         let (k, next_mps, next_lps) = SDD1_EVOLUTION[usize::from(state)];
         let (symbol, end) = self.golomb(usize::from(k), read);
         let bit = symbol ^ self.mps[context];
-        self.history[plane] = (h << 1) | u16::from(bit);
+        self.history[plane] = (history << 1) | u16::from(bit);
         if end {
             self.states[context] = if symbol == 0 { next_mps } else { next_lps };
             if symbol != 0 && state < 2 {
@@ -1896,10 +1903,11 @@ impl SpcDecoder {
                 .contexts
                 .iter()
                 .flatten()
-                .all(|c| usize::from(c >> 1) < SPC7110_EVOLUTION.len())
+                .all(|ctx| usize::from(ctx >> 1) < SPC7110_EVOLUTION.len())
             && self.colors.iter().all(|color| *color < 16)
     }
 
+    #[allow(clippy::similar_names)]
     fn symbol(&mut self, set: usize, context: usize, read: &impl Fn(u32) -> u8) {
         let entry = &mut self.contexts[set][context];
         let (p, next_mps, next_lps) = SPC7110_EVOLUTION[usize::from(*entry >> 1)];

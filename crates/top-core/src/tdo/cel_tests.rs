@@ -15,19 +15,22 @@ use core::num::NonZeroU64;
 
 use top_bus::{
     Apply, Class, CycleKind, Event, Flow, Observer, ProbeEvent, SourceId as BusSourceId,
-    av::{Field, FrameSink, PixelCode, SourceId, Span},
+    av::{AudioSink, Field, FrameSink, PcmBatch, PixelCode, SourceId, Span, audio_digest},
 };
 use top_clio::VdlDmaControl;
-use top_madam::{CelPacketMode, CelPhase, CelRmwState, ccb_flags, cel_status, mctl};
+use top_madam::{
+    CelPacketMode, CelPhase, CelRmwState, MatrixPhase, ccb_flags, cel_status, matrix_ctrl,
+    matrix_status, mctl,
+};
 use top_state::xxh64;
 use top_time::Time;
 
 use super::{
-    ARM_MASTER_ID, MADAM_CEL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoFirmware, TdoProfile,
-    TdoVideoArena,
+    ARM_MASTER_ID, AUDIO_RATE, MADAM_CEL_MASTER_ID, ROM_LEN, Tdo, TdoConfig, TdoFirmware,
+    TdoProfile, TdoVideoArena,
     tests::{file_bytes, positional_bytes, run_to},
 };
-use crate::{Inspect, Rewind, RunOutcome, System, TableKind};
+use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
 const INSTANCE: NonZeroU64 = NonZeroU64::MIN;
 
@@ -2119,5 +2122,632 @@ fn pixc_mid_rmw_slot_positional_file_round_trips() {
             CelPhase::ScanPixel,
             (straight_pos, straight_file),
         );
+    }
+}
+
+#[derive(Default)]
+struct Cel4PcmCollector {
+    first: Option<u64>,
+    next: u64,
+    frames: Vec<[i16; 2]>,
+}
+
+impl AudioSink for Cel4PcmCollector {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, AUDIO_RATE);
+        if self.first.is_none() {
+            self.first = Some(batch.first);
+            self.next = batch.first;
+        }
+        assert_eq!(batch.first, self.next);
+        self.frames.extend_from_slice(batch.frames);
+        self.next += u64::try_from(batch.frames.len()).unwrap();
+    }
+}
+
+impl Cel4PcmCollector {
+    fn aud1(&self) -> u64 {
+        audio_digest(self.first.unwrap_or(0), &self.frames).unwrap()
+    }
+}
+
+// ARMv3 big-endian DRAM routine at 0x0400 (assembled with llvm-mc --triple=armeb-none-eabi):
+// Runs Matrix Op 3 (bank 0), Op 0 (swap), Op 8 (bank 1), copies Op 8 CCB steps into
+// CCB #1 at DRAM 0x0218..0x022C, launches SPRSTRT, polls SPRON, and loads Op 3 outputs.
+const DRAM_CEL4_MATRIX_SCENE: &[u32] = &[
+    0xE3A0_0003, // mov r0, #3
+    0xE581_07FC, // str r0, [r1, #0x7FC] ; Op 3 (3x3 + N/Z) on bank 0
+    0xE591_07F8, // ldr r0, [r1, #0x7F8] ; poll Matrix Status
+    0xE310_0002, // tst r0, #2           ; ACTUAL_BUSY?
+    0x1AFF_FFFC, // bne #-16
+    0xE3A0_0000, // mov r0, #0
+    0xE581_07FC, // str r0, [r1, #0x7FC] ; Op 0 (Swap -> bank 1)
+    0xE3A0_0008, // mov r0, #8
+    0xE581_07FC, // str r0, [r1, #0x7FC] ; Op 8 (CCB conversion) on bank 1
+    0xE591_07F8, // ldr r0, [r1, #0x7F8] ; poll Matrix Status
+    0xE310_0002, // tst r0, #2           ; ACTUAL_BUSY?
+    0x1AFF_FFFC, // bne #-16
+    0xE591_4670, // ldr r4, [r1, #0x670] ; HDX
+    0xE591_5674, // ldr r5, [r1, #0x674] ; HDY
+    0xE591_6678, // ldr r6, [r1, #0x678] ; VDX
+    0xE591_767C, // ldr r7, [r1, #0x67C] ; VDY
+    0xE591_8690, // ldr r8, [r1, #0x690] ; HDDX
+    0xE591_9694, // ldr r9, [r1, #0x694] ; HDDY
+    0xE3A0_2C02, // mov r2, #0x200
+    0xE582_4018, // str r4, [r2, #0x18]
+    0xE582_501C, // str r5, [r2, #0x1C]
+    0xE582_6020, // str r6, [r2, #0x20]
+    0xE582_7024, // str r7, [r2, #0x24]
+    0xE582_8028, // str r8, [r2, #0x28]
+    0xE582_902C, // str r9, [r2, #0x2C]
+    0xE3A0_0001, // mov r0, #1
+    0xE581_0100, // str r0, [r1, #0x100] ; SPRSTRT
+    0xE591_0028, // ldr r0, [r1, #0x28]  ; poll Status
+    0xE310_0010, // tst r0, #0x10        ; SPRON?
+    0x1AFF_FFFC, // bne #-16
+    0xE591_A660, // ldr r10, [r1, #0x660] ; Op 3 X'
+    0xE591_B664, // ldr r11, [r1, #0x664] ; Op 3 Y'
+    0xE591_C668, // ldr r12, [r1, #0x668] ; Op 3 Z'
+    0xEAFF_FFFE, // b .
+];
+
+fn install_cel4_scene_ccbs(sys: &mut System<Tdo>) {
+    for row in 0..4usize {
+        write_dram_words(sys, 0x1000 + row * 8, &[0x7C00_7C00, 0x7C00_7C00]);
+    }
+    write_dram_words(sys, 0x1040, &[0x2800_0000, 0]);
+    write_dram_words(sys, 0x1060, &[0x03E0_0000, 0]);
+
+    let base_flags = ccb_flags::NPABS
+        | ccb_flags::SPABS
+        | ccb_flags::LDSIZE
+        | ccb_flags::LDPRS
+        | ccb_flags::LDPPMP
+        | ccb_flags::CCBPRE
+        | ccb_flags::YOXY;
+
+    // CCB #1 (0x0200): 4x4 perspective trapezoid (HDX..HDDY filled by Matrix Op 8 at runtime).
+    let ccb1: [u32; 15] = [
+        base_flags | ccb_flags::ACW | ccb_flags::ACE | ccb_flags::LCE,
+        0x0240,
+        0x1000,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x1F00_1F00,
+        (3 << 6) | (1 << 4) | 6,
+        (1 << 12) | 3,
+    ];
+    write_dram_words(sys, 0x0200, &ccb1);
+    install_cel4_scene_tail_ccbs(sys, base_flags);
+}
+
+fn install_cel4_scene_tail_ccbs(sys: &mut System<Tdo>, base_flags: u32) {
+    // CCB #2 (0x0240) + CCB #3 (0x0280): adjacent shared-edge diagonal CELs with additive PIXC.
+    let ccb2: [u32; 15] = [
+        base_flags | ccb_flags::ACW,
+        0x0280,
+        0x1040,
+        0,
+        0x0000_4000,
+        0x0004_4000,
+        0x0038_0000,
+        0,
+        0,
+        4 << 16,
+        0x0028_0000,
+        0,
+        0x1F80_1F80,
+        (1 << 4) | 6,
+        1 << 12,
+    ];
+    write_dram_words(sys, 0x0240, &ccb2);
+
+    let ccb3: [u32; 15] = [
+        base_flags | ccb_flags::ACW,
+        0x02C0,
+        0x1040,
+        0,
+        0x0003_C000,
+        0x0004_4000,
+        0x0068_0000,
+        0,
+        0x0002_8000,
+        4 << 16,
+        u32::from_be_bytes((-0x0028_0000_i32).to_be_bytes()),
+        0,
+        0x1F80_1F80,
+        (1 << 4) | 6,
+        1 << 12,
+    ];
+    write_dram_words(sys, 0x0280, &ccb3);
+
+    // CCB #4 (0x02C0): off-screen ACSC super-clipped CEL; CCB #5 (0x0300): MARIA at (15, 0).
+    let ccb4: [u32; 15] = [
+        base_flags | ccb_flags::ACW | ccb_flags::ACSC,
+        0x0300,
+        0x1060,
+        0,
+        0,
+        250 << 16,
+        1 << 20,
+        0,
+        0,
+        1 << 16,
+        0,
+        0,
+        0x1F00_1F00,
+        (1 << 4) | 6,
+        1 << 12,
+    ];
+    let ccb5: [u32; 15] = [
+        base_flags | ccb_flags::LAST | ccb_flags::MARIA,
+        0,
+        0x1060,
+        0,
+        15 << 16,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x1F00_1F00,
+        (1 << 4) | 6,
+        1 << 12,
+    ];
+    write_dram_words(sys, 0x02C0, &ccb4);
+    write_dram_words(sys, 0x0300, &ccb5);
+}
+
+fn make_cel4_matrix_scene(enable_early_busy: bool) -> System<Tdo> {
+    let mut sys = boot_cel_rom_with_override(ROM_CEL_DRAM_LAUNCH, 0x0090, 0x6450_0000);
+    let q16 = |n: i32| u32::from_be_bytes((n << 16).to_be_bytes());
+    let madam = &mut sys.machine.sys.bus.madam;
+    madam.write_word(0x0138, 0x0020_0000);
+    if enable_early_busy {
+        madam.write_word(0x07F0, matrix_ctrl::EARLY_BUSY);
+    }
+    madam.write_word(0x0600, q16(1));
+    madam.write_word(0x0614, q16(1));
+    madam.write_word(0x0628, q16(1));
+    madam.write_word(0x0640, q16(10));
+    madam.write_word(0x0644, q16(-4));
+    madam.write_word(0x0648, q16(2));
+    madam.write_word(0x0680, 160);
+    madam.write_word(0x0684, 0);
+    madam.write_word(0x0650, q16(8));
+    madam.write_word(0x065C, q16(4));
+    madam.write_word(0x0690, q16(8));
+    madam.write_word(0x0698, q16(4));
+    madam.write_word(0x069C, q16(4));
+
+    for (idx, &w) in [0x9BFE_u16, 0xE200, 0x9BFF, 0xFE00, 0x8380]
+        .iter()
+        .enumerate()
+    {
+        sys.machine
+            .sys
+            .bus
+            .dspp
+            .write_n(u16::try_from(idx).unwrap(), w);
+    }
+    sys.machine.sys.bus.dspp.set_running(true);
+    sys.machine.sys.bus.sync_dspp_to_clio();
+    let _ = sys.machine.sys.bus.clio.write_word(0x0024, 0xC002_0F0F);
+
+    write_dram_words(&mut sys, 0x0400, DRAM_CEL4_MATRIX_SCENE);
+    install_cel4_scene_ccbs(&mut sys);
+    install_bypass_vdl(&mut sys, 0x10_2030, false);
+    sys
+}
+
+#[test]
+fn synthetic_cel4_matrix_perspective_shared_edge_scene_play_vs_exact_vid2_aud1() {
+    let mut play_sys = make_cel4_matrix_scene(false);
+    let f0 = play_sys.tdo_field();
+    let mut play_arena = TdoVideoArena::new();
+    let mut play_slot = play_sys.slot();
+    let mut play_writer = play_arena.writer();
+    assert_eq!(
+        play_sys.run_tdo_field(f0, &mut play_slot, &mut play_writer),
+        RunOutcome::Reached(f0.target)
+    );
+    let play_field = play_sys.finish_tdo_field(f0, play_writer).unwrap();
+
+    let mut exact_sys = make_cel4_matrix_scene(false);
+    let mut exact_arena = TdoVideoArena::new();
+    let mut exact_slot = exact_sys.slot();
+    let mut exact_writer = exact_arena.writer();
+    let mut exact = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    assert_eq!(
+        exact_sys.run_tdo_observed_with_video(
+            &mut exact,
+            f0.target,
+            &mut exact_slot,
+            &mut exact_writer
+        ),
+        RunOutcome::Reached(f0.target)
+    );
+    let exact_field = exact_sys.finish_tdo_field(f0, exact_writer).unwrap();
+
+    assert_eq!(play_field.digest(), exact_field.digest());
+    assert!(play_field.digest().is_some());
+    assert_eq!(
+        xxh64(0, &positional_bytes(&play_sys)),
+        xxh64(0, &positional_bytes(&exact_sys))
+    );
+    assert_eq!(
+        xxh64(0, &file_bytes(&play_sys)),
+        xxh64(0, &file_bytes(&exact_sys))
+    );
+
+    let q16 = |n: i32| u32::from_be_bytes((n << 16).to_be_bytes());
+    assert_eq!(play_sys.tdo_registers().r[10], q16(800));
+    assert_eq!(play_sys.tdo_registers().r[11], q16(-320));
+    assert_eq!(play_sys.tdo_registers().r[12], q16(2));
+    assert!(!play_sys.tdo_cel_busy());
+    assert!(!play_sys.tdo_matrix_busy());
+
+    let rgb = |r, g, b| PixelCode::rgb888(SourceId::TdoClio, Some([r, g, b]));
+    for (row, width) in [(0u16, 8u16), (1, 10), (2, 12), (3, 14)] {
+        assert_eq!(
+            dot_code_at(&play_field, 5 + row, 120 + 2 * (width - 1)),
+            rgb(0xF8, 0x00, 0x00)
+        );
+        assert_eq!(
+            dot_code_at(&play_field, 5 + row, 120 + 2 * width),
+            rgb(0x10, 0x20, 0x30)
+        );
+    }
+    for row in 5u16..=8 {
+        for col in 1u16..=10 {
+            assert_eq!(
+                dot_code_at(&play_field, 5 + row, 120 + 2 * col),
+                rgb(0x50, 0x00, 0x00)
+            );
+        }
+    }
+    assert_eq!(dot_code_at(&play_field, 5, 150), rgb(0x00, 0xF8, 0x00));
+
+    let mut aud_play_sys = make_cel4_matrix_scene(false);
+    let end_aud = Time::tdo(20 * u64::from(aud_play_sys.tdo_timebase().cdda_pair()));
+    let mut play_pcm = Cel4PcmCollector::default();
+    let mut ap_slot = aud_play_sys.slot();
+    assert_eq!(
+        aud_play_sys.tdo_run_until_audio(&mut Play, end_aud, &mut ap_slot, &mut play_pcm),
+        RunOutcome::Reached(end_aud)
+    );
+
+    let mut aud_exact_sys = make_cel4_matrix_scene(false);
+    let mut exact_pcm = Cel4PcmCollector::default();
+    let mut ae_slot = aud_exact_sys.slot();
+    let mut aud_trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    assert_eq!(
+        aud_exact_sys.tdo_run_until_audio(&mut aud_trace, end_aud, &mut ae_slot, &mut exact_pcm),
+        RunOutcome::Reached(end_aud)
+    );
+    assert!(!play_pcm.frames.is_empty());
+    assert!(play_pcm.frames.iter().any(|&[l, r]| l != 0 || r != 0));
+    assert_eq!(play_pcm.aud1(), exact_pcm.aud1());
+    assert_eq!(
+        xxh64(0, &file_bytes(&aud_play_sys)),
+        xxh64(0, &file_bytes(&aud_exact_sys))
+    );
+}
+
+#[test]
+fn tie_witness_matrix_commit_vs_cpu_status_and_output_read() {
+    let mut saw_before = false;
+    let mut saw_tie = false;
+    let mut saw_after = false;
+
+    for delay in [1u32, 2] {
+        for nops in 0..=14usize {
+            let mut sys = boot_cel_rom(ROM_CEL_DRAM_LAUNCH);
+            let madam = &mut sys.machine.sys.bus.madam;
+            madam.write_word(0x07F4, matrix_ctrl::DELAY_MASK);
+            madam.write_word(0x07F0, delay);
+            madam.write_word(0x0600, 0x0001_0000);
+            madam.write_word(0x063C, 0x0001_0000);
+            madam.write_word(0x0640, 0x0007_0000);
+            madam.write_word(0x064C, 0x0001_0000);
+            madam.write_word(0x0660, 0xDEAD_BEEF);
+
+            let mut code = Vec::with_capacity(nops + 6);
+            code.push(0xE3A0_2001); // mov r2, #1 (Op 1: 4x4 MAC)
+            code.push(0xE581_27FC); // str r2, [r1, #0x7FC]
+            code.resize(code.len() + nops, 0xE1A0_0000);
+            code.push(0xE591_57F8); // ldr r5, [r1, #0x7F8] ; Matrix Status
+            code.push(0xE591_6660); // ldr r6, [r1, #0x660] ; Output X
+            code.push(0xEAFF_FFFE); // b .
+            write_dram_words(&mut sys, 0x0400, &code);
+
+            let line = u64::from(sys.tdo_timebase().line());
+            let bus_p = u64::from(sys.tdo_timebase().dspp());
+            let mut trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+            let mut slot = sys.slot();
+            assert_eq!(
+                sys.run_until(&mut trace, Time::tdo(line), &mut slot),
+                RunOutcome::Reached(Time::tdo(line))
+            );
+
+            let (_, t_trig, _) =
+                find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_07FC, CycleKind::Write);
+            let (_, t_poll, _) =
+                find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_07F8, CycleKind::Read);
+            let (_, t_out, _) =
+                find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_0660, CycleKind::Read);
+            let t_commit = t_trig + (16 + u64::from(delay)) * bus_p;
+            let status = sys.tdo_registers().r[5];
+            let out_x = sys.tdo_registers().r[6];
+
+            if t_out < t_commit {
+                assert_eq!(out_x, 0xDEAD_BEEF, "pre-commit output unchanged");
+            }
+            if t_poll < t_commit {
+                assert_ne!(status & matrix_status::ACTUAL_BUSY, 0, "t-1 busy");
+                saw_before = true;
+            } else if t_poll == t_commit {
+                assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t tie idle");
+                assert_eq!(out_x, 0x0007_0000, "t tie committed output");
+                saw_tie = true;
+            } else {
+                assert_eq!(status & matrix_status::ACTUAL_BUSY, 0, "t+1 idle");
+                assert_eq!(out_x, 0x0007_0000, "t+1 committed output");
+                saw_after = true;
+            }
+        }
+    }
+
+    assert!(saw_before, "expected matrix busy before commit (t-1)");
+    assert!(saw_tie, "expected exact matrix commit vs CPU read tie (t)");
+    assert!(saw_after, "expected matrix idle after commit (t+1)");
+}
+
+#[test]
+fn tie_witness_perspective_quad_pixel_vs_vdl_sam_capture() {
+    let setup = |sys: &mut System<Tdo>| {
+        for row in 0..4usize {
+            write_dram_words(sys, 0x1000 + row * 8, &[0x03E0_03E0, 0x03E0_03E0]);
+        }
+        let ccb: [u32; 15] = [
+            ccb_flags::LAST
+                | ccb_flags::SPABS
+                | ccb_flags::LDSIZE
+                | ccb_flags::LDPRS
+                | ccb_flags::LDPPMP
+                | ccb_flags::CCBPRE
+                | ccb_flags::YOXY
+                | ccb_flags::ACW
+                | ccb_flags::ACE
+                | ccb_flags::LCE,
+            0,
+            0x1000,
+            0,
+            0,
+            0,
+            2 << 20,
+            0,
+            0,
+            1 << 16,
+            1 << 19,
+            0,
+            0x1F00_1F00,
+            (3 << 6) | (1 << 4) | 6,
+            (1 << 12) | 3,
+        ];
+        write_dram_words(sys, 0x0200, &ccb);
+    };
+
+    let mut probe = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6050_0000);
+    setup(&mut probe);
+    let line = u64::from(probe.tdo_timebase().line());
+    let dot = u64::from(probe.tdo_timebase().dot());
+    let mut trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut p_slot = probe.slot();
+    assert_eq!(
+        probe.run_until(&mut trace, Time::tdo(2 * line), &mut p_slot),
+        RunOutcome::Reached(Time::tdo(2 * line))
+    );
+    let (_, t_cel, _) = find_trace_cycle(
+        &trace.obs,
+        MADAM_CEL_MASTER_ID,
+        0x0020_001C,
+        CycleKind::Write,
+    );
+
+    let red = PixelCode::rgb888(SourceId::TdoClio, Some([0xF8, 0x00, 0x00]));
+    let green = PixelCode::rgb888(SourceId::TdoClio, Some([0x00, 0xF8, 0x00]));
+    for (delta, expect_line5, expect_line6) in [
+        (-1i64, green, green),
+        (0i64, red, green),
+        (1i64, red, green),
+    ] {
+        let mut sys = boot_cel_rom_with_override(ROM_CEL_SPR_FIQ, 0x00A4, 0x6050_0000);
+        setup(&mut sys);
+        write_vram_words(&mut sys, 0x001C, &[0xFC00_FC00]);
+        install_bypass_vdl(&mut sys, 0x0000_0000, true);
+
+        let t_capture = if delta < 0 {
+            t_cel + 1
+        } else {
+            t_cel - u64::try_from(delta).unwrap()
+        };
+        let t_align = t_capture - dot;
+        let mut s = sys.slot();
+        assert_eq!(
+            sys.run_tdo_until_video(Time::tdo(t_align), &mut s, &mut ()),
+            RunOutcome::Reached(Time::tdo(t_align))
+        );
+        sys.machine.sys.bus.clio.set_vcnt(4);
+        sys.machine.sys.bus.clio.set_hcnt(779);
+        let _ = sys.machine.sys.bus.clio.render_blank_dot();
+        sys.machine.sys.bus.board.dot_epoch = t_align;
+
+        let mut log = DotLog::default();
+        let end = Time::tdo(t_capture + 2 * line);
+        assert_eq!(
+            sys.run_tdo_until_video(end, &mut s, &mut log),
+            RunOutcome::Reached(end)
+        );
+        let line5 = log
+            .0
+            .iter()
+            .find(|&&(r, t, _)| r == 5 && t == t_capture + 134 * dot)
+            .expect("line 5 col 7");
+        let line6 = log
+            .0
+            .iter()
+            .find(|&&(r, t, _)| r == 6 && t == t_capture + line + 134 * dot)
+            .expect("line 6 col 7");
+        assert_eq!(line5.2, expect_line5, "persp-vdl delta={delta} line 5");
+        assert_eq!(line6.2, expect_line6, "persp-vdl delta={delta} line 6");
+    }
+}
+
+fn verify_cut_all_three_forms(
+    make: &impl Fn() -> System<Tdo>,
+    label: &str,
+    cut: u64,
+    end: u64,
+    bus_p: u64,
+    expected_digests: (u64, u64),
+) {
+    let (straight_pos, straight_file) = expected_digests;
+    let mut split = make();
+    run_to(&mut split, cut);
+
+    let mut save_slot = split.slot();
+    split.save(&mut save_slot).unwrap();
+    run_to(&mut split, cut + 4 * bus_p);
+    split.load(&mut save_slot).unwrap();
+    let mut exact = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut run_slot = split.slot();
+    assert_eq!(
+        split.run_until(&mut exact, Time::tdo(end), &mut run_slot),
+        RunOutcome::Reached(Time::tdo(end))
+    );
+    assert_eq!(
+        xxh64(0, &positional_bytes(&split)),
+        straight_pos,
+        "{label} Slot+Exact"
+    );
+
+    let mut pos_src = make();
+    run_to(&mut pos_src, cut);
+    let pos_wire = positional_bytes(&pos_src);
+    let mut from_pos = make();
+    let mut scratch = from_pos.state_scratch();
+    from_pos
+        .tdo_load_positional(&pos_wire, &mut scratch)
+        .unwrap();
+    run_to(&mut from_pos, end);
+    assert_eq!(
+        xxh64(0, &positional_bytes(&from_pos)),
+        straight_pos,
+        "{label} Positional"
+    );
+    assert_eq!(
+        xxh64(0, &file_bytes(&from_pos)),
+        straight_file,
+        "{label} Positional File"
+    );
+
+    let file_wire = file_bytes(&pos_src);
+    let mut from_file = make();
+    let mut tools = from_file.tdo_file_tools().unwrap();
+    from_file.tdo_load_file(&file_wire, &mut tools).unwrap();
+    run_to(&mut from_file, end);
+    assert_eq!(
+        xxh64(0, &positional_bytes(&from_file)),
+        straight_pos,
+        "{label} File"
+    );
+    assert_eq!(
+        xxh64(0, &file_bytes(&from_file)),
+        straight_file,
+        "{label} File digest"
+    );
+}
+
+#[test]
+fn cel4_mid_matrix_and_mid_perspective_quad_slot_positional_file_round_trips() {
+    let make = || make_cel4_matrix_scene(true);
+
+    let mut probe = make();
+    let line = u64::from(probe.tdo_timebase().line());
+    let bus_p = u64::from(probe.tdo_timebase().dspp());
+    let end = 4 * line;
+    let mut trace = Inspect::trace(CelTrace::default(), TableKind::Exact);
+    let mut p_slot = probe.slot();
+    assert_eq!(
+        probe.run_until(&mut trace, Time::tdo(end), &mut p_slot),
+        RunOutcome::Reached(Time::tdo(end))
+    );
+    let (_, t_mat_trig, _) =
+        find_trace_cycle(&trace.obs, ARM_MASTER_ID, 0x0330_07FC, CycleKind::Write);
+
+    let mid_mat_running = t_mat_trig + 10 * bus_p + 13;
+    let mid_mat_finishing = t_mat_trig + 24 * bus_p + 13;
+
+    let first_cel_write = trace
+        .obs
+        .cycles
+        .iter()
+        .filter_map(|&(m, ev)| match ev {
+            Event::Cycle {
+                kind: CycleKind::Write,
+                effect,
+                ..
+            } if m == MADAM_CEL_MASTER_ID => Some(effect),
+            _ => None,
+        })
+        .nth(12)
+        .expect("perspective quad pixel write");
+    let mid_quad_cut = first_cel_write + 13;
+
+    let mut straight = make();
+    run_to(&mut straight, end);
+    let straight_pos = xxh64(0, &positional_bytes(&straight));
+    let straight_file = xxh64(0, &file_bytes(&straight));
+    assert_eq!(xxh64(0, &positional_bytes(&probe)), straight_pos);
+    assert_eq!(xxh64(0, &file_bytes(&probe)), straight_file);
+
+    let mut check_run = make();
+    run_to(&mut check_run, mid_mat_running);
+    assert_eq!(
+        check_run.tdo_peek_matrix_state().phase,
+        MatrixPhase::Running
+    );
+
+    let mut check_fin = make();
+    run_to(&mut check_fin, mid_mat_finishing);
+    assert_eq!(
+        check_fin.tdo_peek_matrix_state().phase,
+        MatrixPhase::Finishing
+    );
+    assert_eq!(
+        check_fin.tdo_peek_matrix_state().status & 0x03,
+        matrix_status::ACTUAL_BUSY
+    );
+
+    let mut check_quad = make();
+    run_to(&mut check_quad, mid_quad_cut);
+    assert_eq!(check_quad.tdo_peek_cel_state().phase, CelPhase::ScanPixel);
+
+    for (label, cut) in [
+        ("mid-matrix Running", mid_mat_running),
+        ("mid-matrix Finishing", mid_mat_finishing),
+        ("mid-perspective quad", mid_quad_cut),
+    ] {
+        verify_cut_all_three_forms(&make, label, cut, end, bus_p, (straight_pos, straight_file));
     }
 }

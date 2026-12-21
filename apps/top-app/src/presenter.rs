@@ -125,6 +125,10 @@ pub(crate) struct Presenter<B> {
     pub mars_view: top_host_api::S32xView,
     pub gg_view: top_ui::shell::GgView,
     pub neogeo_crop_304: bool,
+    /// Active source frame rotation reported by the session (hosted libretro cores).
+    pub video_rotation: Rotation,
+    /// Active source frame rotation for the compare view's second screen.
+    pub compare_rotation: Rotation,
     /// Presentation-only palette preview. Capture paths always redraw `picture`.
     pub preview: Option<OwnedFrame>,
     pub external_preview: bool,
@@ -161,6 +165,8 @@ impl<B: GfxBackend> Presenter<B> {
             mars_view: top_host_api::S32xView::default(),
             gg_view: top_ui::shell::GgView::default(),
             neogeo_crop_304: false,
+            video_rotation: Rotation::R0,
+            compare_rotation: Rotation::R0,
             preview: None,
             external_preview: false,
             crosshair: None,
@@ -198,13 +204,30 @@ impl<B: GfxBackend> Presenter<B> {
     }
 
     pub fn game_video(&self) -> Option<GameVideo> {
-        self.picture.as_ref().map(|picture| GameVideo {
-            aspect: neogeo_view(
+        self.picture.as_ref().map(|picture| {
+            let view = neogeo_view(
                 gg_view(picture.as_frame(), self.gg_view),
                 self.neogeo_crop_304,
-            )
-            .aspect,
-            native_height: picture.integer_lines(),
+            );
+            let sideways = matches!(self.video_rotation, Rotation::R90 | Rotation::R270);
+            let aspect = if sideways {
+                top_host_api::Ratio {
+                    numerator: view.aspect.denominator.get(),
+                    denominator: std::num::NonZeroU64::new(view.aspect.numerator)
+                        .unwrap_or(std::num::NonZeroU64::MIN),
+                }
+            } else {
+                view.aspect
+            };
+            let native_height = if sideways {
+                view.width
+            } else {
+                picture.integer_lines()
+            };
+            GameVideo {
+                aspect,
+                native_height,
+            }
         })
     }
 
@@ -296,7 +319,7 @@ impl<B: GfxBackend> Presenter<B> {
                     dst,
                     shader,
                     &FrameParams {
-                        rotation: Rotation::R0,
+                        rotation: self.video_rotation,
                         dither,
                     },
                 )
@@ -345,7 +368,7 @@ impl<B: GfxBackend> Presenter<B> {
                 dst,
                 None,
                 &FrameParams {
-                    rotation: Rotation::R0,
+                    rotation: self.compare_rotation,
                     dither: top_gfx::dither::Dither::displayed(
                         top_gfx::dither::Mode::Off,
                         source.width,
@@ -476,7 +499,7 @@ impl<B: GfxBackend> Presenter<B> {
                     rect,
                     self.shader.as_deref_mut(),
                     &FrameParams {
-                        rotation: Rotation::R0,
+                        rotation: self.video_rotation,
                         dither,
                     },
                 )
@@ -504,12 +527,13 @@ impl<B: GfxBackend> Presenter<B> {
             .picture
             .as_ref()
             .ok_or_else(|| io::Error::other("no core video frame to capture"))?;
-        Self::encode_picture(picture, self.gg_view)
+        Self::encode_picture(picture, self.gg_view, self.video_rotation)
     }
 
     pub(crate) fn encode_picture(
         picture: &OwnedFrame,
         view: top_ui::shell::GgView,
+        rotation: Rotation,
     ) -> io::Result<Vec<u8>> {
         let mut source = gg_view(picture.as_frame(), view);
         let mut size = [source.width, source.height];
@@ -526,6 +550,9 @@ impl<B: GfxBackend> Presenter<B> {
             source.width = width;
             source.height = height;
             size = geometry.beam.map(u32::from);
+        }
+        if matches!(rotation, Rotation::R90 | Rotation::R270) {
+            size.swap(0, 1);
         }
         let mut backend = top_gfx::reference::Reference::default();
         backend
@@ -546,7 +573,7 @@ impl<B: GfxBackend> Presenter<B> {
                 },
                 None,
                 &FrameParams {
-                    rotation: Rotation::R0,
+                    rotation,
                     ..FrameParams::default()
                 },
             )
@@ -654,6 +681,7 @@ pub(crate) fn shell_status<'a>(
         debugger_armed: status.debugger_armed,
         fired_hacks,
         achievements: None,
+        hosted_core: None,
         board: None,
         shader_off: None,
     }

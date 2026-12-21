@@ -387,3 +387,88 @@ option-lynx-lcd-backlight = Lynx-II-Hintergrundbeleuchtung
 
 option-shader-for-lynx = LCD-Darstellung
     .help = Ein Preset über dem Spielbild, nie über den Menüs. Erfordert OpenGL; ohne wird das Bild schlicht gezeichnet. Drehung, Nachleuchten und Spiegelung folgen sind eigene Optionen auf dieser Seite.
+
+## NES / Famicom settings (#690).
+
+option-nes-region = Region
+    .help = Konsolentakt und TV-Norm (NTSC, PAL oder Dendy).
+option-nes-region-auto = Automatisch (vom Modul)
+option-nes-region-ntsc = NTSC (60,1 Hz)
+option-nes-region-pal = PAL (50,0 Hz)
+option-nes-region-dendy = Dendy (50,0 Hz)
+
+option-nes-console = Konsolenmodell
+    .help = Physische Konsolenverdrahtung, Controller-Anschlüsse und Reset-Verhalten.
+option-nes-console-auto = Automatisch (vom Modul)
+option-nes-console-nes-001 = NES-001 (Front-Loader)
+option-nes-console-nes-101 = NES-101 (Top-Loader)
+option-nes-console-famicom = Famicom (HVC-001)
+option-nes-console-av-famicom = AV Famicom (HVC-101)
+option-nes-console-pal-nes = PAL NES
+option-nes-console-dendy = Dendy
+
+option-nes-power-on-ram = Einschalt-RAM
+    .help = Deterministisches WRAM-Füllmuster beim Kaltstart.
+option-nes-power-on-ram-zero = Alles Null ($00)
+option-nes-power-on-ram-all-ff = Alles Eins ($FF)
+option-nes-power-on-ram-alternating = Alternierend 4 Byte ($00/$FF)
+option-nes-power-on-ram-seeded = Deterministischer Seed
+
+option-nes-run-ahead = Run-ahead
+    .help = Berechnet Felder voraus, um Eingabelatenz zu senken (im Integritätsmodus ausgesetzt).
+option-nes-run-ahead-0 = Aus
+option-nes-run-ahead-1 = 1 Feld
+option-nes-run-ahead-2 = 2 Felder
+
+option-nes-palette = Palette
+    .help = Eingebaute Signalsynthese-Palette oder importierte .pal-Datei.
+option-nes-palette-auto = Automatisch (nach TV-Norm)
+option-nes-palette-ntsc-v1 = NTSC V1 (RP2C02G)
+option-nes-palette-pal-v1 = PAL V1 (RP2C07)
+option-nes-palette-custom = Benutzerdefiniert (.pal-Datei)
+
+option-nes-overscan-crop = Overscan-Beschnitt
+    .help = Verdeckte Overscan-Ränder abschneiden (Standard: 8 Zeilen oben und unten).
+option-nes-overscan-crop-ntsc-8 = 8 Zeilen oben & unten (256x224)
+option-nes-overscan-crop-off = Volles Aktivbild (256x240)
+option-nes-overscan-crop-all-8 = 8 px alle Seiten (240x224)
+
+option-nes-ntsc-filter = NTSC-Composite-Filter
+    .help = Ganzzahlige Composite-Demodulation mit Dot Crawl und Farbüberlagerung.
+option-nes-ntsc-filter-off = Aus
+option-nes-ntsc-filter-composite = Composite
+
+option-nes-aspect = Pixel-Seitenverhältnis
+    .help = Anzeige-Pixelseitenverhältnis (8:7 NTSC, Rec. 601 PAL oder quadratisch).
+option-nes-aspect-native = Nativ (8:7 NTSC / Rec. 601 PAL)
+option-nes-aspect-pal-11-8 = 11:8 (PAL-Vorgabe)
+option-nes-aspect-square = 1:1 (Quadratische Pixel)
+
+option-nes-expansion-audio-mod = NES-001 Erweiterungs-Audio-Mod
+    .help = Leitet Modul-Erweiterungs-Audio auf einem modifizierten NES-001 durch (im Integritätsmodus abgelehnt).
+option-nes-expansion-audio-mod-off = Originale Konsolenverdrahtung
+option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 Audio-Mod
+option-nes-expansion-audio-mod-adapter-passthrough = Adapter-Audio-Durchleitung
+
+option-nes-port1 = Controller-Port 1
+    .help = Peripheriegerät an Controller-Port 1 (Zapper, Vaus, Power Pad, Four Score oder SNES-Maus).
+option-nes-port1-pad = NES- / Famicom-Controller
+option-nes-port1-zapper = Zapper
+option-nes-port1-four-score = Four Score (4P)
+option-nes-port1-vaus = Arkanoid Vaus
+option-nes-port1-power-pad-b = Power Pad (Seite B)
+option-nes-port1-power-pad-a = Power Pad (Seite A)
+option-nes-port1-snes-mouse = SNES-Maus
+
+option-nes-port2 = Controller-Port 2
+    .help = Peripheriegerät an Controller-Port 2 (oder Famicom DA-15-Erweiterungsport).
+option-nes-port2-pad = NES- / Famicom-Controller
+option-nes-port2-zapper = Zapper
+option-nes-port2-four-score = Four Score (4P)
+option-nes-port2-hori-4p = Hori 4-Spieler-Adapter
+option-nes-port2-vaus = Arkanoid Vaus
+option-nes-port2-power-pad-b = Power Pad (Seite B)
+option-nes-port2-power-pad-a = Power Pad (Seite A)
+option-nes-port2-family-trainer-b = Family Trainer (Seite B)
+option-nes-port2-family-trainer-a = Family Trainer (Seite A)
+option-nes-port2-snes-mouse = SNES-Maus

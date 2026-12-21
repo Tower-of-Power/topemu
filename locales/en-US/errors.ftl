@@ -184,6 +184,17 @@ error-lynx-firmware-unknown = The file selected for { $slot } does not match a k
 # Context: Launch-failure reason: chosen Atari Lynx boot ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
 error-lynx-firmware-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }
 
+## Famicom Disk System BIOS firmware. $slot is the BIOS slot's name as the BIOS page shows it.
+
+# Context: Launch-failure reason: Famicom Disk System disk opened without a verified 8,192-byte BIOS ROM; $slot names it. Room: a paragraph.
+error-fds-firmware-missing = { $slot } was not found. Choose the verified 8,192-byte image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM has the wrong byte count; $slot names it, $expected and $found are plain numbers. Room: a paragraph.
+error-fds-firmware-wrong-size = The file selected for { $slot } is { $found } bytes, but { $expected } bytes are required. Choose the matching image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM SHA-256 is not verified; $slot names it. Room: a paragraph.
+error-fds-firmware-unverified = The file selected for { $slot } does not match a verified SHA-256 digest. Choose a verified image in Settings → BIOS.
+# Context: Launch-failure reason: chosen Famicom Disk System BIOS ROM file could not be read; $slot names it, $detail is the OS error. Room: a paragraph.
+error-fds-firmware-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }
+
 ## Hosted libretro cores (E3.8-2).
 
 # Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.

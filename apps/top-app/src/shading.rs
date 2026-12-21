@@ -52,6 +52,8 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Atari2600 => "shader.atari.2600",
         System::GameBoy => "shader.nintendo.gb",
         System::GameBoyColor => "shader.nintendo.gbc",
+        System::Nes => "shader.nintendo.nes",
+        System::Fds => "shader.nintendo.fds",
         System::Snes => "shader.nintendo.snes",
         System::Lynx => "shader.atari.lynx",
         System::S32x => "shader.sega.32x",
@@ -65,6 +67,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::Sg1000 => "shader.sega.sg1000",
         System::NeoGeo => "shader.snk.neogeo",
         System::NeoGeoCd => "shader.snk.ngcd",
+        System::Tdo => "shader.3do.tdo",
         System::NeoGeoPocket => "shader.snk.ngp",
         System::NeoGeoPocketColor => "shader.snk.ngpc",
         System::Unidentified => "shader.unidentified",
@@ -255,6 +258,8 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
         Family::NeoGeoPocketColor => System::NeoGeoPocketColor,
         Family::GameBoy => System::GameBoy,
         Family::GameBoyColor => System::GameBoyColor,
+        Family::Nes => System::Nes,
+        Family::Fds => System::Fds,
         Family::Snes => System::Snes,
         Family::Lynx => System::Lynx,
     }
@@ -265,6 +270,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
 /// never reaches it.
 pub(crate) struct DesktopOptions {
     ngcd: VideoOptions,
+    tdo: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
@@ -278,6 +284,7 @@ pub(crate) struct DesktopOptions {
     ngp: VideoOptions,
     neogeo: VideoOptions,
     snes: VideoOptions,
+    nes: VideoOptions,
     guest_diagnostics: OptionDef,
 }
 
@@ -361,6 +368,7 @@ impl Default for DesktopOptions {
         let ngp = ngp_options(&shader);
         let neogeo = neogeo_options(&shader);
         let snes = snes_options(&shader, video_category.clone());
+        let nes = nes_options(&shader);
         let mut mars = MdSettings::default();
         mars.add_s32x_hacks();
         let mut mars_schema = mars.schema().to_vec();
@@ -372,6 +380,13 @@ impl Default for DesktopOptions {
         schema.push(guest_diagnostics.clone());
         // Neo Geo CD's own shader row (#1223), on its Video tab; saved
         // globally as `shader.snk.ngcd`, apart from the cartridge systems.
+        let mut tdo_rows = crate::launch::tdo::options();
+        tdo_rows.push(shader.clone());
+        let tdo = VideoOptions {
+            rows: tdo_rows,
+            categories: vec![crate::launch::tdo::category(), video_category.clone()],
+            shader_context: None,
+        };
         let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
         ngcd_rows.push(shader.clone());
         let ngcd = VideoOptions {
@@ -397,12 +412,14 @@ impl Default for DesktopOptions {
             sg1000,
             sc3000: sc_computer,
             ngcd,
+            tdo,
             a2600,
             gb,
             lynx,
             ngp,
             neogeo,
             snes,
+            nes,
             guest_diagnostics,
         }
     }
@@ -513,6 +530,19 @@ fn snes_options(shader: &OptionDef, video_category: OptionCategory) -> VideoOpti
     }
 }
 
+/// NES / Famicom settings: region, console model, power-on RAM policy,
+/// run-ahead, palette (including `.pal`), overscan crop, NTSC composite
+/// filter, aspect ratio, expansion-audio mod, and shader preset.
+fn nes_options(shader: &OptionDef) -> VideoOptions {
+    let (categories, mut rows) = top_session::nes_option_schema();
+    rows.push(shader.clone());
+    VideoOptions {
+        rows,
+        categories,
+        shader_context: None,
+    }
+}
+
 fn x32cd_options(shader: &OptionDef) -> MdDesktopOptions {
     let mut md = MdSettings::default();
     md.add_x32cd_options();
@@ -542,6 +572,26 @@ impl DesktopOptions {
         &self.guest_diagnostics
     }
 
+    pub(crate) fn localize_tdo(&mut self, locale: &top_i18n::LocaleSnapshot) {
+        let (mut rows, category) = top_i18n::with_locale(locale, || {
+            (
+                crate::launch::tdo::options(),
+                crate::launch::tdo::category(),
+            )
+        });
+        rows.extend(
+            self.tdo
+                .rows
+                .iter()
+                .filter(|row| row.key == SHADER_KEY)
+                .cloned(),
+        );
+        self.tdo.rows = rows;
+        if let Some(general) = self.tdo.categories.first_mut() {
+            *general = category;
+        }
+    }
+
     pub fn set_ngcd_status(&mut self, status: &crate::launch::ngcd::ProfileStatus) {
         let game = &mut self.ngcd.categories[0];
         if game.description != status.text {
@@ -563,6 +613,7 @@ impl DesktopOptions {
         const SMS_SHARED_CONTROLS: &str = "Shared with Master System, SG-1000 and SC-3000.";
         const NGP_SHARED: &str = "Shared with Neo Geo Pocket and Pocket Color.";
         const GB_SHARED: &str = "Shared with Game Boy and Game Boy Color.";
+        const NES_SHARED: &str = "Shared with NES / Famicom and Famicom Disk System.";
 
         let (options, layout, shared_console, shared_controls, supports_enhanced_psg): (
             &dyn OptionSet,
@@ -616,7 +667,15 @@ impl DesktopOptions {
                 false,
             ),
             System::NeoGeo => (&self.neogeo, Layout::NeoGeo, None, None, false),
+            System::Nes | System::Fds => (
+                &self.nes,
+                Layout::Nes,
+                Some(NES_SHARED),
+                Some(NES_SHARED),
+                false,
+            ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
+            System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,
@@ -788,9 +847,9 @@ impl Watchdog {
 #[cfg(test)]
 mod tests {
     use super::{
-        DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, PRESETS, SHADER_KEY,
-        ShaderLayer, ShaderSetting, Watchdog, chosen, global_shader, is_shader_key, resolve_shader,
-        scope_shader_changes, settings_global_view, shader_key,
+        DITHER_32X, DITHER_GG, DITHER_MD, DITHER_SMS, DesktopOptions, GB_SHADER_CONTEXT, PRESETS,
+        SHADER_KEY, ShaderLayer, ShaderSetting, Watchdog, chosen, global_shader, is_shader_key,
+        resolve_shader, scope_shader_changes, settings_global_view, shader_key,
     };
     use std::{borrow::Cow, time::Duration};
     use top_host_api::{EnhancementClass, OptionSet};
@@ -1319,7 +1378,7 @@ mod tests {
         let options = DesktopOptions::default();
         let (set, meta) = options.resolve(System::Lynx);
         assert_eq!(meta.id, System::Lynx);
-        assert_eq!(meta.layout, Layout::Lynx);
+        assert_eq!(meta.layout, top_runtime::input::Layout::Lynx);
         assert_eq!(meta.shader_key, "shader.atari.lynx");
         let keys: Vec<&str> = set.schema().iter().map(|opt| opt.key.as_str()).collect();
         assert_eq!(

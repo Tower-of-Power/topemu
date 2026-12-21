@@ -12,9 +12,9 @@ pub(crate) struct Envelope {
     #[id(2)]
     pub(crate) start: bool,
     #[id(3)]
-    divider: u8,
+    pub(crate) divider: u8,
     #[id(4)]
-    decay: u8,
+    pub(crate) decay: u8,
 }
 
 impl Envelope {
@@ -65,15 +65,15 @@ pub(crate) struct Pulse {
     #[id(2)]
     pub(crate) period: u16,
     #[id(3)]
-    timer: u16,
+    pub(crate) timer: u16,
     #[id(4)]
-    position: u8,
+    pub(crate) position: u8,
     #[id(5)]
-    sweep: u8,
+    pub(crate) sweep: u8,
     #[id(6)]
-    sweep_divider: u8,
+    pub(crate) sweep_divider: u8,
     #[id(7)]
-    sweep_reload: bool,
+    pub(crate) sweep_reload: bool,
 }
 
 impl Pulse {

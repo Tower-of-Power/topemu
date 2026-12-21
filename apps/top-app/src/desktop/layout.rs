@@ -127,6 +127,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         // and slot picker act on it, so they read its state (issue #291).
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.map(|running| running.core.runtime.status());
+        self.presenter.compare_rotation =
+            screen_two.map_or(top_gfx::Rotation::R0, |s| s.video_rotation);
         let slots = two
             .or(self.game.as_ref())
             .map_or([None; SLOT_COUNT], |game| {
@@ -160,9 +162,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .as_ref()
             .and_then(|status| status.console)
             .filter(|_| {
-                self.game
-                    .as_ref()
-                    .is_some_and(|game| game.family == top_content::Family::Atari2600)
+                self.game.as_ref().is_some_and(|game| {
+                    game.hosted.is_none() && game.family == top_content::Family::Atari2600
+                })
             })
             .map(|console| {
                 top_ui::shell::ConsoleReading::new(
@@ -176,32 +178,36 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.presenter.neogeo_crop_304 = self
             .game
             .as_ref()
-            .filter(|game| game.family == top_content::Family::NeoGeo)
+            .filter(|game| game.hosted.is_none() && game.family == top_content::Family::NeoGeo)
             .is_some_and(|game| {
                 crate::launch::neogeo::crop_304_enabled(&self.config.settings, Some(&game.key))
             });
-        let board = self.game.as_ref().map(|game| BoardReading {
-            short: &game.board.short,
-            full: &game.board.full,
-            source: game.board.source,
-            console,
-            tape: status
-                .as_ref()
-                .and_then(|status| status.tape)
-                .filter(|_| game.family == top_content::Family::Atari2600),
-            pocket: game.family.is_pocket(),
-            neogeo: (game.family == top_content::Family::NeoGeo).then(|| {
-                let ng = status.as_ref().and_then(|s| s.neogeo);
-                top_ui::shell::NeoGeoBoardReading {
-                    is_mvs: ng.is_some_and(|s| s.is_mvs),
-                    has_card_slot: ng.is_none_or(|s| s.has_card_slot),
-                }
-            }),
-        });
+        let board = self
+            .game
+            .as_ref()
+            .filter(|game| game.hosted.is_none())
+            .map(|game| BoardReading {
+                short: &game.board.short,
+                full: &game.board.full,
+                source: game.board.source,
+                console,
+                tape: status
+                    .as_ref()
+                    .and_then(|status| status.tape)
+                    .filter(|_| game.family == top_content::Family::Atari2600),
+                pocket: game.family.is_pocket(),
+                neogeo: (game.family == top_content::Family::NeoGeo).then(|| {
+                    let ng = status.as_ref().and_then(|s| s.neogeo);
+                    top_ui::shell::NeoGeoBoardReading {
+                        is_mvs: ng.is_some_and(|s| s.is_mvs),
+                        has_card_slot: ng.is_none_or(|s| s.has_card_slot),
+                    }
+                }),
+            });
         status_model.mars_view = self
             .game
             .as_ref()
-            .filter(|g| g.has_mars_video())
+            .filter(|g| g.hosted.is_none() && g.has_mars_video())
             .map(|_| self.presenter.mars_view);
         status_model.events_open = self.events.open;
         self.shell.set_memory_windows(
@@ -210,10 +216,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .filter(|game| game.supports_memory_windows())
                 .map(|_| self.debugger.memory_windows_open()),
         );
-        status_model.can_link_gg = self
-            .game
-            .as_ref()
-            .is_some_and(|game| game.family == top_content::Family::GameGear && !game.linked);
+        status_model.can_link_gg = self.game.as_ref().is_some_and(|game| {
+            game.hosted.is_none() && game.family == top_content::Family::GameGear && !game.linked
+        });
         status_model.linked_gg =
             self.game
                 .as_ref()
@@ -224,6 +229,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         == Some(top_session::GgSeat::B),
                 });
         status_model.board = board.as_ref();
+        status_model.hosted_core = self.game.as_ref().and_then(|game| {
+            game.hosted
+                .as_ref()
+                .map(|hosted| top_ui::shell::HostedCoreReading {
+                    name: &hosted.snapshot.info.name,
+                    version: &hosted.snapshot.info.version,
+                    serialization_note: hosted.serialization_note.as_deref(),
+                })
+        });
         let ra_pill_data = self
             .achievements
             .status_pill(&self.config.settings.retroachievements);
@@ -328,7 +342,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .and_then(|value| value.parse::<u8>().ok())
             .unwrap_or_default();
         self.vdp_viewers.set_run_ahead_depth(run_ahead);
-        let mut gun = super::gun::Presentation::new(self, input.focused);
+        let input_focused = input.focused;
+        let mut gun = super::gun::Presentation::new(self, input_focused);
         let config = &self.config.settings;
         let controller = self
             .rewind_controller
@@ -341,10 +356,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .then(|| self.neogeo_manager_model(status.as_ref()));
         let mut disc_answer = None;
         let mut lynx_geometry_answer = None;
+        let mut libretro_picker_answer = None;
+        let mut nes_board_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
         let mut ra_reset_answer = None;
+        let libretro_page = self.libretro_settings_page();
         // The global Video and Audio pages (UX-A9). Devices are listed only
         // while the settings window is open.
         let video_page = self.video_page();
@@ -391,6 +409,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 );
             }
             if output.game_only {
+                super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(), input_focused);
                 gun.sample(
                     ui,
                     output.video_rect,
@@ -412,6 +431,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && !self.settings_window.is_open()
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
+                    && !self.libretro.picker.is_open()
+                    && self.nes_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -472,19 +493,46 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.game.as_ref(),
                 self.shell.library.view.system,
             );
-            let (active_options, active_meta) = self.options.resolve(active_system);
+            let hosted_per_game = self.settings_window.game().and_then(|key| {
+                self.game
+                    .as_ref()
+                    .filter(|game| game.key == key)
+                    .and_then(|game| game.hosted.as_ref())
+            });
+            let empty_hosted_global = std::collections::BTreeMap::new();
+            let (native_options, active_meta) = self.options.resolve(active_system);
+            let active_options: &dyn top_host_api::OptionSet = hosted_per_game.map_or(
+                native_options,
+                |hosted| hosted as &dyn top_host_api::OptionSet,
+            );
+            let settings_game_system = if hosted_per_game.is_some() {
+                None
+            } else {
+                game_system
+            };
             // The Shader row shows the page system's resolved global entry
             // (#1223); the stored map is only copied while the window is open
             // and that entry differs from the legacy one.
-            let global = if self.settings_window.is_open() {
+            let global = if let Some(hosted) = hosted_per_game {
+                std::borrow::Cow::Borrowed(
+                    config
+                        .libretro
+                        .core_options
+                        .get(&hosted.core_id)
+                        .unwrap_or(&empty_hosted_global),
+                )
+            } else if self.settings_window.is_open() {
                 crate::shading::settings_global_view(&config.options, active_system)
             } else {
                 std::borrow::Cow::Borrowed(&config.options)
             };
-            let running_options = self
-                .game
-                .as_ref()
-                .map(|game| self.options.for_system(running_system(game)));
+            let running_options: Option<&dyn top_host_api::OptionSet> =
+                self.game.as_ref().map(|game| {
+                    game.hosted.as_ref().map_or_else(
+                        || self.options.for_system(running_system(game)),
+                        |hosted| hosted as &dyn top_host_api::OptionSet,
+                    )
+                });
             let scoped_bios = self
                 .settings_window
                 .selected_system()
@@ -544,7 +592,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     options: active_options,
                     running_options,
                     systems: &System::CATALOG,
-                    game_system,
+                    game_system: settings_game_system,
                     video: Some(&video_page),
                     audio_output: audio_output_page.as_ref(),
                     guest_diagnostics: Some(self.options.guest_diagnostics()),
@@ -568,6 +616,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         controller.as_deref(),
                     )),
                     achievements: Some(&ra_settings),
+                    libretro: Some(&libretro_page),
                     audience: self.audience,
                 },
             );
@@ -577,69 +626,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             {
                 self.import = None;
             }
+            let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
+                .any(|game| game.files.save == self.tdo_nvram.path());
+            self.tdo_nvram.show(ui, tdo_in_use);
             if let Some((source, choice, problem)) = &self.disc_prompt {
-                let (primary, secondary, extra_line) = match choice.probe.evidence.identification {
-                    top_content::DiscIdentification::Ambiguous { candidates } => {
-                        match candidates.as_slice() {
-                            [top_content::DiscFamily::Sega, top_content::DiscFamily::Tdo] => (
-                                top_content::DiscFamily::Sega,
-                                top_content::DiscFamily::Tdo,
-                                None,
-                            ),
-                            [
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                            ] => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                                None,
-                            ),
-                            [
-                                top_content::DiscFamily::Sega,
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Tdo,
-                            ] => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Sega,
-                                Some(
-                                    "3DO launch is not available yet; choose Neo Geo CD or Mega CD to continue.",
-                                ),
-                            ),
-                            _ => (
-                                top_content::DiscFamily::NeoGeoCd,
-                                top_content::DiscFamily::Sega,
-                                None,
-                            ),
-                        }
-                    }
-                    _ => (
-                        top_content::DiscFamily::NeoGeoCd,
-                        top_content::DiscFamily::Sega,
-                        None,
-                    ),
-                };
-                let mut lines = vec![problem.message()];
-                if let Some(extra) = extra_line {
-                    lines.push(extra.to_owned());
-                }
-                let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
-                let cancel = top_i18n::t!("dialog-cancel");
-                disc_answer = match notice::ask(
-                    ui,
-                    &Message {
-                        title: &title,
-                        lines: &lines,
-                        detail: (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
-                        action: Some(primary.label()),
-                        secondary: Some(secondary.label()),
-                        dismiss: Some(&cancel),
-                    },
-                ) {
-                    Answer::Open => None,
-                    Answer::Done => Some(None),
-                    Answer::Action(_) => Some(Some(primary)),
-                    Answer::Secondary(_) => Some(Some(secondary)),
-                };
+                disc_answer = select_disc_family(ui, source, choice, problem);
             }
             if let Some((source, choice, problem)) = &self.lynx_geometry_prompt {
                 let title =
@@ -655,6 +646,34 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .map(top_runtime::launch::lynx::describe_geometry)
                     .collect();
                 lynx_geometry_answer = notice::choose_lynx_geometry(
+                    ui,
+                    &title,
+                    &body,
+                    (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                    &choices,
+                );
+            }
+            if let Some(ctx) = &self.libretro.picker_context {
+                let model = top_ui::libretro_picker::LibretroPickerModel {
+                    rom_title: &ctx.rom_title,
+                    extension: &ctx.extension,
+                    cores: &ctx.cores,
+                    default_remember: false,
+                };
+                libretro_picker_answer = self.libretro.picker.show(ui, &model);
+            }
+            if let Some((source, choice, problem)) = &self.nes_board_prompt {
+                let title = top_i18n::t!("dialog-nes-board-title", title = source.title());
+                let body = top_i18n::t!(
+                    "dialog-nes-board-body",
+                    reason = choice.ambiguity.reason()
+                );
+                let choices: Vec<String> = choice
+                    .candidates
+                    .iter()
+                    .map(|candidate| candidate.label().to_owned())
+                    .collect();
+                nes_board_answer = notice::choose_nes_board(
                     ui,
                     &title,
                     &body,
@@ -740,6 +759,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &config.retroachievements,
                 output.game_only,
             );
+            super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(),
+                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open());
             gun.sample(
                 ui,
                 output.video_rect,
@@ -748,6 +769,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 !self.settings_window.is_open()
                     && self.dialog.is_none()
                     && self.lynx_geometry_prompt.is_none()
+                    && !self.libretro.picker.is_open()
+                    && self.nes_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -801,6 +824,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&geometry) = choice.candidates.get(index)
             {
                 self.apply_lynx_geometry_choice(&source, &choice.key, geometry);
+            }
+        }
+        if let Some(answer) = libretro_picker_answer {
+            self.handle_libretro_picker_answer(answer);
+        }
+        if let Some(answer) = nes_board_answer {
+            let prompt = self.nes_board_prompt.take();
+            if let Some(((source, choice, _), index)) = prompt.zip(answer)
+                && let Some(&picked) = choice.candidates.get(index)
+            {
+                self.apply_nes_board_choice(&source, &choice.key, picked);
             }
         }
         if let Some(answer) = mdplus_failure_answer
@@ -864,7 +898,8 @@ fn status_bar<'a>(
     let mut model = status.map_or_else(top_ui::shell::ShellStatus::default, |status| {
         let mut model = shell_status(status, audio, backend, hacks);
         model.loose_cartridge = game.is_some_and(|game| {
-            game.core.runtime.status().video_accuracy_label.is_none()
+            game.hosted.is_none()
+                && game.core.runtime.status().video_accuracy_label.is_none()
                 && game.family == top_content::Family::MegaDrive
                 && !game.no_disc
                 && game.core.runtime.status().cd_tray.is_none()
@@ -873,10 +908,11 @@ fn status_bar<'a>(
         });
         model.no_disc = game.is_some_and(|game| game.no_disc);
         model.sms_vdp = game.is_some_and(|game| {
-            matches!(
-                game.family,
-                top_content::Family::MasterSystem | top_content::Family::GameGear
-            )
+            game.hosted.is_none()
+                && matches!(
+                    game.family,
+                    top_content::Family::MasterSystem | top_content::Family::GameGear
+                )
         });
         model.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
         model.mdplus = game
@@ -1258,4 +1294,45 @@ fn show_dialog(
         }
     }
     None
+}
+
+fn select_disc_family(
+    ui: &top_ui::Ui,
+    source: &top_content::Source,
+    choice: &crate::launch::ngcd::Choice,
+    problem: &crate::load_error::Problem,
+) -> Option<Option<top_content::DiscFamily>> {
+    use top_content::{DiscFamily, DiscIdentification};
+    let families = match choice.probe.evidence.identification {
+        DiscIdentification::Ambiguous { candidates } => candidates.as_slice().to_vec(),
+        _ => vec![DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Tdo],
+    };
+    let title = top_i18n::t!("dialog-choose-system-title", title = source.title());
+    let body = problem.message();
+    let detail = (!problem.detail.is_empty()).then_some(problem.detail.as_str());
+    if let [DiscFamily::Sega, DiscFamily::NeoGeoCd] = families.as_slice() {
+        let cancel = top_i18n::t!("dialog-cancel");
+        return match notice::ask(
+            ui,
+            &Message {
+                title: &title,
+                lines: &[body],
+                detail,
+                action: Some(DiscFamily::NeoGeoCd.label()),
+                secondary: Some(DiscFamily::Sega.label()),
+                dismiss: Some(&cancel),
+            },
+        ) {
+            Answer::Open => None,
+            Answer::Done => Some(None),
+            Answer::Action(_) => Some(Some(DiscFamily::NeoGeoCd)),
+            Answer::Secondary(_) => Some(Some(DiscFamily::Sega)),
+        };
+    }
+    let labels = families
+        .iter()
+        .map(|family| family.label().to_owned())
+        .collect::<Vec<_>>();
+    notice::choose_from_list(ui, "choose disc family", &title, &body, detail, &labels)
+        .map(|answer| answer.and_then(|index| families.get(index).copied()))
 }

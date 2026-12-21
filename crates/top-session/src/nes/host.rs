@@ -3,7 +3,7 @@ use alloc::vec::Vec;
 use top_core::{
     Rewind,
     av::{FrameSink, PcmBatch, PixelCode, Span},
-    nes::{NesHostEvent, NesHostEventError},
+    nes::{FdsDiskEvent, NesHostEvent, NesHostEventError},
 };
 use top_host_api::{EventError, HostEvent, HostEventKind, ResetKind, Time};
 
@@ -111,12 +111,17 @@ impl NesSession {
                 buttons: pad_bits(buttons),
             },
             HostEventKind::Reset(ResetKind::Soft) => NesHostEvent::Reset,
+            HostEventKind::DiscEjected(true) => NesHostEvent::Disk(FdsDiskEvent::Eject),
+            HostEventKind::DiscEjected(false) => NesHostEvent::Disk(FdsDiskEvent::InsertSelected),
+            HostEventKind::DiscIndex(side) => NesHostEvent::Disk(FdsDiskEvent::Select(
+                u8::try_from(side).map_err(|_| EventError::Unsupported)?,
+            )),
             _ => return Err(EventError::Unsupported),
         };
         self.push_port_event(event.at, kind)
     }
 
-    /// Admit a NES input, including exposed-port attachment and microphone events.
+    /// Admit a NES input, including exposed-port attachment, keyboard contacts, and tape keys.
     ///
     /// # Errors
     /// Refuses past or foreign ticks, invalid inputs and full queues.
@@ -149,7 +154,7 @@ impl NesSession {
     }
 }
 
-fn pad_bits(buttons: u16) -> u8 {
+pub(super) fn pad_bits(buttons: u16) -> u8 {
     [8, 0, 2, 3, 4, 5, 6, 7]
         .into_iter()
         .enumerate()

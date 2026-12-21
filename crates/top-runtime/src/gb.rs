@@ -6,7 +6,7 @@ use std::{
     num::NonZeroU64,
     path::{Path, PathBuf},
 };
-use top_cart::gb::{self, Image, Options, PreferredModel};
+use top_core::cartridge::gb::{self, Image, Options, PreferredModel};
 use top_core::{
     System,
     gb::{BootSource, DurableImport, GbConfig, GbProfile},

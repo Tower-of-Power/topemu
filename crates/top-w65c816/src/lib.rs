@@ -742,7 +742,7 @@
 //! 7. Nintendo Co., Ltd., *Super Nintendo Entertainment System Development
 //!    Manual, Book I* (period official developer manual): 65C816 programmer's
 //!    model and SNES reset state.
-//! 8. SNESdev Wiki (NESdev), [65c816](https://snes.nesdev.org/wiki/65c816)
+//! 8. `SNESdev` Wiki (`NESdev`), [65c816](https://snes.nesdev.org/wiki/65c816)
 //!    and [CPU](https://snes.nesdev.org/wiki/CPU).
 //! 9. `snes9x` (black-box observation only; compatibility tweaks excluded from
 //!    contract per `CLEAN-ROOM.md`).
@@ -826,6 +826,7 @@ pub enum Dormant {
 
 /// One bus-cycle proposal emitted by the 65C816 core to the hosting board (§8).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Physical W65C816S pin outputs (VDA, VPA, MLB, E, M, X).
 pub struct CycleProposal {
     /// Bus-cycle classification (`Valid*`, `Dummy*`, or `Internal`).
     pub kind: CycleKind,
@@ -875,6 +876,7 @@ impl CycleProposal {
 
 /// Interrupt and control inputs sampled by the core from the hosting board (§8).
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[allow(clippy::struct_excessive_bools)] // Five independent hardware interrupt/control pins.
 pub struct InterruptLines {
     /// Asserted NMI input (`NMIB` low). Its assertion edge is latched.
     pub nmi: bool,

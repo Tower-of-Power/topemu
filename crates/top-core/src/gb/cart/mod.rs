@@ -11,7 +11,7 @@
 //!
 //! # Overview
 //!
-//! A Game Boy cartridge is a pluggable daughterboard wired to the SoC's
+//! A Game Boy cartridge is a pluggable daughterboard wired to the `SoC`'s
 //! external parallel bus (`A0–A15`, `D0–D7`, `/RD`, `/WR`, `/CS`, `PHI`,
 //! `/RST`, `VIN`, `VCC`, `GND`). The console reserves two address windows for
 //! the cartridge:
@@ -40,7 +40,7 @@
 //! - Host-driven sensors (MBC7 accelerometer tilt, Pocket Camera 128×112 `L8`
 //!   frames, external IR receive level) are injected deterministically by the
 //!   session boundary at defined latch edges.
-//! - Cartridge outputs (MBC5 rumble motor duty, HuC1/HuC3 IR LED, HuC3 tone
+//! - Cartridge outputs (MBC5 rumble motor duty, HuC1/HuC3 IR LED, `HuC3` tone
 //!   events) are exposed as transient effect signals and are never written to
 //!   durable save files.
 //! - Cartridge persistence exposes a dirty-confirm state (`battery_dirty` and
@@ -53,7 +53,7 @@
 //!   `$08`, `$09`) are specified in this module.
 //! - Tier 2: [`mbc6`] (split banks + Macronix flash), [`mbc7`] (ADXL202E
 //!   accelerometer + 93LC56/93LC66 EEPROM), [`camera`] (Pocket Camera
-//!   `MAC-GBD` + `M64282FP`), [`huc`] (HuC1 + HuC3), [`tama5`] (Bandai
+//!   `MAC-GBD` + `M64282FP`), [`huc`] (`HuC1` + `HuC3`), [`tama5`] (Bandai
 //!   TAMA5/TAMA6 + TC8521AM), [`mmm01`] (MMM01 multicart), [`unlicensed`]
 //!   (Wisdom Tree, Sachen MMC1/MMC2, Li Cheng, BBD, Hitek, NT Old/New, Sintax,
 //!   M161, plus explicitly out-of-scope boards).
@@ -203,6 +203,7 @@
 //!        while `$0100` holds the first sub-game's header \[1]\[2]\[6].
 //!      - **Sachen MMC1/MMC2** hardware scrambles address bits `A0<->A6` and
 //!        `A1<->A4` across `$0100–$01FF` and masks `A7=1` until unlocked \[4]\[5].
+//!
 //!      Resolver policy for every contradiction is specified in `top_cart::gb`.
 //!
 //! 2. **Mapperless boards (`$00`, `$08`, `$09`).**
@@ -210,18 +211,18 @@
 //!      `$0000–$7FFF`. All writes to `$0000–$7FFF` and `$A000–$BFFF` are
 //!      ignored; reads from `$A000–$BFFF` return undriven open bus (consensus
 //!      \[1]\[2]\[3]\[4]\[5]\[6]). If an image is shorter than 32 KiB, bytes
-//!      beyond the image read `$FF` (SameBoy pads ROM buffers with `$FF` to a
+//!      beyond the image read `$FF` (`SameBoy` pads ROM buffers with `$FF` to a
 //!      minimum of 32 KiB \[1] `Core/gb.c:302-329`).
 //!    - **`$08` (ROM+RAM) and `$09` (ROM+RAM+BATTERY): Explicitly supported
 //!      (Tier 1, linear unbanked RAM) with caveats.** No licensed Nintendo
 //!      cartridge ever shipped with `$08` or `$09` \[2]. Reference emulators
-//!      disagree sharply: SameBoy (`Core/mbc.c:17-18`, `Core/memory.c:411-415`)
+//!      disagree sharply: `SameBoy` (`Core/mbc.c:17-18`, `Core/memory.c:411-415`)
 //!      and mGBA (`src/gb/mbc.c:309-313`) allocate RAM but never enable
 //!      `ram_enable`, making `$A000–$BFFF` unreachable; Gambatte
 //!      (`cartridge.cpp:912-913`) misroutes `$08`/`$09` to MBC2; ares
 //!      (`board/linear.cpp:22-37`) and Pan Docs (`nombc.md:5-8`) model a
 //!      discrete address decoder exposing always-enabled linear RAM at
-//!      `$A000–$BFFF` with no enable gate. TopEmu adopts the discrete-decoder
+//!      `$A000–$BFFF` with no enable gate. `TopEmu` adopts the discrete-decoder
 //!      model for explicit `$08`/`$09` boards: up to 8 KiB of unbanked,
 //!      always-enabled SRAM at `$A000–$BFFF` (sized from `$0149`, wrapped by
 //!      power-of-two mask if 2 KiB; open bus if `$0149 == $00`), volatile for
@@ -246,14 +247,14 @@
 //!    - **Exceptions:** Certain mappers actively drive `$A000–$BFFF` even when
 //!      RAM is disabled or busy: Pocket Camera drives `$00` for SRAM reads
 //!      while capturing (`camera`); MBC7 drives `$FF` for disabled/unmapped
-//!      registers (`mbc7`); HuC3 drives `$01` on status/unsupported mode reads
-//!      in SameBoy (`huc`); MBC2 drives only `D3..D0`, leaving `D7..D4`
+//!      registers (`mbc7`); `HuC3` drives `$01` on status/unsupported mode reads
+//!      in `SameBoy` (`huc`); MBC2 drives only `D3..D0`, leaving `D7..D4`
 //!      undriven (contract: OR with `$F0`, see `mbc2` and U-2052).
 //!    - **Disabled-RAM writes:** Silently ignored across all mappers; never
 //!      set `battery_dirty`.
 //!    - **Divergence:** mGBA uses a PC-delta heuristic (`cartBusDecay`);
 //!      Gambatte and ares return constant `$FF` (ares returns `$01` for
-//!      disabled HuC3). Exact decay curves vary by board and console revision
+//!      disabled `HuC3`). Exact decay curves vary by board and console revision
 //!      (U-2051).
 //!
 //! 4. **Power-on state and reset classes.**
@@ -281,7 +282,7 @@
 //!
 //!    - **SRAM power-on fill:** Non-battery SRAM resets to `$FF` on power-on
 //!      and hard reset; battery-backed SRAM initializes to `$FF` when no save
-//!      file is loaded and is preserved across soft/quick resets (SameBoy
+//!      file is loaded and is preserved across soft/quick resets (`SameBoy`
 //!      `Core/mbc.c:236`, `Core/gb.c:1646-1648`, `single-source (SameBoy)`).
 //!      Real uninitialized SRAM exhibits chip-dependent garbage patterns, which
 //!      deterministic emulation fixes to `$FF` so games detect absent save
@@ -311,7 +312,7 @@
 //!      `camera` capture timers and `mbc7` accelerometer windows advance on
 //!      real `PHI` edges (normal and double speed).
 //!
-//! 6. **Cross-emulator divergence summary (SameBoy contract vs peers).**
+//! 6. **Cross-emulator divergence summary (`SameBoy` contract vs peers).**
 //!
 //!    ```text
 //!    Topic                      SameBoy (contract)          Gambatte                   mGBA                       ares
@@ -342,7 +343,7 @@
 //!    ```
 //!
 //!    `(*)` marks cases where hardware measurements or multi-emulator consensus
-//!    supersede a known simplification or gap in SameBoy; each override is
+//!    supersede a known simplification or gap in `SameBoy`; each override is
 //!    justified in its respective submodule.
 //!
 //! # Known unknowns
@@ -356,8 +357,8 @@
 //! - `U-2056` — MBC6 Macronix/Sharp flash timing, `/WP` decode width and status toggle bits.
 //! - `U-2057` — MBC7 ROM bank 0 mapping, `$Ax8x` unused bits, 1.2 ms `PHI` noise and `.sav` endianness.
 //! - `U-2058` — Pocket Camera mid-capture cancellation, `A005` calibration curve and progressive SRAM write timing.
-//! - `U-2059` — HuC1 ROM bank 0 behavior, RAM bank bit width and IR receiver timing.
-//! - `U-2060` — HuC3 undumped 4-bit MCU protocol (command `$2`, busy latency, tone frequencies).
+//! - `U-2059` — `HuC1` ROM bank 0 behavior, RAM bank bit width and IR receiver timing.
+//! - `U-2060` — `HuC3` undumped 4-bit MCU protocol (command `$2`, busy latency, tone frequencies).
 //! - `U-2061` — Bandai TAMA5/TAMA6 undumped 2 KiB MCU ROM, exact command set and TC8521AM timing.
 //! - `U-2062` — MMM01 unmapped-mode RAM access, `$4000–$7FFF` LSB and simultaneous mask+lock write.
 //! - `U-2063` — Unlicensed mapper unconfirmed bit-swap tables, Rocket board and Sachen MMC2 CGB/AGB unlock count.
@@ -368,7 +369,7 @@
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:1-292`, `Core/mbc.h:1-30`, `Core/memory.c:350-465,730-1310,1630-1645,1775-1800`,
 //!    `Core/gb.c:175-190,300-340,760-1120,1640-1655`, `Core/timing.c:410-570`, `BootROMs/cgb_boot.asm:870-895`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/The_Cartridge_Header.md:1-451`, `src/nombc.md:1-8`, `src/CGB_Registers.md:1-233`,
 //!    `src/Power_Up_Sequence.md:1-404`.
 //! 3. Joonas Javanainen (Gekkio), [Game Boy: Complete Technical Reference (`gb-ctr`) at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
@@ -399,6 +400,9 @@ use alloc::{boxed::Box, vec::Vec};
 use top_bus::av::Level;
 use top_cart::gb::{self as resolver, BoardProfile, Image, Options, ResolveError};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Stateful};
+use top_time::Time;
+
+use crate::SubmitError;
 
 pub use mbc3::RtcSnapshot;
 pub use resolver::RtcWarning;
@@ -480,6 +484,7 @@ impl GbCartConfig {
                     && self.rom_banks <= 128
             }
             MapperKind::Tama5 => self.ram_bytes == 32 && self.battery,
+            MapperKind::PocketSonar => self.ram_bytes == 0 && !self.battery,
             MapperKind::WisdomTree | MapperKind::M161 | MapperKind::SachenMmc1 => {
                 self.ram_bytes == 0
             }
@@ -530,6 +535,8 @@ pub struct GbCartScalars {
     mbc7: mbc7::Registers,
     #[id(15)]
     camera: camera::CameraRegs,
+    #[id(16)]
+    sonar: sonar::SonarRegs,
 }
 
 impl GbCartScalars {
@@ -538,18 +545,19 @@ impl GbCartScalars {
         Self {
             mapper,
             mbc1: mbc1::Mbc1Regs::cold(),
-            mbc2: mbc2::Registers::default(),
-            mbc3: mbc3::Registers::default(),
-            mbc5: mbc5::Registers::default(),
-            rtc: RtcSnapshot::default(),
+            mbc2: mbc2::Registers::ZERO,
+            mbc3: mbc3::Registers::ZERO,
+            mbc5: mbc5::Registers::COLD,
+            rtc: RtcSnapshot::ZERO,
             rtc_start: None,
-            huc: huc::Registers::default(),
-            tama5: tama5::Registers::default(),
-            mbc6: mbc6::Registers::default(),
-            mmm01: mmm01::Registers::default(),
+            huc: huc::Registers::COLD,
+            tama5: tama5::Registers::cold(),
+            mbc6: mbc6::Registers::COLD,
+            mmm01: mmm01::Registers::ZERO,
             unlicensed: unlicensed::Registers::cold(mapper),
-            mbc7: mbc7::Registers::default(),
+            mbc7: mbc7::Registers::COLD,
             camera: camera::CameraRegs::cold(),
+            sonar: sonar::SonarRegs::cold(),
         }
     }
 
@@ -611,6 +619,10 @@ impl GbCartScalars {
             self.camera.valid()
         } else {
             self.camera == cold.camera
+        }) && (if expected == MapperKind::PocketSonar {
+            self.sonar.valid()
+        } else {
+            self.sonar == cold.sonar
         }) && self.unlicensed.valid(expected)
     }
 }
@@ -642,7 +654,7 @@ pub trait CartInspect {
     fn rtc_snapshot(&self) -> Option<RtcSnapshot>;
     fn cartridge_features(&self) -> CartFeatures;
 
-    /// Read-only RTC inspection across MBC3/MBC30, HuC3, and TAMA5 clocks.
+    /// Read-only RTC inspection across MBC3/MBC30, `HuC3`, and TAMA5 clocks.
     fn rtc_inspect(&self) -> Option<CartRtcInspect> {
         self.rtc_snapshot().map(CartRtcInspect::Mbc3)
     }
@@ -652,7 +664,7 @@ pub trait CartInspect {
         None
     }
 
-    /// Read-only sensor/optical peripheral inspection (MBC7 tilt, Pocket Camera, HuC IR).
+    /// Read-only sensor/optical peripheral inspection (MBC7 tilt, Pocket Camera, `HuC` IR).
     fn sensor_inspect(&self) -> Option<CartSensorInspect> {
         None
     }
@@ -666,6 +678,24 @@ pub trait CartInspect {
     fn rumble_active(&self) -> Option<bool> {
         None
     }
+
+    /// Read-only Pocket Sonar state when a Pocket Sonar cartridge is mounted.
+    fn sonar_inspect(&self) -> Option<CartSonarInspect> {
+        None
+    }
+}
+
+/// Read-only Pocket Sonar cartridge state for inspection tools.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CartSonarInspect {
+    pub rom_bank: u8,
+    pub sonar_mode: bool,
+    pub ping_high: bool,
+    pub sample_latch: u8,
+    pub current_len: u16,
+    pub active_len: u16,
+    pub active_cursor: u16,
+    pub pending_events: u8,
 }
 
 /// Read-only cartridge RTC state across supported Game Boy clock chips.
@@ -673,7 +703,7 @@ pub trait CartInspect {
 pub enum CartRtcInspect {
     /// MBC3 / MBC30 live and latched registers (`[S, M, H, DL, DH]`) plus sub-second phase.
     Mbc3(RtcSnapshot),
-    /// HuC3 live (`$10..$16`) and latched (`$00..$06`) minute/day counters and mode latch.
+    /// `HuC3` live (`$10..$16`) and latched (`$00..$06`) minute/day counters and mode latch.
     Huc3 {
         live_minutes: u16,
         live_days: u16,
@@ -726,7 +756,7 @@ pub enum CartSensorInspect {
         edge_inv: u8,
         zero_cal: u8,
     },
-    /// HuC1 / HuC3 infrared transceiver state.
+    /// `HuC1` / `HuC3` infrared transceiver state.
     Infrared {
         mode: u8,
         ir_out: bool,
@@ -751,6 +781,7 @@ pub struct CartFeatures {
     pub flash_bytes: usize,
     pub infrared: bool,
     pub speaker: bool,
+    pub sonar: bool,
 }
 
 /// Detached save payload and its writer confirmation token.
@@ -799,10 +830,10 @@ impl DurableSnapshot {
                 }
             }
             DurableExtra::Huc3(registers) => {
-                bytes.extend_from_slice(&resolver::encode_huc3_rtc(registers, epoch))
+                bytes.extend_from_slice(&resolver::encode_huc3_rtc(registers, epoch));
             }
             DurableExtra::Tama5(pages) => {
-                bytes.extend_from_slice(&resolver::encode_tama5_rtc(pages, epoch))
+                bytes.extend_from_slice(&resolver::encode_tama5_rtc(pages, epoch));
             }
             DurableExtra::Mbc6 { .. } => unreachable!(),
         }
@@ -910,10 +941,7 @@ impl GbCart {
             generation: 0,
             confirmed: 0,
             saved_sram: Box::default(),
-            saved_rtc: config
-                .mapper
-                .has_mbc3_clock()
-                .then_some(RtcSnapshot::default()),
+            saved_rtc: config.mapper.has_mbc3_clock().then_some(RtcSnapshot::ZERO),
             saved_extra: DurableExtra::None,
         };
         if matches!(
@@ -965,6 +993,8 @@ impl GbCart {
         self.scalars.mbc7.tilt = previous.mbc7.tilt;
         self.scalars.camera = previous.camera;
         self.scalars.camera.reset();
+        self.scalars.sonar = previous.sonar;
+        self.scalars.sonar.reset();
         if !self.config.battery
             && let Some(ram) = &mut self.ram
         {
@@ -1122,7 +1152,7 @@ impl GbCart {
             }
             MapperKind::Tama5 => {
                 let import =
-                    resolver::decode_tama5_rtc(footer, host_epoch, tama5::Clock::default().pages);
+                    resolver::decode_tama5_rtc(footer, host_epoch, tama5::Clock::cold().pages);
                 self.scalars.tama5.clock.import(import.registers);
                 (import.anchor, import.elapsed_seconds, import.warning)
             }
@@ -1131,7 +1161,7 @@ impl GbCart {
                 self.set_rtc_start(RtcSnapshot {
                     live: import.live,
                     latched: import.latched,
-                    ..RtcSnapshot::default()
+                    ..RtcSnapshot::ZERO
                 })?;
                 (import.anchor, import.elapsed_seconds, import.warning)
             }
@@ -1281,6 +1311,7 @@ impl GbCart {
         }
     }
 
+    #[inline]
     pub fn tick_rtc(&mut self, gb_ticks: u64) {
         let changed = match self.config.mapper {
             MapperKind::Huc3 => self.scalars.huc.tick(gb_ticks),
@@ -1324,13 +1355,82 @@ impl GbCart {
         }
     }
 
+    /// Admit a timestamped `0..=256`-byte Pocket Sonar water-column profile event.
+    ///
+    /// # Errors
+    /// Rejects non-sonar cartridges, foreign/terminal/past timestamps, payloads
+    /// longer than 256 bytes, and full queues atomically.
+    pub fn submit_sonar_profile(
+        &mut self,
+        at: Time,
+        cut: Time,
+        samples: &[u8],
+    ) -> Result<(), SubmitError> {
+        if self.config.mapper != MapperKind::PocketSonar {
+            return Err(SubmitError::Invalid);
+        }
+        self.scalars.sonar.submit_profile(at, cut, samples)
+    }
+
+    /// Earliest scheduled Pocket Sonar profile update tick, if any.
+    #[must_use]
+    pub const fn next_sonar_event_at(&self) -> Option<u64> {
+        if matches!(self.config.mapper, MapperKind::PocketSonar) {
+            self.scalars.sonar.next_event_at()
+        } else {
+            None
+        }
+    }
+
+    /// Apply all Pocket Sonar profile updates due at `at` before that tick's cartridge strobe.
+    pub fn apply_sonar_events(&mut self, at: u64) {
+        if self.config.mapper == MapperKind::PocketSonar {
+            self.scalars.sonar.apply_due_events(at);
+        }
+    }
+
+    /// Read-only view of Pocket Sonar register and profile state, when mounted.
+    #[must_use]
+    pub const fn sonar_regs(&self) -> Option<&sonar::SonarRegs> {
+        if matches!(self.config.mapper, MapperKind::PocketSonar) {
+            Some(&self.scalars.sonar)
+        } else {
+            None
+        }
+    }
+
     /// Whether a Pocket Camera capture is currently active (`CAPTURE` bit 0 == `1`).
     #[must_use]
     pub const fn camera_capturing(&self) -> bool {
         matches!(self.config.mapper, MapperKind::Camera) && self.scalars.camera.capturing()
     }
 
+    /// Whether this cartridge mapper requires per-tick RTC or rumble updates.
+    #[inline]
+    #[must_use]
+    pub const fn needs_live_tick(&self) -> bool {
+        matches!(
+            self.config.mapper,
+            MapperKind::Huc3 | MapperKind::Tama5 | MapperKind::Mbc5Rumble
+        ) || self.config.mapper.has_mbc3_clock()
+    }
+
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn is_camera(&self) -> bool {
+        matches!(self.config.mapper, MapperKind::Camera)
+    }
+
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    #[must_use]
+    pub const fn needs_bus_observe(&self) -> bool {
+        self.config.mapper.is_unlicensed_tier2()
+    }
+
     /// Seam for devices clocked from cartridge PHI, suspended during HALT/STOP.
+    #[inline]
     pub fn clock_phi(&mut self, m_cycles: u32) {
         if self.config.mapper == MapperKind::Camera
             && let Some(ram) = &mut self.ram
@@ -1345,13 +1445,19 @@ impl GbCart {
     }
 
     #[must_use]
+    #[inline]
     pub fn peek_rom_raw(&self, offset: usize) -> u8 {
         self.rom.get(offset).copied().unwrap_or(0xff)
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     #[must_use]
     pub fn read_rom(&self, addr: u16) -> u8 {
         let mapper = self.config.mapper;
+        if matches!(mapper, MapperKind::RomOnly | MapperKind::RomRam) {
+            return self.peek_rom_raw(usize::from(addr));
+        }
         if mapper == MapperKind::Mbc6 && (0x4000..=0x7fff).contains(&addr) {
             let (window, offset) = self.scalars.mbc6.window(addr);
             if let Some(byte) = self
@@ -1388,10 +1494,12 @@ impl GbCart {
         self.peek_rom_raw(bank * 0x4000 + offset)
     }
 
+    #[inline]
     fn rom_bank(&self, upper: bool) -> u16 {
         self.selected_rom_bank(upper) & (self.config.rom_banks - 1)
     }
 
+    #[inline]
     fn selected_rom_bank(&self, upper: bool) -> u16 {
         let mapper = self.config.mapper;
         let mbc1m = mapper == MapperKind::Mbc1m;
@@ -1422,6 +1530,7 @@ impl GbCart {
             }
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => self.scalars.mbc5.rom_bank,
             MapperKind::Camera => u16::from(self.scalars.camera.rom_bank),
+            MapperKind::PocketSonar => u16::from(self.scalars.sonar.rom_bank),
             _ => 0,
         }
     }
@@ -1531,7 +1640,7 @@ impl GbCart {
             MapperKind::Mbc5 | MapperKind::Mbc5Rumble => {
                 self.scalars
                     .mbc5
-                    .write(addr, value, mapper == MapperKind::Mbc5Rumble)
+                    .write(addr, value, mapper == MapperKind::Mbc5Rumble);
             }
             MapperKind::Huc1 | MapperKind::Huc3 => self.scalars.huc.write_rom(mapper, addr, value),
             MapperKind::Mmm01 => self.scalars.mmm01.write(addr, value),
@@ -1544,6 +1653,7 @@ impl GbCart {
                 }
             }
             MapperKind::Camera => self.scalars.camera.write_rom(addr, value),
+            MapperKind::PocketSonar => self.scalars.sonar.write_rom(addr, value),
             mapper if mapper.is_unlicensed_tier2() => {
                 self.scalars
                     .unlicensed
@@ -1554,7 +1664,11 @@ impl GbCart {
     }
 
     /// Deliver a live bus access to the Sachen logo sequencer.
+    #[inline]
     pub(super) fn observe_bus(&mut self, addr: u16, read: bool) {
+        if !self.config.mapper.is_unlicensed_tier2() {
+            return;
+        }
         self.scalars.unlicensed.observe(addr, read);
     }
 
@@ -1582,7 +1696,7 @@ impl GbCart {
         }
     }
 
-    /// Consume the pending HuC3 piezo tone selection, if any.
+    /// Consume the pending `HuC3` piezo tone selection, if any.
     pub fn take_tone(&mut self) -> Option<u8> {
         self.scalars.huc.tone.take()
     }
@@ -1630,6 +1744,7 @@ impl GbCart {
                     return Some(value);
                 }
             }
+            MapperKind::PocketSonar => return Some(self.scalars.sonar.peek_sample()),
             _ => {}
         }
         if let Some(register) = self.rtc_register(addr) {
@@ -1641,6 +1756,20 @@ impl GbCart {
         } else {
             byte
         })
+    }
+
+    /// Perform a live bus read from `$A000–$BFFF`, advancing read-paced cartridge
+    /// devices such as Pocket Sonar while returning `None` when undriven.
+    pub fn read_ram_bus_driven(&mut self, addr: u16) -> Option<u8> {
+        if self.config.mapper == MapperKind::PocketSonar && (0xa000..=0xbfff).contains(&addr) {
+            return Some(self.scalars.sonar.read_sample());
+        }
+        self.read_ram_driven(addr)
+    }
+
+    /// Perform a live bus read from `$A000–$BFFF`, returning `open_bus` when undriven.
+    pub fn read_ram_bus(&mut self, addr: u16, open_bus: u8) -> u8 {
+        self.read_ram_bus_driven(addr).unwrap_or(open_bus)
     }
 
     #[must_use]
@@ -1680,6 +1809,7 @@ impl GbCart {
                 }
                 None
             }
+            MapperKind::PocketSonar => return,
             _ => None,
         };
         if let Some(changed) = changed {
@@ -1711,6 +1841,7 @@ impl GbCart {
         }
     }
 
+    #[inline]
     pub(super) fn tick_rumble(&mut self, elapsed: u64) {
         if has_rumble(self.config.mapper) {
             self.scalars.mbc5.tick(elapsed);
@@ -1809,6 +1940,7 @@ impl CartInspect for GbCart {
             },
             infrared: matches!(self.config.mapper, MapperKind::Huc1 | MapperKind::Huc3),
             speaker: self.config.mapper == MapperKind::Huc3,
+            sonar: self.config.mapper == MapperKind::PocketSonar,
         }
     }
 
@@ -1929,6 +2061,19 @@ impl CartInspect for GbCart {
                 self.rumble_level(0),
                 Some(Level::Rumble { strength, .. }) if strength != 0
             )
+        })
+    }
+
+    fn sonar_inspect(&self) -> Option<CartSonarInspect> {
+        (self.config.mapper == MapperKind::PocketSonar).then_some(CartSonarInspect {
+            rom_bank: self.scalars.sonar.rom_bank,
+            sonar_mode: self.scalars.sonar.sonar_mode,
+            ping_high: self.scalars.sonar.ping_high,
+            sample_latch: self.scalars.sonar.sample_latch,
+            current_len: self.scalars.sonar.current_len,
+            active_len: self.scalars.sonar.active_len,
+            active_cursor: self.scalars.sonar.active_cursor,
+            pending_events: self.scalars.sonar.event_len,
         })
     }
 }

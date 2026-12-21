@@ -447,3 +447,149 @@ option-lynx-lcd-backlight = Lynx II backlight
 # Context: Atari Lynx Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-lynx = LCD presentation
     .help = A preset drawn over the screen, never over the menus. It needs OpenGL; without it the picture is drawn plain. Rotation, ghosting and Follow the flip are separate options on this page.
+
+## NES / Famicom settings (#690).
+
+# Context: NES / Famicom General tab, TV timing region selection. Room: ~24 characters.
+option-nes-region = Region
+    .help = Console clock and TV standard (NTSC, PAL, or Dendy).
+# Context: NES / Famicom region choice. Room: ~28 characters.
+option-nes-region-auto = Auto (from cartridge)
+# Context: NES / Famicom region choice. Room: ~28 characters.
+option-nes-region-ntsc = NTSC (60.1 Hz)
+# Context: NES / Famicom region choice. Room: ~28 characters.
+option-nes-region-pal = PAL (50.0 Hz)
+# Context: NES / Famicom region choice. Room: ~28 characters.
+option-nes-region-dendy = Dendy (50.0 Hz)
+
+# Context: NES / Famicom General tab, physical console profile choice. Room: ~24 characters.
+option-nes-console = Console model
+    .help = Physical console wiring, controller ports, and reset behaviour.
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-auto = Auto (from cartridge)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-nes-001 = NES-001 (Front-loader)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-nes-101 = NES-101 (Top-loader)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-famicom = Famicom (HVC-001)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-av-famicom = AV Famicom (HVC-101)
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-pal-nes = PAL NES
+# Context: NES / Famicom console model choice. Room: ~28 characters.
+option-nes-console-dendy = Dendy
+
+# Context: NES / Famicom General tab, cold-boot RAM fill policy. Room: ~24 characters.
+option-nes-power-on-ram = Power-on RAM
+    .help = Deterministic WRAM fill pattern applied at cold boot.
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
+option-nes-power-on-ram-zero = All zero ($00)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
+option-nes-power-on-ram-all-ff = All ones ($FF)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
+option-nes-power-on-ram-alternating = Alternating 4-byte ($00/$FF)
+# Context: NES / Famicom power-on RAM choice. Room: ~28 characters.
+option-nes-power-on-ram-seeded = Deterministic seeded
+
+# Context: NES / Famicom General tab, run-ahead depth. Room: ~24 characters.
+option-nes-run-ahead = Run-ahead
+    .help = Predict fields ahead to reduce input latency (suspended under integrity claims).
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
+option-nes-run-ahead-0 = Off
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
+option-nes-run-ahead-1 = 1 field
+# Context: NES / Famicom run-ahead choice. Room: ~16 characters.
+option-nes-run-ahead-2 = 2 fields
+
+# Context: NES / Famicom Video tab, colour palette selection. Room: ~24 characters.
+option-nes-palette = Palette
+    .help = Built-in signal-synthesized palette or imported .pal file.
+# Context: NES / Famicom palette choice. Room: ~28 characters.
+option-nes-palette-auto = Auto (from TV standard)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
+option-nes-palette-ntsc-v1 = NTSC V1 (RP2C02G)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
+option-nes-palette-pal-v1 = PAL V1 (RP2C07)
+# Context: NES / Famicom palette choice. Room: ~28 characters.
+option-nes-palette-custom = Custom (.pal file)
+
+# Context: NES / Famicom Video tab, overscan crop setting. Room: ~24 characters.
+option-nes-overscan-crop = Overscan crop
+    .help = Trim hidden overscan borders (default 8 lines top and bottom).
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
+option-nes-overscan-crop-ntsc-8 = 8 lines top & bottom (256x224)
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
+option-nes-overscan-crop-off = Full active picture (256x240)
+# Context: NES / Famicom overscan crop choice. Room: ~32 characters.
+option-nes-overscan-crop-all-8 = 8 px all sides (240x224)
+
+# Context: NES / Famicom Video tab, NTSC composite filter switch. Room: ~24 characters.
+option-nes-ntsc-filter = NTSC composite filter
+    .help = Integer composite signal demodulation with dot crawl and colour bleed.
+# Context: NES / Famicom NTSC composite filter choice. Room: ~20 characters.
+option-nes-ntsc-filter-off = Off
+# Context: NES / Famicom NTSC composite filter choice. Room: ~20 characters.
+option-nes-ntsc-filter-composite = Composite
+
+# Context: NES / Famicom Video tab, pixel aspect ratio choice. Room: ~24 characters.
+option-nes-aspect = Pixel aspect ratio
+    .help = Display pixel aspect ratio (8:7 NTSC, Rec. 601 PAL, or square).
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
+option-nes-aspect-native = Native (8:7 NTSC / Rec. 601 PAL)
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
+option-nes-aspect-pal-11-8 = 11:8 (PAL preset)
+# Context: NES / Famicom aspect ratio choice. Room: ~32 characters.
+option-nes-aspect-square = 1:1 (Square pixels)
+
+# Context: NES / Famicom Hardware mods tab, non-stock expansion audio mod. Room: ~28 characters.
+option-nes-expansion-audio-mod = NES-001 expansion audio mod
+    .help = Route cartridge expansion audio on a hardware-modified NES-001 (refused under integrity claims).
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
+option-nes-expansion-audio-mod-off = Stock console wiring
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
+option-nes-expansion-audio-mod-nes001-mod = NES-001 EXP6 audio mod
+# Context: NES / Famicom expansion audio mod choice. Room: ~28 characters.
+option-nes-expansion-audio-mod-adapter-passthrough = Adapter audio passthrough
+
+# Context: NES / Famicom Controls tab, controller port 1 device. Room: ~24 characters.
+option-nes-port1 = Controller Port 1
+    .help = Peripheral attached to controller port 1 (Zapper, Vaus, Power Pad, Four Score, or SNES Mouse).
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-pad = NES / Famicom Controller
+# Context: NES / Famicom port 1 choice. Room: ~16 characters.
+option-nes-port1-zapper = Zapper
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-four-score = Four Score (4P)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-power-pad-b = Power Pad (Side B)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-power-pad-a = Power Pad (Side A)
+# Context: NES / Famicom port 1 choice. Room: ~28 characters.
+option-nes-port1-snes-mouse = SNES Mouse
+
+# Context: NES / Famicom Controls tab, controller port 2 / DA-15 device. Room: ~24 characters.
+option-nes-port2 = Controller Port 2
+    .help = Peripheral attached to controller port 2 (or Famicom DA-15 expansion port).
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-pad = NES / Famicom Controller
+# Context: NES / Famicom port 2 choice. Room: ~16 characters.
+option-nes-port2-zapper = Zapper
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-four-score = Four Score (4P)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-hori-4p = Hori 4 Players Adapter
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-vaus = Arkanoid Vaus
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-power-pad-b = Power Pad (Side B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-power-pad-a = Power Pad (Side A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-family-trainer-b = Family Trainer (Side B)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-family-trainer-a = Family Trainer (Side A)
+# Context: NES / Famicom port 2 choice. Room: ~28 characters.
+option-nes-port2-snes-mouse = SNES Mouse

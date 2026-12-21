@@ -13,16 +13,18 @@ use top_state::{MachineIdentity, Slot, StateError, Synced};
 use top_time::{DomainId, NesTimebase, Time};
 
 use super::{
-    Nes, NesBoard, NesBoardTrait,
+    FdsBoard, Nes, NesBoard, NesBoardTrait,
     debug::NesDebugHook,
     dma::{DmaState, DmcTransfer, ScriptedDmcRequester},
+    fault_probe::NesFaultProbe,
     machine::{NesMachine, NesPowerOnError, NesRasterPosition},
     nrom::NromCart,
     profile::NesConfig,
     state::{
         BEHAVIOUR_EPOCH, BootIdentity, Core1Snapshot, Core1SnapshotError, HOST_EVENT_CAPACITY,
-        NesBootMedia, NesContinuation, NesHostEvent, NesHostEventError,
+        NesBootMedia, NesHostEvent, NesHostEventError, NesSnapshotScalars,
     },
+    sunsoft5b::Sunsoft5bAudio,
 };
 use crate::{
     Inspect, Play, Rewind, RuleMatch, RunOutcome, StopRequest, StopSite, System,
@@ -50,7 +52,7 @@ impl Composition for Nes {
             .reference_bounds(from, target)
     }
 
-    fn scalar_seed(machine: &NesMachine) -> NesContinuation {
+    fn scalar_seed(machine: &NesMachine) -> NesSnapshotScalars {
         machine.continuation()
     }
 
@@ -120,6 +122,7 @@ impl System<Nes> {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             instance,
         )
@@ -148,23 +151,46 @@ impl System<Nes> {
         media: NesBootMedia<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        cart.configure_m2(config.profile.timebase());
         if let Some(bytes) = media.battery_ram {
-            let battery = cart.battery();
-            let ram = cart
-                .prg_ram_block_mut()
-                .filter(|ram| battery && ram.len() == bytes.len())
-                .ok_or(NesPowerOnError::State(StateError::Layout))?;
-            let written = ram.write(0, bytes);
-            debug_assert!(written);
+            let prg_battery = cart.battery();
+            let prg_len = cart
+                .prg_ram_block()
+                .filter(|_| prg_battery)
+                .map_or(0, top_state::MemBlock::len);
+            let internal_len = cart.internal_battery_ram().map_or(0, <[u8]>::len);
+            let loaded = if prg_len != 0 && bytes.len() == prg_len {
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, bytes);
+                debug_assert!(written);
+                true
+            } else if prg_len == 0 && internal_len != 0 && bytes.len() == internal_len {
+                cart.load_internal_battery_ram(bytes)
+            } else if prg_len != 0 && internal_len != 0 && bytes.len() == prg_len + internal_len {
+                let (prg_bytes, internal_bytes) = bytes.split_at(prg_len);
+                let ram = cart
+                    .prg_ram_block_mut()
+                    .ok_or(NesPowerOnError::State(StateError::Layout))?;
+                let written = ram.write(0, prg_bytes);
+                debug_assert!(written);
+                cart.load_internal_battery_ram(internal_bytes)
+            } else {
+                false
+            };
+            if !loaded {
+                return Err(NesPowerOnError::State(StateError::Layout));
+            }
             cart.clear_nvram_dirty();
         }
-        let identity = BootIdentity::new(config, &cart, media.patch_digests)?;
+        let identity = BootIdentity::new(config, &cart, media.patch_digests, media.tape)?;
         let fingerprint = identity.fingerprint();
         let initial_battery_ram = cart
             .prg_ram_block()
             .filter(|_| cart.battery())
             .map(|block| Box::from(block.bytes()));
-        let mut machine = NesMachine::cold_with_board(config, cart)?;
+        let mut machine = NesMachine::cold_with_board_media(config, cart, media.tape)?;
         machine.boot_identity = Some(identity);
         machine.initial_battery_ram = initial_battery_ram;
         let mut synced = Synced::new(
@@ -224,7 +250,10 @@ impl System<Nes> {
     ) -> Result<(), NesHostEventError> {
         let cut = self.cut();
         let m = &mut self.machine.sys;
-        m.host.admit(at, cut, event, m.config.profile)?;
+        if !event.supported_by(m.cart.fds()) {
+            return Err(NesHostEventError::Unsupported);
+        }
+        m.host.admit(at, cut, event, m.config)?;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(())
     }
@@ -235,11 +264,16 @@ impl System<Nes> {
     /// Refuses unimplemented boards, incompatible image or RAM geometry, and
     /// invalid console configurations.
     pub fn nes_power_on_resolved(
-        config: NesConfig,
+        mut config: NesConfig,
         resolved: &ResolvedCartridge<'_>,
         media: NesBootMedia<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, NesPowerOnError> {
+        if config.profile.has_famicom_expansion()
+            && matches!(resolved.board.default_expansion_device.value, 0x20 | 0x23)
+        {
+            config.family_basic = true;
+        }
         let board = NesBoard::from_resolved(resolved).map_err(NesPowerOnError::Load)?;
         Self::nes_power_on_board_media(config, board, media, instance)
     }
@@ -266,9 +300,37 @@ impl System<Nes> {
             NesBootMedia {
                 patch_digests: &[],
                 battery_ram: None,
+                tape: None,
             },
             instance,
         )
+    }
+
+    /// The FDS board at the retained cut, including its drive and disk delta.
+    #[must_use]
+    pub const fn nes_fds(&self) -> Option<&FdsBoard> {
+        self.machine.sys.cart.fds()
+    }
+
+    /// Effective FDS drive status `(side_count, selected_side, inserted)` after
+    /// folding any host disk events already admitted for the current cut.
+    #[must_use]
+    pub fn nes_fds_effective_status(&self) -> Option<(u32, u8, bool)> {
+        let board = self.machine.sys.cart.fds()?;
+        let status = board.disk_status();
+        Some(self.machine.sys.host.effective_fds_status(
+            self.cut().edge,
+            self.machine.sys.config.profile,
+            status,
+        ))
+    }
+
+    /// Copy the recorder's working image at this cut. Execution flushes the
+    /// held output samples before every cut.
+    /// Hosts should persist only an image from a confirmed timeline.
+    #[must_use]
+    pub fn nes_tape_image(&self) -> Option<super::NesTapeImage> {
+        self.machine.sys.family_basic.as_ref()?.image()
     }
 
     /// Working battery RAM at this cut. A session confirms it only after
@@ -279,6 +341,12 @@ impl System<Nes> {
         cart.prg_ram_block()
             .filter(|_| cart.battery())
             .map(top_state::MemBlock::bytes)
+    }
+
+    /// Working battery-backed internal chip RAM (such as Namco 163 128-byte sound RAM).
+    #[must_use]
+    pub fn nes_internal_battery_ram(&self) -> Option<&[u8]> {
+        self.machine.sys.cart.internal_battery_ram()
     }
 
     /// Apply a console warm reset (`S-NES-SYS` §6).
@@ -295,9 +363,118 @@ impl System<Nes> {
         self.machine.sys.joy.set_pad(port, buttons);
     }
 
-    /// Update live controller-2 microphone input (`FamicomRf`).
+    /// Update live controller-2 microphone push-to-talk input (`FamicomRf`, pulsed `frame % 3 == 0`).
     pub fn set_pad2_mic(&mut self, active: bool) {
-        self.machine.sys.joy.set_mic(active);
+        let profile = self.machine.sys.config.profile;
+        self.machine.sys.joy.set_mic_ptt(profile, active);
+    }
+
+    /// Update live controller-2 direct digital microphone threshold level (`FamicomRf`).
+    pub fn set_pad2_mic_level(&mut self, active: bool) {
+        let profile = self.machine.sys.config.profile;
+        self.machine.sys.joy.set_mic_level(profile, active);
+    }
+
+    /// Current RF Famicom controller-2 microphone input mode.
+    #[must_use]
+    pub const fn nes_mic_mode(&self) -> top_io::nes::MicInputMode {
+        self.machine.sys.joy.mic_mode
+    }
+
+    /// Currently attached device on controller jack `0` (J1) or `1` (J2).
+    #[must_use]
+    pub const fn nes_port_device(&self, port: usize) -> top_io::nes::NesPortDevice {
+        if port < 2 {
+            self.machine.sys.joy.port_devices[port]
+        } else {
+            top_io::nes::NesPortDevice::Unplugged
+        }
+    }
+
+    /// Currently attached peripheral on the Famicom DA-15 expansion port.
+    #[must_use]
+    pub const fn nes_expansion_device(&self) -> top_io::nes::NesExpansionDevice {
+        self.machine.sys.joy.expansion_device
+    }
+
+    /// Live Zapper state on buffer `port` (`0` = `$4016`, `1` = `$4017`), if attached.
+    #[must_use]
+    pub const fn nes_zapper_state(&self, port: usize) -> Option<top_io::nes::ZapperState> {
+        if self.machine.sys.joy.zapper_attached(port) {
+            Some(self.machine.sys.joy.zappers[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Four Score state, if attached across `J1+J2`.
+    #[must_use]
+    pub const fn nes_four_score_state(&self) -> Option<top_io::nes::FourScoreState> {
+        if self.machine.sys.joy.four_score_attached() {
+            Some(self.machine.sys.joy.four_score)
+        } else {
+            None
+        }
+    }
+
+    /// Live Hori 4 Players Adapter state, if attached on DA-15.
+    #[must_use]
+    pub const fn nes_hori_state(&self) -> Option<top_io::nes::Hori4PlayersState> {
+        if matches!(
+            self.machine.sys.joy.expansion_device,
+            top_io::nes::NesExpansionDevice::Hori4Players
+        ) {
+            Some(self.machine.sys.joy.hori)
+        } else {
+            None
+        }
+    }
+
+    /// Live Arkanoid Vaus state on slot `port` (`0` = J1, `1` = J2 or DA-15), if attached.
+    #[must_use]
+    pub const fn nes_vaus_state(&self, port: usize) -> Option<top_io::nes::VausState> {
+        if self.machine.sys.joy.vaus_attached(port) {
+            Some(self.machine.sys.joy.vaus[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Power Pad state on jack `port` (`0` = J1, `1` = J2), if attached.
+    #[must_use]
+    pub const fn nes_power_pad_state(&self, port: usize) -> Option<top_io::nes::PowerPadState> {
+        if self.machine.sys.joy.power_pad_attached(port) {
+            Some(self.machine.sys.joy.power_pads[port])
+        } else {
+            None
+        }
+    }
+
+    /// Live Family Trainer state on DA-15, if attached.
+    #[must_use]
+    pub const fn nes_family_trainer_state(&self) -> Option<top_io::nes::FamilyTrainerState> {
+        if self.machine.sys.joy.family_trainer_attached() {
+            Some(self.machine.sys.joy.trainer)
+        } else {
+            None
+        }
+    }
+
+    /// Live SNES Mouse state on slot `port` (`0` = J1, `1` = J2, `2` = DA-15), if attached.
+    #[must_use]
+    pub const fn nes_mouse_state(&self, port: usize) -> Option<top_io::nes::SnesMouseState> {
+        if self.machine.sys.joy.mouse_attached(port) {
+            Some(self.machine.sys.joy.mice[port])
+        } else {
+            None
+        }
+    }
+
+    /// Whether the current exclusive cut stands at the unexecuted `VBlank` frame cut
+    /// (`(241, 1)` NTSC/PAL, `(291, 1)` Dendy; `S-NES-IO` note 10).
+    #[must_use]
+    pub fn nes_at_frame_cut(&self) -> bool {
+        self.at_vblank_frame_cut(self.cut())
     }
 
     /// Predict the exclusive tick of the next `VBlank` frame cut (`frame_cut = 1`).
@@ -314,8 +491,14 @@ impl System<Nes> {
 
     /// Current held pre-routing expansion-audio stem (signed Q15).
     #[must_use]
-    pub const fn nes_expansion_sample(&self) -> i16 {
+    pub fn nes_expansion_sample(&self) -> i16 {
         self.machine.sys.expansion_sample()
+    }
+
+    /// Side-effect-free view of the mounted Sunsoft `5B` PSG unit, if present.
+    #[must_use]
+    pub const fn nes_sunsoft5b(&self) -> Option<&Sunsoft5bAudio> {
+        self.machine.sys.sunsoft5b()
     }
 
     /// Update the held expansion-audio stem routed through the console's
@@ -372,6 +555,20 @@ impl System<Nes> {
     #[must_use]
     pub const fn nes_video_metadata(&self) -> top_ppu::NesVideoMetadata {
         self.machine.sys.video_metadata()
+    }
+
+    /// Live Famicom 3D shutter eye selected by the committed `OUT1` level.
+    #[must_use]
+    pub const fn nes_shutter_eye(&self) -> Option<crate::sms::ShutterEye> {
+        let machine = &self.machine.sys;
+        machine.shutter.live_eye(machine.joy.out_latched)
+    }
+
+    /// Eye sampled at the last active-picture start and the shutter reset generation.
+    #[must_use]
+    pub const fn nes_picture_shutter(&self) -> (Option<crate::sms::ShutterEye>, u64) {
+        let shutter = &self.machine.sys.shutter;
+        (shutter.picture_eye, shutter.reset_generation)
     }
 
     /// Side-effect-free peek of the 16-bit CPU address space (`$0000–$FFFF`).
@@ -486,6 +683,18 @@ impl System<Nes> {
         workspace: &mut NesFrameWorkspace<'_>,
         output: &mut impl av::FrameSink,
     ) -> NesFrameRun<Infallible> {
+        self.nes_run_frame_video_with_faults(exec, horizon, workspace, output, None)
+    }
+
+    /// Advance a retained field with optional passive guest-fault observation.
+    pub fn nes_run_frame_video_with_faults(
+        &mut self,
+        exec: &mut Play,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        output: &mut impl av::FrameSink,
+        faults: Option<&mut NesFaultProbe>,
+    ) -> NesFrameRun<Infallible> {
         let from = self.cut();
         let outcome = if Nes::reference_bounds(&self.machine.sys, from, horizon).is_none() {
             RunOutcome::InvalidTarget
@@ -502,7 +711,7 @@ impl System<Nes> {
             let mut run = Execution::new_reference(exec, horizon, &TABLE);
             self.machine
                 .sys
-                .advance(&mut run, from.edge, true, None, output);
+                .advance_debug(&mut run, from.edge, true, None, output, (None, faults));
             let cut = Time::nes(run.stop_at);
             self.machine.set_cut(cut);
             RunOutcome::Reached(cut)
@@ -532,7 +741,7 @@ impl System<Nes> {
             false,
             (None, None),
             &mut DiscardOutput,
-            None,
+            (None, None),
         )
     }
 
@@ -591,8 +800,24 @@ impl System<Nes> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.run_debug_frame_with_faults(exec, horizon, workspace, steps, output, (hook, None))
+    }
+
+    /// Stoppable field execution with optional immutable debug and fault observers.
+    pub fn run_debug_frame_with_faults<O, R>(
+        &mut self,
+        exec: &mut Inspect<O>,
+        horizon: Time,
+        workspace: &mut NesFrameWorkspace<'_>,
+        steps: NesFrameSteps<R>,
+        output: &mut (impl av::FrameSink + Rewind),
+        observers: (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
+    ) -> NesFrameRun<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
-        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, hook);
+        let outcome = self.run_observed(exec, horizon, workspace, true, steps, output, observers);
         let frame_cut = match &outcome {
             RunOutcome::Reached(cut) | RunOutcome::Stopped { cut, .. } => {
                 cut.edge > from.edge && self.at_vblank_frame_cut(*cut)
@@ -628,7 +853,7 @@ impl System<Nes> {
         stop_on_frame_cut: bool,
         (line_step, frame_step): NesFrameSteps<R>,
         output: &mut (impl av::FrameSink + Rewind),
-        hook: Option<NesDebugHook<Inspect<O>>>,
+        (hook, mut faults): (Option<NesDebugHook<Inspect<O>>>, Option<&mut NesFaultProbe>),
     ) -> RunOutcome<R>
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -665,6 +890,7 @@ impl System<Nes> {
         let table = Nes::table(exec.table);
         let entry = RunMark::take(exec);
         let output_mark = output.mark();
+        let fault_mark = faults.as_deref().map(NesFaultProbe::mark);
         let mut run = Execution::new_reference(exec, horizon, table);
         run.pass = Pass::Armed;
         run.from = from.edge;
@@ -676,7 +902,7 @@ impl System<Nes> {
             stop_on_frame_cut,
             stop_on_line,
             output,
-            hook,
+            (hook, faults.as_deref_mut()),
         );
         let cut = Time::nes(run.stop_at);
         let mut ties = Vec::new();
@@ -685,6 +911,9 @@ impl System<Nes> {
         if run.through.is_some_and(|at| at >= cut.edge) {
             entry.restore(run.exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.as_deref_mut().zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             if let Err(err) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(err);
             }
@@ -699,7 +928,7 @@ impl System<Nes> {
                 stop_on_frame_cut,
                 stop_on_line,
                 output,
-                hook,
+                (hook, faults.as_deref_mut()),
             );
             ties.retain(|hit| hit.at.edge < cut.edge);
         }
@@ -709,6 +938,9 @@ impl System<Nes> {
         if let Err(error) = self.equal_cut(exec, cut, workspace.equality, &mut ties, hook) {
             entry.restore(exec);
             output.rewind(&output_mark);
+            if let Some((probe, mark)) = faults.zip(fault_mark.as_ref()) {
+                probe.rewind(mark);
+            }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
                     .err()
@@ -752,7 +984,7 @@ impl System<Nes> {
         self.machine.begin_provisional();
         self.machine
             .sys
-            .advance_debug(&mut instant, cut.edge, false, None, &mut (), hook);
+            .advance_debug(&mut instant, cut.edge, false, None, &mut (), (hook, None));
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
         top_state::load(&mut self.machine, equality)

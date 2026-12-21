@@ -214,7 +214,10 @@ impl Apu {
                 self.envelopes[2].trigger(self.regs[17]);
                 let control = self.regs[18];
                 self.noise.trigger(control);
-                if self.variant == Variant::Dmg && was_active && control & 7 == 0 && self.phase == 3
+                if self.variant == Variant::Dmg
+                    && was_active
+                    && control.trailing_zeros() >= 3
+                    && self.phase == 3
                 {
                     self.noise.shift_register = 0x0055;
                 }

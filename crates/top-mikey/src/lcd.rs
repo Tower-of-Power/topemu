@@ -330,7 +330,7 @@ impl Lcd {
     }
 
     /// Phase 3 horizontal-blank / vertical-phase transition executed at Timer 0
-    /// terminal borrow using pre-decrement `TIM2CNT`. Returns `true` on VBlank
+    /// terminal borrow using pre-decrement `TIM2CNT`. Returns `true` on `VBlank`
     /// line 0 entry (the canonical field edge).
     pub(crate) fn on_line_start(
         &mut self,
@@ -388,7 +388,7 @@ impl Lcd {
         let index = usize::from(self.read_half) * 16 + usize::from(x & 15);
         let pen = self.pens[index] & 0x0f;
         self.pixel += 1;
-        if self.pixel & 15 == 0 {
+        if self.pixel.trailing_zeros() >= 4 {
             self.read_half ^= 1;
         }
         let gbr = if self.blanked {
@@ -425,6 +425,43 @@ impl Lcd {
         BusClaim::LCD_DMA
     }
 
+    /// Ticks until the next LCD pixel emission or DMA burst (`0` if due now,
+    /// `u64::MAX` if no further LCD event occurs on this line).
+    #[must_use]
+    pub(crate) fn next_event_ticks(&self, line_ticks: u32) -> u64 {
+        if self.initial {
+            return 0;
+        }
+        if !self.visible {
+            return u64::MAX;
+        }
+        let offset = Self::rendering_offset(line_ticks);
+        let pixel_dt = if self.pixel < LCD_WIDTH {
+            offset
+                .saturating_add(u32::from(self.pixel) * PIXEL_TICKS)
+                .saturating_sub(self.elapsed)
+        } else {
+            u32::MAX
+        };
+        let dma_dt = if self.group < DMA_GROUPS {
+            offset
+                .saturating_add(DMA_BURST_OFFSET)
+                .saturating_add(DMA_GROUP_TICKS * u32::from(self.group))
+                .saturating_sub(self.elapsed)
+        } else {
+            u32::MAX
+        };
+        if pixel_dt == u32::MAX && dma_dt == u32::MAX {
+            u64::MAX
+        } else {
+            u64::from(pixel_dt.min(dma_dt))
+        }
+    }
+
+    pub(crate) const fn fast_forward(&mut self, ticks: u32) {
+        self.elapsed = self.elapsed.wrapping_add(ticks);
+    }
+
     /// Phase 5 LCD DMA burst check (line-0 initial fetch and ten 192-tick
     /// regular bursts, where burst `k = 9` prefetches `G0` of the next visible
     /// line) plus per-line elapsed tick advancement.
@@ -450,7 +487,7 @@ impl Lcd {
     #[must_use]
     pub fn valid(&self, lynx_ii: bool) -> bool {
         self.control <= DISPCTL_MASK
-            && self.latched & 3 == 0
+            && self.latched.trailing_zeros() >= 2
             && self.write_half <= 1
             && self.read_half <= 1
             && self.raster <= LCD_HEIGHT
@@ -547,8 +584,8 @@ mod tests {
         assert_eq!(lcd.dma_address(), 0x2000 + 88);
         assert_eq!(pixels[0], lcd.palette_gbr(0));
         assert_eq!(pixels[1], lcd.palette_gbr(1));
-        assert_eq!(pixels[158], lcd.palette_gbr(79 & 0x0f));
-        assert_eq!(pixels[159], lcd.palette_gbr(80 & 0x0f));
+        assert_eq!(pixels[158], lcd.palette_gbr(0x4f & 0x0f));
+        assert_eq!(pixels[159], lcd.palette_gbr(0x50 & 0x0f));
         assert_eq!(lcd.p4h_tick(), 2_528);
 
         // Visible line 1 starts with NO initial fetch; G0 already came from line 0 burst k=9.

@@ -27,6 +27,17 @@ pod_struct!(SnesMixer {
 });
 
 impl SnesMixer {
+    /// Start a presentation projection at the canonical interval index.
+    #[must_use]
+    pub const fn from_hold(index: u64, held: [i16; 2]) -> Self {
+        Self {
+            index,
+            elapsed: 0,
+            area: [0; 2],
+            held,
+        }
+    }
+
     #[must_use]
     pub const fn index(&self) -> u64 {
         self.index

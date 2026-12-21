@@ -84,6 +84,26 @@ impl SnesDebugSession {
         self.mutations.outside_writes()
     }
 
+    /// Admit a 15-bit BGR555 CGRAM palette edit (`index` in `0..=255`) through
+    /// the debug mutation contract (`docs/debug-mutation.md`).
+    ///
+    /// Masks bit 15, writes through the `MemBlock` write barrier, bumps
+    /// `debug_epoch` and `outside_writes` once when the stored word changes,
+    /// clears resume/step state, and records an undoable `PaletteEdit` entry.
+    ///
+    /// # Errors
+    /// Refuses provisional cuts without modifying storage or counters.
+    pub(super) fn edit_cgram_color(&mut self, index: u8, bgr555: u16) -> Result<(), DebugError> {
+        let masked = bgr555 & 0x7fff;
+        let offset = u64::from(index) * 2;
+        self.edit_memory_with_origin(
+            CGRAM,
+            offset,
+            &masked.to_le_bytes(),
+            MutationOrigin::PaletteEdit,
+        )
+    }
+
     pub(super) fn edit_memory_with_origin(
         &mut self,
         space: AddressSpace,
@@ -131,6 +151,7 @@ impl SnesDebugSession {
         self.edit_memory_with_origin(space, address, bytes, MutationOrigin::GdbWrite)
     }
 
+    #[allow(clippy::similar_names)]
     pub(super) fn poke_registers_with_origin(
         &mut self,
         pokes: &[RegisterPoke],

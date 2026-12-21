@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! NEC `uPD7725` (`uPD77C25`) and `uPD96050` fixed-point DSP core for TopEmu.
+//! NEC `uPD7725` (`uPD77C25`) and `uPD96050` fixed-point DSP core for `TopEmu`.
 //!
 //! Implements the clean-room hardware contract specified in
 //! `crates/top-core/src/snes/chips/nec_dsp.rs` for SNES DSP-1/1A/1B/2/3/4
@@ -459,9 +459,7 @@ impl Core {
     #[must_use]
     pub const fn peek_dr(&self) -> u8 {
         let [lo, hi] = self.dr.to_le_bytes();
-        if self.sr & SR_DRC != 0 {
-            lo
-        } else if self.sr & SR_DRS == 0 {
+        if self.sr & SR_DRC != 0 || self.sr & SR_DRS == 0 {
             lo
         } else {
             hi
@@ -677,7 +675,7 @@ impl Core {
             0x0AA => self.flags_a.s1(),
             0x0AC => !self.flags_b.s1(),
             0x0AE => self.flags_b.s1(),
-            0x0B0 => (self.dp & 0x000F) == 0x0000,
+            0x0B0 => self.dp.trailing_zeros() >= 4,
             0x0B1 => (self.dp & 0x000F) != 0x0000,
             0x0B2 => (self.dp & 0x000F) == 0x000F,
             0x0B3 => (self.dp & 0x000F) != 0x000F,

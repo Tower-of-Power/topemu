@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use top_core::tdo::{NVRAM_LEN, TdoConfig, TdoDisc, TdoFirmware};
+use top_core::tdo::NVRAM_LEN;
+pub use top_core::tdo::{TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware, TdoProfile};
 use top_host_api::{
     CoreSession, DebugError, Effect, EffectKind, FrameRef, Message, MessageLevel, MessageTarget,
     MessageType, SourceId, Time,
@@ -27,6 +28,7 @@ use crate::{
 };
 
 /// Resolved 3DO launch parameters. The disc backing is optional and immutable.
+#[derive(Clone)]
 pub struct TdoLaunch {
     pub config: TdoConfig,
     pub firmware: TdoFirmware,
@@ -239,6 +241,14 @@ impl RuntimeSession for TdoRuntimeSession {
         self.session.retained_picture()
     }
 
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.session.gun_geometry()
+    }
+
+    fn export_cd_bram(&self) -> Option<&[u8]> {
+        Some(self.session.export_nvram())
+    }
+
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(&mut self.session)
     }
@@ -270,6 +280,10 @@ impl RuntimeSession for TdoRuntimeSession {
             self.session.leave_integrity_claim();
             Ok(())
         }
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        self.session.set_cheats(patches)
     }
 
     fn debugger_status(&mut self) -> (bool, bool) {
@@ -528,6 +542,37 @@ impl Drop for Writer {
 
 fn disconnected() -> io::Error {
     io::Error::new(io::ErrorKind::BrokenPipe, "3DO NVRAM worker disconnected")
+}
+
+/// Snapshot of a durable 3DO profile, with the generation used to reject stale edits.
+pub struct ProfileNvram(ProfileDisk);
+
+impl ProfileNvram {
+    /// Open the saved profile disk without involving a running emulation timeline.
+    ///
+    /// # Errors
+    /// Returns an error if the profile lock or saved data cannot be read.
+    pub fn open(path: PathBuf) -> io::Result<Self> {
+        ProfileDisk::open(path).map(Self)
+    }
+
+    /// The saved bytes, if the console has written the profile.
+    #[must_use]
+    pub fn image(&self) -> Option<&[u8]> {
+        self.0.image.as_deref()
+    }
+
+    /// Commit an updated image under the same lock as the runtime writer.
+    ///
+    /// # Errors
+    /// Refuses a stale generation, an absent disk, an invalid image length or
+    /// a failed atomic write.
+    pub fn replace(&mut self, image: Vec<u8>) -> io::Result<()> {
+        if self.0.image.is_none() || image.len() != NVRAM_LEN {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        self.0.write(image)
+    }
 }
 
 #[cfg(all(test, any(unix, windows)))]

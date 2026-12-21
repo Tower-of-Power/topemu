@@ -186,6 +186,8 @@ pub(super) fn save_files(
             Some(crate::launch::gb::save_files(folders, config, key))
         }
         Some(Family::Lynx) => Some(crate::launch::lynx::save_files(folders, config, key)),
+        Some(Family::Nes) => Some(crate::launch::nes::save_files(folders, config, key)),
+        Some(Family::Fds) => Some(crate::launch::nes::fds_save_files(folders, config, key)),
         _ => folders.library_save_files(config, key),
     }
 }
@@ -207,7 +209,24 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::Snes => crate::launch::snes::describe_board_short(source, &bytes),
+        Family::Snes => {
+            if crate::library::is_spc_path(source.game_path()) {
+                Some("SPC700".into())
+            } else {
+                crate::launch::snes::describe_board_short(source, &bytes)
+            }
+        }
+        Family::Nes => {
+            if crate::library::is_nsf_path(source.game_path()) {
+                Some(
+                    top_runtime::nes_nsf::NsfFile::parse(&bytes)
+                        .map_or_else(|_| "NSF".into(), |file| file.metadata().board_summary()),
+                )
+            } else {
+                crate::launch::nes::describe_board_short(config, key, &bytes)
+            }
+        }
+        Family::Fds => crate::launch::nes::describe_fds_board_short(&bytes),
         _ => Some(
             crate::launch::sms_settings(family, config, key, &bytes)
                 .ok()?

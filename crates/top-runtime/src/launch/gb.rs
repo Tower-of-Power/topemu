@@ -33,7 +33,7 @@ use top_host_api::{
 use top_session::{WriteAck, gb::GbSession};
 
 /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
-pub const DEFAULT_SEED: u64 = GbConfig::dmg_handover().seed;
+pub const DEFAULT_SEED: u64 = GbConfig::DEFAULT_SEED;
 
 use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
 
@@ -393,6 +393,7 @@ pub const fn mapper_label(mapper: MapperKind) -> &'static str {
         MapperKind::Ems => "EMS",
         MapperKind::Bung => "Bung",
         MapperKind::TfBoot => "TFBoot",
+        MapperKind::PocketSonar => "Pocket Sonar",
     }
 }
 
@@ -1191,6 +1192,9 @@ impl CoreSession for GbDesktop {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
+        if !self.session.debugger_attached() {
+            let _ = self.session.attach_debugger();
+        }
         self.session.probe()
     }
 
@@ -1565,5 +1569,62 @@ mod tests {
             RunOutcome::FrameDone
         );
         assert_eq!(desktop.frame_digests(), recorded_digests);
+    }
+
+    #[test]
+    fn desktop_probe_attaches_full_debugger_outside_integrity_mode() {
+        let rom = synthetic_rom("DBGTEST", 0x80, false, 0x03, 0x02);
+        let summary = inspect_cartridge(&rom, Some("gbc"), true).unwrap();
+        let params = GbLaunchParams {
+            profile: GbProfile::DEFAULT_CGB,
+            seed: top_core::gb::GbConfig::cgb_handover().seed,
+            boot: BootSource::DeterministicHandover,
+            board: summary.board_profile(),
+            presentation: GbPresentation::default(),
+            custom_palette: DEFAULT_CUSTOM_PALETTE,
+            palette_auto: true,
+            run_ahead: 0,
+            use_host_rtc_epoch: false,
+        };
+        let mut desktop = GbDesktop::open(params.clone(), rom.clone(), None, None).unwrap();
+        {
+            let probe = desktop.probe().expect("full GB debugger probe");
+            assert!(probe.gb_ppu_view().is_ok());
+            assert!(probe.gb_apu_view().is_ok());
+            assert_eq!(
+                probe.gb_faults_view().unwrap_err(),
+                top_host_api::DebugError::Unavailable
+            );
+            probe.set_gb_faults(true).expect("enable fault detectors");
+            assert!(probe.gb_faults_view().is_ok());
+            assert!(probe.pause().is_ok());
+            let master = probe.cpus()[0].source;
+            probe
+                .step(top_host_api::StepUnit::Instruction { master })
+                .expect("arm single-instruction step");
+        }
+        let mut audio = Discard;
+        let mut effects = Discard;
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut effects,
+        };
+        assert!(matches!(
+            desktop.run_frame(
+                RunControl {
+                    video: true,
+                    audio: true,
+                    audio_never_needed: false,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut out,
+            ),
+            RunOutcome::Stopped(_)
+        ));
+
+        let mut locked = GbDesktop::open(params, rom, None, None).unwrap();
+        locked.session_mut().set_integrity_mode(true);
+        assert!(locked.probe().is_none());
     }
 }

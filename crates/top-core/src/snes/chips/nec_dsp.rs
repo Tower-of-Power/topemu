@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SNES cartridge NEC DSP — µPD7725 (µPD77C25) and µPD96050.
+//! SNES cartridge NEC DSP — `µPD7725` (`µPD77C25`) and `µPD96050`.
 //!
 //! # Used in
 //!
@@ -12,24 +12,24 @@
 //!
 //! | Chip | Board and port class | Title or specimen |
 //! | --- | --- | --- |
-//! | DSP-1 | 1B0N-01/-02/-03, LoROM upper | Pilotwings |
-//! | DSP-1 | 2B3B-01, LoROM lower | Super Bases Loaded II, Hanguk Pro Yagu |
-//! | DSP-1 | 1K1B-01, HiROM with SRAM | Super Mario Kart |
-//! | DSP-1 | 1K0N-01, HiROM | Super Air Diver (Europe), Michael Andretti's Indy Car Challenge |
-//! | DSP-1 family | HiROM, consult specimen for PCB and part | Armored Trooper Votoms, Battle Racers, Bike Daisuki! Hashiriya Tamashii (Rider's Spirits), Final Stretch, Super F1 Circus Gaiden, Suzuka 8 Hours (USA) |
-//! | DSP-1A | 1K0N-01, HiROM | Lock On (USA), Super Air Diver (Japan) |
-//! | DSP-1A | 1K1B-01 or 1K1X-01, HiROM with SRAM | Suzuka 8 Hours (Japan, 1K1B), Super Mario Kart (PAL, 1K1X) |
-//! | DSP-1A | 1B3B-01, LoROM upper with SRAM | Super 3D Baseball (Japan) |
-//! | DSP-1A | HiROM, consult specimen for PCB | Ace o Nerae! |
-//! | DSP-1B | 1B0N-10, LoROM upper | Pilotwings (UKV specimen, single-source ares) |
-//! | DSP-1B | 1K0N-01, HiROM | Ballz 3D |
-//! | DSP-1B | 1K1X-10, HiROM with SRAM | Super Mario Kart (including later Japanese and PAL boards) |
-//! | DSP-1B | 2K0N-01 or 2K3X-01/-10, HiROM | Super Air Diver 2 (2K0N), Shutokou Battle '94 and Shutokou Battle 2 (2K3X, with SRAM) |
-//! | DSP-2 | 1B5B-02, LoROM upper with SRAM | Dungeon Master |
-//! | DSP-3 | 1B3B-01, LoROM upper with SRAM | SD Gundam GX |
-//! | DSP-4 | 1B0N-03, LoROM upper | Top Gear 3000 (The Planet's Champ TG 3000 in Japan) |
-//! | ST010 | 1DS0B-01/-20, SETA LoROM | Exhaust Heat II / F1 Race of Champions II |
-//! | ST011 | 1DS0B-10, SETA LoROM | Hayazashi Nidan Morita Shougi |
+//! | DSP-1 | 1B0N-01/-02/-03, `LoROM` upper | Pilotwings |
+//! | DSP-1 | 2B3B-01, `LoROM` lower | Super Bases Loaded II, Hanguk Pro Yagu |
+//! | DSP-1 | 1K1B-01, `HiROM` with SRAM | Super Mario Kart |
+//! | DSP-1 | 1K0N-01, `HiROM` | Super Air Diver (Europe), Michael Andretti's Indy Car Challenge |
+//! | DSP-1 family | `HiROM`, consult specimen for PCB and part | Armored Trooper Votoms, Battle Racers, Bike Daisuki! Hashiriya Tamashii (Rider's Spirits), Final Stretch, Super F1 Circus Gaiden, Suzuka 8 Hours (USA) |
+//! | DSP-1A | 1K0N-01, `HiROM` | Lock On (USA), Super Air Diver (Japan) |
+//! | DSP-1A | 1K1B-01 or 1K1X-01, `HiROM` with SRAM | Suzuka 8 Hours (Japan, 1K1B), Super Mario Kart (PAL, 1K1X) |
+//! | DSP-1A | 1B3B-01, `LoROM` upper with SRAM | Super 3D Baseball (Japan) |
+//! | DSP-1A | `HiROM`, consult specimen for PCB | Ace o Nerae! |
+//! | DSP-1B | 1B0N-10, `LoROM` upper | Pilotwings (UKV specimen, single-source ares) |
+//! | DSP-1B | 1K0N-01, `HiROM` | Ballz 3D |
+//! | DSP-1B | 1K1X-10, `HiROM` with SRAM | Super Mario Kart (including later Japanese and PAL boards) |
+//! | DSP-1B | 2K0N-01 or 2K3X-01/-10, `HiROM` | Super Air Diver 2 (2K0N), Shutokou Battle '94 and Shutokou Battle 2 (2K3X, with SRAM) |
+//! | DSP-2 | 1B5B-02, `LoROM` upper with SRAM | Dungeon Master |
+//! | DSP-3 | 1B3B-01, `LoROM` upper with SRAM | SD Gundam GX |
+//! | DSP-4 | 1B0N-03, `LoROM` upper | Top Gear 3000 (The Planet's Champ TG 3000 in Japan) |
+//! | ST010 | 1DS0B-01/-20, SETA `LoROM` | Exhaust Heat II / F1 Race of Champions II |
+//! | ST011 | 1DS0B-10, SETA `LoROM` | Hayazashi Nidan Morita Shougi |
 //!
 //! # Overview
 //!
@@ -115,17 +115,17 @@
 //!    SETA LLE RAM      68–6F / E8–EF          0000–0FFF   RAM bytes
 //!    ```
 //!
-//!    Mesen2 maps both LoROM upper (30–3F/B0–BF) and LoROM lower
-//!    on every DSP-n LoROM. ares and MAME distinguish the upper and lower
+//!    Mesen2 maps both `LoROM` upper (30–3F/B0–BF) and `LoROM` lower
+//!    on every DSP-n `LoROM`. ares and MAME distinguish the upper and lower
 //!    board classes. The 1B5B and 1B3B evidence extends the upper class to
 //!    20–3F/A0–BF for Dungeon Master and SD Gundam GX, with cart SRAM on
 //!    70–7D/F0–FF according to the board. The starting Mesen2 behavior
 //!    uses 30–3F/B0–BF for their upper port window. For 2B3B the named lower
 //!    row selects the lower port window, with external SRAM on
 //!    70–7D/F0–FF:0000–7FFF. For the upper port windows A14 selects
-//!    DR or SR. HiROM uses A12 and SETA uses A0. HiROM external SRAM
+//!    DR or SR. `HiROM` uses A12 and SETA uses A0. `HiROM` external SRAM
 //!    occupies a separate aperture, normally 20–3F/A0–BF:6000–7FFF.
-//!    MAD-2 HiROM subranges differ in nocash's account. ares extends SETA
+//!    MAD-2 `HiROM` subranges differ in nocash's account. ares extends SETA
 //!    register decode to 60–67/E0–E7:0000–3FFF and RAM to
 //!    68–6F/E8–EF:0000–7FFF, with additional RAM aliases there. MAME's
 //!    SETA handlers use those wider windows, and its high-bank ST011
@@ -145,7 +145,7 @@
 //!    are ignored, and bits 3:0 select a destination. JP's bits 21:13
 //!    select a branch, bits 12:2 supply the address within a 2048-word
 //!    page, and bits 1:0 are page bits on the larger part. The layout is
-//!    official for µPD7725 and consensus for µPD96050. \[2]\[3]\[4]\[5]\[7]\[8]
+//!    official for `µPD7725` and consensus for `µPD96050`. \[2]\[3]\[4]\[5]\[7]\[8]
 //!
 //!    ```text
 //!    OP/RT bits   Meaning
@@ -240,15 +240,15 @@
 //!    in 32 storage bits. The current OP/RT sees the previous M/N even if
 //!    it loads a new factor on the same instruction. The emulator model
 //!    wraps the exceptional −32768 × −32768 case to M=$8000, N=$0000.
-//!    Product layout and pipeline are official for µPD7725 and consensus
+//!    Product layout and pipeline are official for `µPD7725` and consensus
 //!    in the emulators. The silicon endpoint remains U-3017. \[2]\[3]\[4]\[5]\[7]\[8]
 //!
 //! 6. **Control flow.** RT performs OP effects before taking the return
 //!    address. A call saves the already advanced PC in a circular return
 //!    stack. It writes the entry then advances the stack pointer. RT
-//!    retreats the pointer then reads. Use four entries on µPD7725 and
-//!    eight on µPD96050, including wrap at depth. ares, bsnes and MAME
-//!    expose a 16-entry model. The Mesen2 depths match NEC's µPD7725
+//!    retreats the pointer then reads. Use four entries on `µPD7725` and
+//!    eight on `µPD96050`, including wrap at depth. ares, bsnes and MAME
+//!    expose a 16-entry model. The Mesen2 depths match NEC's `µPD7725`
 //!    manual and nocash's part dimensions. \[2]\[3]\[4]\[5]\[7]\[8]
 //!
 //!    ```text
@@ -267,10 +267,10 @@
 //!    For conditional transfers, the advanced PC supplies bit 13 and the
 //!    instruction supplies bits 12:0 (page bits 1:0, then word offset).
 //!    Unconditional jumps and calls force bit 13. Only the 11 low bits
-//!    reach µPD7725 instruction ROM. Untaken and unassigned JP selectors
+//!    reach `µPD7725` instruction ROM. Untaken and unassigned JP selectors
 //!    leave the advanced PC in the reference model. Mesen2 accepts jump
 //!    via SO and high-half selectors on either part, whereas nocash lists
-//!    those selectors only on µPD96050 (U-3014). Same instruction timing
+//!    those selectors only on `µPD96050` (U-3014). Same instruction timing
 //!    for a taken branch, call or return as for an untaken branch.
 //!    \[2]\[3]\[4]\[5]\[7]\[8]
 //!
@@ -303,7 +303,7 @@
 //!    processor. The SNES board pin effects are U-3015. \[2]\[3]\[4]\[5]\[7]\[8]
 //!
 //! 8. **Run rate, polling loops and reset.** Retire one instruction per
-//!    selected DSP clock in the TopEmu profile. DSP-n uses 7,600,000 Hz,
+//!    selected DSP clock in the `TopEmu` profile. DSP-n uses 7,600,000 Hz,
 //!    ST010 11,000,000 Hz and ST011 22,000,000 Hz. DSP-n agrees between
 //!    Mesen2, ares and bsnes v115 at stock settings. ST010 agrees with
 //!    both at 11 MHz effective. Where they diverge, ares, bsnes v115 and
@@ -313,12 +313,12 @@
 //!    are configured reference values. The marked ST010 oscillator
 //!    is 22 MHz and the divided execution rate is reported as 11 MHz.
 //!    The marked ST011 oscillator is about 15 MHz, with a reported
-//!    undivided path. The TopEmu ST011 rate is single-source (Mesen2).
+//!    undivided path. The `TopEmu` ST011 rate is single-source (Mesen2).
 //!    U-3010 and U-1576 track physical clock confirmation. \[2]\[3]\[4]\[5]\[8]\[10]
 //!
 //!    In a reset timing epoch, the Mesen2 model's retired-instruction
 //!    budget at console master count t is floor(t × DSP Hz / master Hz).
-//!    Use exact integer/rational phase for deterministic TopEmu cuts.
+//!    Use exact integer/rational phase for deterministic `TopEmu` cuts.
 //!    Catch up through the budget for a bus strobe before its host-side
 //!    effect, for SR and RAM as well as DR. Advance at observation cuts
 //!    even in the absence of host accesses. RQM does not halt the core.
@@ -340,7 +340,7 @@
 //!    new instruction stream. Hardware register retention and oscillator
 //!    phase at reset remain U-3016. Mid-transfer cuts retain DR/SR including
 //!    DRS, both accumulator flag banks, stack state, RAM and DSP time.
-//!    This is a TopEmu determinism requirement following the reference
+//!    This is a `TopEmu` determinism requirement following the reference
 //!    state boundaries. \[1]\[2]\[3]\[5]\[7]\[8]
 //!
 //! 9. **Firmware identity and selection.** D6 requires LLE with separate
@@ -369,7 +369,7 @@
 //!    Part-to-specimen attribution remains U-1575. \[6]\[9]\[11]\[12]
 //!
 //!    These are the canonical component identities from the P0 inventory
-//!    (single-source TopEmu corpus \[11]). A DSP-1A board uses the two
+//!    (single-source `TopEmu` corpus \[11]). A DSP-1A board uses the two
 //!    `snes-dsp1-*` roles. Sizes are bytes. Programmable data RAM is
 //!    mutable state and has no firmware role.
 //!
@@ -420,7 +420,7 @@
 //!     most significant bytes of each four-byte instruction slot,
 //!     omitting the fourth byte, before converting to canonical order.
 //!     Its data words remain packed big-endian. DSP-n uses ranges
-//!     $0000–$2000 and $2000–$2800 (10240 bytes total). ST01x uses
+//!     $0000–$2000 and $2000–$2800 (10240 bytes total). `ST01x` uses
 //!     $00000–$10000 and $10000–$11000 (69632 bytes total). MAME ignores
 //!     the trailing pad byte and nocash records an FF pad in historical
 //!     dumps. Padding never becomes part of either canonical role.
@@ -432,7 +432,7 @@
 //!     follows the main ROM. Use the specified main-ROM payload size as
 //!     its base offset. Require exact total length and verify both
 //!     normalized parts before stripping the tail and binding the roles.
-//!     Mesen2 and bsnes can consume appended firmware. TopEmu takes the
+//!     Mesen2 and bsnes can consume appended firmware. `TopEmu` takes the
 //!     segmentation and layout from the verified recipe or explicit
 //!     declaration. An instruction pattern, size residue or filename is
 //!     insufficient evidence of order or a valid tail. \[1]\[2]\[4]\[8]
@@ -459,10 +459,10 @@
 //!
 //! # References
 //!
-//! 1. TopEmu [M-SNES epic (#651)](https://github.com/Tower-of-Power/topemu/issues/651)
+//! 1. `TopEmu` [M-SNES epic (#651)](https://github.com/Tower-of-Power/topemu/issues/651)
 //!    (D1, D3, D6, D8) and [Stage 1 brief (#908)](https://github.com/Tower-of-Power/topemu/issues/908).
 //!    Cartridge/content Stage 1 `crates/top-cart/src/snes/mod.rs:218–304`.
-//! 2. SourMesen, [Mesen2 pinned source](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
+//! 2. `SourMesen`, [Mesen2 pinned source](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb).
 //!    `Core/SNES/Coprocessors/DSP/NecDsp.cpp:26–84,95–179,182–273,296–595,632–667`,
 //!    `NecDspTypes.h:5–79`, `NecDsp.h:44` in the same directory.
 //!    `Core/SNES/BaseCartridge.cpp:309–335,450–487,510–524,934–939`,
@@ -485,18 +485,18 @@
 //!    `bsnes/sfc/cartridge/load.cpp:476–622`,
 //!    `bsnes/heuristics/super-famicom.cpp:109–112,579–603`,
 //!    `bsnes/target-bsnes/program/game.cpp:36–72`.
-//! 5. MAMEdev, [MAME 0.289](https://github.com/mamedev/mame/tree/mame0289).
+//! 5. `MAMEdev`, [MAME 0.289](https://github.com/mamedev/mame/tree/mame0289).
 //!    `src/devices/cpu/upd7725/upd7725.cpp:48–55,140–181,250–288,301–631`,
 //!    `src/devices/cpu/upd7725/upd7725.h:92–120`,
 //!    `src/devices/bus/snes/upd.cpp:15–23,97–219,228–322,327–357,416–469`,
 //!    `src/mame/nintendo/snes.cpp:133–145,190–200,229–239,1218–1229,1258–1262`.
 //!    Local `mame-for-ai` revision `38d342ae00aeed50494d00697b8ca14d56c7bdc1`
 //!    supplies tooling for installed MAME 0.289. Citations use upstream source.
-//! 6. MAMEdev, [SNES software list, MAME 0.289](https://github.com/mamedev/mame/blob/mame0289/hash/snes.xml).
+//! 6. `MAMEdev`, [SNES software list, MAME 0.289](https://github.com/mamedev/mame/blob/mame0289/hash/snes.xml).
 //!    `hash/snes.xml:7784–7840,12773–12870,13255–13283,15352–15379,18361–18385,21500–21582,23479–23509,25718–25837,27974–28129,31319–31345,35022–35043,36691–36714,40038–40100,40801–40824,41278–41300,43277–43298,49975–50010,54009–54029,57992–58013,59348–59370,60174–60195,62580–62633,64184–64204`.
 //! 7. NEC Electronics, [µPD77C25/77P25 Advanced Product Data Sheet](https://www.cryptomuseum.com/df/telefunken/e2000/files/uPD77C25.pdf).
 //!    Architecture and arithmetic, Memory, Interfaces and Communications,
-//!    Instruction Set and Reset sections. Applies directly to µPD77C25.
+//!    Instruction Set and Reset sections. Applies directly to `µPD77C25`.
 //! 8. Martin Korth (nocash), [Fullsnes](https://patrickjohnston.org/ASM/ROM%20data/snestek.htm),
 //!    DSP-n/ST010/ST011 overview, register/ALU/JP descriptions, and game
 //!    list (mirror text at lines 4841–5246).
@@ -507,7 +507,7 @@
 //! 10. Martin Korth, [cartridge oscillator survey](https://forums.nesdev.org/viewtopic.php?p=120327),
 //!     Fabien Sanglard, [Inside the Super Nintendo cartridges](https://fabiensanglard.net/snes_carts/index.html),
 //!     and Near, [ST010/ST011 investigation](https://forums.bannister.org/ubbthreads.php?Board=1&main=6509&type=thread&ubb=printthread).
-//! 11. TopEmu [firmware inventory (#744)](https://github.com/Tower-of-Power/topemu/issues/744),
+//! 11. `TopEmu` [firmware inventory (#744)](https://github.com/Tower-of-Power/topemu/issues/744),
 //!     section 2 of the inventory comment and
 //!     `corpus/firmware/snes-inventory.toml:17–155`.
 //! 12. caitsith2 and Near, [NEC DSP dump provenance and digest catalogue](https://caitsith2.com/snes/dsp/),
@@ -549,13 +549,13 @@
 //!   factors for the reference wrap. Distinguish the last and first
 //!   words in each memory, observe RP decrement from zero wrapping on
 //!   ROM access, and check DP $AF to $A0 on nibble increment, then
-//!   to $F0 for XOR mask 5. On µPD96050 compare keep with increment
+//!   to $F0 for XOR mask 5. On `µPD96050` compare keep with increment
 //!   starting at $3AF. The reference keeps $3AF in the first case and
 //!   yields $0A0 in the second. A load to DP or RP overrides the
 //!   corresponding pointer side effect.
 //! - **Control flow.** Exercise both outcomes of each defined condition,
 //!   including a counted loop using increment and the DP nibble. For
-//!   µPD96050, a conditional branch at word $1FFF takes bit 13 from
+//!   `µPD96050`, a conditional branch at word $1FFF takes bit 13 from
 //!   the advanced PC. Use unique return addresses for calls beyond
 //!   depth four and eight, then verify the overwritten oldest entries
 //!   and the exact RT target. Check wrapping fetch at each ROM size.
@@ -682,6 +682,7 @@ pub fn instruction_budget_master(
 /// # Errors
 /// Returns a typed [`NecFirmwareError`] identifying the missing role, invalid
 /// length, invalid split, or digest mismatch.
+#[allow(clippy::result_large_err)]
 pub fn admit_firmware(
     spec: &NecFirmwarePair,
     input: NecFirmwareInput<'_>,
@@ -696,6 +697,7 @@ pub fn admit_firmware(
 ///
 /// # Errors
 /// See [`admit_firmware`].
+#[allow(clippy::result_large_err)]
 pub fn admit_canonical(
     chip: NecChip,
     input: NecFirmwareInput<'_>,

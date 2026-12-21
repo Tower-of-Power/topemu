@@ -202,10 +202,15 @@ impl DspPort for DspRegisters<'_> {
 }
 
 impl ApuPhase {
+    pub(super) const fn at_spc_boundary(self, frontier: u64) -> bool {
+        self.cycle_start == frontier.saturating_sub(1) && self.sampled_port.is_none()
+    }
+
     pub(super) const fn stems(self) -> SampleStems {
         self.stems
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     pub(super) fn valid(self, smp: SmpState, dsp: Dsp, frontier: u64) -> bool {
         if !smp.valid()
             || !dsp.valid()

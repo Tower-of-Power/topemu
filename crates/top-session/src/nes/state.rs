@@ -25,7 +25,7 @@ pub struct NesPeerIdentity {
 pub(super) struct States {
     recovery: Slot<NesMachine>,
     pub(super) at_ceiling: Slot<NesMachine>,
-    scratch: Scratch<NesMachine>,
+    pub(super) scratch: Scratch<NesMachine>,
     hash: HashCache,
     file: Option<NesFileTools>,
 }
@@ -63,6 +63,22 @@ impl States {
 }
 
 impl NesSession {
+    /// Exact size of this machine's fixed-layout Positional image.
+    #[must_use]
+    pub const fn positional_len(&self) -> usize {
+        self.system.nes_positional_len()
+    }
+
+    /// Fixed frontend buffer size for either File or Positional snapshots.
+    ///
+    /// # Errors
+    /// Returns an error if portable file tools cannot be created.
+    pub fn host_state_size(&mut self) -> Result<usize, StateError> {
+        let positional = self.positional_len();
+        let file = self.states.file(&self.system)?.size_bound();
+        Ok(positional.max(file))
+    }
+
     #[must_use]
     pub const fn peer_identity(&self) -> NesPeerIdentity {
         let (fingerprint, behaviour_epoch, schema) = self.system.nes_state_identity();
@@ -199,6 +215,8 @@ impl NesSession {
     }
 
     fn restored(&mut self) {
+        self.confirmed_tape_cut = None;
+        self.invalidate_nes_faults(true);
         if let Some(debug) = &mut self.debugger {
             debug.timeline_change();
         }
@@ -209,5 +227,9 @@ impl NesSession {
         self.movie = None;
         self.observed_field = false;
         self.saves.reset_field(self.system.nes_battery_ram());
+        self.saves.reset_disk(self.system.nes_fds());
+        self.desktop.clear_picture();
+        self.desktop.sync_wram_mirror(&self.system);
+        self.desktop.sync_ports(&self.system);
     }
 }

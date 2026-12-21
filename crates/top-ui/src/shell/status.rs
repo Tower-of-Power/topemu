@@ -131,6 +131,8 @@ pub enum DiscKind {
     X32Cd { exact: bool },
     MegaLd,
     NeoGeoCd,
+    Tdo,
+    Fds,
 }
 
 impl DiscKind {
@@ -145,7 +147,7 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd => return None,
+            Self::NeoGeoCd | Self::Tdo | Self::Fds => return None,
         };
         Some(t!(id))
     }
@@ -720,13 +722,17 @@ impl Chip {
 fn media_chips(out: &mut Vec<Chip>, status: &ShellStatus<'_>) {
     if let Some(disc) = status.cd {
         let label = match disc.tray {
+            Some((true, _, _)) if disc.kind == DiscKind::Fds => t!("shell-chip-disk-ejected"),
             Some((true, _, _)) => t!("shell-chip-tray-open"),
-            Some((false, count, index)) if count == index => t!("shell-menu-no-disc"),
-            Some((false, _, index)) if disc.kind == DiscKind::MegaLd => disc
-                .titles
-                .get(index as usize)
-                .unwrap_or(&disc.short)
-                .clone(),
+            Some((false, count, index)) if disc.kind != DiscKind::Fds && count == index => {
+                t!("shell-menu-no-disc")
+            }
+            Some((false, _, index)) if matches!(disc.kind, DiscKind::MegaLd | DiscKind::Fds) => {
+                disc.titles
+                    .get(index as usize)
+                    .unwrap_or(&disc.short)
+                    .clone()
+            }
             Some((false, count, index)) if count > 1 => {
                 t!("shell-menu-disc-number", number = index + 1)
             }
@@ -895,6 +901,49 @@ mod mdplus_tests {
             },
         );
         assert_eq!(result[0].label, "No disc");
+    }
+
+    #[test]
+    fn fds_disk_chip_shows_selected_side_and_ejected_state() {
+        let mut disc = DiscReading {
+            kind: DiscKind::Fds,
+            video_fault: false,
+            tray: Some((false, 2, 0)),
+            titles: vec!["Side A".into(), "Side B".into()],
+            short: "Side A".into(),
+            detail: "Famicom Disk System".into(),
+        };
+        let mut chips = Vec::new();
+        media_chips(
+            &mut chips,
+            &ShellStatus {
+                cd: Some(&disc),
+                ..ShellStatus::default()
+            },
+        );
+        assert_eq!(chips[0].label, "Side A");
+
+        disc.tray = Some((false, 2, 1));
+        chips.clear();
+        media_chips(
+            &mut chips,
+            &ShellStatus {
+                cd: Some(&disc),
+                ..ShellStatus::default()
+            },
+        );
+        assert_eq!(chips[0].label, "Side B");
+
+        disc.tray = Some((true, 2, 1));
+        chips.clear();
+        media_chips(
+            &mut chips,
+            &ShellStatus {
+                cd: Some(&disc),
+                ..ShellStatus::default()
+            },
+        );
+        assert_eq!(chips[0].label, "Disk ejected");
     }
 
     #[test]

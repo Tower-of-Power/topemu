@@ -18,6 +18,9 @@ mod ngp;
 mod profile;
 mod render;
 mod search;
+mod snes_events;
+mod snes_hw;
+mod snes_ppu;
 pub(super) mod tdo_audio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
@@ -28,8 +31,9 @@ use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
     GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
-    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, TraceLogView, TranscriptView,
-    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
+    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, SnesEventsView, SourceId,
+    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
+    Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +65,8 @@ pub(super) enum Panel {
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
+    /// The SNES line × dot event viewer.
+    SnesEvents,
     /// The Neo Geo family LSPC viewer.
     Lspc,
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
@@ -77,6 +83,10 @@ pub(super) enum Panel {
     Hardware,
     /// Game Boy PPU memory and registers.
     GbPpu,
+    /// Super NES PPU viewers (`#959`).
+    SnesPpu,
+    SnesRegisters,
+    SnesAudio,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
@@ -92,6 +102,8 @@ pub(super) struct Request {
     lspc_fix: u16,
     lspc_fix_bank: u8,
     ym2610_export_vgm: bool,
+    snes_sample: Option<u8>,
+    snes_spc_download: bool,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
 }
@@ -115,6 +127,9 @@ pub(super) enum Data {
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
+    SnesPpu(Result<Box<top_host_api::SnesPpuView>, DebugError>),
+    SnesRegisters(Box<top_host_api::SnesRegisterView>),
+    SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
     NgpBios {
         on: bool,
@@ -130,6 +145,10 @@ pub(super) enum Data {
     NeoEvents {
         on: bool,
         view: Option<Box<NeoEventsView>>,
+    },
+    SnesEvents {
+        on: bool,
+        view: Option<Box<SnesEventsView>>,
     },
     Lspc {
         view: Option<Box<LspcView>>,
@@ -217,6 +236,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_ppu_supported() {
         panels.push(Panel::GbPpu);
     }
+    if probe.snes_hw_supported() {
+        panels.extend([Panel::SnesRegisters, Panel::SnesAudio]);
+    }
+    if probe.snes_ppu_supported() {
+        panels.push(Panel::SnesPpu);
+    }
     if probe.ngp_hardware() {
         panels.push(Panel::Hardware);
     }
@@ -240,6 +265,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.neo_events_tracking().is_some() {
         panels.push(Panel::NeoEvents);
+    }
+    if probe.snes_events_tracking().is_some() {
+        panels.push(Panel::SnesEvents);
     }
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
@@ -367,6 +395,16 @@ impl Request {
             }
             Panel::Profile => Data::Profile(probe.md_profiler_view().ok().map(Box::new)),
             Panel::GbPpu => Data::GbPpu(probe.gb_ppu_view().map(Box::new)),
+            Panel::SnesPpu => Data::SnesPpu(probe.snes_ppu_view().map(Box::new)),
+            Panel::SnesRegisters => Data::SnesRegisters(Box::new(probe.snes_register_view().ok()?)),
+            Panel::SnesAudio => Data::SnesAudio(Box::new(snes_hw::AudioData {
+                view: probe.snes_audio_view().ok()?,
+                sample: self
+                    .snes_sample
+                    .and_then(|source| probe.snes_brr_sample(source).ok()),
+                download: self.snes_spc_download.then(|| probe.snes_spc_download()),
+            })),
+
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
@@ -392,6 +430,13 @@ impl Request {
                     .then(|| probe.neo_events_view().ok().map(Box::new))
                     .flatten();
                 Data::NeoEvents { on, view }
+            }
+            Panel::SnesEvents => {
+                let on = probe.snes_events_tracking()?;
+                let view = on
+                    .then(|| probe.snes_events_view().ok().map(Box::new))
+                    .flatten();
+                Data::SnesEvents { on, view }
             }
             Panel::Lspc => {
                 let view = probe.lspc();
@@ -494,10 +539,13 @@ pub(super) struct Tools {
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
     neo_events: neo_events::NeoEvents,
+    snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
     hardware_page: ngp::Page,
     gb_ppu: gb_ppu::Viewer,
+    snes_ppu: snes_ppu::Viewer,
+    snes_audio: snes_hw::AudioPanel,
     k2ge: crate::k2ge::Viewer,
     mix: top_host_api::NgpMixControl,
     search: search::Search,
@@ -524,6 +572,8 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Raster, None),
             (Panel::Lspc, None),
             (Panel::GbPpu, None),
+            (Panel::SnesPpu, None),
+            (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
             (Panel::Objects, None),
@@ -533,6 +583,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Audio, None),
             (Panel::GbApu, None),
             (Panel::Ym2610, None),
+            (Panel::SnesAudio, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
             (Panel::Sound, None),
         ],
@@ -611,6 +662,12 @@ impl Tools {
             lspc_fix,
             lspc_fix_bank,
             ym2610_export_vgm: self.panel == Panel::Ym2610 && self.ym2610.wants_vgm_export(),
+            snes_sample: (self.panel == Panel::SnesAudio)
+                .then(|| self.snes_audio.sample_request())
+                .flatten(),
+            snes_spc_download: self.panel == Panel::SnesAudio
+                && self.snes_audio.download_requested(),
+
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
                 .flatten(),
@@ -644,6 +701,7 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::NeoEvents, "Events"),
+                (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
                 (Panel::GbApu, "APU"),
@@ -658,6 +716,9 @@ impl Tools {
                 (Panel::Profile, "Profiler"),
                 (Panel::Hardware, "Hardware"),
                 (Panel::GbPpu, "PPU"),
+                (Panel::SnesPpu, "PPU"),
+                (Panel::SnesRegisters, "SNES registers"),
+                (Panel::SnesAudio, "SNES audio"),
                 (Panel::Bios, "BIOS calls"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
@@ -677,14 +738,18 @@ impl Tools {
 
     /// The instruction the event viewer asked to open in the listing. Leaves the
     /// tool panel so that the listing shows.
-    pub(super) fn take_jump(&mut self) -> Option<u32> {
+    pub(super) fn take_jump(&mut self, source: SourceId) -> Option<(SourceId, u32)> {
+        if let Some(jump) = self.snes_events.take_jump() {
+            self.panel = Panel::Cpu;
+            return Some(jump);
+        }
         let pc = self
             .beam
             .take_jump()
             .or_else(|| self.gb_events.take_jump())
             .or_else(|| self.lynx_events.take_jump())?;
         self.panel = Panel::Cpu;
-        Some(pc)
+        Some((source, pc))
     }
 
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
@@ -762,6 +827,20 @@ impl Tools {
                 }
                 None
             }
+            (Panel::SnesRegisters, Data::SnesRegisters(view)) => {
+                snes_hw::registers(ui, view);
+                None
+            }
+            (Panel::SnesAudio, Data::SnesAudio(data)) => return self.snes_audio.show(ui, data),
+            (Panel::SnesPpu, Data::SnesPpu(view)) => {
+                return match view {
+                    Ok(view) => self.snes_ppu.show(ui, view, running),
+                    Err(_) => {
+                        ui.label("The SNES PPU viewers are unavailable at this cut.");
+                        None
+                    }
+                };
+            }
             (Panel::Hardware, Data::NgpHardware(view)) => {
                 if let Ok(view) = view {
                     return ngp::hardware(
@@ -829,6 +908,17 @@ impl Tools {
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
+            }
+            (Panel::SnesEvents, Data::SnesEvents { on, view }) => {
+                let cmd = tracking(ui, *on, Action::SnesEvents, Action::ClearSnesEvents);
+                if let Some(view) = view {
+                    self.snes_events.show(ui, view);
+                } else if *on {
+                    ui.label("Reading session…");
+                } else {
+                    self.snes_events.reset_selection();
+                }
+                cmd
             }
             (Panel::Lspc, Data::Lspc { view, sprite, fix }) => {
                 return lspc_page(

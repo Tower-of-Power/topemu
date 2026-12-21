@@ -196,17 +196,8 @@ impl TdoSession {
                 let state = match self.requested_port(at, slot) {
                     Some(Port::Pad) => TdoController::Pad { buttons },
                     Some(Port::ArcadeStick) => TdoController::ArcadeStick { buttons },
-                    // HostEventKind::Pad drives buttons; cabinet bits (0) and flightstick axes (512) stay neutral until dedicated host events land.
-                    Some(Port::ArcadePod) => TdoController::ArcadePod {
-                        buttons,
-                        cabinet: 0,
-                    },
-                    Some(Port::Flightstick) => TdoController::Flightstick {
-                        buttons,
-                        x: 512,
-                        y: 512,
-                        throttle: 512,
-                    },
+                    Some(Port::ArcadePod) => arcade_pod(buttons),
+                    Some(Port::Flightstick) => flightstick(buttons),
                     _ => return Err(EventError::Unsupported),
                 };
                 (slot, state)
@@ -360,7 +351,7 @@ pub(super) fn encode_entry(entry: TdoMovieEntry, output: &mut Vec<u8>) {
 
 pub(super) fn decode_entry(mut bytes: &[u8]) -> Result<TdoMovieEntry, StateError> {
     let edge = take(&mut bytes)?;
-    let [tag, slot] = bytes.get().map_err(crate::state::positional_error)?;
+    let [tag, slot] = Get::get(&mut bytes).map_err(crate::state::positional_error)?;
     let input = match (tag, slot) {
         (7, 0) => TdoInput::OpenTray,
         (8, 0) => TdoInput::CloseTray,
@@ -426,5 +417,48 @@ struct Bytes<'a>(&'a mut Vec<u8>);
 impl Put for Bytes<'_> {
     fn put(&mut self, bytes: &[u8]) {
         self.0.extend_from_slice(bytes);
+    }
+}
+
+// The digital host fallback uses Select + X as the hat and throttle modifier.
+fn flightstick(buttons: u16) -> TdoController {
+    const SELECT: u16 = 1 << 2;
+    const DIRECTIONS: u16 = 0xf0;
+    const X: u16 = 1 << 9;
+    let modifier = buttons & (SELECT | X) == (SELECT | X);
+    // Provisional digital axis polarity (Up/Left -> 0, Down/Right -> 1023); see U-1073.
+    let axis =
+        |negative: u16, positive: u16| match (buttons & negative != 0, buttons & positive != 0) {
+            (true, false) => 0,
+            (false, true) => 1023,
+            _ => 512,
+        };
+    let fire = if modifier { 0 } else { (buttons & X) << 4 };
+    TdoController::Flightstick {
+        buttons: (buttons
+            & if modifier {
+                !(SELECT | X | (1 << 10) | (1 << 11))
+            } else {
+                !DIRECTIONS
+            })
+            | fire,
+        x: if modifier { 512 } else { axis(1 << 6, 1 << 7) },
+        y: if modifier { 512 } else { axis(1 << 4, 1 << 5) },
+        throttle: if modifier {
+            axis(1 << 10, 1 << 11)
+        } else {
+            512
+        },
+    }
+}
+
+fn arcade_pod(buttons: u16) -> TdoController {
+    let second = buttons & (1 << 2) != 0;
+    let coin = u8::from(buttons & (1 << 9) != 0);
+    let start = u8::from(buttons & (1 << 3) != 0);
+    let service = u8::from(second && buttons & (1 << 8) != 0);
+    TdoController::ArcadePod {
+        buttons,
+        cabinet: (coin << u8::from(second)) | (start << (3 - u8::from(second))) | (service << 4),
     }
 }

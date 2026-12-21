@@ -21,7 +21,7 @@ pub struct MediaGame {
 impl MediaGame {
     /// Every `system` value [`Self::from_game`] gives, for a host that
     /// reads a stored game key back.
-    pub const SYSTEMS: [&'static str; 5] = ["md", "32x", "sms", "gg", "sg1000"];
+    pub const SYSTEMS: [&'static str; 6] = ["md", "32x", "sms", "gg", "sg1000", "tdo"];
 
     pub(super) fn from_game(game: &Game) -> Option<Self> {
         let system = match game.catalogue_system {
@@ -30,6 +30,7 @@ impl MediaGame {
             System::MasterSystem => "sms",
             System::GameGear => "gg",
             System::Sg1000 => "sg1000",
+            System::Tdo => "tdo",
             _ => return None,
         };
         Some(Self {

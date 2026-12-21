@@ -78,7 +78,7 @@ impl TdoMovie {
     /// Refuses incompatible or corrupt bytes and unordered or invalid events.
     pub fn decode(bytes: &[u8]) -> Result<Self, StateError> {
         let mut body = checked_body(bytes, MAGIC)?;
-        let identity = body.get().map_err(crate::state::positional_error)?;
+        let identity = Get::get(&mut body).map_err(crate::state::positional_error)?;
         let start = Time::tdo(take(&mut body)?);
         let end = Time::tdo(take(&mut body)?);
         let len = take::<u32>(&mut body)? as usize;

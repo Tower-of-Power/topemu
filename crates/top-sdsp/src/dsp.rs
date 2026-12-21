@@ -7,6 +7,7 @@ mod voice;
 
 use echo::Echo;
 use top_state::{pod_enum, pod_struct};
+pub use voice::{EnvelopeMode, VoiceView, decode_brr_block};
 use voice::{
     Voice,
     VoiceStage::{S1, S2, S3, S3a, S3b, S4, S5, S6, S7, S8, S9},
@@ -262,6 +263,53 @@ impl Dsp {
                 _ => {}
             },
         }
+    }
+
+    /// Direct view of the 128 physical register bytes.
+    #[must_use]
+    pub const fn registers(&self) -> &[u8; 128] {
+        &self.registers
+    }
+
+    /// Whether the sample boundary has no audible voice or echo continuation.
+    #[must_use]
+    pub fn spc_quiescent(&self) -> bool {
+        self.step == 0
+            && self.second.is_none()
+            && self.new_key_on == 0
+            && self.key_on == 0
+            && self.registers[KON] == 0
+            && self.voices_at_rest()
+            && self.flags & (ECHO_WRITE_DISABLE | SOFT_RESET) == ECHO_WRITE_DISABLE
+            && self.registers[EVOLL] == 0
+            && self.registers[EVOLR] == 0
+            && self.registers[EON] == 0
+            && self.registers[NON] == 0
+    }
+
+    /// Project selected dry voice taps at the current master volume.
+    /// Echo feedback is shared and the filtered return has no per-voice stems.
+    #[must_use]
+    pub fn monitor_voices(&self, stems: SampleStems, audible: u8) -> [i16; 2] {
+        if self.muted() {
+            return [0; 2];
+        }
+        let mixed = (0u8..8)
+            .zip(stems.voices)
+            .fold([0; 2], |mix, (index, voice)| {
+                if audible & (1 << index) == 0 {
+                    mix
+                } else {
+                    [
+                        clip16(i32::from(mix[0]) + voice[0]),
+                        clip16(i32::from(mix[1]) + voice[1]),
+                    ]
+                }
+            });
+        [
+            clip16(scale(mixed[0], self.registers[MVOLL])),
+            clip16(scale(mixed[1], self.registers[MVOLR])),
+        ]
     }
 
     /// The pending T0–T31 phase.

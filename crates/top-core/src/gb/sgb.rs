@@ -7,12 +7,12 @@
 //! - **Super Game Boy (SGB1, 1994):** SNES / Super Famicom adapter cartridge
 //!   (PCBs `SGB-R-10`, `SGB-N-10`; ROM revisions `SYS-SGB-1`, `SYS-SGB-2`,
 //!   `SYS-SGB-NT`; 256 KiB SNES BIOS v1.0/v1.1/v1.2). Pairs an embedded
-//!   DMG-derived SoC (`SGB-CPU 01`, 256-byte boot ROM role `gb-sgb`) with the
+//!   DMG-derived `SoC` (`SGB-CPU 01`, 256-byte boot ROM role `gb-sgb`) with the
 //!   ICD2 bridge ASIC (`ICD2-R` or `ICD2-N`). Runs on both NTSC and PAL SNES
 //!   consoles using the host master clock. \[1]\[2]\[4]\[5]\[6]
 //! - **Super Game Boy 2 (SGB2, 1998):** Japan-only Super Famicom adapter
 //!   cartridge (PCB `SHVC-SGB2-01`; 512 KiB SNES BIOS v1.0). Pairs an embedded
-//!   MGB-derived SoC (`CPU SGB2`, 256-byte boot ROM role `gb-sgb2`) with the
+//!   MGB-derived `SoC` (`CPU SGB2`, 256-byte boot ROM role `gb-sgb2`) with the
 //!   ICD2 bridge, a dedicated 20.971520 MHz crystal oscillator, a physical
 //!   Game Boy link-cable port, and power/link LEDs. \[1]\[2]\[4]\[5]
 //! - **Composition scope:** Per ADR-0025 §9 \[10], this module specifies the
@@ -52,7 +52,7 @@
 //!    holds or releases the Game Boy reset line via `$6003` bit 7.
 //!
 //! Game Boy stereo audio does not pass through ICD2 registers: the embedded
-//! SoC's analog `SO1`/`SO2` outputs route directly to SNES cartridge edge
+//! `SoC`'s analog `SO1`/`SO2` outputs route directly to SNES cartridge edge
 //! connector pins 31 (Left) and 62 (Right), where the SNES board analog-mixes
 //! them with the S-APU / S-DSP before the AV multi-out. \[4]\[6]\[10]
 //!
@@ -68,7 +68,7 @@
 //! ## SNES-side ICD2 window
 //!
 //! Mapped on SNES banks `$00–$3F` and `$80–$BF` across `$6000–$67FF` and
-//! `$7000–$7FFF` (LoROM program ROM occupies `$8000–$FFFF` and high-bank
+//! `$7000–$7FFF` (`LoROM` program ROM occupies `$8000–$FFFF` and high-bank
 //! mirrors). Partial address decode uses mask `$40F80F` (`A22`, `A15–A11`,
 //! `A3–A0`; consensus \[1]\[6], see U-2072 for mirror and open-bus details).
 //!
@@ -113,7 +113,7 @@
 //!    (consensus \[1]\[6], `ares/sfc/coprocessor/icd/io.cpp:1-3`,
 //!    `mia/Database/Super Famicom Boards.bml:111,572`). Reading `$600F`
 //!    (`ICD_VER`) identifies the ICD2 chip stepping: `ares` returns constant
-//!    `$21` (`io.cpp:14-17`), while `Fullsnes` and NESdev hardware surveys
+//!    `$21` (`io.cpp:14-17`), while `Fullsnes` and `NESdev` hardware surveys
 //!    report `$21` on unbranded-package ICD2-R units and `$61` on logo-marked
 //!    ICD2-R units (single-source hardware documentation \[6]). On `$21`
 //!    silicon, reads of write-only or unassigned ports leak internal mirrors
@@ -138,11 +138,11 @@
 //!    (MSB first, producing standard 2bpp GB/SNES planar tiles; single-source
 //!    (ares) \[1] `interface.cpp:12-20`, consistent with `Fullsnes` \[6]).
 //!
-//!    - **Sync edges:** At horizontal reset (end of HBlank / mode-0 exit in
+//!    - **Sync edges:** At horizontal reset (end of `HBlank` / mode-0 exit in
 //!      `ares`, `ares/gb/ppu/ppu.cpp:150-152`, `interface.cpp:1-5`), the pixel
 //!      counter clears to 0, the scanline counter increments, and whenever
 //!      `(scanline & 7) == 0`, the write bank advances modulo 4. At vertical
-//!      reset (exit from VBlank / mode-1 exit, `ppu.cpp:154-156`,
+//!      reset (exit from `VBlank` / mode-1 exit, `ppu.cpp:154-156`,
 //!      `interface.cpp:7-10`), both pixel and scanline counters reset to 0
 //!      (the write bank itself is not cleared on vertical reset). `SameBoy`'s
 //!      external-host LLE mode exposes matching pixel, horizontal-reset, and
@@ -151,8 +151,8 @@
 //!    - **SNES polling and readout:** Reading `$6000` returns the active tile
 //!      row in bits 7–3 and the current write bank in bits 1–0 (bit 2 is 0).
 //!      `ares` returns `(scanline & ~7) | write_bank` (`io.cpp:5-7`, yielding
-//!      tile rows 18–19 during VBlank lines 144–153), whereas `Fullsnes`
-//!      reports bits 7–3 holding `$11` (row 17) during VBlank (U-2072). Writing
+//!      tile rows 18–19 during `VBlank` lines 144–153), whereas `Fullsnes`
+//!      reports bits 7–3 holding `$11` (row 17) during `VBlank` (U-2072). Writing
 //!      `$6001` latches the 2-bit read bank and resets the 9-bit read pointer
 //!      to 0 (`io.cpp:39-44`). Each read from `$7800–$780F` returns the byte at
 //!      `read_bank * 512 + read_ptr` and post-increments `read_ptr` modulo 512,
@@ -262,7 +262,7 @@
 //!      `SGB_Command_Multiplayer.md:22-27`). *Known `ares` defect:*
 //!      `ares/sfc/coprocessor/icd/io.cpp:47-51` applies bitwise-complement
 //!      masks (`~0`, `~1`, `~3`) on `$6003` writes instead of `0`, `1`, `3`;
-//!      TopEmu adopts the hardware-consistent non-inverted mask (`0`, `1`, `3`)
+//!      `TopEmu` adopts the hardware-consistent non-inverted mask (`0`, `1`, `3`)
 //!      matching `ares`'s `JOYP` handler and `Pan Docs` (`sgb-mlt-test`).
 //!      `SameBoy` additionally models an extra glitch increment for `MLT_REQ`
 //!      value `2` (`Core/sgb.c:383-388`, U-2075).
@@ -395,7 +395,7 @@
 //!      palettes 4–6; `SGB_Command_Border.md:40-99` \[4]). Colour index 0 in
 //!      border tiles is transparent (revealing the GB window or backdrop);
 //!      non-zero border pixels inside tiles `6..25 × 5..22` intentionally
-//!      overlay the GB screen (used by *Mario's Picross* and *WildSnake*).
+//!      overlay the GB screen (used by *Mario's Picross* and *`WildSnake`*).
 //!    - **GB palettes and shared backdrop colour 0:** Four 4-colour RGB555
 //!      palettes (0–3) colour the GB screen: GB shades White, Light Gray, Dark
 //!      Gray, and Black map to SNES palette indices 0, 1, 2, and 3
@@ -488,7 +488,7 @@
 //!       `$C000–$C05F`, expands the logo into VRAM `$8010–$819F` as a static
 //!       map, sets CH1 period without triggering it (silent GB-side boot), and
 //!       sends the six header packets (`$F1, $F3, $F5, $F7, $F9, $FB`) over
-//!       `JOYP`, waiting 4 observed VBlanks after each packet. Performs **no**
+//!       `JOYP`, waiting 4 observed `VBlanks` after each packet. Performs **no**
 //!       logo or checksum check on the GB side; the SNES BIOS validates the
 //!       header and resets the GB via `$6003.7` on failure.
 //!     - **Register and I/O handover at `$0100` prefetch (after `$FF50` write):**
@@ -545,7 +545,7 @@
 //! # Known unknowns
 //!
 //! - U-2072 — ICD2 partial address decode, `$600F` (`$21` vs `$61`) unused-port
-//!   mirrors/open bus, `$6000` VBlank row clamp, and `$7000` clear edge.
+//!   mirrors/open bus, `$6000` `VBlank` row clamp, and `$7000` clear edge.
 //! - U-2073 — ICD2 clock-divider live switching phase, ÷4 hardware instability
 //!   mechanism, and `$6003.7` reset-pin vs clock-gate semantics.
 //! - U-2074 — ICD2 LCD pin sync edges (`CPG`/`CP`/`CPL`/`FR`), `x >= 160`
@@ -589,24 +589,24 @@
 //! 6. Martin Korth (nocash), [Fullsnes — Super Game Boy (ICD2-R / ICD2-N) I/O Map and Cartridge Audio](https://problemkaputt.de/fullsnes.htm),
 //!    ICD2 registers (`$6000–$7800`, `$600F` `$21`/`$61` revisions, 320/512-byte
 //!    row buffer) and SNES cartridge edge pins 31/62.
-//! 7. CasualPokePlayer, [sgb-mlt-test](https://github.com/CasualPokePlayer/test-roms/blob/sgb-mlt-test/src/intro.asm),
+//! 7. `CasualPokePlayer`, [sgb-mlt-test](https://github.com/CasualPokePlayer/test-roms/blob/sgb-mlt-test/src/intro.asm),
 //!    and gb-archive, [sgb-speedtest](https://github.com/gb-archive/sgb-speedtest),
 //!    hardware tests for rising-`P15` multiplayer increment and 2 M-cycle
 //!    packet pulse width.
-//! 8. TopEmu, `crates/top-core/src/gb/boot.rs:51-57` and
+//! 8. `TopEmu`, `crates/top-core/src/gb/boot.rs:51-57` and
 //!    `firmware/gb-boot/README.md:18-30,68-73,107-166` (R-BOOT #766, U-2047).
-//! 9. TopEmu, `crates/top-core/src/gb/board.rs:235-236,274-335,371-383` (R-SYS
+//! 9. `TopEmu`, `crates/top-core/src/gb/board.rs:235-236,274-335,371-383` (R-SYS
 //!    #761) and `crates/top-core/src/gb/joypad.rs:25-60`.
-//! 10. TopEmu, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
+//! 10. `TopEmu`, [ADR-0025 — Game Boy family §1, §6, §9](https://github.com/Tower-of-Power/topemu/blob/main/docs/adr/0025-game-boy-family.md)
 //!     (issue #771; `#780`, `#820`, `#951`, `#953`).
-//! 11. TopEmu, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
+//! 11. `TopEmu`, `crates/top-gb-apu/src/lib.rs:34-40,518-530` (R-APU #759).
 
 use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use top_bus::av::{FrameSink, PixelCode, Span};
 use top_gb_apu::PsgStems;
-use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced};
+use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Synced};
 use top_time::{DomainId, GbTimebase, Time};
 
 use super::{
@@ -710,7 +710,7 @@ impl SgbSink for () {
     fn signal(&mut self, _at: SgbStamp, _signal: SgbSignal) {}
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 struct PacketReceiver {
     #[id(1)]
     bytes: [u8; 16],
@@ -727,6 +727,15 @@ struct PacketReceiver {
 }
 
 impl PacketReceiver {
+    const ZERO: Self = Self {
+        bytes: [0; 16],
+        bits: 0,
+        shift: 0,
+        armed: false,
+        needs_idle: false,
+        ready: false,
+    };
+
     fn pulse(&mut self, select: u8) -> Option<[u8; 16]> {
         match select {
             0x00 => {
@@ -748,7 +757,7 @@ impl PacketReceiver {
                 self.shift = (self.shift >> 1) | (u8::from(select == 0x10) << 7);
                 self.bits += 1;
                 self.needs_idle = true;
-                if self.bits & 7 == 0 {
+                if self.bits.trailing_zeros() >= 3 {
                     self.bytes[usize::from(self.bits / 8 - 1)] = self.shift;
                     self.shift = 0;
                 }
@@ -796,7 +805,7 @@ impl Pins {
             pads: [0xff; 4],
             player: 0,
             player_mask: 0,
-            receiver: PacketReceiver::default(),
+            receiver: PacketReceiver::ZERO,
             row: [0; LCD_WIDTH],
             line: 0,
             pixels: 0,
@@ -853,10 +862,34 @@ pub struct SgbScalars {
     joyp_pending: bool,
 }
 
+impl Default for SgbScalars {
+    fn default() -> Self {
+        Self {
+            gb: GbScalars::default(),
+            gb_at: 0,
+            master_at: 0,
+            phase: 0,
+            divider: 0,
+            running: false,
+            pins: Pins::cold(),
+            joyp_pending: false,
+        }
+    }
+}
+
 /// Immutable clock and GB configuration used to validate embedded state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SgbConfig {
     clock: SgbClock,
     gb: GbParameters,
+}
+
+impl SgbConfig {
+    /// Oscillator mapping bound into this embedded configuration.
+    #[must_use]
+    pub const fn clock(self) -> SgbClock {
+        self.clock
+    }
 }
 
 /// Embeddable GB board with exact oscillator pacing, JOYP, LCD and native APU pins.
@@ -898,7 +931,43 @@ impl SgbCoreDevice {
         }
         let cart = GbCart::new(rom, save_ram, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
         let gb = Machine::mount(profile, seed, boot, cart);
-        Ok(Self {
+        Ok(Self::from_parts(clock, gb))
+    }
+
+    /// Mount immutable firmware and a GB cartridge with explicit composition
+    /// [`MemId`] slots (`[wram, hram, vram, oam, cart_ram]`), starting held in reset.
+    ///
+    /// # Errors
+    /// Rejects mismatched firmware, missing boot code, or invalid cart/save data.
+    pub fn new_with_mem_ids(
+        clock: SgbClock,
+        seed: u64,
+        boot: BootSource,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        mem_ids: [MemId; 5],
+    ) -> Result<Self, GbPowerOnError> {
+        let profile = clock.profile();
+        let boot = BootRom::resolve(profile, boot).map_err(GbPowerOnError::Boot)?;
+        if !boot.has_rom() {
+            return Err(GbPowerOnError::Boot(BootError::WrongLength {
+                expected: profile.default_boot_role().expected_len(),
+                found: 0,
+            }));
+        }
+        let cart = GbCart::new(rom, save_ram, mem_ids[4]).map_err(GbPowerOnError::Cart)?;
+        let gb = Machine::mount_with_mem_ids(
+            profile,
+            seed,
+            boot,
+            cart,
+            [mem_ids[0], mem_ids[1], mem_ids[2], mem_ids[3]],
+        );
+        Ok(Self::from_parts(clock, gb))
+    }
+
+    fn from_parts(clock: SgbClock, gb: Machine) -> Self {
+        Self {
             config: SgbConfig {
                 clock,
                 gb: gb.parameters,
@@ -911,7 +980,292 @@ impl SgbCoreDevice {
             running: false,
             pins: Pins::cold(),
             joyp_pending: false,
+        }
+    }
+
+    /// Selected oscillator clock mapping.
+    #[must_use]
+    pub const fn clock(&self) -> SgbClock {
+        self.config.clock
+    }
+
+    /// Copyable immutable configuration bound into SNES state validation.
+    #[must_use]
+    pub const fn gb_config(&self) -> SgbConfig {
+        self.config
+    }
+
+    /// Whether `$6003` bit 7 currently releases the embedded Game Boy from reset.
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        self.running
+    }
+
+    /// Latched 2-bit ICD2 clock divider code (`$6003` bits 1..0).
+    #[must_use]
+    pub const fn divider(&self) -> u8 {
+        self.divider
+    }
+
+    /// Side-effect-free peek of one byte of the packet latch (`$7000–$700F`).
+    #[must_use]
+    pub fn peek_packet_byte(&self, index: u8) -> u8 {
+        self.pins.receiver.bytes[usize::from(index & 15)]
+    }
+
+    /// Hold the child in reset on a SNES console hardware reset without rewinding
+    /// monotonic clocks or disturbing durable GB cartridge RAM.
+    pub fn console_reset(&mut self) {
+        self.running = false;
+        self.divider = 0;
+        self.phase = 0;
+        self.joyp_pending = false;
+        self.pins = Pins::cold();
+        self.refresh_joyp();
+    }
+
+    /// Exact time of the next GB reference edge from a fractional SNES cut
+    /// `(self.master_at + cut_rem / ratio_r)` with fractional phase
+    /// `(self.phase * ratio_r + phase_rem)`.
+    #[must_use]
+    pub fn next_edge_fractional(
+        &self,
+        cut_rem: u32,
+        phase_rem: u32,
+        ratio_r: u32,
+    ) -> Option<SgbStamp> {
+        if !self.running || ratio_r == 0 || cut_rem >= ratio_r || phase_rem >= ratio_r {
+            return None;
+        }
+        let r = u128::from(ratio_r);
+        let (limit, scale) = self.config.clock.grid();
+        let limit_r = u128::from(limit) * r;
+        let phase_r = u128::from(self.phase) * r + u128::from(phase_rem);
+        if phase_r > limit_r {
+            return None;
+        }
+        let delay_r = (limit_r - phase_r) * self.divisor();
+        let frac_num = u128::from(cut_rem) * u128::from(scale) + delay_r;
+        if frac_num % r != 0 {
+            return None;
+        }
+        Some(SgbStamp {
+            subticks: u128::from(self.master_at) * u128::from(scale) + frac_num / r,
         })
+    }
+
+    /// Run all GB reference edges strictly before an exclusive SNES composition
+    /// cut `(master_floor + cut_rem / ratio_r)`, preserving exact fractional phase
+    /// across S-APU cuts between whole SNES master edges.
+    ///
+    /// # Errors
+    /// Rejects invalid ratios/remainders, backward cuts, unaligned phases, or
+    /// cuts at or past the timebase horizon before mutating state.
+    pub fn advance_fractional(
+        &mut self,
+        master_floor: u64,
+        cut_rem: u32,
+        ratio_r: u32,
+        cur_cut_rem: u32,
+        phase_rem: &mut u32,
+        sink: &mut impl SgbSink,
+    ) -> Result<(), StateError> {
+        if ratio_r == 0
+            || cur_cut_rem >= ratio_r
+            || cut_rem >= ratio_r
+            || *phase_rem >= ratio_r
+            || master_floor == u64::MAX
+            || (master_floor, cut_rem) < (self.master_at, cur_cut_rem)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if self.running {
+            let r = u128::from(ratio_r);
+            let (limit, scale) = self.config.clock.grid();
+            let limit_r = u128::from(limit) * r;
+            let phase_r = u128::from(self.phase) * r + u128::from(*phase_rem);
+            if phase_r > limit_r {
+                return Err(StateError::InvalidScalar);
+            }
+            let divisor = self.divisor();
+            let delay_r = (limit_r - phase_r) * divisor;
+            let delta_master = master_floor - self.master_at;
+            let delta_pt =
+                u128::from(delta_master) * r + u128::from(cut_rem) - u128::from(cur_cut_rem);
+            let elapsed_r = delta_pt * u128::from(scale);
+            let period_r = limit_r * divisor;
+            let count = elapsed_r.saturating_sub(delay_r).div_ceil(period_r);
+            let count = u64::try_from(count).map_err(|_| StateError::InvalidScalar)?;
+            let end = self
+                .gb_at
+                .checked_add(count)
+                .filter(|&t| t < GbTimebase::HORIZON)
+                .ok_or(StateError::InvalidScalar)?;
+            let pending_r = (delay_r + u128::from(count) * period_r - elapsed_r) / divisor;
+            let new_phase_r = limit_r - pending_r;
+            let new_phase =
+                u64::try_from(new_phase_r / r).map_err(|_| StateError::InvalidScalar)?;
+            let new_phase_rem =
+                u32::try_from(new_phase_r % r).map_err(|_| StateError::InvalidScalar)?;
+            if count != 0 {
+                let frac_num = u128::from(cur_cut_rem) * u128::from(scale) + delay_r;
+                if frac_num % r != 0 {
+                    return Err(StateError::InvalidScalar);
+                }
+                let origin = u128::from(self.master_at) * u128::from(scale) + frac_num / r;
+                let period = u128::from(limit) * divisor;
+                let mut output = MappedOutput {
+                    pins: &mut self.pins,
+                    sink,
+                    origin,
+                    first: self.gb_at,
+                    period,
+                    lcd: self.gb.ppu.lcd_enabled(),
+                    audio: self.gb.apu.current_stems([0; 2]),
+                };
+                let mut play = Play;
+                let mut exec = Execution::new_reference(&mut play, Time::gb(end), &TABLE);
+                let joyp_pending = core::mem::take(&mut self.joyp_pending);
+                self.gb
+                    .advance_with(&mut exec, self.gb_at, false, joyp_pending, &mut output);
+            }
+            self.gb_at = end;
+            self.phase = new_phase;
+            *phase_rem = new_phase_rem;
+        } else {
+            *phase_rem = 0;
+        }
+        self.master_at = master_floor;
+        Ok(())
+    }
+
+    /// Validate nested [`SgbScalars`] at an exact SNES composition cut
+    /// `(master_floor + cut_rem / ratio_r)` with fractional phase `phase_rem`.
+    ///
+    /// # Errors
+    /// Rejects invalid GB internals, mismatched cuts, or unaligned fractional phases.
+    pub fn validate_fractional(
+        s: &SgbScalars,
+        config: &SgbConfig,
+        master_floor: u64,
+        cut_rem: u32,
+        phase_rem: u32,
+        ratio_r: u32,
+    ) -> Result<(), StateError> {
+        if ratio_r == 0 || cut_rem >= ratio_r || phase_rem >= ratio_r || s.master_at != master_floor
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Self::validate(s, config)?;
+        let (limit, scale) = config.clock.grid();
+        if !s.running {
+            if phase_rem != 0 {
+                return Err(StateError::InvalidScalar);
+            }
+            return Ok(());
+        }
+        if (s.phase == limit || cut_rem == 0) && phase_rem != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        let r = u128::from(ratio_r);
+        let limit_r = u128::from(limit) * r;
+        let phase_r = u128::from(s.phase) * r + u128::from(phase_rem);
+        let divisor = u128::from(DIVIDERS[usize::from(s.divider)]);
+        let delay_r = (limit_r - phase_r) * divisor;
+        if (u128::from(cut_rem) * u128::from(scale) + delay_r) % r != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Compute the expected held native PSG stems directly from validated scalars.
+    #[must_use]
+    pub fn audio_from_scalars(s: &SgbScalars) -> Option<PsgStems> {
+        s.running.then(|| s.gb.apu.current_stems([0; 2]))
+    }
+
+    /// Architectural SM83 registers for SNES debugger inspection.
+    #[must_use]
+    pub const fn sm83_registers(&self) -> top_sm83::Registers {
+        self.gb.cpu.registers()
+    }
+
+    /// Current SM83 interrupt master enable flag.
+    #[must_use]
+    pub const fn sm83_ime(&self) -> bool {
+        self.gb.cpu.ime()
+    }
+
+    /// Current SM83 16-bit program counter.
+    #[must_use]
+    pub const fn sm83_pc(&self) -> u16 {
+        self.gb.cpu.registers().pc
+    }
+
+    /// Side-effect-free peek of the child Game Boy 16-bit logical address space.
+    #[must_use]
+    pub fn peek_bus(&self, addr: u16) -> u8 {
+        self.gb.peek(addr, self.gb_at)
+    }
+
+    /// Immutable child Game Boy cartridge ROM bytes.
+    #[must_use]
+    pub fn rom(&self) -> &[u8] {
+        self.gb.cart.rom()
+    }
+
+    /// Child Game Boy work RAM bytes (8 KiB).
+    #[must_use]
+    pub fn wram(&self) -> &[u8] {
+        self.gb.wram.bytes()
+    }
+
+    /// Child Game Boy high RAM bytes (127 bytes).
+    #[must_use]
+    pub fn hram(&self) -> &[u8] {
+        self.gb.hram.bytes()
+    }
+
+    /// Child Game Boy video RAM bytes (8 KiB).
+    #[must_use]
+    pub fn vram(&self) -> &[u8] {
+        self.gb.vram.bytes()
+    }
+
+    /// Child Game Boy OAM bytes (160 bytes).
+    #[must_use]
+    pub fn oam(&self) -> &[u8] {
+        self.gb.oam.bytes()
+    }
+
+    /// Optional child Game Boy cartridge RAM bytes (durable or volatile).
+    #[must_use]
+    pub fn cart_ram(&self) -> Option<&[u8]> {
+        self.gb.cart.ram_block().map(MemBlock::bytes)
+    }
+
+    /// SHA-256 digest of the mounted child Game Boy cartridge ROM.
+    #[must_use]
+    pub const fn gb_rom_sha256(&self) -> [u8; 32] {
+        self.gb.medium.hash
+    }
+
+    /// Normalized byte length of the mounted child Game Boy cartridge ROM.
+    #[must_use]
+    pub const fn gb_rom_len(&self) -> u64 {
+        self.gb.medium.len
+    }
+
+    /// Physical cartridge RAM capacity in bytes for the mounted GB game.
+    #[must_use]
+    pub const fn gb_cart_ram_len(&self) -> usize {
+        self.config.gb.cart.ram_bytes
+    }
+
+    /// Whether the mounted GB cartridge's RAM is battery-backed.
+    #[must_use]
+    pub const fn gb_cart_battery(&self) -> bool {
+        self.config.gb.cart.battery
     }
 
     /// Fingerprint for an owning composition, binding ROM, firmware, profile and clock.
@@ -979,7 +1333,7 @@ impl SgbCoreDevice {
     }
 
     /// Scanline number and the already emitted shade prefix. Across a cut
-    /// at HSync this can still contain the full preceding row.
+    /// at `HSync` this can still contain the full preceding row.
     #[must_use]
     pub fn partial_row(&self) -> (u8, &[u8]) {
         (
@@ -1031,7 +1385,7 @@ impl SgbCoreDevice {
             self.gb.reset_board_at(self.gb_at);
             self.gb.ppu.emit_pending_blank_span(self.gb_at, &mut ());
             self.pins.player = 0;
-            self.pins.receiver = PacketReceiver::default();
+            self.pins.receiver = PacketReceiver::ZERO;
             self.pins.clear_row(0);
             self.phase = self.config.clock.grid().0;
             sink.signal(self.master_stamp(), SgbSignal::Audio(self.audio()));

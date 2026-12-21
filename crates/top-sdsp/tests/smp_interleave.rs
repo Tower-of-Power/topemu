@@ -134,7 +134,7 @@ fn f2_f3_mirror_and_tied_echo_latch() {
     }
     assert_eq!(smp.step_cycle(&mut port), Some(Cycle::Write(0xf2, 0x6c)));
     let mut restored_smp = smp.clone();
-    let mut restored_port = Port(port.0.clone());
+    let mut restored_port = Port(port.0);
     for cycle in 6..=26 {
         let effect = smp.step_cycle(&mut port);
         assert_eq!(effect, restored_smp.step_cycle(&mut restored_port));
@@ -244,7 +244,7 @@ fn restore_every_phase_and_slot_with_active_voices() {
                 original_port.0.tick_slot(original_smp.aram_mut());
             }
             let mut restored_smp = original_smp.clone();
-            let mut restored_port = Port(original_port.0.clone());
+            let mut restored_port = Port(original_port.0);
             frames.extend(run(&mut restored_smp, &mut restored_port, STEPS - cut));
 
             assert_eq!(frames, baseline, "phase {phase}, second slot {second_slot}");

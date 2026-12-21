@@ -86,7 +86,7 @@ pub enum GuestDiagnosticKind {
     /// A Game Boy CPU write to OAM while the PPU holds OAM in mode 2 or 3
     /// (ADR-0025 §3, #838).
     GbOamWriteInLockedMode = 18,
-    /// LCDC bit 7 cleared while the PPU is outside VBlank (ADR-0025 §4, #838).
+    /// LCDC bit 7 cleared while the PPU is outside `VBlank` (ADR-0025 §4, #838).
     GbLcdOffOutsideVblank = 19,
     /// A Game Boy CPU access collided with a bus owned by active DMA, per
     /// hardware model arbitration (ADR-0025 §3, #838).
@@ -124,7 +124,7 @@ pub enum GuestDiagnosticKind {
     /// Cartridge header checksum at `$014D` fails official boot ROM validation
     /// (ADR-0025 §6.1, #838).
     GbBadHeaderChecksum = 32,
-    /// A VRAM data-port write was inhibited outside force blank and VBlank.
+    /// A VRAM data-port write was inhibited outside force blank and `VBlank`.
     SnesVramBlocked = 33,
     /// A high-phase CGRAM write committed the pair at the PPU-selected address.
     SnesCgramRedirect = 34,
@@ -154,11 +154,29 @@ pub enum GuestDiagnosticKind {
     LynxScbChain = 46,
     /// A consumed physical DRAM byte is read before initialisation.
     LynxUninitialisedRam = 47,
-    /// Mikey raises the ComLynx receive overrun latch after losing a byte.
+    /// Mikey raises the `ComLynx` receive overrun latch after losing a byte.
     LynxUartOverrun = 48,
+    /// A write to PPUADDR or PPUDATA on an active rendering line.
+    NesPpuWriteWhileRendering = 49,
+    /// A write ignored by the post-reset PPU warm-up gate.
+    NesPpuWriteDuringWarmUp = 50,
+    /// A consumed byte of internal NES WRAM read before its first guest write.
+    NesUninitialisedRam = 51,
+    /// An RP2A03 serial controller poll without an observed repeat consensus.
+    NesDmcControllerRead = 52,
+    /// An unstable undocumented NMOS opcode fetched for execution.
+    NesUnstableOpcode = 53,
+    /// A PPUCTRL write enables NMI while the `VBlank` flag is already set.
+    NesNmiEnabledInVblank = 54,
+    /// An enabled MMC3 IRQ with the 8×8 sprite/background pattern tables reversed.
+    NesMmc3InvertedPatternTables = 55,
+    /// A visible frame ends after a repeated sprite-zero wait loop saw no hit.
+    NesSpriteZeroMiss = 56,
+    /// A write rejected by the mapper gate on a battery-backed cartridge.
+    NesBatteryRamWriteBlocked = 57,
 }
 
-const _: () = assert!((GuestDiagnosticKind::LynxUartOverrun as u8) < 64);
+const _: () = assert!((GuestDiagnosticKind::NesBatteryRamWriteBlocked as u8) < 64);
 
 impl GuestDiagnosticKind {
     /// Whether this rule applies to the Atari Lynx family.
@@ -246,6 +264,23 @@ impl GuestDiagnosticKind {
         )
     }
 
+    /// Whether this rule applies to the NES family.
+    #[must_use]
+    pub const fn is_nes(self) -> bool {
+        matches!(
+            self,
+            Self::NesPpuWriteWhileRendering
+                | Self::NesPpuWriteDuringWarmUp
+                | Self::NesUninitialisedRam
+                | Self::NesDmcControllerRead
+                | Self::NesUnstableOpcode
+                | Self::NesNmiEnabledInVblank
+                | Self::NesMmc3InvertedPatternTables
+                | Self::NesSpriteZeroMiss
+                | Self::NesBatteryRamWriteBlocked
+        )
+    }
+
     /// Stable identifier for logs and settings.
     #[must_use]
     pub const fn id(self) -> &'static str {
@@ -299,6 +334,15 @@ impl GuestDiagnosticKind {
             Self::LynxScbChain => "lynx-scb-chain",
             Self::LynxUninitialisedRam => "lynx-uninitialised-ram",
             Self::LynxUartOverrun => "lynx-uart-overrun",
+            Self::NesPpuWriteWhileRendering => "nes-ppu-write-while-rendering",
+            Self::NesPpuWriteDuringWarmUp => "nes-ppu-write-during-warm-up",
+            Self::NesUninitialisedRam => "nes-uninitialised-ram",
+            Self::NesDmcControllerRead => "nes-dmc-controller-read",
+            Self::NesUnstableOpcode => "nes-unstable-opcode",
+            Self::NesNmiEnabledInVblank => "nes-nmi-enabled-in-vblank",
+            Self::NesMmc3InvertedPatternTables => "nes-mmc3-inverted-pattern-tables",
+            Self::NesSpriteZeroMiss => "nes-sprite-zero-miss",
+            Self::NesBatteryRamWriteBlocked => "nes-battery-ram-write-blocked",
         }
     }
 
@@ -497,6 +541,14 @@ pub enum GuestDetail {
     SnesStorage {
         memory: &'static str,
         source: SnesFaultSource,
+    },
+    /// NES bus evidence at the original access, including for delayed rules.
+    Nes {
+        pc: Option<u16>,
+        value: u8,
+        line: u16,
+        dot: u16,
+        mapper: Option<&'static str>,
     },
 }
 

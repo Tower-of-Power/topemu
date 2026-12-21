@@ -315,14 +315,14 @@ impl SnesCdl {
                 }
             }
             (SpcCycleRole::OperandFetch, SpcCycle::Read(addr, _))
-                if !(ipl_enabled && addr >= 0xffc0) =>
+                if !ipl_enabled || addr < 0xffc0 =>
             {
                 if let Some(slot) = self.tables[ARAM_IDX].get_mut(usize::from(addr)) {
                     *slot |= CdlFlags::OPERAND;
                 }
             }
             (SpcCycleRole::DataRead, SpcCycle::Read(addr, _))
-                if !(0x00f0..=0x00ff).contains(&addr) && !(ipl_enabled && addr >= 0xffc0) =>
+                if !(0x00f0..=0x00ff).contains(&addr) && (!ipl_enabled || addr < 0xffc0) =>
             {
                 if let Some(slot) = self.tables[ARAM_IDX].get_mut(usize::from(addr)) {
                     *slot |= CdlFlags::DATA_READ;

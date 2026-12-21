@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 pub mod editor;
 pub mod neogeo_soundtrack;
+pub mod nes_nsf;
 mod resampler;
 mod ring;
+pub mod snes_spc;
 mod volume;
 pub use volume::{AudioFamily, MasterVolume};
 use volume::{GainRamp, output_sample};

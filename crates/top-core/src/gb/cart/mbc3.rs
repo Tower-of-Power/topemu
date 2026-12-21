@@ -60,7 +60,7 @@
 //!    `DMG-L*`) must NOT expose an active RTC or emit an RTC save footer:
 //!    - On **MBC3 without RTC**, writes to `$6000–$7FFF` are no-ops, and
 //!      `$4000–$5FFF` selects only SRAM banks (masked to 2 bits `0..3` on
-//!      MBC3, 3 bits `0..7` on MBC30; SameBoy `Core/memory.c:419,447-452`).
+//!      MBC3, 3 bits `0..7` on MBC30; `SameBoy` `Core/memory.c:419,447-452`).
 //!      Whether physical non-RTC MBC3 chips map `$08–$0C` to open bus or wrap
 //!      to SRAM bank `0..3` is tracked in U-2053.
 //!    - On **MBC3 with RTC** (`$0F`, `$10`, PCB prefix `DMG-K*`/`DMG-M*`),
@@ -78,9 +78,9 @@
 //!    registers (consensus \[2]\[4]\[5]\[6]). The latched copy stays frozen
 //!    until the next `$00 -> $01` transition, allowing multi-byte atomic reads
 //!    while the live clock continues ticking.
-//!    - *Divergence:* SameBoy (`Core/memory.c:854-857`) copies `rtc_real` to
+//!    - *Divergence:* `SameBoy` (`Core/memory.c:854-857`) copies `rtc_real` to
 //!      `rtc_latched` unconditionally on *any* write to `$6000–$7FFF` \[1].
-//!      TopEmu enforces the hardware `$00 -> $01` edge (last written latch
+//!      `TopEmu` enforces the hardware `$00 -> $01` edge (last written latch
 //!      byte `== $00` and new byte `== $01`, storing `last_latch = value`)
 //!      so games and tests checking latch gating work accurately; whether
 //!      intermediate values other than `$00`/`$01` disarm the latch on MBC3A
@@ -104,15 +104,15 @@
 //!    by 16,777,216 ticks per second independent of CGB double speed):
 //!    - **Writing `RTC S` (`$08`) resets the sub-second phase to `0`** so the
 //!      next 1-second tick occurs exactly 1,000 ms later (hw-claimed by
-//!      `rtc3test` `RTCS/500` and `RTCS/900` \[7]; SameBoy `Core/memory.c:1278-1280`
+//!      `rtc3test` `RTCS/500` and `RTCS/900` \[7]; `SameBoy` `Core/memory.c:1278-1280`
 //!      \[1]).
 //!    - **Writing `RTC M`, `H`, `DL`, or `DH` preserves the sub-second phase**
 //!      unchanged (hw-claimed by `rtc3test` `RTCM/50`, `RTCM/600`, `RTCH/200`,
-//!      `RTCDL/800`, `RTCDH/300` \[7]; SameBoy \[1]).
+//!      `RTCDL/800`, `RTCDH/300` \[7]; `SameBoy` \[1]).
 //!    - **Setting `HALT` (`DH` bit 6 = 1) freezes the sub-second phase**
 //!      without clearing it; clearing `HALT` resumes counting from the exact
 //!      remaining sub-second fraction (hw-claimed by `rtc3test` `RTC off/400`
-//!      \[7]; SameBoy `Core/timing.c:493-496` \[1]).
+//!      \[7]; `SameBoy` `Core/timing.c:493-496` \[1]).
 //!
 //! 5. **Writes while running and 4 µs access delay.**
 //!    Although Pan Docs advises halting the RTC before writing, hardware
@@ -120,7 +120,7 @@
 //!    writes \[7]). A concurrent second tick during an unhalted write sequence
 //!    may naturally advance `S` by +1. Real MBC3 silicon also recommends 4 µs
 //!    (4 normal-speed M-cycles) between consecutive RTC register accesses due
-//!    to the 32.768 kHz clock domain crossing; TopEmu applies writes
+//!    to the 32.768 kHz clock domain crossing; `TopEmu` applies writes
 //!    immediately in the core clock domain and tracks physical sub-4 µs
 //!    back-to-back failure behavior in U-2054.
 //!
@@ -145,12 +145,12 @@
 //!      and sets **`DH.7` (Day Counter Carry)**. `DH.7` is **sticky**: once
 //!      set, further ticks and wraps leave it `1` until software explicitly
 //!      writes `DH` with bit 7 cleared (consensus \[1]\[2]\[6]\[7]).
-//!    - *Divergence:* SameBoy (`Core/timing.c:454-475`) increments unmasked
+//!    - *Divergence:* `SameBoy` (`Core/timing.c:454-475`) increments unmasked
 //!      `uint8_t` fields and compares `!= 60` / `!= 24`, so out-of-range
 //!      `S = 63` becomes `64` (masked to `0` only on read) rather than
 //!      wrapping at 6-bit width \[1]; Gambatte and mGBA compute registers from
 //!      Unix timestamps and cannot hold out-of-range values `60..63` or
-//!      `24..31` \[4]\[5]. TopEmu implements exact 6/6/5/9-bit hardware wrap
+//!      `24..31` \[4]\[5]. `TopEmu` implements exact 6/6/5/9-bit hardware wrap
 //!      matching `rtc3test` \[7].
 //!
 //! 7. **MBC30 (4 MiB ROM / 64 KiB RAM).**
@@ -180,7 +180,7 @@
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:87-96,248-253`, `Core/memory.c:419-453,842-858,1271-1299`,
 //!    `Core/timing.c:415-505`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/MBC3.md:1-103`.
 //! 3. Joonas Javanainen (Gekkio), [gb-ctr at `8a7a0128e6`](https://github.com/Gekkio/gb-ctr/tree/8a7a0128e6cf3ca59cdfdf802d08cf9c53c01d21),
 //!    `chapter/cartridges/mbc3.typ:1-5`, `chapter/cartridges/mbc30.typ:1-9`.
@@ -192,7 +192,7 @@
 //!    `ares/gb/cartridge/board/mbc3.cpp:1-224`, `mia/medium/game-boy.cpp:277`.
 //! 7. `aaaaaa123456789`, `rtc3test` (`80ae792bf1`, bundled in `c-sp/gameboy-test-roms v7.0`),
 //!    `rtc3test/tests.md:1-99`, `corpus/testroms/gb.sha1` (`b2a27743...`).
-//! 8. Eric Kirschenmann / HyperHacker, `MBC3-Tester-gb` (`40065adab0`, bundled in `v7.0`),
+//! 8. Eric Kirschenmann / `HyperHacker`, `MBC3-Tester-gb` (`40065adab0`, bundled in `v7.0`),
 //!    `corpus/testroms/gb.sha1` (`81e90191...`).
 
 use top_state::Pod;
@@ -212,6 +212,12 @@ pub struct RtcSnapshot {
 }
 
 impl RtcSnapshot {
+    pub const ZERO: Self = Self {
+        live: [0; 5],
+        latched: [0; 5],
+        phase: 0,
+    };
+
     pub(super) fn valid(self) -> bool {
         u64::from(self.phase) < GbTimebase::TICKS_PER_SECOND
             && self
@@ -298,7 +304,7 @@ fn advance_counter(value: &mut u8, mut steps: u64, modulus: u8, width: u8) -> u6
     steps / modulus + sum / modulus
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Registers {
     #[id(1)]
     pub ram_enable: bool,
@@ -311,6 +317,13 @@ pub(super) struct Registers {
 }
 
 impl Registers {
+    pub const ZERO: Self = Self {
+        ram_enable: false,
+        bank: 0,
+        select: 0,
+        latch_armed: false,
+    };
+
     /// Returns whether a latch strobe was completed.
     pub fn write(&mut self, addr: u16, value: u8, wide: bool, clock: bool) -> bool {
         match addr {

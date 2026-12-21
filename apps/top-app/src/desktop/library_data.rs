@@ -299,8 +299,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .library
             .listed()
             .into_iter()
-            .filter_map(|(_, game)| database_system(game.family))
+            .filter_map(|(_, game)| {
+                if game.disc == Some(crate::library::ListedDisc::Tdo) {
+                    Some(games_index::TDO)
+                } else {
+                    database_system(game.family)
+                }
+            })
             .collect();
+        if self.game.as_ref().is_some_and(|game| game.is_tdo()) {
+            self.library_data.systems.insert(games_index::TDO);
+        }
     }
 
     pub(super) fn poll_library_data(&mut self) -> bool {
@@ -310,11 +319,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 .library
                 .listed()
                 .into_iter()
-                .filter(|(_, game)| game.disc.is_none())
+                .filter(|(_, game)| {
+                    matches!(game.disc, None | Some(crate::library::ListedDisc::Tdo))
+                })
                 .map(|(id, game)| hashes::Job {
                     id,
                     source: game.source.clone(),
                     family: game.family,
+                    tdo: game.disc == Some(crate::library::ListedDisc::Tdo),
                     media: hashes::Media::Read,
                 })
                 .collect();
@@ -356,6 +368,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         });
         if paired_hash {
             self.publish_library();
+        }
+        if root_changed || indexes_changed {
+            self.refresh_tdo_index_cheats();
         }
         root_changed || indexes_changed || hashes_changed
     }

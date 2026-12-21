@@ -521,6 +521,10 @@ pub trait RuntimeSession {
 }
 
 impl RuntimeSession for top_session::SnesSession {
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
     fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
         top_session::SnesSession::set_cheats(self, patches)
     }
@@ -602,8 +606,13 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
-        let write = self.save_write()?.clone();
-        Some(save_image(&write, self.persisted_save()))
+        if self.has_xband() {
+            let write = self.xband_save_write()?.clone();
+            Some(save_image(&write, self.persisted_xband_save()?))
+        } else {
+            let write = self.save_write()?.clone();
+            Some(save_image(&write, self.persisted_save()))
+        }
     }
 
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
@@ -621,7 +630,25 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
-        self.acknowledge_save(id, ack);
+        if self.has_xband() {
+            self.acknowledge_xband_save(id, ack);
+        } else {
+            self.acknowledge_save(id, ack);
+        }
+    }
+
+    fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        if !self.has_xband() {
+            return None;
+        }
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_xband_game(&mut self, id: u64, ack: WriteAck) {
+        if self.has_xband() {
+            self.acknowledge_save(id, ack);
+        }
     }
 }
 
@@ -1712,6 +1739,115 @@ impl RuntimeRewind for top_session::LynxSession {
 
     fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
         top_session::LynxSession::rewind(self, fields)
+    }
+}
+
+impl RuntimeSession for top_session::NesSession {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::NesSession::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::NesSession::ticks_per_second(self)
+    }
+
+    fn ticks_per_second_ratio(&self) -> top_host_api::Ratio {
+        top_session::NesSession::ticks_per_second_ratio(self)
+    }
+
+    fn slot_ready(&self) -> bool {
+        top_session::NesSession::slot_ready(self)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        self.gun_geometry()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn set_profiling(&mut self, hooks: Option<crate::performance::Callbacks>) {
+        top_session::NesSession::set_profiling(self, hooks);
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        use top_host_api::MediaControl;
+        let count = self.image_count();
+        (count > 0)
+            .then(|| crate::CdTrayStatus::new(self.ejected(), count, self.image_index()))
+            .flatten()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::NesSession::set_integrity_mode(self, enabled)
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.integrity_mode(), self.outside_writes() != 0)
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let write = self.take_save_write()?;
+        Some((write.id(), write.into_bytes()))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_save(id, ack);
+    }
+}
+
+impl RuntimeRewind for top_session::NesSession {
+    fn integrity_mode(&self) -> bool {
+        top_session::NesSession::integrity_mode(self)
+    }
+
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        self.configure_rewind_runtime(bytes, fields)
+    }
+
+    fn disable_rewind(&mut self) {
+        top_session::NesSession::disable_rewind(self);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::NesSession::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        top_session::NesSession::rewind_storage(self)
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        self.capture_rewind_for_worker()
+    }
+
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        top_session::NesSession::accept_rewind(self, result)
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::NesSession::rewind(self, fields)
     }
 }
 

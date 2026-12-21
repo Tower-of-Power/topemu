@@ -8,6 +8,44 @@ NES, Famicom and Famicom Disk System support is in development (M-NES).
 
 Owner-verified results: none recorded yet.
 
+## How to report
+
+Search [Tower-of-Power/games](https://github.com/Tower-of-Power/games) by the
+full SHA-1 and catalogue title. Comment on the existing game issue using the
+[test report template](https://github.com/Tower-of-Power/games/blob/main/templates/test-report.md).
+Use the [game entry form](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml)
+if the game is missing. Open one issue per system, game and region, omit
+`(World)` from the title, and list revisions in the issue body.
+
+| System | Issue title | Games label |
+| --- | --- | --- |
+| NES / Famicom | `[NES] Game (Region)` | [`sys:nes`](https://github.com/Tower-of-Power/games/labels/sys%3Anes) |
+| Famicom Disk System | `[FDS] Game (Region)` | [`sys:fds`](https://github.com/Tower-of-Power/games/labels/sys%3Afds) |
+
+Include the edition, CRC32, MD5, SHA-1 and byte size for each dump. Identify
+the bytes hashed, such as a cartridge payload or a headered or headerless
+FDS image or Quick Disk image. Record the TopEmu version and full commit,
+OS, region or timing profile, cartridge mapper and submapper if known, and
+any enabled patches or cheats. For FDS, include the BIOS hash and disk side
+and describe any side swaps. Add the input steps and what you observed in
+video, audio, or saves. Share hashes and metadata only. File emulator bugs
+in the [TopEmu tracker](https://github.com/Tower-of-Power/topemu/issues) and
+link the game report.
+
+### Reporting legend
+
+Use the furthest state supported by evidence for the exact edition and build.
+
+| State | Evidence |
+| --- | --- |
+| `state:untested` | No accepted test evidence for this dump. |
+| `state:nothing` | Boot fails or shows no observable progress. |
+| `state:loads` | Execution begins. |
+| `state:intro` | A title or menu screen or a response to Start was verified. |
+| `state:ingame` | Gameplay was reached. Completion remains unverified or blocked. |
+| `state:playable` | A full playthrough completed with documented problems. |
+| `state:perfect` | A full playthrough completed without known problems in the tested configuration. |
+
 ## Static board census
 
 The census groups local files by the board families in the NES support plan.
@@ -68,3 +106,29 @@ and use the aggregate tier counts and percentages from the report.
 | Deferred Arcade | Unmeasured | Unmeasured |
 | Tier 2 | Unmeasured | Unmeasured |
 | Unknown / Malformed | Unmeasured | Unmeasured |
+
+## Implemented tier-2 cartridge mappers
+
+The staged loader and core implement 31 tier-2 mapper IDs. Together with the
+18 Tier 1 Core IDs and five Tier 1 Expansion Audio IDs, these account for
+54 cartridge mapper IDs.
+The census reports `implemented_tier_2` as a count and percentage of all
+scanned files based on mapper ID. Retail file coverage remains unmeasured.
+
+| Board family | Mapper IDs and submappers |
+| --- | --- |
+| Bandai FCG and LZ93D50 | 16.0/4/5, 153.0, 159.0 |
+| MMC3 TxSROM and TQROM | 118.0, 119.0 |
+| Nintendo UNROMA and UN1ROM | 180.0/1/2, 94.0/1/2 |
+| Irem IF-12 and Jaleco JF-16 | 78.0/1/3 |
+| Action 53 | 28.0 |
+| Jaleco SS 88006, JF-05/10 and JF-11/14 | 18.0, 87.0, 140.0 |
+| Irem G-101 and H3001 | 32.0/1, 65.0 |
+| Taito TC0190, TC0690, X1-005 and X1-005A | 33.0, 48.0/1, 80.0, 207.0 |
+| Tengen RAMBO-1 | 64.0 |
+| Sunsoft-1, Sunsoft-2 and Sunsoft-4 | 184.0, 93.0, 68.0/1 |
+| Bandai 74x161/161/32 | 70.0, 152.0 |
+| Konami VRC1 | 75.0 |
+| AVE NINA-03/06 and HES multicart | 79.0, 113.0 |
+| Namco 3433/3443, 3453, 175 and 340 | 88.0, 154.0, 210.0/1/2 |
+| Camerica Quattro | 232.0/1 |

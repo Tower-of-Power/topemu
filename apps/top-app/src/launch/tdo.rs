@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Desktop admission and construction settings for the native 3DO session.
+
+use std::{
+    fmt::Write as _,
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
+
+use sha2::{Digest, Sha256};
+use top_content::{
+    ResidentDisc,
+    firmware::tdo::{TdoModel, TdoPaths, TdoRequest, TdoRole, accepted_stock, inspect, load},
+};
+use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue, PortSet as _};
+use top_i18n::t;
+use top_runtime::{
+    Clock, Runtime, RuntimeOptions,
+    config::Config,
+    tdo::{
+        TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware, TdoLaunch, TdoProfile,
+        TdoRuntimeSession,
+    },
+};
+use top_ui::{
+    game_list::System,
+    settings::{BiosRow, DataFolder},
+};
+
+use super::{BoardStatus, GameRuntime, Launch, Problem, Refusal, Source, Staged, ngcd};
+use crate::{
+    bios,
+    folders::{Folders, GameFiles},
+    load_trace::Trace,
+};
+
+pub(crate) const NAME: &str = "3DO";
+pub(crate) const PLAYER: &str = "3DO (no disc)";
+pub(crate) const MODEL: &str = "tdo.model";
+const CLOCK: &str = "tdo.clock";
+pub(crate) const FIRMWARE: &str = "tdo.firmware";
+pub(crate) const PORTS: [&str; 2] = ["tdo.port1", "tdo.port2"];
+const PAGE: &str = "general";
+const PROFILES: [(&str, TdoModel, TdoProfile); 8] = {
+    use TdoModel as M;
+    use TdoProfile as P;
+    [
+        ("fz1-usa", M::PanasonicFz1Usa, P::Fz1Usa),
+        ("fz1-japan", M::PanasonicFz1Japan, P::Fz1Japan),
+        ("fz1-europe", M::PanasonicFz1Europe, P::Fz1Europe),
+        ("fz10-usa-early", M::PanasonicFz10Usa, P::Fz10UsaEarly),
+        (
+            "fz10-europe-anvil",
+            M::PanasonicFz10EuropeAnvil,
+            P::Fz10EuropeAnvil,
+        ),
+        (
+            "fz10-japan-anvil",
+            M::PanasonicFz10JapanAnvil,
+            P::Fz10JapanAnvil,
+        ),
+        ("gdo101m-usa", M::GoldStarUsa, P::GoldStarGdo101mUsa),
+        ("sanyo-try-japan", M::SanyoTryJapan, P::SanyoTryJapan),
+    ]
+};
+const CLOCKS: [(&str, &str, TdoClockMultiplier); 8] = {
+    use TdoClockMultiplier as C;
+    [
+        ("1", "1×", C::X1),
+        ("6/5", "1.2×", C::X6_5),
+        ("3/2", "1.5×", C::X3_2),
+        ("8/5", "1.6×", C::X8_5),
+        ("9/5", "1.8×", C::X9_5),
+        ("2", "2×", C::X2),
+        ("3", "3×", C::X3),
+        ("4", "4×", C::X4),
+    ]
+};
+const DEVICES: [(&str, &str, u32); 7] = [
+    ("none", "tdo-device-none", 0),
+    ("pad", "tdo-device-pad", 1),
+    ("mouse", "tdo-device-mouse", 2),
+    ("gun", "tdo-device-gun", 4),
+    ("flightstick", "tdo-device-flightstick", 5),
+    ("arcade-stick", "tdo-device-arcade-stick", 257),
+    ("arcade-pod", "tdo-device-arcade-pod", 513),
+];
+
+pub(crate) fn game_key(key: &str) -> bool {
+    key.starts_with("tdo-disc-") || key == "tdo-empty"
+}
+
+pub(crate) fn disc_key(disc: &ResidentDisc) -> String {
+    format!(
+        "tdo-disc-{:x}",
+        sha2::digest::Output::<Sha256>::from(disc.fingerprint())
+    )
+}
+
+pub(crate) fn category() -> OptionCategory {
+    OptionCategory {
+        key: PAGE.into(),
+        label: t!("tdo-console"),
+        description: t!("tdo-console-help"),
+    }
+}
+
+fn option<'a>(config: &'a Config, game: &str, key: &str) -> Option<&'a str> {
+    ngcd::option(config, game, key)
+}
+
+const BINDINGS: &str = "tdo.bindings";
+
+pub(crate) fn global_bindings(config: &Config) -> Vec<top_runtime::input::Binding> {
+    config
+        .options
+        .get(BINDINGS)
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_else(|| top_runtime::input::Layout::Snes.defaults())
+}
+
+pub(crate) fn overrides(config: &Config, game: &str) -> Vec<top_runtime::input::RowOverride> {
+    config
+        .game_options
+        .get(game)
+        .and_then(|options| options.get(BINDINGS))
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_bindings(
+    config: &mut Config,
+    game: Option<&str>,
+    bindings: &[top_runtime::input::Binding],
+) {
+    if let Some(game) = game {
+        let rows = top_runtime::input::overrides_for(
+            &global_bindings(config),
+            bindings,
+            &overrides(config, game),
+        );
+        let options = config.game_options.entry(game.into()).or_default();
+        if rows.is_empty() {
+            options.remove(BINDINGS);
+        } else if let Ok(value) = serde_json::to_string(&rows) {
+            options.insert(BINDINGS.into(), value);
+        }
+        if options.is_empty() {
+            config.game_options.remove(game);
+        }
+    } else if let Ok(value) = serde_json::to_string(bindings) {
+        config.options.insert(BINDINGS.into(), value);
+    }
+}
+
+pub(crate) fn ports(config: &Config, game: &str) -> [u32; 2] {
+    let [first, second] = PORTS;
+    [(1, first), (0, second)].map(|(default, key)| {
+        option(config, game, key)
+            .and_then(|value| DEVICES.iter().find(|&&(id, _, _)| id == value))
+            .map_or(default, |&(_, _, device)| device)
+    })
+}
+
+pub(crate) fn options() -> Vec<OptionDef> {
+    let row =
+        |key: &str, label: String, description: String, values, default: &str, class| OptionDef {
+            key: key.into(),
+            label,
+            description,
+            category: Some(PAGE.into()),
+            values,
+            default: default.into(),
+            takes_effect_on_load: !PORTS.contains(&key),
+            enhancement: Some(class),
+        };
+    let value = |key: &str, label: String| OptionValue {
+        key: key.into(),
+        label,
+    };
+    let configuration = EnhancementClass::Configuration;
+    let [first, second] = PORTS;
+    let devices = || {
+        DEVICES
+            .into_iter()
+            .map(|(id, label, _)| value(id, t!(label)))
+            .collect()
+    };
+    vec![
+        row(
+            MODEL,
+            t!("tdo-model"),
+            t!("tdo-model-help"),
+            core::iter::once(value("auto", t!("tdo-auto")))
+                .chain(PROFILES.into_iter().map(|(id, model, profile)| {
+                    let video =
+                        if matches!(profile, TdoProfile::Fz1Europe | TdoProfile::Fz10EuropeAnvil) {
+                            "PAL"
+                        } else {
+                            "NTSC"
+                        };
+                    value(id, format!("{} · {video}", model.name()))
+                }))
+                .collect(),
+            "auto",
+            configuration,
+        ),
+        row(
+            FIRMWARE,
+            t!("tdo-firmware-source"),
+            t!("tdo-firmware-source-help"),
+            vec![
+                value("configured", t!("tdo-firmware-configured")),
+                value("folder", t!("tdo-firmware-folder")),
+            ],
+            "configured",
+            configuration,
+        ),
+        row(
+            CLOCK,
+            t!("tdo-clock"),
+            t!("tdo-clock-help"),
+            CLOCKS
+                .into_iter()
+                .map(|(id, label, _)| value(id, label.into()))
+                .collect(),
+            "1",
+            EnhancementClass::MachineAltering,
+        ),
+        row(
+            first,
+            t!("tdo-port", number = 1),
+            t!("tdo-port-help"),
+            devices(),
+            "pad",
+            configuration,
+        ),
+        row(
+            second,
+            t!("tdo-port", number = 2),
+            t!("tdo-port-help"),
+            devices(),
+            "none",
+            configuration,
+        ),
+    ]
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Slot {
+    System,
+    Kanji,
+}
+
+impl Slot {
+    const ALL: [Self; 2] = [Self::System, Self::Kanji];
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|slot| slot.key() == key)
+    }
+
+    pub(crate) const fn key(self) -> &'static str {
+        match self {
+            Self::System => "tdo.system_rom",
+            Self::Kanji => "tdo.kanji_rom",
+        }
+    }
+
+    const fn role(self) -> TdoRole {
+        match self {
+            Self::System => TdoRole::System,
+            Self::Kanji => TdoRole::Kanji,
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::System => "3DO System ROM1",
+            Self::Kanji => "3DO Kanji ROM2",
+        }
+    }
+
+    /// # Errors
+    /// Rejects unreadable files and images outside the stock catalogue for this role.
+    pub(crate) fn inspect(self, path: &Path) -> io::Result<()> {
+        inspect(path)?
+            .filter(|entry| entry.is_stock() && entry.role == self.role())
+            .map(|_| ())
+            .ok_or_else(|| io::Error::other(t!("tdo-firmware-invalid", role = self.label())))
+    }
+
+    fn path(self, config: &Config, folder: &Path, model: TdoModel, game: &str) -> Option<PathBuf> {
+        if !model.roles().contains(&self.role()) {
+            return None;
+        }
+        let configured = if option(config, game, FIRMWARE) == Some("folder") {
+            None
+        } else {
+            bios::path(config, self.key())
+        };
+        configured.map(Path::to_owned).or_else(|| {
+            accepted_stock(model, self.role())
+                .into_iter()
+                .map(|entry| folder.join(entry.label))
+                .find(|path| path.is_file())
+        })
+    }
+
+    fn row(self, config: &Config, folder: &Path) -> BiosRow {
+        let (_, model, _) = profile(config, "");
+        let path = self.path(config, folder, model, "");
+        let detail = accepted_names(model, self.role());
+        let status = path.as_ref().map_or_else(
+            || {
+                if model.roles().contains(&self.role()) {
+                    t!("tdo-firmware-missing")
+                } else {
+                    t!("tdo-firmware-optional")
+                }
+            },
+            |path| path.display().to_string(),
+        );
+        BiosRow {
+            key: self.key(),
+            label: self.label(),
+            status,
+            detail,
+            overridden: bios::path(config, self.key()).is_some(),
+            warning: model.roles().contains(&self.role())
+                && path.as_deref().is_none_or(|path| {
+                    !inspect(path).ok().flatten().is_some_and(|entry| {
+                        entry.is_stock() && entry.role == self.role() && entry.accepted_by(model)
+                    })
+                }),
+            alternative_boot: None,
+            candidates: Vec::new(),
+        }
+    }
+}
+
+pub(crate) fn bios_rows(config: &Config, folder: &Path) -> [BiosRow; 2] {
+    Slot::ALL.map(|slot| slot.row(config, folder))
+}
+
+fn accepted_names(model: TdoModel, role: TdoRole) -> String {
+    accepted_stock(model, role)
+        .iter()
+        .map(|entry| entry.label)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn profile(config: &Config, game: &str) -> (&'static str, TdoModel, TdoProfile) {
+    let selected = option(config, game, MODEL);
+    if let Some(profile) = PROFILES
+        .into_iter()
+        .find(|&(key, _, _)| Some(key) == selected)
+    {
+        return profile;
+    }
+    if option(config, game, FIRMWARE) == Some("folder") {
+        return PROFILES[0];
+    }
+    let entry = bios::path(config, Slot::System.key())
+        .and_then(|path| inspect(path).ok().flatten())
+        .filter(|entry| entry.is_stock() && entry.role == TdoRole::System);
+    PROFILES
+        .into_iter()
+        .find(|&(_, model, _)| entry.is_some_and(|entry| entry.accepted_by(model)))
+        .unwrap_or(PROFILES[0])
+}
+
+pub(crate) fn selected_profile(config: &Config, game: &str) -> TdoProfile {
+    profile(config, game).2
+}
+
+fn machine(
+    config: &Config,
+    folder: &Path,
+    game: &str,
+) -> Result<(TdoConfig, TdoFirmware, String), Problem> {
+    let (_, model, profile) = profile(config, game);
+    let system = Slot::System.path(config, folder, model, game);
+    let kanji = Slot::Kanji.path(config, folder, model, game);
+    let resolved = load(
+        TdoRequest::stock(model),
+        TdoPaths {
+            system: system.as_deref(),
+            kanji: kanji.as_deref(),
+        },
+    )
+    .map_err(|error| {
+        let role = match &error {
+            top_content::firmware::tdo::TdoFirmwareError::MissingRole { role, .. }
+            | top_content::firmware::tdo::TdoFirmwareError::WrongLength { role, .. }
+            | top_content::firmware::tdo::TdoFirmwareError::UnknownHash { role, .. }
+            | top_content::firmware::tdo::TdoFirmwareError::NonStockRefused { role, .. }
+            | top_content::firmware::tdo::TdoFirmwareError::RoleMismatch {
+                expected_role: role,
+                ..
+            }
+            | top_content::firmware::tdo::TdoFirmwareError::ModelMismatch { role, .. }
+            | top_content::firmware::tdo::TdoFirmwareError::Io { role, .. } => *role,
+        };
+        let slot = if role == TdoRole::System {
+            Slot::System
+        } else {
+            Slot::Kanji
+        };
+        let names = accepted_names(model, role);
+        let summary = if names.is_empty() {
+            t!("tdo-firmware-unqualified", model = model.name())
+        } else {
+            t!("tdo-firmware-required", role = slot.label(), files = names)
+        };
+        let mut problem = Problem::new(summary, format!("{error}\n{}", folder.display()));
+        problem.firmware = true;
+        problem.firmware_system = Some(System::Tdo);
+        problem
+    })?;
+    let firmware = TdoFirmware::from_stock_bytes(
+        profile,
+        resolved.firmware.system().into(),
+        resolved.firmware.kanji().map(Into::into),
+    )
+    .map_err(|error| {
+        let mut problem = Problem::new(t!("tdo-firmware-setup"), error.to_string());
+        problem.firmware = true;
+        problem.firmware_system = Some(System::Tdo);
+        problem
+    })?;
+    let mut machine = TdoConfig::stock(profile);
+    machine.multiplier = CLOCKS
+        .iter()
+        .find(|&&(id, _, _)| Some(id) == option(config, game, CLOCK))
+        .map_or(TdoClockMultiplier::X1, |&(_, _, multiplier)| multiplier);
+    Ok((machine, firmware, model.name().into()))
+}
+
+pub(super) struct Media {
+    launch: TdoLaunch,
+    ports: [u32; 2],
+    pub titles: Vec<String>,
+}
+
+impl Media {
+    /// # Errors
+    /// Returns startup, profile disk, or input configuration errors.
+    pub(super) fn spawn(
+        &self,
+        clock: impl Clock + Send + 'static,
+        save: &Path,
+        options: RuntimeOptions,
+    ) -> io::Result<GameRuntime> {
+        let launch = self.launch.clone();
+        let ports = self.ports;
+        let directory = save.parent().map(Path::to_owned);
+        Runtime::spawn_with(clock, None, options, move |_| {
+            let mut runtime = TdoRuntimeSession::open(launch, directory.as_deref())?;
+            for (port, device) in [0, 1].into_iter().zip(ports) {
+                runtime
+                    .session()
+                    .set_device(port, device)
+                    .map_err(|error| io::Error::other(format!("3DO port {port}: {error:?}")))?;
+            }
+            Ok(runtime)
+        })
+        .map(GameRuntime::new)
+    }
+
+    pub(super) fn diagnostic_media(&self) -> crate::diagnostic_log::Media {
+        crate::diagnostic_log::Media {
+            system: NAME,
+            discs: self
+                .launch
+                .disc
+                .iter()
+                .map(|disc| crate::diagnostic_log::Disc::from_toc(disc.media()))
+                .collect(),
+            is_disc_boot: true,
+            ..crate::diagnostic_log::Media::default()
+        }
+    }
+}
+
+pub(crate) fn opera_title(evidence: &top_content::DiscEvidence) -> Option<String> {
+    evidence
+        .opera
+        .volume
+        .as_ref()
+        .map(|label| label.display_name())
+        .filter(|name| !name.trim().is_empty())
+}
+
+/// Stage the chosen family with validated stock firmware and a bound disc.
+/// The importer binds the original disc media. Disc-image patching awaits
+/// a disc patch format in the games repository schema.
+///
+/// # Errors
+/// Reports the missing or incompatible firmware or invalid disc geometry.
+pub(crate) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    mounted: Option<ngcd::Choice>,
+    trace: &Trace,
+) -> Result<Staged, Refusal> {
+    let key = mounted
+        .as_ref()
+        .map_or_else(|| "tdo-empty".into(), |choice| disc_key(&choice.probe.disc));
+    let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
+    let default = folders.default_bios();
+    let folder = bios::path(config, bios::FOLDER).unwrap_or(&default);
+    let (machine, firmware, model) = self::machine(config, folder, &key).map_err(refuse)?;
+    let mut titles = Vec::new();
+    let mut detail = format!("{NAME} · {model}");
+    let disc = if let Some(choice) = mounted {
+        let title = opera_title(&choice.probe.evidence).unwrap_or_else(|| source.title());
+        let _ = write!(detail, "\n{title}");
+        titles.push(title);
+        if let Some(raw) = choice.probe.disc.data_track_raw_sha1() {
+            let _ = write!(
+                detail,
+                "\nRedump SHA-1 {:x}",
+                sha1::digest::Output::<sha1::Sha1>::from(raw)
+            );
+        }
+        Some(
+            TdoDisc::from_media(choice.probe.disc.into_parts().0)
+                .map_err(|error| refuse(Problem::new(error.to_string(), NAME)))?,
+        )
+    } else {
+        None
+    };
+    let mut hash = Sha256::new();
+    hash.update(key.as_bytes());
+    hash.update([machine.profile as u8, machine.multiplier as u8]);
+    hash.update(machine.seed.to_be_bytes());
+    hash.update(firmware.rom1_sha256());
+    if let Some(kanji) = firmware.rom2_sha256() {
+        hash.update(kanji);
+    }
+    let state_key = format!("tdo-{:x}", hash.finalize());
+    let state_dir = folders.path(DataFolder::States, config);
+    let files = GameFiles {
+        save: folders
+            .path(DataFolder::Saves, config)
+            .join(top_session::tdo_nvram_filename(machine.profile)),
+        slots: std::array::from_fn(|i| state_dir.join(format!("{state_key}.slot{}.state", i + 1))),
+        notice: None,
+    };
+    let ports = ports(config, &key);
+    Ok(Staged {
+        trace: trace.clone(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: None,
+        source: source.clone(),
+        key,
+        files,
+        board: BoardStatus {
+            short: model,
+            full: detail,
+            source: super::BoardSource::Explicit,
+            sms_profile: None,
+        },
+        svp_cartridge_boot: false,
+        // The cartridge-family enum predates native 3DO. Desktop dispatch uses Launch::Tdo.
+        family: top_content::Family::NeoGeoCd,
+        disc_targets: Vec::new(),
+        launch: Launch::Tdo(Box::new(Media {
+            launch: TdoLaunch {
+                config: machine,
+                firmware,
+                disc,
+                instance: NonZeroU64::MIN,
+            },
+            ports,
+            titles,
+        })),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn japanese_profile_names_system_rom_and_unqualified_model_has_clear_refusal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = Config::default();
+        for (model, expected) in [
+            ("fz1-japan", "panafz1j.bin"),
+            ("fz10-japan-anvil", "No compatible stock firmware"),
+        ] {
+            config.options.insert(MODEL.into(), model.into());
+            let Err(problem) = machine(&config, dir.path(), "tdo-empty") else {
+                panic!("unexpected firmware");
+            };
+            assert_eq!(problem.firmware_system, Some(System::Tdo));
+            assert!(problem.summary.contains(expected), "{}", problem.summary);
+        }
+    }
+
+    #[test]
+    fn each_device_choice_resolves_and_game_values_override_global_values() {
+        let mut config = Config::default();
+        let game = "tdo-disc-fixture";
+        config.options.insert(PORTS[0].into(), "mouse".into());
+        for (key, _, device) in DEVICES {
+            config
+                .game_options
+                .entry(game.into())
+                .or_default()
+                .insert(PORTS[1].into(), key.into());
+            assert_eq!(ports(&config, game), [2, device]);
+        }
+        assert_eq!(ports(&config, "tdo-empty"), [2, 0]);
+    }
+
+    #[test]
+    fn desktop_options_and_bindings_round_trip_in_the_config_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("topemu.toml");
+        let game = "tdo-disc-fixture";
+        let mut file = top_runtime::config::ConfigFile::open(path.clone()).unwrap();
+        file.settings
+            .options
+            .insert(MODEL.into(), "fz10-europe-anvil".into());
+        file.settings.options.insert(CLOCK.into(), "6/5".into());
+        file.settings
+            .game_options
+            .entry(game.into())
+            .or_default()
+            .insert(PORTS[0].into(), "gun".into());
+        let mut bindings = global_bindings(&file.settings);
+        top_runtime::input::clear_row(
+            &mut bindings,
+            top_runtime::input::Port::One,
+            top_runtime::input::Button::A,
+        );
+        save_bindings(&mut file.settings, Some(game), &bindings);
+        file.save().unwrap();
+
+        let reopened = top_runtime::config::ConfigFile::open(path)
+            .unwrap()
+            .settings
+            .clone();
+        assert_eq!(
+            selected_profile(&reopened, game),
+            TdoProfile::Fz10EuropeAnvil
+        );
+        assert_eq!(option(&reopened, game, CLOCK), Some("6/5"));
+        assert_eq!(ports(&reopened, game), [4, 0]);
+        assert_eq!(
+            top_runtime::input::effective(&global_bindings(&reopened), &overrides(&reopened, game)),
+            bindings
+        );
+    }
+
+    #[test]
+    fn native_desktop_launch_starts_paused_with_its_own_control_ports() {
+        let dir = tempfile::tempdir().unwrap();
+        let save = dir.path().join("tdo-fz1-usa.nvram");
+        let media = Media {
+            launch: TdoLaunch {
+                config: TdoConfig::default(),
+                firmware: TdoFirmware::synthetic(vec![0; 1_048_576].into_boxed_slice(), None)
+                    .unwrap(),
+                disc: None,
+                instance: NonZeroU64::MIN,
+            },
+            ports: [257, 513],
+            titles: Vec::new(),
+        };
+        let core = media
+            .spawn(
+                top_runtime::MonotonicClock::default(),
+                &save,
+                RuntimeOptions::default(),
+            )
+            .unwrap();
+        let status = core.runtime.status();
+        assert!(status.paused);
+        assert_eq!(status.port_one_device, Some(257));
+        assert_eq!(status.port_two_device, Some(513));
+        core.runtime.shutdown().unwrap();
+    }
+}

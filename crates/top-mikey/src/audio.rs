@@ -236,28 +236,70 @@ impl Audio {
     /// Clock all audio channels attached to prescaler selector `0..=6`.
     /// Returns `true` if Audio 3 borrowed (closing the odd ring back to Timer 1).
     pub fn clock_prescaler(&mut self, selector: u8) -> bool {
+        self.clock_prescaler_tracked(selector).0
+    }
+
+    pub(crate) fn clock_prescaler_tracked(&mut self, selector: u8) -> (bool, bool) {
         let mut audio3_borrow = false;
+        let mut any_borrow = false;
         for channel in 0..4 {
-            if self.channels[channel].control & SELECTOR == selector {
-                audio3_borrow |= self.clock_channel(channel, false);
+            if self.channels[channel].control & SELECTOR == selector
+                && self.channels[channel].clock(false)
+            {
+                any_borrow = true;
+                if channel < 3 {
+                    self.link_channel(channel + 1);
+                } else {
+                    audio3_borrow = true;
+                }
             }
         }
-        audio3_borrow
+        (audio3_borrow, any_borrow)
     }
 
     /// Service arbitration slot `8 + channel` (`channel` in `0..4`).
     /// Returns `true` if Audio 3 borrowed (closing the odd ring back to Timer 1).
     pub fn service_slot(&mut self, channel: usize) -> bool {
+        self.service_slot_tracked(channel).0
+    }
+
+    pub(crate) fn service_slot_tracked(&mut self, channel: usize) -> (bool, bool) {
         let ch = &mut self.channels[channel];
         ch.status &= !(IN | OUT);
         ch.clear_done();
-        if ch.linked != 0 {
+        let clock = ch.linked != 0 && {
             ch.linked -= 1;
-            if ch.control & SELECTOR == SELECTOR {
-                return self.clock_channel(channel, false);
+            ch.control & SELECTOR == SELECTOR
+        };
+        if clock && self.channels[channel].clock(false) {
+            if channel < 3 {
+                self.link_channel(channel + 1);
+                return (false, true);
+            }
+            return (true, true);
+        }
+        (false, false)
+    }
+
+    /// Bitmask of `phase & 15` positions where any audio channel needs tap or slot service.
+    #[must_use]
+    pub fn active_slot_mask(&self) -> u16 {
+        let mut mask = 0u16;
+        for (c, ch) in self.channels.iter().enumerate() {
+            let needs_done = ch.control & RESET_DONE != 0 && ch.status & DONE != 0;
+            let sel = ch.control & SELECTOR;
+            if (ch.control & COUNT != 0 || needs_done) && sel < SELECTOR {
+                mask |= if matches!(sel, 0 | 1 | 6) {
+                    1 << 1
+                } else {
+                    1 << 8
+                };
+            }
+            if ch.linked != 0 || ch.status & (IN | OUT) != 0 || needs_done {
+                mask |= 1u16 << (8 + c);
             }
         }
-        false
+        mask
     }
 
     fn compute_muted(&self, timer7_period: Option<u32>) -> u8 {

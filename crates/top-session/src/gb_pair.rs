@@ -4,14 +4,20 @@
 use alloc::{boxed::Box, collections::BTreeSet, string::String, vec, vec::Vec};
 use core::{fmt::Write as _, num::NonZeroU64};
 use top_core::{
-    Play, RunOutcome as CoreOutcome, Slot, System,
+    Play, RunOutcome as CoreOutcome, Slot,
     av::{self, PixelCode},
     gb::{
-        Gb, GbInput, GbProfile, gb_buttons,
+        GbInput, gb_buttons,
         pair::{
-            GbPair, GbPairIdentity, GbPairMachine, GbPairOutput, GbSeat, LcdState,
-            PAIR_DELIVERY_TICKS, PrintedPage,
+            GbPairIdentity, GbPairMachine, GbPairOutput, LcdState, PAIR_DELIVERY_TICKS, PrintedPage,
         },
+    },
+};
+pub use top_core::{
+    System,
+    gb::{
+        Gb, GbConfig, GbProfile,
+        pair::{GbPair, GbPairOptions, GbSeat, IrRoute, SerialTopology},
     },
 };
 use top_host_api::{
@@ -506,13 +512,13 @@ fn panel_digest(system: &System<GbPair>, seat: GbSeat) -> u64 {
 fn lcd_rgb(code: u32, state: LcdState, profile: GbProfile) -> u32 {
     if state == LcdState::Blanked || code & PixelCode::SOURCE_BLANK != 0 {
         return if profile.is_monochrome() {
-            0xf3f1df
+            0x00f3_f1df
         } else {
-            0xffffff
+            0x00ff_ffff
         };
     }
     if code & (1 << 16) == 0 {
-        return [0xe8edcd, 0xa8b676, 0x596c49, 0x222d25][(code & 3) as usize];
+        return [0x00e8_edcd, 0x00a8_b676, 0x0059_6c49, 0x0022_2d25][(code & 3) as usize];
     }
     let expand = |shift| {
         let channel = (code >> shift) & 31;

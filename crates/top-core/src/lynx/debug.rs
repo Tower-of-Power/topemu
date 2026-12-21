@@ -4,7 +4,7 @@
 //!
 //! Every inspection helper in this module takes `&self` on [`System<Lynx>`] and
 //! never mutates DRAM, `MAPCTL`, the `74HC4040` cartridge ripple counter, the
-//! 100-poll Microwire EEPROM busy counter, the ComLynx UART RX queue (`SERDAT`),
+//! 100-poll Microwire EEPROM busy counter, the `ComLynx` UART RX queue (`SERDAT`),
 //! Mikey timer/prescaler/IRQ latches, or Suzy's `UNSAFE` hazard flag.
 
 use top_6502::Registers;
@@ -17,13 +17,13 @@ use crate::System;
 
 /// `Apply` resource ID: Mikey LCD DMA burst or standalone DRAM refresh in Phase 5.
 pub const LYNX_APPLY_LCD_DMA: u16 = 0x4c01;
-/// `Apply` resource ID: VBlank line 0 field edge in Phase 3.
+/// `Apply` resource ID: `VBlank` line 0 field edge in Phase 3.
 pub const LYNX_APPLY_FIELD_EDGE: u16 = 0x4c02;
 /// `Apply` resource ID: Suzy sprite run completion in Phase 7.
 pub const LYNX_APPLY_SUZY_DONE: u16 = 0x4c03;
 /// `Apply` resource ID: Mikey IRQ waking a sleeping CPU in Phase 6.
 pub const LYNX_APPLY_IRQ_WAKE: u16 = 0x4c04;
-/// `Apply` resource ID: ComLynx UART Timer 4 borrow tick in Phase 4.
+/// `Apply` resource ID: `ComLynx` UART Timer 4 borrow tick in Phase 4.
 pub const LYNX_APPLY_UART_TICK: u16 = 0x4c05;
 /// `Apply` resource ID: Mikey audio stem transition after tick integration.
 pub const LYNX_APPLY_AUDIO_STEMS: u16 = 0x4c06;
@@ -35,7 +35,7 @@ pub const LYNX_APPLY_MIKEY_TIMER: u16 = 0x4c21;
 pub const LYNX_APPLY_PALETTE_WRITE: u16 = 0x4c22;
 /// `Apply` resource ID: Lynx event viewer bus-ownership, line-start, and sleep transitions (`#424`).
 pub const LYNX_APPLY_EVENT_BUS: u16 = 0x4c24;
-/// `Apply` resource ID: Lynx event viewer per-timer and ComLynx UART IRQ latches (`#424`).
+/// `Apply` resource ID: Lynx event viewer per-timer and `ComLynx` UART IRQ latches (`#424`).
 pub const LYNX_APPLY_EVENT_IRQ: u16 = 0x4c25;
 
 /// Apply resource and record tags for passive Lynx event viewer & frame budget capture (`#424`).
@@ -303,7 +303,7 @@ impl System<Lynx> {
         self.machine.sys.bus.audio.debug_view()
     }
 
-    /// Side-effect-free ComLynx UART snapshot (never pops `SERDAT`).
+    /// Side-effect-free `ComLynx` UART snapshot (never pops `SERDAT`).
     #[must_use]
     pub fn lynx_uart_debug(&self) -> UartDebugView {
         self.machine.sys.bus.mikey.uart_debug_view()
@@ -357,6 +357,13 @@ impl System<Lynx> {
     #[must_use]
     pub fn lynx_cart_rom_bytes(&self) -> &[u8] {
         self.machine.sys.bus.cart.payload()
+    }
+
+    /// BLL load address and immutable program bytes, before guest DRAM writes.
+    #[must_use]
+    pub fn lynx_bll_program(&self) -> Option<(u16, &[u8])> {
+        let program = self.machine.sys.bus.bll.as_ref()?;
+        Some((program.load_addr, &program.payload))
     }
 
     /// Byte offsets into [`Self::lynx_cart_rom_bytes`] for each cartridge bank
@@ -488,7 +495,7 @@ mod tests {
             bus.mikey.write(0x8a, 0x10, false); // IODIR.4 = output
         }
         clock_eeprom_bits(&mut system, 0b100_110000, 9);
-        clock_eeprom_bits(&mut system, 0b101_000000_1010010100111100, 25);
+        clock_eeprom_bits(&mut system, 0b1_0100_0000_1010_0101_0011_1100, 25);
         {
             let bus = &mut system.machine.sys.bus;
             // Release CS so EEPROM enters busy state, then switch IODIR.4 to input (poll mode).

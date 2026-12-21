@@ -38,7 +38,10 @@ pub enum System {
     GameBoy,
     GameBoyColor,
     Lynx,
+    Nes,
+    Fds,
     Snes,
+    Tdo,
 }
 
 pub struct SystemInfo {
@@ -66,12 +69,15 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 20] = [
+    pub const ROWS: [Self; 23] = [
         Self::All,
+        Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
+        Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,
+        Self::Nes,
         Self::Snes,
         Self::S32x,
         Self::X32Cd,
@@ -90,10 +96,18 @@ impl System {
     ];
 
     #[must_use]
+    #[allow(clippy::too_many_lines)] // One metadata row per library system.
     pub const fn info(self) -> SystemInfo {
         let [md, mcd, s32x, sms, gg, sg] = DARK.system;
         match self {
             Self::All => info("all", "All Games", "All Games", DARK.text, ""),
+            Self::Tdo => info(
+                "3do.tdo",
+                "3DO",
+                "3DO",
+                Color32::from_rgb(221, 175, 85),
+                "3DO",
+            ),
             Self::Atari2600 => info(
                 "atari.2600",
                 "Atari - 2600",
@@ -121,6 +135,20 @@ impl System {
                 "Game Boy Color",
                 Color32::from_rgb(142, 126, 212),
                 "GBC",
+            ),
+            Self::Nes => info(
+                "nintendo.nes",
+                "Nintendo - NES / Famicom",
+                "NES / Famicom",
+                Color32::from_rgb(188, 102, 102),
+                "NES",
+            ),
+            Self::Fds => info(
+                "nintendo.fds",
+                "Nintendo - Famicom Disk System",
+                "Famicom Disk System",
+                Color32::from_rgb(196, 134, 82),
+                "FDS",
             ),
             Self::Snes => info(
                 "nintendo.snes",
@@ -194,11 +222,14 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 18] = [
+    pub const CATALOG: [Self; 21] = [
+        Self::Tdo,
         Self::Atari2600,
         Self::Lynx,
+        Self::Fds,
         Self::GameBoy,
         Self::GameBoyColor,
+        Self::Nes,
         Self::Snes,
         Self::S32x,
         Self::X32Cd,

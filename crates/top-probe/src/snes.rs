@@ -108,6 +108,19 @@ pub fn decode_cx4(system: &System<Snes>, pc: u32) -> Option<Decoded> {
     })
 }
 
+/// Decode one ST018 `ARMv3` instruction at an aligned logical byte address.
+#[must_use]
+pub fn decode_st018(system: &System<Snes>, pc: u32) -> Option<Decoded> {
+    let instruction = system.snes_st018_disassemble(pc)?;
+    Some(Decoded {
+        pc,
+        next: pc.wrapping_add(4),
+        bytes: instruction.opcode.to_le_bytes().to_vec(),
+        text: instruction.to_string(),
+        target: instruction.branch_target(),
+    })
+}
+
 /// Match an execute-range breakpoint against a 24-bit S-CPU or 16-bit SPC700 PC.
 #[must_use]
 pub fn matches_execute(pc: u32, range: &RangeInclusive<u64>) -> bool {
@@ -147,10 +160,10 @@ pub fn matches_spc_access(
     write: bool,
     value: Option<u64>,
 ) -> bool {
-    let (addr, data) = match (write, role, cycle) {
-        (true, SpcCycleRole::DataWrite, SpcCycle::Write(addr, data))
-        | (false, SpcCycleRole::DataRead, SpcCycle::Read(addr, data)) => (addr, data),
-        _ => return false,
+    let ((true, SpcCycleRole::DataWrite, SpcCycle::Write(addr, data))
+    | (false, SpcCycleRole::DataRead, SpcCycle::Read(addr, data))) = (write, role, cycle)
+    else {
+        return false;
     };
     range.contains(&u64::from(addr)) && value.is_none_or(|expected| expected == u64::from(data))
 }
@@ -162,6 +175,14 @@ pub struct BusObserver<'debugger, 'strobe> {
 }
 
 impl DebugObserver for BusObserver<'_, '_> {
+    fn wants_raster_events(&self) -> bool {
+        self.debugger.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
+        self.debugger.raster_event(event);
+    }
+
     fn edge(&mut self, edge: Time) {
         self.debugger.edge(edge);
     }
@@ -189,6 +210,22 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
         self.debugger.apu_sample(at, stems);
+    }
+
+    fn audio_voice_mask(&self) -> u8 {
+        self.debugger.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.debugger.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.debugger.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
+        self.debugger.spc_capture(snapshot);
     }
 
     fn pcm(&mut self, sample: SnesSample) {
@@ -293,6 +330,14 @@ impl DebugObserver for BusObserver<'_, '_> {
 
     fn nec_retired(&mut self, at: Time, pc: u16, regs: NecRegisters) -> bool {
         self.debugger.nec_retired(at, pc, regs)
+    }
+
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.debugger.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &top_core::snes::St018Registers) -> bool {
+        self.debugger.st018_retired(at, pc, regs)
     }
 
     fn cx4_execute(&self, pc: u32) -> bool {

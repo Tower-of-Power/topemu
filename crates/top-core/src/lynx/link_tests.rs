@@ -465,7 +465,10 @@ fn link_with_seats(count: usize, anchor: LynxSeat) -> System<LynxLink> {
     let boards = LynxSeat::ALL[..count].iter().map(|&seat| {
         let mut board = boot(super::super::LynxModel::LynxII, 410, &code, &cart);
         let mut mikey = Mikey::power_on(true, 0);
-        frame_timers(&mut mikey, if seat == anchor { 126 } else { 189 });
+        let backup = if seat == anchor { 126 } else { 189 };
+        frame_timers(&mut mikey, backup);
+        mikey.write(2, backup, false);
+        mikey.write(10, 104, false);
         turbo(&mut mikey, EVEN_OPEN);
         if matches!(seat, LynxSeat::A | LynxSeat::H) {
             mikey.write(0x8d, if seat == A { 0xaa } else { 0xcc }, false);
@@ -481,7 +484,7 @@ fn eight_seats_reverse_order_and_mid_byte_restore() {
     let make = || link_with_seats(8, LynxSeat::F);
     let mut straight = make();
     let mut split = make();
-    let target = straight.next_frame_cut().edge;
+    let target = straight.next_frame_cut().edge + 1;
     let (mut whole, mut restored) = (Output::default(), Output::default());
     advance::<false>(&mut straight, target, &mut whole);
     advance::<true>(&mut split, 80, &mut restored);

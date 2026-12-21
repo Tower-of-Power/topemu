@@ -37,7 +37,7 @@ fn instructions_per_second() {
                 }
                 *cell
             };
-            cpu.complete_cycle(CycleCompletion { data, lines });
+            let _ = cpu.complete_cycle(CycleCompletion { data, lines });
             if cpu.at_instruction_boundary() {
                 break;
             }

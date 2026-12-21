@@ -16,8 +16,8 @@ use top_core::{
     av::VideoStandard,
     profile::{Callbacks, Hooks, Stage},
     tdo::{
-        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoClockMultiplier, TdoConfig, TdoDisc, TdoFirmware,
-        TdoFirmwareClass, TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
+        DRAM_LEN, NVRAM_LEN, PBUS_SLOTS, Tdo, TdoConfig, TdoDisc, TdoFirmware, TdoFirmwareClass,
+        TdoFrameDisposition, TdoMachine, TdoProfile, VRAM_LEN,
     },
 };
 use top_host_api::{
@@ -32,9 +32,11 @@ use crate::{
     FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, state::positional_error,
 };
 
+mod cheats;
 mod input;
 mod movie;
 mod nvram;
+mod options;
 mod presentation;
 mod state;
 #[cfg(test)]
@@ -43,6 +45,13 @@ mod tests;
 pub use input::{TdoInput, TdoMovieEntry};
 pub use movie::TdoMovie;
 pub use nvram::{TdoLaunchError, TdoNvramProfiles, TdoNvramStatus, tdo_nvram_filename};
+pub use options::{
+    ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoReplayIdentity, tdo_arm_clock_option, tdo_cd_speed_option,
+    tdo_cel_speed_option, tdo_option_schema,
+};
 pub use presentation::{TDO_RGB_REVISION, TdoPresentation};
 pub use state::TdoCheckpoint;
 
@@ -76,6 +85,7 @@ pub struct TdoSession {
     predicted: Option<TdoPresentation>,
     predictor: Option<Predictor>,
     run_ahead: Option<NonZeroU8>,
+    cheats: top_cheats::Patches,
     digests: Option<FrameDigests>,
     cadence: Option<(u64, bool)>,
     states: state::Tools,
@@ -87,6 +97,10 @@ pub struct TdoSession {
     playback: Option<Playback>,
     private: bool,
     gate: IntegrityGate,
+    settings: ResolvedTdoSettings,
+    replay_identity: TdoReplayIdentity,
+    option_categories: Vec<OptionCategory>,
+    option_defs: Vec<OptionDef>,
     nvram: Nvram,
     profiling: Option<Callbacks>,
 }
@@ -113,6 +127,9 @@ impl TdoSession {
             return Err(TdoLaunchError::Nvram(StateError::Invalid));
         }
         let system = nvram::power_on(config, firmware.clone(), disc.clone(), instance, &profiles)?;
+        let settings = ResolvedTdoSettings::from_config(config, firmware.class());
+        let (option_categories, option_defs) = settings.option_schema();
+        let replay_identity = TdoReplayIdentity::from_parts(&system, &firmware, disc.as_ref());
         Ok(Self {
             capture: Capture::new(system.tdo_field(), system.tdo_audio().output_index),
             states: state::Tools::new(&system),
@@ -136,6 +153,7 @@ impl TdoSession {
             predicted: None,
             predictor: None,
             run_ahead: None,
+            cheats: top_cheats::Patches::new(),
             digests: None,
             cadence: None,
             slots: BTreeMap::new(),
@@ -146,20 +164,34 @@ impl TdoSession {
             playback: None,
             private: false,
             gate: IntegrityGate::default(),
+            settings,
+            replay_identity,
+            option_categories,
+            option_defs,
             profiling: None,
         })
     }
 
-    pub(super) fn install_reboot(&mut self, system: System<Tdo>, instance: NonZeroU64) {
+    pub(super) fn install_reboot(&mut self, mut system: System<Tdo>, instance: NonZeroU64) {
+        // Power cycling the console leaves the control-port chain attached.
+        for (slot, attached) in (0u8..).zip(self.attached) {
+            let device = self.requested_port(self.cut(), slot).unwrap_or(attached);
+            let _ = system.tdo_set_controller(slot, device.neutral());
+            if let Some(port) = self.attached.get_mut(usize::from(slot)) {
+                *port = device;
+            }
+        }
         self.system = system;
         self.instance = instance;
+        self.replay_identity =
+            TdoReplayIdentity::from_parts(&self.system, &self.firmware, self.disc.as_ref());
         self.states = state::Tools::new(&self.system);
         self.slots.clear();
         self.pending.clear();
         self.history.clear();
-        self.attached = initial_ports();
         self.predictor = None;
         self.gate = IntegrityGate::default();
+        self.taint_for_cheats();
         self.clear_output();
     }
 
@@ -189,6 +221,18 @@ impl TdoSession {
     #[must_use]
     pub const fn machine_identity(&self) -> ([u8; 16], u32, u64) {
         self.system.tdo_state_identity()
+    }
+
+    /// Immutable cold-boot settings resolved for this session (ADR-0026).
+    #[must_use]
+    pub const fn resolved_settings(&self) -> &ResolvedTdoSettings {
+        &self.settings
+    }
+
+    /// Immutable movie, replay, and netplay identity binding all resolved options.
+    #[must_use]
+    pub const fn replay_identity(&self) -> &TdoReplayIdentity {
+        &self.replay_identity
     }
 
     #[must_use]
@@ -258,17 +302,12 @@ impl TdoSession {
     /// Start a stock integrity claim at an eligible cold boot.
     ///
     /// # Errors
-    /// Refuses machine-altering policies, a private timeline or a non-cold cut.
+    /// Refuses machine-altering policies (with a distinct per-option reason for
+    /// Fast CD, ARM overclock, Fast CEL, and `PatchedNoRsa`), non-stock firmware,
+    /// a private timeline, or a non-cold cut.
     pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
-        if self.firmware.class() != TdoFirmwareClass::Stock {
-            return Err(DebugError::IntegrityOption(
-                "3DO stock claims require stock firmware.",
-            ));
-        }
-        if self.system.tdo_config().multiplier != TdoClockMultiplier::X1 {
-            return Err(DebugError::IntegrityOption(
-                "3DO stock claims require the stock ARM clock.",
-            ));
+        if let Some(reason) = self.settings.claim_refusal_reason(claim) {
+            return Err(DebugError::IntegrityOption(reason));
         }
         if self.run_ahead.is_some()
             || self.recording.is_some()
@@ -276,9 +315,7 @@ impl TdoSession {
             || self.private
             || self.nvram_status() != TdoNvramStatus::Attached
         {
-            return Err(DebugError::IntegrityOption(
-                "3DO stock claims require a live timeline without prediction or movies.",
-            ));
+            return Err(DebugError::IntegrityOption(TDO_RUN_AHEAD_CLAIM_REFUSAL));
         }
         self.gate.check_entry(self.cut().edge)?;
         let profile = self.system.tdo_config().profile;
@@ -312,10 +349,12 @@ impl TdoSession {
 
     fn open_capture(&mut self) {
         if !self.capture_open {
-            self.capture.reset(
-                self.system.tdo_field(),
-                self.system.tdo_audio().output_index,
-            );
+            let field = self.system.tdo_field();
+            if field.start_cut().is_none() {
+                self.apply_field_cheats();
+            }
+            self.capture
+                .reset(field, self.system.tdo_audio().output_index);
             self.capture_open = true;
         }
     }
@@ -548,6 +587,15 @@ impl CoreSession for TdoSession {
                 Err(EventError::Unsupported)
             };
         }
+        // A host can poll both pad seats even when a pointer or no device is attached.
+        if let HostEventKind::Pad { port, .. } = event.kind {
+            if matches!(
+                self.requested_port(at, port_slot(port)?),
+                Some(Port::None | Port::Mouse | Port::Gun)
+            ) {
+                return Ok(());
+            }
+        }
         let input = self.host_input(at, event.kind)?;
         self.submit_input(at, input)
     }
@@ -656,32 +704,43 @@ impl CoreSession for TdoSession {
 
     fn integrity(&self) -> IntegrityReport {
         let mut report = IntegrityReport::default();
-        for (active, key, class) in [
-            (
-                self.system.tdo_config().multiplier != TdoClockMultiplier::X1,
-                "tdo_arm_overclock",
-                EnhancementClass::MachineAltering,
-            ),
-            (
-                self.firmware.class() == TdoFirmwareClass::PatchedNoRsa,
-                "tdo_patched_no_rsa",
-                EnhancementClass::MachineAltering,
-            ),
-            (
-                self.firmware.class() == TdoFirmwareClass::OpenFirmware,
-                "tdo_open_firmware",
-                EnhancementClass::Configuration,
-            ),
-            (
-                self.run_ahead.is_some(),
-                "tdo_run_ahead",
-                EnhancementClass::MachineAltering,
-            ),
-        ] {
-            if active {
-                report.options.push((key.into(), "enabled".into()));
-                report.enhancements.push(class);
+        report
+            .options
+            .push((TDO_CD_SPEED_KEY.into(), self.settings.cd_speed.key().into()));
+        report.options.push((
+            TDO_ARM_CLOCK_KEY.into(),
+            self.settings.multiplier.key().into(),
+        ));
+        report.options.push((
+            TDO_CEL_SPEED_KEY.into(),
+            self.settings.cel_speed.key().into(),
+        ));
+        let mut machine_altering = self.settings.cd_speed.is_enhanced()
+            || self.settings.multiplier.is_overclock()
+            || self.settings.cel_speed.is_fast()
+            || self.run_ahead.is_some();
+        match self.firmware.class() {
+            TdoFirmwareClass::Stock => {}
+            TdoFirmwareClass::PatchedNoRsa => {
+                report
+                    .options
+                    .push(("tdo_patched_no_rsa".into(), "enabled".into()));
+                machine_altering = true;
             }
+            TdoFirmwareClass::OpenFirmware => {
+                report
+                    .options
+                    .push(("tdo_open_firmware".into(), "enabled".into()));
+                report.enhancements.push(EnhancementClass::Configuration);
+            }
+        }
+        if self.run_ahead.is_some() {
+            report
+                .options
+                .push(("tdo_run_ahead".into(), "enabled".into()));
+        }
+        if machine_altering {
+            report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report
     }
@@ -767,15 +826,15 @@ impl MediaControl for TdoSession {
 
 impl OptionSet for TdoSession {
     fn categories(&self) -> &[OptionCategory] {
-        &[]
+        &self.option_categories
     }
 
     fn schema(&self) -> &[OptionDef] {
-        &[]
+        &self.option_defs
     }
 
-    fn value(&self, _: &str) -> Option<&str> {
-        None
+    fn value(&self, key: &str) -> Option<&str> {
+        self.settings.value(key)
     }
 }
 

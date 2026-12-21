@@ -309,10 +309,7 @@ impl TdoBus {
         let asic = config.profile.asic();
         let mut nvram = MemBlock::new(NVRAM_ID, MemClass::Durable, NVRAM_LEN);
         format_empty(&mut nvram);
-        let drive = match disc {
-            Some(mounted) => MeiDrive::power_on_with_disc(mounted),
-            None => MeiDrive::power_on(),
-        };
+        let drive = MeiDrive::power_on_with_speed(disc, config.cd_speed);
         let mut bus = Self {
             board: TdoBoardState::power_on(),
             dram: MemBlock::new(DRAM_ID, MemClass::Volatile, DRAM_LEN),
@@ -320,7 +317,10 @@ impl TdoBus {
             nvram,
             drive_buf: MemBlock::new(DRIVE_BUF_ID, MemClass::Volatile, DRIVE_BUF_LEN),
             sam: MemBlock::new(SAM_ID, MemClass::Volatile, SAM_MEM_LEN),
-            madam: Madam::power_on(asic.madam_revision()),
+            madam: Madam::power_on_with_cel_timing(
+                asic.madam_revision(),
+                config.cel_speed.madam_policy(),
+            ),
             clio: Clio::power_on(asic.clio_revision(), config.profile.clio_standard()),
             dspp: Dspp::power_on(),
             xbus: XbusFabric::power_on(),
@@ -997,7 +997,7 @@ impl TdoBus {
                 (status, Some(outcome))
             }
             0x0330_0000..=0x0330_07FF => (
-                self.write_madam(aligned & 0x07FC, size, data, privileged),
+                self.write_madam(aligned & 0x07FC, size, data, privileged, effect_tick),
                 None,
             ),
             0x0340_0000..=0x0340_3FFF => (
@@ -1092,7 +1092,14 @@ impl TdoBus {
         }
     }
 
-    fn write_madam(&mut self, offset: u32, size: Size, data: u32, privileged: bool) -> CycleStatus {
+    fn write_madam(
+        &mut self,
+        offset: u32,
+        size: Size,
+        data: u32,
+        privileged: bool,
+        effect_tick: u64,
+    ) -> CycleStatus {
         if !privileged {
             self.madam.record_abort(abort::USER_MMIO);
             return CycleStatus::BusError;
@@ -1101,7 +1108,12 @@ impl TdoBus {
             self.madam.record_abort(abort::BITE);
             return CycleStatus::BusError;
         }
-        self.madam.write_word(offset, data);
+        if offset == 0x07FC {
+            self.madam
+                .trigger_matrix_at(data, effect_tick, self.bus_period);
+        } else {
+            self.madam.write_word(offset, data);
+        }
         if !self.madam.state().pbus_requested() {
             self.pbus.close_frame();
         }

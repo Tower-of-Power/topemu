@@ -39,7 +39,7 @@ use top_bus::{
 use top_gb_apu::{Apu, BusContext, Variant};
 use top_sm83::{Completion, Dormant, Effect, Inputs, Kind, Proposal, Registers, Sm83, Timing};
 use top_state::{
-    MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Synced, file::PowerOn,
+    MachineIdentity, MemBlock, MemClass, MemId, Slot, StateError, Stateful, Synced, file::PowerOn,
 };
 use top_time::{DomainId, GbTimebase, Time};
 
@@ -49,6 +49,11 @@ use crate::{
     exec::{DebugHistory, Hit, Pass, RunMark, flatten, site_order, take_ties},
 };
 
+pub use barcode::{
+    BARCODE_BIT_PERIOD_TICKS, BARCODE_DIGITS, BARCODE_EVENT_SLOTS, BARCODE_FRAME_BYTES,
+    BARCODE_STATE_LEN, BarcodeBoy, BarcodeBoyState, BarcodePhase, BarcodeSwipeEvent,
+    gs1_check_digit, valid_barcode_digits, valid_gs1_check_digit,
+};
 pub use board::{
     ArbitrationStrobe, Bus, BusOwner, CpuAccessDecision, GbBoardState, GbCutReason, GbDmaState,
     GbFrameBoundary, GbHostEvent, GbHostInputKind, GbProfile, GbVramDmaState, HOST_EVENT_SLOTS,
@@ -60,13 +65,14 @@ pub use boot::{
     MONO_BOOT_LEN, OFFICIAL_CATALOG, OfficialBootEntry, handover_state, resolve_official,
 };
 pub use cart::{
-    CartError, CartFeatures, CartInspect, DurableExtra, DurableImport, DurableSnapshot, GbCart,
-    GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot, SramImport,
-    UnsupportedMapper,
+    CartError, CartFeatures, CartInspect, CartSonarInspect, DurableExtra, DurableImport,
+    DurableSnapshot, GbCart, GbCartConfig, GbCartScalars, GbMapperKind, MapperKind, RtcSnapshot,
+    SramImport, UnsupportedMapper,
     camera::{
         CameraRegs, FRAME_HEIGHT as GB_CAMERA_HEIGHT, FRAME_PIXELS as GB_CAMERA_PIXELS,
         FRAME_WIDTH as GB_CAMERA_WIDTH,
     },
+    sonar::{SONAR_EVENT_SLOTS, SONAR_MAX_PROFILE_BYTES, SonarProfileEvent, SonarRegs},
 };
 pub use debug::{
     GbAccessKind, GbArmedStep, GbBankedAddress, GbBeam, GbCollectorFlags, GbDebugOutcome,
@@ -121,6 +127,9 @@ pub struct GbConfig {
 }
 
 impl GbConfig {
+    /// Default deterministic cold-boot power-on seed (ADR-0025 §6).
+    pub const DEFAULT_SEED: u64 = PowerOn::DEFAULT_SEED_VALUE;
+
     /// Default DMG-B configuration using deterministic handover.
     #[must_use]
     pub const fn dmg_handover() -> Self {
@@ -336,6 +345,7 @@ pub struct Machine {
     pub(super) timer: GbTimerState,
     pub(super) joypad: GbJoypadState,
     pub(super) serial: GbSerialState,
+    pub(super) barcode: BarcodeBoy,
     pub(super) dma: GbDmaState,
     pub(super) cart: GbCart,
     cheats: top_cheats::Patches,
@@ -402,11 +412,26 @@ impl System<Gb> {
         save_ram: Option<&[u8]>,
         instance: NonZeroU64,
     ) -> Result<Self, GbPowerOnError> {
-        let boot = Self::gb_boot(config.profile, config.boot)?;
         if profile.rom_bytes != rom.len() {
             return Err(GbPowerOnError::Cart(CartError::InvalidGeometry));
         }
-        let cart = GbCart::with_config(profile.into(), rom, save_ram, CART_RAM_ID)
+        Self::gb_power_on_with_cart_config(config, profile.into(), rom, save_ram, instance)
+    }
+
+    /// Power on with an explicit [`GbCartConfig`] and immutable ROM bytes.
+    ///
+    /// # Errors
+    /// Rejects unsupported profiles, invalid boot ROMs, invalid cartridge geometry,
+    /// save-RAM mismatches, and invalid state layouts.
+    pub fn gb_power_on_with_cart_config(
+        config: GbConfig,
+        cart_config: GbCartConfig,
+        rom: Box<[u8]>,
+        save_ram: Option<&[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let boot = Self::gb_boot(config.profile, config.boot)?;
+        let cart = GbCart::with_config(cart_config, rom, save_ram, CART_RAM_ID)
             .map_err(GbPowerOnError::Cart)?;
         Self::gb_mount(config.profile, config.seed, boot, cart, instance)
     }
@@ -566,6 +591,128 @@ impl System<Gb> {
     /// atomically at the next `CAPTURE` `0 -> 1` edge.
     pub fn gb_set_camera_frame(&mut self, frame: &[u8; cart::camera::FRAME_PIXELS]) {
         self.machine.sys.cart.set_camera_frame(frame);
+    }
+
+    /// Attach and power on the standalone Barcode Boy serial endpoint on seat 0.
+    ///
+    /// # Errors
+    /// Rejects a provisional machine cut.
+    pub fn gb_attach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine.sys.barcode.attach(0);
+        self.machine.sys.serial.incoming_line = self.machine.sys.barcode.incoming_line();
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Unplug the standalone Barcode Boy serial endpoint, cancelling any active
+    /// send and releasing the serial input line back to idle high.
+    ///
+    /// # Errors
+    /// Rejects a provisional machine cut.
+    pub fn gb_detach_barcode_boy(&mut self) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine.sys.barcode.detach();
+        self.machine.sys.serial.incoming_line = true;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Inspect the standalone Barcode Boy serial peripheral endpoint.
+    #[must_use]
+    pub const fn gb_barcode_boy(&self) -> &BarcodeBoy {
+        &self.machine.sys.barcode
+    }
+
+    /// Whether the standalone Barcode Boy serial peripheral is currently attached.
+    #[must_use]
+    pub const fn gb_barcode_boy_attached(&self) -> bool {
+        self.machine.sys.barcode.is_attached()
+    }
+
+    /// Copy the deterministic `GBBC` v1 Barcode Boy peripheral state at the current cut.
+    #[must_use]
+    pub const fn gb_barcode_boy_state(&self) -> BarcodeBoyState {
+        self.machine.sys.barcode.state()
+    }
+
+    /// Validate and atomically restore `GBBC` v1 Barcode Boy peripheral state at
+    /// the current canonical cut.
+    ///
+    /// # Errors
+    /// Rejects provisional cuts or invalid/past peripheral state without mutating state.
+    pub fn gb_restore_barcode_boy(&mut self, state: &BarcodeBoyState) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        BarcodeBoy::validate_cut(state, &(), self.cut())?;
+        self.machine.sys.barcode.load_scalars(state);
+        if state.attached {
+            self.machine.sys.serial.incoming_line = state.driven_level;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Encode the standalone `GBBC` v1 Barcode Boy state record (`BARCODE_STATE_LEN` bytes).
+    ///
+    /// # Errors
+    /// Rejects provisional cuts or short output buffers.
+    pub fn gb_encode_barcode_boy(&self, out: &mut [u8]) -> Result<usize, StateError> {
+        self.machine.canonical()?;
+        self.machine.sys.barcode.encode_bytes(out)
+    }
+
+    /// Decode, validate against the current cut, and atomically restore a `GBBC` v1
+    /// Barcode Boy state record.
+    ///
+    /// # Errors
+    /// Rejects provisional cuts and malformed or inconsistent state records.
+    pub fn gb_decode_barcode_boy(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        self.machine.canonical()?;
+        let state = BarcodeBoy::decode_bytes(bytes)?;
+        self.gb_restore_barcode_boy(&state)
+    }
+
+    /// Enqueue a timestamped 13-digit ASCII Barcode Boy swipe event on `DomainId::Gb`.
+    ///
+    /// # Errors
+    /// Atomically rejects foreign domains, terminal horizon timestamps, past timestamps,
+    /// provisional cuts, detached/wrong-seat topologies, invalid payloads, and full queues.
+    pub fn gb_submit_barcode_swipe(
+        &mut self,
+        at: Time,
+        seat: u8,
+        digits: &[u8],
+    ) -> Result<(), SubmitError> {
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine
+            .sys
+            .barcode
+            .submit_swipe(at, self.cut(), seat, digits)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
+    }
+
+    /// Enqueue a timestamped `0..=256`-byte Pocket Sonar water-column profile on `DomainId::Gb`.
+    ///
+    /// # Errors
+    /// Atomically rejects non-sonar cartridges, wrong seat, foreign/terminal/past timestamps,
+    /// provisional cuts, lengths above 256 bytes, and full queues.
+    pub fn gb_submit_sonar_profile(
+        &mut self,
+        at: Time,
+        seat: u8,
+        samples: &[u8],
+    ) -> Result<(), SubmitError> {
+        if seat != 0 {
+            return Err(SubmitError::Invalid);
+        }
+        self.machine.canonical().map_err(|_| SubmitError::Invalid)?;
+        self.machine
+            .sys
+            .cart
+            .submit_sonar_profile(at, self.cut(), samples)?;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(())
     }
 
     /// Seed mapper-specific persistent storage at the initial machine cut.
@@ -859,6 +1006,7 @@ impl System<Gb> {
             }
         }
 
+        let saved_barcode = self.machine.sys.barcode;
         let table = Gb::table(exec.table);
         let entry = RunMark::take(exec);
         let mut run = Execution::new_reference(exec, horizon, table);
@@ -884,6 +1032,7 @@ impl System<Gb> {
             if let Err(e) = top_state::load(&mut self.machine, workspace.recovery) {
                 return RunOutcome::StateError(e);
             }
+            self.machine.sys.barcode = saved_barcode;
             self.machine.begin_provisional();
             let mut retain = Execution::new_reference(run.exec, cut, table);
             retain.pass = Pass::Retain;
@@ -910,6 +1059,9 @@ impl System<Gb> {
             }
             return RunOutcome::StateError(
                 top_state::load(&mut self.machine, workspace.recovery)
+                    .map(|()| {
+                        self.machine.sys.barcode = saved_barcode;
+                    })
                     .err()
                     .unwrap_or(error),
             );
@@ -939,6 +1091,7 @@ impl System<Gb> {
         if cut.edge >= GbTimebase::HORIZON - 1 {
             return Ok(());
         }
+        let saved_barcode = self.machine.sys.barcode;
         self.save(equality)?;
         let mark = RunMark::take(exec);
         let table = Gb::table(exec.table);
@@ -952,7 +1105,11 @@ impl System<Gb> {
             .advance(&mut instant, cut.edge, false, &mut ());
         take_ties(&mut instant.requests, cut.edge, ties);
         mark.restore(exec);
-        top_state::load(&mut self.machine, equality)
+        let result = top_state::load(&mut self.machine, equality);
+        if result.is_ok() {
+            self.machine.sys.barcode = saved_barcode;
+        }
+        result
     }
 
     fn frame_stops<R>(
@@ -1000,6 +1157,35 @@ impl System<Gb> {
 }
 
 fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBlock, MemBlock) {
+    build_ram_blocks_with_ids(
+        seed,
+        profile,
+        [
+            MemId {
+                path: state::BOARD_PATH,
+                key: 1,
+            },
+            MemId {
+                path: state::BOARD_PATH,
+                key: 2,
+            },
+            MemId {
+                path: state::PPU_PATH,
+                key: 1,
+            },
+            MemId {
+                path: state::PPU_PATH,
+                key: 2,
+            },
+        ],
+    )
+}
+
+fn build_ram_blocks_with_ids(
+    seed: u64,
+    profile: GbProfile,
+    ids: [MemId; 4],
+) -> (MemBlock, MemBlock, MemBlock, MemBlock) {
     let wram_len = if profile.is_color() {
         CGB_WRAM_LEN
     } else {
@@ -1010,38 +1196,10 @@ fn build_ram_blocks(seed: u64, profile: GbProfile) -> (MemBlock, MemBlock, MemBl
     } else {
         DMG_VRAM_LEN
     };
-    let mut wram = MemBlock::new(
-        MemId {
-            path: state::BOARD_PATH,
-            key: 1,
-        },
-        MemClass::Volatile,
-        wram_len,
-    );
-    let mut hram = MemBlock::new(
-        MemId {
-            path: state::BOARD_PATH,
-            key: 2,
-        },
-        MemClass::Volatile,
-        HRAM_LEN,
-    );
-    let mut vram = MemBlock::new(
-        MemId {
-            path: state::PPU_PATH,
-            key: 1,
-        },
-        MemClass::Volatile,
-        vram_len,
-    );
-    let mut oam = MemBlock::new(
-        MemId {
-            path: state::PPU_PATH,
-            key: 2,
-        },
-        MemClass::Volatile,
-        OAM_LEN,
-    );
+    let mut wram = MemBlock::new(ids[0], MemClass::Volatile, wram_len);
+    let mut hram = MemBlock::new(ids[1], MemClass::Volatile, HRAM_LEN);
+    let mut vram = MemBlock::new(ids[2], MemClass::Volatile, vram_len);
+    let mut oam = MemBlock::new(ids[3], MemClass::Volatile, OAM_LEN);
     board::seed_mem_block(seed, profile, RamRegion::Wram, &mut wram);
     board::seed_mem_block(seed, profile, RamRegion::Hram, &mut hram);
     board::seed_mem_block(seed, profile, RamRegion::Vram, &mut vram);
@@ -1069,7 +1227,7 @@ fn init_subsystems(
     let ppu_model = ppu_shell::profile_to_ppu_model(profile);
     if boot.has_rom() {
         (
-            Sm83::new(profile.sm83_model(), Registers::default()),
+            Sm83::new(profile.sm83_model(), Registers::ZERO),
             GbBoardState::cold(seed, profile),
             GbPpu::cold(ppu_model, obp, obp),
             GbTimerState::cold(),
@@ -1146,7 +1304,7 @@ fn init_cgb_handover(
         board,
         ppu,
         GbTimerState::handover(div_counter),
-        GbJoypadState::handover(),
+        GbJoypadState::handover_cgb(),
         serial,
         GbDmaState::cold(profile),
     )
@@ -1236,12 +1394,37 @@ fn cgb_compat_handover(profile: GbProfile, rom: &[u8], ppu: &mut GbPpu) -> (Regi
         sp: 0xfffe,
         pc: 0x0100,
     };
-    let div = if matches!(profile, GbProfile::Cgb0) {
-        0x2800
-    } else {
-        0x2600
+    let div = match profile {
+        GbProfile::Cgb0 => 0x2884,
+        GbProfile::Agb => 0x267c,
+        _ => 0x2678,
     };
     (regs, div)
+}
+
+struct DirectPpuBus<'a> {
+    vram: &'a [u8],
+    oam: &'a [u8],
+}
+
+impl PpuBus for DirectPpuBus<'_> {
+    #[inline]
+    fn read_vram(&self, bank: u8, addr: u16) -> u8 {
+        let bank_base = if (bank & 1) != 0 && self.vram.len() >= CGB_VRAM_LEN {
+            0x2000
+        } else {
+            0
+        };
+        self.vram
+            .get(bank_base + usize::from(addr & 0x1fff))
+            .copied()
+            .unwrap_or(0xff)
+    }
+
+    #[inline]
+    fn read_oam(&self, index: u8) -> u8 {
+        self.oam.get(usize::from(index)).copied().unwrap_or(0xff)
+    }
 }
 
 struct BoardPpuBus<'a> {
@@ -1326,7 +1509,7 @@ const fn sm83_cycle_kind(kind: Kind) -> CycleKind {
 
 // The shared board scheduler uses this seam for devices wired to an external
 // display, matrix and mixer. Standalone keeps its canonical FrameSink path.
-trait GbOutput: FrameSink {
+pub(super) trait GbOutput: FrameSink {
     const EMBEDDED: bool = false;
 
     fn joyp(&mut self, _at: u64, _old: u8, _select: u8) -> Option<(u8, u8)> {
@@ -1368,13 +1551,154 @@ impl<S: FrameSink> FrameSink for StandaloneOutput<'_, S> {
 
 impl<S: FrameSink> GbOutput for StandaloneOutput<'_, S> {}
 
+struct PixelBatcher<'a, O: GbOutput> {
+    inner: &'a mut O,
+    buf: [top_bus::av::PixelCode; 160],
+    len: usize,
+    raster: u16,
+    start: u64,
+    next_at: u64,
+}
+
+impl<'a, O: GbOutput> PixelBatcher<'a, O> {
+    #[inline]
+    const fn new(inner: &'a mut O) -> Self {
+        Self {
+            inner,
+            buf: [top_bus::av::PixelCode(0); 160],
+            len: 0,
+            raster: 0,
+            start: 0,
+            next_at: 0,
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.len != 0 {
+            let len = self.len;
+            self.len = 0;
+            self.inner.span(
+                top_bus::av::Span {
+                    raster: self.raster,
+                    start: self.start,
+                    period: 4,
+                },
+                &self.buf[..len],
+            );
+        }
+    }
+}
+
+impl<O: GbOutput> FrameSink for PixelBatcher<'_, O> {
+    #[inline]
+    fn wants_palette(&self) -> bool {
+        self.inner.wants_palette()
+    }
+
+    #[inline]
+    fn palette_span(&mut self, codes: &[top_bus::av::PixelCode]) {
+        self.inner.palette_span(codes);
+    }
+
+    #[inline]
+    fn span(&mut self, s: top_bus::av::Span, c: &[top_bus::av::PixelCode]) {
+        if O::EMBEDDED || s.period != 4 || c.len() != 1 {
+            self.flush();
+            self.inner.span(s, c);
+            return;
+        }
+        if self.len != 0 && (s.raster != self.raster || s.start != self.next_at || self.len == 160)
+        {
+            self.flush();
+        }
+        if self.len == 0 {
+            self.raster = s.raster;
+            self.start = s.start;
+        }
+        self.buf[self.len] = c[0];
+        self.len += 1;
+        self.next_at = s.start.saturating_add(4);
+    }
+
+    #[inline]
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.inner.pcm(batch);
+    }
+
+    #[inline]
+    fn wants_gb_apu_samples(&self) -> bool {
+        self.inner.wants_gb_apu_samples()
+    }
+
+    #[inline]
+    fn gb_apu_sample(&mut self, sample: top_bus::av::GbApuSample) {
+        self.inner.gb_apu_sample(sample);
+    }
+}
+
+impl<O: GbOutput> GbOutput for PixelBatcher<'_, O> {
+    const EMBEDDED: bool = O::EMBEDDED;
+
+    #[inline]
+    fn joyp(&mut self, at: u64, old: u8, select: u8) -> Option<(u8, u8)> {
+        self.inner.joyp(at, old, select)
+    }
+
+    #[inline]
+    fn raster_start(&mut self, at: u64, line: u8) {
+        if !O::EMBEDDED {
+            self.flush();
+        }
+        self.inner.raster_start(at, line);
+    }
+
+    #[inline]
+    fn lcd_enable(&mut self, at: u64, enabled: bool) {
+        if !O::EMBEDDED {
+            self.flush();
+        }
+        self.inner.lcd_enable(at, enabled);
+    }
+
+    #[inline]
+    fn stems(&mut self, at: u64, stems: top_gb_apu::PsgStems) {
+        self.inner.stems(at, stems);
+    }
+}
+
 impl Machine {
     fn mount(profile: GbProfile, seed: u64, boot: BootRom, cart: GbCart) -> Self {
+        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
+        Self::mount_blocks(profile, seed, boot, cart, wram, hram, vram, oam)
+    }
+
+    pub(super) fn mount_with_mem_ids(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        ids: [MemId; 4],
+    ) -> Self {
+        let (wram, hram, vram, oam) = build_ram_blocks_with_ids(seed, profile, ids);
+        Self::mount_blocks(profile, seed, boot, cart, wram, hram, vram, oam)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mount_blocks(
+        profile: GbProfile,
+        seed: u64,
+        boot: BootRom,
+        cart: GbCart,
+        wram: MemBlock,
+        hram: MemBlock,
+        vram: MemBlock,
+        oam: MemBlock,
+    ) -> Self {
         let medium = top_state::file::Medium {
             hash: Sha256::digest(cart.rom()).into(),
             len: u64::try_from(cart.rom().len()).unwrap_or(u64::MAX),
         };
-        let (wram, hram, vram, oam) = build_ram_blocks(seed, profile);
 
         let (cpu, board, ppu, timer, joypad, serial, dma) =
             init_subsystems(profile, seed, &boot, cart.config(), cart.rom());
@@ -1401,6 +1725,7 @@ impl Machine {
             timer,
             joypad,
             serial,
+            barcode: BarcodeBoy::detached(),
             dma,
             cart,
             cheats: top_cheats::Patches::new(),
@@ -1424,6 +1749,8 @@ impl Machine {
         fingerprint
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     const fn joyp_wake(&self) -> bool {
         // Embedded selectors drive ICD2's sense lines, including its player ID.
         // On the unconnected reference path the latch is the normal P1 mask.
@@ -1450,6 +1777,7 @@ impl Machine {
         self.profile().is_color() && self.ppu.cgb.cgb_native
     }
 
+    #[inline]
     fn wram_offset(&self, addr: u16) -> usize {
         let off = usize::from(addr & 0x0fff);
         if (addr & 0x1000) == 0 {
@@ -1461,6 +1789,7 @@ impl Machine {
         }
     }
 
+    #[inline]
     fn vram_offset(&self, bank: u8, addr: u16) -> usize {
         let bank_idx = if self.profile().is_color() {
             usize::from(bank & 1)
@@ -1470,12 +1799,36 @@ impl Machine {
         bank_idx * 0x2000 + usize::from(addr & 0x1fff)
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     const fn cpu_inputs(&self) -> Inputs {
         Inputs {
             ie: self.board.ie_reg,
             interrupt_flags: self.board.if_reg,
             joypad_wake: self.joyp_wake(),
             speed_armed: self.board.key1_arm,
+        }
+    }
+
+    pub(super) const fn arbitration_strobe_at(&self, at: u64) -> ArbitrationStrobe {
+        let mode = self.ppu.physical_mode_at(at);
+        ArbitrationStrobe {
+            profile: self.profile(),
+            double_speed: self.board.double_speed,
+            ppu_mode: mode,
+            ppu_vram_read_open: self.ppu.vram_read_open_at(at),
+            ppu_vram_write_open: self.ppu.vram_write_open_at(at),
+            ppu_oam_read_open: self.ppu.oam_read_open_at(at),
+            ppu_oam_write_open: self.ppu.oam_write_open_at(at),
+            ppu_oam_row: self.ppu.oam_scan_row_at(at),
+            oam_dma_transferring: self.dma.transferring,
+            oam_dma_warmup_oam_write_blocked: self.dma.warmup_oam_write_blocked(),
+            oam_dma_source_bus_addr: self.dma.last_driven_source,
+            oam_dma_next_source: self.dma.next_source,
+            vram_dma_holding_cpu: self.dma.vram.holding_cpu(),
+            vram_dma_source_addr: self.dma.vram.src,
+            ppu_fetching_vram: self.ppu.lcd_enabled() && mode == 3,
+            ppu_fetching_oam: self.ppu.lcd_enabled() && matches!(mode, 2 | 3),
         }
     }
 
@@ -1587,6 +1940,12 @@ impl Machine {
         if let Some(host_at) = self.board.events[0].at {
             next = next.min(host_at);
         }
+        if let Some(barcode_at) = self.barcode.next_deadline() {
+            next = next.min(barcode_at);
+        }
+        if let Some(sonar_at) = self.cart.next_sonar_event_at() {
+            next = next.min(sonar_at);
+        }
         if !self.ppu.lcd_enabled() && self.ppu.blank_span_pending() {
             next = next.min(self.board.frame_start);
         }
@@ -1606,6 +1965,11 @@ impl Machine {
             if !effect_taken {
                 if let Some(eff) = timing.effect {
                     next = next.min(eff);
+                } else if !self.timer.stopped {
+                    let internal_at = timing.start.saturating_add(self.board.cpu_t_ticks() * 3);
+                    if internal_at >= self.board.next_div_tick_at {
+                        next = next.min(internal_at);
+                    }
                 }
             }
             next = next.min(timing.end);
@@ -1644,6 +2008,7 @@ impl Machine {
         self.advance_observed::<X, O, false>(exec, from, bounded, joyp_pending, output, None);
     }
 
+    #[allow(clippy::too_many_lines, reason = "single-loop GB board scheduler")]
     pub(super) fn advance_observed<X: Exec, O: GbOutput, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -1654,10 +2019,34 @@ impl Machine {
         mut observer: Option<&mut GbSharedObserver>,
     ) {
         // An external pin change is due on the first GB edge of this interval.
+        let mut batcher = PixelBatcher::new(output);
         let mut input_at = if joyp_pending { from } else { u64::MAX };
         let mut at_previous = from;
         let mut rtc_at = from.saturating_sub(1);
         loop {
+            if !DEBUG
+                && !X::OBSERVED
+                && !O::EMBEDDED
+                && input_at == u64::MAX
+                && !self.board.double_speed
+                && self.ppu.lcd_enabled()
+                && !self.timer.stopped
+                && self.cpu.dormant().is_none()
+                && self.board.speed_switch_until == 0
+                && !self.dma.vram.holding_cpu()
+                && !matches!(self.dma.vram.phase, VramDmaPhase::PendingStart)
+                && !self.dma.vram.hdma_armed
+                && self.board.joypad_settle_at == u64::MAX
+                && !self.barcode.is_attached()
+                && self.cart.next_sonar_event_at().is_none()
+                && !self.cart.needs_live_tick()
+                && self.cpu.ir() != 0x10
+                && !(self.ppu.line == 0 && self.ppu.first_line_after_enable())
+                && !(self.ppu.line == 144 && self.ppu.dot <= 5)
+            {
+                self.run_fast_m_cycles(exec, &mut batcher, &mut at_previous, &mut rtc_at);
+            }
+
             let at = self.next_event_tick().min(input_at);
             input_at = u64::MAX;
             let limit = if DEBUG {
@@ -1688,70 +2077,460 @@ impl Machine {
             exec.verify_cut(at);
             self.cart.tick_rtc(at.saturating_sub(rtc_at));
             rtc_at = at;
-            self.advance_audio(at, true, output);
+            if O::EMBEDDED {
+                self.advance_audio(at, true, &mut batcher);
+            }
 
             // Step 0b: Apply queued host inputs stamped at `at` in acceptance order.
-            if DEBUG
-                && let Some(faults) = observer
-                    .as_deref_mut()
-                    .and_then(GbSharedObserver::fault_probe)
-                && self
+            if self.board.events[0].at == Some(at) {
+                let has_reset = self
                     .board
                     .events
                     .iter()
                     .take_while(|event| event.at == Some(at))
-                    .any(|event| event.kind == GbHostInputKind::Reset)
-            {
-                faults.reset();
+                    .any(|event| event.kind == GbHostInputKind::Reset);
+                if has_reset {
+                    if !O::EMBEDDED {
+                        self.advance_audio(at, true, &mut batcher);
+                    }
+                    if DEBUG
+                        && let Some(faults) = observer
+                            .as_deref_mut()
+                            .and_then(GbSharedObserver::fault_probe)
+                    {
+                        faults.reset();
+                    }
+                }
             }
             self.apply_inputs(exec, at);
+            self.cart.apply_sonar_events(at);
+            self.step_barcode_wire(at);
 
             // Step 0c: Wake a stopped CPU if host input pulled a selected joypad line low.
+            if !O::EMBEDDED
+                && matches!(self.cpu.dormant(), Some(Dormant::Stopped))
+                && self.joyp_wake()
+            {
+                self.advance_audio(at, true, &mut batcher);
+            }
             self.check_stop_wake(at);
 
-            // Step 1: Physical gates, PPU dot, joypad settling.
-            self.step_devices_phase1::<O, DEBUG>(at, output, observer.as_deref_mut());
-
-            // Step 2: Granted CPU strobe if due at `at`.
-            self.step_cpu_strobe::<X, O, DEBUG>(exec, at, output, observer.as_deref_mut());
-
-            // Step 3: PPU compare, STAT OR-gate and VBlank IRQ publication.
-            let pre_stat = if DEBUG {
-                self.sample_stat_pre(observer.as_deref())
-            } else {
-                None
-            };
-            let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
-            if vblank_irq {
-                self.board.if_reg |= 0x01;
+            // Step 1 (M-cycle boundary at `at`): complete M-cycle ending at `at`
+            // (sampling IRQ lines raised during `[start, end)`) and grant the next M-cycle.
+            if !O::EMBEDDED && self.cpu.ir() == 0x10 {
+                self.advance_audio(at, true, &mut batcher);
             }
-            if stat_irq {
-                self.board.if_reg |= 0x02;
-            }
-            if DEBUG && let (Some(pre), Some(obs)) = (pre_stat, observer.as_deref_mut()) {
-                let fallback_pc = self.banked_address(self.cpu.registers().pc);
-                obs.on_frame_stat_flush(at, pre, &self.ppu, vblank_irq, stat_irq, fallback_pc);
-            }
+            self.step_cpu_boundary_and_grant::<X, DEBUG>(exec, at, observer.as_deref_mut());
 
-            // Step 4–6: Divider / TIMA, DIV-APU seam, and Serial divider shift.
+            // Step 2: Physical gates, PPU dot, joypad settling, and PPU IRQ publication.
+            self.step_devices_phase1::<_, DEBUG>(at, &mut batcher, observer.as_deref_mut());
+            self.flush_ppu_irqs::<DEBUG>(at, observer.as_deref_mut());
+
+            // Step 3: Granted CPU strobe if due at `at` (T3), followed by immediate PPU IRQ flush.
+            let reload_before = self.timer.reload_phase;
+            self.step_cpu_strobe::<X, _, DEBUG>(exec, at, &mut batcher, observer.as_deref_mut());
+            self.flush_ppu_irqs::<DEBUG>(at, observer.as_deref_mut());
+
+            // Step 4: Divider / TIMA, DIV-APU seam, and Serial divider shift for T-cycle `at`.
             if !self.timer.stopped && self.board.next_div_tick_at == at {
+                let skip_reload = matches!(reload_before, ReloadPhase::Idle)
+                    && matches!(self.timer.reload_phase, ReloadPhase::Pending);
                 let tap_before = self.apu_div_level();
-                let edges = self.timer.tick_t_cycle(self.board.double_speed);
+                let edges = self
+                    .timer
+                    .tick_t_cycle_after_strobe(self.board.double_speed, skip_reload);
+                if !O::EMBEDDED && (edges.div_apu_fall || (!tap_before && self.apu_div_level())) {
+                    self.advance_audio(at, true, &mut batcher);
+                }
                 self.apply_divider_edges(edges, tap_before);
                 self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
             }
 
-            // Step 7: CPU boundary — sample IRQ & commit M-cycle after device steps 1–6
-            // (ADR-0025 §3.2 step 7), release ended DMA slot, handle mid-cycle HALT sample,
-            // and grant the next M-cycle (initiating its DMA byte copy if active).
-            self.step_cpu_boundary_and_grant::<X, DEBUG>(exec, at, observer.as_deref_mut());
+            // Step 5: Mid-cycle HALT sample on DMG/MGB after device and strobe steps at `at`.
+            self.step_halt_sample(at);
             if O::EMBEDDED {
-                output.stems(at, self.apu.current_stems([0; 2]));
+                batcher.stems(at, self.apu.current_stems([0; 2]));
             }
         }
         self.cart
             .tick_rtc(exec.stop_at.saturating_sub(1).saturating_sub(rtc_at));
-        self.advance_audio(exec.stop_at, false, output);
+        self.advance_audio(exec.stop_at, false, &mut batcher);
+        batcher.flush();
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flush_ppu_pending_cold<O: GbOutput>(
+        &mut self,
+        dots: u32,
+        batcher: &mut PixelBatcher<'_, O>,
+    ) {
+        let bus = DirectPpuBus {
+            vram: self.vram.bytes(),
+            oam: self.oam.bytes(),
+        };
+        let (vb, st) = self.ppu.step_many_dots(dots, &bus, batcher);
+        if vb {
+            self.board.if_reg |= 0x01;
+        }
+        if st {
+            self.board.if_reg |= 0x02;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn step_dma_ppu_dots_cold<O: GbOutput>(&mut self, at: u64, batcher: &mut PixelBatcher<'_, O>) {
+        let mut vb = false;
+        let mut st = false;
+        for i in 0u64..4 {
+            let dot_at = at + i * 4;
+            let bus = BoardPpuBus {
+                strobe: self.arbitration_strobe_at(dot_at),
+                vram: self.vram.bytes(),
+                oam: self.oam.bytes(),
+            };
+            self.ppu.step_dot(dot_at, &bus, batcher);
+            if self.ppu.has_pending_irq() {
+                let (v, s) = self.ppu.flush_irqs();
+                vb |= v;
+                st |= s;
+            }
+        }
+        if vb {
+            self.board.if_reg |= 0x01;
+        }
+        if st {
+            self.board.if_reg |= 0x02;
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_timer_t02_cold<O: GbOutput>(&mut self, at: u64, batcher: &mut PixelBatcher<'_, O>) {
+        for i in 0u64..3 {
+            let tick_at = at + i * 4;
+            let tap_before = self.apu_div_level();
+            let edges = self.timer.tick_t_cycle_after_strobe(false, false);
+            if edges.div_apu_fall || (!tap_before && self.apu_div_level()) {
+                self.advance_audio(tick_at, true, batcher);
+            }
+            self.apply_divider_edges(edges, tap_before);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_timer_t3_cold<O: GbOutput>(
+        &mut self,
+        at3: u64,
+        reload_before: ReloadPhase,
+        batcher: &mut PixelBatcher<'_, O>,
+    ) {
+        let skip_reload = matches!(reload_before, ReloadPhase::Idle)
+            && matches!(self.timer.reload_phase, ReloadPhase::Pending);
+        let tap_before = self.apu_div_level();
+        let edges = self.timer.tick_t_cycle_after_strobe(false, skip_reload);
+        if edges.div_apu_fall || (!tap_before && self.apu_div_level()) {
+            self.advance_audio(at3, true, batcher);
+        }
+        self.apply_divider_edges(edges, tap_before);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn div_apu_edge_cold<O: GbOutput>(
+        &mut self,
+        at3: u64,
+        new_div: u16,
+        batcher: &mut PixelBatcher<'_, O>,
+    ) {
+        self.advance_audio(at3, true, batcher);
+        if (new_div & 0x1000) == 0 {
+            self.board.div_apu_edges = self.board.div_apu_edges.wrapping_add(1);
+            self.apu.div_apu_falling_edge();
+        } else {
+            self.apu.div_apu_rising_edge();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_cpu_completion_cold(&mut self, completion: Completion, at: u64) {
+        self.apply_cpu_completion(completion, at);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn apply_internal_oam_cold(&mut self, proposal: Proposal, at3: u64) {
+        let strobe = self.arbitration_strobe_at(at3);
+        self.apply_proposal_oam_corruption::<false>(&strobe, proposal, at3, None);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn execute_bus_access_cold<O: GbOutput>(
+        &mut self,
+        proposal: Proposal,
+        at3: u64,
+        batcher: &mut PixelBatcher<'_, O>,
+    ) -> u8 {
+        self.execute_bus_access::<_, false>(proposal, at3, batcher, None)
+            .0
+    }
+
+    #[allow(clippy::too_many_lines, reason = "measured hot-path SM83 M-cycle loop")]
+    #[inline(never)]
+    fn run_fast_m_cycles<X: Exec, O: GbOutput>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        batcher: &mut PixelBatcher<'_, O>,
+        at_previous: &mut u64,
+        rtc_at: &mut u64,
+    ) {
+        let start_at = self.board.cpu_next_at;
+        if self.ppu.next_dot_at != start_at
+            || self.board.next_div_tick_at != start_at
+            || self.cpu.granted().is_some_and(|(t, _)| t.end != start_at)
+            || self.board.events[0].at.is_some_and(|ev| ev <= start_at)
+        {
+            return;
+        }
+        let mut loop_limit = exec.stop_at.min(self.board.frame_deadline);
+        if let Some(ev_at) = self.board.events[0].at {
+            loop_limit = loop_limit.min(ev_at);
+        }
+        let mut dots_to_vblank: u32 = if self.ppu.line < 144 {
+            (143 - u32::from(self.ppu.line)) * 456 + (456 - u32::from(self.ppu.dot))
+        } else {
+            (153 - u32::from(self.ppu.line)) * 456 + (456 - u32::from(self.ppu.dot)) + 144 * 456
+        };
+        if dots_to_vblank < 4 || start_at.saturating_add(16) > loop_limit {
+            return;
+        }
+
+        let is_camera = self.cart.is_camera();
+        let simple_bus = self.cheats.rom_is_empty() && !self.cart.needs_bus_observe();
+        let is_dmg_family = self.profile().is_dmg_family();
+        let is_native_cgb = self.is_native_cgb();
+
+        if self.cpu.granted().is_some() {
+            let completion = self.cpu.complete_fast(self.cpu_inputs());
+            if !matches!(completion, Completion::None) {
+                self.apply_cpu_completion_cold(completion, start_at);
+            }
+            let is_dormant = self.cpu.dormant().is_some();
+            if matches!(self.cpu.dormant(), Some(Dormant::Halted)) {
+                self.dma.vram.halt_entered_in_mode0 = self.ppu.in_hdma_hblank();
+            }
+            if self.dma.transferring || self.dma.pending_delay > 0 {
+                self.end_oam_dma_cycle::<false>(start_at, is_dormant, None);
+            }
+            if is_camera && !is_dormant {
+                self.cart.clock_phi(1);
+            }
+            if is_dormant
+                || self.board.speed_switch_until != 0
+                || self.board.double_speed
+                || self.timer.stopped
+                || self.cpu.ir() == 0x10
+            {
+                return;
+            }
+        }
+
+        let mut ppu_pending_dots: u32 = 0;
+        loop {
+            let at = self.board.cpu_next_at;
+            let end = at + 16;
+            if dots_to_vblank < 4 || end > loop_limit {
+                break;
+            }
+            let Some(cycle) = self.cpu.begin_fast() else {
+                break;
+            };
+            let proposal = cycle.proposal;
+            self.board.cpu_next_at = end;
+            if self.dma.transferring {
+                debug_assert_eq!(ppu_pending_dots, 0);
+                let _ = self.step_dma_slot_copy(at);
+            }
+            exec.count(|c| c.masters[0].cycles += 1);
+
+            let dma_busy = self.dma.transferring || self.dma.pending_delay > 0;
+            let ppu_sensitive = dma_busy
+                || proposal.role == top_sm83::Role::Dispatch
+                || matches!(
+                    proposal.addr,
+                    0x8000..=0x9fff
+                        | 0xfe00..=0xfeff
+                        | 0xff0f
+                        | 0xff40..=0xff4c
+                        | 0xff4f..=0xff50
+                        | 0xff55
+                        | 0xff68..=0xff6c
+                        | 0xffff
+                );
+            let can_defer = !ppu_sensitive
+                && (self.ppu.stat_enable == 0 || (self.board.ie_reg & 0x02) == 0)
+                && self.ppu.glitches.is_clear();
+            dots_to_vblank -= 4;
+            if can_defer {
+                ppu_pending_dots += 4;
+            } else if self.dma.transferring {
+                self.step_dma_ppu_dots_cold(at, batcher);
+            } else {
+                self.flush_ppu_pending_cold(ppu_pending_dots + 4, batcher);
+                ppu_pending_dots = 0;
+            }
+
+            let at3 = at + 12;
+            if matches!(self.timer.reload_phase, ReloadPhase::Idle)
+                && self.timer.div_hold_ticks == 0
+                && !self.timer.pending_div_reset
+                && self.timer.pending_tac_write.is_none()
+                && self.timer.div_counter.trailing_zeros() >= 2
+            {
+                self.timer.div_counter = self.timer.div_counter.wrapping_add(3);
+            } else {
+                self.tick_timer_t02_cold(at, batcher);
+            }
+            self.board.next_div_tick_at = at3;
+
+            let reload_before = self.timer.reload_phase;
+            let mut wrote_io = false;
+            let effect = if proposal.kind == Kind::Internal {
+                if !can_defer
+                    && is_dmg_family
+                    && (matches!(proposal.addr, 0xfe00..=0xfeff)
+                        || proposal.role == top_sm83::Role::Dispatch)
+                {
+                    self.apply_internal_oam_cold(proposal, at3);
+                }
+                Effect::default()
+            } else if can_defer && simple_bus && matches!(proposal.kind, Kind::Fetch | Kind::Read) {
+                match proposal.addr {
+                    0x0000..=0x7fff if !self.board.boot_overlay => {
+                        let data = self.cart.read_rom(proposal.addr);
+                        self.board.drive_data_bus(data, at3);
+                        Effect {
+                            data,
+                            if_before_write: self.board.if_reg,
+                        }
+                    }
+                    0xc000..=0xdfff => {
+                        let off = self.wram_offset(proposal.addr);
+                        let data = self.wram.get(off).unwrap_or(0xff);
+                        self.board.drive_data_bus(data, at3);
+                        Effect {
+                            data,
+                            if_before_write: self.board.if_reg,
+                        }
+                    }
+                    0xff80..=0xfffe => {
+                        let data = self
+                            .hram
+                            .get(usize::from(proposal.addr - 0xff80))
+                            .unwrap_or(0xff);
+                        Effect {
+                            data,
+                            if_before_write: self.board.if_reg,
+                        }
+                    }
+                    _ => {
+                        let if_before_write = self.board.if_reg;
+                        let data = self.execute_bus_access_cold(proposal, at3, batcher);
+                        Effect {
+                            data,
+                            if_before_write,
+                        }
+                    }
+                }
+            } else {
+                wrote_io = proposal.kind == Kind::Write && proposal.addr == 0xff00;
+                let if_before_write = self.board.if_reg;
+                let data = self.execute_bus_access_cold(proposal, at3, batcher);
+                if !can_defer && self.ppu.has_pending_irq() {
+                    self.flush_ppu_irqs::<false>(at3, None);
+                }
+                Effect {
+                    data,
+                    if_before_write,
+                }
+            };
+
+            if !self.timer.stopped {
+                if matches!(reload_before, ReloadPhase::Idle)
+                    && matches!(self.timer.reload_phase, ReloadPhase::Idle)
+                    && self.timer.div_hold_ticks == 0
+                    && !self.timer.pending_div_reset
+                    && self.timer.pending_tac_write.is_none()
+                    && (self.timer.tac & 0x04) == 0
+                    && !self.serial.internal_armed()
+                    && !self.serial.fast_clock(is_native_cgb)
+                {
+                    let new_div = self.timer.div_counter.wrapping_add(1);
+                    self.timer.div_counter = new_div;
+                    if new_div.trailing_zeros() >= 8 {
+                        self.serial.clock_phase = !self.serial.clock_phase;
+                        if new_div.trailing_zeros() >= 12 {
+                            self.div_apu_edge_cold(at3, new_div, batcher);
+                        }
+                    }
+                } else {
+                    self.tick_timer_t3_cold(at3, reload_before, batcher);
+                }
+                self.board.next_div_tick_at = end;
+            }
+
+            *at_previous = end;
+            *rtc_at = at3;
+
+            let stop_at_end = end == loop_limit
+                || dots_to_vblank < 4
+                || (wrote_io && self.board.joypad_settle_at != u64::MAX)
+                || (!can_defer
+                    && (!self.ppu.lcd_enabled()
+                        || self.dma.vram.hdma_armed
+                        || self.dma.vram.holding_cpu()
+                        || matches!(self.dma.vram.phase, VramDmaPhase::PendingStart)
+                        || self.board.joypad_settle_at != u64::MAX
+                        || self.cart.next_sonar_event_at().is_some()));
+            if stop_at_end {
+                self.cpu.park_fast(cycle, at, 4, effect);
+                break;
+            }
+
+            let completion = self.cpu.retire_fast(cycle, effect, self.cpu_inputs());
+            if !matches!(completion, Completion::None) {
+                self.apply_cpu_completion_cold(completion, end);
+            }
+            let is_dormant = self.cpu.dormant().is_some();
+            if matches!(self.cpu.dormant(), Some(Dormant::Halted)) {
+                if ppu_pending_dots != 0 {
+                    self.flush_ppu_pending_cold(ppu_pending_dots, batcher);
+                    ppu_pending_dots = 0;
+                }
+                self.dma.vram.halt_entered_in_mode0 = self.ppu.in_hdma_hblank();
+            }
+            if self.dma.transferring || self.dma.pending_delay > 0 {
+                self.end_oam_dma_cycle::<false>(end, is_dormant, None);
+            }
+            if is_camera && !is_dormant {
+                self.cart.clock_phi(1);
+            }
+            if is_dormant
+                || self.board.speed_switch_until != 0
+                || self.board.double_speed
+                || self.timer.stopped
+                || self.cpu.ir() == 0x10
+            {
+                break;
+            }
+        }
+        if ppu_pending_dots != 0 {
+            self.flush_ppu_pending_cold(ppu_pending_dots, batcher);
+        }
     }
 
     fn advance_audio<O: GbOutput>(&mut self, to: u64, inclusive: bool, output: &mut O) {
@@ -1760,35 +2539,89 @@ impl Machine {
             self.advance_native_audio(to, inclusive, clock_held, output);
             return;
         }
+        let always_connected = self.profile().is_color();
+        let wants_inspect = output.wants_gb_apu_samples();
+        let mut stems = self.apu.current_stems([0; 2]);
+        let mut pcm_buf = [[0i16; 2]; 64];
+        let mut pcm_len = 0usize;
+        let mut pcm_first = 0u64;
         loop {
             let pcm_at = self.mixer.next_pcm_tick();
-            let step_at = if clock_held {
+            let trans_at = if clock_held {
                 u64::MAX
             } else {
-                self.mixer.next_step
+                let until = self.apu.next_transition_apu_ticks();
+                if until == u64::MAX {
+                    u64::MAX
+                } else {
+                    self.mixer.next_step.saturating_add(
+                        until.saturating_sub(1).saturating_mul(GbTimebase::APU_TICK),
+                    )
+                }
             };
-            let edge = pcm_at.min(step_at);
-            if edge > to || edge == to && !inclusive {
-                self.hold_audio(to, clock_held);
+            let edge = pcm_at.min(trans_at);
+            let stop_before_edge = edge > to || (edge == to && !inclusive);
+            let target = if stop_before_edge { to } else { edge };
+
+            if target > self.mixer.at {
+                self.mixer.hold(target, stems, clock_held, always_connected);
+            }
+            if !clock_held && target > self.mixer.next_step {
+                let n_before = (target - 1 - self.mixer.next_step) / GbTimebase::APU_TICK + 1;
+                self.apu.advance_apu_ticks(n_before, |_, _| {});
+                self.mixer.next_step = self
+                    .mixer
+                    .next_step
+                    .saturating_add(n_before.saturating_mul(GbTimebase::APU_TICK));
+            }
+            if stop_before_edge {
+                if !clock_held && inclusive && self.mixer.next_step == to {
+                    self.apu.advance_apu_ticks(1, |_, _| {});
+                    self.mixer.next_step = to.saturating_add(GbTimebase::APU_TICK);
+                }
                 break;
             }
-            self.hold_audio(edge, clock_held);
             if pcm_at == edge {
-                if output.wants_gb_apu_samples() {
+                if wants_inspect {
+                    if pcm_len != 0 {
+                        output.pcm(PcmBatch {
+                            first: pcm_first,
+                            rate: top_audio::RATE,
+                            frames: &pcm_buf[..pcm_len],
+                        });
+                        pcm_len = 0;
+                    }
                     output.gb_apu_sample(self.mixer.inspect_sample(self.apu.digital_outputs()));
                 }
                 let first = self.mixer.index;
                 let frame = self.mixer.sample();
-                output.pcm(PcmBatch {
-                    first,
-                    rate: top_audio::RATE,
-                    frames: &[frame],
-                });
+                if pcm_len != 0 && (pcm_len == pcm_buf.len() || pcm_first + pcm_len as u64 != first)
+                {
+                    output.pcm(PcmBatch {
+                        first: pcm_first,
+                        rate: top_audio::RATE,
+                        frames: &pcm_buf[..pcm_len],
+                    });
+                    pcm_len = 0;
+                }
+                if pcm_len == 0 {
+                    pcm_first = first;
+                }
+                pcm_buf[pcm_len] = frame;
+                pcm_len += 1;
             }
-            if step_at == edge {
+            if trans_at == edge && !clock_held && self.mixer.next_step == edge {
                 self.apu.advance_apu_ticks(1, |_, _| {});
-                self.mixer.next_step = step_at.saturating_add(GbTimebase::APU_TICK);
+                self.mixer.next_step = edge.saturating_add(GbTimebase::APU_TICK);
+                stems = self.apu.current_stems([0; 2]);
             }
+        }
+        if pcm_len != 0 {
+            output.pcm(PcmBatch {
+                first: pcm_first,
+                rate: top_audio::RATE,
+                frames: &pcm_buf[..pcm_len],
+            });
         }
     }
 
@@ -1815,22 +2648,11 @@ impl Machine {
         self.mixer.at = to;
     }
 
-    fn hold_audio(&mut self, at: u64, clock_held: bool) {
-        if at > self.mixer.at {
-            let always_connected = self.profile().is_color();
-            self.mixer.hold(
-                at,
-                self.apu.current_stems([0; 2]),
-                clock_held,
-                always_connected,
-            );
-        }
-    }
-
     fn apu_div_level(&self) -> bool {
         apu_div_level(self.timer.div_counter, self.board.double_speed)
     }
 
+    #[inline]
     fn apply_divider_edges(&mut self, edges: DividerEdges, tap_before: bool) {
         if edges.tima_irq {
             self.board.if_reg |= 0x04;
@@ -1847,9 +2669,43 @@ impl Machine {
         } else {
             edges.serial_slow_fall
         };
-        if sio_fall && self.serial.tick_divider_edge() {
-            self.board.if_reg |= 0x08;
+        if sio_fall {
+            if self.barcode.is_attached() {
+                self.serial.incoming_line = self.barcode.incoming_line();
+            }
+            let before = self.serial;
+            if self.serial.tick_divider_edge() {
+                self.board.if_reg |= 0x08;
+            }
+            if self.barcode.is_attached()
+                && before.internal_armed()
+                && before.clock_phase
+                && !self.serial.clock_phase
+            {
+                self.barcode.on_console_bit((before.sb & 0x80) != 0);
+                self.serial.incoming_line = self.barcode.incoming_line();
+            }
         }
+    }
+
+    fn step_barcode_wire(&mut self, at: u64) {
+        if !self.barcode.is_attached() {
+            return;
+        }
+        self.barcode.consume_due_events(at);
+        if let Some(bit) = self.barcode.take_due_edge(at) {
+            self.serial.incoming_line = bit;
+            if self
+                .serial
+                .clock_external_bit(bit)
+                .is_some_and(|(_, completed_if3)| completed_if3)
+            {
+                self.board.if_reg |= 0x08;
+            }
+        }
+        self.barcode
+            .maybe_launch_byte(at, self.serial.external_armed());
+        self.serial.incoming_line = self.barcode.incoming_line();
     }
 
     fn apply_inputs<X: Exec>(&mut self, exec: &mut Execution<'_, X>, at: u64) {
@@ -1929,6 +2785,10 @@ impl Machine {
         self.timer = timer;
         self.joypad = joypad;
         self.serial = serial;
+        self.barcode.reset();
+        if self.barcode.is_attached() {
+            self.serial.incoming_line = self.barcode.incoming_line();
+        }
         self.dma = dma;
     }
 
@@ -1944,13 +2804,31 @@ impl Machine {
         }
     }
 
-    fn step_cpu_boundary_and_grant<X: Exec, const DEBUG: bool>(
+    fn flush_ppu_irqs<const DEBUG: bool>(
         &mut self,
-        exec: &mut Execution<'_, X>,
         at: u64,
-        mut observer: Option<&mut GbSharedObserver>,
+        observer: Option<&mut GbSharedObserver>,
     ) {
-        // Mid-cycle HALT sample on DMG/MGB after device steps 1–6 (ADR-0025 §3.2 step 7).
+        let pre_stat = if DEBUG {
+            self.sample_stat_pre(observer.as_deref())
+        } else {
+            None
+        };
+        let (vblank_irq, stat_irq) = self.ppu.flush_irqs();
+        if vblank_irq {
+            self.board.if_reg |= 0x01;
+        }
+        if stat_irq {
+            self.board.if_reg |= 0x02;
+        }
+        if DEBUG && let (Some(pre), Some(obs)) = (pre_stat, observer) {
+            let fallback_pc = self.banked_address(self.cpu.registers().pc);
+            obs.on_frame_stat_flush(at, pre, &self.ppu, vblank_irq, stat_irq, fallback_pc);
+        }
+    }
+
+    fn step_halt_sample(&mut self, at: u64) {
+        // Mid-cycle HALT sample on DMG/MGB after device and strobe steps at `at`.
         if matches!(self.cpu.dormant(), Some(Dormant::Halted)) && self.board.halt_sample_at == at {
             let _ = self.cpu.sample_dormant(self.cpu_inputs());
             self.board.halt_sample_at = u64::MAX;
@@ -1958,8 +2836,15 @@ impl Machine {
                 self.check_hdma_halt_wake();
             }
         }
+    }
 
-        // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated by steps 0–6.
+    fn step_cpu_boundary_and_grant<X: Exec, const DEBUG: bool>(
+        &mut self,
+        exec: &mut Execution<'_, X>,
+        at: u64,
+        mut observer: Option<&mut GbSharedObserver>,
+    ) {
+        // Complete an in-flight M-cycle ending at `at`, sampling IRQ lines updated during `[start, end)`.
         let mut completed_at = None;
         if let Some((timing, _)) = self.cpu.granted() {
             if timing.end != at {
@@ -2118,6 +3003,7 @@ impl Machine {
         }
     }
 
+    #[inline]
     fn grant_cpu_cycle<X: Exec, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -2149,23 +3035,12 @@ impl Machine {
         {
             obs.on_frame_oam_dma_byte();
         }
-        if proposal.kind == Kind::Internal {
-            let strobe = self.arbitration_strobe();
-            let faults = if DEBUG {
-                observer
-                    .as_deref_mut()
-                    .and_then(GbSharedObserver::fault_probe)
-            } else {
-                None
-            };
-            self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
-        }
 
         if DEBUG
             && at_insn_start
             && proposal.kind == Kind::Fetch
             && proposal.role == top_sm83::Role::Opcode
-            && let Some(obs) = observer.as_deref_mut()
+            && let Some(obs) = observer
         {
             let banked = self.banked_address(proposal.addr);
             obs.on_insn_start(at, banked, self.cpu.registers(), completed_at);
@@ -2213,6 +3088,7 @@ impl Machine {
         exec.count(|c| c.masters[0].cycles += 1);
     }
 
+    #[inline]
     fn apply_cpu_completion(&mut self, completion: Completion, at: u64) {
         match completion {
             Completion::None | Completion::StopLeave => {}
@@ -2244,10 +3120,12 @@ impl Machine {
                         let resume_at = at.saturating_add(pause);
                         self.board.speed_switch_until = resume_at;
                         self.board.cpu_next_at = resume_at;
-                        self.board.next_div_tick_at = resume_at;
+                        self.board.next_div_tick_at =
+                            resume_at.saturating_sub(self.board.cpu_t_ticks());
                     } else {
                         self.board.speed_switch_until = 0;
-                        self.board.next_div_tick_at = at.saturating_add(self.board.cpu_t_ticks());
+                        self.timer.div_counter = 1;
+                        self.board.next_div_tick_at = at;
                     }
                 }
             }
@@ -2315,15 +3193,23 @@ impl Machine {
             } else {
                 None
             };
-            let bus = BoardPpuBus {
-                strobe: self.arbitration_strobe(),
-                vram: self.vram.bytes(),
-                oam: self.oam.bytes(),
-            };
             if self.ppu.dot == 0 {
                 output.raster_start(at, self.ppu.line);
             }
-            self.ppu.step_dot(at, &bus, output);
+            if self.dma.transferring || self.dma.vram.holding_cpu() {
+                let bus = BoardPpuBus {
+                    strobe: self.arbitration_strobe_at(at),
+                    vram: self.vram.bytes(),
+                    oam: self.oam.bytes(),
+                };
+                self.ppu.step_dot(at, &bus, output);
+            } else {
+                let bus = DirectPpuBus {
+                    vram: self.vram.bytes(),
+                    oam: self.oam.bytes(),
+                };
+                self.ppu.step_dot(at, &bus, output);
+            }
             if DEBUG && let (Some(pre), Some(obs)) = (pre_dot, observer.as_deref_mut()) {
                 obs.on_frame_ppu_dot(at, pre, &self.ppu);
             }
@@ -2332,7 +3218,7 @@ impl Machine {
         // Step active CGB GDMA / HDMA burst if due at `at` (R-PPU §9).
         if self.dma.vram.holding_cpu() && self.dma.vram.next_tick_at == at {
             let (vram_byte, vram_done, oam_byte, oam_done) = self.step_vram_dma(at);
-            if DEBUG && let Some(obs) = observer.as_deref_mut() {
+            if DEBUG && let Some(obs) = observer {
                 if vram_byte {
                     obs.on_frame_vram_dma_byte();
                 }
@@ -2413,15 +3299,16 @@ impl Machine {
                     self.read_cheated_rom(src)
                 }
             }
-            0xa000..=0xbfff => self.cart.read_ram(src, self.board.sample_open_bus(at)),
+            0xa000..=0xbfff => self.cart.read_ram_bus(src, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(self.wram_offset(src)).unwrap_or(0xff),
             // Invalid VRAM/high sources use the CPU data-bus latch (R-PPU §9).
             _ => self.board.sample_open_bus(at),
         };
+        self.cart.observe_bus(src, true);
 
         let dst_addr = 0x8000 | (self.dma.vram.dst & 0x1fff);
         let bank = self.dma.vram.latched_vbk & 1;
-        if self.ppu.vram_write_open() {
+        if self.ppu.vram_write_open_at(at) {
             let off = self.vram_offset(bank, dst_addr);
             let written = self.vram.set(off, byte);
             debug_assert!(written, "VRAM DMA write in bounds");
@@ -2429,7 +3316,7 @@ impl Machine {
             let allow_write = self.board.double_speed
                 || matches!(self.profile(), GbProfile::CgbE | GbProfile::Agb);
             if allow_write {
-                let eff_addr = if self.ppu.physical_mode() == 3 {
+                let eff_addr = if self.ppu.physical_mode_at(at) == 3 {
                     0x8000 | ((dst_addr & self.ppu.mode3.last_pattern_addr) & 0x1fff)
                 } else {
                     dst_addr
@@ -2457,6 +3344,7 @@ impl Machine {
         (oam_byte, oam_done)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn step_cpu_strobe<X: Exec, O: GbOutput, const DEBUG: bool>(
         &mut self,
         exec: &mut Execution<'_, X>,
@@ -2467,6 +3355,30 @@ impl Machine {
         let Some((timing, effect_taken)) = self.cpu.granted() else {
             return;
         };
+        if timing.effect.is_none()
+            && at == timing.start.saturating_add(self.board.cpu_t_ticks() * 3)
+        {
+            let proposal = self.cpu.proposal().expect("granted proposal");
+            if proposal.kind == Kind::Internal {
+                if !DEBUG
+                    && (!self.profile().is_dmg_family()
+                        || (!matches!(proposal.addr, 0xfe00..=0xfeff)
+                            && proposal.role != top_sm83::Role::Dispatch))
+                {
+                    return;
+                }
+                let strobe = self.arbitration_strobe_at(at);
+                let faults = if DEBUG {
+                    observer
+                        .as_deref_mut()
+                        .and_then(GbSharedObserver::fault_probe)
+                } else {
+                    None
+                };
+                self.apply_proposal_oam_corruption::<DEBUG>(&strobe, proposal, at, faults);
+            }
+            return;
+        }
         if effect_taken || timing.effect != Some(at) {
             return;
         }
@@ -2490,7 +3402,7 @@ impl Machine {
             None
         };
         let (data, decision, strobe) =
-            self.execute_bus_access::<DEBUG>(proposal, at, output, faults);
+            self.execute_bus_access::<O, DEBUG>(proposal, at, output, faults);
 
         self.cpu
             .effect(
@@ -2503,11 +3415,12 @@ impl Machine {
             )
             .expect("apply SM83 bus effect");
 
-        if DEBUG && let Some(obs) = observer.as_deref_mut() {
+        if DEBUG && let Some(obs) = observer {
             if is_base_fetch {
                 obs.on_opcode_fetched(data);
             }
             if let Some(beam) = pre_beam
+                && let Some(strobe) = strobe
                 && obs.wants_frame_events()
             {
                 let fallback_pc = self.banked_address(self.cpu.registers().pc);
@@ -2563,6 +3476,14 @@ impl Machine {
             return;
         }
         for event in proposal.bus_events().into_iter().flatten() {
+            if event.kind == Kind::Internal
+                && matches!(
+                    self.ppu.oam_scan_edge_at(at),
+                    top_gb_ppu::OamScanEdge::Terminal
+                )
+            {
+                continue;
+            }
             let corr = oam_corruption(strobe, event);
             let (kind, row) = match corr {
                 OamCorruptionEvent::None => continue,
@@ -2575,7 +3496,7 @@ impl Machine {
             let mut buf = [0u8; OAM_LEN];
             buf.copy_from_slice(self.oam.bytes());
             self.ppu
-                .apply_oam_corruption(&mut buf, kind, event.addr, row);
+                .apply_oam_corruption_at(at, &mut buf, kind, event.addr, row);
             if buf != self.oam.bytes() {
                 let written = self.oam.write(0, &buf);
                 debug_assert!(written, "OAM corruption writeback in bounds");
@@ -2583,15 +3504,37 @@ impl Machine {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "shared play/debug bus access path")]
     #[inline]
-    fn execute_bus_access<const DEBUG: bool>(
+    fn execute_bus_access<O: GbOutput, const DEBUG: bool>(
         &mut self,
         proposal: Proposal,
         at: u64,
-        output: &mut impl GbOutput,
+        output: &mut O,
         mut faults: Option<&mut fault_probe::FaultProbe>,
-    ) -> (u8, CpuAccessDecision, ArbitrationStrobe) {
-        let strobe = self.arbitration_strobe();
+    ) -> (u8, CpuAccessDecision, Option<ArbitrationStrobe>) {
+        if !O::EMBEDDED && matches!(proposal.addr, 0xff04 | 0xff10..=0xff3f | 0xff76..=0xff77) {
+            self.advance_audio(at, true, output);
+        }
+        if !DEBUG
+            && !self.dma.transferring
+            && !self.dma.vram.holding_cpu()
+            && proposal.role != top_sm83::Role::Dispatch
+            && !matches!(proposal.addr, 0x8000..=0x9fff | 0xfe00..=0xfeff)
+        {
+            let data = match proposal.kind {
+                Kind::Fetch | Kind::Read => {
+                    self.read_cpu::<false>(proposal, proposal.addr, at, None)
+                }
+                Kind::Write => {
+                    self.write_cpu::<false>(proposal, proposal.addr, at, output, None);
+                    proposal.data
+                }
+                Kind::Internal => 0xff,
+            };
+            return (data, CpuAccessDecision::Grant, None);
+        }
+        let strobe = self.arbitration_strobe_at(at);
         let decision = cpu_access(&strobe, proposal.kind, proposal.addr);
         if DEBUG && let Some(faults) = faults.as_deref_mut() {
             faults.arbitrate(&strobe, proposal, decision, at);
@@ -2613,10 +3556,10 @@ impl Machine {
                 let value = proposal.data;
                 match decision {
                     CpuAccessDecision::Grant => {
-                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults)
+                        self.write_cpu::<DEBUG>(proposal, proposal.addr, at, output, faults);
                     }
                     CpuAccessDecision::WriteAt(eff) => {
-                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults)
+                        self.write_cpu::<DEBUG>(proposal, eff, at, output, faults);
                     }
                     CpuAccessDecision::DmaConflict {
                         oam_effect,
@@ -2647,7 +3590,7 @@ impl Machine {
             }
             Kind::Internal => 0xff,
         };
-        (data, decision, strobe)
+        (data, decision, DEBUG.then_some(strobe))
     }
 
     fn read_dma_source(&mut self, addr: u16, at: u64) -> u8 {
@@ -2665,7 +3608,7 @@ impl Machine {
                 let off = self.vram_offset(self.ppu.cgb.vbk, eff);
                 self.vram.get(off).unwrap_or(0xff)
             }
-            0xa000..=0xbfff => self.cart.read_ram(addr, self.board.sample_open_bus(at)),
+            0xa000..=0xbfff => self.cart.read_ram_bus(addr, self.board.sample_open_bus(at)),
             0xc000..=0xdfff => self.wram.get(self.wram_offset(addr)).unwrap_or(0xff),
             _ => 0xff,
         };
@@ -2747,7 +3690,7 @@ impl Machine {
             }
             0xa000..=0xbfff => {
                 let open = self.board.sample_open_bus(at);
-                if let Some(byte) = self.cart.read_ram_driven(addr) {
+                if let Some(byte) = self.cart.read_ram_bus_driven(addr) {
                     self.board.drive_data_bus(byte, at);
                     byte
                 } else {
@@ -2769,7 +3712,7 @@ impl Machine {
                 let context = self.apu_bus_context(addr);
                 self.apu.read_gb_reg(context.address_bus_low, context)
             }
-            0xff00..=0xff0f | 0xff40..=0xff75 | 0xff78..=0xff7f => self.read_io(addr),
+            0xff00..=0xff0f | 0xff40..=0xff75 | 0xff78..=0xff7f => self.read_io_at(addr, at),
             0xff80..=0xfffe => self.hram.get(usize::from(addr - 0xff80)).unwrap_or(0xff),
             0xffff => self.board.ie_reg,
         }
@@ -2824,6 +3767,10 @@ impl Machine {
     }
 
     fn read_io(&self, addr: u16) -> u8 {
+        self.read_io_at(addr, self.ppu.next_dot_at)
+    }
+
+    fn read_io_at(&self, addr: u16, at: u64) -> u8 {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
         match addr {
@@ -2857,9 +3804,9 @@ impl Machine {
             0xff55 if native => self.dma.vram.read_ff55(),
             0xff56 => self.board.read_rp(self.profile(), native),
             0xff68 => self.ppu.read_bcps(),
-            0xff69 => self.ppu.read_bcpd(),
+            0xff69 => self.ppu.read_bcpd_at(at),
             0xff6a => self.ppu.read_ocps(),
-            0xff6b => self.ppu.read_ocpd(),
+            0xff6b => self.ppu.read_ocpd_at(at),
             0xff6c => self.ppu.read_opri(),
             0xff70 => self.board.read_svbk(self.profile(), native),
             0xff72 if color => self.board.ff72,
@@ -2870,6 +3817,7 @@ impl Machine {
         }
     }
 
+    #[allow(clippy::too_many_lines, reason = "GB IO register decode table")]
     fn write_io(&mut self, addr: u16, value: u8, at: u64, output: &mut impl GbOutput) {
         let native = self.is_native_cgb();
         let color = self.profile().is_color();
@@ -2891,14 +3839,30 @@ impl Machine {
             }
             0xff01 => self.serial.write_sb(value),
             0xff02 => {
+                if self.barcode.is_attached() {
+                    self.serial.incoming_line = self.barcode.incoming_line();
+                }
+                let before = self.serial;
                 if self.serial.write_sc(value, native) {
                     self.board.if_reg |= 0x08;
                 }
+                if self.barcode.is_attached() {
+                    if before.internal_armed() && before.clock_phase && !self.serial.clock_phase {
+                        self.barcode.on_console_bit((before.sb & 0x80) != 0);
+                    }
+                    self.barcode
+                        .maybe_launch_byte(at, self.serial.external_armed());
+                    self.serial.incoming_line = self.barcode.incoming_line();
+                }
             }
-            0xff04 => self.timer.stage_div_reset(),
+            0xff04 => {
+                let tap_before = self.apu_div_level();
+                let edges = self.timer.write_div(self.board.double_speed);
+                self.apply_divider_edges(edges, tap_before);
+            }
             0xff05 => self.timer.write_tima(value),
             0xff06 => self.timer.write_tma(value),
-            0xff07 => self.timer.stage_tac_write(value),
+            0xff07 => self.timer.write_tac(value),
             0xff0f => self.board.if_reg = value & 0x1f,
             0xff10..=0xff3f => {
                 let context = self.apu_bus_context(addr);
@@ -2956,9 +3920,9 @@ impl Machine {
             }
             0xff56 => self.board.write_rp(self.profile(), value),
             0xff68 => self.ppu.write_bcps(value),
-            0xff69 => self.ppu.write_bcpd(value),
+            0xff69 => self.ppu.write_bcpd_at(value, at),
             0xff6a => self.ppu.write_ocps(value),
-            0xff6b => self.ppu.write_ocpd(value),
+            0xff6b => self.ppu.write_ocpd_at(value, at),
             0xff6c => self.ppu.write_opri(value),
             0xff70 => self.board.write_svbk(self.profile(), native, value),
             0xff72 if color => self.board.ff72 = value,
@@ -3054,7 +4018,7 @@ impl System<Gb> {
         self.machine.sys.cheats = patches;
     }
 
-    /// Apply a GameShark RAM write at a logical frame opening. The selector
+    /// Apply a `GameShark` RAM write at a logical frame opening. The selector
     /// chooses a physical bank without changing the guest's bank registers.
     pub fn gb_cheat_write(&mut self, address: u32, value: u8) {
         let [lo, hi, selector, _] = address.to_le_bytes();
@@ -3084,6 +4048,7 @@ impl System<Gb> {
 }
 
 impl Machine {
+    #[inline]
     fn read_cheated_rom(&self, addr: u16) -> u8 {
         let byte = self.cart.read_rom(addr);
         if self.cheats.rom_is_empty() {

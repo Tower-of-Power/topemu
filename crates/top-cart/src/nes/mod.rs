@@ -1086,11 +1086,13 @@ pub mod discrete;
 pub mod mmc1;
 pub mod mmc24;
 pub mod mmc3;
+pub mod mmc5;
 
 pub use board::{NESC_CHUNK, NESC_VERSION, NesCartState};
 pub mod expansion;
 pub mod fds;
 pub mod fme7;
+pub mod n163;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub mod nrom;
 
@@ -1104,3 +1106,6 @@ mod loader_tests;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub mod save;
 pub mod tier2;
+pub mod vrc24;
+pub mod vrc6;
+pub mod vrc7;

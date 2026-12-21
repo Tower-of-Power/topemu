@@ -32,16 +32,37 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecDsp, NecDspScalars, admit_canonical, admit_firmware},
         sa1::{IRAM_LEN, Sa1Scalars},
+        sgb::{
+            SgbBootError, SgbCartridge, SgbComposition, admit_bios as admit_sgb_bios,
+            admit_stock_bios as admit_sgb_stock_bios,
+        },
+        st018::{St018, St018FirmwareError, St018Scalars},
+        sufami_turbo::{
+            SufamiBootError, SufamiBootIdentity, SufamiComposition, SufamiTurboCartridge,
+            admit_bios, admit_stock_bios,
+        },
     },
     dma::Phase,
     ipl,
+    xband::{
+        XbandCartridge, XbandScalars, admit_firmware as admit_xband_firmware,
+        admit_stock_firmware as admit_xband_stock_firmware,
+    },
 };
-use crate::System;
+use crate::{
+    System,
+    gb::{BootSource, sgb::SgbConfig},
+};
 use top_cart::snes::{
-    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA, Cx4BoardSpec,
-    Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec, Msu1ManifestError, Msu1Source,
-    NecBoardSpec, NecFirmwareError, NecFirmwareInput, NecFirmwarePair, VerifiedBsxBaseRom,
-    VerifiedCx4Firmware, msu1_compatible_mapper, msu1_compatible_nec,
+    BSX_FLASH_BYTES, BSX_TOWN_SRAM_BYTES, BsxBaseRomSpec, CANONICAL_CX4_DATA,
+    CANONICAL_ST018_FIRMWARE, Cx4BoardSpec, Cx4FirmwareError, Cx4FirmwareInput, Cx4FirmwareSpec,
+    Msu1ManifestError, Msu1Source, NecBoardSpec, NecFirmwareError, NecFirmwareInput,
+    NecFirmwarePair, ST018_SRAM_BYTES, SgbBiosSpec, St018FirmwareInput, St018FirmwareRole,
+    St018FirmwareSpec, SufamiBiosSpec, SufamiSlotId, VerifiedBsxBaseRom, VerifiedCx4Firmware,
+    VerifiedNecFirmware, VerifiedSgbBios, VerifiedSt018Firmware, VerifiedSufamiBios,
+    VerifiedXbandFirmware, XBAND_SRAM_BYTES, XbandFirmwareError, XbandFirmwareInput,
+    XbandFirmwareSpec, msu1_compatible_mapper, msu1_compatible_nec, verify_st018_firmware,
+    xband_compatible_game_mapper, xband_compatible_nec,
 };
 
 const EPOCH: u32 = 2;
@@ -56,14 +77,18 @@ pub enum BootError {
     Ipl(IplError),
     NecFirmware(NecFirmwareError),
     Cx4Firmware(Cx4FirmwareError),
+    St018Firmware(St018FirmwareError),
     Bsx(BsxBootError),
+    SufamiTurbo(SufamiBootError),
     Msu1(Msu1ManifestError),
+    Xband(XbandFirmwareError),
+    Sgb(SgbBootError),
     State(StateError),
 }
 
 impl Stateful for Machine {
     type Scalars = Scalars;
-    type Config = (Board, Mapper);
+    type Config = (Board, Mapper, Option<SgbConfig>);
     const CHUNK: [u8; 4] = *b"SNES";
     const VERSION: u16 = 2;
 
@@ -79,10 +104,13 @@ impl Stateful for Machine {
         self.state = *src;
         self.apu.smp.load_state(src.smp);
         self.apu.dsp = src.dsp;
+        if let (Some(sgb), Some(sgb_scalars)) = (&mut self.sgb, &src.sgb) {
+            sgb.device.load_scalars(&sgb_scalars.device);
+        }
     }
 
     fn validate(s: &Scalars, config: &Self::Config) -> Result<(), StateError> {
-        let (board, mapper) = *config;
+        let (board, mapper, sgb_config) = *config;
         let gsu_revision = match mapper {
             Mapper::SuperFx { revision, .. } => Some(revision),
             _ => None,
@@ -112,21 +140,31 @@ impl Stateful for Machine {
             || s.sa1.as_ref().is_some_and(|sa1| !sa1.valid())
             || s.cx4.is_some() != matches!(mapper, Mapper::Cx4 { .. })
             || s.cx4.is_some_and(|cx4| !cx4.valid(board, s.master, None))
+            || s.st018.is_some() != matches!(mapper, Mapper::St018)
+            || s.st018.as_ref().is_some_and(|st018| !st018.valid(s.master))
             || s.bsx.is_some() != matches!(mapper, Mapper::Bsx { .. })
             || s.bsx.as_ref().is_some_and(|bsx| !bsx.valid(mapper))
+            || s.sufami_turbo.is_some() != matches!(mapper, Mapper::SufamiTurbo { .. })
+            || s.sufami_turbo.as_ref().is_some_and(|st| !st.valid(mapper))
+            || s.sgb.is_some() != matches!(mapper, Mapper::Sgb { .. })
+            || sgb_config.is_some() != matches!(mapper, Mapper::Sgb { .. })
             || !s.cpu.valid_continuation(s.cycle.map(|cycle| cycle.pins))
             || s.nec_dsp
                 .is_some_and(|nec| !nec.valid(board, s.master, None))
             || s.msu1.is_some_and(|msu1| !msu1.valid(s.master))
+            || s.xband.as_ref().is_some_and(|xband| !xband.valid())
         {
             return Err(StateError::InvalidScalar);
+        }
+        if let (Some(sgb), Some(sgb_cfg)) = (&s.sgb, &sgb_config) {
+            sgb.validate(board, sgb_cfg)?;
         }
         Ok(())
     }
 
     fn validate_cut(s: &Scalars, config: &Self::Config, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
-        let board = config.0;
+        let (board, _, sgb_config) = *config;
         if !AudioClock::new(board).valid(s.mixer, cut)
             || board.clocks().frontiers(cut) != Some((s.master, s.apu))
             || s.master.saturating_sub(1).saturating_sub(s.line_start) != u64::from(s.raster.h)
@@ -138,6 +176,9 @@ impl Stateful for Machine {
                 .is_some_and(|msu1| !msu1.valid_cut(board, s.mixer, cut))
         {
             return Err(StateError::InvalidScalar);
+        }
+        if let (Some(sgb), Some(sgb_cfg)) = (&s.sgb, &sgb_config) {
+            sgb.validate_cut(board, sgb_cfg, s.mixer, s.dsp.muted(), cut)?;
         }
         Ok(())
     }
@@ -164,11 +205,28 @@ impl Stateful for Machine {
             f(&cx4.ram);
             f(&cx4.pram);
         }
+        if let Some(st018) = &self.st018 {
+            f(&st018.ram);
+        }
         if let Some(bsx) = &self.bsx {
             f(&bsx.psram);
             if let Some(flash) = &bsx.flash {
                 f(flash);
             }
+        }
+        if let Some(st) = &self.sufami_turbo {
+            if let Some(sram) = st.slot_a.as_ref().and_then(|slot| slot.sram.as_ref()) {
+                f(sram);
+            }
+            if let Some(sram) = st.slot_b.as_ref().and_then(|slot| slot.sram.as_ref()) {
+                f(sram);
+            }
+        }
+        if let Some(xband) = &self.xband {
+            f(xband.sram.block());
+        }
+        if let Some(sgb) = &self.sgb {
+            sgb.blocks(&mut f);
         }
     }
 
@@ -194,11 +252,28 @@ impl Stateful for Machine {
             f(&mut cx4.ram);
             f(&mut cx4.pram);
         }
+        if let Some(st018) = &mut self.st018 {
+            f(&mut st018.ram);
+        }
         if let Some(bsx) = &mut self.bsx {
             f(&mut bsx.psram);
             if let Some(flash) = &mut bsx.flash {
                 f(flash);
             }
+        }
+        if let Some(st) = &mut self.sufami_turbo {
+            if let Some(sram) = st.slot_a.as_mut().and_then(|slot| slot.sram.as_mut()) {
+                f(sram);
+            }
+            if let Some(sram) = st.slot_b.as_mut().and_then(|slot| slot.sram.as_mut()) {
+                f(sram);
+            }
+        }
+        if let Some(xband) = &mut self.xband {
+            f(xband.sram.block_mut());
+        }
+        if let Some(sgb) = &mut self.sgb {
+            sgb.blocks_mut(&mut f);
         }
     }
 }
@@ -220,6 +295,7 @@ impl System<Snes> {
     ///
     /// # Errors
     /// Rejects invalid cartridge extents or state layout.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot(
         board: Board,
         mapper: Mapper,
@@ -246,6 +322,7 @@ impl System<Snes> {
     /// Refuses missing or invalid stock firmware, an ineligible open IPL,
     /// invalid cartridge extents or state layout.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_ipl(
         board: Board,
         mapper: Mapper,
@@ -275,6 +352,7 @@ impl System<Snes> {
     /// # Errors
     /// Rejects invalid cartridge extents, IPL, RTC seed or state layout.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_rtc(
         board: Board,
         mapper: Mapper,
@@ -287,7 +365,7 @@ impl System<Snes> {
         rtc: RtcBootPolicy,
     ) -> Result<Self, BootError> {
         Self::snes_boot_inner(
-            board, mapper, rom, sram_len, power, instance, request, mode, rtc, None,
+            board, mapper, rom, sram_len, power, instance, request, mode, rtc, None, None,
         )
     }
 
@@ -298,6 +376,7 @@ impl System<Snes> {
     /// Refuses incompatible board combinations, invalid MSU-1 manifests,
     /// missing/invalid IPL, invalid cartridge extents, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_msu1(
         board: Board,
         mapper: Mapper,
@@ -320,11 +399,13 @@ impl System<Snes> {
             mode,
             RtcBootPolicy::FactoryCold,
             Some(msu1),
+            None,
         )
     }
 
     // Power-on fills, cartridge extents, optional RTC/MSU-1 device and identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_inner(
         board: Board,
         mapper: Mapper,
@@ -336,6 +417,7 @@ impl System<Snes> {
         mode: BootMode,
         rtc: RtcBootPolicy,
         msu1: Option<Arc<dyn Msu1Source>>,
+        st018: Option<VerifiedSt018Firmware>,
     ) -> Result<Self, BootError> {
         let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
         if matches!(mapper, Mapper::Cx4 { .. }) {
@@ -344,8 +426,19 @@ impl System<Snes> {
                 expected_bytes: CANONICAL_CX4_DATA.bytes,
             }));
         }
+        if matches!(mapper, Mapper::St018) && st018.is_none() {
+            return Err(BootError::St018Firmware(St018FirmwareError::MissingRole(
+                St018FirmwareRole::Program,
+            )));
+        }
         if matches!(mapper, Mapper::Bsx { .. }) {
             return Err(BootError::Bsx(BsxBootError::CompositionRequired));
+        }
+        if matches!(mapper, Mapper::SufamiTurbo { .. }) {
+            return Err(BootError::SufamiTurbo(SufamiBootError::CompositionRequired));
+        }
+        if matches!(mapper, Mapper::Sgb { .. }) {
+            return Err(BootError::Sgb(SgbBootError::CompositionRequired));
         }
         if !rtc.valid_for(rtc_kind(mapper)) {
             return Err(BootError::RtcSeed);
@@ -374,7 +467,9 @@ impl System<Snes> {
             MemClass::Volatile,
             WRAM_LEN,
         );
+        let mut st018 = st018.map(St018::new);
         let mut state = Scalars {
+            st018: st018.as_ref().map(|_| St018Scalars::cold(0)),
             sa1: matches!(mapper, Mapper::Sa1 { .. }).then(Sa1Scalars::default),
             gsu: cart.gsu.as_ref().map(|_| super::GsuScalars::default()),
             misc: MiscScalars::new(mapper, rtc),
@@ -400,6 +495,9 @@ impl System<Snes> {
             },
             PowerOnPolicy::Seeded(seed) => {
                 seed_power(seed, &mut wram, &mut state);
+                if let Some(st018) = &mut st018 {
+                    fill_seeded(&mut st018.ram, &mut (seed ^ 0x5354_3031_3800_0000));
+                }
                 if let Some(iram) = &mut sa1_iram {
                     if !cart.iram_is_battery() {
                         fill_seeded(iram, &mut (seed ^ 0x4952_414d));
@@ -430,7 +528,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -440,8 +538,12 @@ impl System<Snes> {
             sa1_iram,
             nec_dsp: None,
             cx4: None,
+            st018,
             bsx: None,
+            sufami_turbo: None,
             msu1: msu1_dev,
+            xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: rtc_kind(mapper).map(|_| rtc),
@@ -490,6 +592,7 @@ impl System<Snes> {
     /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
     /// geometry, invalid IPL, or state layout errors before constructing the machine.
     #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_ipl` plus NEC board and firmware inputs.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec(
         board: Board,
         spec: NecBoardSpec,
@@ -513,6 +616,7 @@ impl System<Snes> {
     /// Refuses unverified combinations (such as `ST010`/`ST011` + MSU-1),
     /// invalid NEC firmware, invalid MSU-1 manifests, or invalid IPL/extents.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_and_msu1(
         board: Board,
         spec: NecBoardSpec,
@@ -545,6 +649,7 @@ impl System<Snes> {
     /// Refuses missing, mismatched, or invalid NEC firmware, incompatible board
     /// geometry, invalid IPL, or state layout errors before constructing the machine.
     #[allow(clippy::too_many_arguments)] // Mirrors `snes_boot_with_nec` with explicit expected pair.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_pair(
         board: Board,
         spec: NecBoardSpec,
@@ -569,6 +674,7 @@ impl System<Snes> {
     /// Refuses unverified NEC+MSU-1 combinations, invalid NEC firmware, invalid
     /// MSU-1 manifests, or invalid IPL/extents.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_nec_pair_and_msu1(
         board: Board,
         spec: NecBoardSpec,
@@ -597,6 +703,7 @@ impl System<Snes> {
 
     // Power-on fills, verified NEC firmware, optional MSU-1 device and identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_nec(
         board: Board,
         spec: NecBoardSpec,
@@ -685,7 +792,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, spec.mapper),
+            state_config: (board, spec.mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -695,8 +802,12 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: Some(nec_dsp),
             cx4: None,
+            st018: None,
             bsx: None,
+            sufami_turbo: None,
             msu1: msu1_dev,
+            xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -725,6 +836,7 @@ impl System<Snes> {
     /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
     /// invalid cartridge extents, invalid IPL, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_cx4(
         board: Board,
         spec: Cx4BoardSpec,
@@ -749,6 +861,7 @@ impl System<Snes> {
     /// Refuses missing, ambiguous, wrong-sized, or digest-mismatched data ROMs,
     /// invalid cartridge extents, invalid IPL, or state layout errors.
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_cx4_spec(
         board: Board,
         spec: Cx4BoardSpec,
@@ -767,6 +880,7 @@ impl System<Snes> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_cx4(
         board: Board,
         spec: Cx4BoardSpec,
@@ -826,7 +940,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -836,8 +950,12 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             cx4: Some(cx4),
+            st018: None,
             bsx: None,
+            sufami_turbo: None,
             msu1: None,
+            xband: None,
+            sgb: None,
             media_digest,
             power,
             rtc_boot: None,
@@ -859,6 +977,67 @@ impl System<Snes> {
         Ok(Self::new(synced))
     }
 
+    /// Boot an ST018 cartridge using the two canonical firmware roles.
+    ///
+    /// # Errors
+    /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
+    #[must_use = "boot returns the constructed system"]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_st018(
+        board: Board,
+        rom: Box<[u8]>,
+        firmware: St018FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        Self::snes_boot_with_st018_spec(
+            board,
+            rom,
+            &CANONICAL_ST018_FIRMWARE,
+            firmware,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an ST018 with a declared firmware identity, including synthetic images.
+    ///
+    /// # Errors
+    /// Returns firmware, cartridge extent, IPL or state layout diagnostics.
+    #[allow(clippy::too_many_arguments)] // The firmware spec accompanies the normal board boot inputs.
+    #[must_use = "boot returns the constructed system"]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_st018_spec(
+        board: Board,
+        rom: Box<[u8]>,
+        expected: &St018FirmwareSpec,
+        firmware: St018FirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified =
+            verify_st018_firmware(expected, firmware).map_err(BootError::St018Firmware)?;
+        Self::snes_boot_inner(
+            board,
+            Mapper::St018,
+            rom,
+            ST018_SRAM_BYTES,
+            power,
+            instance,
+            request,
+            mode,
+            RtcBootPolicy::FactoryCold,
+            None,
+            Some(verified),
+        )
+    }
+
     /// Boot a Satellaview (BS-X) offline composition using the canonical verified
     /// stock Japan Rev 1 base cartridge ROM (`snes-bsx-jp-rev1`).
     ///
@@ -866,6 +1045,7 @@ impl System<Snes> {
     /// Refuses missing, wrong-role, or mismatched BS-X base ROMs, boards without
     /// the 28-pin expansion port when the receiver is enabled, invalid pack or
     /// direct-boot declarations, invalid clock seeds, IPL errors, or state errors.
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_bsx(
         board: Board,
         composition: BsxComposition<'_>,
@@ -893,6 +1073,7 @@ impl System<Snes> {
     /// # Errors
     /// See [`Self::snes_boot_with_bsx`].
     #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
     pub fn snes_boot_with_bsx_spec(
         board: Board,
         expected_base: &BsxBaseRomSpec,
@@ -918,6 +1099,7 @@ impl System<Snes> {
 
     // Power-on fills, BS-X composition media, and resulting identity are assembled together.
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
     fn snes_boot_with_verified_bsx(
         board: Board,
         base_rom: VerifiedBsxBaseRom,
@@ -978,7 +1160,7 @@ impl System<Snes> {
         );
         let machine = Machine {
             board,
-            state_config: (board, mapper),
+            state_config: (board, mapper, None),
             apu: Apu::new(image),
             ipl,
             state,
@@ -988,8 +1170,617 @@ impl System<Snes> {
             sa1_iram: None,
             nec_dsp: None,
             cx4: None,
+            st018: None,
             bsx: Some(bsx),
+            sufami_turbo: None,
             msu1: None,
+            xband: None,
+            sgb: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a Bandai Sufami Turbo (`PT-923`) composition using the canonical verified
+    /// stock Japanese adapter BIOS (`snes-sufami-turbo-jp`).
+    ///
+    /// # Errors
+    /// Refuses missing, wrong-role, or digest-mismatched BIOS images, invalid Slot A/B
+    /// ROM or SRAM extents, duplicate durable save keys, IPL errors, or state errors.
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_sufami_turbo(
+        board: Board,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_stock_bios(composition.bios)
+            .map_err(|err| BootError::SufamiTurbo(SufamiBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sufami_turbo(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a Bandai Sufami Turbo (`PT-923`) composition verified against an explicit
+    /// BIOS specification (for synthetic fixtures or explicit non-stock images).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_sufami_turbo`].
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_sufami_turbo_spec(
+        board: Board,
+        expected_bios: &SufamiBiosSpec,
+        stock_bios: bool,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_bios(expected_bios, stock_bios, composition.bios)
+            .map_err(|err| BootError::SufamiTurbo(SufamiBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sufami_turbo(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    fn snes_boot_with_verified_sufami_turbo(
+        board: Board,
+        bios: VerifiedSufamiBios,
+        composition: SufamiComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let (st, st_scalars, mapper) =
+            SufamiTurboCartridge::build(&bios, composition).map_err(BootError::SufamiTurbo)?;
+        if !mapper.accepts(bios.bytes.len(), 0) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = bios.sha256;
+        let cart = Cartridge::new(mapper, bios.bytes, 0);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            sufami_turbo: Some(st_scalars),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper, None),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            cx4: None,
+            st018: None,
+            bsx: None,
+            sufami_turbo: Some(st),
+            msu1: None,
+            xband: None,
+            sgb: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a stock SNES XBAND cartridge (USA v1.0.1 or Japan) composed over a
+    /// compatible plain pass-through game (`LoROM`, `HiROM`, or `ExHiROM`).
+    ///
+    /// # Errors
+    /// Refuses missing/unrecognized XBAND firmware, incompatible game boards or
+    /// extents, invalid IPL, or state layout errors.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_xband(
+        board: Board,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_xband_stock_firmware(xband_firmware).map_err(BootError::Xband)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified,
+            offline_modem,
+            game_mapper,
+            game_rom,
+            game_sram_len,
+            None,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an SNES XBAND cartridge verified against an explicit firmware
+    /// specification (for synthetic fixtures or custom builds) over a plain
+    /// pass-through game (`LoROM`, `HiROM`, or `ExHiROM`).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_xband`].
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_xband_spec(
+        board: Board,
+        expected_xband: &XbandFirmwareSpec,
+        stock_xband: bool,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_xband_firmware(expected_xband, stock_xband, xband_firmware)
+            .map_err(BootError::Xband)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified,
+            offline_modem,
+            game_mapper,
+            game_rom,
+            game_sram_len,
+            None,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a stock SNES XBAND cartridge over a verified LLE NEC DSP game
+    /// (for example Super Mario Kart on `HiROM` + DSP-1/DSP-1B; `xband.rs` note 4).
+    ///
+    /// # Errors
+    /// Refuses missing/invalid XBAND or NEC DSP firmware, unsupported board
+    /// combinations, invalid extents, or IPL/state errors.
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_xband_and_nec(
+        board: Board,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_spec: NecBoardSpec,
+        game_rom: Box<[u8]>,
+        nec_firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified_xband =
+            admit_xband_stock_firmware(xband_firmware).map_err(BootError::Xband)?;
+        let verified_nec =
+            admit_canonical(game_spec.chip, nec_firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified_xband,
+            offline_modem,
+            game_spec.mapper,
+            game_rom,
+            game_spec.sram_bytes,
+            Some((game_spec, verified_nec)),
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot an SNES XBAND cartridge verified against explicit XBAND and NEC DSP
+    /// firmware specifications (used by synthetic coprocessor pass-through
+    /// fixtures without retail ROM or firmware bytes).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_xband_and_nec`].
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_xband_spec_and_nec_pair(
+        board: Board,
+        expected_xband: &XbandFirmwareSpec,
+        stock_xband: bool,
+        xband_firmware: XbandFirmwareInput<'_>,
+        offline_modem: bool,
+        game_spec: NecBoardSpec,
+        game_rom: Box<[u8]>,
+        expected_nec: &NecFirmwarePair,
+        nec_firmware: NecFirmwareInput<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified_xband = admit_xband_firmware(expected_xband, stock_xband, xband_firmware)
+            .map_err(BootError::Xband)?;
+        let verified_nec =
+            admit_firmware(expected_nec, nec_firmware).map_err(BootError::NecFirmware)?;
+        Self::snes_boot_with_verified_xband(
+            board,
+            verified_xband,
+            offline_modem,
+            game_spec.mapper,
+            game_rom,
+            game_spec.sram_bytes,
+            Some((game_spec, verified_nec)),
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    // Power-on fills, dual-cart XBAND + game/NEC assembly, and identity are built together.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
+    fn snes_boot_with_verified_xband(
+        board: Board,
+        verified_xband: VerifiedXbandFirmware,
+        offline_modem: bool,
+        game_mapper: Mapper,
+        game_rom: Box<[u8]>,
+        game_sram_len: usize,
+        nec: Option<(NecBoardSpec, VerifiedNecFirmware)>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let (main_rom, nec_dsp, nec_scalars, nec_bus) = if let Some((spec, verified_nec)) = nec {
+            if !xband_compatible_nec(spec.chip, spec.bus_map, spec.mapper) {
+                return Err(BootError::Xband(XbandFirmwareError::UnsupportedGameBoard));
+            }
+            let stripped: Box<[u8]> = if let Some(main_len) = verified_nec.stripped_main_rom_len {
+                let Some(head) = game_rom.get(..main_len) else {
+                    return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+                };
+                head.to_vec().into_boxed_slice()
+            } else {
+                game_rom
+            };
+            if !spec.valid_geometry(stripped.len()) {
+                return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+            }
+            (
+                stripped,
+                Some(NecDsp::from_verified(spec, verified_nec)),
+                Some(NecDspScalars::cold(spec.chip, spec.bus_map)),
+                Some(spec.bus_map),
+            )
+        } else {
+            if !xband_compatible_game_mapper(game_mapper) {
+                return Err(BootError::Xband(XbandFirmwareError::UnsupportedGameBoard));
+            }
+            if !game_mapper.accepts(game_rom.len(), game_sram_len) {
+                return Err(BootError::Xband(XbandFirmwareError::GameExtent));
+            }
+            (game_rom, None, None, None)
+        };
+        let media_digest = Sha256::digest(&main_rom).into();
+        let cart = Cartridge::new_with_nec(game_mapper, main_rom, game_sram_len, nec_bus);
+        let xband = XbandCartridge::from_verified(verified_xband, offline_modem);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            nec_dsp: nec_scalars,
+            xband: Some(XbandScalars::cold()),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, game_mapper, None),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp,
+            cx4: None,
+            st018: None,
+            bsx: None,
+            sufami_turbo: None,
+            msu1: None,
+            xband: Some(xband),
+            sgb: None,
+            media_digest,
+            power,
+            rtc_boot: None,
+        };
+        let digest = machine.fingerprint();
+        let mut synced = Synced::new(
+            machine,
+            instance,
+            &MachineIdentity {
+                fingerprint: digest,
+                behaviour_epoch: EPOCH,
+                tables: u64::from_le_bytes([CONTRACT[0], CONTRACT[1], CONTRACT[2], 0, 0, 0, 0, 0]),
+                continuations: &[file::layout::<Cpu>()],
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(BootError::State)?;
+        synced.set_cut(Time::snes_master(0));
+        Ok(Self::new(synced))
+    }
+
+    /// Boot a stock Super Game Boy (v1.0/v1.1/v1.2) or Super Game Boy 2 (v1.0)
+    /// composition using verified inventory SNES BIOS and official GB boot ROM
+    /// (`gb-sgb` or `gb-sgb2`; `sgb.rs` note 8).
+    ///
+    /// # Errors
+    /// Refuses missing, unknown-role, wrong-length, or digest-mismatched SNES BIOS,
+    /// fixture-only GB test stubs, wrong-role GB boot ROMs, invalid GB cartridges,
+    /// IPL errors, or state layout errors before either side powers on.
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_sgb(
+        board: Board,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_sgb_stock_bios(composition.bios)
+            .map_err(|err| BootError::Sgb(SgbBootError::Bios(err)))?;
+        if matches!(composition.gb_boot, BootSource::TestStub(_)) {
+            return Err(BootError::Sgb(SgbBootError::TestStubDisallowed));
+        }
+        Self::snes_boot_with_verified_sgb(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    /// Boot a Super Game Boy / Super Game Boy 2 composition verified against an
+    /// explicit SNES BIOS manifest specification (for synthetic fixtures using
+    /// project-authored test BIOSes and `BootSource::TestStub`).
+    ///
+    /// # Errors
+    /// See [`Self::snes_boot_with_sgb`].
+    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::result_large_err)]
+    pub fn snes_boot_with_sgb_spec(
+        board: Board,
+        expected_bios: &SgbBiosSpec,
+        stock_bios: bool,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let verified = admit_sgb_bios(expected_bios, stock_bios, composition.bios)
+            .map_err(|err| BootError::Sgb(SgbBootError::Bios(err)))?;
+        Self::snes_boot_with_verified_sgb(
+            board,
+            verified,
+            composition,
+            power,
+            instance,
+            request,
+            mode,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    #[allow(clippy::result_large_err)]
+    fn snes_boot_with_verified_sgb(
+        board: Board,
+        bios: VerifiedSgbBios,
+        composition: SgbComposition<'_>,
+        power: PowerOnPolicy,
+        instance: NonZeroU64,
+        request: IplRequest<'_>,
+        mode: BootMode,
+    ) -> Result<Self, BootError> {
+        let (ipl, image) = ipl::resolve(request, mode).map_err(BootError::Ipl)?;
+        let gb_seed = match power {
+            PowerOnPolicy::Zeroed => 0,
+            PowerOnPolicy::Seeded(seed) => seed,
+        };
+        let (sgb, sgb_scalars, mapper, sgb_config) =
+            SgbCartridge::build(board, &bios, gb_seed, composition).map_err(BootError::Sgb)?;
+        if !mapper.accepts(bios.bytes.len(), 0) {
+            return Err(BootError::CartridgeExtent);
+        }
+        let media_digest = bios.sha256;
+        let cart = Cartridge::new(mapper, bios.bytes, 0);
+        let mut wram = MemBlock::new(
+            MemId {
+                path: [0; 4],
+                key: 1,
+            },
+            MemClass::Volatile,
+            WRAM_LEN,
+        );
+        let mut state = Scalars {
+            sgb: Some(sgb_scalars),
+            ..Scalars::default()
+        };
+        let power = match power {
+            PowerOnPolicy::Zeroed => PowerOn {
+                seed: 0,
+                profile: file::FillProfile::Zeros,
+            },
+            PowerOnPolicy::Seeded(seed) => {
+                seed_power(seed, &mut wram, &mut state);
+                PowerOn {
+                    seed,
+                    profile: file::FillProfile::Seeded,
+                }
+            }
+        };
+        let ppu_ram = top_sppu::PpuRam::new(
+            MemId {
+                path: [0; 4],
+                key: 4,
+            },
+            MemId {
+                path: [0; 4],
+                key: 5,
+            },
+            MemId {
+                path: [0; 4],
+                key: 6,
+            },
+        );
+        let machine = Machine {
+            board,
+            state_config: (board, mapper, Some(sgb_config)),
+            apu: Apu::new(image),
+            ipl,
+            state,
+            wram,
+            ppu_ram,
+            cart,
+            sa1_iram: None,
+            nec_dsp: None,
+            cx4: None,
+            st018: None,
+            bsx: None,
+            sufami_turbo: None,
+            msu1: None,
+            xband: None,
+            sgb: Some(sgb),
             media_digest,
             power,
             rtc_boot: None,
@@ -1115,6 +1906,50 @@ impl System<Snes> {
             return Err(StateError::InvalidScalar);
         }
         Ok(())
+    }
+
+    /// Seed durable SRAM for Sufami Turbo Slot A or Slot B at cold power-on
+    /// (`bsx_st.rs` note 11).
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut, a machine without Sufami Turbo, an empty or
+    /// battery-less target slot, or a mismatched byte length.
+    pub fn snes_sufami_import_sram(
+        &mut self,
+        slot: SufamiSlotId,
+        bytes: &[u8],
+    ) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 {
+            return Err(StateError::InvalidScalar);
+        }
+        let sram = m
+            .sufami_turbo
+            .as_mut()
+            .and_then(|st| st.slot_sram_block_mut(slot))
+            .ok_or(StateError::InvalidScalar)?;
+        if bytes.len() != sram.len() || !sram.write(0, bytes) {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    /// Seed durable 64 KiB XBAND SRAM at cold power-on without affecting the
+    /// fitted pass-through game's separate battery SRAM (`xband.rs` note 10).
+    ///
+    /// # Errors
+    /// Refuses a non-power-on cut, a machine without XBAND attached, or a byte
+    /// length other than 64 KiB.
+    pub fn snes_xband_import_sram(&mut self, bytes: &[u8]) -> Result<(), StateError> {
+        let m = &mut self.machine.sys;
+        if m.state.master != 0 || m.state.apu != 0 || bytes.len() != XBAND_SRAM_BYTES {
+            return Err(StateError::InvalidScalar);
+        }
+        let xband = m.xband.as_mut().ok_or(StateError::InvalidScalar)?;
+        xband
+            .sram
+            .import(bytes)
+            .map_err(|_| StateError::InvalidScalar)
     }
 
     #[must_use]
@@ -1251,6 +2086,7 @@ fn fill_seeded(ram: &mut MemBlock, seed: &mut u64) {
     }
 }
 
+#[allow(clippy::many_single_char_names)]
 fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
     fill_seeded(wram, &mut seed);
     let mut word = || seed_word(&mut seed);
@@ -1277,10 +2113,14 @@ fn seed_power(mut seed: u64, wram: &mut MemBlock, state: &mut Scalars) {
 
 impl Machine {
     pub(super) fn canonical_scalars(&self) -> Scalars {
+        let mut state = self.state;
+        if let (Some(sgb), Some(sgb_scalars)) = (&self.sgb, &mut state.sgb) {
+            sgb_scalars.device = sgb.device.scalars();
+        }
         Scalars {
             smp: self.apu.smp.state(),
             dsp: self.apu.dsp,
-            ..self.state
+            ..state
         }
     }
 
@@ -1288,6 +2128,7 @@ impl Machine {
         [self.board as u8, self.cart.mapper.identity()]
     }
 
+    #[allow(clippy::too_many_lines)] // Hashes every SNES board, coprocessor, and composition identity field.
     fn fingerprint(&self) -> [u8; 16] {
         let (kind, ipl_hash) = self.ipl.wire();
         let mut hasher = Sha256::new()
@@ -1320,6 +2161,13 @@ impl Machine {
                 .chain_update([u8::from(id.two_rom)])
                 .chain_update(id.pcb.unwrap_or("").as_bytes())
                 .chain_update(id.data_sha256);
+        }
+        if let Some(st018) = &self.st018 {
+            hasher = hasher
+                .chain_update(b"ST018")
+                .chain_update(ST018_WIRING)
+                .chain_update(st018.identity.program.sha256)
+                .chain_update(st018.identity.data.sha256);
         }
         if let Some(bsx) = &self.bsx {
             let id = bsx.identity;
@@ -1354,6 +2202,9 @@ impl Machine {
                 )
                 .chain_update(id.clock_seed.utc_seconds.to_le_bytes());
         }
+        if let Some(st) = &self.sufami_turbo {
+            hasher = hash_sufami_turbo(hasher, st);
+        }
         if let Some(policy) = self.rtc_boot {
             hasher.update(b"RTC");
             match policy {
@@ -1378,6 +2229,29 @@ impl Machine {
                 .chain_update(manifest.digest())
                 .chain_update(manifest.data().len.to_le_bytes());
         }
+        if let Some(xband) = &self.xband {
+            let id = xband.identity;
+            hasher = hasher
+                .chain_update(b"XBAND")
+                .chain_update(id.role_id.as_bytes())
+                .chain_update([
+                    id.profile.identity(),
+                    u8::from(id.stock),
+                    u8::from(id.offline_modem),
+                ])
+                .chain_update(id.rom_sha256)
+                .chain_update(u64::try_from(id.rom_len).unwrap_or_default().to_le_bytes());
+        }
+        if let Some(sgb) = &self.sgb {
+            let id = sgb.identity;
+            hasher = hasher
+                .chain_update(b"SGB")
+                .chain_update(id.bios_role_id.as_bytes())
+                .chain_update([id.model.identity(), u8::from(id.bios_stock), id.clock_tag()])
+                .chain_update(id.bios_sha256)
+                .chain_update(u64::try_from(id.bios_len).unwrap_or_default().to_le_bytes())
+                .chain_update(id.gb_identity);
+        }
         let digest = hasher.finalize();
         let mut identity = [0; 16];
         identity.copy_from_slice(&digest[..16]);
@@ -1385,25 +2259,34 @@ impl Machine {
     }
 }
 
+// ARMv3 bridge revision, console-master clock profile.
+const ST018_WIRING: [u8; 2] = [1, 0];
+
 struct FileConfig {
     wiring: [u8; 2],
     power: PowerOn,
-    media: [Medium; 5],
+    media: [Medium; 8],
     media_len: usize,
     ipl_kind: [u8; 1],
     nec_wire: Option<[u8; 2]>,
     cx4_wire: Option<[u8; 1]>,
+    st018_wire: Option<[u8; 2]>,
     bsx_wire: Option<[u8; 20]>,
+    st_wire: Option<[u8; 19]>,
+    sgb_wire: Option<[u8; 23]>,
     msu1_wire: Option<[u8; 1]>,
+    xband_wire: Option<[u8; 7]>,
 }
 
 impl FileConfig {
+    // Assembles media manifest entries and per-chip wire headers across all SNES cartridge families.
+    #[allow(clippy::too_many_lines)]
     fn new(machine: &Machine) -> Self {
-        let (kind, hash) = machine.ipl.wire();
         const EMPTY: Medium = Medium {
             hash: [0; 32],
             len: 0,
         };
+        let (kind, hash) = machine.ipl.wire();
         let mut media = [
             Medium {
                 hash: machine.media_digest,
@@ -1413,11 +2296,17 @@ impl FileConfig {
             EMPTY,
             EMPTY,
             EMPTY,
+            EMPTY,
+            EMPTY,
+            EMPTY,
         ];
         let mut media_len = 2;
         let mut nec_wire = None;
         let mut cx4_wire = None;
+        let mut st018_wire = None;
         let mut bsx_wire = None;
+        let mut st_wire = None;
+        let mut sgb_wire = None;
         if let Some(nec) = &machine.nec_dsp {
             let id = nec.identity();
             nec_wire = Some([id.chip.identity(), id.bus_map.identity()]);
@@ -1438,6 +2327,17 @@ impl FileConfig {
                 len: u64::try_from(cx4.data_bytes().len()).unwrap_or_default(),
             };
             media_len += 1;
+        } else if let Some(st018) = &machine.st018 {
+            st018_wire = Some(ST018_WIRING);
+            media[media_len] = Medium {
+                hash: st018.identity.program.sha256,
+                len: u64::try_from(st018.program.len()).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: st018.identity.data.sha256,
+                len: u64::try_from(st018.data.len()).unwrap_or_default(),
+            };
+            media_len += 2;
         } else if let Some(bsx) = &machine.bsx {
             let id = bsx.identity;
             let role_digest: [u8; 32] = Sha256::digest(id.base_role_id.as_bytes()).into();
@@ -1478,6 +2378,37 @@ impl FileConfig {
                 len: u64::try_from(id.pack_source_len).unwrap_or_default(),
             };
             media_len += 1;
+        } else if let Some(st) = &machine.sufami_turbo {
+            let id = st.identity;
+            st_wire = Some(sufami_turbo_file_wire(id));
+            media[media_len] = Medium {
+                hash: id.slot_a.rom_sha256,
+                len: u64::try_from(id.slot_a.rom_len).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: id.slot_b.rom_sha256,
+                len: u64::try_from(id.slot_b.rom_len).unwrap_or_default(),
+            };
+            media_len += 2;
+        } else if let Some(sgb) = &machine.sgb {
+            let id = sgb.identity;
+            let role_digest: [u8; 32] = Sha256::digest(id.bios_role_id.as_bytes()).into();
+            let mut wire = [0u8; 23];
+            wire[0] = id.model.identity();
+            wire[1] = u8::from(id.bios_stock);
+            wire[2] = id.clock_tag();
+            wire[3..19].copy_from_slice(&id.gb_identity);
+            wire[19..23].copy_from_slice(&role_digest[..4]);
+            sgb_wire = Some(wire);
+            media[media_len] = Medium {
+                hash: id.gb_boot_sha256,
+                len: u64::try_from(id.gb_boot_len).unwrap_or_default(),
+            };
+            media[media_len + 1] = Medium {
+                hash: id.gb_rom_sha256,
+                len: id.gb_rom_len,
+            };
+            media_len += 2;
         }
         let mut msu1_wire = None;
         if let Some(msu1) = &machine.msu1 {
@@ -1489,6 +2420,25 @@ impl FileConfig {
             };
             media_len += 1;
         }
+        let mut xband_wire = None;
+        if let Some(xband) = &machine.xband {
+            let id = xband.identity;
+            let role_digest: [u8; 32] = Sha256::digest(id.role_id.as_bytes()).into();
+            xband_wire = Some([
+                id.profile.identity(),
+                u8::from(id.stock),
+                u8::from(id.offline_modem),
+                role_digest[0],
+                role_digest[1],
+                role_digest[2],
+                role_digest[3],
+            ]);
+            media[media_len] = Medium {
+                hash: id.rom_sha256,
+                len: u64::try_from(id.rom_len).unwrap_or_default(),
+            };
+            media_len += 1;
+        }
         Self {
             wiring: machine.wiring(),
             power: machine.power,
@@ -1497,8 +2447,12 @@ impl FileConfig {
             media_len,
             nec_wire,
             cx4_wire,
+            st018_wire,
             bsx_wire,
+            st_wire,
+            sgb_wire,
             msu1_wire,
+            xband_wire,
         }
     }
 
@@ -1525,7 +2479,13 @@ impl FileConfig {
             name: "SNES IPL kind",
             bytes: &self.ipl_kind,
         };
-        let mut fields = [timing, wiring, ipl, timing, timing, timing, timing];
+        let mut fields = core::array::from_fn::<_, 11, _>(|_| IdentityField {
+            name: "",
+            bytes: &[],
+        });
+        fields[0] = timing;
+        fields[1] = wiring;
+        fields[2] = ipl;
         let mut len = 3;
         if let Some(nec_bytes) = self.nec_wire.as_ref() {
             fields[len] = IdentityField {
@@ -1541,10 +2501,31 @@ impl FileConfig {
             };
             len += 1;
         }
+        if let Some(st018_bytes) = self.st018_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES ST018 wiring",
+                bytes: st018_bytes,
+            };
+            len += 1;
+        }
         if let Some(bsx_bytes) = self.bsx_wire.as_ref() {
             fields[len] = IdentityField {
                 name: "SNES BS-X composition",
                 bytes: bsx_bytes,
+            };
+            len += 1;
+        }
+        if let Some(st_bytes) = self.st_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES Sufami Turbo composition",
+                bytes: st_bytes,
+            };
+            len += 1;
+        }
+        if let Some(sgb_bytes) = self.sgb_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES SGB composition",
+                bytes: sgb_bytes,
             };
             len += 1;
         }
@@ -1555,6 +2536,79 @@ impl FileConfig {
             };
             len += 1;
         }
+        if let Some(xband_bytes) = self.xband_wire.as_ref() {
+            fields[len] = IdentityField {
+                name: "SNES XBAND composition",
+                bytes: xband_bytes,
+            };
+            len += 1;
+        }
         f(&self.identity(&fields[..len]))
     }
+}
+
+fn hash_sufami_turbo(hasher: Sha256, st: &SufamiTurboCartridge) -> Sha256 {
+    let id = st.identity;
+    hasher
+        .chain_update(b"SUFAMI-TURBO")
+        .chain_update(id.bios_role_id.as_bytes())
+        .chain_update([
+            u8::from(id.bios_stock),
+            u8::from(id.slot_a.present),
+            u8::from(id.slot_b.present),
+        ])
+        .chain_update(id.bios_sha256)
+        .chain_update(id.slot_a.rom_sha256)
+        .chain_update(
+            u64::try_from(id.slot_a.rom_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(
+            u64::try_from(id.slot_a.sram_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(id.slot_b.rom_sha256)
+        .chain_update(
+            u64::try_from(id.slot_b.rom_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+        .chain_update(
+            u64::try_from(id.slot_b.sram_len)
+                .unwrap_or_default()
+                .to_le_bytes(),
+        )
+}
+
+fn sufami_turbo_file_wire(id: SufamiBootIdentity) -> [u8; 19] {
+    let role_digest: [u8; 32] = Sha256::digest(id.bios_role_id.as_bytes()).into();
+    let a_sram = u32::try_from(id.slot_a.sram_len)
+        .unwrap_or_default()
+        .to_le_bytes();
+    let b_sram = u32::try_from(id.slot_b.sram_len)
+        .unwrap_or_default()
+        .to_le_bytes();
+    [
+        u8::from(id.bios_stock),
+        u8::from(id.slot_a.present),
+        u8::from(id.slot_b.present),
+        a_sram[0],
+        a_sram[1],
+        a_sram[2],
+        a_sram[3],
+        b_sram[0],
+        b_sram[1],
+        b_sram[2],
+        b_sram[3],
+        role_digest[0],
+        role_digest[1],
+        role_digest[2],
+        role_digest[3],
+        role_digest[4],
+        role_digest[5],
+        role_digest[6],
+        role_digest[7],
+    ]
 }

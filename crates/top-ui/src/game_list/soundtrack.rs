@@ -79,6 +79,8 @@ pub struct Soundtrack {
     pub tracks: std::sync::Arc<[AudioTrack]>,
     /// Optional per-track display names aligned with `tracks` (e.g. from the `games` repository).
     pub track_names: std::sync::Arc<[Option<String>]>,
+    /// Optional per-track subtitles aligned with `tracks` (e.g. ID666 game / artist).
+    pub track_subtitles: std::sync::Arc<[Option<String>]>,
     /// Optional per-track sound command codes aligned with `tracks` (e.g. `$01..=$FF`).
     pub track_codes: std::sync::Arc<[Option<u8>]>,
     /// Source label shown beside the selected track (defaults to `"CD audio"`).
@@ -104,6 +106,7 @@ impl Default for Soundtrack {
         Self {
             tracks: std::sync::Arc::default(),
             track_names: std::sync::Arc::default(),
+            track_subtitles: std::sync::Arc::default(),
             track_codes: std::sync::Arc::default(),
             source_label: None,
             selected: 0,
@@ -142,6 +145,12 @@ impl Soundtrack {
         } else {
             t!("library-soundtrack-track", number = number)
         }
+    }
+
+    /// Optional metadata subtitle for the track at `index` (e.g. ID666 game / artist).
+    #[must_use]
+    pub fn track_subtitle(&self, index: usize) -> Option<&str> {
+        self.track_subtitles.get(index).and_then(Option::as_deref)
     }
 
     /// The whole album's length, in sectors.
@@ -761,6 +770,12 @@ impl GameList {
             self.show_album(game);
             ui.ctx().request_repaint();
         }
+    }
+
+    /// Opens the game details sidebar on the Soundtrack tab for `game`.
+    pub fn open_soundtrack(&mut self, game: GameId) {
+        self.show_album(game);
+        self.view.details_open = true;
     }
 
     /// Selects the active album's game and opens its Soundtrack tab,

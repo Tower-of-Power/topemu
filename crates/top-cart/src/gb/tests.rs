@@ -246,7 +246,7 @@ fn every_catalogue_row_parses_and_classifies_in_digest_order() {
             Classification::Unknown => 3,
         }] += 1;
     }
-    assert_eq!(counts, [3297, 157, 36, 0]);
+    assert_eq!(counts, [3296, 158, 36, 0]);
     assert_eq!(classify([0; 20]), Classification::Unknown);
     let camera_sha1 = [
         0x46, 0x1c, 0x3c, 0x37, 0xed, 0x27, 0x06, 0x81, 0xe3, 0xe9, 0x40, 0x53, 0xef, 0xb2, 0x15,
@@ -393,11 +393,72 @@ fn mbc7_headers_and_catalogue_resolve_eeprom_geometry() {
             Some(MapperKind::Camera) => {
                 assert_eq!(
                     fact.classification(),
-                    Classification::KnownUnsupported(MapperKind::Camera)
+                    Classification::Tier2(MapperKind::Camera)
                 );
             }
             _ => {}
         }
     }
     assert_eq!(capacities, [2, 1]);
+}
+
+#[test]
+fn pocket_sonar_classification_and_resolution_precedence() {
+    assert!(MapperKind::PocketSonar.supported());
+    assert!(MapperKind::PocketSonar.tier2());
+    assert!(!MapperKind::PocketSonar.tier1());
+
+    let fact = lookup(POCKET_SONAR_SHA1).expect("Pocket Sonar catalogue row");
+    assert_eq!(fact.rom_bytes, POCKET_SONAR_ROM_BYTES);
+    assert_eq!(fact.mapper, Some(MapperKind::PocketSonar));
+    assert_eq!(fact.mapper_name, "POCKET_SONAR");
+    assert_eq!(fact.ram_bytes, 0);
+    assert!(!fact.battery);
+    assert_eq!(fact.preferred_model, PreferredModel::Dmg);
+    assert_eq!(fact.set, "GB");
+    assert_eq!(
+        classify(POCKET_SONAR_SHA1),
+        Classification::Tier2(MapperKind::PocketSonar)
+    );
+
+    // An ordinary 512 KiB MBC1 image with a different SHA-1 still resolves as MBC1.
+    let mut synthetic = image(POCKET_SONAR_ROM_BYTES, 0x01, 0x00);
+    synthetic[0x148] = 0x04;
+    checksum(&mut synthetic);
+    let plain = resolve(Image::Full(&synthetic), homebrew("gb")).unwrap();
+    assert_eq!(plain.profile.mapper, MapperKind::Mbc1);
+    assert_eq!(plain.profile.provenance, Provenance::Header);
+
+    // Explicit override enables Pocket Sonar on synthetic media, ahead of GBX and header,
+    // and enforces default DMG preference and zero save RAM.
+    let mut gbx_bytes = image(HEAD, 0x01, 0x80);
+    let mut footer = [0u8; 64];
+    footer[..4].copy_from_slice(b"MBC1");
+    footer[8..12].copy_from_slice(&0x8000u32.to_be_bytes());
+    footer[12..16].copy_from_slice(&0x2000u32.to_be_bytes());
+    footer[48..52].copy_from_slice(&64u32.to_be_bytes());
+    footer[52..56].copy_from_slice(&1u32.to_be_bytes());
+    footer[60..].copy_from_slice(b"GBX!");
+    gbx_bytes.extend_from_slice(&footer);
+
+    let gbx_only = resolve(Image::Full(&gbx_bytes), Options::default()).unwrap();
+    assert_eq!(gbx_only.profile.mapper, MapperKind::Mbc1);
+    assert_eq!(gbx_only.profile.provenance, Provenance::GbxFooter);
+
+    let forced_options = Options {
+        board_override: Some(BoardOverride {
+            mapper: MapperKind::PocketSonar,
+            ram_bytes: 0,
+            battery: false,
+        }),
+        ..Options::default()
+    };
+    let forced = resolve(Image::Full(&gbx_bytes), forced_options).unwrap();
+    let profile = forced.profile.require_supported().unwrap();
+    assert_eq!(profile.mapper, MapperKind::PocketSonar);
+    assert_eq!(profile.ram_bytes, 0);
+    assert!(!profile.battery);
+    assert_eq!(profile.preferred_model, PreferredModel::Dmg);
+    assert_eq!(profile.provenance, Provenance::ExplicitOverride);
+    assert_eq!(profile.rom_bytes, HEAD);
 }

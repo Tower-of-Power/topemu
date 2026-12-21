@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari Lynx board I/O — Mikey (Hayato on Atari's Lynx II drawing), Suzy and ComLynx.
+//! Atari Lynx board I/O — Mikey (Hayato on Atari's Lynx II drawing), Suzy and `ComLynx`.
 //!
 //! ## Used in
 //!
@@ -14,7 +14,7 @@
 //! palette, timers, audio and UART. Suzy runs at the master clock and reads
 //! the controls. Both share 64 KiB of DRAM. The LCD shows 160 × 102 colour
 //! triads. Each 4-bit pen selects one of 16 programmable 12-bit colours.
-//! ComLynx joins the UARTs on one bidirectional data line. Official for board
+//! `ComLynx` joins the UARTs on one bidirectional data line. Official for board
 //! layout and nominal rates, hw-measured for the CPU fast path. \[2\] \[3\] \[6\]
 //!
 //! ## Register / port / signal map
@@ -56,7 +56,7 @@
 //!    input state on reset until input is supplied again. A physically held
 //!    switch across reset still needs a hardware probe. Pause and Option
 //!    chords are guest input, including the conventional Option 2 + Pause
-//!    flip request. Power is the only TopEmu reset (D11). Button polarity
+//!    flip request. Power is the only `TopEmu` reset (D11). Button polarity
 //!    and encoding are corroborated by Felix. Gearlynx preserves synthetic
 //!    diagonals and opposite pairs without prioritizing a direction
 //!    (Up + Down = `$C0`, Left + Right = `$30`), a single-source
@@ -101,7 +101,7 @@
 //!    Single-source (Gearlynx) for the rotation convention, with MAME as
 //!    legacy comparison. D9 and D11 define the product boundary. \[1\] \[7\] \[8\]
 //!
-//! 4. **ComLynx pin and cable.** An open-collector transmitter pulls the
+//! 4. **`ComLynx` pin and cable.** An open-collector transmitter pulls the
 //!    line low for a 0 and releases it for a 1. The pull-up produces idle
 //!    high when every seat releases the line. A transmitting break holds
 //!    the line low, dominating any released 1. The Epyx UART chapter
@@ -167,7 +167,7 @@
 //!    disable set and decimal clear), then execute the real boot ROM.
 //!    Gearlynx uses seeded DRAM, A/X/Y/S, undefined status bits and an
 //!    initial timer phase in 1..7 master ticks. Its stand-alone default seed
-//!    comes from the host clock. For TopEmu and comparison traces the seed
+//!    comes from the host clock. For `TopEmu` and comparison traces the seed
 //!    is fixed by the session or test, so the same seed and boot inputs
 //!    reproduce the run. Epyx marks palette and display-address fields
 //!    unchanged by reset. Gearlynx uses `$FFF` in every pen entry and
@@ -284,7 +284,7 @@
 //! `libFelix/DisplayGenerator.cpp:7–21,80–106`,
 //! `libFelix/ComLynxWire.hpp:6–26`, `libFelix/ComLynx.cpp:143–155,210–251`.
 //!
-//! \[5\] LLeny, [Holani](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338).
+//! \[5\] `LLeny`, [Holani](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338).
 //! `src/suzy/registers.rs:47–69,150–159`, `src/mikey/mod.rs:106–139,376–386`.
 //! Stage 1 comparison only, with no Lynx I/II split.
 //!
@@ -298,7 +298,7 @@
 //! `src/lynx/susie.cpp:2072–2094`. [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663),
 //! `src/mame/atari/lynx.cpp:45–55`, `src/mame/atari/lynx_m.cpp:911–945,2109–2116`.
 //!
-//! \[8\] TopEmu, [M-LYNX plan r2](https://plans.paulo.dev/p/m-lynx-atari-lynx-138d033b),
+//! \[8\] `TopEmu`, [M-LYNX plan r2](https://plans.paulo.dev/p/m-lynx-atari-lynx-138d033b),
 //! decisions D3, D6, D7, D9–D12, D14. [Board I/O issue #386](https://github.com/Tower-of-Power/topemu/issues/386).
 //!
 //! \[9\] drhelius, [Lynx II DSLogic capture set](https://github.com/drhelius/Gearlynx/tree/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer),

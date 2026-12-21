@@ -964,13 +964,35 @@ fn neogeo_card_boot_inputs_are_continuous_across_a_file() {
 
 #[test]
 fn game_boy_cartridge_chunk_layout() {
-    use top_core::gb::{GbCart, GbCartScalars};
+    use top_core::gb::{
+        GbBoardState, GbCart, GbCartScalars, GbDmaState, GbJoypadState, GbMixer, GbPpu,
+        GbSerialState, GbTimerState, sgb::SgbCoreDevice, sgb::SgbScalars,
+    };
+    use top_gb_apu::Apu;
+    use top_sm83::{Sm83, Snapshot};
     use top_state::{Stateful, file::layout};
 
     assert_eq!(GbCart::CHUNK, *b"GBCT");
     assert_eq!(GbCart::VERSION, 2);
-    // Pin the v2 digest in the Wave 11 consolidated check.
-    assert_ne!(layout::<GbCartScalars>(), 0xa22c_6530_6d62_473f);
+    assert_eq!(layout::<GbBoardState>(), 0x5f2f_81da_e2b4_a44c);
+    assert_eq!(Sm83::VERSION, 1);
+    assert_eq!(layout::<Snapshot>(), 0xcccc_6bc0_c62c_8088);
+    assert_eq!(GbPpu::VERSION, 2);
+    assert_eq!(layout::<GbPpu>(), 0xfe20_364a_d275_11d5);
+    assert_eq!(GbTimerState::VERSION, 1);
+    assert_eq!(layout::<GbTimerState>(), 0xf3f0_781b_bd40_5b46);
+    assert_eq!(GbJoypadState::VERSION, 1);
+    assert_eq!(layout::<GbJoypadState>(), 0x824e_9558_aa06_ac4e);
+    assert_eq!(GbSerialState::VERSION, 1);
+    assert_eq!(layout::<GbSerialState>(), 0xc234_801d_bf1b_0795);
+    assert_eq!(GbDmaState::VERSION, 2);
+    assert_eq!(layout::<GbDmaState>(), 0x2d52_5a46_3c93_c5b1);
+    assert_eq!(layout::<GbCartScalars>(), 0x4c03_8f7d_fc90_4484);
+    assert_eq!(Apu::VERSION, 1);
+    assert_eq!(layout::<Apu>(), 0x1346_50d4_fd30_ae88);
+    assert_eq!(layout::<GbMixer>(), 0xcc53_72d1_ba2d_aa51);
+    assert_eq!(SgbCoreDevice::VERSION, 1);
+    assert_eq!(layout::<SgbScalars>(), 0x5350_d8a5_5065_8ae2);
 }
 
 #[test]
@@ -979,8 +1001,7 @@ fn snes_board_identity() {
     use top_state::Stateful;
 
     assert_eq!((Machine::CHUNK, Machine::VERSION), (*b"SNES", 2));
-    // Pin the v2 layout after the consolidated epic check computes its digest.
-    assert_ne!(top_state::file::layout::<Scalars>(), 0x5a2b53bb714f48ee);
+    assert_eq!(top_state::file::layout::<Scalars>(), 0xb2b1d4583ab47e51);
     assert_eq!(
         top_state::file::layout::<top_w65c816::Cpu>(),
         0xd33fa0d1bdceda8c
@@ -1051,11 +1072,11 @@ fn assert_tdo_chunk_layouts() {
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 7, 0x5170_7257_0f86_0677),
+            (*b"MADA", 8, 0xd048_3291_7488_6ff7),
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
-            (*b"TDRV", 2, 0x884f_784e_5a55_4f33),
+            (*b"TDRV", 3, 0x3692_cd71_61a6_ce09),
             (*b"TPBS", 2, 0x7da4_2e00_204b_0185),
             (*b"TAUD", 1, 0x17e8_ffe5_7231_fdf9),
         ]
@@ -1064,7 +1085,10 @@ fn assert_tdo_chunk_layouts() {
 
 #[test]
 fn tdo_board_identity() {
-    use top_core::tdo::{ROM_LEN, Tdo, TdoClockMultiplier, TdoConfig, TdoFirmware, TdoProfile};
+    use top_core::tdo::{
+        ROM_LEN, Tdo, TdoCdSpeed, TdoCelSpeed, TdoClockMultiplier, TdoConfig, TdoFirmware,
+        TdoProfile,
+    };
 
     assert_tdo_chunk_layouts();
 
@@ -1082,7 +1106,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 9);
+    assert_eq!(base_id.1, 11);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
@@ -1092,6 +1116,22 @@ fn tdo_board_identity() {
     let overclock = boot(
         TdoConfig {
             multiplier: TdoClockMultiplier::X2,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let fast_cd = boot(
+        TdoConfig {
+            cd_speed: TdoCdSpeed::Fast8x,
+            ..TdoConfig::stock(TdoProfile::Fz1Usa)
+        },
+        rom_a.clone(),
+        None,
+    );
+    let fast_cel = boot(
+        TdoConfig {
+            cel_speed: TdoCelSpeed::Fast,
             ..TdoConfig::stock(TdoProfile::Fz1Usa)
         },
         rom_a.clone(),
@@ -1115,7 +1155,9 @@ fn tdo_board_identity() {
         rom_a.clone(),
         Some(vec![0xFF; ROM_LEN].into_boxed_slice()),
     );
-    for other in [&pal, &overclock, &reseeded, &alt_rom, &with_rom2] {
+    for other in [
+        &pal, &overclock, &fast_cd, &fast_cel, &reseeded, &alt_rom, &with_rom2,
+    ] {
         assert_ne!(base_id.0, other.tdo_state_identity().0);
     }
 
@@ -1135,18 +1177,26 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_core::{
         RunOutcome, Time,
         nes::{
-            ExpansionAudioRouting, NESC_CHUNK, NESC_VERSION, Nes, NesCartState, NesConfig,
-            NesContinuation, NesHostEvent, NesMachine, PowerOnRamPattern,
+            ExpansionAudioRouting, FamilyBasicState, NESC_CHUNK, NESC_VERSION, NVRC_CHUNK,
+            NVRC_VERSION, Nes, NesCartState, NesConfig, NesContinuation, NesHostEvent, NesMachine,
+            PowerOnRamPattern, Vrc7AudioState,
         },
     };
     use top_state::{Stateful, file};
 
     assert_eq!(Nes::REFERENCE_DOMAIN, top_time::DomainId::Nes);
-    assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 4));
-    assert_eq!(file::layout::<NesContinuation>(), 0xc5e3_245c_ba8f_5a96);
+    assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 7));
+    assert_eq!(file::layout::<NesContinuation>(), 0x9509_b36e_be55_8ff5);
 
-    assert_eq!((NESC_CHUNK, NESC_VERSION), (*b"NESC", 5));
-    assert_eq!(file::layout::<NesCartState>(), 0xa010_f9c5_5442_22de);
+    assert_eq!((NESC_CHUNK, NESC_VERSION), (*b"NESC", 13));
+    assert_eq!(file::layout::<NesCartState>(), 0x5cd7_4390_2226_0545);
+
+    assert_eq!((NVRC_CHUNK, NVRC_VERSION), (*b"NVRC", 1));
+    assert_eq!(file::layout::<Vrc7AudioState>(), 0x123f_086e_6048_b62c);
+
+    let family_basic_layout = file::layout::<FamilyBasicState>();
+    assert_eq!(family_basic_layout, 0x8caa_a594_3ec4_246e);
+    file::assert_locked_layout(*b"NESK", 1, family_basic_layout);
 
     let mut rom = vec![0xea; 16 + 0x4000];
     rom[..16].fill(0);
@@ -1161,7 +1211,7 @@ fn nes_standalone_identity_and_file_round_trip() {
     let mut base = boot(modded);
     let identity = base.nes_state_identity();
     assert_ne!(identity, boot(stock).nes_state_identity());
-    assert_eq!(identity.1, 8);
+    assert_eq!(identity.1, 19);
     let mut seeded = modded;
     seeded.ram_pattern = PowerOnRamPattern::DeterministicPattern(0x1234_5678_89ab_cdef);
     assert_ne!(identity, boot(seeded).nes_state_identity());
@@ -1183,6 +1233,12 @@ fn nes_standalone_identity_and_file_round_trip() {
     let mut tools = base.nes_file_tools().unwrap();
     let mut bytes = vec![0; tools.bound];
     let len = base.nes_save_file(&mut bytes, &mut tools).unwrap();
+    let bus_frame = bytes[..len]
+        .windows(19)
+        .find(|header| header.starts_with(b"NESB\x00\x00\x00\x00\x01"))
+        .unwrap();
+    assert_eq!(bus_frame[9..11], NesMachine::VERSION.to_be_bytes());
+    assert_eq!(bus_frame[11..19], 0xd652_8b32_b6bb_bd9eu64.to_be_bytes());
     let cart_frame = bytes[..len]
         .windows(19)
         .find(|header| header.starts_with(b"NESC\x03\x00\x00\x00\x01"))
@@ -1213,4 +1269,252 @@ fn nes_standalone_identity_and_file_round_trip() {
         );
         assert_eq!(other.cut(), Time::nes(0));
     }
+}
+
+fn lynx_file_chunks(bytes: &[u8]) -> Vec<([u8; 4], u16, u64)> {
+    // Skip the 22-byte TOPS envelope (MAGIC:4, FORMAT:2, epoch:4, schema:8, reserved:4).
+    let mut rest = &bytes[22..];
+    let mut chunks = Vec::new();
+    while rest.len() >= 23 {
+        let tag: [u8; 4] = rest[..4].try_into().unwrap();
+        let version = u16::from_be_bytes(rest[9..11].try_into().unwrap());
+        let layout = u64::from_be_bytes(rest[11..19].try_into().unwrap());
+        let payload_len = usize::try_from(u32::from_be_bytes(rest[19..23].try_into().unwrap()))
+            .expect("chunk payload fits in usize");
+        chunks.push((tag, version, layout));
+        rest = &rest[23 + payload_len + 8..];
+    }
+    chunks
+}
+
+#[test]
+fn lynx_standalone_and_link_identity() {
+    use top_6502::Snapshot as Cpu65scSnapshot;
+    use top_core::lynx::{
+        Lynx, LynxBoot, LynxConfig, LynxModel, Machine as LynxMachine,
+        link::{LynxLink, LynxLinkMachine},
+    };
+    use top_mikey::{
+        AUDIO_CHUNK, AUDIO_VERSION, Audio, CHUNK as MIKEY_CHUNK, LCD_CHUNK, LCD_VERSION, Lcd,
+        MikeyState, UART_CHUNK, UART_VERSION, Uart, VERSION as MIKEY_VERSION,
+    };
+    use top_state::{Stateful, file};
+    use top_suzy::{CHUNK as SUZY_CHUNK, Suzy, VERSION as SUZY_VERSION};
+
+    assert_eq!(Lynx::REFERENCE_DOMAIN, top_time::DomainId::Lynx);
+    assert_eq!(LynxLink::REFERENCE_DOMAIN, top_time::DomainId::Lynx);
+    assert_eq!((LynxMachine::CHUNK, LynxMachine::VERSION), (*b"LXBD", 1));
+    assert_eq!(
+        (LynxLinkMachine::CHUNK, LynxLinkMachine::VERSION),
+        (*b"LXLK", 1)
+    );
+
+    let lynx_tables = KINDS.map(|kind| Lynx::table(kind).fingerprint());
+    let link_tables = KINDS.map(|kind| LynxLink::table(kind).fingerprint());
+    assert_eq!(
+        lynx_tables,
+        [
+            0xa36e_281b_0925_eccd,
+            0xa36e_281b_0925_eccd,
+            0xb5cd_906f_750e_eaeb,
+        ]
+    );
+    assert_eq!(link_tables, [0xea8c_ac3a_54e1_cb71; 3]);
+
+    let public_chunks = [
+        (*b"65SC", 1u16, file::layout::<Cpu65scSnapshot>()),
+        (MIKEY_CHUNK, MIKEY_VERSION, file::layout::<MikeyState>()),
+        (SUZY_CHUNK, SUZY_VERSION, file::layout::<Suzy>()),
+        (LCD_CHUNK, LCD_VERSION, file::layout::<Lcd>()),
+        (AUDIO_CHUNK, AUDIO_VERSION, file::layout::<Audio>()),
+        (UART_CHUNK, UART_VERSION, file::layout::<Uart>()),
+    ];
+    assert_eq!(
+        public_chunks,
+        [
+            (*b"65SC", 1, 0x0d08_9419_8535_c90f),
+            (*b"MIKY", 1, 0xc694_ead5_83ab_8143),
+            (*b"SUZY", 2, 0xf859_95d8_9179_c05e),
+            (*b"LXLC", 1, 0x0a12_0fca_eccb_5218),
+            (*b"LXAU", 1, 0x3b36_8837_cb4d_e2ef),
+            (*b"LXUA", 1, 0x74b3_1c84_6cf6_81bb),
+        ]
+    );
+
+    let expected_seat_chunks = [
+        (*b"LXBD", 1u16, 0x8ad4_8cca_b386_5aed_u64),
+        (*b"65SC", 1, 0x0d08_9419_8535_c90f),
+        (*b"MIKY", 1, 0xc694_ead5_83ab_8143),
+        (*b"SUZY", 2, 0xf859_95d8_9179_c05e),
+        (*b"LXCT", 2, 0x5b33_b552_49a4_d36a),
+        (*b"LXLC", 1, 0x0a12_0fca_eccb_5218),
+        (*b"LXAU", 1, 0x3b36_8837_cb4d_e2ef),
+        (*b"LMXR", 1, 0x664a_11ef_2e87_c83f),
+        (*b"LXUA", 1, 0x74b3_1c84_6cf6_81bb),
+    ];
+
+    // Synthetic BLL fixture round-trip and identity checks.
+    let bll_payload = [0xa9, 0x42, 0x85, 0x80, 0x80, 0xfe];
+    let mut bll = vec![0x80, 0x08, 0x04, 0x00, 0x00, 16, b'B', b'S', b'9', b'3'];
+    bll.extend_from_slice(&bll_payload);
+    let mut bll_sys =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+    let bll_cut = Time::lynx(120);
+    assert_eq!(
+        bll_sys.run_until(&mut Play, bll_cut, &mut bll_sys.slot()),
+        RunOutcome::Reached(bll_cut)
+    );
+    let mut bll_tools = bll_sys.lynx_file_tools().unwrap();
+    let mut bll_buf = vec![0u8; bll_tools.bound];
+    let bll_len = bll_sys
+        .lynx_save_file(&mut bll_buf, &mut bll_tools)
+        .unwrap();
+    let bll_chunks = lynx_file_chunks(&bll_buf[..bll_len]);
+    for expected in expected_seat_chunks {
+        assert!(
+            bll_chunks.contains(&expected),
+            "missing BLL chunk {expected:?} in {bll_chunks:?}"
+        );
+    }
+    let mut bll_restored =
+        System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+    bll_restored
+        .lynx_load_file(&bll_buf[..bll_len], &mut bll_tools)
+        .unwrap();
+    let (mut scratch, mut cache) = bll_restored.hash_tools();
+    assert_eq!(
+        bll_restored.state_hash(&mut scratch, &mut cache).unwrap(),
+        bll_sys.state_hash(&mut scratch, &mut cache).unwrap()
+    );
+    assert_ne!(
+        bll_sys.lynx_replay_fingerprint(),
+        System::<Lynx>::lynx_power_on_bll(
+            LynxConfig {
+                model: LynxModel::LynxI,
+                ..LynxConfig::default()
+            },
+            &bll,
+            INSTANCE,
+        )
+        .unwrap()
+        .lynx_replay_fingerprint()
+    );
+    let mut other_seed = System::<Lynx>::lynx_power_on_bll(
+        LynxConfig {
+            seed: 42,
+            ..LynxConfig::default()
+        },
+        &bll,
+        INSTANCE,
+    )
+    .unwrap();
+    let mut other_tools = other_seed.lynx_file_tools().unwrap();
+    assert!(
+        other_seed
+            .lynx_load_file(&bll_buf[..bll_len], &mut other_tools)
+            .is_err()
+    );
+
+    // Synthetic stock-boot cartridge fixture round-trip and identity checks.
+    let mut bios = [0xea; 512];
+    bios[..2].copy_from_slice(&[0x80, 0xfe]);
+    bios[0x1fc..0x1fe].copy_from_slice(&0xfe00_u16.to_le_bytes());
+    let cart = vec![0xa5; 65_536];
+    let mut stock = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    let stock_cut = Time::lynx(160);
+    assert_eq!(
+        stock.run_until(&mut Play, stock_cut, &mut stock.slot()),
+        RunOutcome::Reached(stock_cut)
+    );
+    let mut stock_tools = stock.lynx_file_tools().unwrap();
+    let mut stock_buf = vec![0u8; stock_tools.bound];
+    let stock_len = stock
+        .lynx_save_file(&mut stock_buf, &mut stock_tools)
+        .unwrap();
+    let stock_chunks = lynx_file_chunks(&stock_buf[..stock_len]);
+    for expected in expected_seat_chunks {
+        assert!(
+            stock_chunks.contains(&expected),
+            "missing stock chunk {expected:?} in {stock_chunks:?}"
+        );
+    }
+    let mut stock_restored = System::<Lynx>::lynx_power_on(
+        LynxConfig::default(),
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    stock_restored
+        .lynx_load_file(&stock_buf[..stock_len], &mut stock_tools)
+        .unwrap();
+    let (mut s_scratch, mut s_cache) = stock_restored.hash_tools();
+    assert_eq!(
+        stock_restored
+            .state_hash(&mut s_scratch, &mut s_cache)
+            .unwrap(),
+        stock.state_hash(&mut s_scratch, &mut s_cache).unwrap()
+    );
+    let mut lynx_i = System::<Lynx>::lynx_power_on(
+        LynxConfig {
+            model: LynxModel::LynxI,
+            ..LynxConfig::default()
+        },
+        LynxBoot::synthetic(bios),
+        &cart,
+        INSTANCE,
+    )
+    .unwrap();
+    let mut lynx_i_tools = lynx_i.lynx_file_tools().unwrap();
+    assert!(
+        lynx_i
+            .lynx_load_file(&stock_buf[..stock_len], &mut lynx_i_tools)
+            .is_err()
+    );
+
+    // 2-seat ComLynx link File round-trip and LXLK v1 layout check.
+    let make_link = || {
+        let a = System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+        let b = System::<Lynx>::lynx_power_on_bll(LynxConfig::default(), &bll, INSTANCE).unwrap();
+        System::<LynxLink>::lynx_link_from_seats([a, b], INSTANCE).unwrap()
+    };
+    let mut link = make_link();
+    let link_cut = Time::lynx(120);
+    assert_eq!(
+        link.run_until(&mut Play, link_cut, &mut link.slot()),
+        RunOutcome::Reached(link_cut)
+    );
+    let mut link_tools = link.lynx_link_file_tools().unwrap();
+    let mut link_buf = vec![0u8; link_tools.bound];
+    let link_len = link
+        .lynx_link_save_file(&mut link_buf, &mut link_tools)
+        .unwrap();
+    let link_chunks = lynx_file_chunks(&link_buf[..link_len]);
+    assert!(
+        link_chunks.contains(&(*b"LXLK", 1, 0x51b8_d868_f433_1d52)),
+        "missing LXLK v1 in {link_chunks:?}"
+    );
+    for expected in expected_seat_chunks {
+        assert!(
+            link_chunks.contains(&expected),
+            "missing link seat chunk {expected:?} in {link_chunks:?}"
+        );
+    }
+    let mut link_restored = make_link();
+    link_restored
+        .lynx_link_load_file(&link_buf[..link_len], &mut link_tools)
+        .unwrap();
+    let (mut l_scratch, mut l_cache) = link_restored.hash_tools();
+    assert_eq!(
+        link_restored
+            .state_hash(&mut l_scratch, &mut l_cache)
+            .unwrap(),
+        link.state_hash(&mut l_scratch, &mut l_cache).unwrap()
+    );
 }

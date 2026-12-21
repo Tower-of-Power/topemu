@@ -525,3 +525,275 @@
 //! vendor source exposure. This Stage 1 researcher must hand implementation of
 //! `#863` and `#864` to an independent Stage 2 implementer working strictly
 //! from this specification and tests.
+//!
+//! The Stage 2 implementation fits the keyboard and deck on the RF and AV
+//! Famicom profiles. The current timing-only Dendy profile declares no DA-15
+//! wiring. Hosts select the device with NES 2.0 ID `$20` or `$23`, or through an
+//! explicit Family BASIC configuration. The optional `NESK` continuation owns
+//! the contacts, deck anchor and working cassette alongside the existing OUT
+//! latches. Recorded and imported media share the digital cassette boundary in
+//! `crate::cassette`. The working image holds 8,388,608 samples, and the head
+//! stops advancing at its end. Hosts can export the packed waveform, or PCM
+//! WAV for supported fixed-Hz images, at a confirmed field cut.
+//!
+
+use top_state::Pod;
+
+/// Physical key contacts in row, nibble, then D1–D4 order.
+///
+/// The discriminant is the stable contact ID used in timestamped key events.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum FamilyBasicKey {
+    F8,
+    Return,
+    LeftBracket,
+    RightBracket,
+    Kana,
+    RightShift,
+    Yen,
+    Stop,
+    F7,
+    At,
+    Colon,
+    Semicolon,
+    Underscore,
+    Slash,
+    Minus,
+    Caret,
+    F6,
+    O,
+    L,
+    K,
+    Period,
+    Comma,
+    P,
+    Digit0,
+    F5,
+    I,
+    U,
+    J,
+    M,
+    N,
+    Digit9,
+    Digit8,
+    F4,
+    Y,
+    G,
+    H,
+    B,
+    V,
+    Digit7,
+    Digit6,
+    F3,
+    T,
+    R,
+    D,
+    F,
+    C,
+    Digit5,
+    Digit4,
+    F2,
+    W,
+    S,
+    A,
+    X,
+    Z,
+    E,
+    Digit3,
+    F1,
+    Escape,
+    Q,
+    Control,
+    LeftShift,
+    Graph,
+    Digit1,
+    Digit2,
+    ClearHome,
+    Up,
+    Right,
+    Left,
+    Down,
+    Space,
+    Delete,
+    Insert,
+}
+
+impl FamilyBasicKey {
+    pub const COUNT: u8 = 72;
+}
+
+/// Direct held contacts and the decade counter. The OUT pin levels live on the console.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct FamilyBasicMatrix {
+    #[id(1)]
+    contacts: [u8; 9],
+    #[id(2)]
+    row: u8,
+}
+
+impl FamilyBasicMatrix {
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            contacts: [0; 9],
+            row: 0,
+        }
+    }
+
+    /// Apply committed pins, with OUT0 reset taking precedence over the OUT1 edge.
+    pub fn commit(&mut self, previous: u8, pins: u8) {
+        if pins & 1 != 0 {
+            self.row = 0;
+        } else if previous & 2 != 0 && pins & 2 == 0 {
+            self.row = (self.row + 1) % 10;
+        }
+    }
+
+    /// Set a held contact by its stable matrix ID.
+    pub fn set_key(&mut self, contact: u8, pressed: bool) {
+        if let Some(row) = self.contacts.get_mut(usize::from(contact / 8)) {
+            let bit = 1 << (contact % 8);
+            *row = (*row & !bit) | if pressed { bit } else { 0 };
+        }
+    }
+
+    /// Logical D1–D4 levels at the CPU.
+    #[must_use]
+    pub fn read(&self, pins: u8) -> u8 {
+        if pins & 4 == 0 {
+            return 0;
+        }
+        let contacts = self
+            .contacts
+            .get(usize::from(self.row))
+            .copied()
+            .unwrap_or(0);
+        let shift = (pins & 2) * 2;
+        ((!contacts >> shift) & 0x0f) << 1
+    }
+
+    #[must_use]
+    pub const fn valid(&self) -> bool {
+        self.row < 10
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FamilyBasicKey as K, FamilyBasicMatrix};
+
+    const KEYS: [[K; 8]; 9] = [
+        [
+            K::F8,
+            K::Return,
+            K::LeftBracket,
+            K::RightBracket,
+            K::Kana,
+            K::RightShift,
+            K::Yen,
+            K::Stop,
+        ],
+        [
+            K::F7,
+            K::At,
+            K::Colon,
+            K::Semicolon,
+            K::Underscore,
+            K::Slash,
+            K::Minus,
+            K::Caret,
+        ],
+        [
+            K::F6,
+            K::O,
+            K::L,
+            K::K,
+            K::Period,
+            K::Comma,
+            K::P,
+            K::Digit0,
+        ],
+        [K::F5, K::I, K::U, K::J, K::M, K::N, K::Digit9, K::Digit8],
+        [K::F4, K::Y, K::G, K::H, K::B, K::V, K::Digit7, K::Digit6],
+        [K::F3, K::T, K::R, K::D, K::F, K::C, K::Digit5, K::Digit4],
+        [K::F2, K::W, K::S, K::A, K::X, K::Z, K::E, K::Digit3],
+        [
+            K::F1,
+            K::Escape,
+            K::Q,
+            K::Control,
+            K::LeftShift,
+            K::Graph,
+            K::Digit1,
+            K::Digit2,
+        ],
+        [
+            K::ClearHome,
+            K::Up,
+            K::Right,
+            K::Left,
+            K::Down,
+            K::Space,
+            K::Delete,
+            K::Insert,
+        ],
+    ];
+
+    #[test]
+    fn every_key_closes_only_its_documented_contact() {
+        for (key_row, keys) in KEYS.iter().enumerate() {
+            for (key_column, key) in keys.iter().enumerate() {
+                let mut matrix = FamilyBasicMatrix::cold();
+                matrix.set_key(*key as u8, true);
+                matrix.commit(0, 5);
+                matrix.commit(5, 4);
+                for row in 0..10 {
+                    for (nibble, (previous, pins)) in [(6, 4), (4, 6)].into_iter().enumerate() {
+                        if row != 0 || nibble != 0 {
+                            matrix.commit(previous, pins);
+                        }
+                        let expected = if row == key_row && nibble == key_column / 4 {
+                            0x1e ^ (2 << (key_column % 4))
+                        } else {
+                            0x1e
+                        };
+                        assert_eq!(matrix.read(pins), expected, "{key:?} at {row}:{nibble}");
+                    }
+                }
+                matrix.commit(6, 4);
+                assert_eq!(
+                    matrix.read(4),
+                    if key_row == 0 && key_column < 4 {
+                        0x1e ^ (2 << key_column)
+                    } else {
+                        0x1e
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_clock_reset_precedence_and_independent_contacts() {
+        let mut matrix = FamilyBasicMatrix::cold();
+        for key in [K::F8, K::Return, K::F7] {
+            matrix.set_key(key as u8, true);
+        }
+        assert_eq!(matrix.read(0), 0);
+        matrix.commit(0, 2);
+        matrix.commit(2, 0); // Advances even while disabled.
+        matrix.commit(0, 4);
+        assert_eq!(matrix.read(4), 0x1c); // No phantom @.
+        matrix.commit(4, 6);
+        matrix.commit(6, 5); // Falling edge and reset at the same commit.
+        assert_eq!(matrix.read(5), 0x18);
+        matrix.commit(5, 7);
+        matrix.commit(7, 5); // Held reset wins again.
+        matrix.set_key(K::Return as u8, false);
+        assert_eq!(matrix.read(5), 0x1c);
+        matrix.commit(5, 7);
+        matrix.commit(7, 4); // Releasing reset on a falling edge clocks row 1.
+        assert_eq!(matrix.read(4), 0x1c);
+    }
+}

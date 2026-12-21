@@ -661,10 +661,7 @@ fn mid_line_partial_line_slot_positional_and_file_round_trips_match_vid2() {
             u16::try_from(cut_line).unwrap()
         );
         assert_eq!(suffix_field.lines[0].origin, cut_line * line);
-        assert_eq!(
-            suffix_field.spans[0].start,
-            u32::try_from((cut_dot + 1) * dot).unwrap()
-        );
+        assert_eq!(suffix_field.spans[0].start, (cut_dot + 1) * dot);
 
         verify_slot_mid_line(&make, mid, field_spec, straight_digest, straight_pos);
         verify_positional_and_file_mid_line(&make, mid, field_spec, straight_digest, straight_pos);

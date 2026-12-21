@@ -15,3 +15,28 @@
 4e455343 4 de137ec01096e846
 # NES MMC2 / MMC4 latches (#656).
 4e455343 5 a010f9c5544222de
+# NES Konami VRC2 / VRC4 latches (#661).
+4e455343 6 2b260694095f73f0
+# NES Namco 163 board and wavetable audio latches (#775).
+4e455343 7 d9a03dc20254af88
+# NES Sunsoft 5B expansion audio state (#792).
+4e455343 8 fd5fa49d47fcc49b
+# NES Konami VRC6 board and audio latches (#757).
+4e455343 9 e3ceb2b0a50d07f3
+# Famicom Disk System drive and audio continuation (#855).
+4e455343 10 3e42e8ff8dc86f2d
+# NES Konami VRC7 board latches and independent OPLL resonator audio (#768).
+4e455343 11 017534c7c42a0d5c
+4e565243 1 123f086e6048b62c
+# NES MMC5 / ExROM board and audio latches (#799).
+4e455343 12 97ddfc4ba2a11884
+# NES tier-2 board latches and Bandai serial EEPROM continuation (#848).
+4e455343 13 5cd7439022260545
+# NES Zapper light gun, port/expansion topology, and extended host queue (#850).
+4e455342 5 e52d8a6a691b9b53
+# Famicom 3D System OUT1 write tracking and picture tag (#864).
+4e455342 6 9c65162259a9e4f6
+# Optional NES Family BASIC keyboard and data recorder (#863).
+4e45534b 1 8caaa5943ec4246e
+# NES multitap, Vaus paddle, Power Pad, Family Trainer, microphone, and SNES Mouse (#851).
+4e455342 7 d6528b32b6bbbd9e

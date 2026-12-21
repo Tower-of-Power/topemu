@@ -9,7 +9,7 @@ use top_ui::game_list::{
     Compat, Compatibility, DatabaseGame, DatabaseHack, GameCheat, GameMedia, GameTrack, MediaFile,
 };
 
-use super::{Cache, INDEX_LIMIT, ROOT, asset_url, hacks, hex, index};
+use super::{Cache, INDEX_LIMIT, ROOT, TDO, asset_url, hacks, hex, index, supports_rom_hacks};
 
 type Records = HashMap<[u8; 20], DatabaseGame>;
 
@@ -133,6 +133,7 @@ struct Cheat {
     kind: String,
     #[serde(default)]
     codes: Vec<String>,
+    validated_sha1: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -221,6 +222,14 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
         records.entry(sha1).or_default().cheats = entries
             .into_iter()
             .flat_map(|entry| entry.data.cheats)
+            .filter(|code| {
+                system != TDO
+                    || (sha1 != [0; 20]
+                        && code
+                            .validated_sha1
+                            .as_deref()
+                            .is_none_or(|hash| sha1_key(hash) == Some(sha1)))
+            })
             .map(|code| GameCheat {
                 name: code.name,
                 kind: code.kind,
@@ -234,12 +243,14 @@ pub(crate) fn library_records(cache: &Cache, system: &str) -> Records {
             records.entry(sha1).or_default().tracks = tracks;
         }
     }
-    let result = cache.get(
-        &format!("{ROOT}index/hacks/{system}.json"),
-        INDEX_LIMIT,
-        |bytes| hacks(bytes, system),
-    );
-    attach_hacks(&mut records, canonical_issues, result.unwrap_or_default());
+    if supports_rom_hacks(system) {
+        let result = cache.get(
+            &format!("{ROOT}index/hacks/{system}.json"),
+            INDEX_LIMIT,
+            |bytes| hacks(bytes, system),
+        );
+        attach_hacks(&mut records, canonical_issues, result.unwrap_or_default());
+    }
     records
 }
 

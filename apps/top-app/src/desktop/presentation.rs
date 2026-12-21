@@ -26,20 +26,32 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// presenters (Q88).
     pub(super) fn refresh_shader(&mut self) {
         let game = self.game.as_ref().map(|game| game.key.as_str());
-        let family = self.game.as_ref().filter(|game| !game.ngcd).map(|game| {
-            if game.has_mars_video() {
-                top_content::Family::S32x
-            } else {
-                game.family
-            }
-        });
+        let family = self
+            .game
+            .as_ref()
+            .filter(|game| !game.ngcd && game.hosted.is_none())
+            .map(|game| {
+                if game.has_mars_video() {
+                    top_content::Family::S32x
+                } else {
+                    game.family
+                }
+            });
         self.presenter.dither_system = family;
-        self.presenter.dither = if self.game.as_ref().is_some_and(|game| game.ngcd) {
+        self.presenter.dither = if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.ngcd || game.hosted.is_some())
+        {
             top_gfx::dither::Mode::Off
         } else {
             shading::dither_chosen(&self.config.settings, game, family)
         };
-        let system = self.game.as_ref().map(super::settings_ui::running_system);
+        let system = self
+            .game
+            .as_ref()
+            .filter(|game| game.hosted.is_none())
+            .map(super::settings_ui::running_system);
         let choice = shading::chosen(&self.config.settings, game, system);
         if choice != self.shader {
             self.shader = choice;
@@ -251,6 +263,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         screen.presenter.dither_geometry =
             self.presenter.picture.as_ref().and_then(|p| p.gun_geometry);
         screen.presenter.mars_view = self.presenter.mars_view;
+        screen.presenter.video_rotation = self.presenter.video_rotation;
+        screen.presenter.compare_rotation = self.presenter.compare_rotation;
         screen.presenter.external_preview = self.presenter.preview.is_some();
         screen.presenter.crosshair = self.presenter.crosshair;
         screen.presenter.shot_marker = self.presenter.shot_marker;

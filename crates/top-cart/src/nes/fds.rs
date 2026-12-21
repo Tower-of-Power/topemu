@@ -792,3 +792,741 @@
 //!   emulator source.
 //! - **Vendor source exposure:** Zero original vendor source code was read,
 //!   referenced, or quoted.
+
+#![deny(clippy::float_arithmetic)]
+
+mod audio;
+mod media;
+
+use alloc::boxed::Box;
+
+use top_state::{MemBlock, Pod, StateError};
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+use top_state::{MemClass, MemId};
+
+use super::board::{AudioStrobe, CpuReadResult, Mirroring, NesBoardTrait, ciram_index};
+pub use audio::{FdsAudio, FdsAudioDebug, FdsEnvelopeDebug};
+use media::{Disk, VerifiedBios};
+pub use media::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsLoadError};
+
+/// Side-effect-free peek snapshot of `RP2C33` FDS timer, drive, and CRC state.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FdsDriveDebug {
+    pub irq_reload: u16,
+    pub irq_counter: u16,
+    pub irq_control: u8,
+    pub io_enable: u8,
+    pub control: u8,
+    pub write_data: u8,
+    pub read_data: u8,
+    pub external: u8,
+    pub side_count: u8,
+    pub side: u8,
+    pub head_position: u32,
+    pub head_delay: u16,
+    pub crc_accum: u16,
+    /// `bit 0 = timer IRQ pending`, `bit 1 = disk IRQ pending`,
+    /// `bit 2 = disk IRQ enabled`, `bit 3 = byte transferred`.
+    pub irq_flags: u8,
+    /// `bit 0 = inserted`, `bit 1 = scanning`, `bit 2 = synchronized`,
+    /// `bit 3 = write protected`, `bit 4 = bad CRC`.
+    pub drive_flags: u8,
+}
+
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+const PRG_RAM_LEN: usize = 0x8000;
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+const CHR_RAM_LEN: usize = 0x2000;
+const SPIN_UP: u16 = 50_000;
+const BYTE_PERIOD: u16 = 150;
+const MOTOR: u8 = 0x01;
+const HOLD: u8 = 0x02;
+const READ: u8 = 0x04;
+const HORIZONTAL: u8 = 0x08;
+const CRC: u8 = 0x10;
+const READY: u8 = 0x40;
+const TRANSFER_IRQ: u8 = 0x80;
+
+/// Timestamped operation at the drive's host controls.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FdsDiskEvent {
+    Eject,
+    Insert(u8),
+    Select(u8),
+    InsertSelected,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct IrqStatus {
+    #[id(1)]
+    timer_pending: bool,
+    #[id(2)]
+    disk_pending: bool,
+    #[id(3)]
+    transferred: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct Head {
+    #[id(1)]
+    side: u8,
+    #[id(2)]
+    inserted: bool,
+    #[id(3)]
+    scanning: bool,
+    #[id(4)]
+    synchronized: bool,
+    #[id(5)]
+    position: u32,
+    #[id(6)]
+    delay: u16,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+struct DiskCrc {
+    #[id(1)]
+    previous_crc: bool,
+    #[id(2)]
+    bad_crc: bool,
+    #[id(3)]
+    accum: u16,
+}
+
+/// RP2C33 digital continuation. The byte countdown is the serial phase on
+/// the 150-M2 grid. CRC and data become visible only at the byte boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
+pub struct FdsState {
+    #[id(1)]
+    irq_reload: u16,
+    #[id(2)]
+    irq_counter: u16,
+    #[id(3)]
+    irq_control: u8,
+    #[id(4)]
+    io_enable: u8,
+    #[id(5)]
+    control: u8,
+    #[id(6)]
+    irq: IrqStatus,
+    #[id(7)]
+    write_data: u8,
+    #[id(8)]
+    read_data: u8,
+    #[id(9)]
+    external: u8,
+    #[id(10)]
+    head: Head,
+    #[id(11)]
+    crc: DiskCrc,
+    #[id(12)]
+    audio: FdsAudio,
+    #[id(13)]
+    write_serial: u64,
+}
+
+impl FdsState {
+    pub(super) const fn cold() -> Self {
+        Self {
+            irq_reload: 0,
+            irq_counter: 0,
+            irq_control: 0,
+            io_enable: 0,
+            control: 0,
+            irq: IrqStatus {
+                timer_pending: false,
+                disk_pending: false,
+                transferred: false,
+            },
+            write_data: 0,
+            read_data: 0,
+            external: 0,
+            head: Head {
+                side: 0,
+                inserted: false,
+                scanning: false,
+                synchronized: false,
+                position: 0,
+                delay: 0,
+            },
+            crc: DiskCrc {
+                previous_crc: false,
+                bad_crc: false,
+                accum: 0,
+            },
+            audio: FdsAudio::cold(),
+            write_serial: 0,
+        }
+    }
+
+    pub(super) fn valid_shape(&self) -> bool {
+        let max_delay = if self.head.position == 0 {
+            SPIN_UP
+        } else {
+            BYTE_PERIOD
+        };
+        self.irq_control <= 3
+            && self.io_enable <= 3
+            && self.control & 0x20 == 0
+            && self.external <= 0x7f
+            && (self.disk_enabled()
+                || (self.irq_control & 2 == 0 && !self.irq.timer_pending && !self.irq.disk_pending))
+            && (!self.head.scanning || (self.head.inserted && self.control & MOTOR != 0))
+            && (self.head.scanning || (self.head.position == 0 && self.head.delay == 0))
+            && self.head.delay < max_delay
+            && self.audio.valid_shape()
+    }
+
+    /// Held sample derived from the serialized FDS audio continuation.
+    #[must_use]
+    pub fn expansion_sample(&self) -> i16 {
+        self.audio.sample()
+    }
+
+    const fn disk_enabled(&self) -> bool {
+        self.io_enable & 1 != 0
+    }
+
+    const fn audio_enabled(&self) -> bool {
+        self.io_enable & 2 != 0
+    }
+
+    fn acknowledge_disk(&mut self) {
+        self.irq.disk_pending = false;
+        self.irq.transferred = false;
+    }
+
+    fn park(&mut self) {
+        // Parking resets the head and CRC shifter. The last CRC result stays latched
+        // until the next transfer clears or replaces it (S-NES-FDS §3).
+        self.head.scanning = false;
+        self.head.position = 0;
+        self.head.delay = 0;
+        self.head.synchronized = false;
+        self.crc.previous_crc = false;
+        self.crc.accum = 0;
+    }
+
+    fn tick_timer(&mut self) {
+        if self.irq_control & 2 == 0 {
+            return;
+        }
+        if self.irq_counter == 0 {
+            self.irq.timer_pending = true;
+            self.irq_counter = self.irq_reload;
+            if self.irq_control & 1 == 0 {
+                self.irq_control = 0;
+            }
+        } else {
+            self.irq_counter -= 1;
+        }
+    }
+
+    fn read_disk_byte(&mut self, byte: u8) {
+        if self.control & READY == 0 {
+            self.head.synchronized = false;
+            self.crc.accum = 0;
+            self.crc.bad_crc = false;
+            return;
+        }
+        if !self.crc.previous_crc {
+            self.crc.accum = crc_byte(self.crc.accum, byte);
+        }
+        let was_synchronized = self.head.synchronized;
+        self.head.synchronized |= byte != 0;
+        if self.head.synchronized {
+            self.read_data = byte;
+            self.irq.transferred = true;
+            self.irq.disk_pending |=
+                was_synchronized && self.control & TRANSFER_IRQ != 0 && self.disk_enabled();
+        }
+        if !self.crc.previous_crc && self.control & CRC != 0 {
+            self.crc.bad_crc = self.crc.accum != 0;
+        }
+    }
+
+    fn write_disk_byte(&mut self) -> u8 {
+        self.head.synchronized = false;
+        self.crc.bad_crc = false;
+        if self.control & CRC != 0 {
+            let [byte, remaining] = self.crc.accum.to_le_bytes();
+            self.crc.accum = u16::from(remaining);
+            return byte;
+        }
+        self.irq.transferred = true;
+        self.irq.disk_pending |= self.control & TRANSFER_IRQ != 0 && self.disk_enabled();
+        if self.control & READY == 0 {
+            self.crc.accum = 0;
+            0
+        } else {
+            self.crc.accum = crc_byte(self.crc.accum, self.write_data);
+            self.write_data
+        }
+    }
+}
+
+fn crc_byte(crc: u16, byte: u8) -> u16 {
+    (0..8).fold(crc ^ u16::from(byte), |bits, _| {
+        (bits >> 1) ^ if bits & 1 == 0 { 0 } else { 0x8408 }
+    })
+}
+
+/// Famicom Disk System RAM adapter and mounted drive.
+pub struct FdsBoard {
+    bios: VerifiedBios,
+    disk: Disk,
+    prg: MemBlock,
+    chr: MemBlock,
+    state: FdsState,
+    strobe: Option<AudioStrobe>,
+}
+
+impl FdsBoard {
+    /// Pattern storage is entirely RAM.
+    pub const CHR_ROM_LEN: usize = 0;
+
+    /// Mount verified firmware and an immutable base disk with an optional patch.
+    ///
+    /// # Errors
+    /// Refuses unverified firmware, malformed disk containers and mismatched patches.
+    #[cfg(any(feature = "identify", feature = "board-exceptions"))]
+    pub fn mount(
+        bios: Option<&[u8]>,
+        image: &[u8],
+        patch: Option<&[u8]>,
+        write_protected: bool,
+    ) -> Result<Self, FdsLoadError> {
+        Self::mount_verified(bios, media::BIOS_SHA256, image, patch, write_protected)
+    }
+
+    /// Mount with a SHA-256 explicitly selected by the firmware owner.
+    /// Automatic selection uses the retail digest in [Self::mount].
+    ///
+    /// # Errors
+    /// Refuses missing firmware, hash mismatches, malformed disks and invalid patches.
+    #[cfg(any(feature = "identify", feature = "board-exceptions"))]
+    pub fn mount_verified(
+        bios: Option<&[u8]>,
+        expected_bios_sha256: [u8; 32],
+        image: &[u8],
+        patch: Option<&[u8]>,
+        write_protected: bool,
+    ) -> Result<Self, FdsLoadError> {
+        Ok(Self::from_media(
+            VerifiedBios::verify(bios, expected_bios_sha256)?,
+            Disk::load(image, patch, write_protected)?,
+        ))
+    }
+
+    #[cfg(any(feature = "identify", feature = "board-exceptions"))]
+    fn from_media(bios: VerifiedBios, disk: Disk) -> Self {
+        let mut state = FdsState::cold();
+        state.head.inserted = true;
+        Self {
+            bios,
+            disk,
+            prg: ram(1, PRG_RAM_LEN),
+            chr: ram(2, CHR_RAM_LEN),
+            state,
+            strobe: None,
+        }
+    }
+
+    /// Base image digest, used as the cartridge payload identity.
+    #[must_use]
+    pub const fn payload_sha256(&self) -> [u8; 32] {
+        self.disk.image_hash()
+    }
+
+    /// Number of bytes in the original container.
+    #[must_use]
+    pub const fn image_len(&self) -> u64 {
+        self.disk.image_len
+    }
+
+    /// Immutable adapter, firmware and ordered timed-side identities.
+    #[must_use]
+    pub fn board_identity_bytes(&self) -> Box<[u8]> {
+        self.disk.identity(self.bios.digest())
+    }
+
+    #[must_use]
+    pub fn prg_len(&self) -> usize {
+        self.bios.bytes().len()
+    }
+
+    #[must_use]
+    pub fn prg_ram_len(&self) -> usize {
+        self.prg.len()
+    }
+
+    #[must_use]
+    pub const fn prg_ram_block(&self) -> Option<&MemBlock> {
+        Some(&self.prg)
+    }
+
+    pub const fn prg_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        Some(&mut self.prg)
+    }
+
+    #[must_use]
+    pub const fn chr_ram_block(&self) -> Option<&MemBlock> {
+        Some(&self.chr)
+    }
+
+    pub const fn chr_ram_block_mut(&mut self) -> Option<&mut MemBlock> {
+        Some(&mut self.chr)
+    }
+
+    /// Cold RAM adapter nametable wiring.
+    pub const COLD_MIRRORING: Mirroring = Mirroring::Vertical;
+
+    #[must_use]
+    pub const fn disk_block(&self) -> &MemBlock {
+        &self.disk.block
+    }
+
+    pub const fn disk_block_mut(&mut self) -> &mut MemBlock {
+        &mut self.disk.block
+    }
+
+    #[must_use]
+    pub fn disk_status(&self) -> (u32, u8, bool) {
+        (
+            self.disk.side_count(),
+            self.state.head.side,
+            self.state.head.inserted,
+        )
+    }
+
+    #[must_use]
+    pub const fn write_serial(&self) -> u64 {
+        self.state.write_serial
+    }
+
+    /// Bind an exported media patch to this base image and its container kind.
+    #[must_use]
+    pub fn export_delta(&self) -> Option<alloc::vec::Vec<u8>> {
+        self.disk.export_delta()
+    }
+
+    /// Apply a host drive operation at the current cut. Returns false if the
+    /// requested side is absent.
+    pub fn disk_event(&mut self, event: FdsDiskEvent) -> bool {
+        let (side, inserted) = match event {
+            FdsDiskEvent::Eject => (self.state.head.side, false),
+            FdsDiskEvent::Insert(side) => (side, true),
+            FdsDiskEvent::Select(side) => (side, self.state.head.inserted),
+            FdsDiskEvent::InsertSelected => (self.state.head.side, true),
+        };
+        if self.disk.side(side).is_none() {
+            return false;
+        }
+        if (side, inserted) != (self.state.head.side, self.state.head.inserted) {
+            self.state.head.side = side;
+            self.state.head.inserted = inserted;
+            self.state.park();
+            self.state.crc.bad_crc = false;
+            self.state.acknowledge_disk();
+        }
+        true
+    }
+
+    #[must_use]
+    pub const fn save_state(&self) -> FdsState {
+        self.state
+    }
+
+    /// Side-effect-free snapshot of `RP2C33` timer, drive, and CRC state.
+    #[must_use]
+    pub fn debug_drive(&self) -> FdsDriveDebug {
+        let state = &self.state;
+        let irq_flags = u8::from(state.irq.timer_pending)
+            | (u8::from(state.irq.disk_pending) << 1)
+            | (u8::from(state.control & TRANSFER_IRQ != 0 && state.disk_enabled()) << 2)
+            | (u8::from(state.irq.transferred) << 3);
+        let drive_flags = u8::from(state.head.inserted)
+            | (u8::from(state.head.scanning) << 1)
+            | (u8::from(state.head.synchronized) << 2)
+            | (u8::from(self.disk.write_protected) << 3)
+            | (u8::from(state.crc.bad_crc) << 4);
+        FdsDriveDebug {
+            irq_reload: state.irq_reload,
+            irq_counter: state.irq_counter,
+            irq_control: state.irq_control,
+            io_enable: state.io_enable,
+            control: state.control,
+            write_data: state.write_data,
+            read_data: state.read_data,
+            external: state.external,
+            side_count: u8::try_from(self.disk.side_count()).unwrap_or(u8::MAX),
+            side: state.head.side,
+            head_position: state.head.position,
+            head_delay: state.head.delay,
+            crc_accum: state.crc.accum,
+            irq_flags,
+            drive_flags,
+        }
+    }
+
+    /// Side-effect-free snapshot of `RP2C33` wavetable and modulator audio state.
+    #[must_use]
+    pub fn debug_audio(&self) -> FdsAudioDebug {
+        self.state.audio.debug_snapshot()
+    }
+
+    /// # Errors
+    /// Refuses noncanonical latches and a head outside its base side.
+    pub fn validate_state(&self, state: &FdsState) -> Result<(), StateError> {
+        let side = self
+            .disk
+            .side(state.head.side)
+            .ok_or(StateError::InvalidScalar)?;
+        if state.valid_shape() && state.head.position < side.end - side.start {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    /// # Errors
+    /// Refuses malformed continuations before changing drive or audio latches.
+    pub fn load_state(&mut self, state: &FdsState) -> Result<(), StateError> {
+        self.validate_state(state)?;
+        self.state = *state;
+        self.strobe = None;
+        Ok(())
+    }
+
+    fn tick_drive(&mut self) {
+        let state = &mut self.state;
+        if state.control & MOTOR == 0 || !state.head.inserted {
+            state.park();
+            return;
+        }
+        if !state.head.scanning {
+            if state.control & HOLD == 0 {
+                state.head.scanning = true;
+                state.head.delay = SPIN_UP - 1;
+            }
+            return;
+        }
+        if state.head.delay != 0 {
+            state.head.delay -= 1;
+            return;
+        }
+        let Some(side) = self.disk.side(state.head.side) else {
+            return;
+        };
+        let index = (side.start + state.head.position) as usize;
+        if state.control & READ == 0 {
+            let byte = state.write_disk_byte();
+            if !self.disk.write_protected && self.disk.block.get(index) != Some(byte) {
+                let written = self.disk.block.set(index, byte);
+                debug_assert!(written);
+                state.write_serial = state.write_serial.wrapping_add(1);
+            }
+        } else if let Some(byte) = self.disk.block.get(index) {
+            state.read_disk_byte(byte);
+        }
+        state.crc.previous_crc = state.control & CRC != 0;
+        state.head.position += 1;
+        state.head.delay = BYTE_PERIOD - 1;
+        if state.head.position == side.end - side.start {
+            state.control &= !MOTOR;
+            state.irq.disk_pending |= state.control & TRANSFER_IRQ != 0 && state.disk_enabled();
+            state.park();
+        }
+    }
+
+    fn write_drive(&mut self, addr: u16, value: u8) {
+        let state = &mut self.state;
+        match addr {
+            0x4020 => state.irq_reload = (state.irq_reload & 0xff00) | u16::from(value),
+            0x4021 => state.irq_reload = (state.irq_reload & 0x00ff) | (u16::from(value) << 8),
+            0x4022 => {
+                state.irq_control = value & if state.disk_enabled() { 3 } else { 1 };
+                if state.irq_control & 2 == 0 {
+                    state.irq.timer_pending = false;
+                } else {
+                    state.irq_counter = state.irq_reload;
+                }
+            }
+            0x4023 => {
+                state.io_enable = value & 3;
+                if !state.disk_enabled() {
+                    state.irq_control &= 1;
+                    state.irq.timer_pending = false;
+                    state.irq.disk_pending = false;
+                }
+            }
+            0x4024 if state.disk_enabled() => {
+                state.write_data = value;
+                state.acknowledge_disk();
+            }
+            0x4025 if state.disk_enabled() => {
+                state.control = value & !0x20;
+                // The control write acknowledges IRQ. The transfer flag is serviced
+                // through the status or data registers (S-NES-FDS §1.4).
+                state.irq.disk_pending = false;
+                if state.control & MOTOR == 0 {
+                    state.park();
+                }
+            }
+            0x4026 if state.disk_enabled() => state.external = value & 0x7f,
+            _ => {}
+        }
+    }
+
+    fn peek_drive(&self, addr: u16) -> CpuReadResult {
+        let state = &self.state;
+        match addr {
+            0x4030 => CpuReadResult::Partial {
+                value: u8::from(state.irq.timer_pending)
+                    | (u8::from(state.irq.transferred) << 1)
+                    | (state.control & HORIZONTAL)
+                    | (u8::from(state.crc.bad_crc) << 4),
+                mask: !0x24,
+            },
+            0x4031 => CpuReadResult::Driven(state.read_data),
+            0x4032 => CpuReadResult::Partial {
+                value: u8::from(!state.head.inserted)
+                    | (u8::from(!state.head.scanning) << 1)
+                    | (u8::from(!state.head.inserted || self.disk.write_protected) << 2),
+                mask: 7,
+            },
+            0x4033 => CpuReadResult::Driven(0x80 | state.external),
+            _ => CpuReadResult::OpenBus,
+        }
+    }
+}
+
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+fn ram(key: u8, len: usize) -> MemBlock {
+    MemBlock::new(
+        MemId {
+            path: [3, 0, 0, 0],
+            key,
+        },
+        MemClass::Volatile,
+        len,
+    )
+}
+
+impl NesBoardTrait for FdsBoard {
+    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        match addr {
+            0x4030..=0x4033 if self.state.disk_enabled() => self.peek_drive(addr),
+            0x4040..=0x4092 if self.state.audio_enabled() => self.state.audio.peek(addr),
+            0x6000..=0xdfff => {
+                CpuReadResult::Driven(self.prg.get(usize::from(addr - 0x6000)).unwrap_or(0))
+            }
+            0xe000..=0xffff => self
+                .bios
+                .bytes()
+                .as_slice()
+                .get(usize::from(addr & 0x1fff))
+                .copied()
+                .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven),
+            _ => CpuReadResult::OpenBus,
+        }
+    }
+
+    fn read_cpu(&mut self, addr: u16, open_bus: u8, _m2_cycle: u64) -> CpuReadResult {
+        let result = self.peek_cpu(addr, open_bus);
+        if self.state.disk_enabled() {
+            if addr == 0x4030 {
+                self.state.irq.timer_pending = false;
+            }
+            if matches!(addr, 0x4030 | 0x4031) {
+                self.state.acknowledge_disk();
+            }
+        }
+        result
+    }
+
+    fn write_cpu(&mut self, addr: u16, value: u8, _m2_cycle: u64) -> Option<AudioStrobe> {
+        match addr {
+            0x4020..=0x4026 => self.write_drive(addr, value),
+            0x4040..=0x408a if self.state.audio_enabled() => {
+                self.state.audio.write(addr, value);
+                return Some(AudioStrobe::WriteReg { addr, value });
+            }
+            0x6000..=0xdfff => {
+                let written = self.prg.set(usize::from(addr - 0x6000), value);
+                debug_assert!(written);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {
+        if addr14 < 0x2000 {
+            self.chr.get(usize::from(addr14)).unwrap_or(0)
+        } else {
+            ciram[ciram_index(addr14, self.mirroring())]
+        }
+    }
+
+    fn write_ppu(&mut self, addr14: u16, value: u8, ciram: &mut [u8; 2048], _m2_cycle: u64) {
+        if addr14 < 0x2000 {
+            let written = self.chr.set(usize::from(addr14), value);
+            debug_assert!(written);
+        } else {
+            ciram[ciram_index(addr14, self.mirroring())] = value;
+        }
+    }
+
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.bios.bytes().as_slice().get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        addr.checked_sub(0xe000).map(usize::from)
+    }
+
+    fn mirroring(&self) -> Mirroring {
+        if self.state.control & HORIZONTAL == 0 {
+            Mirroring::Vertical
+        } else {
+            Mirroring::Horizontal
+        }
+    }
+
+    fn tick_m2(&mut self, m2_cycle: u64) {
+        self.state.tick_timer();
+        self.tick_drive();
+        self.state.audio.tick();
+        self.strobe = Some(AudioStrobe::TickM2 { m2_cycle });
+    }
+
+    fn irq_asserted(&self) -> bool {
+        self.state.irq.timer_pending || self.state.irq.disk_pending
+    }
+
+    fn audio_strobe(&mut self) -> Option<AudioStrobe> {
+        self.strobe.take()
+    }
+
+    fn audio_sample(&self) -> Option<i16> {
+        Some(self.state.expansion_sample())
+    }
+
+    fn reset_m2_only(&mut self) {
+        let side = self.state.head.side;
+        let inserted = self.state.head.inserted;
+        let write_serial = self.state.write_serial;
+        self.state = FdsState::cold();
+        self.state.head.side = side;
+        self.state.head.inserted = inserted;
+        self.state.write_serial = write_serial;
+        self.strobe = None;
+    }
+}
+
+#[cfg(all(test, any(feature = "identify", feature = "board-exceptions")))]
+mod tests;

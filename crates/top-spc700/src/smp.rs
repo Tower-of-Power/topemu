@@ -144,20 +144,22 @@ impl Default for SmpState {
 impl SmpState {
     #[must_use]
     pub fn next_timing(&self) -> Timing {
-        let access = self.cpu.request();
+        self.timing(self.cpu.request())
+    }
+
+    pub(crate) fn timing(&self, access: Option<Access>) -> Timing {
         let internal = match access {
             Some(Access::Read(address)) => {
                 self.ipl_enabled && address >= IPL_BASE || is_io(address)
             }
             Some(Access::Write(address, _)) => is_io(address),
-            Some(Access::Internal) => true,
             None if self.cpu.halted() == Some(Halt::Stop) => {
                 return Timing {
                     input_clocks: 2,
                     timer_clocks: 0,
                 };
             }
-            None => true,
+            Some(Access::Internal) | None => true,
         };
         let code = if internal {
             self.test >> 6
@@ -267,6 +269,35 @@ impl<R: Aram> Smp<R> {
         self.state = state;
     }
 
+    /// Initialize S-SMP control and I/O latches from the `$00F0..=$00FF` page
+    /// of an `.spc` snapshot.
+    ///
+    /// Keeps `TEST` at its hardware default (`$0A`: RAM writable, timers
+    /// enabled, normal wait states) and restores inbound `$F4..=$F7` CPU port
+    /// latches without applying `CONTROL` port-clear strobes.
+    ///
+    /// # Panics
+    /// Never panics by construction: every index and sub-slice falls within
+    /// the fixed 16-byte `regs` array (`timers` has length `3`, so `0x0d + 2 < 16`).
+    pub fn load_spc_io(&mut self, regs: &[u8; 16]) {
+        self.state.test = TEST_RESET;
+        let control = regs[1];
+        self.state.ipl_enabled = control & 0x80 != 0;
+        for (index, timer) in self.state.timers.iter_mut().enumerate() {
+            timer.phase = 0;
+            timer.stage1 = false;
+            timer.divider = 0;
+            timer.target = regs[0x0a + index];
+            timer.enabled = control & (1 << index) != 0;
+            timer.output = regs[0x0d + index] & 0x0f;
+        }
+        self.state.dsp_address = regs[2];
+        self.state.cpu_to_smp.copy_from_slice(&regs[4..8]);
+        self.state.pending_cpu_to_smp = [None; 4];
+        self.state.smp_to_cpu = [0; 4];
+        self.state.aux.copy_from_slice(&regs[8..10]);
+    }
+
     #[must_use]
     pub const fn storage(&self) -> &R {
         &self.aram
@@ -319,6 +350,56 @@ impl<R: Aram> Smp<R> {
         self.aram.bytes()
     }
 
+    /// Live input, output and queued input latches for the four APU ports.
+    #[must_use]
+    pub const fn port_latches(&self) -> ([u8; 4], [u8; 4], [Option<u8>; 4]) {
+        (
+            self.state.cpu_to_smp,
+            self.state.smp_to_cpu,
+            self.state.pending_cpu_to_smp,
+        )
+    }
+
+    /// Whether the memory-mapped S-SMP state fits a standalone SPC snapshot.
+    #[must_use]
+    pub fn spc_io_quiescent(&self) -> bool {
+        !self.state.ipl_enabled
+            && self.state.test == TEST_RESET
+            && self.state.timers.iter().all(|timer| !timer.enabled)
+            && self.state.cpu_to_smp == [0; 4]
+            && self.state.smp_to_cpu == [0; 4]
+            && self.state.pending_cpu_to_smp == [None; 4]
+    }
+
+    /// The I/O image used by standalone SPC players, with write-only and
+    /// read-only timer registers supplied from the underlying latches.
+    #[must_use]
+    pub fn spc_io_image(&self) -> [u8; 16] {
+        let [a, b] = self.state.aux;
+        let [t0, t1, t2] = self.state.timers;
+        [
+            self.state.test,
+            (u8::from(self.state.ipl_enabled) << 7)
+                | u8::from(t0.enabled)
+                | (u8::from(t1.enabled) << 1)
+                | (u8::from(t2.enabled) << 2),
+            self.state.dsp_address,
+            0,
+            0,
+            0,
+            0,
+            0,
+            a,
+            b,
+            t0.target,
+            t1.target,
+            t2.target,
+            t0.output,
+            t1.output,
+            t2.output,
+        ]
+    }
+
     /// Sample a synchronized S-CPU B-Bus read of a port mirror.
     ///
     /// # Panics
@@ -349,6 +430,11 @@ impl<R: Aram> Smp<R> {
     #[must_use]
     pub fn next_timing(&self) -> Timing {
         self.state.next_timing()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn timing(&self, access: Option<Access>) -> Timing {
+        self.state.timing(access)
     }
 
     /// Complete the bus phase after the board has applied the due DSP and
@@ -466,7 +552,7 @@ impl<R: Aram> Smp<R> {
             0xf1 => self.write_control(value),
             0xf2 => self.state.dsp_address = value,
             0xf3 if self.state.dsp_address < 0x80 => {
-                dsp.write_register(self.state.dsp_address, value)
+                dsp.write_register(self.state.dsp_address, value);
             }
             0xf4..=0xf7 => self.state.smp_to_cpu[usize::from(address - 0xf4)] = value,
             0xf8..=0xf9 => self.state.aux[usize::from(address - 0xf8)] = value,

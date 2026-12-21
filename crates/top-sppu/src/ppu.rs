@@ -562,6 +562,16 @@ impl PpuCore {
         true
     }
 
+    /// Whether the pending external counter latch will fire at this coordinate.
+    #[must_use]
+    pub fn external_latch_due(&self, raster: &Raster) -> bool {
+        self.ext_latch
+            == Some(ExternalLatch {
+                v: raster.v,
+                h: raster.h,
+            })
+    }
+
     /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
     /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
     pub fn tick_clock(
@@ -571,12 +581,7 @@ impl PpuCore {
         now: u64,
         sink: &mut dyn PixelSink,
     ) {
-        if self.ext_latch
-            == Some(ExternalLatch {
-                v: raster.v,
-                h: raster.h,
-            })
-        {
+        if self.external_latch_due(raster) {
             raster.latch();
             self.ext_latch = None;
         }
@@ -732,7 +737,7 @@ impl PpuCore {
             0x2104 => self.write_oam(*raster, ram, value),
             0x2105 => self.bgmode = value,
             0x2106 => {
-                let was_off = self.mosaic & 0x0f == 0;
+                let was_off = self.mosaic.trailing_zeros() >= 4;
                 self.mosaic = value;
                 if was_off && (value & 0x0f != 0) {
                     if raster.is_visible_line() {
@@ -966,7 +971,7 @@ impl PpuCore {
         }
     }
 
-    fn m7_product(&self) -> i32 {
+    pub(crate) fn m7_product(&self) -> i32 {
         let b_hi = i8::from_le_bytes([self.m7b.to_le_bytes()[1]]);
         i32::from(self.m7a) * i32::from(b_hi)
     }

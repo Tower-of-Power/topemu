@@ -65,10 +65,19 @@ struct EyePicture {
 }
 
 #[derive(Eq, PartialEq)]
-struct Layout {
-    width: usize,
-    order: RasterOrder,
-    crop: (usize, usize, usize, usize),
+enum Layout {
+    Raster {
+        width: usize,
+        order: RasterOrder,
+        crop: (usize, usize, usize, usize),
+    },
+    Packed(usize),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Stereo {
+    Anaglyph(Anaglyph),
+    SideBySide,
 }
 
 /// Raw eye pictures on the current presentation timeline.
@@ -94,22 +103,64 @@ impl EyeHistory {
         colour: Colour,
         eye_order: EyeOrder,
     ) {
-        if !self.remember(surface, index, eye) {
-            return;
+        if self.remember_surface(surface, index, eye) {
+            self.combine_anaglyph(&mut surface.pixels, mode, colour, eye_order);
         }
+    }
 
-        for ((target, left), right) in surface.pixels[..self.left.pixels.len()]
+    /// Compose an already cropped, tightly packed picture. Return whether a
+    /// recent pair was available.
+    pub(crate) fn present_packed(
+        &mut self,
+        pixels: &mut Vec<[u8; PIXEL_BYTES]>,
+        width: usize,
+        index: u64,
+        eye: ShutterEye,
+        mode: Stereo,
+        order: EyeOrder,
+    ) -> bool {
+        if !self.remember(pixels.as_flattened(), Layout::Packed(width), index, eye) {
+            return false;
+        }
+        match mode {
+            Stereo::Anaglyph(mode) => {
+                self.combine_anaglyph(pixels.as_flattened_mut(), mode, Colour::Original, order);
+            }
+            Stereo::SideBySide => {
+                let (left, right) = self.ordered_eyes(order);
+                pixels.resize(pixels.len() * 2, [0; PIXEL_BYTES]);
+                let row_bytes = width * PIXEL_BYTES;
+                for ((target, left), right) in pixels
+                    .as_flattened_mut()
+                    .chunks_exact_mut(2 * row_bytes)
+                    .zip(left.chunks_exact(row_bytes))
+                    .zip(right.chunks_exact(row_bytes))
+                {
+                    let (target_left, target_right) = target.split_at_mut(row_bytes);
+                    target_left.copy_from_slice(left);
+                    target_right.copy_from_slice(right);
+                }
+            }
+        }
+        true
+    }
+
+    fn ordered_eyes(&self, order: EyeOrder) -> (&[u8], &[u8]) {
+        match order {
+            EyeOrder::Normal => (&self.left.pixels, &self.right.pixels),
+            EyeOrder::Swapped => (&self.right.pixels, &self.left.pixels),
+        }
+    }
+
+    fn combine_anaglyph(&self, pixels: &mut [u8], mode: Anaglyph, colour: Colour, order: EyeOrder) {
+        let (left, right) = self.ordered_eyes(order);
+        for ((target, left), right) in pixels
             .chunks_exact_mut(PIXEL_BYTES)
-            .zip(self.left.pixels.chunks_exact(PIXEL_BYTES))
-            .zip(self.right.pixels.chunks_exact(PIXEL_BYTES))
+            .zip(left.chunks_exact(PIXEL_BYTES))
+            .zip(right.chunks_exact(PIXEL_BYTES))
         {
             let left = u32::from_le_bytes(swap_on_big_endian(left.try_into().unwrap()));
             let right = u32::from_le_bytes(swap_on_big_endian(right.try_into().unwrap()));
-            let (left, right) = if matches!(eye_order, EyeOrder::Swapped) {
-                (right, left)
-            } else {
-                (left, right)
-            };
             target.copy_from_slice(&swap_on_big_endian(
                 mode.combine(left, right, colour).to_le_bytes(),
             ));
@@ -120,25 +171,28 @@ impl EyeHistory {
     /// picture when no recent pair exists: ordinary software can also write
     /// the shutter's mirrored WRAM addresses without supplying stereo video.
     pub(crate) fn present_monocular(&mut self, surface: &mut Surface, index: u64, eye: ShutterEye) {
-        if self.remember(surface, index, eye) && eye == ShutterEye::Right {
+        if self.remember_surface(surface, index, eye) && eye == ShutterEye::Right {
             surface.pixels[..self.left.pixels.len()].copy_from_slice(&self.left.pixels);
         }
     }
 
-    /// Save a raw field and report whether the opposite eye is recent.
-    fn remember(&mut self, surface: &Surface, index: u64, eye: ShutterEye) -> bool {
-        let layout = Layout {
+    fn remember_surface(&mut self, surface: &Surface, index: u64, eye: ShutterEye) -> bool {
+        let layout = Layout::Raster {
             width: surface.width,
             order: surface.order,
             crop: surface.bounds(),
         };
-        let len = layout.width * layout.order.height() * PIXEL_BYTES;
+        let len = surface.width * surface.order.height() * PIXEL_BYTES;
+        self.remember(&surface.pixels[..len], layout, index, eye)
+    }
+
+    /// Save a raw field and report whether the opposite eye is recent.
+    fn remember(&mut self, pixels: &[u8], layout: Layout, index: u64, eye: ShutterEye) -> bool {
         if self.layout.as_ref() != Some(&layout) {
             self.clear();
             self.layout = Some(layout);
         }
 
-        let pixels = &surface.pixels[..len];
         let (current, other) = match eye {
             ShutterEye::Left => (&mut self.left, &self.right),
             ShutterEye::Right => (&mut self.right, &self.left),
@@ -150,6 +204,30 @@ impl EyeHistory {
         let Some(age) = other.index.and_then(|previous| index.checked_sub(previous)) else {
             return false;
         };
-        age <= MAX_EYE_AGE_FIELDS
+        age <= MAX_EYE_AGE_FIELDS && other.pixels.len() == pixels.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{EyeHistory, EyeOrder, ShutterEye, Stereo};
+    use alloc::vec;
+
+    #[test]
+    fn packed_stereo_swaps_eyes_and_expires_stale_pictures() {
+        let mut history = EyeHistory::default();
+        let left = [1, 2, 3, 0];
+        let right = [4, 5, 6, 0];
+        let mode = Stereo::SideBySide;
+        let order = EyeOrder::Swapped;
+
+        let mut pixels = vec![left; 2];
+        assert!(!history.present_packed(&mut pixels, 1, 0, ShutterEye::Left, mode, order));
+        let mut pixels = vec![right; 2];
+        assert!(history.present_packed(&mut pixels, 1, 4, ShutterEye::Right, mode, order));
+        assert_eq!(pixels, [right, left, right, left]);
+        let mut pixels = vec![right; 2];
+        assert!(!history.present_packed(&mut pixels, 1, 5, ShutterEye::Right, mode, order));
+        assert_eq!(pixels, [right, right]);
     }
 }

@@ -4,7 +4,7 @@
 use alloc::{string::String, vec::Vec};
 
 use super::{
-    DmaChannel, Snes,
+    DmaChannel, Snes, SnesGunInput, SnesMouseInput, SnesPeripheral,
     cart::{self, Mapper, NecBusMap, NecBusTarget, Select, mirror},
     chips::{
         bsx_st::{
@@ -16,15 +16,29 @@ use super::{
         msu1::{Msu1Device, Msu1Scalars},
         nec_dsp::{NecBootIdentity, NecDsp},
         sa1::{HostMap, Sa1Scalars, Target},
+        sgb::{SgbBootIdentity, SgbScalars, is_icd2_window},
+        sufami_turbo::{
+            SufamiAddressMap, SufamiBootIdentity, SufamiTarget, SufamiTurboScalars,
+            decode_target as decode_sufami_target,
+        },
     },
     machine::BusBeat,
     witness::RasterWrite,
+    xband::{XbandAddressMap, XbandBootIdentity, XbandScalars},
 };
-use crate::System;
-use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip};
+use crate::{
+    System,
+    gb::sgb::{SgbClock, SgbStamp},
+};
+use top_cart::snes::{BsxBroadcastStatus, Msu1Manifest, NecChip, SufamiSlotId};
 use top_hg51b::Registers as Cx4Registers;
+use top_sm83::Registers as Sm83Registers;
 use top_spc700::{Halt as SpcHalt, Registers as SpcRegisters};
-use top_sppu::{BgLayerView, EvaluatedSpritesView, SpriteEntryView, TilemapEntry};
+use top_sppu::{
+    BgLayerView, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView, SNES_PRESENT_WIDTH,
+    SpriteEntryView, TilemapEntry, TilemapGeometry, WindowView,
+};
+use top_time::Time;
 use top_upd77c25::{Registers as NecRegisters, Variant as NecVariant};
 use top_w65c816::{CycleKind, Dormant, Registers, disassemble};
 
@@ -59,7 +73,9 @@ pub struct SnesAddressMap {
     sram_len: usize,
     sa1: Option<HostMap>,
     bsx: Option<BsxAddressMap>,
+    sufami_turbo: Option<SufamiAddressMap>,
     misc: Option<MiscMap>,
+    xband: Option<XbandAddressMap>,
 }
 
 impl SnesAddressMap {
@@ -79,6 +95,9 @@ impl SnesAddressMap {
             {
                 return Some(SnesLogicalTarget::Sram(offset));
             }
+            return Some(SnesLogicalTarget::DevicePort);
+        }
+        if self.xband.is_some_and(|xband| xband.claims(address)) {
             return Some(SnesLogicalTarget::DevicePort);
         }
         if let Some(map) = self.sa1 {
@@ -112,6 +131,9 @@ impl SnesAddressMap {
         if matches!(self.mapper, Mapper::Cx4 { .. }) && cx4_host_window(address) {
             return Some(SnesLogicalTarget::DevicePort);
         }
+        if matches!(self.mapper, Mapper::Sgb { .. }) && is_icd2_window(address) {
+            return Some(SnesLogicalTarget::DevicePort);
+        }
         if let Some(bsx) = self.bsx {
             return Some(
                 match decode_cart_target(
@@ -130,6 +152,9 @@ impl SnesAddressMap {
                     Some(BsxCartTarget::Hole) | None => SnesLogicalTarget::Unmapped,
                 },
             );
+        }
+        if let Some(st) = self.sufami_turbo {
+            return Some(sufami_logical_target(st, address));
         }
         if let Some(map) = self.misc {
             if map.device_port(self.mapper, address) {
@@ -169,6 +194,26 @@ impl SnesAddressMap {
         }
     }
 }
+fn sufami_logical_target(st: SufamiAddressMap, address: u32) -> SnesLogicalTarget {
+    match decode_sufami_target(
+        address,
+        st.bios_rom_len,
+        st.slot_a_rom_len,
+        st.slot_a_sram_len,
+        st.slot_b_rom_len,
+        st.slot_b_sram_len,
+    ) {
+        Some(SufamiTarget::BiosRom(offset)) => SnesLogicalTarget::Rom(offset),
+        Some(
+            SufamiTarget::SlotARom(_)
+            | SufamiTarget::SlotBRom(_)
+            | SufamiTarget::SlotASram(_)
+            | SufamiTarget::SlotBSram(_),
+        ) => SnesLogicalTarget::DevicePort,
+        None => SnesLogicalTarget::Unmapped,
+    }
+}
+
 /// One validated physical write submitted to [`System::snes_debug_write_memory`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SnesMemoryWrite {
@@ -333,6 +378,19 @@ impl System<Snes> {
                 .as_ref()
                 .zip(self.machine.sys.state.bsx.as_ref())
                 .map(|(bsx, scalars)| bsx.address_map(scalars, cart.rom.len())),
+            sufami_turbo: self
+                .machine
+                .sys
+                .sufami_turbo
+                .as_ref()
+                .map(|st| st.address_map(cart.rom.len())),
+            xband: self
+                .machine
+                .sys
+                .xband
+                .as_ref()
+                .zip(self.machine.sys.state.xband.as_ref())
+                .map(|(xband, scalars)| xband.address_map(scalars)),
         }
     }
 
@@ -528,6 +586,76 @@ impl System<Snes> {
     #[must_use]
     pub const fn snes_evaluated_sprites(&self) -> EvaluatedSpritesView {
         self.machine.sys.state.ppu.evaluated_sprites()
+    }
+
+    /// Side-effect-free summary of core S-PPU registers and raster beam counters.
+    #[must_use]
+    pub const fn snes_ppu_state(&self) -> PpuStateView {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .state_view(self.machine.sys.state.raster.inner())
+    }
+
+    /// Side-effect-free tilemap geometry for BG `bg` (`0..4`) in the active `BGMODE`.
+    #[must_use]
+    pub fn snes_tilemap_geometry(&self, bg: usize) -> Option<TilemapGeometry> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .tilemap_geometry(self.machine.sys.state.raster.inner(), bg)
+    }
+
+    /// Side-effect-free Mode 7 128×128 tilemap entry `(tile_x, tile_y)`.
+    #[must_use]
+    pub fn snes_mode7_tilemap_entry(&self, tile_x: u8, tile_y: u8) -> Option<u8> {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .mode7_tilemap_entry(&self.machine.sys.ppu_ram, tile_x, tile_y)
+    }
+
+    /// Side-effect-free Mode 7 affine matrix, center, scroll, and `M7SEL` snapshot.
+    #[must_use]
+    pub fn snes_mode7_view(&self) -> Mode7View {
+        self.machine
+            .sys
+            .state
+            .ppu
+            .mode7_view(self.machine.sys.state.raster.inner())
+    }
+
+    /// Side-effect-free Window 1/2 bounds, mask logic, and color-math snapshot.
+    #[must_use]
+    pub fn snes_window_view(&self) -> WindowView {
+        self.machine.sys.state.ppu.window_view()
+    }
+
+    /// Side-effect-free evaluation of window target `target` (`0..6`) at column `x`.
+    #[must_use]
+    pub fn snes_window_active(&self, target: usize, x: u8) -> bool {
+        self.machine.sys.state.ppu.window_eval(target, x)
+    }
+
+    /// Presentation-only scanline render applying `mask` to main/sub layer visibility
+    /// without altering emulation state, savestates, or canonical `VID2` output.
+    pub fn snes_render_masked_line(
+        &self,
+        line_y: u16,
+        mask: LayerMask,
+        out_row: &mut [[u8; 3]; SNES_PRESENT_WIDTH],
+    ) {
+        top_sppu::render_presentation_line_rgb8(
+            &self.machine.sys.state.ppu,
+            self.machine.sys.state.raster.inner(),
+            &self.machine.sys.ppu_ram,
+            line_y,
+            mask,
+            out_row,
+        );
     }
 
     /// Schedule an autonomous external beam latch at scanline `v`, master clock `h_clock`.
@@ -856,10 +984,81 @@ impl System<Snes> {
         self.machine.sys.state.io.pad.get(port).copied()
     }
 
+    /// Select a controller attachment on port 0 or 1.
+    #[must_use]
+    pub fn snes_set_peripheral(&mut self, port: usize, kind: SnesPeripheral) -> bool {
+        let io = &mut self.machine.sys.state.io;
+        let [first, second] = &mut io.peripherals;
+        match (port, kind) {
+            (0, SnesPeripheral::Pad | SnesPeripheral::Mouse) => first.set_kind(kind),
+            (1, SnesPeripheral::Multitap) => {
+                io.multitap = true;
+                second.set_kind(SnesPeripheral::Pad);
+            }
+            (1, _) => {
+                io.multitap = false;
+                second.set_kind(kind);
+            }
+            _ => return false,
+        }
+        if port == 1
+            && let Some(xband) = &mut self.machine.sys.state.xband
+        {
+            xband.keyboard.attached = false;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// The current physical controller attachment.
+    #[must_use]
+    pub fn snes_peripheral(&self, port: usize) -> Option<SnesPeripheral> {
+        let io = &self.machine.sys.state.io;
+        if port == 1 && io.multitap {
+            Some(SnesPeripheral::Multitap)
+        } else {
+            io.peripherals.get(port).map(|p| p.kind)
+        }
+    }
+
+    /// Add raw motion and set button levels for the selected Mouse.
+    #[must_use]
+    pub fn snes_mouse(&mut self, port: usize, input: SnesMouseInput) -> bool {
+        let Some(peripheral) = self.machine.sys.state.io.peripherals.get_mut(port) else {
+            return false;
+        };
+        if peripheral.kind != SnesPeripheral::Mouse {
+            return false;
+        }
+        peripheral.mouse_input(input);
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Update the Scope or Blue/Pink Justifier attached to Port 2.
+    #[must_use]
+    pub fn snes_gun(&mut self, secondary: bool, input: SnesGunInput) -> bool {
+        let [_, port] = &mut self.machine.sys.state.io.peripherals;
+        match (port.kind, secondary) {
+            (SnesPeripheral::SuperScope | SnesPeripheral::Justifier, false)
+            | (SnesPeripheral::DualJustifier, _) => {
+                let [blue, pink] = &mut port.guns;
+                *if secondary { pink } else { blue } = input;
+                self.debug_epoch = self.debug_epoch.wrapping_add(1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Attach or detach the Port-2 Super Multitap (4 sub-ports, Players 2–5).
     pub fn snes_set_multitap(&mut self, enabled: bool) {
-        self.machine.sys.state.io.multitap = enabled;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        let kind = if enabled {
+            SnesPeripheral::Multitap
+        } else {
+            SnesPeripheral::Pad
+        };
+        let _ = self.snes_set_peripheral(1, kind);
     }
 
     /// Whether the Port-2 Super Multitap is currently attached.
@@ -979,6 +1178,82 @@ impl System<Snes> {
     pub fn snes_nec_disassemble_bytes(&self, pc: u16, bytes: &[u8]) -> Option<String> {
         let variant = self.snes_nec_variant()?;
         top_upd77c25::disassemble_bytes(variant, pc, bytes)
+    }
+
+    /// Whether the cartridge has an ST018 coprocessor.
+    #[must_use]
+    pub const fn snes_has_st018(&self) -> bool {
+        self.machine.sys.st018.is_some()
+    }
+
+    /// `ARMv3` register and processor status snapshot.
+    #[must_use]
+    pub fn snes_st018_registers(&self) -> Option<super::St018Registers> {
+        self.machine.sys.state.st018.as_ref().map(|s| s.arm)
+    }
+
+    /// Current logical ARM instruction address.
+    #[must_use]
+    pub fn snes_st018_pc(&self) -> Option<u32> {
+        self.machine.sys.state.st018.as_ref()?.pc()
+    }
+
+    /// Physical ST018 program ROM.
+    #[must_use]
+    pub fn snes_st018_program_rom(&self) -> Option<&[u8]> {
+        Some(&self.machine.sys.st018.as_ref()?.program)
+    }
+
+    /// Physical ST018 data ROM.
+    #[must_use]
+    pub fn snes_st018_data_rom(&self) -> Option<&[u8]> {
+        Some(&self.machine.sys.st018.as_ref()?.data)
+    }
+
+    /// Physical ST018 volatile work RAM.
+    #[must_use]
+    pub fn snes_st018_ram(&self) -> Option<&[u8]> {
+        Some(self.machine.sys.st018.as_ref()?.ram.bytes())
+    }
+
+    /// Read one ST018 logical byte without affecting the mailbox or clock.
+    #[must_use]
+    pub fn snes_st018_peek(&self, address: u32) -> Option<u8> {
+        let m = &self.machine.sys;
+        let value = m
+            .st018
+            .as_ref()?
+            .peek(m.state.st018.as_ref()?, address, top_arm::Size::Byte);
+        u8::try_from(value).ok()
+    }
+
+    /// Decode one aligned ST018 `ARMv3` instruction.
+    #[must_use]
+    pub fn snes_st018_disassemble(&self, address: u32) -> Option<super::St018Instruction> {
+        if address & 3 != 0 {
+            return None;
+        }
+        let m = &self.machine.sys;
+        let s = m.state.st018.as_ref()?;
+        let chip = m.st018.as_ref()?;
+        let opcode = s
+            .prefetched_opcode(address)
+            .unwrap_or_else(|| chip.peek(s, address, top_arm::Size::Word));
+        Some(super::St018Instruction { opcode, address })
+    }
+
+    /// Decode four little-endian bytes as an ST018 `ARMv3` instruction.
+    #[must_use]
+    pub fn snes_st018_disassemble_bytes(
+        &self,
+        address: u32,
+        bytes: &[u8],
+    ) -> Option<super::St018Instruction> {
+        if !self.snes_has_st018() || address & 3 != 0 {
+            return None;
+        }
+        let opcode = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+        Some(super::St018Instruction { opcode, address })
     }
 
     /// Whether an LLE Capcom Cx4 (`HG51B169`) is attached to the cartridge.
@@ -1130,6 +1405,297 @@ impl System<Snes> {
             .bsx
             .as_ref()
             .map(|_| self.machine.sys.cart.sram.bytes())
+    }
+
+    /// Whether a Bandai Sufami Turbo (`PT-923`) composition is mounted.
+    #[must_use]
+    pub const fn snes_has_sufami_turbo(&self) -> bool {
+        self.machine.sys.sufami_turbo.is_some()
+    }
+
+    /// Resolved boot identity of the attached Sufami Turbo composition, if present.
+    #[must_use]
+    pub fn snes_sufami_boot_identity(&self) -> Option<SufamiBootIdentity> {
+        self.machine.sys.sufami_turbo.as_ref().map(|st| st.identity)
+    }
+
+    /// Live Sufami Turbo scalar state, if present.
+    #[must_use]
+    pub const fn snes_sufami_scalars(&self) -> Option<&SufamiTurboScalars> {
+        self.machine.sys.state.sufami_turbo.as_ref()
+    }
+
+    /// Populated mini-cartridge ROM bytes for Sufami Turbo `slot` (`None` if empty).
+    #[must_use]
+    pub fn snes_sufami_slot_rom(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_rom(slot))
+    }
+
+    /// Durable mini-cartridge SRAM bytes for Sufami Turbo `slot` (`None` if empty or battery-less).
+    #[must_use]
+    pub fn snes_sufami_slot_sram(&self, slot: SufamiSlotId) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sufami_turbo
+            .as_ref()
+            .and_then(|st| st.slot_sram(slot))
+    }
+
+    /// Whether a Catapult SNES XBAND pass-through cartridge is mounted.
+    #[must_use]
+    pub const fn snes_has_xband(&self) -> bool {
+        self.machine.sys.xband.is_some()
+    }
+
+    /// Resolved boot identity of the attached SNES XBAND cartridge, if present.
+    #[must_use]
+    pub fn snes_xband_boot_identity(&self) -> Option<XbandBootIdentity> {
+        self.machine.sys.xband.as_ref().map(|xband| xband.identity)
+    }
+
+    /// Side-effect-free snapshot of the attached SNES XBAND scalar state.
+    #[must_use]
+    pub const fn snes_xband_scalars(&self) -> Option<&XbandScalars> {
+        self.machine.sys.state.xband.as_ref()
+    }
+
+    /// Immutable program ROM bytes of the attached SNES XBAND cartridge.
+    #[must_use]
+    pub fn snes_xband_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.xband.as_ref().map(|xband| &*xband.rom)
+    }
+
+    /// Battery-backed 64 KiB SRAM bytes owned by the SNES XBAND cartridge
+    /// (separate from [`Self::snes_sram`], which holds the fitted game's SRAM).
+    #[must_use]
+    pub fn snes_xband_sram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .xband
+            .as_ref()
+            .map(|xband| xband.sram.export())
+    }
+
+    /// Whether HACK-0022 drove an offline Rockwell modem status read.
+    #[must_use]
+    pub fn snes_xband_offline_modem_fired(&self) -> bool {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .is_some_and(|xband| xband.offline_modem_fired)
+    }
+
+    /// Attach or detach the Controller Port 2 XBAND serial keyboard.
+    ///
+    /// Returns `false` if no XBAND cartridge is mounted. Attaching the keyboard
+    /// detaches any Port-2 Super Multitap, resets Port-2 peripheral kind to
+    /// [`SnesPeripheral::Pad`], and disconnects the Port-2 pad per `xband.rs` note 6.
+    #[must_use]
+    pub fn snes_set_xband_keyboard(&mut self, attached: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.attached = attached;
+        if attached {
+            let io = &mut self.machine.sys.state.io;
+            io.multitap = false;
+            io.peripherals[1].set_kind(SnesPeripheral::Pad);
+            io.pad[1] = None;
+        }
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        true
+    }
+
+    /// Whether the Controller Port 2 XBAND serial keyboard is attached.
+    #[must_use]
+    pub fn snes_xband_keyboard_attached(&self) -> bool {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .is_some_and(|xband| xband.keyboard.attached)
+    }
+
+    /// Queue one raw scancode byte onto the Port 2 XBAND keyboard FIFO.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_scancode(&mut self, byte: u8) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_scancode(byte)
+    }
+
+    /// Queue a make transition (`[code]` or `[0xE0, code]`) on the Port 2 XBAND keyboard.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_make(&mut self, code: u8, extended: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_make(code, extended)
+    }
+
+    /// Queue a break transition (`[0xF0, code]` or `[0xE0, 0xF0, code]`) on the Port 2 XBAND keyboard.
+    #[must_use]
+    pub fn snes_xband_keyboard_push_break(&mut self, code: u8, extended: bool) -> bool {
+        let Some(xband) = &mut self.machine.sys.state.xband else {
+            return false;
+        };
+        xband.keyboard.push_break(code, extended)
+    }
+
+    /// Number of scancode bytes currently queued in the Port 2 XBAND keyboard FIFO.
+    #[must_use]
+    pub fn snes_xband_keyboard_queued(&self) -> usize {
+        self.machine
+            .sys
+            .state
+            .xband
+            .as_ref()
+            .map_or(0, |xband| xband.keyboard.queued())
+    }
+
+    /// Whether a Super Game Boy / Super Game Boy 2 composition is mounted.
+    #[must_use]
+    pub const fn snes_has_sgb(&self) -> bool {
+        self.machine.sys.sgb.is_some()
+    }
+
+    /// Resolved boot identity of the attached Super Game Boy composition, if present.
+    #[must_use]
+    pub fn snes_sgb_boot_identity(&self) -> Option<SgbBootIdentity> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.identity)
+    }
+
+    /// Side-effect-free snapshot of live SNES SGB scalars (including embedded GB scalars).
+    #[must_use]
+    pub fn snes_sgb_scalars(&self) -> Option<SgbScalars> {
+        let sgb = self.machine.sys.sgb.as_ref()?;
+        let mut scalars = self.machine.sys.state.sgb?;
+        scalars.device = sgb.device.scalars();
+        Some(scalars)
+    }
+
+    /// Active oscillator mapping for the mounted Super Game Boy, if present.
+    #[must_use]
+    pub fn snes_sgb_clock(&self) -> Option<SgbClock> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(super::chips::sgb::SgbCartridge::clock)
+    }
+
+    /// Exclusive cut of the embedded Game Boy in the GB reference domain (`2^24 Hz`).
+    #[must_use]
+    pub fn snes_sgb_gb_cut(&self) -> Option<Time> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.gb_cut())
+    }
+
+    /// Exact timestamp of the next pending GB reference edge from the current cut.
+    #[must_use]
+    pub fn snes_sgb_next_edge(&self) -> Option<SgbStamp> {
+        let sgb = self.machine.sys.sgb.as_ref()?;
+        let scalars = self.machine.sys.state.sgb.as_ref()?;
+        let ratio_r = self.machine.sys.board.clocks().ratio().0;
+        sgb.device
+            .next_edge_fractional(scalars.cut_rem, scalars.phase_rem, ratio_r)
+    }
+
+    /// Volatile ICD2 4×320-byte active character-row buffer, if present.
+    #[must_use]
+    pub fn snes_sgb_row_buffer(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.row_buffer.bytes())
+    }
+
+    /// Architectural SM83 registers of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_registers(&self) -> Option<Sm83Registers> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_registers())
+    }
+
+    /// Interrupt master enable flag of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_ime(&self) -> Option<bool> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_ime())
+    }
+
+    /// Current 16-bit PC of the embedded Game Boy CPU, if present.
+    #[must_use]
+    pub fn snes_sgb_sm83_pc(&self) -> Option<u16> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.sm83_pc())
+    }
+
+    /// Side-effect-free peek of the embedded Game Boy 16-bit logical bus.
+    #[must_use]
+    pub fn snes_sgb_peek_bus(&self, addr: u16) -> Option<u8> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .map(|sgb| sgb.device.peek_bus(addr))
+    }
+
+    /// Child Game Boy cartridge ROM bytes, if present.
+    #[must_use]
+    pub fn snes_sgb_rom(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.rom())
+    }
+
+    /// Child Game Boy WRAM bytes (8 KiB), if present.
+    #[must_use]
+    pub fn snes_sgb_wram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.wram())
+    }
+
+    /// Child Game Boy HRAM bytes (127 bytes), if present.
+    #[must_use]
+    pub fn snes_sgb_hram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.hram())
+    }
+
+    /// Child Game Boy VRAM bytes (8 KiB), if present.
+    #[must_use]
+    pub fn snes_sgb_vram(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.vram())
+    }
+
+    /// Child Game Boy OAM bytes (160 bytes), if present.
+    #[must_use]
+    pub fn snes_sgb_oam(&self) -> Option<&[u8]> {
+        self.machine.sys.sgb.as_ref().map(|sgb| sgb.device.oam())
+    }
+
+    /// Optional child Game Boy cartridge RAM bytes (durable or volatile), if present.
+    #[must_use]
+    pub fn snes_sgb_cart_ram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .sgb
+            .as_ref()
+            .and_then(|sgb| sgb.device.cart_ram())
     }
 }
 

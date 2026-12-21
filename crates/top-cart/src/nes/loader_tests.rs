@@ -472,10 +472,51 @@ fn unif_expansion_audio_selects_famicom_without_a_region_hint() {
     let resolved = cart(loader::load(&image, &EMPTY));
     assert_eq!(resolved.board.mapper.value, 69);
     assert!(resolved.board.expansion_audio.value);
+    assert!(resolved.diagnostics.is_empty());
     assert_eq!(resolved.console.value, Console::Famicom);
     assert_eq!(
         resolved.console.provenance,
         Provenance::Inferred(Inference::AmbiguousNtscConsole)
+    );
+}
+
+#[test]
+fn mapper_69_submappers_gate_sunsoft_5b_audio() {
+    let mut image = ines(true);
+    image[4] = 2; // 32 KiB PRG-ROM.
+    image[5] = 1; // 8 KiB CHR-ROM.
+    image[6] = 0x50;
+    image[7] = 0x48; // Mapper 69, NES 2.0.
+    image[11] = 0;
+    image.resize(16 + 40 * KIB, 0);
+
+    for (submapper, audible, expected_prov, expected_console) in [
+        (
+            0u8,
+            false,
+            Provenance::Inferred(Inference::SubmapperZero),
+            Console::Nes,
+        ),
+        (1, true, Provenance::Nes2Header, Console::Famicom),
+        (2, false, Provenance::Nes2Header, Console::Nes),
+    ] {
+        image[8] = submapper << 4;
+        let resolved = cart(loader::load(&image, &EMPTY));
+        assert_eq!(resolved.board.mapper.value, 69);
+        assert_eq!(resolved.board.submapper.value, submapper);
+        assert_eq!(resolved.board.expansion_audio.value, audible);
+        assert_eq!(resolved.board.expansion_audio.provenance, expected_prov);
+        assert_eq!(resolved.console.value, expected_console);
+        assert!(resolved.diagnostics.is_empty());
+    }
+
+    image[8] = 3 << 4;
+    assert_eq!(
+        loader::load(&image, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 69,
+            submapper: 3
+        })
     );
 }
 
@@ -793,4 +834,50 @@ fn legacy_battery_requires_declared_size_or_board_evidence() {
     let sorom = cart(loader::load(&image, &EMPTY));
     assert_eq!(sorom.battery_ram().unwrap().key().bytes, 8 * KIB);
     assert_eq!(sorom.board.prg_ram_bytes.value, 8 * KIB);
+}
+
+#[test]
+fn mapper_5_mmc5_resolves_exrom_layouts_and_refuses_bad_submapper() {
+    let mut rom = vec![0; 16 + 32 * KIB + 8 * KIB];
+    rom[..4].copy_from_slice(b"NES\x1a");
+    rom[4] = 2;
+    rom[5] = 1;
+    rom[6] = (5 << 4) | 2;
+    rom[7] = 0x08;
+    rom[10] = 0x77; // ETROM: 8 KiB battery + 8 KiB volatile
+
+    let resolved = cart(loader::load(&rom, &EMPTY));
+    assert_eq!(resolved.board.mapper.value, 5);
+    assert_eq!(resolved.board.prg_nvram_bytes.value, 8 * KIB);
+    assert_eq!(resolved.board.prg_ram_bytes.value, 8 * KIB);
+    assert!(resolved.board.expansion_audio.value);
+    assert_eq!(resolved.console.value, Console::Famicom);
+    assert_eq!(resolved.battery_ram().unwrap().key().bytes, 8 * KIB);
+    let board = resolved.to_mmc5().unwrap();
+    assert!(board.battery());
+    assert_eq!(board.prg_ram_len(), 16 * KIB);
+    assert!(board.extra_prg_ram_block().is_some());
+
+    // Reject nonzero submapper on mapper 5.
+    rom[8] = 0x10;
+    assert_eq!(
+        loader::load(&rom, &EMPTY),
+        Err(LoadError::UnsupportedSubmapper {
+            mapper: 5,
+            submapper: 1
+        })
+    );
+
+    // UNIF HVC-ETROM resolves mapper 5 with split 8+8 KiB RAM and Famicom console.
+    let mut unif_etrom = unif();
+    chunk(&mut unif_etrom, *b"MAPR", b"HVC-ETROM\0");
+    chunk(&mut unif_etrom, *b"BATR", &[1]);
+    chunk(&mut unif_etrom, *b"PRG0", &[0; 32 * KIB]);
+    chunk(&mut unif_etrom, *b"CHR0", &[0; 8 * KIB]);
+    let etrom = cart(loader::load(&unif_etrom, &EMPTY));
+    assert_eq!(etrom.board.mapper.value, 5);
+    assert_eq!(etrom.console.value, Console::Famicom);
+    assert_eq!(etrom.board.prg_nvram_bytes.value, 8 * KIB);
+    assert_eq!(etrom.board.prg_ram_bytes.value, 8 * KIB);
+    assert!(etrom.to_mmc5().is_ok());
 }

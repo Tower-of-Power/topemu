@@ -106,6 +106,7 @@ pub struct LynxSession {
     verified_cart: bool,
     model_compatible: bool,
     image_sha1: [u8; 20],
+    export_container: crate::debug::lynx_export::Container,
     patches: top_cheats::Patches,
     pub(crate) saves: LynxSaves,
     save_warnings: [Option<SaveWarning>; 2],
@@ -114,7 +115,7 @@ pub struct LynxSession {
     verification: Option<movie::Verification>,
     symbols: crate::Symbols,
     debugger: Option<Inspect<debug::Mux>>,
-    guest_ram_origin: Option<Time>,
+    guest_ram_origin: Option<top_core::Time>,
     memory_tools: Box<crate::debug::lynx_memory::LynxEditState>,
     next_rule_id: top_host_api::RuleId,
     pause: PauseHandle,
@@ -202,6 +203,7 @@ impl LynxSession {
             verified_cart,
             model_compatible,
             image_sha1: resolved.image_sha1(),
+            export_container: crate::debug::lynx_export::Container::from_resolved(resolved),
             patches: top_cheats::Patches::new(),
             saves,
             save_warnings: [eeprom, nvram],
@@ -210,7 +212,7 @@ impl LynxSession {
             verification: None,
             symbols: crate::Symbols::default(),
             debugger: None,
-            guest_ram_origin: Some(Time::lynx(0)),
+            guest_ram_origin: Some(top_core::Time::lynx(0)),
             memory_tools: Box::default(),
             next_rule_id: 2,
             pause: PauseHandle::default(),
@@ -429,14 +431,7 @@ impl LynxSession {
         if !self.patches.ram_is_empty() {
             self.guest_ram_origin = None;
             let guest = self.debugger.as_mut().map(|debugger| &mut debugger.obs);
-            top_cheats::apply_ram(
-                top_cheats::System::Lynx,
-                &self.patches,
-                &mut Dram {
-                    system: &mut self.system,
-                    guest,
-                },
-            );
+            apply_ram_with_guest(&mut self.system, &self.patches, guest);
         }
         Capture {
             field: self.system.lynx_field(),
@@ -528,6 +523,24 @@ impl LynxSession {
         self.gate.invalidate_cold_boot();
         self.restore_rate();
     }
+}
+
+fn apply_ram(system: &mut System<Lynx>, patches: &top_cheats::Patches) {
+    if !patches.ram_is_empty() {
+        apply_ram_with_guest(system, patches, None);
+    }
+}
+
+fn apply_ram_with_guest(
+    system: &mut System<Lynx>,
+    patches: &top_cheats::Patches,
+    guest: Option<&mut debug::Mux>,
+) {
+    top_cheats::apply_ram(
+        top_cheats::System::Lynx,
+        patches,
+        &mut Dram { system, guest },
+    );
 }
 
 fn display_flags(system: &System<Lynx>) -> (bool, bool) {
@@ -752,18 +765,6 @@ impl CoreSession for LynxSession {
         if let Some(monitor) = monitor {
             monitor.frame_done();
         }
-        if ctl.video {
-            if ctl.phase == ExecutionPhase::Retained
-                && !self.speculative
-                && self.prediction.is_some()
-            {
-                self.predict_picture(info);
-            }
-            out.video = self
-                .picture
-                .frame()
-                .map_or(VideoOut::None, VideoOut::Software);
-        }
         if ctl.phase == ExecutionPhase::Retained
             && !self.speculative
             && self.movie.is_none()
@@ -771,10 +772,23 @@ impl CoreSession for LynxSession {
         {
             self.reassert_freezes();
         }
+        if ctl.video
+            && ctl.phase == ExecutionPhase::Retained
+            && !self.speculative
+            && self.prediction.is_some()
+        {
+            self.predict_picture(info);
+        }
         if ctl.phase == ExecutionPhase::Retained
             && let Some(stop) = self.finish_field_stops(info.index, info.end)
         {
             return RunOutcome::Stopped(stop);
+        }
+        if ctl.video {
+            out.video = self
+                .picture
+                .frame()
+                .map_or(VideoOut::None, VideoOut::Software);
         }
         RunOutcome::FrameDone
     }

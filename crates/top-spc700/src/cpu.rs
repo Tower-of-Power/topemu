@@ -64,8 +64,9 @@ pub trait Bus {
     fn idle(&mut self);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Halt {
+    #[default]
     Sleep,
     Stop,
 }

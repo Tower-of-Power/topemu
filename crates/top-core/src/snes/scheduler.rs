@@ -36,6 +36,12 @@ pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
 /// Observes committed edges and physical bus strobes. Logical CPU accesses are
 /// reported separately and never include DMA strobes.
 pub trait DebugObserver {
+    /// Whether the observer consumes passive raster events.
+    fn wants_raster_events(&self) -> bool {
+        false
+    }
+    /// A committed raster event, available only when requested.
+    fn raster_event(&mut self, _event: super::RasterEvent) {}
     fn edge(&mut self, _at: Time) {}
     fn bus(&mut self, _beat: BusBeat) {}
     /// A physical guest-fault fact from an explicitly instrumented run.
@@ -47,6 +53,17 @@ pub trait DebugObserver {
     fn echo_write(&mut self, _at: Time, _address: u16, _value: u8) {}
     fn apu_sample(&mut self, _at: Time, _stems: SampleStems) {}
     fn pcm(&mut self, _sample: SnesSample) {}
+    /// Audible dry voice bits for an optional host mix.
+    fn audio_voice_mask(&self) -> u8 {
+        u8::MAX
+    }
+    /// Projected audio on the canonical output grid, when monitoring is armed.
+    fn monitor_pcm(&mut self, _sample: SnesSample) {}
+    fn wants_spc_capture(&self) -> bool {
+        false
+    }
+    fn spc_capture(&mut self, _snapshot: super::SpcSnapshot<'_>) {}
+
     fn video(&mut self, _span: Span, _codes: &[PixelCode]) {}
     fn cpu_access(&mut self, _beat: BusBeat) -> bool {
         false
@@ -154,7 +171,18 @@ pub trait DebugObserver {
     fn cx4_retired(&mut self, _at: Time, _pc: u32, _regs: top_hg51b::Registers) -> bool {
         false
     }
+
+    /// Pre-effect execute check at an aligned ST018 ARM instruction address.
+    fn st018_execute(&self, _pc: u32) -> bool {
+        false
+    }
+
+    /// Fired after an ST018 instruction or exception entry completes.
+    fn st018_retired(&mut self, _at: Time, _pc: u32, _regs: &super::St018Registers) -> bool {
+        false
+    }
 }
+
 impl DebugObserver for () {}
 
 #[derive(Default)]
@@ -182,6 +210,14 @@ struct VideoObserver<'a> {
 }
 
 impl DebugObserver for VideoObserver<'_> {
+    fn wants_raster_events(&self) -> bool {
+        self.inner.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: super::RasterEvent) {
+        self.inner.raster_event(event);
+    }
+
     fn edge(&mut self, at: Time) {
         self.inner.edge(at);
     }
@@ -205,6 +241,22 @@ impl DebugObserver for VideoObserver<'_> {
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
         self.inner.apu_sample(at, stems);
     }
+    fn audio_voice_mask(&self) -> u8 {
+        self.inner.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.inner.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.inner.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: super::SpcSnapshot<'_>) {
+        self.inner.spc_capture(snapshot);
+    }
+
     fn pcm(&mut self, sample: SnesSample) {
         self.inner.pcm(sample);
     }
@@ -298,6 +350,14 @@ impl DebugObserver for VideoObserver<'_> {
     fn nec_retired(&mut self, at: Time, pc: u16, regs: top_upd77c25::Registers) -> bool {
         self.inner.nec_retired(at, pc, regs)
     }
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.inner.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &super::St018Registers) -> bool {
+        self.inner.st018_retired(at, pc, regs)
+    }
+
     fn cx4_execute(&self, pc: u32) -> bool {
         self.inner.cx4_execute(pc)
     }
@@ -306,6 +366,7 @@ impl DebugObserver for VideoObserver<'_> {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Copy, Default)]
 pub struct DebugRequest<'a> {
     /// Synthetic pre-effect stop coordinates. A shared instant can request
@@ -319,6 +380,8 @@ pub struct DebugRequest<'a> {
     pub nec_step: bool,
     pub cx4_pcs: &'a [u32],
     pub cx4_step: bool,
+    pub st018_pcs: &'a [u32],
+    pub st018_step: bool,
     pub resume: Option<Resume>,
 }
 
@@ -333,6 +396,8 @@ pub struct StopReasons {
     pub nec_instruction_retired: Option<Time>,
     pub cx4_pc: Option<u32>,
     pub cx4_instruction_retired: Option<Time>,
+    pub st018_pc: Option<u32>,
+    pub st018_instruction_retired: Option<Time>,
     pub master: Option<Time>,
     pub apu: Option<Time>,
     pub instruction_retired: Option<Time>,
@@ -360,6 +425,7 @@ pub struct DebugStop {
     pub resume: Option<Resume>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopOutcome {
     Reached(Time),
@@ -431,7 +497,7 @@ impl Composition for Snes {
     }
 }
 
-struct ExecObserver<'a, 'b, X>(&'a mut Execution<'b, X>);
+struct ExecObserver<'a, 'b, X: Exec>(&'a mut Execution<'b, X>);
 
 impl<X: Exec> DebugObserver for ExecObserver<'_, '_, X> {
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
@@ -463,6 +529,7 @@ impl Machine {
         .then_some(cycle.pins.addr)
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn pending_reasons(
         &self,
         master: bool,
@@ -517,6 +584,7 @@ impl Machine {
             && next.h == 0
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn advance_nec_to(
         &mut self,
         at: Time,
@@ -566,6 +634,7 @@ impl Machine {
         None
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn advance_cx4_to(
         &mut self,
         at: Time,
@@ -617,16 +686,155 @@ impl Machine {
         None
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
+    fn advance_st018_to(
+        &mut self,
+        at: Time,
+        request: DebugRequest<'_>,
+        obs: &mut dyn DebugObserver,
+        suppress: &mut Option<(Time, u32)>,
+    ) -> Option<(StopReasons, bool)> {
+        let (Some(st018), Some(s)) = (&mut self.st018, &mut self.state.st018) else {
+            return None;
+        };
+        // At a canonical cut this is the first unprocessed master edge,
+        // including a cut in the APU domain between two master edges.
+        let budget = self.state.master;
+        let trace = obs.wants_trace();
+        while s.runnable(budget) {
+            let pc = s.pc()?;
+            if (request.st018_pcs.contains(&pc) || obs.st018_execute(pc))
+                && *suppress != Some((at, pc))
+            {
+                return Some((
+                    StopReasons {
+                        st018_pc: Some(pc),
+                        ..StopReasons::default()
+                    },
+                    true,
+                ));
+            }
+            st018.step(s);
+            *suppress = None;
+            let obs_stop = trace && obs.st018_retired(at, pc, &s.arm);
+            if request.st018_step || obs_stop {
+                return Some((
+                    StopReasons {
+                        st018_instruction_retired: Some(at),
+                        ..StopReasons::default()
+                    },
+                    false,
+                ));
+            }
+        }
+        None
+    }
+
+    fn advance_sgb_to(
+        &mut self,
+        audio: AudioClock,
+        at: Time,
+        obs: &mut dyn DebugObserver,
+        mut monitor: Option<&mut top_audio::SnesMixer>,
+    ) {
+        if let (Some(sgb), Some(scalars)) = (&mut self.sgb, &mut self.state.sgb) {
+            sgb.advance_to(
+                scalars,
+                self.board,
+                audio,
+                &mut self.state.mixer,
+                at,
+                &mut |sample| {
+                    obs.pcm(sample);
+                    if let Some(mixer) = monitor.as_deref_mut() {
+                        obs.monitor_pcm(mixer.close(audio.width()));
+                    }
+                },
+            );
+        }
+    }
+
+    fn change_dsp_audio(
+        &mut self,
+        audio: AudioClock,
+        at: Time,
+        pair: [i16; 2],
+        obs: &mut dyn DebugObserver,
+        mut monitor: Option<&mut top_audio::SnesMixer>,
+    ) {
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.change_dsp(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                pair,
+                &mut |sample| {
+                    obs.pcm(sample);
+                    if let Some(mixer) = monitor.as_deref_mut() {
+                        obs.monitor_pcm(mixer.close(audio.width()));
+                    }
+                },
+            );
+        }
+        audio.change(&mut self.state.mixer, at, pair);
+    }
+
+    fn sync_dsp_mute(
+        &mut self,
+        audio: AudioClock,
+        at: Time,
+        obs: &mut dyn DebugObserver,
+        mut monitor: Option<&mut top_audio::SnesMixer>,
+    ) {
+        let muted = self.apu.dsp.muted();
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.set_muted(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                muted,
+                &mut |sample| {
+                    obs.pcm(sample);
+                    if let Some(mixer) = monitor.as_deref_mut() {
+                        obs.monitor_pcm(mixer.close(audio.width()));
+                    }
+                },
+            );
+        }
+    }
+
     fn advance_audio_to(
         &mut self,
         audio: AudioClock,
         at: Time,
         include_boundary: bool,
         obs: &mut dyn DebugObserver,
+        mut monitor: Option<&mut top_audio::SnesMixer>,
     ) -> Result<(), Msu1ReadError> {
+        if let (Some(sgb), Some(scalars)) = (&self.sgb, &mut self.state.sgb) {
+            scalars.audio.publish_to(
+                audio,
+                sgb.clock(),
+                &mut self.state.mixer,
+                at,
+                include_boundary,
+                &mut |sample| {
+                    obs.pcm(sample);
+                    if let Some(mixer) = monitor.as_deref_mut() {
+                        obs.monitor_pcm(mixer.close(audio.width()));
+                    }
+                },
+            );
+            return Ok(());
+        }
         if self.msu1.is_none() {
             audio.publish(&mut self.state.mixer, at, include_boundary, &mut |sample| {
                 obs.pcm(sample);
+                if let Some(mixer) = monitor.as_deref_mut() {
+                    obs.monitor_pcm(mixer.close(audio.width()));
+                }
             });
             return Ok(());
         }
@@ -635,11 +843,8 @@ impl Machine {
         let sub_in = u128::from(SUBTICKS_PER_IN);
         let at_coord = audio.position(at) * sub_out;
         let dsp_muted = self.apu.dsp.muted();
-        loop {
-            let (Some(msu_state), Some(msu_dev)) = (self.state.msu1.as_mut(), self.msu1.as_ref())
-            else {
-                break;
-            };
+        while let (Some(msu_state), Some(msu_dev)) = (self.state.msu1.as_mut(), self.msu1.as_ref())
+        {
             let out_index = self.state.mixer.index();
             let next_out_coord = u128::from(out_index + 1) * width * sub_out;
             let next_msu_coord = u128::from(msu_state.sample_edge) * width * sub_in;
@@ -663,13 +868,18 @@ impl Machine {
                 let msu_stereo = msu_state.close_output_interval();
                 sample.stereo = mix_stereo(sample.stereo, msu_stereo);
                 obs.pcm(sample);
+                if let Some(mixer) = monitor.as_deref_mut() {
+                    let mut sample = mixer.close(audio.width());
+                    sample.stereo = mix_stereo(sample.stereo, msu_stereo);
+                    obs.monitor_pcm(sample);
+                }
             }
         }
         Ok(())
     }
 
     // The loop groups both exact clock domains and ordered board phases at each shared instant.
-    #[allow(clippy::too_many_lines)]
+    #[allow(clippy::too_many_lines, clippy::large_types_passed_by_value)]
     fn run<H: Hooks>(
         &mut self,
         target: Time,
@@ -681,21 +891,35 @@ impl Machine {
     ) -> (Time, StopReasons, bool, Option<Msu1ReadError>) {
         let grid = self.board.clocks();
         let audio = AudioClock::new(self.board);
+        let voice_mask = obs.audio_voice_mask();
+        let mut monitor = (voice_mask != u8::MAX).then(|| {
+            let held = self
+                .apu
+                .dsp
+                .monitor_voices(self.state.apu_phase.stems(), voice_mask);
+            top_audio::SnesMixer::from_hold(self.state.mixer.index(), held)
+        });
+        let mut capture_spc = obs.wants_spc_capture();
         let trace = obs.wants_trace();
         let echo_writes = obs.wants_echo_writes();
+        let mut raster_events = obs.wants_raster_events().then(alloc::vec::Vec::new);
         let mut nec_suppress = request
             .resume
             .and_then(|resume| resume.reasons.nec_pc.map(|pc| (resume.cut, pc)));
         let mut cx4_suppress = request
             .resume
             .and_then(|resume| resume.reasons.cx4_pc.map(|pc| (resume.cut, pc)));
+        let mut st018_suppress = request
+            .resume
+            .and_then(|resume| resume.reasons.st018_pc.map(|pc| (resume.cut, pc)));
         loop {
             let (at, master, apu) = self.deadline(grid);
             let order = grid.compare(at, target);
             if order == Some(Ordering::Greater) || at == SnesTimebase::TERMINAL {
                 break;
             }
-            if let Err(err) = self.advance_audio_to(audio, at, false, obs) {
+            self.advance_sgb_to(audio, at, obs, monitor.as_mut());
+            if let Err(err) = self.advance_audio_to(audio, at, false, obs, monitor.as_mut()) {
                 return (at, StopReasons::default(), false, Some(err));
             }
             let resetting_now = master
@@ -712,6 +936,11 @@ impl Machine {
                     self.advance_cx4_to(at, request, obs, &mut cx4_suppress)
             {
                 return (at, cx4_reasons, cx4_pending, None);
+            }
+            if let Some((reasons, pending)) =
+                self.advance_st018_to(at, request, obs, &mut st018_suppress)
+            {
+                return (at, reasons, pending, None);
             }
             let mut reasons = self.pending_reasons(master, apu, request, &*obs);
             if let Some(resume) = request.resume.filter(|resume| resume.cut == at) {
@@ -753,13 +982,17 @@ impl Machine {
             {
                 return (at, StopReasons::default(), false, Some(err));
             }
-            if let Err(err) = self.advance_audio_to(audio, at, true, obs) {
+            if let Err(err) = self.advance_audio_to(audio, at, true, obs, monitor.as_mut()) {
                 self.clear_msu1_preflight();
                 return (at, StopReasons::default(), false, Some(err));
             }
             if master && self.state.reset == Some(self.state.master) {
                 self.apu.reset(&mut self.state.apu_phase, self.state.apu);
-                audio.change(&mut self.state.mixer, at, [0; 2]);
+                self.change_dsp_audio(audio, at, [0; 2], obs, monitor.as_mut());
+                if let Some(mixer) = &mut monitor {
+                    audio.change(mixer, at, [0; 2]);
+                }
+                self.sync_dsp_mute(audio, at, obs, monitor.as_mut());
                 if trace {
                     obs.apu_reset(Time::snes_apu(self.state.apu));
                 }
@@ -779,6 +1012,9 @@ impl Machine {
                 } else {
                     top_spc700::Registers::default()
                 };
+                let event_pc = raster_events
+                    .as_ref()
+                    .map(|_| self.apu.smp.cpu().instruction_address());
                 let apu_ipl = trace && self.apu.smp.ipl_enabled();
                 let aram_writable = trace && self.apu.smp.aram_writable();
                 let wants_echo = echo_writes || faults.is_some();
@@ -800,11 +1036,21 @@ impl Machine {
                 };
                 forward_faults(&mut faults, obs);
                 if let Some(sample) = sample {
-                    audio.change(&mut self.state.mixer, apu_at, sample.output);
+                    self.change_dsp_audio(audio, apu_at, sample.output, obs, monitor.as_mut());
                     obs.apu_sample(apu_at, sample);
+                    if let Some(mixer) = &mut monitor {
+                        let pair = self.apu.dsp.monitor_voices(sample, voice_mask);
+                        audio.change(mixer, apu_at, pair);
+                    }
                 }
+                self.sync_dsp_mute(audio, apu_at, obs, monitor.as_mut());
                 if let Some(cycle) = cycle {
                     obs.apu_cycle(apu_at, cycle);
+                    if let Some(pc) = event_pc
+                        && let Some(event) = self.spc_port_event(apu_at, cycle, pc)
+                    {
+                        obs.raster_event(event);
+                    }
                     if let Some(role) = apu_role
                         && obs.apu_access(apu_at, cycle, role, apu_ipl, aram_writable, apu_pre_regs)
                     {
@@ -850,6 +1096,7 @@ impl Machine {
                     edge,
                     &mut BoardBus {
                         faults: faults.as_deref_mut(),
+                        events: raster_events.as_mut(),
                         strobe: &mut |beat| {
                             obs.bus(beat);
                             if trace
@@ -873,6 +1120,11 @@ impl Machine {
                     &mut pixels,
                     hooks,
                 );
+                if let Some(events) = &mut raster_events {
+                    for event in events.drain(..) {
+                        obs.raster_event(event);
+                    }
+                }
                 self.clear_msu1_preflight();
                 forward_faults(&mut faults, obs);
                 for &(raster, master, period, code) in &pixels.items[..pixels.len] {
@@ -924,6 +1176,13 @@ impl Machine {
             }
             if apu {
                 self.apu.sample_port(&mut self.state.apu_phase, apu_at.edge);
+                if capture_spc
+                    && self.apu.dsp.step() == 0
+                    && let Ok(snapshot) = self.spc_snapshot()
+                {
+                    obs.spc_capture(snapshot);
+                    capture_spc = false;
+                }
             }
             if access.is_some()
                 || apu_access.is_some()
@@ -933,11 +1192,19 @@ impl Machine {
                 || cpu_wake.is_some()
             {
                 let (cut, master, apu) = self.deadline(grid);
-                if let Err(err) = self.advance_audio_to(audio, cut, false, obs) {
+                self.advance_sgb_to(audio, cut, obs, monitor.as_mut());
+                if let Err(err) = self.advance_audio_to(audio, cut, false, obs, monitor.as_mut()) {
                     return (cut, StopReasons::default(), false, Some(err));
                 }
                 let mut reasons = self.pending_reasons(master, apu, request, &*obs);
-                let pending = reasons != StopReasons::default();
+                let mut pending = reasons != StopReasons::default();
+                if let Some((st018, st018_pending)) =
+                    self.advance_st018_to(cut, request, obs, &mut st018_suppress)
+                {
+                    reasons.st018_pc = st018.st018_pc;
+                    reasons.st018_instruction_retired = st018.st018_instruction_retired;
+                    pending |= st018_pending;
+                }
                 reasons.instruction_retired = instruction_retired;
                 reasons.apu_instruction_retired = apu_instruction_retired;
                 reasons.access = access;
@@ -947,7 +1214,10 @@ impl Machine {
                 return (cut, reasons, pending, None);
             }
         }
-        if let Err(err) = self.advance_audio_to(audio, target, false, obs) {
+        if target != SnesTimebase::TERMINAL {
+            self.advance_sgb_to(audio, target, obs, monitor.as_mut());
+        }
+        if let Err(err) = self.advance_audio_to(audio, target, false, obs, monitor.as_mut()) {
             return (target, StopReasons::default(), false, Some(err));
         }
         if target != SnesTimebase::TERMINAL
@@ -961,6 +1231,11 @@ impl Machine {
                 self.advance_cx4_to(target, request, obs, &mut cx4_suppress)
         {
             return (target, cx4_reasons, cx4_pending, None);
+        }
+        if let Some((reasons, pending)) =
+            self.advance_st018_to(target, request, obs, &mut st018_suppress)
+        {
+            return (target, reasons, pending, None);
         }
         (target, StopReasons::default(), false, None)
     }
@@ -1030,7 +1305,7 @@ impl System<Snes> {
         self.run_snes_inner(target, request, observer, probe, false, ())
     }
 
-    /// Like [Self::run_snes], with an additional exclusive cut at field completion.
+    /// Like [`Self::run_snes`], with an additional exclusive cut at field completion.
     /// A reached cut can precede the requested target when a field completes.
     #[must_use]
     pub fn run_snes_to_field_end(
@@ -1042,7 +1317,7 @@ impl System<Snes> {
         self.run_snes_inner(target, request, observer, None, true, ())
     }
 
-    /// Like [Self::run_snes_to_field_end], with optional physical guest-fault instrumentation.
+    /// Like [`Self::run_snes_to_field_end`], with optional physical guest-fault instrumentation.
     #[must_use]
     pub fn run_snes_to_field_end_with_fault_probe(
         &mut self,
@@ -1060,6 +1335,7 @@ impl System<Snes> {
         self.machine.sys.board.clocks().compare(left, right)
     }
 
+    #[allow(clippy::large_types_passed_by_value)]
     fn run_snes_inner<H: Hooks>(
         &mut self,
         target: Time,
@@ -1084,6 +1360,7 @@ impl System<Snes> {
             || request.edges.iter().any(|edge| !grid.is_live(*edge))
             || request.pcs.iter().any(|&pc| pc > 0xff_ffff)
             || request.nec_pcs.iter().any(|&pc| pc > max_nec_pc)
+            || request.st018_pcs.iter().any(|pc| pc & 3 != 0)
             || request
                 .cx4_pcs
                 .iter()

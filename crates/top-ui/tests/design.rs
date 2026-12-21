@@ -4902,6 +4902,7 @@ fn neogeo_music_tab_gallery() {
         ]
         .into(),
         track_names: [Some("Title Theme".into()), None, Some("Stage 1".into())].into(),
+        track_subtitles: std::sync::Arc::default(),
         track_codes: [Some(0x02), Some(0x05), Some(0x08)].into(),
         source_label: Some("YM2610".into()),
         selected: 0,
@@ -5468,4 +5469,104 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
     });
     shown.node(Role::Dialog, message.title);
     shown.dump("game-boy-bios-refusal");
+}
+
+#[test]
+fn tdo_library_and_profile_saves_gallery() {
+    use top_host_api::{TdoNvramBlock, TdoNvramFile, TdoNvramStatus, TdoNvramView};
+    use top_ui::game_list::{CartridgeDetails, Game, GameId, GameList, System};
+    use top_ui::tdo_nvram::{self, Model};
+
+    let mut list = GameList::default();
+    list.set_games([Game {
+        id: GameId(796),
+        title: "Synthetic Opera Volume".into(),
+        details: CartridgeDetails::default(),
+        sha1: Some([0x79; 20]),
+        system: Some("3DO".into()),
+        catalogue_system: System::Tdo,
+        region: None,
+        size_bytes: Some(32_768),
+        date_added: None,
+        favourite: false,
+        last_played: None,
+    }]);
+    let media = list.media_game(GameId(796)).unwrap();
+    assert_eq!(media.system, "tdo");
+    assert_eq!(media.sha1, [0x79; 20]);
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        list.show(ui);
+    });
+    let library = gallery.see().page([], |ui| {
+        list.show(ui);
+    });
+    library.node(Role::Button, "3DO, 1 game");
+    library.dump("3do-library");
+
+    let mut open = true;
+    let mut confirm = None;
+    let mut draw = |ui: &mut egui::Ui| {
+        let _ = tdo_nvram::draw(
+            ui,
+            Model {
+                path: std::path::Path::new("tdo-fz1-usa.nvram"),
+                image: Some(TdoNvramView {
+                    status: TdoNvramStatus::Valid,
+                    label: "nvram".into(),
+                    free_bytes: Some(32_512),
+                    used_bytes: Some(256),
+                    anchor: None,
+                    free: Vec::new(),
+                    files: vec![TdoNvramFile {
+                        block: TdoNvramBlock {
+                            offset: 152,
+                            bytes: 104,
+                            next: 256,
+                            previous: 132,
+                        },
+                        name: "Synthetic Save".into(),
+                        byte_len: 40,
+                        data_offset: 216,
+                    }],
+                }),
+                error: None,
+                in_use: true,
+            },
+            &mut open,
+            &mut confirm,
+        );
+    };
+    gallery.page([], &mut draw);
+    let saves = gallery.see().page([], &mut draw);
+    saves.node(Role::Button, "Export save");
+    assert!(saves.node(Role::Button, "Delete save").1.is_disabled());
+    saves.dump("3do-nvram-manager");
+}
+
+#[test]
+fn tdo_missing_kanji_firmware_gallery() {
+    let mut gallery = gallery();
+    let lines = [top_i18n::t!(
+        "tdo-firmware-required",
+        role = "3DO Kanji ROM2",
+        files = "panafz1j-kanji.bin, panafz1-kanji.bin"
+    )];
+    let message = Message {
+        title: "Synthetic Opera Volume did not start",
+        lines: &lines,
+        detail: Some("Panasonic FZ-1J (Japan) · Kanji ROM2"),
+        action: Some("Open BIOS settings"),
+        secondary: None,
+        dismiss: None,
+    };
+    gallery.page([], |ui| {
+        let _ = ask(ui, &message);
+    });
+    let state = gallery.see().page([], |ui| {
+        let _ = ask(ui, &message);
+    });
+    state.node(Role::Dialog, message.title);
+    state.node(Role::Button, "Open BIOS settings");
+    state.dump("3do-firmware-refusal");
 }

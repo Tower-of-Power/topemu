@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SNES / Super Famicom cartridge content — LoROM (mode $20), HiROM ($21),
-//! ExHiROM ($25), board identity and enhancement parts.
+//! SNES / Super Famicom cartridge content — `LoROM` (mode $20), `HiROM` ($21),
+//! `ExHiROM` ($25), board identity and enhancement parts.
 //!
 //! # Used in
 //!
@@ -22,7 +22,7 @@
 //! # Register / port map
 //!
 //! Internal header offsets are relative to the 21-byte title at normalized
-//! offset $007FC0 (LoROM), $00FFC0 (HiROM), or $40FFC0 (ExHiROM).
+//! offset $007FC0 (`LoROM`), $00FFC0 (`HiROM`), or $40FFC0 (`ExHiROM`).
 //! The extended header occupies the preceding 16 bytes. All words are LE.
 //! Confidence: consensus \[2]\[3]\[4]\[5].
 //!
@@ -63,7 +63,7 @@
 //!    (by the rules below and board evidence), or return `AmbiguousLayout`
 //!    with the remaining candidates and why each passed or failed. Check
 //!    bounds before reading and use checked arithmetic throughout.
-//!    These are TopEmu D8 rules \[1]. Mesen2 considers both prefix lengths in
+//!    These are `TopEmu` D8 rules \[1]. Mesen2 considers both prefix lengths in
 //!    its scoring and allows ties. ares and bsnes strip on length residue.
 //!    MAME also uses a matching size field alone (single-source comparisons
 //!    \[2]\[4]\[5]\[6]).
@@ -129,7 +129,7 @@
 //!    reset word at +$3C. Disqualify values below $8000 and a target outside
 //!    the image. Fetch the first opcode at the reset target as mapped in
 //!    bank $00 by the candidate (file origins $000000, $008000, $408000
-//!    for target $8000). Also score an ExLoROM diagnostic candidate at
+//!    for target $8000). Also score an `ExLoROM` diagnostic candidate at
 //!    $407FC0 with origin $400000 whenever its extended header fits.
 //!    Score from zero. Add 1 for matching mode ($20/$22
 //!    low, $21/$25 high after clearing bit 4), 1 each for type <$08, ROM
@@ -143,8 +143,8 @@
 //!    supported geometry, else `AmbiguousBoard`. Plain fallback profiles
 //!    accept modes $20/$21/$25 (and their bit-4 forms), with $25 requiring
 //!    the extended header location and payload larger than 4 MiB. A
-//!    plain LoROM or HiROM fallback is limited to 4 MiB. $22
-//!    and a plausible header at $407FC0 are evidence of possible ExLoROM
+//!    plain `LoROM` or `HiROM` fallback is limited to 4 MiB. $22
+//!    and a plausible header at $407FC0 are evidence of possible `ExLoROM`
 //!    and return an unsupported mapper diagnostic if that is the winning
 //!    interpretation. Resolve chip-dependent or otherwise unsupported
 //!    wiring by a stronger source. For standard type $00/$01/$02, treat
@@ -166,7 +166,7 @@
 //!    ```
 //!
 //!    Provenance names the fact source, pinned revision and member or
-//!    physical board evidence, plus the reviewed TopEmu wiring recipe.
+//!    physical board evidence, plus the reviewed `TopEmu` wiring recipe.
 //!    Seed permitted media facts from MAME's CC0 software list. Compare
 //!    ares/bsnes preservation inventories and PCB surveys as evidence,
 //!    with bulk data of unstated licence kept local \[4]\[5]\[8]\[9]\[10].
@@ -256,21 +256,21 @@
 //!    chip-specific cuts own narrower selects and arbitration. Super FX
 //!    divides its source in low-speed mode and the GSU revisions can
 //!    select full speed. Shared ROM/RAM windows and bus ownership
-//!    differ from plain LoROM. DSP Lo windows include $30–3F/$B0–BF:
+//!    differ from plain `LoROM`. DSP Lo windows include $30–3F/$B0–BF:
 //!    $8000–FFFF (A14 selects port), and boards with the $60–6F/$E0–EF:
 //!    $0000–7FFF variant. Hi DSP boards use $00–1F/$80–9F:$6000–7FFF
 //!    (A12 selects port). SA-1 uses $3000–37FF IRAM, $6000–7FFF banked
 //!    BW-RAM, $40–4F linear CPU BW-RAM, and selectable ROM windows.
 //!    SPC7110 has separate game program/data extents at board-defined
 //!    offsets and $50/$58 data paths, plus mapped data in upper banks.
-//!    ST01x uses $68–6F/$E8–EF shared RAM. RTC attachment is a separate
+//!    `ST01x` uses $68–6F/$E8–EF shared RAM. RTC attachment is a separate
 //!    option. There is no host wall-clock input inside the core.
 //!    Bus inventory is consensus where Mesen2 and ares agree
 //!    \[2]\[4]. Clock disagreements and exceptions follow below.
 //!
 //! 9. **Clocks and firmware divergences.** The primary baseline is
 //!    single-source (Mesen2) when it differs \[2]. ST011 runs at 22 MHz
-//!    there, while ares selects 15 MHz. Physical ST01x boards have
+//!    there, while ares selects 15 MHz. Physical `ST01x` boards have
 //!    separately reported oscillator markings (U-1576).
 //!    ST018 uses console time in Mesen2, while ares and the PCB survey
 //!    use 21.44 MHz. For Super FX, Mesen2 uses master-time gating and a
@@ -307,10 +307,10 @@
 //!
 //! # References
 //!
-//! 1. TopEmu M-SNES decisions and Stage 1 brief,
+//! 1. `TopEmu` M-SNES decisions and Stage 1 brief,
 //!    <https://github.com/Tower-of-Power/topemu/issues/651> (D1–D12),
 //!    <https://github.com/Tower-of-Power/topemu/issues/859>.
-//! 2. SourMesen, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
+//! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
 //!    `Core/SNES/CartTypes.h:5–27`, `Core/SNES/BaseCartridge.cpp:60–99,125–340,450–525`,
 //!    `Core/Shared/FirmwareHelper.h:130–149`. Under `Core/SNES/Coprocessors/`:
@@ -319,7 +319,7 @@
 //!    `ST018/St018.h:16–17`, `CX4/Cx4.cpp:17–50`, `CX4/Cx4.Instructions.cpp:550–555,652–653`,
 //!    `SDD1/Sdd1.cpp:20–39,56–74`, `SPC7110/Spc7110.cpp:27–54,98–121,299–313`,
 //!    `SPC7110/Rtc4513.cpp:138–188`, `OBC1/Obc1.cpp:7–55`.
-//! 3. SNESdev, [ROM header](https://snes.nesdev.org/wiki/ROM_header).
+//! 3. `SNESdev`, [ROM header](https://snes.nesdev.org/wiki/ROM_header).
 //! 4. ares `f14ca4059b788e1f8e57ccafa98d70b0bdfcb558`,
 //!    <https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558>.
 //!    `mia/medium/super-famicom.cpp:220–245,305–421,552–586,763–917`,
@@ -345,7 +345,7 @@
 //!    [Super FX packages](https://snescentral.com/chips.php?chiptype=SuperFX).
 //! 10. ares preservation database at revision in \[4],
 //!     `mia/Database/Super Famicom.bml:1–53` (schema and prototype separation).
-//! 11. TopEmu `crates/top-content/src/patch.rs:26–79`, patch format descriptions.
+//! 11. `TopEmu` `crates/top-content/src/patch.rs:26–79`, patch format descriptions.
 //! 12. nocash, [board oscillator survey](https://forums.nesdev.org/viewtopic.php?p=120320),
 //!     Fabien Sanglard, [Inside the Super Nintendo cartridges](https://fabiensanglard.net/snes_carts/),
 //!     qwertymodo, [S-RTC oscillator identification](https://forums.nesdev.org/viewtopic.php?p=120364),
@@ -360,21 +360,21 @@
 //!
 //! ## Fixture list
 //!
-//! - Encode one project-authored LoROM in linear `.sfc` and `.smc`, zero-prefix
-//!   `.smc`, signed FFE `.swc`/`.smc`, and FIG LoROM. Normalize to the
+//! - Encode one project-authored `LoROM` in linear `.sfc` and `.smc`, zero-prefix
+//!   `.smc`, signed FFE `.swc`/`.smc`, and FIG `LoROM`. Normalize to the
 //!   same PRG bytes. Copier forms retain different source digests.
-//! - Encode synthetic HiROM with a FIG HiROM prefix and with Game Doctor
+//! - Encode synthetic `HiROM` with a FIG `HiROM` prefix and with Game Doctor
 //!   and Super UFO envelopes. Recover the exact bank order in linear,
 //!   split-halves and Game Doctor 24 Mbit inputs. Use distinct bytes in
 //!   every block and check the whole payload, including split boundaries.
-//! - Encode synthetic ExHiROM in Game Doctor extended order. Recover its
+//! - Encode synthetic `ExHiROM` in Game Doctor extended order. Recover its
 //!   first 4 MiB followed by the upper part, with header at $40FFC0.
 //! - Admit the declared Super FX permutation and declared headerless
 //!   split halves. Check block pairs, full payload, and that removing
 //!   the declaration from the synthetic ambiguous case blocks admission.
 //! - A 512-byte residue without recognized metadata, indistinguishable
 //!   layout candidates, a multipart FIG, a tied board score and an
-//!   ExLoROM candidate each give their specified typed diagnostic.
+//!   `ExLoROM` candidate each give their specified typed diagnostic.
 //! - With raw and prefix-retained IPS, BPS and UPS fixtures, reject the
 //!   crossed declarations before writes. An IPS record whose offset fits
 //!   both representations still requires the declared input. A corrupted
@@ -389,6 +389,10 @@ mod cx4;
 mod msu1;
 mod nec;
 mod resolve;
+mod sgb;
+mod st018;
+mod sufami_turbo;
+mod xband;
 #[cfg(any(feature = "board-exceptions", feature = "identify"))]
 pub use bsx::verify_bsx_base_rom;
 pub use bsx::{
@@ -435,6 +439,42 @@ pub use resolve::{
     SlotMediaRole, SnesResolveError, SramKind, deinterleave, inspect_copier_prefix,
     normalize_layout, resolve_board, resolve_header_fallback, score_headers, slot_media_role,
 };
+pub use sgb::{
+    SGB1_BIOS_BYTES, SGB1_BIOS_V10, SGB1_BIOS_V11, SGB1_BIOS_V12, SGB1_V10_ROLE_ID,
+    SGB1_V11_ROLE_ID, SGB1_V12_ROLE_ID, SGB2_BIOS_BYTES, SGB2_BIOS_V10, SGB2_V10_ROLE_ID,
+    STOCK_SGB_BIOSES, SgbBiosError, SgbBiosInput, SgbBiosSpec, SgbModel, VerifiedSgbBios,
+    stock_sgb_bios_spec, verify_sgb_bios_with_hasher, verify_stock_sgb_bios_with_hasher,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use sgb::{verify_sgb_bios, verify_stock_sgb_bios};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use st018::verify_st018_firmware;
+pub use st018::{
+    CANONICAL_ST018_FIRMWARE, ST018_CART_ROM_BYTES, ST018_COMBINED_ROM_BYTES, ST018_DATA_ROM_BYTES,
+    ST018_PROGRAM_ROM_BYTES, ST018_SRAM_BYTES, St018BoardSpec, St018FirmwareError,
+    St018FirmwareInput, St018FirmwareRole, St018FirmwareSpec, St018RomDigests,
+    VerifiedSt018Firmware, verify_st018_firmware_with_hasher,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use sufami_turbo::verify_sufami_bios;
+pub use sufami_turbo::{
+    SUFAMI_BIOS_BYTES, SUFAMI_BIOS_JP, SUFAMI_BIOS_JP_ROLE_ID, SUFAMI_HEADER_SRAM_UNITS_OFFSET,
+    SUFAMI_MINI_HEADER_LEN, SUFAMI_ROM_PAGE_BYTES, SUFAMI_SLOT_MAX_ROM_BYTES,
+    SUFAMI_SLOT_MAX_SRAM_BYTES, SUFAMI_SLOT_SRAM_UNIT_BYTES, SufamiBiosError, SufamiBiosInput,
+    SufamiBiosSpec, SufamiSlotError, SufamiSlotHeader, SufamiSlotId, SufamiSlotInput,
+    SufamiSlotSave, SufamiSramPolicy, ValidatedSufamiSlot, VerifiedSufamiBios,
+    is_valid_sufami_rom_len, is_valid_sufami_sram_len, parse_sufami_slot_header,
+    validate_sufami_slot, verify_sufami_bios_with_hasher,
+};
+pub use xband::{
+    VerifiedXbandFirmware, XBAND_JP, XBAND_JP_BYTES, XBAND_JP_ROLE_ID, XBAND_SRAM_BYTES,
+    XBAND_US_V101, XBAND_US_V101_BYTES, XBAND_US_V101_ROLE_ID, XbandFirmwareError,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, identify_snes_xband_sha256,
+    snes_xband_header_fingerprint, verify_stock_xband_firmware_with_hasher,
+    verify_xband_firmware_with_hasher, xband_compatible_game_mapper, xband_compatible_nec,
+};
+#[cfg(any(feature = "board-exceptions", feature = "identify"))]
+pub use xband::{verify_stock_xband_firmware, verify_xband_firmware};
 
 /// Super FX package selected by the resolved cartridge profile (Super FX §8).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -476,7 +516,7 @@ impl GsuRevision {
 /// Cartridge wiring resolved before construction of the SNES board.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Mapper {
-    /// LoROM with explicitly selected lower ROM mirrors and SRAM aperture.
+    /// `LoROM` with explicitly selected lower ROM mirrors and SRAM aperture.
     LoRom {
         lower_rom: bool,
         full_sram: bool,
@@ -497,7 +537,7 @@ pub enum Mapper {
     Obc1 {
         mirrors: bool,
     },
-    /// ExHiROM with the Sharp S-RTC serial clock.
+    /// `ExHiROM` with the Sharp S-RTC serial clock.
     SharpRtc,
     /// Explicit or verified Super FX board with shared Game Pak RAM.
     SuperFx {
@@ -508,10 +548,21 @@ pub enum Mapper {
     Cx4 {
         two_rom: bool,
     },
+    /// Seta ST018 on the battery-backed SHVC-1DE3B-01 board.
+    St018,
     /// Satellaview (BS-X) MCC cartridge composition (offline profile).
     Bsx {
         receiver: bool,
         direct: bool,
+    },
+    /// Bandai Sufami Turbo (`PT-923`) adapter with ordered Slot A / Slot B sockets.
+    SufamiTurbo {
+        slot_a: bool,
+        slot_b: bool,
+    },
+    /// Super Game Boy / Super Game Boy 2 (`SGB-N-10`/`SGB-R-10` or `SHVC-SGB2-01`) adapter.
+    Sgb {
+        sgb2: bool,
     },
 }
 
@@ -521,6 +572,17 @@ impl Mapper {
     pub const fn accepts(self, rom: usize, sram: usize) -> bool {
         if let Self::Bsx { .. } = self {
             return rom > 0 && rom <= 0x10_0000 && rom % 0x8000 == 0 && sram == 0x8000;
+        }
+        if let Self::SufamiTurbo { .. } = self {
+            return rom > 0 && rom <= SUFAMI_BIOS_BYTES && rom % 0x8000 == 0 && sram == 0;
+        }
+        if let Self::Sgb { sgb2 } = self {
+            let max_rom = if sgb2 {
+                SGB2_BIOS_BYTES
+            } else {
+                SGB1_BIOS_BYTES
+            };
+            return rom > 0 && rom <= max_rom && rom % 0x8000 == 0 && sram == 0;
         }
         if let Self::SuperFx { revision, battery } = self {
             return rom > 0
@@ -538,16 +600,20 @@ impl Mapper {
             return rom > 0 && rom <= 0x20_0000 && sram == 0;
         }
         let rom_ok = match self {
+            Self::St018 => return rom == ST018_CART_ROM_BYTES && sram == ST018_SRAM_BYTES,
             Self::Sdd1 => return rom > 0 && rom <= 0x80_0000 && matches!(sram, 0 | 0x2000),
             Self::Spc7110 { .. } => {
                 return matches!(rom, 0x20_0000 | 0x30_0000 | 0x50_0000) && sram == 0x2000;
             }
             Self::Obc1 { .. } => return rom > 0 && rom <= 0x40_0000 && sram == 0x2000,
-            Self::SharpRtc => rom > 0x40_0000 && rom <= 0x80_0000,
+            Self::SharpRtc | Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
             Self::LoRom { .. } | Self::HiRom => rom > 0 && rom <= 0x40_0000,
             Self::Sa1 { .. } => rom > 0 && rom <= 0x80_0000,
-            Self::ExHiRom => rom > 0x40_0000 && rom <= 0x80_0000,
-            Self::SuperFx { .. } | Self::Cx4 { .. } | Self::Bsx { .. } => false,
+            Self::SuperFx { .. }
+            | Self::Cx4 { .. }
+            | Self::Bsx { .. }
+            | Self::SufamiTurbo { .. }
+            | Self::Sgb { .. } => false,
         };
         let maximum_sram = match self {
             Self::LoRom {
@@ -558,6 +624,9 @@ impl Mapper {
             Self::SuperFx { .. }
             | Self::Cx4 { .. }
             | Self::Bsx { .. }
+            | Self::St018
+            | Self::SufamiTurbo { .. }
+            | Self::Sgb { .. }
             | Self::Sdd1
             | Self::Spc7110 { .. }
             | Self::Obc1 { .. } => 0,
@@ -575,6 +644,12 @@ impl Mapper {
         }
     }
 
+    /// Decode the ST018 board identity.
+    #[must_use]
+    pub const fn from_st018_identity(tag: u8) -> Option<Self> {
+        if tag == 0x78 { Some(Self::St018) } else { None }
+    }
+
     /// Decode BS-X wiring identifiers (`0x60..=0x63`) used by movie and state identities.
     #[must_use]
     pub const fn from_bsx_identity(tag: u8) -> Option<Self> {
@@ -583,6 +658,28 @@ impl Mapper {
                 receiver: (tag & 1) != 0,
                 direct: (tag & 2) != 0,
             }),
+            _ => None,
+        }
+    }
+
+    /// Decode Sufami Turbo wiring identifiers (`0x70..=0x73`) used by movie and state identities.
+    #[must_use]
+    pub const fn from_sufami_turbo_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x70..=0x73 => Some(Self::SufamiTurbo {
+                slot_a: (tag & 1) != 0,
+                slot_b: (tag & 2) != 0,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Decode Super Game Boy wiring identifiers (`0x80` SGB1, `0x81` SGB2).
+    #[must_use]
+    pub const fn from_sgb_identity(tag: u8) -> Option<Self> {
+        match tag {
+            0x80 => Some(Self::Sgb { sgb2: false }),
+            0x81 => Some(Self::Sgb { sgb2: true }),
             _ => None,
         }
     }
@@ -604,7 +701,7 @@ impl Mapper {
         })
     }
 
-    /// Whether normalization uses the HiROM header and interleave family.
+    /// Whether normalization uses the `HiROM` header and interleave family.
     #[must_use]
     pub const fn hirom_family(self) -> bool {
         matches!(
@@ -632,6 +729,7 @@ impl Mapper {
             Self::Sa1 { battery: true } => 0x21,
             Self::Cx4 { two_rom: false } => 0x30,
             Self::Cx4 { two_rom: true } => 0x31,
+            Self::St018 => 0x78,
             Self::Sdd1 => 0x50,
             Self::Spc7110 { rtc: false } => 0x51,
             Self::Spc7110 { rtc: true } => 0x52,
@@ -644,6 +742,11 @@ impl Mapper {
             Self::Bsx { receiver, direct } => {
                 0x60 + if receiver { 1 } else { 0 } + if direct { 2 } else { 0 }
             }
+            Self::SufamiTurbo { slot_a, slot_b } => {
+                0x70 + if slot_a { 1 } else { 0 } + if slot_b { 2 } else { 0 }
+            }
+            Self::Sgb { sgb2: false } => 0x80,
+            Self::Sgb { sgb2: true } => 0x81,
         }
     }
 }

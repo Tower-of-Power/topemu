@@ -115,6 +115,9 @@ pub struct CartridgeDetails {
     pub recent_only: bool,
     pub missing: bool,
     pub disc: Option<DiscBadge>,
+    /// Console form-factor badge shown alongside the system chip (e.g.
+    /// `"NES-001"`, `"Famicom"`, `"Dendy"` on `"NES / Famicom"`, ADR-0029 §1.3).
+    pub console_badge: Option<String>,
     pub header_name: Option<String>,
     pub archive: Option<String>,
     pub file: Option<String>,
@@ -203,11 +206,17 @@ pub enum ConsoleBoot {
     MegaLdUsa,
     MegaLdJapan,
     NeoGeoCd,
+    Tdo,
 }
 
 impl ConsoleBoot {
     /// Every one, in the order the menus list them.
-    pub const ALL: [Self; 3] = [Self::MegaLdUsa, Self::MegaLdJapan, Self::NeoGeoCd];
+    pub const ALL: [Self; 4] = [
+        Self::MegaLdUsa,
+        Self::MegaLdJapan,
+        Self::NeoGeoCd,
+        Self::Tdo,
+    ];
 
     /// The catalogue message that names the item (`shell.ftl`).
     #[must_use]
@@ -216,6 +225,7 @@ impl ConsoleBoot {
             Self::MegaLdUsa => "shell-menu-console-mega-ld-usa",
             Self::MegaLdJapan => "shell-menu-console-mega-ld-japan",
             Self::NeoGeoCd => "shell-menu-console-neo-geo-cd",
+            Self::Tdo => "tdo-start-console",
         }
     }
 }
@@ -293,6 +303,9 @@ impl From<Game> for Entry {
 impl Entry {
     fn database<'a>(&self, database: &'a Database) -> Option<&'a DatabaseGame> {
         let hash = self.game.sha1?;
+        if self.game.catalogue_system == System::Tdo {
+            return database.get("tdo")?.get(&hash);
+        }
         database.values().rev().find_map(|system| system.get(&hash))
     }
 
@@ -653,6 +666,12 @@ impl GameList {
             .values()
             .rev()
             .find_map(|system| system.get(&sha1))
+    }
+
+    /// Published metadata keyed by system and SHA-1, including unlisted games.
+    #[must_use]
+    pub fn database_by_system_sha1(&self, system: &str, sha1: [u8; 20]) -> Option<&DatabaseGame> {
+        self.database.get(system)?.get(&sha1)
     }
 
     #[must_use]

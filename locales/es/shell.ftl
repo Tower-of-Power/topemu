@@ -358,6 +358,11 @@ shell-capture-keyboard-release-hint = Ctrl+Alt+Esc libera el teclado
 shell-menu-open-tray = Abrir bandeja
 # Context: Disc submenu item that closes the console's disc tray. Room: ~16 characters.
 shell-menu-close-tray = Cerrar bandeja
+shell-menu-disk = Disco
+shell-menu-eject-disk = Expulsar disco
+shell-menu-insert-disk = Insertar disco
+shell-menu-disk-side = Cara { $number }
+shell-menu-fds-side-closed = Expulsa el disco para cambiar de cara.
 # Context: Disc submenu, Mega LD only: the LaserDisc sides to turn to. Room: ~16 characters.
 shell-menu-flip-side = Dar la vuelta
 # Context: Tooltip of the disabled Flip side submenu while the tray is closed. Room: one line.
@@ -622,6 +627,7 @@ shell-chip-audio-on = Audio activo
 shell-chip-audio-on-description = Se está reproduciendo audio.
 # Context: Status line chip while the disc tray is open. Room: ~12 characters.
 shell-chip-tray-open = Bandeja abierta
+shell-chip-disk-ejected = Disco expulsado
 # Context: Status line chip when the LaserDisc picture cannot be decoded. Room: ~32 characters.
 shell-chip-laserdisc-video = Vídeo de LaserDisc no disponible
 # Context: Description of the LaserDisc video chip. Room: one sentence.
@@ -959,10 +965,17 @@ shell-audience-make-games = Crear o depurar juegos
 
 ## Hosted libretro cores: menu, command palette and status bar (E3.8-2).
 
+# Context: Game menu item and command palette row: pick a ROM and open it with a hosted libretro core. Room: ~32 characters.
 shell-menu-open-with-libretro = Abrir con núcleo libretro…
+# Context: Settings menu item and command palette row: open Settings on the Libretro cores page. Room: ~24 characters.
 shell-menu-libretro-cores = Núcleos Libretro…
+# Context: Status line chip while a hosted libretro core is running without a version string; $name is the core's name. Room: ~28 characters.
 shell-chip-hosted-core = Núcleo: { $name }
+# Context: Status line chip while a hosted libretro core is running; $name is the core's name, $version its version. Room: ~36 characters.
 shell-chip-hosted-core-version = Núcleo: { $name } { $version }
+# Context: Tooltip and screen reader description of the hosted core chip without a version; $name is the core's name. Room: one sentence.
 shell-chip-hosted-core-description = Ejecutando con el núcleo libretro { $name }.
+# Context: Tooltip and screen reader description of the hosted core chip; $name is the core's name, $version its version. Room: one sentence.
 shell-chip-hosted-core-version-description = Ejecutando con el núcleo libretro { $name } { $version }.
+# Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }

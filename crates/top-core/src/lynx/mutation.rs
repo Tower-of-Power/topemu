@@ -234,12 +234,11 @@ impl System<Lynx> {
             return false;
         }
         let cut = self.cut().edge;
-        !self
-            .machine
+        self.machine
             .sys
             .cpu
             .in_flight_timing()
-            .is_some_and(|timing| timing.effect.is_some_and(|effect| effect < cut))
+            .is_none_or(|timing| timing.effect.is_none_or(|effect| effect >= cut))
     }
 
     /// Atomically validate and apply 65SC02 register pokes. A register named twice

@@ -151,8 +151,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .config_value()
             .clone_into(&mut self.config.settings.language);
         self.save_config();
-        self.bridge
-            .set_locale(interface_locale(&self.config.settings.language));
+        let locale = interface_locale(&self.config.settings.language);
+        self.options.localize_tdo(&locale);
+        self.bridge.set_locale(locale);
         self.refresh_font_fallbacks();
     }
 
@@ -298,6 +299,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                 }
             }
+            SettingsEdit::Libretro(edit) => self.libretro_edit(edit),
             SettingsEdit::Binding(edit) => {
                 self.diagnostic(format_args!("Controller bindings changed"));
                 self.binding_edit(edit);
@@ -405,6 +407,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 self.invalidate_library_details();
                 self.save_config();
             }
+            SettingsEdit::OpenTdoNvram => self.open_tdo_nvram(),
             SettingsEdit::PrepareNgcdUniverseCard => self.prepare_ngcd_universe_card(),
         }
         false
@@ -548,7 +551,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.cartridge_page = None;
             return;
         };
-        if launch::ngcd::game_key(&key) || launch::mld::is_game_key(&key) {
+        if launch::ngcd::game_key(&key)
+            || launch::tdo::game_key(&key)
+            || launch::mld::is_game_key(&key)
+            || self
+                .game
+                .as_ref()
+                .is_some_and(|game| game.key == key && game.hosted.is_some())
+        {
             self.cartridge_page = None;
             return;
         }
@@ -686,7 +696,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
                     } else if resolution.family == Family::Snes {
-                        launch::snes::cartridge_page(&mut page, &source, &bytes);
+                        let remembered =
+                            super::xband::remembered(config, &key).map(|source| source.title());
+                        launch::snes::cartridge_page(&mut page, &source, &bytes, remembered);
+                    } else if matches!(resolution.family, Family::Nes | Family::Fds) {
+                        launch::nes::cartridge_page(&mut page, config, &key, &bytes);
                     } else if pbc
                         .as_ref()
                         .is_none_or(|pbc| pbc.as_ref().is_ok_and(|pbc| !pbc.card()))
@@ -746,7 +760,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             xband: Some((game.source.title(), pair.game.title())),
             ..CartridgePage::default()
         };
-        self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(Family::MegaDrive)));
+        self.cartridge_page = Some((key.to_owned(), String::new(), page, Some(game.family)));
         true
     }
 
@@ -792,6 +806,79 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         ));
         let cd_region_changed =
             change.game.is_none() && matches!(change.key.as_str(), "md_region" | "md_board");
+        if let Some(game) = &mut self.game
+            && let Some(hosted) = &mut game.hosted
+            && change.game.as_deref() == Some(game.key.as_str())
+        {
+            let target = if hosted.no_game {
+                self.config
+                    .settings
+                    .libretro
+                    .core_options
+                    .entry(hosted.core_id.clone())
+                    .or_default()
+            } else {
+                self.config
+                    .settings
+                    .game_options
+                    .entry(game.key.clone())
+                    .or_default()
+            };
+            let key = change.key.clone();
+            let cleared = change.value.is_none();
+            if let Some(value) = change.value {
+                target.insert(change.key, value);
+            } else {
+                target.remove(&change.key);
+            }
+            if hosted.no_game {
+                if self
+                    .config
+                    .settings
+                    .libretro
+                    .core_options
+                    .get(&hosted.core_id)
+                    .is_some_and(std::collections::BTreeMap::is_empty)
+                {
+                    self.config
+                        .settings
+                        .libretro
+                        .core_options
+                        .remove(&hosted.core_id);
+                }
+            } else if self
+                .config
+                .settings
+                .game_options
+                .get(&game.key)
+                .is_some_and(std::collections::BTreeMap::is_empty)
+            {
+                self.config.settings.game_options.remove(&game.key);
+            }
+            let live_event = match change.apply {
+                ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) => Some(event),
+                ApplySetting::Stored if hosted.no_game && cleared => hosted
+                    .snapshot
+                    .options
+                    .iter()
+                    .find(|option| option.key == key && !option.takes_effect_on_load)
+                    .map(|option| top_host_api::HostEvent {
+                        at: None,
+                        kind: top_host_api::HostEventKind::Option {
+                            key,
+                            value: option.default.clone(),
+                        },
+                    }),
+                _ => None,
+            };
+            if let Some(event) = live_event {
+                game.core.send(Command::Input(event))?;
+                if let Ok(rx) = game.core.runtime.hosted_snapshot() {
+                    hosted.snapshot_rx = Some(rx);
+                }
+            }
+            return Ok(());
+        }
         let a2600_jack = top_session::A2600_PORT_KEYS
             .iter()
             .position(|&key| key == change.key);
@@ -823,6 +910,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let lynx_key = change.key.starts_with("lynx.");
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
+        let nes_key = change.key.starts_with("nes.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -837,6 +925,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             options.insert(change.key, value);
         } else {
             options.remove(&change.key);
+        }
+        if scope.is_none()
+            && matches!(
+                changed_key.as_str(),
+                launch::tdo::MODEL | launch::tdo::FIRMWARE
+            )
+        {
+            self.bios.refresh_tdo(&self.config.settings);
         }
         if let Some(jack) = a2600_jack {
             self.pair_keyboard_jacks(scope.as_deref(), jack);
@@ -876,6 +972,50 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        if changed_key == top_session::NES_PALETTE_FILE_KEY
+            && let Some(game) = &mut self.game
+            && matches!(game.family, Family::Nes | Family::Fds)
+        {
+            if let Some(path) = launch::nes::option(
+                &self.config.settings,
+                &game.key,
+                top_session::NES_PALETTE_FILE_KEY,
+            )
+            .filter(|path| !path.is_empty())
+            {
+                let (bytes, _) = top_runtime::nes::load_pal_file(std::path::Path::new(path))
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+                game.core.send(Command::Input(top_host_api::HostEvent {
+                    at: None,
+                    kind: top_host_api::HostEventKind::Option {
+                        key: top_session::NES_PALETTE_DATA_KEY.into(),
+                        value: top_session::encode_pal_hex(&bytes),
+                    },
+                }))?;
+                game.refresh = true;
+            }
+            return Ok(());
+        }
+        if let Some(port) = launch::tdo::PORTS
+            .iter()
+            .position(|&key| key == changed_key)
+        {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if launch::tdo::game_key(&game.key)
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    let [one, two] = launch::tdo::ports(&self.config.settings, &game.key);
+                    let (port, device) = if port == 0 { (0, one) } else { (1, two) };
+                    game.core.send(Command::SetPortDevice { port, device })?;
+                    game.refresh = true;
+                }
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -889,6 +1029,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
+            && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
@@ -978,12 +1119,18 @@ fn cartridge_launch_options(
 }
 
 pub(super) fn running_system(game: &Running) -> System {
-    if game.ngcd {
+    if game.hosted.is_some() {
+        System::MegaDrive
+    } else if launch::tdo::game_key(&game.key) {
+        System::Tdo
+    } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if game.family == Family::Fds {
+        System::Fds
     } else if game.cd.is_some() {
         System::MegaCd
     } else if game.is_pbc() {
@@ -1003,6 +1150,13 @@ pub(super) fn open_settings(
         return;
     };
     if output.commands.contains(&ShellCommand::OpenAchievements) {
+        return;
+    }
+    if output
+        .commands
+        .contains(&ShellCommand::OpenLibretroSettings)
+    {
+        settings.open_libretro(opener);
         return;
     }
     if output.commands.contains(&ShellCommand::OpenControls) {

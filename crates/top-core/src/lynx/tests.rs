@@ -297,7 +297,7 @@ fn lynx_tie_timer_borrow_and_cpu_reg_access() {
     };
     let tick = receipt(&make()).unwrap().2.effect.unwrap();
     check_tie(make, tick, |s, after| {
-        assert_eq!(s.lynx_peek(0xfd02), if after { 42 } else { 0 })
+        assert_eq!(s.lynx_peek(0xfd02), if after { 42 } else { 0 });
     });
     let mut s = make();
     until(&mut s, tick + 2);
@@ -348,7 +348,7 @@ fn lynx_tie_timer0_borrow_and_timer2_link() {
         assert_eq!(s.lynx_peek(0xfd80) & 4, 0);
     });
     check_tie(make, 16, |s, after| {
-        assert_eq!(s.lynx_peek(0xfd80) & 4 != 0, after)
+        assert_eq!(s.lynx_peek(0xfd80) & 4 != 0, after);
     });
 }
 
@@ -646,8 +646,20 @@ fn lynx_state_atomic_rejection_preserves_live_state() {
     let mut nvram_lnx = vec![0u8; 64 + 64];
     nvram_lnx[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 1, 32, 0, 1, 0]);
     let nvram_sys = boot(LynxModel::LynxII, 0x393, IDLE, &nvram_lnx);
+    assert_ne!(
+        s.lynx_replay_fingerprint(),
+        nvram_sys.lynx_replay_fingerprint()
+    );
     assert!(matches!(
         s.lynx_decode(&positional(&nvram_sys), &mut scratch),
+        Err(StateError::Envelope | StateError::Identity)
+    ));
+    // Same-block-count Bank-0 geometry mismatch must fail with StateError::Identity.
+    let mut alt_geom_lnx = vec![0u8; 64 + 65536];
+    alt_geom_lnx[..10].copy_from_slice(&[b'L', b'Y', b'N', b'X', 0, 2, 0, 0, 1, 0]);
+    let alt_geom = boot(LynxModel::LynxII, 0x393, IDLE, &alt_geom_lnx);
+    assert!(matches!(
+        s.lynx_decode(&positional(&alt_geom), &mut scratch),
         Err(StateError::Identity)
     ));
     let mut tools = s.lynx_file_tools().unwrap();

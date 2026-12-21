@@ -99,10 +99,12 @@ pub enum Layout {
     Snes,
     /// Hosted libretro cores with two 12-button `RetroPad` controllers.
     Libretro,
+    /// NES / Famicom: D-pad, B, A, Select, Start (plus Famicom Mic on Port 2).
+    Nes,
 }
 
 impl Layout {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -114,6 +116,7 @@ impl Layout {
         Self::Lynx,
         Self::Snes,
         Self::Libretro,
+        Self::Nes,
     ];
 
     #[must_use]
@@ -137,6 +140,7 @@ impl Layout {
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
+            Self::Nes => ("nes_bindings", "game_nes_bindings"),
         }
     }
 
@@ -150,6 +154,9 @@ impl Layout {
         }
         if self == Self::Snes {
             return default_snes_bindings();
+        }
+        if self == Self::Nes {
+            return default_nes_bindings();
         }
         if self == Self::NeoGeoCd {
             return default_ngcd_bindings();
@@ -259,6 +266,47 @@ pub(crate) fn default_libretro_bindings() -> Vec<Binding> {
             .zip(keys)
             .map(|(button, key)| Binding::new(Control::Key(key), Port::Two, button)),
     );
+    bindings
+}
+
+pub(crate) fn default_nes_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+        Button::Select,
+        Button::Start,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        // Port 1: Arrow keys, A (B), S (A), R (Select), Enter (Start)
+        (
+            0,
+            Port::One,
+            [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16, 0x15, 0x28],
+        ),
+        // Port 2: I/K/J/L, N (B), M (A), U (Select), O (Start)
+        (
+            1,
+            Port::Two,
+            [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10, 0x18, 0x12],
+        ),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    // Famicom controller 2 microphone mapped to X (gamepad) / H (USB HID 0x0b).
+    bindings.push(Binding::new(
+        Control::Gamepad(1, Button::X),
+        Port::Two,
+        Button::X,
+    ));
+    bindings.push(Binding::new(Control::Key(0x0b), Port::Two, Button::X));
     bindings
 }
 
@@ -1091,7 +1139,7 @@ impl Input {
                 .enumerate()
                 .try_for_each(|(port, buttons)| push(pad(port, buttons)));
         }
-        if self.layout == Layout::MegaDrive && !self.pbc {
+        if (self.layout == Layout::MegaDrive && !self.pbc) || self.layout == Layout::Snes {
             let mut keys = Vec::new();
             self.provider
                 .keyboard(self.keyboard_capacity, &mut |change| keys.push(change));
@@ -1404,6 +1452,12 @@ impl Input {
                 }
             }
         }
+        if self.layout == Layout::Snes {
+            self.latch_snes_pointer(cut, devices, &mut push)?;
+        }
+        if self.layout == Layout::Nes {
+            self.latch_nes_peripherals(cut, devices, &mut push)?;
+        }
         if self.layout == Layout::Snes && devices[1] == Some(top_session::SNES_MULTITAP) {
             let map = self.profiles.devices.get(&(1, Profile::SnesMultitap));
             for socket in 0..4u8 {
@@ -1429,6 +1483,165 @@ impl Input {
                     },
                 })?;
             }
+        }
+        Ok(())
+    }
+
+    fn latch_snes_pointer(
+        &mut self,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if devices.contains(&Some(top_session::SNES_MOUSE)) {
+            let mouse = self.provider.mouse();
+            for (port, device) in [0, 1].into_iter().zip(devices) {
+                if device == Some(top_session::SNES_MOUSE) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: mouse.buttons & 3,
+                        },
+                    })?;
+                }
+            }
+        }
+        let device = devices[1];
+        if matches!(
+            device,
+            Some(
+                top_session::SNES_SUPER_SCOPE
+                    | top_session::SNES_JUSTIFIER
+                    | top_session::SNES_DUAL_JUSTIFIER
+            )
+        ) {
+            let mut input = self.provider.gun().unwrap_or_default();
+            if !input.offscreen {
+                // The first rendered row is PPU scanline 1.
+                input.y = input.y.saturating_add(1);
+            }
+            let dual = device == Some(top_session::SNES_DUAL_JUSTIFIER);
+            let blue = if dual {
+                GunInput {
+                    buttons: input.buttons & 3,
+                    ..input
+                }
+            } else {
+                input
+            };
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::Gun {
+                    port: 1,
+                    secondary: false,
+                    input: blue,
+                },
+            })?;
+            if dual {
+                push(HostEvent {
+                    at: Some(cut),
+                    kind: HostEventKind::Gun {
+                        port: 1,
+                        secondary: true,
+                        input: GunInput {
+                            buttons: (input.buttons >> 2) & 3,
+                            ..input
+                        },
+                    },
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn latch_nes_peripherals(
+        &mut self,
+        cut: Time,
+        devices: [Option<u32>; 2],
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        if devices.contains(&Some(top_session::NES_SNES_MOUSE)) {
+            let mouse = self.provider.mouse();
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if device == Some(top_session::NES_SNES_MOUSE) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: mouse.buttons & 3,
+                        },
+                    })?;
+                }
+            }
+        }
+        if devices
+            .iter()
+            .any(|d| matches!(d, Some(top_session::NES_ZAPPER | top_session::NES_VAUS)))
+        {
+            let input = self.provider.gun().unwrap_or_default();
+            for (port, device) in [0u32, 1].into_iter().zip(devices) {
+                if matches!(
+                    device,
+                    Some(top_session::NES_ZAPPER | top_session::NES_VAUS)
+                ) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Gun {
+                            port,
+                            secondary: false,
+                            input,
+                        },
+                    })?;
+                }
+            }
+        }
+        if devices[0] == Some(top_session::NES_FOUR_SCORE) {
+            self.latch_nes_multitap(cut, true, 0, Profile::NesFourScore, 0, &mut push)?;
+        }
+        if devices[1] == Some(top_session::NES_HORI_4P) {
+            self.latch_nes_multitap(cut, false, 1, Profile::NesHori4p, 2, &mut push)?;
+        }
+        Ok(())
+    }
+
+    fn latch_nes_multitap(
+        &self,
+        cut: Time,
+        ea: bool,
+        port: u32,
+        profile: Profile,
+        first_slot: u8,
+        mut push: impl FnMut(HostEvent) -> Result<(), EventError>,
+    ) -> Result<(), EventError> {
+        let port_idx = usize::try_from(port).unwrap_or(0);
+        let map = self.profiles.devices.get(&(port_idx, profile));
+        for socket in 0..4u8 {
+            let slot = first_slot + socket;
+            let mut buttons = 0u16;
+            for button in BUTTONS {
+                let action = 16 * u16::from(socket) + button as u16;
+                let control = map
+                    .and_then(|rows| rows.get(&action))
+                    .copied()
+                    .unwrap_or(Some(Control::Gamepad(slot, button)));
+                if control.is_some_and(|c| self.pressed.contains(&c)) {
+                    buttons |= 1 << (button as u16);
+                }
+            }
+            push(HostEvent {
+                at: Some(cut),
+                kind: HostEventKind::TapPad {
+                    ea,
+                    port,
+                    socket,
+                    buttons,
+                },
+            })?;
         }
         Ok(())
     }

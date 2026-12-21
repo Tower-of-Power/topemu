@@ -4,11 +4,11 @@
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use top_bus::av::{
-    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, Parity, PixelCode, SourceLine,
-    SourceSpan, Span, VideoStandard, audio_digest,
+    Aperture, Field, FieldCut, FieldInfo, FieldPrefix, FieldWriter, FrameSink, Parity, PixelCode,
+    SourceLine, SourceSpan, Span, VideoStandard, audio_digest,
 };
 use top_sppu::{
-    PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_MAX_INTERLACED_HEIGHT,
+    LayerMask, PixelAspectRatio, SNES_HIRES_PIXEL_ASPECT_RATIO, SNES_MAX_INTERLACED_HEIGHT,
     SNES_PIXEL_ASPECT_RATIO, SNES_PRESENT_WIDTH, expand_span_to_row_512,
 };
 use top_time::{DomainId, SnesTimebase, Time};
@@ -205,6 +205,66 @@ impl SnesPresentBuffer {
             }
         }
 
+        let interlaced = field.info.parity != Parity::Progressive;
+        SnesPresentationInfo {
+            width: 512,
+            height: visible_lines * 2,
+            visible_lines,
+            parity: field.info.parity,
+            interlaced,
+            overscan,
+            pixel_aspect: SNES_PIXEL_ASPECT_RATIO,
+            buffer_pixel_aspect: SNES_HIRES_PIXEL_ASPECT_RATIO,
+        }
+    }
+
+    /// Presentation-only variant of [`Self::present_field`] applying a debugger
+    /// [`LayerMask`] to main/sub `BG1..BG4` and `OBJ` visibility.
+    ///
+    /// When `mask.is_all()`, this delegates immediately to [`Self::present_field`]
+    /// with zero extra cost. When any layer is hidden, visible rows are recomposed
+    /// side-effect-free from `sys`'s PPU registers and RAM without ever modifying
+    /// emulation state, savestates, or canonical `VID2` digests.
+    ///
+    /// # Panics
+    /// Never panics by construction; all row indices are bounds-checked.
+    #[must_use]
+    pub fn present_field_with_layer_mask(
+        &mut self,
+        field: &Field<'_>,
+        overscan: bool,
+        mask: LayerMask,
+        sys: &System<Snes>,
+    ) -> SnesPresentationInfo {
+        if mask.is_all() {
+            return self.present_field(field, overscan);
+        }
+        let visible_lines: u16 = if overscan { 239 } else { 224 };
+        let mut row = [[0u8; 3]; SNES_PRESENT_WIDTH];
+        for line_y in 1..=visible_lines {
+            sys.snes_render_masked_line(line_y, mask, &mut row);
+            let base_y = usize::from(line_y - 1) * 2;
+            match field.info.parity {
+                Parity::Progressive => {
+                    if let Some(dst) = self.rows.get_mut(base_y) {
+                        *dst = row;
+                    }
+                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
+                        *dst = row;
+                    }
+                }
+                Parity::Even => {
+                    if let Some(dst) = self.rows.get_mut(base_y) {
+                        *dst = row;
+                    }
+                }
+                Parity::Odd => {
+                    if let Some(dst) = self.rows.get_mut(base_y + 1) {
+                        *dst = row;
+                    }
+                }
+            }
+        }
         let interlaced = field.info.parity != Parity::Progressive;
         SnesPresentationInfo {
             width: 512,
@@ -518,6 +578,14 @@ struct StageObserver<'a, 'w> {
 }
 
 impl DebugObserver for StageObserver<'_, '_> {
+    fn wants_raster_events(&self) -> bool {
+        self.inner.wants_raster_events()
+    }
+
+    fn raster_event(&mut self, event: super::RasterEvent) {
+        self.inner.raster_event(event);
+    }
+
     fn edge(&mut self, at: Time) {
         self.inner.edge(at);
     }
@@ -550,6 +618,14 @@ impl DebugObserver for StageObserver<'_, '_> {
         self.inner.nec_retired(at, pc, regs)
     }
 
+    fn st018_execute(&self, pc: u32) -> bool {
+        self.inner.st018_execute(pc)
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &super::St018Registers) -> bool {
+        self.inner.st018_retired(at, pc, regs)
+    }
+
     fn cx4_execute(&self, pc: u32) -> bool {
         self.inner.cx4_execute(pc)
     }
@@ -564,6 +640,22 @@ impl DebugObserver for StageObserver<'_, '_> {
 
     fn apu_sample(&mut self, at: Time, stems: SampleStems) {
         self.inner.apu_sample(at, stems);
+    }
+
+    fn audio_voice_mask(&self) -> u8 {
+        self.inner.audio_voice_mask()
+    }
+
+    fn monitor_pcm(&mut self, sample: SnesSample) {
+        self.inner.monitor_pcm(sample);
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        self.inner.wants_spc_capture()
+    }
+
+    fn spc_capture(&mut self, snapshot: super::SpcSnapshot<'_>) {
+        self.inner.spc_capture(snapshot);
     }
 
     fn pcm(&mut self, sample: SnesSample) {
@@ -667,9 +759,6 @@ impl System<Snes> {
             }
             r.v += 1;
             if r.v == r.lines(pal) {
-                r.v = 0;
-                r.field = !r.field;
-                r.frame = r.frame.wrapping_add(1);
                 predicted = true;
                 break;
             }

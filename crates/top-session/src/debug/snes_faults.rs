@@ -13,11 +13,11 @@
 //! | $4203/06, $4216/17 | Arithmetic product/remainder |
 //! | ARAM, $F0/$F1, S-DSP echo | S-SMP fetches/data, write gate, DSP stores |
 //!
-//! 1. VRAM writes before VBlank with force blank off are blocked, including HBlank
+//! 1. VRAM writes before `VBlank` with force blank off are blocked, including `HBlank`
 //!    and V=0. The VMAIN-selected lane still steps VMADD (consensus [1]).
 //! 2. On visible lines at master clocks 88 through 1095, a CGRAM high write
 //!    commits both bytes at the palette bus index. The CPU phase and index
-//!    still advance (consensus [1]). OAM before VBlank with force blank off
+//!    still advance (consensus [1]). OAM before `VBlank` with force blank off
 //!    redirects writes to the packed high-table byte for the active OBJ entry,
 //!    and advances the CPU pointer (single-source, Mesen2 baseline [1]). The
 //!    notice names the destination selected by the actual PPU state.
@@ -115,6 +115,10 @@ impl SnesDebugSession {
     pub fn restore_snes_slot(&mut self, slot: &mut Slot<Machine>) -> Result<(), StateError> {
         self.system.load(slot)?;
         self.resume = None;
+        self.audio_tools.clear_capture();
+        if let Some(events) = &mut self.events {
+            events.clear();
+        }
         self.sync_guest_diagnostics();
         Ok(())
     }
@@ -130,6 +134,10 @@ impl SnesDebugSession {
     ) -> Result<(), StateError> {
         self.system.load_snes_positional(input, scratch)?;
         self.resume = None;
+        self.audio_tools.clear_capture();
+        if let Some(events) = &mut self.events {
+            events.clear();
+        }
         self.sync_guest_diagnostics();
         Ok(())
     }

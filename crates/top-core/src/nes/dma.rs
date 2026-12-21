@@ -50,11 +50,8 @@ use top_6502::Proposal;
 use top_state::{MemBlock, Pod, StateError};
 
 use super::{
-    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait,
-    apu_stub::ApuFrameState,
-    joy::{JoyButton, JoyPortsState},
-    ppu_regs::PpuRegs,
-    profile::NesConsoleProfile,
+    AudioStrobe, CpuBusOp, NesBoard, NesBoardTrait, apu_stub::ApuFrameState, joy::JoyPortsState,
+    ppu_regs::PpuRegs, profile::NesConsoleProfile,
 };
 
 /// Observation master ID for the Ricoh 6502 CPU.
@@ -396,32 +393,37 @@ pub const fn contiguous_controller_oe(profile: NesConsoleProfile) -> bool {
     )
 }
 
-/// Read controller port `port` (`0` = `$4016`, `1` = `$4017`) without shifting yet,
-/// for boards with contiguous `/OE` pulses that shift on the rising edge of `/OE`.
+/// Read controller port `port` (`0` = `$4016`, `1` = `$4017`) without shifting yet
+/// at tick `0`, frame `0`.
+#[cfg(test)]
 pub(crate) fn sample_joy_port_no_shift(
     joy: &mut JoyPortsState,
     port: usize,
     profile: NesConsoleProfile,
     open_bus: u8,
 ) -> u8 {
-    if (joy.out_latched & 0x01) != 0 {
-        joy.shift[0] = joy.pad_live[0];
-        joy.shift[1] = if profile.pad2_lacks_select_start() {
-            joy.pad_live[1] & !(JoyButton::Select as u8 | JoyButton::Start as u8)
-        } else {
-            joy.pad_live[1]
-        };
-        joy.shifts_done = [0, 0];
-    }
-    joy.peek_port(port, profile, open_bus)
+    sample_joy_port_no_shift_at(joy, port, profile, open_bus, 0, 0)
 }
 
-/// Advance controller port `port`'s shift register on a rising `/OE` edge when `OUT0 == 0`.
-pub(crate) fn shift_joy_port(joy: &mut JoyPortsState, port: usize) {
-    if (joy.out_latched & 0x01) == 0 {
-        joy.shift[port] = (joy.shift[port] >> 1) | 0x80;
-        joy.shifts_done[port] = joy.shifts_done[port].saturating_add(1);
+/// Read controller port `port` (`0` = `$4016`, `1` = `$4017`) without shifting yet,
+/// for boards with contiguous `/OE` pulses that shift on the rising edge of `/OE`.
+pub(crate) fn sample_joy_port_no_shift_at(
+    joy: &mut JoyPortsState,
+    port: usize,
+    profile: NesConsoleProfile,
+    open_bus: u8,
+    at: u64,
+    frame_ordinal: u64,
+) -> u8 {
+    if (joy.out_latched & 0x01) != 0 {
+        joy.reload_shifts(profile);
     }
+    joy.peek_port_at(port, profile, open_bus, at, frame_ordinal)
+}
+
+/// Advance all serial peripherals clocked by `/OE` release on `port`.
+pub(crate) fn shift_joy_port(joy: &mut JoyPortsState, port: usize) {
+    joy.clock_port(port);
 }
 
 /// Shared OAM + DMC DMA arbiter owned by [`super::NesMachine`].
@@ -432,8 +434,10 @@ pub struct DmaArbiter {
 
 /// Disjoint board references passed into [`DmaArbiter::step_effect`].
 pub(crate) struct DmaBusContext<'a> {
+    pub expansion: [u8; 2],
     pub profile: NesConsoleProfile,
     pub is_put: bool,
+    pub at: u64,
     pub m2_cycle: u64,
     pub wram: &'a MemBlock,
     pub ppu: &'a mut PpuRegs,
@@ -578,12 +582,15 @@ impl DmaArbiter {
     /// fire immediately in sorted order. Zero allocations; skips immediately in one branch
     /// when no requester is attached.
     pub fn dispatch_scripted_events(&mut self, m2_cycle: u64, is_put: bool) {
-        let Some(requester) = &self.scripted_dmc else {
+        if self.scripted_dmc.is_none() {
             return;
-        };
-        let events = &requester.events;
-        let mut cursor = usize::try_from(self.state.script_cursor).unwrap_or(events.len());
-        while let Some(&event) = events.get(cursor) {
+        }
+        let mut cursor = usize::try_from(self.state.script_cursor).unwrap_or(usize::MAX);
+        while let Some(event) = self
+            .scripted_dmc
+            .as_ref()
+            .and_then(|requester| requester.events.get(cursor).copied())
+        {
             if event.m2_cycle > m2_cycle {
                 break;
             }
@@ -774,7 +781,15 @@ fn execute_repeated_read(held_addr: u16, ctx: &mut DmaBusContext<'_>) -> (u8, u8
         ctx.cart
             .observe_cpu(held_addr, CpuBusOp::Read, *ctx.open_bus, ctx.m2_cycle);
         let port = usize::from(held_addr == 0x4017);
-        let (byte, oe_mask) = read_joy_for_cycle(port, ctx.profile, *ctx.open_bus, ctx.joy);
+        let (byte, oe_mask) = read_joy_for_cycle(
+            port,
+            ctx.profile,
+            *ctx.open_bus,
+            ctx.joy,
+            ctx.at,
+            ctx.ppu.state.frame_count,
+        );
+        let byte = byte | ctx.expansion[port];
         *ctx.open_bus = byte;
         return (byte, oe_mask);
     }
@@ -821,8 +836,15 @@ fn dma_get_with_split_decode(
                 // Same physical and internal address: perform one externally visible access.
                 ctx.cart
                     .observe_cpu(dma_addr, CpuBusOp::Read, *ctx.open_bus, ctx.m2_cycle);
-                let (port_byte, oe_mask) =
-                    read_joy_for_cycle(port, ctx.profile, *ctx.open_bus, ctx.joy);
+                let (port_byte, oe_mask) = read_joy_for_cycle(
+                    port,
+                    ctx.profile,
+                    *ctx.open_bus,
+                    ctx.joy,
+                    ctx.at,
+                    ctx.ppu.state.frame_count,
+                );
+                let port_byte = port_byte | ctx.expansion[port];
                 *ctx.open_bus = port_byte;
                 return (port_byte, oe_mask);
             }
@@ -831,8 +853,15 @@ fn dma_get_with_split_decode(
             // driven controller bits bitwise-AND with the external byte while undriven
             // controller bits retain the external byte (S-NES-SYS §4).
             let ext = read_external_bus(dma_addr, ctx);
-            let (port_byte, oe_mask) = read_joy_for_cycle(port, ctx.profile, ext, ctx.joy);
-            let merged = port_byte & ext;
+            let (port_byte, oe_mask) = read_joy_for_cycle(
+                port,
+                ctx.profile,
+                ext,
+                ctx.joy,
+                ctx.at,
+                ctx.ppu.state.frame_count,
+            );
+            let merged = (port_byte | ctx.expansion[port]) & ext;
             *ctx.open_bus = merged;
             (merged, oe_mask)
         }
@@ -869,12 +898,14 @@ fn read_joy_for_cycle(
     profile: NesConsoleProfile,
     open_bus: u8,
     joy: &mut JoyPortsState,
+    at: u64,
+    frame_ordinal: u64,
 ) -> (u8, u8) {
     if contiguous_controller_oe(profile) {
-        let byte = sample_joy_port_no_shift(joy, port, profile, open_bus);
+        let byte = sample_joy_port_no_shift_at(joy, port, profile, open_bus, at, frame_ordinal);
         (byte, 1u8 << port)
     } else {
-        let byte = joy.read_port(port, profile, open_bus);
+        let byte = joy.read_port_at(port, profile, open_bus, at, frame_ordinal);
         (byte, 0)
     }
 }

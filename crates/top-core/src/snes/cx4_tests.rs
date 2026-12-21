@@ -196,7 +196,15 @@ fn arithmetic_branch_flags_multiply_and_shifts() {
 #[test]
 fn control_flow_loop_calls_page_wrap_stack_wrap_and_reserved_f800() {
     let mut cpu = Vec::new();
-    emit_cx4_start(&mut cpu, 0x01_8000, 0, 0);
+    // Preload logical page 0 into physical cache page 0 so wrapping at $FF enters page 1.
+    emit_sta(&mut cpu, 0x7F49, 0x00);
+    emit_sta(&mut cpu, 0x7F4A, 0x80);
+    emit_sta(&mut cpu, 0x7F4B, 0x01);
+    emit_sta(&mut cpu, 0x7F4D, 0x00);
+    emit_sta(&mut cpu, 0x7F4E, 0x00);
+    emit_sta(&mut cpu, 0x7F48, 0x00);
+    emit_cx4_wait_halt(&mut cpu);
+    emit_sta(&mut cpu, 0x7F4F, 0x00);
     emit_cx4_wait_halt(&mut cpu);
     cpu.push(0xDB);
 
@@ -276,6 +284,7 @@ fn control_flow_loop_calls_page_wrap_stack_wrap_and_reserved_f800() {
 }
 
 #[test]
+#[allow(clippy::result_large_err)]
 fn data_rom_admission_rejects_missing_wrong_size_flipped_and_ambiguous() {
     assert_eq!(cx4_pack_data_rom_word(0x0012_3456), [0x56, 0x34, 0x12]);
     assert_eq!(cx4_unpack_data_rom_word([0x56, 0x34, 0x12]), 0x0012_3456);

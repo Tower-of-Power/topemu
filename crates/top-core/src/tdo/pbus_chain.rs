@@ -152,7 +152,7 @@ impl TdoPbusState {
     /// headphone route or a gun's LEDs. An empty or invalid slot returns `None`.
     #[must_use]
     pub fn output_command(&self, slot: u8) -> Option<u32> {
-        let slot = self.latched.get(usize::from(slot))?;
+        let slot = self.latched.as_slice().get(usize::from(slot))?;
         (slot.device != Device::Empty).then_some(slot.command)
     }
 
@@ -179,7 +179,7 @@ impl TdoPbusState {
     /// Returns device code, valid packet length and the padded packet.
     #[must_use]
     pub fn peek_live_packet(&self, slot: usize) -> Option<(u8, usize, [u8; PACKET_BYTES])> {
-        let mut host = *self.host.get(slot)?;
+        let mut host = *self.host.as_slice().get(slot)?;
         Some((
             host.device as u8,
             host.device.input_bytes(),
@@ -190,15 +190,15 @@ impl TdoPbusState {
     /// Latched device code, valid packet length and padded input packet.
     #[must_use]
     pub fn peek_latched_packet(&self, slot: usize) -> Option<(u8, usize, [u8; PACKET_BYTES])> {
-        let slot = self.latched.get(slot)?;
+        let slot = self.latched.as_slice().get(slot)?;
         Some((slot.device as u8, slot.device.input_bytes(), slot.packet))
     }
 
     /// Pending aim target, armed target, and captured hit in gun counter units.
     #[must_use]
     pub fn peek_gun_counters(&self, slot: usize) -> Option<[Option<u32>; 3]> {
-        let host = self.host.get(slot)?;
-        let latched = self.latched.get(slot)?;
+        let host = self.host.as_slice().get(slot)?;
+        let latched = self.latched.as_slice().get(slot)?;
         Some([host.gun_target, latched.gun.armed, latched.gun.hit])
     }
 
@@ -391,7 +391,7 @@ impl TdoPbusState {
 fn command_at(outgoing: &[u32; OUT_WORDS], offset: usize, width: usize) -> u32 {
     let index = offset / 32;
     let low = u64::from(outgoing[index]);
-    let high = u64::from(outgoing.get(index + 1).copied().unwrap_or(0));
+    let high = u64::from(outgoing.as_slice().get(index + 1).copied().unwrap_or(0));
     let bits = ((high << 32) | low) >> (offset % 32);
     let mask = (1 << width) - 1;
     u32::try_from(bits & mask).unwrap_or(0)

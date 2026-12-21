@@ -175,9 +175,20 @@ error-lynx-firmware-wrong-length = El archivo elegido para { $slot } mide { $fou
 error-lynx-firmware-unknown = El archivo elegido para { $slot } no coincide con un resumen SHA-1 conocido. Elige una imagen verificada en Ajustes → BIOS.
 error-lynx-firmware-unreadable = { -product-name } no pudo leer { $slot }. Comprueba el archivo en Ajustes → BIOS. { $detail }
 
+## Famicom Disk System BIOS firmware. $slot is the BIOS slot's name as the BIOS page shows it.
+
+error-fds-firmware-missing = No se encontró { $slot }. Elige la imagen verificada de 8192 bytes en Ajustes → BIOS.
+error-fds-firmware-wrong-size = El archivo elegido para { $slot } mide { $found } bytes, pero se requieren { $expected } bytes. Elige la imagen correspondiente en Ajustes → BIOS.
+error-fds-firmware-unverified = El archivo elegido para { $slot } no coincide con un resumen SHA-256 verificado. Elige una imagen verificada en Ajustes → BIOS.
+error-fds-firmware-unreadable = { -product-name } no pudo leer { $slot }. Comprueba el archivo en Ajustes → BIOS. { $detail }
+
 ## Hosted libretro cores (E3.8-2).
 
+# Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-core = { -product-name } no pudo cargar el núcleo libretro. { $detail }
+# Context: Error dialog when a hosted libretro core rejected a ROM file; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-game = El núcleo libretro no pudo cargar este archivo. { $detail }
+# Context: Error dialog when no installed libretro core supports a file's extension; $extension is without leading dot. Room: a paragraph.
 error-libretro-no-core = Ningún núcleo libretro instalado admite archivos .{ $extension }. Añade un núcleo en Ajustes → Núcleos Libretro.
+# Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro no es compatible con { -product-name }. { $detail }

@@ -9,12 +9,20 @@ use alloc::{
 use core::ops::RangeInclusive;
 use top_core::{
     Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch, Time,
-    nes::{NesCpuAccess, NesCpuRegisters, NesDebugEvent, NesDebugView, NesMemory},
+    nes::{
+        ApuStems, NesConfig, NesCpuAccess, NesCpuRegisters, NesDebugEvent, NesDebugView,
+        NesExpansionAudioSample, NesMemory, NesTimingProfile, Resampler,
+    },
 };
 use top_host_api::{DebugError, RuleId};
 use top_probe::{NesExpression, NesExpressionContext};
 
-use super::nes_cpu::instruction_bytes;
+use super::{
+    nes_apu::{NesApuMix, NesApuMonitor, NesDmcFetchLogView, PendingDmcFetch},
+    nes_board::{NesA12EdgeDirection, NesA12EdgeLog, NesA12LogView, PendingA12Edge},
+    nes_cpu::instruction_bytes,
+    nes_events::{NesEventsLog, NesEventsView, PendingNesEvent, classify_event},
+};
 
 const TRACE_LIMIT: usize = 16_384;
 const HISTORY_LIMIT: usize = 131_072;
@@ -184,8 +192,18 @@ pub(crate) struct NesSharedObserver {
     pub(crate) profiling: bool,
     pub(crate) profile: BTreeMap<NesProfileKey, NesProfileEntry>,
     pub(crate) history: VecDeque<Time>,
+    events: Option<NesEventsLog>,
+    events_epoch: u64,
+    a12_log: Option<NesA12EdgeLog>,
+    a12_epoch: u64,
+    speculative_a12_high: Option<bool>,
+    apu_monitor: NesApuMonitor,
     previous: Option<(NesProfileKey, u64)>,
     pending: Vec<(u64, Fact)>,
+    pending_events: Vec<(u64, PendingNesEvent)>,
+    pending_a12: Vec<(u64, PendingA12Edge)>,
+    pending_dmc: Vec<(u64, PendingDmcFetch)>,
+    pending_audio: Vec<(u64, ApuStems, NesExpansionAudioSample)>,
     matches: Vec<RuleMatch<NesStop>>,
 }
 
@@ -200,17 +218,207 @@ impl NesSharedObserver {
             profiling: false,
             profile: BTreeMap::new(),
             history: VecDeque::new(),
+            events: None,
+            events_epoch: 0,
+            a12_log: None,
+            a12_epoch: 0,
+            speculative_a12_high: None,
+            apu_monitor: NesApuMonitor::new(),
             previous: None,
             pending: Vec::new(),
+            pending_events: Vec::new(),
+            pending_a12: Vec::new(),
+            pending_dmc: Vec::new(),
+            pending_audio: Vec::new(),
             matches: Vec::new(),
         }
+    }
+
+    pub(crate) const fn events_enabled(&self) -> bool {
+        self.events.is_some()
+    }
+
+    pub(crate) const fn a12_log_enabled(&self) -> bool {
+        self.a12_log.is_some()
+    }
+
+    pub(crate) const fn dmc_log_enabled(&self) -> bool {
+        self.apu_monitor.dmc_log_enabled()
+    }
+
+    pub(crate) const fn apu_mix(&self) -> NesApuMix {
+        self.apu_monitor.mix()
+    }
+
+    pub(crate) fn apu_tool_pcm(&self) -> Option<(u64, &[[i16; 2]])> {
+        self.apu_monitor.retained_pcm()
+    }
+
+    pub(crate) fn has_active_tools(&self) -> bool {
+        !self.rules.is_empty()
+            || self.step.is_some()
+            || self.tracing
+            || self.cdl.is_some()
+            || self.profiling
+            || self.events.is_some()
+            || self.a12_log.is_some()
+            || self.apu_monitor.is_active()
+    }
+
+    pub(crate) fn set_events_enabled(
+        &mut self,
+        enabled: bool,
+        timing: NesTimingProfile,
+        cut: Time,
+    ) {
+        if enabled {
+            if self.events.is_none() {
+                self.events_epoch = self.events_epoch.wrapping_add(1);
+                self.events = Some(NesEventsLog::new(self.events_epoch, timing, cut));
+                self.pending_events.clear();
+            }
+        } else if self.events.take().is_some() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            self.pending_events.clear();
+        }
+    }
+
+    pub(crate) fn clear_events(&mut self, cut: Time) -> Result<(), DebugError> {
+        let Some(log) = self.events.as_mut() else {
+            return Err(DebugError::Unavailable);
+        };
+        self.events_epoch = self.events_epoch.wrapping_add(1);
+        log.clear(self.events_epoch, cut);
+        self.pending_events.clear();
+        Ok(())
+    }
+
+    pub(crate) fn discontinuity_events(&mut self) {
+        self.pending_events.clear();
+        if let Some(log) = self.events.as_mut() {
+            self.events_epoch = self.events_epoch.wrapping_add(1);
+            log.discontinuity(self.events_epoch);
+        }
+    }
+
+    pub(crate) fn truncate_events_from(&mut self, target: Time) {
+        self.pending_events.clear();
+        if let Some(log) = self.events.as_mut() {
+            log.truncate_from(target);
+        }
+    }
+
+    pub(crate) fn events_view(&self, cut: Time) -> Result<NesEventsView, DebugError> {
+        self.events
+            .as_ref()
+            .map(|log| log.view(cut))
+            .ok_or(DebugError::Unavailable)
+    }
+
+    pub(crate) fn set_a12_log_enabled(&mut self, enabled: bool, initial_high: bool) {
+        if enabled {
+            if self.a12_log.is_none() {
+                self.a12_epoch = self.a12_epoch.wrapping_add(1);
+                self.a12_log = Some(NesA12EdgeLog::new(self.a12_epoch, initial_high));
+                self.speculative_a12_high = Some(initial_high);
+                self.pending_a12.clear();
+            }
+        } else if self.a12_log.take().is_some() {
+            self.a12_epoch = self.a12_epoch.wrapping_add(1);
+            self.speculative_a12_high = None;
+            self.pending_a12.clear();
+        }
+    }
+
+    pub(crate) fn ensure_a12_baseline(&mut self, initial_high: bool) {
+        if let Some(log) = self.a12_log.as_mut() {
+            log.set_baseline(initial_high);
+            if self.speculative_a12_high.is_none() {
+                self.speculative_a12_high = log.last_high();
+            }
+        }
+    }
+
+    pub(crate) fn clear_a12_log(&mut self, initial_high: bool) -> Result<(), DebugError> {
+        let Some(log) = self.a12_log.as_mut() else {
+            return Err(DebugError::Unavailable);
+        };
+        self.a12_epoch = self.a12_epoch.wrapping_add(1);
+        log.clear(self.a12_epoch, Some(initial_high));
+        self.speculative_a12_high = Some(initial_high);
+        self.pending_a12.clear();
+        Ok(())
+    }
+
+    pub(crate) fn a12_log_view(&self, cut: Time) -> Option<NesA12LogView> {
+        self.a12_log.as_ref().map(|log| log.view(cut))
+    }
+
+    pub(crate) fn discontinuity_a12(&mut self) {
+        self.pending_a12.clear();
+        self.speculative_a12_high = None;
+        if let Some(log) = self.a12_log.as_mut() {
+            self.a12_epoch = self.a12_epoch.wrapping_add(1);
+            log.clear(self.a12_epoch, None);
+        }
+    }
+
+    pub(crate) fn truncate_a12_from(&mut self, target: Time, baseline: bool) {
+        self.pending_a12.clear();
+        if let Some(log) = self.a12_log.as_mut() {
+            log.truncate_from(target, baseline);
+            self.speculative_a12_high = Some(baseline);
+        }
+    }
+
+    pub(crate) fn set_apu_mix(&mut self, mix: NesApuMix) {
+        self.pending_audio.clear();
+        self.apu_monitor.set_mix(mix);
+    }
+
+    pub(crate) fn set_dmc_log_enabled(&mut self, enabled: bool) {
+        self.pending_dmc.clear();
+        self.apu_monitor.set_dmc_log_enabled(enabled);
+    }
+
+    pub(crate) fn clear_dmc_log(&mut self) -> Result<(), DebugError> {
+        self.pending_dmc.clear();
+        if self.apu_monitor.clear_dmc_log() {
+            Ok(())
+        } else {
+            Err(DebugError::Unavailable)
+        }
+    }
+
+    pub(crate) fn dmc_log_view(&self, cut: Time) -> Option<NesDmcFetchLogView> {
+        self.apu_monitor.dmc_log_view(cut)
+    }
+
+    pub(crate) fn discontinuity_apu(&mut self) {
+        self.pending_dmc.clear();
+        self.pending_audio.clear();
+        self.apu_monitor.discontinuity();
+    }
+
+    pub(crate) fn truncate_apu_from(&mut self, target: Time) {
+        self.pending_dmc.clear();
+        self.pending_audio.clear();
+        self.apu_monitor.truncate_from(target);
     }
 
     pub(crate) fn reset_profile_span(&mut self) {
         self.previous = None;
     }
 
-    pub(crate) fn commit(&mut self, cut: Time) {
+    pub(crate) fn commit(
+        &mut self,
+        from: Time,
+        cut: Time,
+        frame_cut: bool,
+        frame_seq: u64,
+        config: NesConfig,
+        aligned_resampler: Resampler,
+    ) {
         let mut pending = core::mem::take(&mut self.pending);
         for &(_, fact) in pending.iter().take_while(|(edge, _)| *edge < cut.edge) {
             if let Some(cdl) = self.cdl.as_mut() {
@@ -222,6 +430,43 @@ impl NesSharedObserver {
         }
         pending.clear();
         self.pending = pending;
+
+        let mut pending_events = core::mem::take(&mut self.pending_events);
+        if let Some(log) = self.events.as_mut() {
+            log.retain_pass(from, cut, &pending_events);
+            if frame_cut {
+                log.finish_frame(frame_seq, cut);
+            }
+        }
+        pending_events.clear();
+        self.pending_events = pending_events;
+
+        let mut pending_a12 = core::mem::take(&mut self.pending_a12);
+        if let Some(log) = self.a12_log.as_mut() {
+            log.retain_pass(from, cut, &pending_a12);
+            self.speculative_a12_high = log.last_high();
+        }
+        pending_a12.clear();
+        self.pending_a12 = pending_a12;
+
+        let mut pending_dmc = core::mem::take(&mut self.pending_dmc);
+        let mut pending_audio = core::mem::take(&mut self.pending_audio);
+        self.apu_monitor.commit(
+            from,
+            cut,
+            frame_cut,
+            config.profile.timing(),
+            config.mixer_revision,
+            config.expansion_routing,
+            aligned_resampler,
+            &pending_dmc,
+            &pending_audio,
+        );
+        pending_dmc.clear();
+        pending_audio.clear();
+        self.pending_dmc = pending_dmc;
+        self.pending_audio = pending_audio;
+
         self.matches.clear();
     }
 
@@ -242,6 +487,62 @@ impl NesSharedObserver {
     }
 
     fn collect(&mut self, view: NesDebugView<'_>, event: NesDebugEvent, at: u64) {
+        if self.events.is_some() {
+            classify_event(view, event, &mut self.pending_events, at);
+        }
+        if self.a12_log.is_some()
+            && let NesDebugEvent::PpuAddr {
+                address,
+                render,
+                irq_clocked,
+                a12_low_edges,
+            } = event
+        {
+            let high = (address & 0x1000) != 0;
+            let prev = self.speculative_a12_high.unwrap_or(false);
+            if high != prev {
+                self.speculative_a12_high = Some(high);
+                let (line, dot) = view.current_dot_position();
+                let direction = if high {
+                    NesA12EdgeDirection::Rising
+                } else {
+                    NesA12EdgeDirection::Falling
+                };
+                self.pending_a12.push((
+                    at,
+                    PendingA12Edge {
+                        m2_cycle: view.cpu_cycle(),
+                        line,
+                        dot,
+                        address,
+                        direction,
+                        render,
+                        irq_clocked,
+                        a12_low_edges,
+                    },
+                ));
+            }
+        }
+        if self.apu_monitor.dmc_log_enabled()
+            && let NesDebugEvent::Dmc { address, value } = event
+        {
+            let (line, dot) = view.current_dot_position();
+            self.pending_dmc.push((
+                at,
+                PendingDmcFetch {
+                    m2_cycle: view.cpu_cycle(),
+                    line,
+                    dot,
+                    address,
+                    value,
+                },
+            ));
+        }
+        if !self.apu_monitor.mix().is_all_audible()
+            && let NesDebugEvent::Audio { stems, expansion } = event
+        {
+            self.pending_audio.push((at, stems, expansion));
+        }
         let fact = if let NesDebugEvent::Instruction(pc) = event {
             let prg_offset = offset(view.cpu_storage(pc, false), NesMemory::PrgRom);
             let bytes = if self.tracing {
@@ -478,13 +779,35 @@ fn cpu_offset(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NesObserverMark {
+    facts: usize,
+    events: usize,
+    a12: usize,
+    a12_high: Option<bool>,
+    dmc: usize,
+    audio: usize,
+}
+
 impl Rewind for NesSharedObserver {
-    type Mark = usize;
+    type Mark = NesObserverMark;
     fn mark(&mut self) -> Self::Mark {
-        self.pending.len()
+        NesObserverMark {
+            facts: self.pending.len(),
+            events: self.pending_events.len(),
+            a12: self.pending_a12.len(),
+            a12_high: self.speculative_a12_high,
+            dmc: self.pending_dmc.len(),
+            audio: self.pending_audio.len(),
+        }
     }
     fn rewind(&mut self, mark: &Self::Mark) {
-        self.pending.truncate(*mark);
+        self.pending.truncate(mark.facts);
+        self.pending_events.truncate(mark.events);
+        self.pending_a12.truncate(mark.a12);
+        self.speculative_a12_high = mark.a12_high;
+        self.pending_dmc.truncate(mark.dmc);
+        self.pending_audio.truncate(mark.audio);
         self.matches.clear();
     }
 }

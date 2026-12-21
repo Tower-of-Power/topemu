@@ -152,11 +152,13 @@ fn pitch_and_register_equations_match_gb_apu_hardware_spec() {
     assert_eq!(pulse_period(i32::from(A4) * 256), 1750);
     // Wave A-4 (440 Hz): 65,536 / 440 = 148.95 -> 149 -> X = 2048 - 149 = 1899.
     assert_eq!(wave_period(i32::from(A4) * 256), 1899);
-    // Clamping at low and high extremes.
+    // Clamping at low and high extremes (note 119 is not yet clamped).
     assert_eq!(pulse_period(0), 0);
-    assert_eq!(pulse_period(119 * 256), 2047);
+    assert_eq!(pulse_period(119 * 256), 2040);
+    assert_eq!(pulse_period(160 * 256), 2047);
     assert_eq!(wave_period(0), 0);
-    assert_eq!(wave_period(119 * 256), 2047);
+    assert_eq!(wave_period(119 * 256), 2044);
+    assert_eq!(wave_period(160 * 256), 2047);
 
     // NR32 output level mapping: 0%, 25%, 50%, 100%.
     assert_eq!(wave_volume_reg(0), 0x00);

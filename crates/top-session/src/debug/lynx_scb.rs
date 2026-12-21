@@ -354,9 +354,9 @@ impl ScbInspector {
 }
 
 fn words(low: u32, high: u32) -> [u8; 8] {
-    let [a, b, c, d] = low.to_le_bytes();
-    let [e, f, g, h] = high.to_le_bytes();
-    [a, b, c, d, e, f, g, h]
+    let [b0, b1, b2, b3] = low.to_le_bytes();
+    let [b4, b5, b6, b7] = high.to_le_bytes();
+    [b0, b1, b2, b3, b4, b5, b6, b7]
 }
 
 const fn decode_control(sprctl0: u8, sprctl1: u8, sprcoll: u8) -> LynxScbControl {

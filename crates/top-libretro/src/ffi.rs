@@ -5,6 +5,7 @@ mod input;
 mod memory;
 mod message;
 mod neogeo;
+mod nes;
 mod ngcd;
 mod options;
 mod state;
@@ -88,6 +89,7 @@ enum Session {
     Sms(Box<SmsSession>),
     Ngcd(Box<top_session::NgcdSession>),
     NeoGeo(Box<top_session::NeoGeoSession>),
+    Nes(Box<nes::LoadedNes>),
 }
 
 impl Session {
@@ -95,7 +97,7 @@ impl Session {
         match self {
             Self::Md(s) => Some(s.settings()),
             Self::Mars(s) => Some(s.settings()),
-            Self::Sms(_) | Self::Ngcd(_) | Self::NeoGeo(_) => None,
+            Self::Sms(_) | Self::Ngcd(_) | Self::NeoGeo(_) | Self::Nes(_) => None,
         }
     }
 
@@ -104,7 +106,9 @@ impl Session {
             Session::Md(session) => Some(session.gun_geometry()),
             Session::Mars(session) => Some(session.gun_geometry()),
             Session::Sms(session) => session.gun_geometry(),
-            Session::Ngcd(_) | Session::NeoGeo(_) => return top_gfx::dither::Dither::default(),
+            Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_) => {
+                return top_gfx::dither::Dither::default();
+            }
         };
         top_gfx::dither::Dither::native(
             options::dither_mode(environment),
@@ -120,7 +124,7 @@ impl Session {
             Self::Ngcd(_) => ExecutionPhase::Replay,
             // Neo Geo uses Retained only when its durable neogeo_persist store is open.
             Self::NeoGeo(session) if session.saves().is_none() => ExecutionPhase::Replay,
-            Self::Md(_) | Self::Mars(_) | Self::Sms(_) | Self::NeoGeo(_) => {
+            Self::Md(_) | Self::Mars(_) | Self::Sms(_) | Self::NeoGeo(_) | Self::Nes(_) => {
                 ExecutionPhase::Retained
             }
         }
@@ -133,6 +137,7 @@ impl Session {
             Self::Sms(session) => session.as_ref(),
             Self::Ngcd(session) => session.as_ref(),
             Self::NeoGeo(session) => session.as_ref(),
+            Self::Nes(loaded) => &loaded.session,
         }
     }
 
@@ -143,6 +148,7 @@ impl Session {
             Self::Sms(session) => session.as_mut(),
             Self::Ngcd(session) => session.as_mut(),
             Self::NeoGeo(session) => session.as_mut(),
+            Self::Nes(loaded) => &mut loaded.session,
         }
     }
 }
@@ -221,7 +227,9 @@ impl Core {
             .environment
             .call(abi::RETRO_ENVIRONMENT_GET_CAN_DUPE, &mut can_dupe)
             && can_dupe;
-        input::register_keyboard(self.environment);
+        if !nes::FILTERED {
+            input::register_keyboard(self.environment);
+        }
         self.initialized = true;
     }
 
@@ -275,7 +283,7 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
-                // Pocket, Neo Geo, Game Boy, Lynx and SNES have separate libretro work (#314, #968, #275, #449).
+                // Pocket, Neo Geo, Game Boy, Lynx, SNES and NES have separate libretro work (#314, #968, #275, #449, #866).
                 Family::Atari2600
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
@@ -283,7 +291,9 @@ impl Core {
                 | Family::GameBoy
                 | Family::GameBoyColor
                 | Family::Lynx
-                | Family::Snes => {
+                | Family::Snes
+                | Family::Nes
+                | Family::Fds => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;
@@ -365,15 +375,18 @@ impl Core {
             Session::Sms(session) => session.host_state_size(),
             Session::Ngcd(session) => session.host_state_size(),
             Session::NeoGeo(session) => session.host_state_size(),
+            Session::Nes(loaded) => loaded.session.host_state_size(),
         };
         let Ok(state_size) = state_size else {
             return false;
         };
-        options::pbc_visibility(self.environment, hide_md_options);
-        xband::option_visibility(
-            self.environment,
-            matches!(&session, Session::Md(md) if md.is_xband_pair()),
-        );
+        if !nes::FILTERED {
+            options::pbc_visibility(self.environment, hide_md_options);
+            xband::option_visibility(
+                self.environment,
+                matches!(&session, Session::Md(md) if md.is_xband_pair()),
+            );
+        }
         input::register_loaded(self.environment, &mut session);
         // Declare RA support per ADR-0022 §4; ignore refusal gracefully so
         // decline-everything hosts keep loading normally.
@@ -675,9 +688,15 @@ impl Core {
 
     fn unload(&mut self) {
         input::clear_keyboard();
-        if let Some(loaded) = self.loaded.take() {
-            options::pbc_visibility(self.environment, true);
-            xband::option_visibility(self.environment, false);
+        if let Some(mut loaded) = self.loaded.take() {
+            if nes::FILTERED {
+                if let Session::Nes(nes) = &mut loaded.session {
+                    nes.pump_saves(self.environment);
+                }
+            } else {
+                options::pbc_visibility(self.environment, true);
+                xband::option_visibility(self.environment, false);
+            }
             input::clear(self.environment);
             Mirrors::clear_map(self.environment);
             if let Session::Md(session) = &loaded.session
@@ -698,6 +717,14 @@ impl Core {
     }
 
     fn device(&mut self, port: u32, device: u32) {
+        if nes::FILTERED {
+            if let Some(selection) = self.devices.get_mut(port as usize)
+                && matches!(device, abi::RETRO_DEVICE_NONE | abi::RETRO_DEVICE_JOYPAD)
+            {
+                *selection = device;
+            }
+            return;
+        }
         if port == input::SC_KEYBOARD_PORT {
             if let Some(Loaded {
                 session: Session::Sms(session),
@@ -745,7 +772,7 @@ impl Core {
                         .iter()
                         .any(|entry| entry.id == device)
             }
-            Some(Session::Ngcd(_) | Session::NeoGeo(_)) => {
+            Some(Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_)) => {
                 matches!(device, abi::RETRO_DEVICE_NONE | abi::RETRO_DEVICE_JOYPAD)
             }
             None => {
@@ -787,6 +814,9 @@ impl Core {
             Interlace::Single
         } else if let Session::NeoGeo(session) = &mut loaded.session {
             loaded.neogeo_crop_304 = neogeo::update_options(self.environment, session);
+            Interlace::Single
+        } else if let Session::Nes(nes) = &mut loaded.session {
+            nes::update(self.environment, &mut nes.session);
             Interlace::Single
         } else if matches!(loaded.session, Session::Ngcd(_)) {
             Interlace::Single
@@ -879,6 +909,9 @@ impl Core {
             (&mut loaded.session, &mut loaded.neogeo_store)
         {
             neogeo::pump_saves(self.environment, session, store);
+        }
+        if let Session::Nes(nes) = &mut loaded.session {
+            nes.pump_saves(self.environment);
         }
         loaded.mirrors.export(&mut loaded.session);
         self.report_guest_diagnostics();
@@ -994,6 +1027,7 @@ fn supports_achievements(session: &Session) -> bool {
     // All currently exported systems have RetroAchievements console IDs (ADR-0022 §4):
     // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56, Neo Geo = 27.
     match session {
+        Session::Nes(_) => false,
         Session::Md(_)
         | Session::Mars(_)
         | Session::Sms(_)
@@ -1158,6 +1192,10 @@ exports! {
     fn retro_set_environment(callback: Option<abi::Environment>): SetEnvironment {
         core(|state| {
             state.environment = Environment(callback);
+            if nes::FILTERED {
+                nes::register(state.environment);
+                return;
+            }
             let mut settings = MdSettings::portable();
             settings.add_xband_hack();
             options::register(state.environment, &mut settings);
@@ -1206,9 +1244,13 @@ exports! {
         if !info.is_null() {
             // SAFETY: the frontend provides writable storage for this output.
             unsafe { info.write(abi::SystemInfo {
-                library_name: c"TopEmu".as_ptr(),
+                library_name: if nes::FILTERED { nes::NAME } else { c"TopEmu" }.as_ptr(),
                 library_version: concat!(env!("TOP_APP_VERSION"), "\0").as_ptr().cast(),
-                valid_extensions: c"md|gen|bin|smd|32x|sms|gg|sg|sg1000|sc|sc3000|cue|chd|iso".as_ptr(),
+                valid_extensions: if nes::FILTERED {
+                    nes::EXTENSIONS
+                } else {
+                    c"md|gen|bin|smd|32x|sms|gg|sg|sg1000|sc|sc3000|cue|chd|iso"
+                }.as_ptr(),
                 need_fullpath: false,
                 block_extract: false,
             }); }
@@ -1255,7 +1297,7 @@ exports! {
         core(|state| unsafe { state.load_content(game.as_ref()) })
     }
     fn retro_load_game_special(kind: u32, games: *const abi::GameInfo, count: usize) -> bool: LoadGameSpecial {
-        if !matches!(kind, xband::ID | ngcd::ID) || count != 2 || games.is_null() {
+        if nes::FILTERED || !matches!(kind, xband::ID | ngcd::ID) || count != 2 || games.is_null() {
             return false;
         }
         // SAFETY: libretro lends count entries and their payloads for this call.
@@ -1281,6 +1323,10 @@ exports! {
                 Session::Md(session) => session.is_pal(),
                 Session::Mars(session) => session.is_pal(),
                 Session::Sms(session) => session.board().is_pal(),
+                Session::Nes(nes) => matches!(
+                    nes.session.system().nes_config().profile,
+                    top_core::nes::NesConsoleProfile::PalNes | top_core::nes::NesConsoleProfile::Dendy
+                ),
                 Session::Ngcd(_) | Session::NeoGeo(_) => false,
             };
             if pal {

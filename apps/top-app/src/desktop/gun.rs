@@ -1,4 +1,144 @@
 // SPDX-License-Identifier: MPL-2.0
+/// Sample each 3DO screen against its own viewport and published controller devices.
+pub(super) fn tdo_pointer<B>(
+    ui: &Ui,
+    output: &top_ui::shell::ShellOutput,
+    presenter: &crate::presenter::Presenter<B>,
+    main: Option<&super::Running>,
+    compare: Option<&super::compare::Compare>,
+    enabled: bool,
+) {
+    let capture_two = if output.game_only {
+        super::compare::Compare::active_two(compare)
+    } else {
+        None
+    };
+    if let Some(game) = capture_two {
+        send_tdo_pointer(
+            ui,
+            Some(game),
+            output.video_rect,
+            presenter
+                .compare
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+            enabled,
+        );
+        return;
+    }
+    for (game, image, geometry) in [
+        (
+            main,
+            output.video_rect,
+            presenter
+                .picture
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+        ),
+        (
+            compare.map(super::compare::Compare::running),
+            output.compare_rect,
+            presenter
+                .compare
+                .as_ref()
+                .and_then(|frame| frame.gun_geometry),
+        ),
+    ] {
+        send_tdo_pointer(ui, game, image, geometry, enabled);
+    }
+}
+
+fn send_tdo_pointer(
+    ui: &Ui,
+    game: Option<&super::Running>,
+    image: Option<Rect>,
+    geometry: Option<GunGeometry>,
+    enabled: bool,
+) {
+    let Some(game) = game.filter(|game| crate::launch::tdo::game_key(&game.key)) else {
+        return;
+    };
+    let status = game.core.runtime.status();
+    if status.paused {
+        return;
+    }
+    let live =
+        enabled && game.input_gate.is_open() && image.is_some() && !top_ui::blocks_game_input(ui);
+    for (port, device) in [0, 1]
+        .into_iter()
+        .zip([status.port_one_device, status.port_two_device])
+    {
+        if let Some(kind) = tdo_pointer_event(ui, port, device, image, geometry, live) {
+            let _ = game.core.runtime.send(
+                0,
+                top_runtime::Command::Input(top_host_api::HostEvent { at: None, kind }),
+            );
+        }
+    }
+}
+
+fn tdo_pointer_event(
+    ui: &Ui,
+    port: u32,
+    device: Option<u32>,
+    image: Option<Rect>,
+    geometry: Option<GunGeometry>,
+    live: bool,
+) -> Option<top_host_api::HostEventKind> {
+    use top_host_api::HostEventKind;
+    let (point, buttons) = ui.input(|input| {
+        let point = input.pointer.hover_pos();
+        let held =
+            |button| input.pointer.button_down(button) || input.pointer.button_pressed(button);
+        let buttons = u8::from(held(PointerButton::Primary))
+            | (u8::from(held(PointerButton::Secondary)) << 1)
+            | (u8::from(held(PointerButton::Middle)) << 2)
+            | (u8::from(input.key_down(Key::Enter)) << 3)
+            | (u8::from(input.key_down(Key::C)) << 4);
+        (point, buttons)
+    });
+    let point = point
+        .filter(|point| live && !top_ui::game_pointer_blocked(ui, [point.x, point.y]))
+        .map(|point| {
+            let scale = ui.pixels_per_point();
+            [point.x * scale, point.y * scale]
+        });
+    let buttons = if point.is_some() { buttons } else { 0 };
+    match device {
+        Some(2) => {
+            let over = point
+                .zip(image)
+                .is_some_and(|(point, image)| contains(image, point));
+            let motion = if over {
+                trackball(ui, image, buttons)
+            } else {
+                top_host_api::TrackballInput::default()
+            };
+            Some(HostEventKind::Mouse {
+                port,
+                dx: i32::from(motion.delta[0]),
+                dy: -i32::from(motion.delta[1]),
+                buttons: motion.buttons,
+            })
+        }
+        Some(4) => {
+            let mut input = point.zip(image.zip(geometry)).map_or_else(
+                GunInput::default,
+                |(point, (image, geometry))| {
+                    top_gfx::gun_aim(point.map(f64::from), image, geometry)
+                },
+            );
+            input.buttons = buttons;
+            Some(HostEventKind::Gun {
+                port,
+                secondary: false,
+                input,
+            })
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod corpus;
 
@@ -62,6 +202,25 @@ impl Presentation {
                         Some("paddle".into())
                     } else if sports_pad {
                         Some("sports-pad".into())
+                    } else {
+                        None
+                    }
+                } else if game.family == top_content::Family::Snes {
+                    match status.port_two_device {
+                        Some(top_session::SNES_SUPER_SCOPE) => Some("super-scope".into()),
+                        Some(top_session::SNES_JUSTIFIER) => Some("justifier".into()),
+                        Some(top_session::SNES_DUAL_JUSTIFIER) => Some("dual-justifier".into()),
+                        _ => None,
+                    }
+                } else if matches!(
+                    game.family,
+                    top_content::Family::Nes | top_content::Family::Fds
+                ) {
+                    let devices = [status.port_one_device, status.port_two_device];
+                    if devices.contains(&Some(top_session::NES_ZAPPER)) {
+                        Some("zapper".into())
+                    } else if devices.contains(&Some(top_session::NES_VAUS)) {
+                        Some("paddle".into())
                     } else {
                         None
                     }
@@ -266,7 +425,8 @@ pub(super) fn sample(
             state.last_aim[index] = position.map(|point| (point, aim));
         }
     }
-    let trigger = |index| index == 0 || device == "menacer" && index == 1;
+    let trigger =
+        |index| index == 0 || matches!(device, "menacer" | "dual-justifier") && index == 1;
     // Prefer a picture-origin trigger over an off-screen secondary button.
     // If every active trigger started off-screen, publish an off-screen aim.
     let owner = (0..3)
@@ -368,12 +528,21 @@ fn press(owners: &mut [bool; 3], index: usize, down: bool, inside: bool, enabled
 }
 
 fn buttons(device: &str, [left, right, middle, start, c]: [bool; 5]) -> u8 {
-    if device == "menacer" {
-        u8::from(middle) | u8::from(left || right) << 1 | u8::from(c) << 2 | u8::from(start) << 3
-    } else if device == "justifier" {
-        u8::from(left) | u8::from(start || right) << 1
-    } else {
-        u8::from(left)
+    match device {
+        "menacer" => {
+            u8::from(middle)
+                | u8::from(left || right) << 1
+                | u8::from(c) << 2
+                | u8::from(start) << 3
+        }
+        "justifier" => u8::from(left) | u8::from(start || right) << 1,
+        "super-scope" => {
+            u8::from(left) | u8::from(right) << 1 | u8::from(middle) << 2 | u8::from(start) << 3
+        }
+        "dual-justifier" => {
+            u8::from(left) | u8::from(start) << 1 | u8::from(right) << 2 | u8::from(c) << 3
+        }
+        _ => u8::from(left),
     }
 }
 
@@ -1142,11 +1311,91 @@ mod tests {
     }
     #[test]
     fn fixed_buttons_match_the_gun_wire_order() {
-        for (device, expected) in [("menacer", [2, 2, 1, 8, 4]), ("justifier", [1, 2, 0, 2, 0])] {
+        for (device, expected) in [
+            ("menacer", [2, 2, 1, 8, 4]),
+            ("justifier", [1, 2, 0, 2, 0]),
+            ("zapper", [1, 0, 0, 0, 0]),
+        ] {
             for (index, want) in expected.into_iter().enumerate() {
                 let pressed = core::array::from_fn::<_, 5, _>(|i| i == index);
                 assert_eq!(buttons(device, pressed), want);
             }
         }
+    }
+
+    #[test]
+    fn nes_zapper_mouse_aim_trigger_and_offscreen_reload() {
+        const NES_PICTURE: Option<(Rect, GunGeometry)> = Some((
+            Rect {
+                x: 100,
+                y: 80,
+                width: 512,
+                height: 448,
+            },
+            GunGeometry {
+                source: [256, 224],
+                active: [0, 0, 256, 224],
+                beam: [256, 224],
+            },
+        ));
+        let mut bridge = top_ui::UiBridge::default();
+        let mut owners = PointerState::default();
+        let mut pass = |events: Vec<top_ui::UiEvent>, reload| {
+            let mut result = None;
+            let mut frame = bridge.run(
+                top_ui::UiInput {
+                    size: [800, 600],
+                    scale: 1.0,
+                    time: 0.0,
+                    focused: true,
+                },
+                events,
+                |ui| {
+                    result = sample(
+                        ui,
+                        Some("zapper"),
+                        NES_PICTURE,
+                        Some(Rect {
+                            x: 0,
+                            y: 0,
+                            width: 800,
+                            height: 600,
+                        }),
+                        true,
+                        &mut owners,
+                        reload,
+                        [true; 2],
+                        false,
+                    )
+                    .0;
+                },
+            );
+            frame.textures.clear();
+            drop(frame);
+            result.expect("zapper sample")
+        };
+
+        // Aim at (200, 180) inside 2x-scaled 512x448 viewport at (100, 80) -> beam (50, 50).
+        let aim = pass(
+            vec![
+                top_ui::UiEvent::PointerMoved([200.0, 180.0]),
+                top_ui::UiEvent::PointerButton {
+                    pos: [200.0, 180.0],
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: top_ui::Modifiers::NONE,
+                },
+            ],
+            false,
+        );
+        assert_eq!(
+            (aim.x, aim.y, aim.offscreen, aim.buttons),
+            (50, 50, false, 1)
+        );
+
+        // Reload key fires an off-screen trigger shot.
+        let reload = pass(vec![], true);
+        assert!(reload.offscreen);
+        assert_eq!(reload.buttons, 1);
     }
 }

@@ -12,10 +12,10 @@
 //!
 //! # Overview
 //!
-//! SameBoy and ares do not implement unlicensed commercial mappers (SameBoy
+//! `SameBoy` and ares do not implement unlicensed commercial mappers (`SameBoy`
 //! implements only the modern homebrew `TPP1` specification), Gambatte
 //! implements only Sachen MMC1, and mGBA implements the widest clean-room
-//! catalog of documented unlicensed boards \[1]\[3]\[4]. TopEmu explicitly
+//! catalog of documented unlicensed boards \[1]\[3]\[4]. `TopEmu` explicitly
 //! partitions unlicensed mappers into **Supported (Tier 2)** — boards with
 //! clear, deterministic hardware behavior documented by Pan Docs, Gambatte, or
 //! mGBA — and **Explicitly Out-of-Scope** — boards with undumped/incomplete
@@ -56,7 +56,7 @@
 //!      `rom0_bank = bank * 2`, `rom1_bank = bank * 2 + 1`, masked modulo
 //!      `(rom_banks - 1)`. No external RAM.
 //!    - Power-on bank is undefined on real 74LS377 silicon (all banks duplicate
-//!      headers and init stubs); TopEmu initializes deterministically to 32 KiB
+//!      headers and init stubs); `TopEmu` initializes deterministically to 32 KiB
 //!      bank `0`.
 //!
 //! 2. **M161 (Mani 4-in-1 compilation).**
@@ -134,23 +134,24 @@
 //!        modes `$2, $4, $6, $8, $A, $C, $E` and `$3` unknown, U-2063) and
 //!        re-applies the current bank selection.
 //!      - `$7000–$7FFF`: `(addr & $00F0) >> 4` in `2..=5` loads four 8-bit XOR
-//!        keys `xor[0..3]`. Every byte read from `$4000–$7FFF` is XORed with
+//!        keys `xor[0..3]`. Every byte read from `$4000–$7FFF` is `XORed` with
 //!        `xor[unreordered_bank_no & 3]`.
 //!      - `$2000–$2FFF`: saves `bank_no`, reorders its bits via `mode`, updates
 //!        active XOR key, and forwards to MBC5.
 //!
 //! 8. **Explicitly out-of-scope unlicensed boards (rationale).**
-//!    - **Rocket (`ROCK`), GGB81, PKJD, VF001, Liebao, Yong, Chong, SLMulti,
-//!      Lasama, SM3SP, GBCK003, NewGBCHK:** Excluded from M-GB implementation
+//!    - **Rocket (`ROCK`), GGB81, PKJD, VF001, Liebao, Yong, Chong, `SLMulti`,
+//!      Lasama, SM3SP, GBCK003, `NewGBCHK`:** Excluded from M-GB implementation
 //!      because their hardware schematics/protection tables are incomplete or
 //!      unverified (even mGBA leaves `ROCK`, `LBMC`, `LIBA`, `VF01`, `SKL8`
 //!      unimplemented as `AUTODETECT` \[4] `mbc.c:124-138`).
 //!    - **EMS and Bung flashcart multicarts:** Excluded from M-GB because Pan
 //!      Docs explicitly marks EMS unverified on authentic hardware \[2]
 //!      (`othermbc.md:14-18`) and neither is a retail Game Boy cartridge board.
-//!    - **TPP1:** Modern community homebrew specification supported by SameBoy
+//!    - **TPP1:** Modern community homebrew specification supported by `SameBoy`
 //!      (`Core/mbc.c:134-138,159-164`); deferred to Tier 3 / future homebrew
 //!      scope rather than mixed into historical unlicensed boards.
+//!
 //!    Attempting to load an image resolved to an out-of-scope board returns a
 //!    clear `UnsupportedMapper` diagnostic in `top_cart::gb` rather than
 //!    silently running under the wrong mapper.
@@ -163,7 +164,7 @@
 //!
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/mbc.c:134-164` (TPP1 homebrew; confirms commercial unlicensed mappers absent).
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/othermbc.md:1-113`.
 //! 3. Sindre Aamås and libretro contributors, [gambatte-libretro at `c29be25df4`](https://github.com/libretro/gambatte-libretro/tree/c29be25df4e65241cb91830f138e2ef93a4cbdbd),
 //!    `libgambatte/src/mem/cartridge.cpp:190-444,812-860,1080-1165` (Sachen MMC1).
@@ -175,7 +176,7 @@ use top_state::Pod;
 
 use super::{MapperKind as M, mbc5};
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub(super) struct Registers {
     #[id(1)]
     bank: u8,
@@ -221,9 +222,28 @@ impl Registers {
                 M::Sintax => 15,
                 _ => 0,
             },
-            ..Self::default()
+            split: None,
+            xor: [0; 4],
+            rumble_enabled: false,
+            swapped: false,
+            ..Self::ZERO
         }
     }
+
+    const ZERO: Self = Self {
+        bank: 0,
+        base: 0,
+        mask: 0,
+        locked: false,
+        logo_stage: 0,
+        logo_reads: 0,
+        data_mode: 0,
+        bank_mode: 0,
+        split: None,
+        xor: [0; 4],
+        rumble_enabled: false,
+        swapped: false,
+    };
 
     pub fn valid(self, mapper: M) -> bool {
         let cold = Self::cold(mapper);
@@ -397,8 +417,11 @@ impl Registers {
     }
 
     fn write_bbd(&mut self, mbc5: &mut mbc5::Registers, mapper: M, addr: u16, value: u8) {
+        // Hitek ignores writes to $0300; check before masking with 0xf0ff (which clears bits 11..8).
+        if mapper == M::Hitek && addr == 0x0300 {
+            return;
+        }
         match addr & 0xf0ff {
-            0x0300 if mapper == M::Hitek => {}
             0x2001 => self.data_mode = value & 7,
             0x2080 => self.bank_mode = value & 7,
             0x2000 => mbc5.write(0x2000, value, false), // U-2063: missing bank permutations.

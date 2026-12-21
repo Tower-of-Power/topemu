@@ -1,0 +1,38 @@
+# Software Information
+display_name = "Nintendo - NES / Famicom / Famicom Disk System (TopEmu)"
+authors = "Tower of Power"
+supported_extensions = "nes|unf|unif|fds|qd"
+corename = "TopEmu (NES / Famicom / FDS)"
+categories = "Emulator"
+license = "MPL-2.0"
+display_version = "0.0.32-dev"
+database = "Nintendo - Nintendo Entertainment System|Nintendo - Family Computer Disk System"
+
+# Hardware Information
+manufacturer = "Nintendo"
+systemname = "NES / Famicom / Famicom Disk System"
+systemid = "nes"
+
+# Libretro Features
+savestate = "true"
+savestate_features = "deterministic"
+cheats = "false"
+input_descriptors = "true"
+memory_descriptors = "true"
+libretro_saves = "false"
+core_options = "true"
+core_options_version = "2.0"
+supports_no_game = "false"
+hw_render = "false"
+needs_fullpath = "false"
+disk_control = "true"
+is_experimental = "true"
+
+# Firmware is optional for cartridge games and required for FDS.
+# FDS_BIOS_SHA256 (#855, #857): 99c18490ed9002d9c6d999b9d8d15be5c051bdfa7cc7e73318053c9a994b0178
+firmware_count = 1
+firmware0_desc = "disksys.rom (8,192-byte Famicom Disk System BIOS, RP2C33A-01A)"
+firmware0_path = "disksys.rom"
+firmware0_opt = "true"
+
+notes = "FDS requires a verified disksys.rom in the system directory. Disk Control switches sides within the loaded image. Confirmed cartridge battery RAM and FDS disk deltas are stored separately in the frontend save directory."

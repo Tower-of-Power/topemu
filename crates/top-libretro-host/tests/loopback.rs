@@ -9,6 +9,8 @@ mod f6b;
 mod f_sms_lr1;
 #[path = "../../top-session/tests/support/mars_cartridge.rs"]
 mod mars_fixture;
+#[path = "support/nes.rs"]
+mod nes;
 #[path = "support/ngcd.rs"]
 mod ngcd;
 

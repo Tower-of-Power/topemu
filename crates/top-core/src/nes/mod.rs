@@ -521,16 +521,26 @@
 //! to an independent Stage 2 implementer using the spec and tests.
 
 mod apu_stub;
+mod apu_view;
 mod board;
+mod board_view;
+mod cheats;
 mod debug;
 mod dma;
+mod family_basic;
+mod fault_probe;
 mod joy;
 mod machine;
 mod nrom;
+pub mod nsf;
 mod ppu_regs;
+mod ppu_view;
 mod profile;
 mod scheduler;
+mod shutter;
 mod state;
+mod sunsoft5b;
+mod vrc7_audio;
 
 #[cfg(test)]
 mod apu_tests;
@@ -549,6 +559,14 @@ mod mmc24_tests;
 #[cfg(test)]
 mod mmc3_tests;
 #[cfg(test)]
+mod mmc5_tests;
+#[cfg(test)]
+mod n163_tests;
+#[cfg(test)]
+mod pal_tests;
+#[cfg(test)]
+mod periph_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod seam_tests;
@@ -556,24 +574,70 @@ mod seam_tests;
 mod state_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tier2_tests;
+#[cfg(test)]
+mod vrc24_tests;
+#[cfg(test)]
+mod vrc6_tests;
+#[cfg(test)]
+mod vrc7_tests;
+#[cfg(test)]
+mod zapper_tests;
 
-pub use top_apu::{ExpansionAudioRouting, NES_APU_SOURCE, NesMixerRevision};
+pub use top_apu::{
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuStems, ApuTriangleView, ExpansionAudioRouting, NES_APU_SOURCE, NesApuRevision,
+    NesMixerRevision, Resampler, mix_versioned,
+};
 pub use top_cart::nes::{
     NESC_CHUNK, NESC_VERSION, NesCartState,
     board::{AudioStrobe, CpuBusOp, CpuReadResult, NesBoardTrait},
     discrete::{DiscreteBoard, DiscreteConfig, DiscreteLoadError, DiscreteState, DiscreteVariant},
-    fme7::{Fme7Board, Fme7Config, Fme7State},
+    fds::{FDS_BIOS_LEN, FDS_BIOS_SHA256, FdsBoard, FdsDiskEvent, FdsLoadError},
+    fme7::{Fme7Board, Fme7Config, Fme7State, Sunsoft5bState},
     loader::{LoadError, ResolvedCartridge},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1State, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3Revision, Mmc3State},
+    mmc5::{
+        Mmc5AudioState, Mmc5Board, Mmc5Config, Mmc5LoadError, Mmc5PulseState, Mmc5Revision,
+        Mmc5State, mix_mmc5_audio,
+    },
     mmc24::{Mmc24Board, Mmc24Config, Mmc24State, Mmc24Variant},
+    n163::{N163AudioLevel, N163Board, N163Config, N163LoadError, N163State},
+    vrc6::{
+        VRC6_STEP_Q15, Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6PulseState, Vrc6SawState,
+        Vrc6State, Vrc6Variant,
+    },
+    vrc7::{Vrc7Board, Vrc7Config, Vrc7LoadError, Vrc7State, Vrc7Variant},
+    vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
+};
+pub use top_io::nes::{
+    FOUR_SCORE_TURBO_NTSC_DOTS, FamilyTrainerState, FourScoreState, Hori4PlayersState, MatSide,
+    MicInputMode, MultitapMode, NesExpansionDevice, NesPortDevice, PowerPadState, SnesMouseState,
+    VAUS_CENTER_POS, VAUS_MAX_POS, VAUS_MIN_POS, VausState, ZAPPER_APERTURE_HEIGHT,
+    ZAPPER_APERTURE_WIDTH, ZAPPER_DARK_THRESHOLD_MV, ZAPPER_DOTS_PER_LINE, ZapperState,
+    ZapperTrigger, four_score_turbo_half_period_ticks, snes_mouse_magnitude, zapper_luminance_mv,
+    zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
+pub use top_time::NesTimingProfile;
 
 pub use apu_stub::ApuFrameState;
+pub use apu_view::{
+    NesApuSnapshot, NesDmcDmaSnapshot, NesExpansionAudioSample, NesExpansionAudioSnapshot,
+    NesFdsAudioSnapshot, NesFdsEnvelopeView, NesMmc5AudioSnapshot, NesMmc5PcmView,
+    NesMmc5PulseView, NesN163AudioSnapshot, NesN163ChannelView, NesSunsoft5bAudioSnapshot,
+    NesSunsoft5bChannelView, NesVrc6AudioSnapshot, NesVrc6PulseView, NesVrc6SawView,
+    NesVrc7AudioSnapshot, NesVrc7ChannelView,
+};
 pub use board::NesBoard;
+pub use board_view::{
+    NesBoardIrqState, NesBoardKind, NesBoardRegisters, NesBoardSnapshot, NesNametableSlot,
+    NesPrgBacking, NesPrgWindow,
+};
 pub use debug::{
     NesDebugEvent, NesDebugHook, NesDebugState, NesDebugView, NesEditError, NesMemory,
     NesMemoryChange,
@@ -583,17 +647,30 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
+pub use family_basic::{FamilyBasicState, NesTapeImage};
+pub use fault_probe::NesFaultProbe;
 pub use joy::{JoyButton, JoyPortsState};
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
+pub use nsf::{
+    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
+    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
+};
 pub use ppu_regs::PpuRegState;
+pub use ppu_view::{NesChrBankMap, NesChrBankSelect, NesPpuSnapshot, physical_nametable_pages};
 pub use profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
 pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
 pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
-    NesHostEventError,
+    NesHostEventError, NesSnapshotScalars,
 };
+pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
+pub use top_io::{
+    cassette::{CassetteKey, CassetteRate},
+    nes_famibasic::FamilyBasicKey,
+};
+pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;

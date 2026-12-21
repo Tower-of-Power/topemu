@@ -316,10 +316,10 @@
 //!    resonator and keeps generating audio samples! Mesen2 (`Spc.Instructions.cpp:11–15,
 //!    2182–2197`) exits `Spc::Run()` early on `SLEEP`/`STOP`, which stops ticking
 //!    both timers and S-DSP; ares (`instructions.cpp:542–548,579–585`) loops
-//!    `read(PC); idle();` so timers and S-DSP continue running. TopEmu MUST keep
+//!    `read(PC); idle();` so timers and S-DSP continue running. `TopEmu` MUST keep
 //!    the S-DSP running during `SLEEP`/`STOP`; exact timer behaviour under `STOP`
 //!    versus `SLEEP` is recorded in [U-1553].
-//! 9. **SingleStepTests `spc700` vector gate (#873).** Stage 2 (`top-spc700`)
+//! 9. **`SingleStepTests` `spc700` vector gate (#873).** Stage 2 (`top-spc700`)
 //!    validates every opcode against the pinned `SingleStepTests/spc700` JSON
 //!    corpus \[7] (generated from `jsmoo`). Any cycle-level exception against
 //!    Mesen2 (`BRK`/`DAA`/`DAS` cycle-2 dummy read vs idle, `[d]+Y` idle slot)
@@ -362,7 +362,7 @@
 //!      once every `2` input clocks (`24` resonator ticks) regardless of `TEST`
 //!      wait states (so a 4/10/20-clock S-SMP cycle advances S-DSP by 2/5/10
 //!      steps). Mesen2 (`Spc.cpp:165–167`) advances `_dsp->Exec()` only once per
-//!      S-SMP cycle regardless of wait state. TopEmu follows the true hardware
+//!      S-SMP cycle regardless of wait state. `TopEmu` follows the true hardware
 //!      divider (`1` S-DSP step per `2` input clocks; see [U-1552]).
 //! 2. **`$00F1` (`CONTROL`) — timers, port clears, and IPL overlay.**
 //!    Write-only (`$00` on read; writes through to ARAM `$00F1`):
@@ -429,7 +429,7 @@
 //! 4. **Cold power-on vs soft reset.** Mesen2 (`SpcTimer.h:10,36–39`, citing
 //!    blargg/anomie hardware notes \[5]) initializes all three `TnOUT` Stage-3
 //!    counters to **`$0F`** on cold power-on and **`$00`** on soft reset. ares
-//!    (`smp.cpp:42–44`) initializes them to `$00` on both. TopEmu adopts Mesen2's
+//!    (`smp.cpp:42–44`) initializes them to `$00` on both. `TopEmu` adopts Mesen2's
 //!    `$0F` cold / `$00` reset contract (`single-source (Mesen2)`, [U-1554]).
 //!
 //! ## 4. CPU ↔ APU Ports (`$2140–$2143` / `$00F4–$00F7`)
@@ -449,7 +449,7 @@
 //!      S-SMP (`24.576 MHz` ceramic resonator) are asynchronous, reading a latch
 //!      during the exact nanosecond transition of the opposite side's write strobe
 //!      can observe a transient **bitwise OR** of old and new data on real silicon
-//!      (`hw-measured` / documented in Fullsnes & SNESdev \[5]\[6]; commercial
+//!      (`hw-measured` / documented in Fullsnes & `SNESdev` \[5]\[6]; commercial
 //!      drivers guard against this by double-reading until two reads match).
 //!    - **Mesen2 reference contract (`single-source (Mesen2)` \[1],
 //!      `Spc.cpp:349–373`, `Spc.Instructions.cpp:34–42`):** On every S-CPU read of
@@ -463,10 +463,10 @@
 //!      - If the write lands in the **second half** (`> 1` input clock), the new
 //!        value stages in a pending buffer and commits at the end of the current
 //!        S-SMP cycle, becoming visible on the **next** S-SMP cycle.
-//!      Mesen2 documents that this half-cycle latching window is required at
-//!      `32,040 Hz` for both *Kishin Douji Zenki* (which freezes without a delay)
-//!      and *Kawasaki Superbike Challenge* (which freezes if every write is
-//!      delayed a full cycle).
+//!        Mesen2 documents that this half-cycle latching window is required at
+//!        `32,040 Hz` for both *Kishin Douji Zenki* (which freezes without a delay)
+//!        and *Kawasaki Superbike Challenge* (which freezes if every write is
+//!        delayed a full cycle).
 //!    - **ares comparison (`ares@f14ca405` \[2], `memory.cpp:16–24`,
 //!      `io.cpp:38–52`):** Splits S-SMP reads of `$00F4–$00F7` into two
 //!      half-waits (`wait(half)`, synchronize S-CPU and sample, `wait(half)`),
@@ -484,8 +484,8 @@
 //!
 //! ## 5. IPL ROM — public boot/upload protocol, overlay, readback, and open-IPL contract
 //!
-//! Per Epic #651 decisions D5 and D10 \[8], TopEmu **never** bundles or embeds
-//! Nintendo/Sony's copyrighted 64-byte stock IPL ROM bytes. Instead, TopEmu ships
+//! Per Epic #651 decisions D5 and D10 \[8], `TopEmu` **never** bundles or embeds
+//! Nintendo/Sony's copyrighted 64-byte stock IPL ROM bytes. Instead, `TopEmu` ships
 //! a clean-room open 64-byte IPL written solely from the public protocol below
 //! (default for ordinary play) and supports an owner-supplied stock IPL dump
 //! resolved by exact SHA-256 digest before machine construction. Both are distinct
@@ -510,7 +510,7 @@
 //!    open IPL bytes under the open boot identity and the stock IPL bytes under
 //!    the stock boot identity (`consensus` \[1]\[2], see [U-1555]).
 //!
-//! ### 5.2 Public boot and upload protocol (from public SNESdev / Fullsnes docs \[5]\[6])
+//! ### 5.2 Public boot and upload protocol (from public `SNESdev` / Fullsnes docs \[5]\[6])
 //!
 //! The public protocol defines the complete observable state machine between
 //! S-CPU (`$2140–$2143`) and S-SMP (`$00F4–$00F7`) starting at entry `$FFC0`
@@ -564,7 +564,7 @@
 //!
 //! To serve as a drop-in clean-room replacement for ordinary play — and to define
 //! the exact criteria required before ADR #869 could ever qualify an open IPL for
-//! Hardcore/Ranked/Verify — TopEmu's open IPL must satisfy all of the following
+//! Hardcore/Ranked/Verify — `TopEmu`'s open IPL must satisfy all of the following
 //! observable properties of the stock IPL (`consensus` \[5]\[6]):
 //!
 //! 1. **Footprint and reset vector:** Exactly 64 bytes mapped at `$FFC0–$FFFF`,
@@ -726,7 +726,7 @@
 //!
 //! # References
 //!
-//! 1. SourMesen (`Mesen2`), [Mesen2 at 20ba206cef5b](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
+//! 1. `SourMesen` (`Mesen2`), [Mesen2 at 20ba206cef5b](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
 //!    (SNES reference authority): `Core/SNES/Spc.h:1–402`,
 //!    `Core/SNES/SpcTypes.h:1–86`, `Core/SNES/SpcTimer.h:1–105`,
 //!    `Core/SNES/Spc.cpp:1–652`, `Core/SNES/Spc.Instructions.cpp:1–2197`,

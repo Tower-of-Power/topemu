@@ -238,6 +238,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::NeoGeoPocketColor), false) => System::NeoGeoPocketColor,
         (Some(Family::GameBoy), false) => System::GameBoy,
         (Some(Family::GameBoyColor), false) => System::GameBoyColor,
+        (Some(Family::Nes), false) => System::Nes,
+        (Some(Family::Fds), false) => System::Fds,
         (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
         (None, false) => System::Unidentified,
@@ -326,7 +328,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let current_log = self.game.as_ref().and_then(super::Running::report_log);
         let pairings = Mode1::entries(&self.config.settings).collect::<Vec<_>>();
         let mut recent: std::collections::BTreeMap<_, _> =
-            super::xband::recent(&self.config.settings).collect();
+            super::xband::recent(&self.config.settings)
+                .map(|(source, family, played)| (source, (family, played)))
+                .collect();
         let now = super::library_meta::now();
         let mut games: Vec<_> = self
             .library
@@ -363,7 +367,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::X32Cd) => System::X32Cd,
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
-                        Some(ListedDisc::Tdo | ListedDisc::Ambiguous) => System::Unidentified,
+                        Some(ListedDisc::Tdo) => System::Tdo,
+                        Some(ListedDisc::Ambiguous) => System::Unidentified,
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -372,12 +377,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     favourite: meta.favourite,
                     last_played: recent
                         .remove(&game.source)
+                        .map(|(_, played)| played)
                         .or_else(|| meta.played.and_then(super::library_meta::last_played)),
                 }
             })
             .collect();
         self.recent_xband.clear();
-        for (source, played) in recent {
+        for (source, (family, played)) in recent {
             let id = self.library.id_for(&source);
             if logging && let Some(name) = self.report_logs.filename(id, &source, current_log) {
                 report_names.insert(id, name);
@@ -402,8 +408,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     ..Default::default()
                 },
                 sha1: None,
-                system: Some("Mega Drive".into()),
-                catalogue_system: top_ui::game_list::System::MegaDrive,
+                system: Some(top_runtime::content::family_label(family).into()),
+                catalogue_system: catalogue_system(Some(family), false),
                 size_bytes: None,
                 region: None,
                 date_added: None,
@@ -482,14 +488,6 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         let source = game.source.clone();
         let disc = game.disc;
-        if disc == Some(ListedDisc::Ambiguous) {
-            self.report("Play this disc to choose its system, then open Game settings.");
-            return;
-        }
-        if disc == Some(ListedDisc::Tdo) {
-            self.report("3DO launch and settings are not available yet.");
-            return;
-        }
         if let Some(key) = self
             .game
             .as_ref()
@@ -505,6 +503,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             })
         {
             self.show_library_settings(opener, id, key, source);
+            return;
+        }
+        if disc == Some(ListedDisc::Ambiguous) {
+            self.report("Play this disc to choose its system, then open Game settings.");
             return;
         }
         let folders = self.folders.clone();
@@ -526,17 +528,24 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         .map(|staged| (staged.key, staged.source))
                         .map_err(|refusal| io::Error::other(refusal.problem.summary))
                     }
-                    Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::probe(
+                    Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
                         &crate::launch::ngcd::stream_options(&folders, &config),
                     )
-                    .map(|probe| (probe.key(), source))
+                    .map(|probe| {
+                        let key = if disc == Some(ListedDisc::Tdo) {
+                            crate::launch::tdo::disc_key(&probe.disc)
+                        } else {
+                            probe.key()
+                        };
+                        (key, source)
+                    })
                     .map_err(io::Error::other),
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))
                     }
-                    Some(ListedDisc::Ambiguous | ListedDisc::Tdo) => {
+                    Some(ListedDisc::Ambiguous) => {
                         unreachable!("checked before spawning")
                     }
                     None => crate::launch::read(&source)
@@ -736,6 +745,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 format!("{}: file not found", source.path.display()),
             );
             self.refuse(&source, None, crate::load_error::unreadable(&missing));
+            return;
+        }
+        if crate::library::is_spc_path(&source.path) || crate::library::is_nsf_path(&source.path) {
+            self.shell.library.open_soundtrack(id);
             return;
         }
         self.request_library(id, &source);

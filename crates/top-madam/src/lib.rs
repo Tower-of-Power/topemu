@@ -749,6 +749,7 @@
 
 mod audio_dma;
 pub mod cel;
+pub mod matrix;
 mod pbus_dma;
 mod regs;
 pub mod sport;
@@ -766,10 +767,15 @@ pub use cel::{
     CEL_BURST_MAX, CEL_CCB_FETCH_B_TICKS, CEL_CCB_SETUP_B_TICKS, CEL_CLIPPED_B_TICKS,
     CEL_PACKED_EOL_B_TICKS, CEL_PACKED_PKT_HDR_B_TICKS, CEL_PACKED_ROW_HDR_B_TICKS,
     CEL_PACKED_TRANSPARENT_PKT_B_TICKS, CEL_PIXEL_READ_B_TICKS, CEL_PIXEL_WRITE_B_TICKS,
-    CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord,
-    CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState, CelSnapshot,
+    CEL_TRANSPARENT_B_TICKS, CelCommitOutcome, CelCornerEngineMode, CelEndRecord, CelFbRead,
+    CelFetchRecord, CelFetchWord, CelPacketMode, CelPhase, CelPixelCommit, CelRmwState,
+    CelSnapshot, CelTimingPolicy, FAST_CEL_CCB_FETCH_B_TICKS, FAST_CEL_PIXEL_READ_B_TICKS,
     MAX_CEL_DELAY_B_TICKS, MAX_CEL_FETCH_WORDS, PRIV_CEL_ARITH, PRIV_CEL_RANGE, ccb_flags,
-    cel_ctl0, cel_status, decode_regctl0_width,
+    cel_corner_engine_mode, cel_ctl0, cel_status, decode_regctl0_width,
+};
+pub use matrix::{
+    MATRIX_BIGNUM_NEG, MATRIX_BIGNUM_POS, MAX_MATRIX_DELAY_B_TICKS, MatrixPhase, MatrixSnapshot,
+    matrix_ctrl, matrix_op, matrix_status,
 };
 pub use pbus_dma::PbusBeat;
 pub use regs::{MadamBusRegion, abort, mctl};
@@ -788,7 +794,7 @@ use top_state::StateError;
 /// Savestate chunk tag.
 pub const CHUNK: [u8; 4] = *b"MADA";
 /// Savestate chunk version.
-pub const VERSION: u16 = 7;
+pub const VERSION: u16 = 8;
 /// MADAM register window size in bytes (`0x0330_0000..=0x0330_07FF`).
 pub const WINDOW_SIZE: u32 = 0x800;
 
@@ -798,15 +804,32 @@ pub const WINDOW_SIZE: u32 = 0x800;
 /// to the ARM60 core.
 pub struct Madam {
     state: MadamState,
+    cel_timing: CelTimingPolicy,
 }
 
 impl Madam {
-    /// Initializes a cold retail MADAM instance for `revision`.
+    /// Initializes a cold retail MADAM instance for `revision` with `Exact` CEL timing.
     #[must_use]
     pub const fn power_on(revision: MadamRevision) -> Self {
+        Self::power_on_with_cel_timing(revision, CelTimingPolicy::Exact)
+    }
+
+    /// Initializes a cold retail MADAM instance for `revision` with `cel_timing`.
+    #[must_use]
+    pub const fn power_on_with_cel_timing(
+        revision: MadamRevision,
+        cel_timing: CelTimingPolicy,
+    ) -> Self {
         Self {
             state: MadamState::power_on(revision),
+            cel_timing,
         }
+    }
+
+    /// Returns the active CEL timing policy (`Exact` or `Fast`).
+    #[must_use]
+    pub const fn cel_timing(&self) -> CelTimingPolicy {
+        self.cel_timing
     }
 
     /// Returns the complete scalar state.
@@ -815,14 +838,26 @@ impl Madam {
         &self.state
     }
 
-    /// Constructs a MADAM instance from a saved scalar block.
+    /// Constructs a MADAM instance from a saved scalar block with `Exact` CEL timing.
     ///
     /// # Errors
     /// Returns [`StateError::InvalidScalar`] if a saved register or counter is
     /// out of range.
     pub fn from_state(state: MadamState) -> Result<Self, StateError> {
+        Self::from_state_with_cel_timing(state, CelTimingPolicy::Exact)
+    }
+
+    /// Constructs a MADAM instance from a saved scalar block with `cel_timing`.
+    ///
+    /// # Errors
+    /// Returns [`StateError::InvalidScalar`] if a saved register or counter is
+    /// out of range.
+    pub fn from_state_with_cel_timing(
+        state: MadamState,
+        cel_timing: CelTimingPolicy,
+    ) -> Result<Self, StateError> {
         state.validate()?;
-        Ok(Self { state })
+        Ok(Self { state, cel_timing })
     }
 
     /// Replaces the chip state after validation.

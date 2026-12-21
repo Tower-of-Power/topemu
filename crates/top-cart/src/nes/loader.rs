@@ -21,9 +21,14 @@ use super::{
     fme7::{Fme7Board, Fme7Config, Fme7LoadError},
     mmc1::{Mmc1Board, Mmc1Config, Mmc1LoadError, Mmc1Variant},
     mmc3::{Mmc3Board, Mmc3Config, Mmc3LoadError, Mmc3Revision},
+    mmc5::{Mmc5Board, Mmc5Config, Mmc5LoadError, Mmc5Revision, valid_mmc5_ram_geometry},
     mmc24::{Mmc24Board, Mmc24Config, Mmc24LoadError, Mmc24Variant},
+    n163::{N163AudioLevel, N163Board, N163Config, N163LoadError},
     nrom::{NromBoard, NromLoadError, NromPrgRamPolicy},
     save::{BatteryRam, SaveKey},
+    vrc6::{Vrc6Board, Vrc6Config, Vrc6LoadError, Vrc6Variant},
+    vrc7::{Vrc7Board, Vrc7Config, Vrc7LoadError, Vrc7Variant},
+    vrc24::{Vrc24Board, Vrc24Config, Vrc24LoadError, Vrc24Variant},
 };
 
 const KIB: usize = 1024;
@@ -197,6 +202,7 @@ pub struct ResolvedCartridge<'a> {
     pub board: BoardProfile,
     pub diagnostics: Vec<Diagnostic>,
     battery_ram: Option<BatteryRam>,
+    internal_battery_ram: Option<BatteryRam>,
 }
 
 impl ResolvedCartridge<'_> {
@@ -204,6 +210,12 @@ impl ResolvedCartridge<'_> {
     #[must_use]
     pub const fn battery_ram(&self) -> Option<BatteryRam> {
         self.battery_ram
+    }
+
+    /// Confirmed non-volatile internal chip RAM (such as Namco 163 128-byte sound RAM).
+    #[must_use]
+    pub const fn internal_battery_ram(&self) -> Option<BatteryRam> {
+        self.internal_battery_ram
     }
 
     /// Whether a higher-priority field overrode incompatible metadata.
@@ -609,6 +621,382 @@ impl ResolvedCartridge<'_> {
             })
         })
     }
+
+    /// Materialize a resolved Konami board from its ROM chips and RAM geometry.
+    ///
+    /// # Errors
+    /// Refuses other mappers, incompatible wiring and invalid ROM or RAM geometry.
+    pub fn to_vrc24(&self) -> Result<Vrc24Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        validate_mapper(mapper, submapper)?;
+        let variant = Vrc24Variant::from_mapper(mapper, submapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        Vrc24Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Vrc24Config {
+                variant,
+                mirroring: vrc_mirroring(board.mirroring.value),
+                prg_ram_len: ram.max(nvram),
+                chr_ram_len: board.chr_ram_bytes.value,
+                battery: nvram != 0,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Vrc24LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Vrc24LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Vrc24LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Vrc24LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: board.chr_ram_bytes.value,
+                    nvram: board.chr_nvram_bytes.value,
+                },
+                Vrc24LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                Vrc24LoadError::Trainer => GeometryError::Trainer,
+            })
+        })
+    }
+
+    /// Materialize a resolved Konami `VRC6a` / `VRC6b` board and expansion synth.
+    ///
+    /// # Errors
+    /// Refuses other mappers, incompatible wiring and invalid ROM or RAM geometry.
+    pub fn to_vrc6(&self) -> Result<Vrc6Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        validate_mapper(mapper, submapper)?;
+        let variant = Vrc6Variant::from_mapper(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        Vrc6Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Vrc6Config {
+                variant,
+                mirroring: vrc_mirroring(board.mirroring.value),
+                prg_ram_len: ram.max(nvram),
+                chr_ram_len: board.chr_ram_bytes.value,
+                battery: nvram != 0,
+                expansion_audio: board.expansion_audio.value,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Vrc6LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Vrc6LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Vrc6LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Vrc6LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: board.chr_ram_bytes.value,
+                    nvram: board.chr_nvram_bytes.value,
+                },
+                Vrc6LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                Vrc6LoadError::Trainer => GeometryError::Trainer,
+            })
+        })
+    }
+
+    /// Materialize a resolved Namco 163 (mapper 19) board and wavetable synth.
+    ///
+    /// # Errors
+    /// Refuses other mappers, unsupported submappers, incompatible wiring, and invalid ROM or RAM geometry.
+    pub fn to_n163(&self) -> Result<N163Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        if mapper != 19 {
+            return Err(LoadError::UnsupportedBoard { mapper, submapper });
+        }
+        validate_mapper(mapper, submapper)?;
+        let audio_level = N163AudioLevel::from_submapper(submapper)
+            .ok_or(LoadError::UnsupportedSubmapper { mapper, submapper })?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let mirroring = match board.mirroring.value {
+            Nametables::MapperControlled => Mirroring::Vertical,
+            Nametables::Fixed(mirroring) => mirroring,
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        let chr_ram = board.chr_ram_bytes.value;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        N163Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            N163Config {
+                audio_level,
+                mirroring,
+                prg_ram_len: ram.max(nvram),
+                chr_ram_len: chr_ram,
+                prg_battery: nvram != 0,
+                sound_ram_battery: board.battery.value,
+                expansion_audio: board.expansion_audio.value,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                N163LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                N163LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                N163LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                N163LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: chr_ram,
+                    nvram: board.chr_nvram_bytes.value,
+                },
+                N163LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                N163LoadError::Trainer => GeometryError::Trainer,
+            })
+        })
+    }
+
+    /// Materialize a resolved Konami VRC7 (mapper 85) board.
+    ///
+    /// # Errors
+    /// Refuses other mappers, unsupported submappers, incompatible wiring, and
+    /// invalid ROM or RAM geometry.
+    pub fn to_vrc7(&self) -> Result<Vrc7Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        if mapper != 85 {
+            return Err(LoadError::UnsupportedBoard { mapper, submapper });
+        }
+        validate_mapper(mapper, submapper)?;
+        let variant = Vrc7Variant::from_submapper(submapper)
+            .ok_or(LoadError::UnsupportedSubmapper { mapper, submapper })?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let mirroring = match board.mirroring.value {
+            Nametables::MapperControlled => Mirroring::Vertical,
+            Nametables::Fixed(mirroring) => mirroring,
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        let chr_ram = board.chr_ram_bytes.value;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        Vrc7Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Vrc7Config {
+                variant,
+                mirroring,
+                prg_ram_len: ram.max(nvram),
+                chr_ram_len: chr_ram,
+                battery: nvram != 0,
+                expansion_audio: board.expansion_audio.value,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Vrc7LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Vrc7LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Vrc7LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Vrc7LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: chr_ram,
+                    nvram: board.chr_nvram_bytes.value,
+                },
+                Vrc7LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                Vrc7LoadError::Trainer => GeometryError::Trainer,
+            })
+        })
+    }
+
+    /// Materialize a resolved `MMC5` / `ExROM` (mapper 5) board and audio synth.
+    ///
+    /// # Errors
+    /// Refuses other mappers, unsupported submappers, incompatible wiring, and invalid ROM or RAM geometry.
+    pub fn to_mmc5(&self) -> Result<Mmc5Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        if mapper != 5 {
+            return Err(LoadError::UnsupportedBoard { mapper, submapper });
+        }
+        validate_mapper(mapper, submapper)?;
+        validate_geometry(
+            board,
+            &self.chips,
+            self.trainer,
+            memory_aperture(mapper, submapper),
+        )?;
+        let mirroring = match board.mirroring.value {
+            Nametables::MapperControlled => Mirroring::Vertical,
+            Nametables::Fixed(mirroring) => mirroring,
+        };
+        let ram = board.prg_ram_bytes.value;
+        let nvram = board.prg_nvram_bytes.value;
+        let chr_ram = board.chr_ram_bytes.value;
+        let trainer = if self.trainer.is_empty() {
+            None
+        } else {
+            Some(
+                self.trainer
+                    .try_into()
+                    .map_err(|_| LoadError::Geometry(GeometryError::Trainer))?,
+            )
+        };
+        Mmc5Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            Mmc5Config {
+                revision: Mmc5Revision::Mmc5,
+                mirroring,
+                prg_ram_len: ram,
+                prg_nvram_len: nvram,
+                chr_ram_len: chr_ram,
+                split_sl_wiring: true,
+                expansion_audio: board.expansion_audio.value,
+                payload_sha256: self.payload_sha256,
+            },
+            trainer,
+        )
+        .map_err(|error| {
+            LoadError::Geometry(match error {
+                Mmc5LoadError::PrgRom => GeometryError::PrgRom {
+                    bytes: self.chips.prg_len(),
+                },
+                Mmc5LoadError::ChrRom => GeometryError::ChrRom {
+                    bytes: self.chips.chr_len(),
+                },
+                Mmc5LoadError::PrgRam => GeometryError::PrgMemory { ram, nvram },
+                Mmc5LoadError::ChrRam => GeometryError::ChrMemory {
+                    ram: chr_ram,
+                    nvram: board.chr_nvram_bytes.value,
+                },
+                Mmc5LoadError::Mirroring => GeometryError::Mirroring(board.mirroring.value),
+                Mmc5LoadError::Trainer => GeometryError::Trainer,
+            })
+        })
+    }
+}
+
+impl ResolvedCartridge<'_> {
+    /// Mount a tier-2 board from the resolved chips and immutable wiring.
+    ///
+    /// # Errors
+    /// Refuses unsupported mappers, submappers and invalid chip geometry.
+    pub fn to_tier2(&self) -> Result<super::tier2::Tier2Board, LoadError> {
+        let board = &self.board;
+        let mapper = board.mapper.value;
+        let submapper = board.submapper.value;
+        let profile = super::tier2::geometry::profile(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?;
+        validate_mapper(mapper, submapper)?;
+        profile.validate(
+            board,
+            self.chips.prg_len(),
+            self.chips.chr_len(),
+            self.trainer,
+        )?;
+        let mirroring = tier2_cold_mirroring(mapper, submapper, board.mirroring.value);
+        super::tier2::Tier2Board::new(
+            self.chips.prg.concat().into_boxed_slice(),
+            self.chips.chr.concat().into_boxed_slice(),
+            super::tier2::WiringProfile {
+                mapper,
+                submapper,
+                mirroring,
+                conflicts: board.bus_conflicts.value,
+                prg_ram: board.prg_ram_bytes.value.max(board.prg_nvram_bytes.value),
+                prg_battery: board.prg_nvram_bytes.value != 0,
+                chr_ram: board.chr_ram_bytes.value,
+                payload_sha256: self.payload_sha256,
+            },
+            self.trainer,
+        )
+    }
+}
+
+fn tier2_cold_mirroring(mapper: u16, submapper: u8, hint: Nametables) -> Mirroring {
+    match (mapper, submapper, hint) {
+        (28 | 152 | 154, _, _) | (32, 1, _) | (78, 0 | 1, _) | (210, 2, _) => {
+            Mirroring::OneScreenLow
+        }
+        (_, _, Nametables::Fixed(mirroring)) => mirroring,
+        (_, _, Nametables::MapperControlled) => Mirroring::Vertical,
+    }
 }
 
 fn mmc1_variant(submapper: u8, board: &str, prg: usize, ram: usize) -> Mmc1Variant {
@@ -855,19 +1243,22 @@ fn resolve<'a>(
         default_console(effective_timing.value, board.expansion_audio.value),
         source,
     );
-    if board.default_expansion_device.value > 1 {
+    let family_basic_available = matches!(board.default_expansion_device.value, 0x20 | 0x23)
+        && matches!(console.value, Console::Famicom | Console::AvFamicom)
+        && effective_timing.value == Timing::Ntsc;
+    if board.default_expansion_device.value > 1 && !family_basic_available {
         input.diagnostics.push(Diagnostic::UnsupportedPeripheral {
             code: board.default_expansion_device.value,
             provenance: board.default_expansion_device.provenance,
         });
     }
-    if board.mapper.value == 69 && board.expansion_audio.value {
-        input
-            .diagnostics
-            .push(Diagnostic::UnsupportedExpansionAudio);
-    }
     let battery_ram = battery_region(&board, input.digest);
-    if board.battery.value && battery_ram.is_none() && board.chr_nvram_bytes.value == 0 {
+    let internal_battery_ram = internal_battery_region(&board, input.digest);
+    if board.battery.value
+        && battery_ram.is_none()
+        && internal_battery_ram.is_none()
+        && board.chr_nvram_bytes.value == 0
+    {
         input.diagnostics.push(Diagnostic::UnconfirmedPrgBattery);
     }
     Ok(ResolvedCartridge {
@@ -886,6 +1277,7 @@ fn resolve<'a>(
         board,
         diagnostics: input.diagnostics,
         battery_ram,
+        internal_battery_ram,
     })
 }
 
@@ -933,6 +1325,67 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
             header.board_name,
         )));
     }
+    let submapper = resolve_submapper(inputs, input, mapper.value);
+    validate_mapper(mapper.value, submapper.value)?;
+    let cap = memory_aperture(mapper.value, submapper.value);
+    let battery = inputs.field(|f| f.battery, false);
+    let (prg_ram_bytes, prg_nvram_bytes) =
+        resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
+    let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
+        && (input.chips.chr_len() == 0 || mapper.value == 119)
+    {
+        8 * KIB
+    } else {
+        0
+    };
+    let mut board = BoardProfile {
+        mapper,
+        submapper,
+        battery,
+        prg_nvram_bytes,
+        mirroring: resolve_mirroring(inputs, input, mapper.value, submapper.value),
+        prg_ram_bytes,
+        chr_ram_bytes: inputs.pick(|f| f.chr_ram_bytes, inferred_ram(legacy_chr), inputs.source),
+        chr_nvram_bytes: inputs.field(|f| f.chr_nvram_bytes, 0),
+        bus_conflicts: inputs.pick(
+            |f| f.bus_conflicts,
+            default_bus_conflicts(mapper.value, submapper),
+            inputs.source,
+        ),
+        expansion_audio: inputs.pick(
+            |f| f.expansion_audio,
+            default_expansion_audio(mapper.value, submapper),
+            inputs.source,
+        ),
+        default_expansion_device: inputs.field(|f| f.default_expansion_device, 0),
+    };
+    resolve_vrc_legacy_battery(&mut board, input.container);
+    validate_geometry(&board, &input.chips, input.trainer, cap)?;
+    Ok(board)
+}
+
+fn resolve_mirroring(
+    inputs: &Inputs<'_>,
+    input: &Parsed<'_>,
+    mapper: u16,
+    submapper: u8,
+) -> Resolved<Nametables> {
+    let mut resolved = inputs.field(|f| f.mirroring, default_mirroring(mapper, submapper));
+    if mapper == 78
+        && input.container == NesContainer::Ines1
+        && resolved.provenance == Provenance::Ines1Header
+        && resolved.value == Nametables::Fixed(Mirroring::FourScreen)
+    {
+        resolved.value = Nametables::MapperControlled;
+        resolved.provenance = Provenance::Inferred(Inference::LegacyBoard);
+    }
+    if (mapper, submapper) == (32, 1) {
+        resolved.value = Nametables::Fixed(Mirroring::OneScreenLow);
+    }
+    resolved
+}
+
+fn resolve_submapper(inputs: &Inputs<'_>, input: &Parsed<'_>, mapper: u16) -> Resolved<u8> {
     let mut submapper = inputs.pick(
         |f| f.submapper,
         Resolved::new(
@@ -945,50 +1398,41 @@ fn resolve_board(inputs: &Inputs<'_>, input: &Parsed<'_>) -> Result<BoardProfile
         ),
         inputs.source,
     );
-    if mapper.value == 34 && submapper.value == 0 {
-        submapper.value = infer_submapper(mapper.value, submapper.value, input.chips.chr_len());
+    if mapper == 34 && submapper.value == 0 {
+        submapper.value = infer_submapper(mapper, submapper.value, input.chips.chr_len());
         submapper.provenance = Provenance::Inferred(Inference::SubmapperZero);
     }
     if submapper.value == 0
-        && matches!(mapper.value, 21 | 23 | 25)
-        && matches!(submapper.provenance, Provenance::Nes2Header)
+        && matches!(mapper, 21 | 23 | 25 | 85)
+        && !matches!(submapper.provenance, Provenance::Inferred(_))
     {
         submapper.provenance = Provenance::Inferred(Inference::SubmapperZero);
     }
-    validate_mapper(mapper.value, submapper.value)?;
-    let cap = memory_aperture(mapper.value, submapper.value);
-    let battery = inputs.field(|f| f.battery, false);
-    let (prg_ram_bytes, prg_nvram_bytes) =
-        resolve_prg_memory(inputs, input, mapper.value, submapper.value, battery.value);
-    let legacy_chr = if matches!(input.container, NesContainer::Ines1 | NesContainer::Unif)
-        && input.chips.chr_len() == 0
-    {
-        8 * KIB
-    } else {
-        0
-    };
-    let board = BoardProfile {
-        mapper,
-        submapper,
-        battery,
-        prg_nvram_bytes,
-        mirroring: inputs.field(
-            |f| f.mirroring,
-            default_mirroring(mapper.value, submapper.value),
-        ),
-        prg_ram_bytes,
-        chr_ram_bytes: inputs.pick(|f| f.chr_ram_bytes, inferred_ram(legacy_chr), inputs.source),
-        chr_nvram_bytes: inputs.field(|f| f.chr_nvram_bytes, 0),
-        bus_conflicts: inputs.pick(
-            |f| f.bus_conflicts,
-            default_bus_conflicts(mapper.value, submapper),
-            inputs.source,
-        ),
-        expansion_audio: inputs.field(|f| f.expansion_audio, false),
-        default_expansion_device: inputs.field(|f| f.default_expansion_device, 0),
-    };
-    validate_geometry(&board, &input.chips, input.trainer, cap)?;
-    Ok(board)
+    if submapper.value == 0 {
+        let inferred = Provenance::Inferred(Inference::SubmapperZero);
+        match mapper {
+            16 | 94 | 180 => submapper.provenance = inferred,
+            78 => {
+                let holy_diver = input.container == NesContainer::Ines1
+                    && inputs.header.mirroring == Some(Nametables::Fixed(Mirroring::FourScreen));
+                submapper.value = if holy_diver { 3 } else { 1 };
+                submapper.provenance = inferred;
+            }
+            210 => {
+                let battery = inputs.field(|f| f.battery, false).value;
+                let ram = inputs.field(|f| f.prg_ram_bytes, 0).value;
+                let nvram = inputs.field(|f| f.prg_nvram_bytes, 0).value;
+                submapper.value = if battery || ram != 0 || nvram != 0 {
+                    1
+                } else {
+                    2
+                };
+                submapper.provenance = inferred;
+            }
+            _ => {}
+        }
+    }
+    submapper
 }
 
 fn resolve_prg_memory(
@@ -998,6 +1442,9 @@ fn resolve_prg_memory(
     submapper: u8,
     battery: bool,
 ) -> (Resolved<usize>, Resolved<usize>) {
+    if let Some(memory) = tier2_legacy_memory(inputs, input, mapper, submapper, battery) {
+        return memory;
+    }
     let cap = memory_aperture(mapper, submapper);
     let nina = (mapper, submapper) == (34, 1);
     let mmc6 = (mapper, submapper) == (4, 1);
@@ -1005,7 +1452,7 @@ fn resolve_prg_memory(
         KIB
     } else if (input.container == NesContainer::Ines1
         && cap.is_some()
-        && matches!(mapper, 1 | 4 | 9 | 10 | 69))
+        && matches!(mapper, 1 | 4 | 5 | 9 | 10 | 19 | 69))
         || (nina && matches!(input.container, NesContainer::Ines1 | NesContainer::Unif))
     {
         8 * KIB
@@ -1013,9 +1460,16 @@ fn resolve_prg_memory(
         0
     };
     let legacy_mmc1 = mapper == 1 && input.container == NesContainer::Ines1;
+    let legacy_mmc5 = mapper == 5 && input.container == NesContainer::Ines1;
     let legacy_mmc24 = matches!(mapper, 9 | 10) && input.container == NesContainer::Ines1;
+    let legacy_n163 = mapper == 19 && input.container == NesContainer::Ines1;
     let legacy_battery = battery
-        && (nina || legacy_mmc1 || legacy_mmc24 || (mmc6 && input.container == NesContainer::Unif));
+        && (nina
+            || legacy_mmc1
+            || legacy_mmc5
+            || legacy_mmc24
+            || legacy_n163
+            || (mmc6 && input.container == NesContainer::Unif));
     let mut prg_nvram_bytes = inputs.pick(
         |f| f.prg_nvram_bytes,
         inferred_ram(if legacy_battery { legacy_prg } else { 0 }),
@@ -1050,17 +1504,61 @@ fn resolve_prg_memory(
         }
     }
     // The legacy header reports total PRG memory with a single battery flag.
-    // Infer the two chips of an iNES SOROM profile from that shared size.
-    if legacy_mmc1
+    // Infer the two chips of an iNES SOROM or MMC5 ETROM profile from that shared size.
+    if (legacy_mmc1 && input.chips.prg_len() <= 256 * KIB || legacy_mmc5)
         && prg_nvram_bytes.provenance == Provenance::Ines1Header
         && prg_nvram_bytes.value == 16 * KIB
         && prg_ram_bytes.provenance == Provenance::Default
-        && input.chips.prg_len() <= 256 * KIB
     {
         prg_nvram_bytes = inferred_ram(8 * KIB);
         prg_ram_bytes = inferred_ram(8 * KIB);
     }
     (prg_ram_bytes, prg_nvram_bytes)
+}
+
+fn tier2_legacy_memory(
+    inputs: &Inputs<'_>,
+    input: &Parsed<'_>,
+    mapper: u16,
+    submapper: u8,
+    battery: bool,
+) -> Option<(Resolved<usize>, Resolved<usize>)> {
+    let legacy = matches!(input.container, NesContainer::Ines1 | NesContainer::Unif);
+    let (ram, nvram) = match (mapper, submapper) {
+        (16, 0) => (0, 256),
+        (159, _) => (0, 128),
+        (16, 5) if legacy => (0, usize::from(battery) * 256),
+        (80 | 207, _) if legacy => split_memory(128, battery),
+        (153, _) if legacy => (0, 8 * KIB),
+        (210, 1) if legacy => split_memory(2 * KIB, battery),
+        (118, _) if input.container == NesContainer::Ines1 => split_memory(8 * KIB, battery),
+        (18 | 32 | 68, _) if legacy && battery => (0, 8 * KIB),
+        _ => return None,
+    };
+    // These boards use specific chip capacities. iNES 1.0 units cannot
+    // represent the sub-8 KiB chips.
+    let mut hints = *inputs.header;
+    if input.container == NesContainer::Ines1 && matches!(mapper, 16 | 80 | 153 | 159 | 207 | 210) {
+        hints.prg_ram_bytes = None;
+        hints.prg_nvram_bytes = None;
+    }
+    if (mapper, submapper) == (16, 0) && hints.prg_nvram_bytes == Some(0) {
+        hints.prg_nvram_bytes = None;
+    }
+    let inputs = Inputs {
+        explicit: inputs.explicit,
+        matches: inputs.matches,
+        header: &hints,
+        source: inputs.source,
+    };
+    Some((
+        inputs.pick(|f| f.prg_ram_bytes, inferred_ram(ram), inputs.source),
+        inputs.pick(|f| f.prg_nvram_bytes, inferred_ram(nvram), inputs.source),
+    ))
+}
+
+const fn split_memory(size: usize, battery: bool) -> (usize, usize) {
+    if battery { (0, size) } else { (size, 0) }
 }
 
 fn inferred_ram(bytes: usize) -> Resolved<usize> {
@@ -1083,7 +1581,12 @@ const fn infer_submapper(mapper: u16, submapper: u8, chr_len: usize) -> u8 {
 }
 
 fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
-    if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66) || (mapper == 34 && submapper.value == 1) {
+    if matches!(mapper, 70 | 78 | 93 | 152) {
+        return Resolved::new(true, Provenance::Default);
+    }
+    if !matches!(mapper, 2 | 3 | 7 | 11 | 34 | 66 | 94 | 180)
+        || (mapper == 34 && submapper.value == 1)
+    {
         return Resolved::new(false, Provenance::Default);
     }
     match submapper.value {
@@ -1093,10 +1596,36 @@ fn default_bus_conflicts(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool>
     }
 }
 
+const fn default_expansion_audio(mapper: u16, submapper: Resolved<u8>) -> Resolved<bool> {
+    match mapper {
+        5 | 19 | 24 | 26 => Resolved::new(true, Provenance::Default),
+        69 => match submapper.value {
+            1 => Resolved::new(true, submapper.provenance),
+            2 => Resolved::new(false, submapper.provenance),
+            _ => Resolved::new(false, Provenance::Inferred(Inference::SubmapperZero)),
+        },
+        85 => match submapper.value {
+            2 => Resolved::new(true, submapper.provenance),
+            1 => Resolved::new(false, submapper.provenance),
+            _ => Resolved::new(false, Provenance::Inferred(Inference::SubmapperZero)),
+        },
+        _ => Resolved::new(false, Provenance::Default),
+    }
+}
+
 const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
+    if mapper == 32 && submapper == 1 {
+        return Nametables::Fixed(Mirroring::OneScreenLow);
+    }
+    if super::tier2::geometry::mapper_mirroring(mapper, submapper) {
+        return Nametables::MapperControlled;
+    }
     if matches!(
         (mapper, submapper),
-        (1 | 4 | 7 | 9 | 10 | 21 | 22 | 23 | 25 | 69, _) | (71, 1)
+        (
+            1 | 4 | 5 | 7 | 9 | 10 | 19 | 21 | 22 | 23 | 24 | 25 | 26 | 69 | 85,
+            _
+        ) | (71, 1)
     ) {
         Nametables::MapperControlled
     } else {
@@ -1106,13 +1635,16 @@ const fn default_mirroring(mapper: u16, submapper: u8) -> Nametables {
 
 fn validate_mapper(mapper: u16, submapper: u8) -> Result<(), LoadError> {
     let supported = match mapper {
-        0 | 9 | 10 | 22 | 69 | 206 => submapper == 0,
+        0 | 5 | 9 | 10 | 22 | 24 | 26 | 206 => submapper == 0,
         1 => matches!(submapper, 0 | 5),
-        2 | 3 | 7 | 11 | 21 | 34 | 66 => submapper <= 2,
+        2 | 3 | 7 | 11 | 21 | 34 | 66 | 69 | 85 => submapper <= 2,
         4 => matches!(submapper, 0 | 1 | 3 | 4),
+        19 => matches!(submapper, 0 | 3 | 4 | 5),
         23 | 25 => submapper <= 3,
         71 => submapper <= 1,
-        _ => return Err(LoadError::UnsupportedBoard { mapper, submapper }),
+        _ => super::tier2::geometry::profile(mapper)
+            .ok_or(LoadError::UnsupportedBoard { mapper, submapper })?
+            .supports(submapper),
     };
     if !supported {
         return Err(LoadError::UnsupportedSubmapper { mapper, submapper });
@@ -1127,6 +1659,52 @@ fn unif_board_suffix(name: &str) -> &str {
         .unwrap_or(name)
 }
 
+fn tier2_unif_board(name: &str) -> Option<(u16, u8)> {
+    if let Some(number) = name.strip_prefix("JALECO-JF-")
+        && number.len() == 2
+        && number
+            .parse::<u8>()
+            .is_ok_and(|number| (23..=40).contains(&number))
+    {
+        return Some((18, 0));
+    }
+    Some(match name {
+        "BANDAI-FCG-1" | "BANDAI-FCG-2" => (16, 4),
+        "BANDAI-LZ93D50" => (16, 5),
+        "BANDAI-FCG-3" => (153, 0),
+        "BANDAI-74*161/161/32" => (70, 0),
+        "BANDAI-74*161/161/32A" => (152, 0),
+        "IREM-G101" => (32, 0),
+        "IREM-G101A" => (32, 1),
+        "IREM-H3001" => (65, 0),
+        "IREM-IF-12" => (78, 3),
+        "JALECO-JF-05" | "JALECO-JF-06" | "JALECO-JF-07" | "JALECO-JF-08" | "JALECO-JF-09"
+        | "JALECO-JF-10" => (87, 0),
+        "JALECO-JF-11" | "JALECO-JF-14" => (140, 0),
+        "JALECO-JF-16" => (78, 1),
+        "TAITO-TC0190" => (33, 0),
+        "TAITO-TC0690" => (48, 0),
+        "TAITO-X1-005" => (80, 0),
+        "TAITO-X1-005A" => (207, 0),
+        "TENGEN-800032" => (64, 0),
+        "SUNSOFT-1" => (184, 0),
+        "SUNSOFT-2" => (93, 0),
+        "SUNSOFT-4" => (68, 0),
+        "KONAMI-VRC-1" => (75, 0),
+        "AVE-NINA-03" | "AVE-NINA-06" => (79, 0),
+        "NAMCO-3433" | "NAMCO-3443" => (88, 0),
+        "NAMCO-3453" => (154, 0),
+        "NAMCO-175" => (210, 1),
+        "NAMCO-340" => (210, 2),
+        "HVC-UN1ROM" => (94, 0),
+        "HVC-UNROMA" => (180, 0),
+        "CAMERICA-BF9096" => (232, 0),
+        "CAMERICA-BF9096A" => (232, 1),
+        "ACTION53" => (28, 0),
+        _ => return None,
+    })
+}
+
 fn unif_board(name: &str, fields: &mut HardwareFields) {
     let (mapper, submapper, audio) = match name {
         "NES-SEROM" | "NES-SHROM" | "NES-SH1ROM" => (1, 5, None),
@@ -1137,8 +1715,13 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
         "NES-BNROM" => (34, 2, None),
         "SUNSOFT-5B" => (69, 0, Some(true)),
         "SUNSOFT-FME-7" => (69, 0, Some(false)),
+        "NAMCOT-163" | "HVC-NAMCOT-163" | "NES-NAMCOT-163" => (19, 0, Some(true)),
+        "KONAMI-VRC-7" | "KONAMI-VRC-7A" => (85, 2, Some(true)),
+        "KONAMI-VRC-7B" => (85, 1, Some(false)),
         _ => {
-            let Some((mapper, submapper)) = canonical_unif_board(unif_board_suffix(name)) else {
+            let Some((mapper, submapper)) =
+                tier2_unif_board(name).or_else(|| canonical_unif_board(unif_board_suffix(name)))
+            else {
                 return;
             };
             (mapper, submapper, None)
@@ -1159,17 +1742,18 @@ fn unif_board(name: &str, fields: &mut HardwareFields) {
     }
     // Only MAPR variants with positively specified memory layouts imply save RAM.
     let board = match unif_board_suffix(name) {
-        variant @ ("SNROM" | "SOROM" | "SUROM" | "SXROM") => variant,
+        variant @ ("SNROM" | "SOROM" | "SUROM" | "SXROM" | "EKROM" | "ETROM" | "EWROM") => variant,
         _ => board,
     };
     let prg_ram = match board {
-        "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" => 8 * KIB,
-        "SXROM" => 32 * KIB,
-        "SOROM" => 16 * KIB,
+        "TKSROM" => 8 * KIB,
+        "SNROM" | "SUROM" | "PEEOROM" | "FJROM" | "FKROM" | "EKROM" => 8 * KIB,
+        "SXROM" | "EWROM" => 32 * KIB,
+        "SOROM" | "ETROM" => 16 * KIB,
         _ => return,
     };
     match (board, fields.battery) {
-        ("SOROM", Some(true)) => {
+        ("SOROM" | "ETROM", Some(true)) => {
             fields.prg_ram_bytes = Some(8 * KIB);
             fields.prg_nvram_bytes = Some(8 * KIB);
         }
@@ -1192,6 +1776,7 @@ fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
         "MMC3A" => (4, 4),
         "TBROM" | "TCROM" | "TEROM" | "TFROM" | "TGROM" | "TKROM" | "TLROM" | "TL1ROM"
         | "TL2ROM" | "TNROM" | "TR1ROM" | "TSROM" | "TVROM" => (4, 0),
+        "ELROM" | "EKROM" | "ETROM" | "EWROM" | "EXROM" => (5, 0),
         "ANROM" | "AMROM" | "AOROM" => (7, 0),
         "PNROM" | "PEEOROM" => (9, 0),
         "FJROM" | "FKROM" => (10, 0),
@@ -1206,11 +1791,15 @@ fn canonical_unif_board(board: &str) -> Option<(u16, u8)> {
 // The decoded PRG-memory window and maximum populated bytes. MMC6 decodes its
 // own 1 KiB chip at $7000 with mirrors and separate protection halves.
 const fn memory_aperture(mapper: u16, submapper: u8) -> Option<(u16, u16, usize)> {
+    if super::tier2::geometry::profile(mapper).is_some() {
+        return super::tier2::geometry::memory_aperture(mapper, submapper);
+    }
     let capacity = match (mapper, submapper) {
         (4, 1) => return Some((0x7000, 0x1000, KIB)),
         (1, 0) => 32 * KIB,
+        (5, _) => 128 * KIB,
         (69, _) => 512 * KIB,
-        (0 | 4 | 9 | 10 | 21 | 22 | 23 | 25, _) | (34, 1) => 8 * KIB,
+        (0 | 4 | 9 | 10 | 19 | 21 | 22 | 23 | 24 | 25 | 26 | 85, _) | (34, 1) => 8 * KIB,
         _ => return None,
     };
     Some((0x6000, 0x2000, capacity))
@@ -1232,12 +1821,99 @@ fn battery_region(board: &BoardProfile, payload_sha256: [u8; 32]) -> Option<Batt
     })
 }
 
+fn internal_battery_region(board: &BoardProfile, payload_sha256: [u8; 32]) -> Option<BatteryRam> {
+    (board.mapper.value == 19 && board.battery.value).then(|| {
+        BatteryRam::new(SaveKey {
+            payload_sha256,
+            mapper: board.mapper.value,
+            submapper: board.submapper.value,
+            aperture_start: 0x4800,
+            aperture_bytes: 0x0800,
+            bytes: 128,
+        })
+    })
+}
+
+const fn vrc_mirroring(mirroring: Nametables) -> Mirroring {
+    match mirroring {
+        Nametables::Fixed(mode) => mode,
+        Nametables::MapperControlled => Mirroring::Vertical,
+    }
+}
+
+fn resolve_vrc_legacy_battery(board: &mut BoardProfile, container: NesContainer) {
+    if container != NesContainer::Ines1
+        || !matches!(board.mapper.value, 21 | 22 | 23 | 24 | 25 | 26 | 85)
+        || !board.battery.value
+        || board.prg_nvram_bytes.provenance != Provenance::Default
+    {
+        return;
+    }
+    let bytes = match board.prg_ram_bytes.provenance {
+        Provenance::Default => 8 * KIB,
+        Provenance::Ines1Header => board.prg_ram_bytes.value,
+        _ => return,
+    };
+    let inferred = Provenance::Inferred(Inference::LegacyRam);
+    board.prg_ram_bytes = Resolved::new(0, inferred);
+    board.prg_nvram_bytes = Resolved::new(bytes, inferred);
+}
+
+fn validate_vrc24_wiring(board: &BoardProfile, variant: Vrc24Variant) -> Result<(), LoadError> {
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if ram != 0 && nvram != 0 {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    if board.chr_nvram_bytes.value != 0 {
+        return Err(LoadError::Geometry(GeometryError::ChrMemory {
+            ram: board.chr_ram_bytes.value,
+            nvram: board.chr_nvram_bytes.value,
+        }));
+    }
+    if !variant.supports_mirroring(vrc_mirroring(board.mirroring.value)) {
+        return Err(LoadError::Geometry(GeometryError::Mirroring(
+            board.mirroring.value,
+        )));
+    }
+    if board.bus_conflicts.value {
+        return Err(LoadError::Geometry(GeometryError::BusConflicts));
+    }
+    Ok(())
+}
+
+fn validate_vrc6_wiring(board: &BoardProfile) -> Result<(), LoadError> {
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if ram != 0 && nvram != 0 {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    if board.chr_nvram_bytes.value != 0 {
+        return Err(LoadError::Geometry(GeometryError::ChrMemory {
+            ram: board.chr_ram_bytes.value,
+            nvram: board.chr_nvram_bytes.value,
+        }));
+    }
+    if !Vrc6Variant::supports_mirroring(vrc_mirroring(board.mirroring.value)) {
+        return Err(LoadError::Geometry(GeometryError::Mirroring(
+            board.mirroring.value,
+        )));
+    }
+    if board.bus_conflicts.value {
+        return Err(LoadError::Geometry(GeometryError::BusConflicts));
+    }
+    Ok(())
+}
+
 fn validate_geometry(
     board: &BoardProfile,
     chips: &RomChips<'_>,
     trainer: &[u8],
     aperture: Option<(u16, u16, usize)>,
 ) -> Result<(), LoadError> {
+    if let Some(profile) = super::tier2::geometry::profile(board.mapper.value) {
+        return profile.validate(board, chips.prg_len(), chips.chr_len(), trainer);
+    }
     let ram = board.prg_ram_bytes.value;
     let nvram = board.prg_nvram_bytes.value;
     if ram.saturating_add(nvram) > aperture.map_or(0, |(_, _, capacity)| capacity) {
@@ -1249,17 +1925,28 @@ fn validate_geometry(
     if matches!(mapper, 4 | 206) {
         validate_mmc3_wiring(board, trainer)?;
     }
+    if mapper == 5 {
+        validate_mmc5_wiring(board, trainer)?;
+    }
+    if let Some(variant) = Vrc24Variant::from_mapper(mapper, submapper) {
+        validate_vrc24_wiring(board, variant)?;
+    }
+    if Vrc6Variant::from_mapper(mapper).is_some() {
+        validate_vrc6_wiring(board)?;
+    }
     if let Some(variant) = Mmc24Variant::from_mapper(mapper) {
         validate_mmc24_wiring(board, trainer, variant)?;
     }
-    // Mapper 69 mounts a single RAM chip, either volatile or durable.
-    if mapper == 69 && ram.min(nvram) != 0 {
+    // Mappers 19, 69, and 85 mount at most one external PRG-RAM chip, either volatile or durable.
+    if matches!(mapper, 19 | 69 | 85) && ram.min(nvram) != 0 {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
     if (mapper, submapper) == (34, 1) && (ram.max(nvram) != 8 * KIB || ram.min(nvram) != 0) {
         return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
     }
-    if matches!((mapper, submapper), (1 | 71, _) | (34, 1)) && board.bus_conflicts.value {
+    if matches!((mapper, submapper), (1 | 5 | 19 | 71 | 85, _) | (34, 1))
+        && board.bus_conflicts.value
+    {
         return Err(LoadError::Geometry(GeometryError::BusConflicts));
     }
     if discrete
@@ -1270,14 +1957,15 @@ fn validate_geometry(
             board.mirroring.value,
         )));
     }
-    if matches!(mapper, 1 | 69) && board.mirroring.value == Nametables::Fixed(Mirroring::FourScreen)
+    if matches!(mapper, 1 | 5 | 19 | 69 | 85)
+        && board.mirroring.value == Nametables::Fixed(Mirroring::FourScreen)
     {
         return Err(LoadError::Geometry(GeometryError::Mirroring(
             board.mirroring.value,
         )));
     }
     let trainer_ram = if discrete { 8 * KIB } else { trainer.len() };
-    let available_ram = if mapper == 1 {
+    let available_ram = if matches!(mapper, 1 | 5) {
         ram + nvram
     } else {
         ram.max(nvram)
@@ -1294,11 +1982,13 @@ fn validate_geometry(
         1 | 71 => (16, 16, 512),
         2 => (16, 16, 4096),
         3 => (16, 16, 32),
-        4 | 69 => (32, 8, 512),
+        4 | 19 | 69 | 85 => (32, 8, 512),
+        5 => (32, 8, 1024),
         7 => (32, 32, 512),
         34 => (32, 32, if submapper == 1 { 64 } else { 8192 }),
         9 => (32, 8, 128),
         21 | 22 | 23 | 25 => (32, 8, 256),
+        24 | 26 => (32, 16, 256),
         10 => (32, 16, 256),
         11 => (32, 32, 512),
         66 => (32, 32, 128),
@@ -1374,31 +2064,50 @@ fn validate_mmc24_wiring(
     Ok(())
 }
 
+fn validate_mmc5_wiring(board: &BoardProfile, trainer: &[u8]) -> Result<(), LoadError> {
+    let ram = board.prg_ram_bytes.value;
+    let nvram = board.prg_nvram_bytes.value;
+    if !valid_mmc5_ram_geometry(ram, nvram) {
+        return Err(LoadError::Geometry(GeometryError::PrgMemory { ram, nvram }));
+    }
+    if !trainer.is_empty() && (trainer.len() != 512 || ram + nvram < 512) {
+        return Err(LoadError::Geometry(GeometryError::Trainer));
+    }
+    Ok(())
+}
+
 fn validate_chr(board: &BoardProfile, chr: usize) -> Result<(), LoadError> {
     let mapper = board.mapper.value;
     let submapper = board.submapper.value;
     let ram = board.chr_ram_bytes.value;
     let nvram = board.chr_nvram_bytes.value;
     let memory = ram.saturating_add(nvram);
+    let vrc24 = Vrc24Variant::from_mapper(mapper, submapper);
     let (unit, limit, required_rom) = match (mapper, submapper) {
         (2, _) => (8, 8, false),
         (7 | 71, _) | (34, 2) => (8, 0, false),
         (3, _) => (8, 2048, true),
+        (5, _) => (1, 1024, false),
         (11, _) => (8, 128, false),
         (66, _) => (8, 32, true),
         (9 | 10 | 34, _) => (4, 128, true),
         (1, _) => (4, 128, false),
         (206, _) => (1, 64, true),
-        (21 | 23 | 25, _) => (1, 512, false),
+        (21 | 22 | 23 | 25, _) => (1, vrc24.map_or(0, Vrc24Variant::chr_rom_limit) / KIB, false),
         _ => (1, 256, false),
     };
     if chr > limit * KIB || !chr.is_multiple_of(unit * KIB) || (required_rom && chr == 0) {
         return Err(LoadError::Geometry(GeometryError::ChrRom { bytes: chr }));
     }
-    if (nvram != 0 && matches!(mapper, 1 | 2 | 3 | 7 | 11 | 34 | 66 | 69 | 71))
+    if (nvram != 0
+        && matches!(
+            mapper,
+            1 | 2 | 3 | 5 | 7 | 11 | 19 | 24 | 26 | 34 | 66 | 69 | 71 | 85
+        ))
         || (chr == 0 && memory < 8 * KIB)
         || (chr != 0 && memory != 0)
         || (mapper == 11 && (memory > 128 * KIB || !memory.is_multiple_of(8 * KIB)))
+        || (matches!(mapper, 24 | 26) && !memory.is_multiple_of(KIB))
         || (limit <= 8 && memory > 8 * KIB)
         || memory > 256 * KIB
     {

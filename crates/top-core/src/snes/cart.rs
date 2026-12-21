@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! SNES / Super Famicom cartridge bus — LoROM, HiROM, ExHiROM and MSU-1
+//! SNES / Super Famicom cartridge bus — `LoROM`, `HiROM`, `ExHiROM` and MSU-1
 //! revision 2 (FXPAK profile).
 //!
 //! # Used in
@@ -72,9 +72,9 @@
 //!    a header at runtime \[1]. Base upper ROM maps are consensus
 //!    \[2]\[3]. Example profile differences:
 //!
-//!    - SHVC-1A0N has LoROM lower mirrors in $40–7D/$C0–FF and no SRAM
+//!    - SHVC-1A0N has `LoROM` lower mirrors in $40–7D/$C0–FF and no SRAM
 //!      (consensus \[3]\[7], U-1572). Mesen2's generic
-//!      LoROM map omits lower mirrors. Its default fallback remains
+//!      `LoROM` map omits lower mirrors. Its default fallback remains
 //!      upper ROM only when a specific decode is unavailable.
 //!    - SHVC-1A1B and early SHVC-1A3B revisions select the full SRAM
 //!      aperture, including $70:8000. SHVC-1A1M and SHVC-1A3B-20
@@ -83,15 +83,15 @@
 //!      (consensus \[3]\[7]). Generic Mesen2 uses full aperture below
 //!      2 MiB and split at or above 2 MiB (single-source \[2]). Use this
 //!      only for the plain header fallback, with explicit wiring winning.
-//!    - SHVC-1J0N is HiROM with no SRAM. SHVC-1J1M, 1J3B, 1J3M and
-//!      1J5M expose the HiROM SRAM window (consensus \[2]\[3]).
+//!    - SHVC-1J0N is `HiROM` with no SRAM. SHVC-1J1M, 1J3B, 1J3M and
+//!      1J5M expose the `HiROM` SRAM window (consensus \[2]\[3]).
 //!    - SHVC-LJ3M-01 (Tales of Phantasia) selects only $80–BF for
-//!      ExHiROM SRAM. Bank $00 vectors lie in the extended part and bank
+//!      `ExHiROM` SRAM. Bank $00 vectors lie in the extended part and bank
 //!      $80 vectors lie in the first part. Use Mesen2 strict board
 //!      mappings for the reference. Its optional $20–3F compatibility
 //!      mirror is outside this board, and ares's generic ExHiROM-RAM
 //!      description includes it even though its named LJ3M row does
-//!      not (consensus on the named board \[2]\[3]). ExHiROM without SRAM
+//!      not (consensus on the named board \[2]\[3]). `ExHiROM` without SRAM
 //!      leaves the aperture unclaimed. SHVC-LJ3R-01 uses the same ROM
 //!      halves and $80–BF SRAM aperture, with S-RTC in $2800–2FFF
 //!      (single-source board survey \[7]). U-1573 tracks RTC aliases
@@ -108,12 +108,12 @@
 //!    while Mesen2 maps in 4 KiB pages and repeats the part beyond the
 //!    lower power-of-two with its page-level behavior. Unusual extents
 //!    need a reviewed recipe (U-1572). SRAM wraps to its installed power
-//!    of two within its select aperture. In HiROM an 8 KiB part mirrors
+//!    of two within its select aperture. In `HiROM` an 8 KiB part mirrors
 //!    in every selected bank, but a 32 KiB part advances across four
-//!    banks before repeating. The $80–BF ExHiROM window likewise
+//!    banks before repeating. The $80–BF `ExHiROM` window likewise
 //!    starts at bank $80. No modulo operation applies to empty memory.
 //!
-//! 3. **ExLoROM (research only).** The reference map keeps the LoROM
+//! 3. **`ExLoROM` (research only).** The reference map keeps the `LoROM`
 //!    32 KiB bank stride. Upper windows in $80–FF start at ROM offset
 //!    0 and upper windows in $00–7D start at $400000. WRAM absorbs
 //!    $7E/$7F. The extended Lo-style header is at $407FC0. SRAM is a
@@ -130,7 +130,7 @@
 //!    names once. Aliases or conflicting file candidates require an
 //!    explicit manifest choice. A data file is an opaque byte array up
 //!    to 2^32 bytes, with byte offsets starting at zero. An audio-only
-//!    FXPAK pack can supply a zero-byte `.msu` marker. TopEmu also accepts
+//!    FXPAK pack can supply a zero-byte `.msu` marker. `TopEmu` also accepts
 //!    an explicit audio-only manifest with empty data and bound tracks.
 //!    A matching PCM filename by itself does not activate the device.
 //!    Mesen2 also discovers a generic `msu1.rom` with `track-<n>.pcm`
@@ -217,7 +217,7 @@
 //!    profile has compatible selects. Known FXPAK builds include DSP,
 //!    Cx4, GSU, OBC1, S-DD1, SA-1 and SGB combinations. Firmware/model
 //!    and FPGA resource limits vary. This list is evidence of physical
-//!    combinations only, and TopEmu enables one when its board and each
+//!    combinations only, and `TopEmu` enables one when its board and each
 //!    device are implemented and the windows are verified. No overlay
 //!    may silently take conflicting addresses, and MSU-1 cannot stand
 //!    in for required coprocessor firmware. Unknown combinations are
@@ -236,9 +236,9 @@
 //!
 //! # Known unknowns
 //!
-//! - U-1572 — LoROM select aliases and irregular physical ROM mirroring.
+//! - U-1572 — `LoROM` select aliases and irregular physical ROM mirroring.
 //! - U-1573 — S-RTC aliases within the SHVC-LJ3R register aperture.
-//! - U-1579 — provenance of physical ExLoROM wiring.
+//! - U-1579 — provenance of physical `ExLoROM` wiring.
 //! - U-1580 — FXPAK busy windows and reads outside ready data.
 //! - U-1581 — FXPAK resume cursor and short-reset behavior.
 //! - U-1582 — bad loop offsets and exact EOF/loop timing on FXPAK.
@@ -247,9 +247,9 @@
 //!
 //! # References
 //!
-//! 1. TopEmu [M-SNES decisions](https://github.com/Tower-of-Power/topemu/issues/651),
+//! 1. `TopEmu` [M-SNES decisions](https://github.com/Tower-of-Power/topemu/issues/651),
 //!    particularly D1, D3, D6–D8, D11 and [MSU-1 cut](https://github.com/Tower-of-Power/topemu/issues/932).
-//! 2. SourMesen, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
+//! 2. `SourMesen`, Mesen2 `20ba206cef5ba207c21203176d02cb9f43dda9fb`,
 //!    <https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb>.
 //!    `Core/SNES/BaseCartridge.cpp:418–505`, `Core/SNES/MemoryMappings.cpp:6–25`,
 //!    `Core/SNES/SnesMemoryManager.cpp:44–61`, `Core/SNES/RegisterHandlerB.cpp:36–43,74–82`,
@@ -272,7 +272,7 @@
 //! 6. project sd2snes, [cartridge features and model limits](https://sd2snes.de/blog/features).
 //! 7. Kris Bleakley, [Printed Circuit Boards](https://www.crazysmart.net.au/kindred/files/pcbs.pdf),
 //!    PDF pages 2, 6–7 and 47–48 (1A0N, 1A1B, 1A3B, LJ3M and LJ3R surveys).
-//! 8. SNESdev, [DMA registers](https://snes.nesdev.org/wiki/DMA), A-bus/DMA addressing.
+//! 8. `SNESdev`, [DMA registers](https://snes.nesdev.org/wiki/DMA), A-bus/DMA addressing.
 //!
 //! Stage 1 author: gpt-6.2-sol. Source-only comparison on stock clock models,
 //! with strict Mesen2 board decode selected for this comparison. No runtime
@@ -283,17 +283,17 @@
 //!
 //! ## Fixture list
 //!
-//! - LoROM with tagged 32 KiB chunks: $00:8000/$80:8000 read chunk 0,
+//! - `LoROM` with tagged 32 KiB chunks: $00:8000/$80:8000 read chunk 0,
 //!   $01:8000 reads chunk 1, and $40:0000 is claimed only on the lower
 //!   ROM mirror profile, where it equals $40:8000. $7E remains console WRAM.
-//! - With LoROM 8 KiB SRAM, write $70:0005, read the same value at
+//! - With `LoROM` 8 KiB SRAM, write $70:0005, read the same value at
 //!   $F0:2005, and verify $70:8005 is ROM on a split profile and SRAM
 //!   on the full profile. Save/reopen one battery extent across aliases.
-//! - HiROM $00:8000/$40:8000/$80:8000/$C0:8000 all read offset $008000.
+//! - `HiROM` $00:8000/$40:8000/$80:8000/$C0:8000 all read offset $008000.
 //!   Write $20:6005 and see it via $A0:6005. A 32 KiB SRAM probe sees
 //!   distinct $20 and $21 values and a mirror at $24. $1F:6005 remains
 //!   outside the SRAM select. An 8 KiB part aliases in every selected bank.
-//! - ExHiROM 6 MiB: $00:FFC0 reads $40FFC0, $80:FFC0 reads $00FFC0,
+//! - `ExHiROM` 6 MiB: $00:FFC0 reads $40FFC0, $80:FFC0 reads $00FFC0,
 //!   and $60:0000 aliases $40:0000 at file offset $400000. On the named
 //!   SRAM board $80 and $A0 SRAM windows alias for 8 KiB. $20:6000 is
 //!   unclaimed. On an SRAM-less row the $80 SRAM window is unclaimed.
@@ -466,7 +466,7 @@ impl Cartridge {
 pub(super) fn select(
     mapper: Mapper,
     rom_len: usize,
-    ram_len: usize,
+    sram_bytes: usize,
     address: u32,
 ) -> Option<Select> {
     let [lo, hi, bank, _] = address.to_le_bytes();
@@ -478,15 +478,16 @@ pub(super) fn select(
         return None;
     }
     if let Mapper::SuperFx { revision, .. } = mapper {
-        return superfx::host_select(revision, address, rom_len, ram_len);
+        return superfx::host_select(revision, address, rom_len, sram_bytes);
     }
     if let Mapper::Cx4 { two_rom } = mapper {
         return cx4::rom_offset(two_rom, rom_len, address).map(Select::Rom);
     }
     if let Some(raw) = misc::static_sram(mapper, address) {
-        return (ram_len != 0).then(|| Select::Sram(raw % ram_len));
+        return (sram_bytes != 0).then(|| Select::Sram(raw % sram_bytes));
     }
     let sram = match mapper {
+        Mapper::St018 if bank & 0x7f >= 0x70 => Some(offset),
         Mapper::LoRom { full_sram, .. } if bank & 0x7f >= 0x70 && (!upper || full_sram) => {
             let stride = if full_sram { 0x10000 } else { 0x8000 };
             Some((bank & 0x0f) * stride + offset)
@@ -501,10 +502,14 @@ pub(super) fn select(
         }
         _ => None,
     };
-    if let Some(raw) = sram.filter(|_| ram_len != 0) {
-        return Some(Select::Sram(raw & (ram_len - 1)));
+    if let Some(raw) = sram.filter(|_| sram_bytes != 0) {
+        return Some(Select::Sram(raw & (sram_bytes - 1)));
     }
     let raw = match mapper {
+        Mapper::St018 if upper || (0x40..=0x6f).contains(&(bank & 0x7f)) => {
+            (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+        }
+        Mapper::Sgb { .. } if upper || full => (bank & 0x7f) * 0x8000 + (offset & 0x7fff),
         Mapper::LoRom { .. } | Mapper::Obc1 { .. }
             if upper
                 || full

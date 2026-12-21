@@ -67,23 +67,23 @@
 //!    `STOP` and doubles in CGB double speed, capture duration scales with CPU
 //!    speed and pauses while halted/stopped \[1]\[2]:
 //!    - Sensor clocks: `16223 + (N ? 0 : 256) + 8 * exposure` \[2] (`Gameboy_Camera.md:191-214`).
-//!    - Normal-speed T-cycles (SameBoy contract `Core/camera.c:155`,
+//!    - Normal-speed T-cycles (`SameBoy` contract `Core/camera.c:155`,
 //!      `Core/timing.c:507-526`):
 //!      `T = 129792 + (N ? 0 : 2048) + 64 * exposure + (phi_align & 4)`
 //!      (equivalent to `4 * (32448 + (N ? 0 : 512) + 16 * exposure)` plus 4-T
 //!      half-`PHI` phase alignment; Pan Docs lists `32446` M-cycles, a 2 M-cycle
-//!      difference). TopEmu adopts SameBoy's exact `PHI`-clocked countdown so
-//!      timing tests and game wait loops match SameBoy (`single-source (SameBoy)`).
+//!      difference). `TopEmu` adopts `SameBoy`'s exact `PHI`-clocked countdown so
+//!      timing tests and game wait loops match `SameBoy` (`single-source (SameBoy)`).
 //!    - **Mid-capture cancellation:** Pan Docs reports that clearing bit 0 of
 //!      `$A000` pauses capture on real hardware and writing `1` resumes with the
-//!      original parameters; SameBoy ignores cancellation and keeps bit 0 set
-//!      (`Core/camera.c:158-163`). TopEmu follows SameBoy (ignore cancel while
+//!      original parameters; `SameBoy` ignores cancellation and keeps bit 0 set
+//!      (`Core/camera.c:158-163`). `TopEmu` follows `SameBoy` (ignore cancel while
 //!      capturing) and tracks pause/resume behavior in U-2058.
 //!
 //! 3. **M64282FP sensor processing pipeline.**
 //!    Given the latched 128×112 8-bit linear greyscale input frame `I[x, y]`:
 //!    - **Gain and exposure (`$A001[4:0]`, `$A002–$A003`):**
-//!      SameBoy scales `I[x, y]` by the 32-entry analog gain LUT
+//!      `SameBoy` scales `I[x, y]` by the 32-entry analog gain LUT
 //!      (`0.8809390 .. 1.6669808`) and multiplies by `exposure / 0x1000`
 //!      (\[1] `Core/camera.c:41-61`). Note `exposure` ranges `0..65535` (typical
 //!      indoor lighting `$0800`; sunlight `$0030`).
@@ -98,7 +98,7 @@
 //!        (`$A004` bit 3 `I = 1`) follow the M64282FP mode table in Pan Docs
 //!        `Gameboy_Camera.md:369-456` \[2].
 //!      - `A005` zero-point calibration and analog voltage offset are currently
-//!        unmodeled in SameBoy and mGBA (U-2058).
+//!        unmodeled in `SameBoy` and mGBA (U-2058).
 //!    - **4×4×3 threshold dithering (`$A006–$A035`):**
 //!      For pixel `(x, y)`, `base = 6 + ((x & 3) + (y & 3) * 4) * 3`; comparing
 //!      the processed value against `reg[base+0]`, `reg[base+1]`, `reg[base+2]`
@@ -106,11 +106,11 @@
 //!      or `0` (`>= r2`), packed into 2bpp Game Boy tiles (16 tiles/row × 14
 //!      tile rows = 224 tiles = 3,584 bytes) at SRAM bank 0 `$A100–$AEFF`
 //!      (consensus \[1]\[2]\[3]).
-//!    - *Divergence (commit vs lazy read):* SameBoy (`Core/memory.c:442-444`,
+//!    - *Divergence (commit vs lazy read):* `SameBoy` (`Core/memory.c:442-444`,
 //!      `Core/camera.c:64-109`) re-evaluates the camera image lazily on reads of
 //!      SRAM bank 0 `$A100–$AEFF`, whereas real hardware and mGBA commit the
 //!      2bpp tile bytes into SRAM bank 0 upon capture completion (`battery_dirty = true`)
-//!      \[2]\[3]. TopEmu commits the 3,584-byte tile buffer into SRAM bank 0
+//!      \[2]\[3]. `TopEmu` commits the 3,584-byte tile buffer into SRAM bank 0
 //!      when the capture countdown expires so subsequent CPU edits to
 //!      `$A100–$AEFF` and later register changes match real hardware.
 //!
@@ -148,7 +148,7 @@
 //! 1. Lior Halphon, [SameBoy at `ea667ad79a`](https://github.com/LIJI32/SameBoy/tree/ea667ad79aa28409f034b1fd6da7304e1844750d),
 //!    `Core/camera.c:1-179`, `Core/camera.h:1-26`, `Core/memory.c:432-445,877-880,1246-1249,1287-1290`,
 //!    `Core/timing.c:507-526`.
-//! 2. GBDev contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
+//! 2. `GBDev` contributors, [Pan Docs at `728441ad54`](https://github.com/gbdev/pandocs/tree/728441ad545534989550d3f6c39782af43800b3b),
 //!    `src/Gameboy_Camera.md:1-566` (compiled from Antonio Niño Díaz `gbcam-rev-engineer`).
 //! 3. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc/pocket-cam.c:1-142`, `include/mgba/internal/gb/mbc.h:27-30`.
@@ -265,7 +265,7 @@ impl CameraRegs {
     /// Inspect raw camera register `$00..=$35` (for diagnostics and tests).
     #[must_use]
     pub fn cam_reg(&self, index: usize) -> Option<u8> {
-        self.cam_regs.get(index).copied()
+        self.cam_regs.as_slice().get(index).copied()
     }
 
     /// Decode and latch a mapper control write in `$0000–$5FFF`.
@@ -302,7 +302,7 @@ impl CameraRegs {
     /// Only offset `$00` (`CAPTURE`) is readable (`val & $07`); all others return `$00`.
     #[must_use]
     pub const fn read_reg(&self, addr: u16) -> u8 {
-        if (addr & 0x7f) == 0 {
+        if addr.trailing_zeros() >= 7 {
             self.cam_regs[0] & 0x07
         } else {
             0x00

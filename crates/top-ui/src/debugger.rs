@@ -39,6 +39,14 @@ pub const CHANGED: &str = "Changed since the last stop";
 /// What a screen reader is told about the row the next step retires.
 pub const NEXT: &str = "Next instruction";
 
+/// SNES audio formats exported by the debugger.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SnesAudioFormat {
+    Wav,
+    Pcm,
+    Spc,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Command {
     BreakAtLabel(String),
@@ -67,6 +75,12 @@ pub enum Command {
         name: String,
         bytes: Vec<u8>,
         compressed: bool,
+    },
+    /// Save a SNES audio export through the host's file dialog.
+    SaveSnesAudio {
+        name: String,
+        bytes: Vec<u8>,
+        format: SnesAudioFormat,
     },
 }
 
@@ -548,7 +562,10 @@ impl Debugger {
             Command::SetRule(rule) => probe.set_rule(rule.clone()).map(|_| None),
             Command::ReplaceRule(id, rule) => probe.replace_rule(*id, rule.clone()).map(|_| None),
             Command::Clear(id) => probe.clear_rule(*id).map(|()| None),
-            Command::Continue | Command::SavePng { .. } | Command::SaveVgm { .. } => Ok(None),
+            Command::Continue
+            | Command::SavePng { .. }
+            | Command::SaveVgm { .. }
+            | Command::SaveSnesAudio { .. } => Ok(None),
             Command::Pause => probe.pause().map(Some),
             Command::Step(unit) => probe.step(*unit).map(|_| None),
         };
@@ -871,8 +888,11 @@ impl Debugger {
                 .auto_shrink(false)
                 .show(ui, |ui| self.tools.show(ui, probe, cpu, self.running))
                 .inner;
-            if let Some(pc) = self.tools.take_jump() {
-                self.listing_at = Some((cpu.source, pc));
+            if let Some((source, pc)) = self.tools.take_jump(cpu.source)
+                && let Some(index) = cpus.iter().position(|cpu| cpu.source == source)
+            {
+                self.cpu = index;
+                self.listing_at = Some((source, pc));
                 self.listing_focus.request(pc);
             }
             return cmd.or(action);

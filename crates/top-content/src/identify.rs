@@ -595,4 +595,57 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn nes_extensions_and_headers_are_recognized_for_archive_and_family_routing() {
+        let mut ines = vec![0u8; 16 + 16 * 1024];
+        ines[..4].copy_from_slice(b"NES\x1a");
+        ines[4] = 1;
+        for name in ["game.nes", "game.unf", "game.unif", "GAME.NES"] {
+            let path = Path::new(name);
+            assert!(has_rom_extension(path), "{name}");
+            let candidates = identify_family(Some(path), &ines, ines.len() as u64, None).unwrap();
+            let found = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(found.family, Family::Nes, "{name}");
+            assert_eq!(found.family.frame_cut(), 1);
+            assert_eq!(found.family.label(), "NES / Famicom");
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem("NES / Famicom")))
+            );
+        }
+    }
+
+    #[test]
+    fn fds_extensions_and_headers_are_recognized_for_archive_and_family_routing() {
+        let mut fds = vec![0u8; 16 + 65_500];
+        fds[..4].copy_from_slice(b"FDS\x1a");
+        fds[4] = 1;
+        fds[16..31].copy_from_slice(b"\x01*NINTENDO-HVC*");
+        fds[16 + 56] = 2;
+        let mut qd = vec![0u8; 65_536];
+        qd[..15].copy_from_slice(b"\x01*NINTENDO-HVC*");
+        qd[58] = 2;
+        for (name, bytes) in [
+            ("disk.fds", fds.as_slice()),
+            ("DISK.FDS", fds.as_slice()),
+            ("disk.qd", qd.as_slice()),
+            ("DISK.QD", qd.as_slice()),
+        ] {
+            let path = Path::new(name);
+            assert!(has_rom_extension(path), "{name}");
+            let candidates =
+                identify_family(Some(path), &bytes[..HEAD], bytes.len() as u64, None).unwrap();
+            let found = candidates.resolve(FamilyChoice::Auto).unwrap();
+            assert_eq!(found.family, Family::Fds, "{name}");
+            assert_eq!(found.family.frame_cut(), 1);
+            assert_eq!(found.family.label(), "Famicom Disk System");
+            assert_eq!(
+                candidates.resolve_launch(FamilyChoice::Auto, true),
+                Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    "Famicom Disk System"
+                )))
+            );
+        }
+    }
 }

@@ -17,7 +17,8 @@
 //!               $C       Mirroring: 0 vertical, 1 horizontal, 2/3 single-screen
 //!               $D       IRQ enable (bit 0), count enable (bit 7), acknowledge
 //!               $E–$F    IRQ counter low/high bytes
-//! $C000–$FFFF             5B audio ports, deferred to #792
+//! $C000–$DFFF             5B PSG register select (audible 5B boards only)
+//! $E000–$FFFF             5B PSG register data (audible 5B boards only)
 //! ```
 //!
 //! # Behaviour and quirks
@@ -27,14 +28,19 @@
 //! 2. A write to command $D always clears IRQ. The enabled counter counts even
 //!    with IRQ disabled and only raises IRQ on the $0000 to $FFFF transition.
 //!    The console advances M2 before the coincident CPU write. \[1]\[2] (consensus)
-//! 3. Silent boards and the control-only `5B` mount ignore both audio ports.
-//!    The mounted `5B` exposes its unsupported audio capability. \[1] (hw-measured wiring)
+//! 3. Silent `FME-7` and `5A` boards (`69.0` fallback, `69.2`, UNIF `SUNSOFT-FME-7`)
+//!    ignore `$C000–$FFFF` writes and emit no audio strobes. Audible `5B` boards
+//!    (`69.1`, UNIF `SUNSOFT-5B`, or verified board evidence) forward `$C000–$FFFF`
+//!    register writes and per-cycle `M2` ticks via [`AudioStrobe`] to the sibling
+//!    `top-ay` PSG unit in `top-core`. CPU reads at `$C000–$FFFF` always return
+//!    PRG-ROM. \[1]\[4] (hw-measured wiring)
 //!
 //! # Known unknowns
 //!
 //! `U-1147` tracks silicon power-on and reset behavior. The deterministic
 //! policy starts with zero bank and IRQ latches. The board has no /RST input,
-//! so its latches and RAM retain state when M2 pauses.
+//! so its latches and RAM retain state when M2 pauses. `U-1151` tracks 5B
+//! board detection and reset retention.
 //!
 //! # References
 //!
@@ -42,6 +48,8 @@
 //!    `crates/top-cart/src/nes/mod.rs:899` (§6.14).
 //! 2. `docs/adr/0029-nes-family.md:230` (witness row 10).
 //! 3. `docs/unknowns/U-1147-nes-board-poweron-ram-and-latch-undefined-state.md` (`U-1147`).
+//! 4. [S-NES-EXP](super::expansion), `crates/top-cart/src/nes/expansion.rs:278` (§4) and
+//!    `docs/unknowns/U-1151-nes-5b-decode-and-reset.md` (`U-1151`).
 
 #![deny(clippy::float_arithmetic)]
 
@@ -59,6 +67,72 @@ const RAM_ENABLE: u8 = 0x80;
 const IRQ_ENABLE: u8 = 0x01;
 const COUNT_ENABLE: u8 = 0x80;
 const TRAINER_OFFSET: usize = 0x1000;
+const SUNSOFT_5B_VARIANT_TAG: u8 = 3;
+const SUNSOFT_5B_LFSR_SEED: u32 = 1;
+
+/// Canonical Sunsoft `5B` PSG scalar snapshot persisted in `NESC` v7.
+///
+/// Mirrors `top_ay::AySnapshot` field-for-field so `top-cart` stays independent
+/// of `top-ay` under crate-layering rules (`tools/arch_lint.py`). Deliberately
+/// omits `Default` (ADR-0007 C6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub struct Sunsoft5bState {
+    #[id(1)]
+    pub variant: u8,
+    #[id(2)]
+    pub selector: u8,
+    #[id(3)]
+    pub regs: [u8; 16],
+    #[id(4)]
+    pub clock_div_phase: u8,
+    #[id(5)]
+    pub prescaler: u8,
+    #[id(6)]
+    pub tone_elapsed: [u16; 3],
+    #[id(7)]
+    pub tone_bits: u8,
+    #[id(8)]
+    pub noise_elapsed: u8,
+    #[id(9)]
+    pub lfsr: u32,
+    #[id(10)]
+    pub env_elapsed: u32,
+    #[id(11)]
+    pub env_level: u8,
+    #[id(12)]
+    pub env_rising: bool,
+    #[id(13)]
+    pub env_holding: bool,
+    #[id(14)]
+    pub held: [u16; 3],
+}
+
+impl Sunsoft5bState {
+    /// Deterministic cold-boot Sunsoft `5B` PSG scalar state.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            variant: SUNSOFT_5B_VARIANT_TAG,
+            selector: 0,
+            regs: [0; 16],
+            clock_div_phase: 0,
+            prescaler: 0,
+            tone_elapsed: [0; 3],
+            tone_bits: 0,
+            noise_elapsed: 0,
+            lfsr: SUNSOFT_5B_LFSR_SEED,
+            env_elapsed: 0,
+            env_level: 0,
+            env_rising: false,
+            env_holding: true,
+            held: [0; 3],
+        }
+    }
+
+    pub(super) const fn has_sunsoft_5b_tag(&self) -> bool {
+        self.variant == SUNSOFT_5B_VARIANT_TAG
+    }
+}
 
 /// Resolved wiring and media identity for a mapper 69 board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -145,6 +219,7 @@ pub struct Fme7Board {
     prg_ram: Option<MemBlock>,
     chr_ram: Option<MemBlock>,
     confirmed_prg_ram: Option<Box<[u8]>>,
+    pending_audio: Option<AudioStrobe>,
 }
 
 impl Fme7Board {
@@ -205,7 +280,13 @@ impl Fme7Board {
             prg_ram: work_ram,
             chr_ram: ram_block(2, MemClass::Volatile, config.chr_ram_len),
             confirmed_prg_ram,
+            pending_audio: None,
         })
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> Fme7Config {
+        self.config
     }
 
     #[must_use]
@@ -251,9 +332,9 @@ impl Fme7Board {
         self.chr_ram.as_mut()
     }
 
-    /// The board has `5B` audio hardware, deferred to issue #792.
+    /// Whether this mapper 69 board populates the Sunsoft `5B` PSG and audio return path.
     #[must_use]
-    pub const fn expansion_audio_unsupported(&self) -> bool {
+    pub const fn has_expansion_audio(&self) -> bool {
         self.config.expansion_audio
     }
 
@@ -302,6 +383,12 @@ impl Fme7Board {
         self.validate_state(state)?;
         self.state = *state;
         Ok(())
+    }
+
+    /// Whether the $6000 window selects RAM and enables it.
+    #[must_use]
+    pub const fn ram_window_enabled(&self) -> bool {
+        self.state.prg_window & (RAM_SELECT | RAM_ENABLE) == (RAM_SELECT | RAM_ENABLE)
     }
 
     fn window_offset(&self, addr: u16) -> usize {
@@ -360,10 +447,7 @@ fn prg_offset(bank: u8, addr: u16) -> usize {
 impl NesBoardTrait for Fme7Board {
     fn write_cpu(&mut self, addr: u16, value: u8, _m2_cycle: u64) -> Option<AudioStrobe> {
         match addr {
-            0x6000..=0x7fff
-                if self.state.prg_window & (RAM_SELECT | RAM_ENABLE)
-                    == (RAM_SELECT | RAM_ENABLE) =>
-            {
+            0x6000..=0x7fff if self.ram_window_enabled() => {
                 let offset = self.window_offset(addr);
                 if let Some(ram) = &mut self.prg_ram {
                     let written = ram.set(offset % ram.len(), value);
@@ -382,6 +466,9 @@ impl NesBoardTrait for Fme7Board {
                     self.write_parameter(data);
                 }
             }
+            0xc000..=0xffff if self.config.expansion_audio => {
+                return Some(AudioStrobe::WriteReg { addr, value });
+            }
             _ => {}
         }
         None
@@ -399,11 +486,14 @@ impl NesBoardTrait for Fme7Board {
         }
     }
 
-    fn tick_m2(&mut self, _m2_cycle: u64) {
+    fn tick_m2(&mut self, m2_cycle: u64) {
         if self.state.irq_control & COUNT_ENABLE != 0 {
             let (counter, wrapped) = self.state.irq_counter.overflowing_sub(1);
             self.state.irq_counter = counter;
             self.state.irq_pending |= wrapped && self.state.irq_control & IRQ_ENABLE != 0;
+        }
+        if self.config.expansion_audio {
+            self.pending_audio = Some(AudioStrobe::TickM2 { m2_cycle });
         }
     }
 
@@ -411,30 +501,44 @@ impl NesBoardTrait for Fme7Board {
         self.state.irq_pending
     }
 
-    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+    fn audio_strobe(&mut self) -> Option<AudioStrobe> {
+        self.pending_audio.take()
+    }
+
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg_rom.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
         let offset = match addr {
-            0x6000..=0x7fff => {
-                let offset = self.window_offset(addr);
-                if self.state.prg_window & RAM_SELECT != 0 {
-                    return self
-                        .prg_ram
-                        .as_ref()
-                        .filter(|_| self.state.prg_window & RAM_ENABLE != 0)
-                        .and_then(|ram| ram.get(offset % ram.len()))
-                        .map_or(CpuReadResult::OpenBus, CpuReadResult::Driven);
-                }
-                offset
-            }
+            0x6000..=0x7fff if self.state.prg_window & RAM_SELECT == 0 => self.window_offset(addr),
             0x8000..=0xdfff => {
                 let slot = usize::from(addr - 0x8000) / PRG_BANK_BYTES;
                 prg_offset(self.state.prg_banks[slot], addr)
             }
             0xe000..=0xffff => {
-                self.prg_rom.len() - PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
+                self.prg_rom_len() - PRG_BANK_BYTES + (usize::from(addr) & (PRG_BANK_BYTES - 1))
             }
-            _ => return CpuReadResult::OpenBus,
+            _ => return None,
         };
-        CpuReadResult::Driven(self.prg_rom[offset % self.prg_rom.len()])
+        Some(offset % self.prg_rom_len())
+    }
+
+    fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {
+        let byte = if (0x6000..=0x7fff).contains(&addr) && self.state.prg_window & RAM_SELECT != 0 {
+            self.prg_ram
+                .as_ref()
+                .filter(|_| self.state.prg_window & RAM_ENABLE != 0)
+                .and_then(|ram| ram.get(self.window_offset(addr) % ram.len()))
+        } else {
+            self.prg_rom_offset(addr)
+                .and_then(|offset| self.prg_rom_byte(offset))
+        };
+        byte.map_or(CpuReadResult::OpenBus, CpuReadResult::Driven)
     }
 
     fn peek_ppu(&self, addr14: u16, ciram: &[u8; 2048]) -> u8 {

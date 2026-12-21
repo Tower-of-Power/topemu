@@ -48,7 +48,7 @@
 //!    Fast             16      262144      524288
 //!    ```
 //!
-//! 3. **Clock phase** (single-source (SameBoy) \[3], boot-phase test \[5]).
+//! 3. **Clock phase** (single-source (`SameBoy`) \[3], boot-phase test \[5]).
 //!    Use divider bit 7 (slow) or 2 (fast) in CPU T-cycle units. Every falling
 //!    edge toggles the local serial clock phase, including while idle or
 //!    externally clocked. An armed internal transfer shifts on the local
@@ -59,7 +59,7 @@
 //!    A clear bit 7 disarms subsequent shifts. Keep divider phase, serial
 //!    phase, SB, SC and progress in the board's deterministic state.
 //!
-//! 4. **Source switch and STOP** (single-source (SameBoy) \[3]). External
+//! 4. **Source switch and STOP** (single-source (`SameBoy`) \[3]). External
 //!    bit events are consumed only while armed and in external clock mode.
 //!    Internal bit timing follows the divider across HALT, true STOP and
 //!    a speed-switch reset. U-2045 tracks the exact electrical edge and

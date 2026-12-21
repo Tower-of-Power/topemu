@@ -277,11 +277,18 @@ pub(super) fn paint_tile(
                 .small()
                 .layout(&clipped);
             sys_chip.paint(&clipped, pos2(chip.left(), line));
+            let mut next_left = chip.left() + sys_chip.size().x + space::XS;
+            if let Some(console) = &game.details.console_badge {
+                let badge = Chip::new(console, Tone::Accent).small().layout(&clipped);
+                if next_left + badge.size().x <= chip.right() {
+                    badge.paint(&clipped, pos2(next_left, line));
+                    next_left += badge.size().x + space::XS;
+                }
+            }
             if game.details.sgb_enhanced {
-                let sgb_left = chip.left() + sys_chip.size().x + space::XS;
                 let sgb_chip = Chip::new("SGB", Tone::Accent).small().layout(&clipped);
-                if sgb_left + sgb_chip.size().x <= chip.right() {
-                    sgb_chip.paint(&clipped, pos2(sgb_left, line));
+                if next_left + sgb_chip.size().x <= chip.right() {
+                    sgb_chip.paint(&clipped, pos2(next_left, line));
                 }
             }
         }

@@ -33,6 +33,7 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
+    FdsFirmware(top_runtime::nes::FdsFirmwareError),
     X32CdPairing(PairingProblem),
     /// The library entry has no file any more.
     NotInLibrary,
@@ -80,6 +81,22 @@ pub(crate) enum ProblemKind {
     Refused {
         error: MdLoadError,
         save: PathBuf,
+    },
+    /// Hosted libretro core library could not be loaded.
+    LibretroLoadCore {
+        detail: String,
+    },
+    /// Hosted libretro core refused or could not load the game content.
+    LibretroLoadGame {
+        detail: String,
+    },
+    /// No installed hosted libretro core supports this extension.
+    LibretroNoCore {
+        extension: String,
+    },
+    /// Hosted libretro core failed ABI or capability checks (including GPU HW render).
+    LibretroCoreIncompatible {
+        detail: String,
     },
 }
 
@@ -207,6 +224,7 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
+            Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::MissingFile => t!(locale => "error-file-missing"),
             Self::NotInLibrary => t!(locale => "error-not-in-library"),
             Self::QueueFailed => t!(locale => "error-queue-failed"),
@@ -246,6 +264,18 @@ impl ProblemKind {
                 t!(locale => "error-save-kept", folder = path_text(folder))
             }
             Self::Refused { error, save } => return refusal_text(locale, *error, save),
+            Self::LibretroLoadCore { detail } => {
+                t!(locale => "error-libretro-load-core", detail = detail.as_str())
+            }
+            Self::LibretroLoadGame { detail } => {
+                t!(locale => "error-libretro-load-game", detail = detail.as_str())
+            }
+            Self::LibretroNoCore { extension } => {
+                t!(locale => "error-libretro-no-core", extension = extension.as_str())
+            }
+            Self::LibretroCoreIncompatible { detail } => {
+                t!(locale => "error-libretro-core-incompatible", detail = detail.as_str())
+            }
         })
     }
 }
@@ -320,6 +350,33 @@ fn lynx_firmware_text(
         }
         LynxFirmwareError::Unreadable { message, .. } => t!(
             locale => "error-lynx-firmware-unreadable",
+            slot = slot.as_str(),
+            detail = message.as_str()
+        ),
+    }
+}
+
+fn fds_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::nes::FdsFirmwareError,
+) -> String {
+    use top_runtime::nes::FdsFirmwareError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::FdsBios);
+    match error {
+        FdsFirmwareError::Missing { .. } => {
+            t!(locale => "error-fds-firmware-missing", slot = slot.as_str())
+        }
+        FdsFirmwareError::WrongSize { found, .. } => t!(
+            locale => "error-fds-firmware-wrong-size",
+            slot = slot.as_str(),
+            expected = top_runtime::nes::FDS_BIOS_SIZE.to_string(),
+            found = found.to_string()
+        ),
+        FdsFirmwareError::UnverifiedHash { .. } => {
+            t!(locale => "error-fds-firmware-unverified", slot = slot.as_str())
+        }
+        FdsFirmwareError::Unreadable { message, .. } => t!(
+            locale => "error-fds-firmware-unreadable",
             slot = slot.as_str(),
             detail = message.as_str()
         ),
@@ -535,6 +592,15 @@ impl Problem {
         }
     }
 
+    pub(crate) fn fds_firmware(error: top_runtime::nes::FdsFirmwareError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Fds),
+            ..Self::typed(ProblemKind::FdsFirmware(error), "", detail)
+        }
+    }
+
     pub(crate) fn x32cd_boot(error: &io::Error) -> Self {
         Self {
             kind: ProblemKind::X32CdBoot,
@@ -648,6 +714,10 @@ impl Problem {
             ProblemKind::SvpIromFile(_) => "svp_irom_file".into(),
             ProblemKind::SaveKept { .. } => "save_kept".into(),
             ProblemKind::Refused { error, .. } => format!("refused {error:?}"),
+            ProblemKind::LibretroLoadCore { .. } => "libretro_load_core".into(),
+            ProblemKind::LibretroLoadGame { .. } => "libretro_load_game".into(),
+            ProblemKind::LibretroNoCore { .. } => "libretro_no_core".into(),
+            ProblemKind::LibretroCoreIncompatible { .. } => "libretro_core_incompatible".into(),
             kind => format!("{kind:?}"),
         }
     }
@@ -843,6 +913,13 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
         let detail = format!("{}: {}", tmss.path.display(), tmss.error);
         return Problem::new(tmss.to_string(), detail);
     }
+    #[cfg(any(unix, windows))]
+    if let Some(libretro) = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<top_libretro_host::LoadError>())
+    {
+        return libretro_load_error(libretro);
+    }
     if let Some(file) = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<SvpIromFile>())
@@ -860,6 +937,92 @@ pub(crate) fn from_start(error: &io::Error, save: &Path) -> Problem {
         Some(Refused(refusal)) => refused(*refusal, save),
         None => Problem::typed(ProblemKind::CouldNotStart, "", error.to_string()),
     }
+}
+
+/// Map a hosted libretro [`top_libretro_host::LoadError`] into a typed [`Problem`].
+#[cfg(any(unix, windows))]
+pub(crate) fn libretro_load_error(error: &top_libretro_host::LoadError) -> Problem {
+    use top_libretro_host::LoadError;
+
+    match error {
+        LoadError::HardwareRenderUnsupported(api) => {
+            let detail = format!(
+                "Core requires {api} GPU hardware rendering, which is not yet supported (Tier H2)."
+            );
+            Problem::typed(
+                ProblemKind::LibretroCoreIncompatible { detail },
+                "",
+                format!("LoadError::HardwareRenderUnsupported({api})"),
+            )
+        }
+        LoadError::Version(version) => Problem::typed(
+            ProblemKind::LibretroCoreIncompatible {
+                detail: format!("Unsupported libretro API version {version}."),
+            },
+            "",
+            error.to_string(),
+        ),
+        LoadError::InvalidAvInfo => {
+            let detail = error.to_string();
+            Problem::typed(
+                ProblemKind::LibretroCoreIncompatible {
+                    detail: detail.clone(),
+                },
+                "",
+                detail,
+            )
+        }
+        LoadError::NoGameUnsupported
+        | LoadError::ContentNeedsPath
+        | LoadError::ContentNeedsData
+        | LoadError::ContentRefused => {
+            let detail = error.to_string();
+            Problem::typed(
+                ProblemKind::LibretroLoadGame {
+                    detail: detail.clone(),
+                },
+                "",
+                detail,
+            )
+        }
+        LoadError::Path(_)
+        | LoadError::PathContainsNul
+        | LoadError::Library(_)
+        | LoadError::Symbol(_, _)
+        | LoadError::ImageInUse => {
+            let detail = error.to_string();
+            Problem::typed(
+                ProblemKind::LibretroLoadCore {
+                    detail: detail.clone(),
+                },
+                "",
+                detail,
+            )
+        }
+    }
+}
+
+/// Refusal when hosted libretro content cannot be prepared for the core.
+pub(crate) fn libretro_load_game(detail: impl Into<String>) -> Problem {
+    let detail = detail.into();
+    Problem::typed(
+        ProblemKind::LibretroLoadGame {
+            detail: detail.clone(),
+        },
+        "",
+        detail,
+    )
+}
+
+/// Refusal when no installed hosted libretro core supports a file's extension.
+pub(crate) fn libretro_no_core(extension: &str) -> Problem {
+    let ext = extension.trim().trim_start_matches('.').to_owned();
+    let detail = if ext.is_empty() {
+        "No installed libretro core matches this file.".to_owned()
+    } else {
+        format!("No installed libretro core supports .{ext}")
+    };
+    Problem::typed(ProblemKind::LibretroNoCore { extension: ext }, "", detail)
 }
 
 /// The running game's save could not be written as another file was
@@ -954,6 +1117,54 @@ pub(crate) mod tests {
         let problem = from_start(&error, Path::new(""));
         assert!(problem.summary.contains("Play profile"));
         assert!(problem.detail.contains("Strict video"));
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn libretro_hardware_render_refusal_names_gpu_api_and_tier_h2() {
+        let error = io::Error::new(
+            io::ErrorKind::Unsupported,
+            top_libretro_host::LoadError::HardwareRenderUnsupported("OpenGL Core".into()),
+        );
+        let problem = from_start(&error, Path::new(""));
+        assert!(matches!(
+            problem.kind,
+            ProblemKind::LibretroCoreIncompatible { .. }
+        ));
+        assert!(
+            problem.summary.contains("OpenGL Core"),
+            "{}",
+            problem.summary
+        );
+        assert!(
+            problem.summary.contains("GPU hardware rendering"),
+            "{}",
+            problem.summary
+        );
+        assert!(problem.summary.contains("Tier H2"), "{}", problem.summary);
+        assert_eq!(
+            problem.detail,
+            "LoadError::HardwareRenderUnsupported(OpenGL Core)"
+        );
+        assert_eq!(problem.log_kind(), "libretro_core_incompatible");
+
+        let content_err = io::Error::other(top_libretro_host::LoadError::ContentRefused);
+        let content_problem = from_start(&content_err, Path::new(""));
+        assert!(matches!(
+            content_problem.kind,
+            ProblemKind::LibretroLoadGame { .. }
+        ));
+        assert_eq!(content_problem.log_kind(), "libretro_load_game");
+
+        let no_core = libretro_no_core(".gba");
+        assert_eq!(
+            no_core.kind,
+            ProblemKind::LibretroNoCore {
+                extension: "gba".into()
+            }
+        );
+        assert!(no_core.summary.contains(".gba"), "{}", no_core.summary);
+        assert_eq!(no_core.log_kind(), "libretro_no_core");
     }
 
     fn rom(system: &[u8]) -> Vec<u8> {

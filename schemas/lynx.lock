@@ -1,0 +1,11 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Atari Lynx single-console and ComLynx link chunks (ADR-0027).
+4c584244 1 8ad48ccab3865aed
+4d494b59 1 c694ead583ab8143
+53555a59 2 f85995d89179c05e
+4c584354 2 5b33b55249a4d36a
+4c584c43 1 0a120fcaeccb5218
+4c584155 1 3b368837cb4de2ef
+4c4d5852 1 664a11ef2e87c83f
+4c585541 1 74b31c846cf681bb
+4c584c4b 1 51b8d868f4331d52

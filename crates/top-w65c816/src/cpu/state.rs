@@ -144,12 +144,17 @@ impl Cpu {
                 } else {
                     self.queue[usize::from(self.head)]
                 };
-                transfer.proposal(self.regs, self.last_address) == proposal
+                transfer.proposal(self.proposal_regs(), self.last_address) == proposal
             })
     }
 
     fn valid_stage(&self) -> bool {
-        use Op::*;
+        use Op::{
+            Adc, And, Asl, Bit, Clc, Cld, Cli, Clv, Cmp, Cpx, Cpy, Dec, Dex, Dey, Eor, Inc, Inx,
+            Iny, Jsl, Jsr, Lda, Ldx, Ldy, Lsr, Mvn, Mvp, Nop, Ora, Pla, Plb, Pld, Plp, Plx, Ply,
+            Rep, Rol, Ror, Rti, Rtl, Rts, Sbc, Sec, Sed, Sei, Sep, Stp, Tax, Tay, Tcd, Tcs, Tdc,
+            Tsc, Tsx, Txa, Txs, Txy, Tya, Tyx, Wai, Xba, Xce,
+        };
         match self.stage {
             Stage::Implied => match self.mode {
                 Mode::Acc => matches!(self.op, Asl | Lsr | Rol | Ror | Inc | Dec),

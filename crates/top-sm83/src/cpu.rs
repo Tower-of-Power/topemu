@@ -32,7 +32,7 @@ impl Model {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 pub struct Registers {
     #[id(1)]
     pub a: u8,
@@ -57,6 +57,21 @@ pub struct Registers {
 }
 
 impl Registers {
+    pub const ZERO: Self = Self {
+        a: 0,
+        f: 0,
+        b: 0,
+        c: 0,
+        d: 0,
+        e: 0,
+        h: 0,
+        l: 0,
+        sp: 0,
+        pc: 0,
+    };
+
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) const fn reg(self, field: u8) -> u8 {
         match field {
             0 => self.b,
@@ -70,6 +85,8 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) fn set_reg(&mut self, field: u8, value: u8) {
         match field {
             0 => self.b = value,
@@ -83,6 +100,8 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) const fn pair(self, field: u8) -> u16 {
         match field {
             0 => u16::from_be_bytes([self.b, self.c]),
@@ -93,6 +112,8 @@ impl Registers {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     pub(crate) fn set_pair(&mut self, field: u8, value: u16) {
         let [high, low] = value.to_be_bytes();
         match field {
@@ -104,6 +125,7 @@ impl Registers {
         }
     }
 
+    #[inline]
     pub(crate) const fn stack_pair(self, field: u8) -> u16 {
         if field == 3 {
             u16::from_be_bytes([self.a, self.f])
@@ -112,6 +134,7 @@ impl Registers {
         }
     }
 
+    #[inline]
     pub(crate) fn set_stack_pair(&mut self, field: u8, value: u16) {
         if field == 3 {
             let [a, flags] = value.to_be_bytes();
@@ -197,6 +220,8 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     fn program(&self) -> &'static [Step] {
         match self.stage {
             Stage::Fetch if self.ime && self.irq != 0 => &DISPATCH[..1],
@@ -209,6 +234,8 @@ impl Snapshot {
         }
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     fn step(&self) -> Option<Step> {
         self.program().get(usize::from(self.row)).copied()
     }
@@ -232,6 +259,14 @@ impl Snapshot {
             Stage::Dispatch => (1..=4).contains(&self.row) && !self.ime && !self.ei_armed,
         }
     }
+}
+
+/// Handle for an interior fast M-cycle avoiding `Receipt` writes and redundant table lookups.
+#[derive(Clone, Copy)]
+pub struct FastCycle {
+    pub proposal: Proposal,
+    step: Step,
+    program_len: u8,
 }
 
 /// Cycle-resumable SM83. The board owns edge scheduling and memory side
@@ -274,31 +309,39 @@ impl Sm83 {
         Ok(())
     }
 
+    #[inline]
     #[must_use]
     pub const fn registers(&self) -> Registers {
         self.state.registers
     }
 
+    #[inline]
     #[must_use]
     pub const fn ime(&self) -> bool {
         self.state.ime
     }
 
+    #[inline]
     #[must_use]
     pub const fn ei_armed(&self) -> bool {
         self.state.ei_armed
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     #[must_use]
     pub const fn ir(&self) -> u8 {
         self.state.ir
     }
 
+    #[inline]
     #[must_use]
     pub const fn instruction_boundary(&self) -> bool {
         matches!(self.state.stage, Stage::Fetch) && self.state.receipt.is_none()
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     #[must_use]
     pub const fn dormant(&self) -> Option<Dormant> {
         match self.state.stage {
@@ -341,6 +384,7 @@ impl Sm83 {
         }
     }
 
+    #[inline]
     #[must_use]
     pub fn proposal(&self) -> Option<Proposal> {
         let step = self.state.step()?;
@@ -348,6 +392,7 @@ impl Sm83 {
     }
 
     /// Retained timing and whether the memory strobe has been recorded.
+    #[inline]
     #[must_use]
     pub fn granted(&self) -> Option<(Timing, bool)> {
         self.state
@@ -359,6 +404,7 @@ impl Sm83 {
     ///
     /// # Errors
     /// Refuses a stale sequence, dormant CPU, invalid timing or duplicate grant.
+    #[inline]
     pub fn grant(&mut self, seq: u32, timing: Timing) -> Result<(), CycleError> {
         let proposal = self.checked_proposal(seq)?;
         if self.state.receipt.is_some() {
@@ -379,8 +425,14 @@ impl Sm83 {
     ///
     /// # Errors
     /// Refuses a stale sequence, absent grant, wrong edge or duplicate strobe.
+    #[inline]
     pub fn effect(&mut self, seq: u32, edge: u64, value: Effect) -> Result<(), CycleError> {
-        self.checked_proposal(seq)?;
+        if self.state.step().is_none() {
+            return Err(CycleError::NoProposal);
+        }
+        if self.state.seq != seq {
+            return Err(CycleError::Sequence);
+        }
         let receipt = self.state.receipt.as_mut().ok_or(CycleError::NoGrant)?;
         if receipt.timing.effect != Some(edge) {
             return Err(CycleError::Timing);
@@ -397,6 +449,7 @@ impl Sm83 {
     /// # Errors
     /// Refuses a stale sequence, an absent grant, a wrong edge, or retirement
     /// before the strobe. The refusal preserves state.
+    #[inline]
     pub fn complete(
         &mut self,
         seq: u32,
@@ -404,7 +457,9 @@ impl Sm83 {
         inputs: Inputs,
     ) -> Result<Completion, CycleError> {
         let step = self.state.step().ok_or(CycleError::NoProposal)?;
-        self.checked_proposal(seq)?;
+        if self.state.seq != seq {
+            return Err(CycleError::Sequence);
+        }
         let receipt = self.state.receipt.ok_or(CycleError::NoGrant)?;
         if receipt.timing.end != edge {
             return Err(CycleError::Timing);
@@ -413,9 +468,144 @@ impl Sm83 {
             return Err(CycleError::EffectPending);
         }
 
-        let (flow, output) = self
-            .state
-            .commit(step, receipt.effect.unwrap_or_default(), inputs);
+        Ok(self.retire(step, receipt.effect.unwrap_or_default(), inputs))
+    }
+
+    /// Trusted-board fast grant that computes and installs the current proposal once.
+    #[inline]
+    pub fn grant_fast(&mut self, start: u64, t_ticks: u64) -> Option<Proposal> {
+        debug_assert!(self.state.receipt.is_none());
+        let step = self.state.step()?;
+        let proposal = self.state.propose(step, self.state.seq);
+        let effect =
+            (proposal.kind != crate::Kind::Internal).then_some(start.saturating_add(t_ticks * 3));
+        self.state.receipt = Some(Receipt {
+            timing: Timing {
+                start,
+                effect,
+                end: start.saturating_add(t_ticks * 4),
+            },
+            effect: None,
+        });
+        Some(proposal)
+    }
+
+    /// Trusted-board fast effect latch for the currently granted non-internal M-cycle.
+    #[inline]
+    pub fn record_effect_fast(&mut self, value: Effect) {
+        debug_assert!(
+            self.state
+                .receipt
+                .as_ref()
+                .is_some_and(|r| r.timing.effect.is_some() && r.effect.is_none())
+        );
+        if let Some(receipt) = self.state.receipt.as_mut() {
+            receipt.effect = Some(value);
+        }
+    }
+
+    /// Trusted-board fast retirement for the currently granted M-cycle.
+    ///
+    /// # Panics
+    /// Panics if no cycle receipt is installed.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    pub fn complete_fast(&mut self, inputs: Inputs) -> Completion {
+        debug_assert!(self.state.receipt.is_some());
+        let receipt = self.state.receipt.expect("fast complete receipt");
+        let step = self.state.step().expect("fast complete step");
+        self.retire(step, receipt.effect.unwrap_or_default(), inputs)
+    }
+
+    /// Begin an interior fast M-cycle without touching `self.state.receipt`.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    #[must_use]
+    pub fn begin_fast(&self) -> Option<FastCycle> {
+        debug_assert!(self.state.receipt.is_none());
+        if matches!(self.state.stage, Stage::Fetch) && !(self.state.ime && self.state.irq != 0) {
+            return Some(FastCycle {
+                proposal: Proposal {
+                    seq: self.state.seq,
+                    kind: crate::Kind::Fetch,
+                    addr: self.state.registers.pc,
+                    idu: if self.state.halt_skip {
+                        crate::Idu::None
+                    } else {
+                        crate::Idu::Inc
+                    },
+                    data: 0,
+                    role: crate::Role::Opcode,
+                    driven: false,
+                    extra_oam: None,
+                    suppress_oam: false,
+                },
+                step: Step::Fetch,
+                program_len: 1,
+            });
+        }
+        let program = self.state.program();
+        let step = *program.get(usize::from(self.state.row))?;
+        let proposal = self.state.propose(step, self.state.seq);
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "microprogram tables have at most 5 rows"
+        )]
+        Some(FastCycle {
+            proposal,
+            step,
+            program_len: program.len() as u8,
+        })
+    }
+
+    /// Retire an interior fast M-cycle using its cached `step` and `program_len`.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    pub fn retire_fast(&mut self, cycle: FastCycle, effect: Effect, inputs: Inputs) -> Completion {
+        debug_assert!(self.state.receipt.is_none());
+        let (flow, output) = if matches!(cycle.step, Step::Fetch) {
+            (self.state.fetch(effect.data), Completion::None)
+        } else {
+            self.state.commit(cycle.step, effect, inputs)
+        };
+        self.state.seq = self.state.seq.wrapping_add(1);
+        if !matches!(cycle.step, Step::Halt) {
+            self.state.irq = inputs.pending();
+        }
+        match flow {
+            Flow::Continue if self.state.row + 1 < cycle.program_len => {
+                debug_assert_eq!(usize::from(cycle.program_len), self.state.program().len());
+                self.state.row += 1;
+            }
+            Flow::Continue | Flow::End => self.select(Stage::Fetch, 0),
+            Flow::Base => self.select(Stage::Base, 0),
+            Flow::Cb => self.select(Stage::Cb, 0),
+            Flow::Dispatch => self.select(Stage::Dispatch, 1),
+            Flow::Dormant(stage) => self.select(stage, 0),
+        }
+        output
+    }
+
+    /// Install the completed-strobe receipt when exiting the fast loop at a cut.
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    pub fn park_fast(&mut self, cycle: FastCycle, start: u64, t_ticks: u64, effect: Effect) {
+        debug_assert!(self.state.receipt.is_none());
+        let non_internal = cycle.proposal.kind != crate::Kind::Internal;
+        self.state.receipt = Some(Receipt {
+            timing: Timing {
+                start,
+                effect: non_internal.then_some(start.saturating_add(t_ticks * 3)),
+                end: start.saturating_add(t_ticks * 4),
+            },
+            effect: non_internal.then_some(effect),
+        });
+    }
+
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
+    fn retire(&mut self, step: Step, effect: Effect, inputs: Inputs) -> Completion {
+        let (flow, output) = self.state.commit(step, effect, inputs);
         self.state.receipt = None;
         self.state.seq = self.state.seq.wrapping_add(1);
         // HALT uses the pending level latched by its opcode fetch.
@@ -424,7 +614,7 @@ impl Sm83 {
         }
         match flow {
             Flow::Continue if usize::from(self.state.row) + 1 < self.state.program().len() => {
-                self.state.row += 1
+                self.state.row += 1;
             }
             Flow::Continue | Flow::End => self.select(Stage::Fetch, 0),
             Flow::Base => self.select(Stage::Base, 0),
@@ -432,14 +622,17 @@ impl Sm83 {
             Flow::Dispatch => self.select(Stage::Dispatch, 1),
             Flow::Dormant(stage) => self.select(stage, 0),
         }
-        Ok(output)
+        output
     }
 
+    #[allow(clippy::inline_always, reason = "measured hot-path SM83 cycle loop")]
+    #[inline(always)]
     fn select(&mut self, stage: Stage, row: u8) {
         self.state.stage = stage;
         self.state.row = row;
     }
 
+    #[inline]
     fn checked_proposal(&self, seq: u32) -> Result<Proposal, CycleError> {
         let proposal = self.proposal().ok_or(CycleError::NoProposal)?;
         if proposal.seq == seq {

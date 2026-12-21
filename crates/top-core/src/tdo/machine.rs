@@ -6,8 +6,7 @@ use core::num::NonZeroU64;
 use top_arm::armv3::{Arm60, Arm60Config, Arm60Inputs, Arm60State};
 use top_bus::{
     Access, Apply, AsyncIn, Bus, Class, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish,
-    Limit, Master, MasterId, Observer, ProbeEvent, Received, Rewind, SampleAt, Size, SourceId,
-    Timing,
+    Limit, Master, MasterId, Observer, ProbeEvent, Received, SampleAt, Size, SourceId, Timing,
     arbitration::{Deadline, DmaChannel, SharedBus},
     arm::{ArmCycleKind, ArmMeta},
     av::{AudioSink, FrameSink, PixelCode, Span},
@@ -19,11 +18,11 @@ use top_madam::{
     AUDIO_BURST_WORDS, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, CEL_BURST_MAX,
     CelCommitOutcome, CelEndRecord, CelFbRead, CelFetchRecord, CelFetchWord, CelPhase,
     CelPixelCommit, CelSnapshot, EO_CRC_BASE, MAX_CEL_FETCH_WORDS, MAX_VDL_ENTRY_WORDS, Madam,
-    SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET, SAM_VDL_CURR_OFFSET,
-    SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord, VdlRowCapture,
-    read_sam_row_pixel,
+    MatrixSnapshot, SAM_LINE_BYTES, SAM_PAGE_BYTES, SAM_PAGE_WORDS, SAM_SPORT_OFFSET,
+    SAM_VDL_CURR_OFFSET, SAM_VDL_PREV_OFFSET, SportOutcome, VdlDmaSnapshot, VdlFetchRecord,
+    VdlRowCapture, read_sam_row_pixel,
 };
-use top_state::{MachineIdentity, Slot, Synced};
+use top_state::{MachineIdentity, Slot as StateSlot, Synced};
 use top_time::{DomainId, TdoTimebase, Time};
 
 use super::{
@@ -36,12 +35,12 @@ use super::{
     xbus::{MeiDrive, TRAY_OP_CLOSE, TRAY_OP_CLOSE_EMPTY, TRAY_OP_OPEN, TdoDisc, XbusFabric},
 };
 use crate::{
-    RunOutcome, System,
+    Rewind, RunOutcome, System,
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-9/tie-9";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 9;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-11/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 11;
 /// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
 const CLIO_INT0_SPR: u32 = 1 << 9;
 crate::exec::register_masters!(Slot {
@@ -300,6 +299,7 @@ impl TdoMachine {
             self.bus.timebase,
         ));
         next.include(self.next_dspp_wakeup());
+        next.include(self.bus.madam.next_matrix_edge());
         let serial = self.bus.pbus.next_edge();
         next.include(serial);
         for channel in CHANNELS {
@@ -1250,8 +1250,10 @@ impl TdoMachine {
             DebugSignals::emit_changes(&mut debug_signals, &self.bus, run, at);
         }
 
-        // Step 4: commit granted MADAM DMA (PBUS ch 8, CLIO audio, and CEL engine),
-        // arbitrate free RAM slots, and step XBUS DMA beats ahead of ARM60.
+        // Step 4: advance MADAM matrix engine edges, commit granted MADAM DMA
+        // (PBUS ch 8, CLIO audio, and CEL engine), arbitrate free RAM slots,
+        // and step XBUS DMA beats ahead of ARM60.
+        let _ = self.bus.madam.advance_matrix(at);
         self.service_dma(run, at);
         self.step_xbus_dma(run, at, XBUS_DMA_MASTER_ID);
         if X::OBSERVED && X::Obs::TDO_SYSTEM {
@@ -2048,6 +2050,7 @@ impl System<Tdo> {
         disc: Option<TdoDisc>,
         instance: NonZeroU64,
     ) -> Result<Self, TdoBootError> {
+        config.validate(firmware.class())?;
         let parameters = TdoParameters::new(config, &firmware, disc.as_ref());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
@@ -2242,7 +2245,7 @@ impl System<Tdo> {
         &mut self,
         exec: &mut X,
         target: Time,
-        recovery: &mut Slot<TdoMachine>,
+        recovery: &mut StateSlot<TdoMachine>,
         sink: &mut impl AudioSink,
     ) -> RunOutcome<<X::Obs as Observer>::Reason>
     where
@@ -2272,6 +2275,20 @@ impl System<Tdo> {
     #[must_use]
     pub fn tdo_vram(&self) -> &[u8] {
         self.machine.sys.bus.vram.bytes()
+    }
+
+    /// Write to canonical physical DRAM or VRAM at the current cut.
+    ///
+    /// Returns false if the write does not fit in one RAM window. This uses
+    /// the memory write barrier and leaves guest bus state and the ROM overlay alone.
+    #[must_use]
+    pub fn tdo_write_host_ram(&mut self, address: u32, bytes: &[u8]) -> bool {
+        let bus = &mut self.machine.sys.bus;
+        match address {
+            0..=0x001F_FFFF => bus.dram.write(address as usize, bytes),
+            0x0020_0000..=0x002F_FFFF => bus.vram.write((address - 0x0020_0000) as usize, bytes),
+            _ => false,
+        }
     }
 
     /// Passive read-only view of 32 KiB NVRAM.
@@ -2357,6 +2374,18 @@ impl System<Tdo> {
     #[must_use]
     pub const fn tdo_peek_plut(&self) -> &[u16; 32] {
         self.machine.sys.bus.madam.plut()
+    }
+
+    /// Passive read-only view of MADAM's matrix engine state.
+    #[must_use]
+    pub const fn tdo_peek_matrix_state(&self) -> MatrixSnapshot {
+        self.machine.sys.bus.madam.peek_matrix_state()
+    }
+
+    /// Reports whether MADAM's matrix engine currently has an operation in flight.
+    #[must_use]
+    pub const fn tdo_matrix_busy(&self) -> bool {
+        self.machine.sys.bus.madam.matrix_busy()
     }
 }
 

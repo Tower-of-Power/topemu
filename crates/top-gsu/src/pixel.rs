@@ -8,7 +8,7 @@ const fn plane_offset(plane: u8) -> u32 {
 
 impl GsuScalars {
     pub(super) fn load_color(&mut self, data: u8) {
-        self.color = match self.por & 12 {
+        self.color = match self.por & 0x0c {
             4 | 12 => (self.color & 0xf0) | (data >> 4),
             8 => (self.color & 0xf0) | (data & 15),
             _ => data,

@@ -362,7 +362,7 @@ fn cgb_bank_aware_vram_and_wram_disassembly() {
     );
     assert_eq!(
         session
-            .evaluate_gb_expression("SVBK & 7 == 3 && VBK & 1 == 1")
+            .evaluate_gb_expression("(SVBK & 7) == 3 && (VBK & 1) == 1")
             .unwrap(),
         1
     );

@@ -106,6 +106,43 @@
 //!   - Raw RAM (`Kind::Ram`, key `ram`): `ADDRESS:VALUE` (or `=`) with up to
 //!     six hex digits and a byte or little-endian 16-bit word on the same
 //!     declared writable subset.
+//! * Nintendo Entertainment System / Famicom (NES):
+//!   - Game Genie (`Kind::GameGenie`, key `game-genie`): six or eight letters
+//!     over the substitution alphabet `APZLGITYEOXUKSVN` (4 bits per letter,
+//!     case-insensitive, ignoring `-` and whitespace). Both lengths decode a
+//!     15-bit cartridge ROM offset with bit 15 fixed high (`$8000..=$FFFF`) and
+//!     an 8-bit replacement byte into `Patch::RomByte`; eight-letter codes also
+//!     decode an 8-bit compare byte matched against the bank-selected byte the
+//!     cartridge drives on a CPU read. Bit 3 of the third letter is the
+//!     hardware length/compare flag (`0` for 6-letter, `1` for 8-letter) and is
+//!     ignored on decode so published 6-letter codes with bit 3 set (such as
+//!     `GOSSIP`) decode cleanly.
+//!   - Pro Action Replay (`Kind::Par`, key `par`): eight hex digits `00AAAAVV`
+//!     (ignoring `-` and whitespace), with a zero high byte, a 16-bit CPU
+//!     address `AAAA`, and an 8-bit byte `VV` written once per field before the
+//!     guest runs. Non-zero high bytes fail [`validate`] rather than aliasing
+//!     silently into the 16-bit map.
+//!   - Raw RAM (`Kind::Ram`, key `ram`): `ADDRESS:VALUE` (or `=`) with one to
+//!     four hex address digits and a byte or little-endian 16-bit word.
+//!   - NES RAM mirror and aperture policy: canonical internal 2 KiB WRAM
+//!     (`$0000..=$07FF`) and its hardware mirrors (`$0800..=$1FFF`, normalized
+//!     via `address & 0x07FF`) are writable, provided a 16-bit word does not
+//!     cross a 2 KiB mirror boundary (`$07FF`, `$0FFF`, `$17FF`, `$1FFF`).
+//!     Cartridge PRG-RAM (`$6000..=$7FFF`) passes generic [`validate`] and is
+//!     further gated by the mounted board's actual PRG-RAM presence and
+//!     aperture (for example `$7000..=$7FFF` on MMC6, or refused on boards
+//!     without PRG-RAM or with banked/switchable PRG-RAM such as SOROM, SXROM,
+//!     and FME-7). PPU/APU/controller registers (`$2000..=$5FFF`) and cartridge
+//!     ROM (`$8000..=$FFFF`) are refused for PAR and RAM codes.
+//!   - `Patch::RomWord` parity with SNES: NES Game Genie is byte-wide, so
+//!     `Patch::RomWord` is unreachable via [`decode`] and refused by
+//!     [`validate`]; if constructed directly inside a [`Patches`] set,
+//!     [`Patches::is_empty`] still counts it as non-empty so sessions taint the
+//!     integrity gate identically to SNES.
+//! * 3DO Interactive Multiplayer: raw RAM only, with up to eight hex
+//!   address digits and a byte or aligned big-endian 16-bit halfword.
+//!   The entire write must fit in canonical DRAM (`$00000000..=$001FFFFF`)
+//!   or VRAM (`$00200000..=$002FFFFF`).
 //! * Mega Drive PAR and raw codes on any system: `ADDRESS:VALUE` in hex
 //!   (an `=` separator is also accepted). A two-digit value writes one
 //!   RAM byte; a four-digit value writes one RAM word (big-endian on the
@@ -192,6 +229,12 @@
 //!   through `neogeo_debug_write_memory`, canonical `$100000..=$10FFFF`,
 //!   no Game Genie/PAR/ROM code forms, refused under any integrity claim)
 //!   (high: this project's own specs).
+//! * Galoob NES Game Genie patent (US 5,112,051) and NESdev wiki "Game Genie":
+//!   the 16-letter alphabet `APZLGITYEOXUKSVN`, 6- and 8-letter bit
+//!   permutations, `/ROMSEL` (`$8000..=$FFFF`) bus interception, and worked
+//!   examples `SXIOPO` (`$91D9` = `$AD`) and `SLXPLOVS` (`$9123` = `$BD`,
+//!   compare `$DE`) (high: primary patent and NESdev consensus, verified
+//!   bit-for-bit).
 //! * Tower-of-Power/games, `cheats/README.md` and
 //!   `schema/cheats-v1.schema.json`: the index code kinds
 //!   (`game-genie`, `par`, `ram`) and the `ADDRESS:VALUE` raw example
@@ -240,6 +283,53 @@ pub enum System {
     /// low-bank mirrors `$00..=$3F/$80..=$BF:$0000..=$1FFF`), plus cartridge
     /// SRAM when the resolved board has it. Words are little-endian.
     Snes,
+    /// Nintendo Entertainment System / Famicom. Game Genie 6- and 8-letter
+    /// codes (`APZLGITYEOXUKSVN`) intercept cartridge ROM reads on
+    /// `$8000..=$FFFF` after board bank selection, with an optional compare
+    /// byte. PAR (`00AAAAVV`) and raw RAM (`ADDRESS:VALUE`) codes write once
+    /// per field to canonical WRAM (`$0000..=$07FF` and mirrors
+    /// `$0800..=$1FFF`) or cartridge PRG-RAM (`$6000..=$7FFF` when present).
+    /// Words are little-endian.
+    Nes,
+    /// 3DO Interactive Multiplayer. Raw byte and big-endian halfword RAM cheats.
+    Tdo,
+}
+
+impl System {
+    /// The games-index system key for this console family.
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::MegaDrive => "md",
+            Self::MasterSystem => "sms",
+            Self::Lynx => "lynx",
+            Self::Atari2600 => "a2600",
+            Self::NeoGeo => "neogeo",
+            Self::NeoGeoPocket => "ngp",
+            Self::GameBoy => "gb",
+            Self::Snes => "snes",
+            Self::Nes => "nes",
+            Self::Tdo => "tdo",
+        }
+    }
+
+    /// Parse a games-index system key.
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "md" => Some(Self::MegaDrive),
+            "sms" => Some(Self::MasterSystem),
+            "lynx" => Some(Self::Lynx),
+            "a2600" => Some(Self::Atari2600),
+            "neogeo" => Some(Self::NeoGeo),
+            "ngp" => Some(Self::NeoGeoPocket),
+            "gb" => Some(Self::GameBoy),
+            "snes" => Some(Self::Snes),
+            "nes" => Some(Self::Nes),
+            "tdo" => Some(Self::Tdo),
+            _ => None,
+        }
+    }
 }
 
 /// A code kind, named as the games index names it.
@@ -371,6 +461,9 @@ const MD_BIT_NAMES: &[u8; 40] = b"ijklmnopIJKLMNOPABCDEFGHdefghabcQRSTUVWX";
 /// Nibble substitution table of SNES Game Genie codes (`0..=F`).
 const SNES_GG_ALPHABET: &[u8; 16] = b"DF4709156BC8A23E";
 
+/// Nibble substitution table of NES Game Genie codes (`0..=F`).
+const NES_GG_ALPHABET: &[u8; 16] = b"APZLGITYEOXUKSVN";
+
 /// Decode one code for `system` written in the `kind` format.
 ///
 /// # Errors
@@ -388,7 +481,7 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx,
+            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx | System::Tdo,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -397,11 +490,55 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         (System::GameBoy, Kind::Par) => decode_gb_game_shark(code),
         (System::MasterSystem, Kind::Par) => decode_sms_par(code),
         (System::Snes, Kind::GameGenie) => decode_snes_game_genie(code),
-        (System::Snes, Kind::Par) => decode_snes_par(code),
+        (System::Nes, Kind::GameGenie) => decode_nes_game_genie(code),
+        (System::Snes | System::Nes, Kind::Par) => decode_24bit_par(code),
         // Mega Drive PAR codes are published in the raw
         // address:value form, so both kinds share the raw decoder.
         (System::MegaDrive, Kind::Par) | (_, Kind::Ram) => decode_raw(system, code),
     }
+}
+
+/// Whether `address` is a NES internal 2 KiB WRAM address (`$0000..=$07FF` or
+/// one of its hardware mirrors `$0800..=$1FFF`).
+#[must_use]
+pub const fn nes_is_wram(address: u32) -> bool {
+    address <= 0x1FFF
+}
+
+/// Normalize a NES WRAM address (`$0000..=$1FFF`) to its canonical 2 KiB
+/// offset (`$0000..=$07FF`). Returns `None` outside `$0000..=$1FFF`.
+#[must_use]
+pub const fn nes_canonical_wram(address: u32) -> Option<u32> {
+    if address <= 0x1FFF {
+        Some(address & 0x07FF)
+    } else {
+        None
+    }
+}
+
+/// Whether `address` falls in the NES cartridge PRG-RAM aperture
+/// (`$6000..=$7FFF`). Board-specific validation in the session further checks
+/// whether the mounted cartridge actually maps PRG-RAM at `address`.
+#[must_use]
+pub const fn nes_is_candidate_prg_ram(address: u32) -> bool {
+    matches!(address, 0x6000..=0x7FFF)
+}
+
+/// Whether `address` lies in the NES cartridge ROM window (`/ROMSEL`,
+/// `$8000..=$FFFF`).
+#[must_use]
+pub const fn nes_is_rom(address: u32) -> bool {
+    matches!(address, 0x8000..=0xFFFF)
+}
+
+const fn nes_same_ram_window(address: u32, last: u32) -> bool {
+    if address > last || last > 0xFFFF {
+        return false;
+    }
+    if address <= 0x1FFF && last <= 0x1FFF {
+        return (address & !0x07FF) == (last & !0x07FF);
+    }
+    matches!(address, 0x6000..=0x7FFF) && matches!(last, 0x6000..=0x7FFF)
 }
 
 /// Whether `address` is a 24-bit SNES WRAM address (`$7E:0000..=$7F:FFFF` or
@@ -492,6 +629,11 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                     || (0x7000..=last).contains(&address) && last <= 0x7FFF
             }
             System::Snes => snes_same_ram_window(address, last),
+            System::Nes => nes_same_ram_window(address, last),
+            System::Tdo => {
+                address <= last && last <= 0x001F_FFFF
+                    || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
+            }
         }
     };
     match (system, patch) {
@@ -522,6 +664,12 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             Ok(())
         }
+        (System::Nes, Patch::RomByte { address, .. }) => {
+            if !nes_is_rom(address) {
+                return Err(DecodeError::OutOfRange("the NES cartridge ROM window"));
+            }
+            Ok(())
+        }
         (System::Atari2600, Patch::RomByte { address, .. }) => {
             if address >= ATARI_MAX_IMAGE {
                 return Err(DecodeError::OutOfRange("the cartridge image"));
@@ -547,6 +695,9 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
         }
         (_, Patch::RamWord { address, .. }) => {
+            if system == System::Tdo && address % 2 != 0 {
+                return Err(DecodeError::OddAddress);
+            }
             // Both bytes must land in one RAM region: a word at a
             // region's last byte would otherwise half-apply.
             let last = address
@@ -809,7 +960,114 @@ pub fn snes_encode_game_genie(address: u32, value: u8) -> Option<[u8; 9]> {
     ])
 }
 
-fn decode_snes_par(code: &str) -> Result<Patch, DecodeError> {
+fn decode_nes_game_genie(code: &str) -> Result<Patch, DecodeError> {
+    let mut nibbles = [0u8; 8];
+    let mut count = 0usize;
+    for c in code.chars() {
+        if c == '-' || c.is_whitespace() {
+            continue;
+        }
+        let upper = c.to_ascii_uppercase();
+        let Some(pos) = NES_GG_ALPHABET
+            .iter()
+            .position(|&symbol| char::from(symbol) == upper)
+        else {
+            return Err(DecodeError::BadCharacter(c));
+        };
+        if count >= 8 {
+            return Err(DecodeError::WrongLength);
+        }
+        nibbles[count] = u8::try_from(pos).unwrap_or(0);
+        count += 1;
+    }
+    if count != 6 && count != 8 {
+        return Err(DecodeError::WrongLength);
+    }
+    let address = 0x8000
+        | (u32::from(nibbles[3] & 7) << 12)
+        | (u32::from(nibbles[4] & 8) << 8)
+        | (u32::from(nibbles[5] & 7) << 8)
+        | (u32::from(nibbles[1] & 8) << 4)
+        | (u32::from(nibbles[2] & 7) << 4)
+        | u32::from(nibbles[3] & 8)
+        | u32::from(nibbles[4] & 7);
+    let (value, compare) = if count == 6 {
+        let value =
+            ((nibbles[0] & 8) << 4) | ((nibbles[1] & 7) << 4) | (nibbles[5] & 8) | (nibbles[0] & 7);
+        (value, None)
+    } else {
+        let value =
+            ((nibbles[0] & 8) << 4) | ((nibbles[1] & 7) << 4) | (nibbles[7] & 8) | (nibbles[0] & 7);
+        let compare =
+            ((nibbles[6] & 8) << 4) | ((nibbles[7] & 7) << 4) | (nibbles[5] & 8) | (nibbles[6] & 7);
+        (value, Some(compare))
+    };
+    Ok(Patch::RomByte {
+        address,
+        value,
+        compare,
+    })
+}
+
+/// Encode a NES cartridge ROM address (`$8000..=$FFFF`) and replacement byte
+/// into a 6-letter NES Game Genie code (`APZLGITYEOXUKSVN`). Returns `None` if
+/// `address` lies outside `$8000..=$FFFF`.
+#[must_use]
+pub fn nes_encode_game_genie_6(address: u32, value: u8) -> Option<[u8; 6]> {
+    if !nes_is_rom(address) {
+        return None;
+    }
+    let [lo, hi, _, _] = address.to_le_bytes();
+    let nibbles = [
+        usize::from(((value >> 4) & 8) | (value & 7)),
+        usize::from(((lo >> 4) & 8) | ((value >> 4) & 7)),
+        usize::from((lo >> 4) & 7),
+        usize::from((lo & 8) | ((hi >> 4) & 7)),
+        usize::from((hi & 8) | (lo & 7)),
+        usize::from((value & 8) | (hi & 7)),
+    ];
+    Some([
+        NES_GG_ALPHABET[nibbles[0]],
+        NES_GG_ALPHABET[nibbles[1]],
+        NES_GG_ALPHABET[nibbles[2]],
+        NES_GG_ALPHABET[nibbles[3]],
+        NES_GG_ALPHABET[nibbles[4]],
+        NES_GG_ALPHABET[nibbles[5]],
+    ])
+}
+
+/// Encode a NES cartridge ROM address (`$8000..=$FFFF`), replacement byte, and
+/// compare byte into an 8-letter NES Game Genie code (`APZLGITYEOXUKSVN`).
+/// Returns `None` if `address` lies outside `$8000..=$FFFF`.
+#[must_use]
+pub fn nes_encode_game_genie_8(address: u32, value: u8, compare: u8) -> Option<[u8; 8]> {
+    if !nes_is_rom(address) {
+        return None;
+    }
+    let [lo, hi, _, _] = address.to_le_bytes();
+    let nibbles = [
+        usize::from(((value >> 4) & 8) | (value & 7)),
+        usize::from(((lo >> 4) & 8) | ((value >> 4) & 7)),
+        usize::from(8 | ((lo >> 4) & 7)),
+        usize::from((lo & 8) | ((hi >> 4) & 7)),
+        usize::from((hi & 8) | (lo & 7)),
+        usize::from((compare & 8) | (hi & 7)),
+        usize::from(((compare >> 4) & 8) | (compare & 7)),
+        usize::from((value & 8) | ((compare >> 4) & 7)),
+    ];
+    Some([
+        NES_GG_ALPHABET[nibbles[0]],
+        NES_GG_ALPHABET[nibbles[1]],
+        NES_GG_ALPHABET[nibbles[2]],
+        NES_GG_ALPHABET[nibbles[3]],
+        NES_GG_ALPHABET[nibbles[4]],
+        NES_GG_ALPHABET[nibbles[5]],
+        NES_GG_ALPHABET[nibbles[6]],
+        NES_GG_ALPHABET[nibbles[7]],
+    ])
+}
+
+fn decode_24bit_par(code: &str) -> Result<Patch, DecodeError> {
     let mut digits = [0u8; 8];
     let mut count = 0usize;
     for c in code.chars() {
@@ -922,7 +1180,10 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
             !address_text.is_empty() && address_text.len() <= 6
         }
         System::MasterSystem | System::GameBoy => address_text.len() == 4,
-        System::Atari2600 | System::Lynx => !address_text.is_empty() && address_text.len() <= 4,
+        System::Atari2600 | System::Lynx | System::Nes => {
+            !address_text.is_empty() && address_text.len() <= 4
+        }
+        System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
     };
     if !address_ok {
         return Err(
@@ -1074,7 +1335,6 @@ impl Patches {
 
     /// Iterate over the physical ROM locations of a set validated for Lynx.
     /// Each item carries bank, page, in-page offset and byte, in code order.
-    #[must_use]
     pub fn lynx_rom_writes(&self) -> impl Iterator<Item = (u8, u8, u16, u8)> + '_ {
         self.rom_bytes.iter().map(|&(address, value, _)| {
             let bank = u8::try_from((address >> 19) & 3).unwrap_or(0);
@@ -1121,13 +1381,14 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
             Patch::RamByte { address, value } => memory.write_byte(address, value),
             Patch::RamWord { address, value } => {
                 let bytes = match system {
-                    System::MegaDrive | System::NeoGeo => value.to_be_bytes(),
+                    System::MegaDrive | System::NeoGeo | System::Tdo => value.to_be_bytes(),
                     System::Lynx
                     | System::MasterSystem
                     | System::Atari2600
                     | System::NeoGeoPocket
                     | System::GameBoy
-                    | System::Snes => value.to_le_bytes(),
+                    | System::Snes
+                    | System::Nes => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }

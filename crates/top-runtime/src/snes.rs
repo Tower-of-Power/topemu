@@ -9,10 +9,18 @@ use top_content::snes::{
     resolve_snes_file,
 };
 pub use top_core::snes::{
-    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, board::PowerOnPolicy,
+    Board, BootMode, IplRequest, RtcBootPolicy, RtcChipKind, SGB1_BIOS_V10, SGB1_BIOS_V11,
+    SGB1_BIOS_V12, SGB2_BIOS_V10, SgbBiosInput, SgbBiosSpec, SgbModel, XBAND_JP, XBAND_US_V101,
+    XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec, board::PowerOnPolicy,
+    identify_snes_xband_sha256,
 };
-use top_core::snes::{RtcPersistRecord, cart::Mapper};
-use top_session::{SnesBoot, SnesBootError, SnesSession};
+use top_core::{
+    gb::BootSource,
+    snes::{RtcPersistRecord, cart::Mapper},
+};
+use top_session::{
+    SnesBoot, SnesBootError, SnesPeripheral, SnesSession, SnesSgbBoot, SnesXbandBoot,
+};
 
 /// Parameters for launching a resolved SNES cartridge into a [`SnesSession`].
 #[derive(Clone, Debug)]
@@ -22,7 +30,7 @@ pub struct SnesLaunch<'a> {
     pub instance: NonZeroU64,
     pub ipl: IplRequest<'a>,
     pub mode: BootMode,
-    pub multitap_port2: bool,
+    pub peripherals: [SnesPeripheral; 2],
     pub initial_sram: Option<&'a [u8]>,
     pub machine_altering_options: Vec<String>,
 }
@@ -35,7 +43,7 @@ impl Default for SnesLaunch<'_> {
             instance: NonZeroU64::MIN,
             ipl: IplRequest::OpenIpl,
             mode: BootMode::Play,
-            multitap_port2: false,
+            peripherals: [SnesPeripheral::Pad; 2],
             initial_sram: None,
             machine_altering_options: Vec::new(),
         }
@@ -82,6 +90,7 @@ pub fn resolve_snes_for_loader(
 /// # Errors
 /// Reports I/O, D8 content resolution, IPL verification, or boot failures
 /// without mutating durable saves.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_from_path(
     path: &Path,
     options: &SnesLoadOptions,
@@ -97,6 +106,7 @@ pub fn build_snes_session_from_path(
 ///
 /// # Errors
 /// Reports D8 content resolution, IPL verification, or boot failures.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_from_bytes(
     bytes: &[u8],
     options: &SnesLoadOptions,
@@ -111,6 +121,7 @@ pub fn build_snes_session_from_bytes(
 ///
 /// # Errors
 /// Reports IPL verification, cartridge extent, or initial SRAM errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
@@ -122,6 +133,7 @@ pub fn build_snes_session(
 ///
 /// # Errors
 /// Reports boot and seed validation errors.
+#[allow(clippy::result_large_err)]
 pub fn build_snes_session_with_rtc(
     resolved: &SnesResolvedContent,
     launch: &SnesLaunch<'_>,
@@ -139,10 +151,168 @@ pub fn build_snes_session_with_rtc(
             instance: launch.instance,
             ipl: launch.ipl,
             mode: launch.mode,
-            multitap_port2: launch.multitap_port2,
+            peripherals: launch.peripherals,
             machine_altering_options: launch.machine_altering_options.clone(),
         },
         rtc,
+    )
+}
+
+/// Parameters for launching an SNES XBAND + game pass-through session.
+#[derive(Clone, Debug)]
+pub struct SnesXbandLaunch<'a> {
+    pub base: SnesLaunch<'a>,
+    /// Enable HACK-0022 disconnected Rockwell modem status (default `true`).
+    pub offline_modem: bool,
+    /// Optional 64 KiB persisted XBAND SRAM image.
+    pub initial_xband_sram: Option<&'a [u8]>,
+    /// Attach the Port 2 XBAND serial keyboard at cold boot.
+    pub xband_keyboard_port2: bool,
+}
+
+impl Default for SnesXbandLaunch<'_> {
+    fn default() -> Self {
+        Self {
+            base: SnesLaunch::default(),
+            offline_modem: true,
+            initial_xband_sram: None,
+            xband_keyboard_port2: false,
+        }
+    }
+}
+
+/// Build an SNES XBAND + game [`SnesSession`] from normalized stock XBAND
+/// firmware bytes and a D8-resolved pass-through game.
+///
+/// # Errors
+/// Reports XBAND firmware verification, incompatible game board/extent, IPL,
+/// or initial SRAM errors.
+#[allow(clippy::result_large_err)]
+pub fn build_snes_xband_session(
+    xband_rom: &[u8],
+    game: &SnesResolvedContent,
+    launch: &SnesXbandLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_xband(SnesXbandBoot {
+        board: launch.base.board,
+        xband_firmware: XbandFirmwareInput::StockBytes(xband_rom),
+        offline_modem: launch.offline_modem,
+        initial_xband_sram: launch.initial_xband_sram,
+        game_mapper: game.board.mapper,
+        game_rom: game.rom.clone(),
+        game_sram_len: game.board.sram.bytes(),
+        game_battery_backed: game.board.battery_bytes() != 0,
+        initial_game_sram: launch.base.initial_sram,
+        power: launch.base.power,
+        instance: launch.base.instance,
+        ipl: launch.base.ipl,
+        mode: launch.base.mode,
+        peripherals: launch.base.peripherals,
+        xband_keyboard_port2: launch.xband_keyboard_port2,
+        machine_altering_options: launch.base.machine_altering_options.clone(),
+    })
+}
+
+/// Build an SNES XBAND + game [`SnesSession`] verified against an explicit
+/// firmware specification (for synthetic fixtures or custom builds).
+///
+/// # Errors
+/// See [`build_snes_xband_session`].
+#[allow(clippy::result_large_err)]
+pub fn build_snes_xband_session_with_spec(
+    expected: &XbandFirmwareSpec,
+    stock: bool,
+    xband_rom: &[u8],
+    game: &SnesResolvedContent,
+    launch: &SnesXbandLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_xband_spec(
+        expected,
+        stock,
+        SnesXbandBoot {
+            board: launch.base.board,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: expected.role_id,
+                bytes: xband_rom,
+            },
+            offline_modem: launch.offline_modem,
+            initial_xband_sram: launch.initial_xband_sram,
+            game_mapper: game.board.mapper,
+            game_rom: game.rom.clone(),
+            game_sram_len: game.board.sram.bytes(),
+            game_battery_backed: game.board.battery_bytes() != 0,
+            initial_game_sram: launch.base.initial_sram,
+            power: launch.base.power,
+            instance: launch.base.instance,
+            ipl: launch.base.ipl,
+            mode: launch.base.mode,
+            peripherals: launch.base.peripherals,
+            xband_keyboard_port2: launch.xband_keyboard_port2,
+            machine_altering_options: launch.base.machine_altering_options.clone(),
+        },
+    )
+}
+
+/// Build a stock Super Game Boy / Super Game Boy 2 [`SnesSession`] from
+/// verified SNES BIOS and official GB boot ROM inputs.
+///
+/// # Errors
+/// Reports SNES SGB BIOS verification, GB boot/cartridge admission, IPL, or
+/// peripheral setup errors.
+#[allow(clippy::result_large_err)]
+pub fn build_snes_sgb_session(
+    bios: SgbBiosInput<'_>,
+    gb_boot: BootSource,
+    gb_rom: Box<[u8]>,
+    gb_save_ram: Option<&[u8]>,
+    launch: &SnesLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_sgb(SnesSgbBoot {
+        board: launch.board,
+        bios,
+        gb_boot,
+        gb_rom,
+        gb_save_ram,
+        power: launch.power,
+        instance: launch.instance,
+        ipl: launch.ipl,
+        mode: launch.mode,
+        peripherals: launch.peripherals,
+        machine_altering_options: launch.machine_altering_options.clone(),
+    })
+}
+
+/// Build an SGB [`SnesSession`] verified against an explicit SNES BIOS manifest
+/// specification (for synthetic fixtures without retail firmware).
+///
+/// # Errors
+/// See [`build_snes_sgb_session`].
+#[allow(clippy::result_large_err)]
+pub fn build_snes_sgb_session_with_spec(
+    expected: &SgbBiosSpec,
+    stock: bool,
+    bios: SgbBiosInput<'_>,
+    gb_boot: BootSource,
+    gb_rom: Box<[u8]>,
+    gb_save_ram: Option<&[u8]>,
+    launch: &SnesLaunch<'_>,
+) -> Result<SnesSession, SnesBootError> {
+    SnesSession::boot_with_sgb_spec(
+        expected,
+        stock,
+        SnesSgbBoot {
+            board: launch.board,
+            bios,
+            gb_boot,
+            gb_rom,
+            gb_save_ram,
+            power: launch.power,
+            instance: launch.instance,
+            ipl: launch.ipl,
+            mode: launch.mode,
+            peripherals: launch.peripherals,
+            machine_altering_options: launch.machine_altering_options.clone(),
+        },
     )
 }
 
@@ -295,5 +465,104 @@ mod tests {
         assert_eq!(session.ticks_per_second_ratio().numerator, 236_250_000);
         assert_eq!(session.ticks_per_second_ratio().denominator.get(), 11);
         assert!(session.rewind_session().is_some());
+    }
+
+    #[test]
+    fn snes_xband_runtime_persists_modem_and_game_saves_independently() {
+        use std::fs;
+        use top_core::snes::{
+            XBAND_SRAM_BYTES, snes_xband_digest_firmware, snes_xband_synthetic_rom,
+        };
+        use top_session::{SNES_MOUSE, SNES_XBAND_KEYBOARD};
+
+        // XBAND code: SEI; LDA #$42; STA $E0:0000; LDA #$08; STA $FB:FE00 (switch to game at $00:800D).
+        let xband_code = [
+            0x78, 0xA9, 0x42, 0x8F, 0x00, 0x00, 0xE0, 0xA9, 0x08, 0x8F, 0x00, 0xFE, 0xFB,
+        ];
+        let xband_rom =
+            snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &xband_code, 0x8000, 0x10);
+        let spec = snes_xband_digest_firmware(
+            "synth-runtime-xband",
+            XbandFirmwareProfile::UsaV101,
+            &xband_rom,
+        );
+
+        let mut game_raw = synthetic_lorom_with_sram();
+        // At $00:800D (offset 0x000D): LDA #$77; STA $70:0000; BRA -2.
+        game_raw[0x000D..0x0015].copy_from_slice(&[0xA9, 0x77, 0x8F, 0x00, 0x00, 0x70, 0x80, 0xFE]);
+        let resolved_game = resolve_snes_for_loader(
+            &game_raw,
+            &SnesLoadOptions::default(),
+            SnesLoaderKind::Desktop,
+        )
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let modem_save_path = dir.path().join("xband-modem.srm");
+        let game_save_path = dir.path().join("game.srm");
+        let mut init_modem = vec![0u8; XBAND_SRAM_BYTES];
+        init_modem[1] = 0xAB;
+        let mut init_game = vec![0u8; resolved_game.board.battery_bytes()];
+        init_game[1] = 0xCD;
+        fs::write(&modem_save_path, &init_modem).unwrap();
+        fs::write(&game_save_path, &init_game).unwrap();
+
+        let (runtime, _frames) = crate::Runtime::spawn_with_xband(
+            crate::MonotonicClock::default(),
+            modem_save_path.clone(),
+            Some(game_save_path.clone()),
+            crate::RuntimeOptions::default(),
+            move |modem_save, game_save| {
+                let launch = SnesXbandLaunch {
+                    base: SnesLaunch {
+                        peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Pad],
+                        initial_sram: game_save,
+                        ..SnesLaunch::default()
+                    },
+                    offline_modem: true,
+                    initial_xband_sram: modem_save,
+                    xband_keyboard_port2: true,
+                };
+                build_snes_xband_session_with_spec(
+                    &spec,
+                    false,
+                    &xband_rom,
+                    &resolved_game,
+                    &launch,
+                )
+                .map_err(|err| std::io::Error::other(format!("{err:?}")))
+            },
+        )
+        .unwrap();
+        runtime
+            .send(1, crate::Command::Step(top_host_api::StepUnit::Field))
+            .unwrap();
+        loop {
+            match runtime.events().recv().unwrap() {
+                crate::Event::Command { result, .. } => {
+                    result.unwrap();
+                }
+                crate::Event::Stopped(stop) => {
+                    assert!(stop.field_finalized);
+                    break;
+                }
+                event => assert!(!matches!(event, crate::Event::SaveFailed(_))),
+            }
+        }
+        assert_eq!(runtime.status().port_one_device, Some(SNES_MOUSE));
+        assert_eq!(runtime.status().port_two_device, Some(SNES_XBAND_KEYBOARD));
+
+        let commit = runtime.commit_save().unwrap();
+        commit.recv().unwrap().unwrap();
+        runtime.shutdown().unwrap();
+
+        let saved_modem = fs::read(&modem_save_path).unwrap();
+        let saved_game = fs::read(&game_save_path).unwrap();
+        assert_eq!(saved_modem.len(), XBAND_SRAM_BYTES);
+        assert_eq!(saved_modem[0], 0x42);
+        assert_eq!(saved_modem[1], 0xAB);
+        assert_eq!(saved_game.len(), 0x2000);
+        assert_eq!(saved_game[0], 0x77);
+        assert_eq!(saved_game[1], 0xCD);
     }
 }

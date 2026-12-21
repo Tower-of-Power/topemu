@@ -30,6 +30,8 @@ include!("sms_gg_tests.rs");
 
 #[path = "mld_tests.rs"]
 mod mld;
+#[path = "nes_tests.rs"]
+mod nes;
 #[path = "ngcd_tests.rs"]
 mod ngcd;
 #[path = "snes_tests.rs"]

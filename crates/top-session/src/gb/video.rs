@@ -192,10 +192,15 @@ impl Picture {
             standard: info.standard,
             aperture: info.aperture,
         });
-        self.codes.fill(GB_PIXEL_BLANK);
         if blanked {
+            self.codes.fill(GB_PIXEL_BLANK);
             return;
         }
+        let skip_prefill = opening_x == 0 && field.lines.len() == HEIGHT;
+        if !skip_prefill {
+            self.codes.fill(GB_PIXEL_BLANK);
+        }
+        let mut written = [false; HEIGHT];
         for (i, line) in field.lines.iter().enumerate() {
             let y = usize::from(line.raster);
             if y >= HEIGHT {
@@ -204,14 +209,32 @@ impl Picture {
             // The PPU supplies pixels in FIFO output order. Fetch stalls
             // change their timestamps without adding panel pixels.
             let mut x = if i == 0 { opening_x } else { 0 };
+            debug_assert!(!skip_prefill || x == 0);
             let first = line.first_span as usize;
             for span in &field.spans[first..first + line.span_count as usize] {
                 let first = span.first as usize;
-                for &code in &field.codes[first..first + usize::from(span.count)] {
-                    if x < WIDTH {
-                        self.codes[y * WIDTH + x] = code;
-                        x += 1;
+                let span_codes = &field.codes[first..first + usize::from(span.count)];
+                if x == 0 && span_codes.len() == WIDTH {
+                    self.codes[y * WIDTH..(y + 1) * WIDTH].copy_from_slice(span_codes);
+                    x = WIDTH;
+                } else {
+                    for &code in span_codes {
+                        if x < WIDTH {
+                            self.codes[y * WIDTH + x] = code;
+                            x += 1;
+                        }
                     }
+                }
+            }
+            if skip_prefill && x < WIDTH {
+                self.codes[y * WIDTH + x..(y + 1) * WIDTH].fill(GB_PIXEL_BLANK);
+            }
+            written[y] = true;
+        }
+        if skip_prefill {
+            for (y, &was_written) in written.iter().enumerate() {
+                if !was_written {
+                    self.codes[y * WIDTH..(y + 1) * WIDTH].fill(GB_PIXEL_BLANK);
                 }
             }
         }
@@ -237,26 +260,66 @@ impl Display {
             return;
         };
         let blend = remember && self.history.len() == CELLS;
-        self.pixels.clear();
-        for y in top..top + height {
-            for x in left..left + width {
-                let index = y * WIDTH + x;
-                let current = colour(picture.codes[index], settings);
-                let rgb = if blend {
-                    mix(current, self.history[index], settings.blend)
+        let palette = match settings.palette {
+            GbPalette::Green => [[155, 188, 15], [139, 172, 15], [48, 98, 48], [15, 56, 15]],
+            GbPalette::PocketGrey => [[224, 224, 224], [168, 168, 168], [88, 88, 88], [32, 32, 32]],
+            GbPalette::Custom(palette) => palette,
+        };
+        let packed_palette: [[u8; 4]; 4] = palette.map(pack_xrgb);
+        let packed_blank = pack_xrgb([255, 255, 255]);
+        let dmg_tag = top_core::gb::dmg_shade_pixel(0).0;
+        self.pixels.resize(width * height * 4, 0);
+        if blend {
+            let mut out = self.pixels.chunks_exact_mut(4);
+            for y in top..top + height {
+                let row = y * WIDTH;
+                for x in left..left + width {
+                    let index = row + x;
+                    let current =
+                        colour_with_palette(picture.codes[index], palette, settings.correction);
+                    let rgb = mix(current, self.history[index], settings.blend);
+                    if let Some(dst) = out.next() {
+                        dst.copy_from_slice(&pack_xrgb(rgb));
+                    }
+                }
+            }
+        } else if left == 0 && top == 0 && width == WIDTH && height == HEIGHT {
+            for (dst, &code) in self.pixels.chunks_exact_mut(4).zip(&picture.codes) {
+                let px = if (code.0 & !3) == dmg_tag {
+                    packed_palette[(code.0 & 3) as usize]
+                } else if code == GB_PIXEL_BLANK {
+                    packed_blank
                 } else {
-                    current
+                    pack_xrgb(colour_with_palette(code, palette, settings.correction))
                 };
-                let [r, g, b] = rgb;
-                self.pixels.extend_from_slice(
-                    &(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)).to_ne_bytes(),
-                );
+                dst.copy_from_slice(&px);
+            }
+        } else {
+            let mut out = self.pixels.chunks_exact_mut(4);
+            for y in top..top + height {
+                let row = y * WIDTH;
+                for &code in &picture.codes[row + left..row + left + width] {
+                    if let Some(dst) = out.next() {
+                        let px = if (code.0 & !3) == dmg_tag {
+                            packed_palette[(code.0 & 3) as usize]
+                        } else if code == GB_PIXEL_BLANK {
+                            packed_blank
+                        } else {
+                            pack_xrgb(colour_with_palette(code, palette, settings.correction))
+                        };
+                        dst.copy_from_slice(&px);
+                    }
+                }
             }
         }
         self.history.clear();
         if remember && settings.blend != 0 {
-            self.history
-                .extend(picture.codes.iter().map(|&code| colour(code, settings)));
+            self.history.extend(
+                picture
+                    .codes
+                    .iter()
+                    .map(|&code| colour_with_palette(code, palette, settings.correction)),
+            );
         }
         self.info = picture.info;
     }
@@ -276,6 +339,11 @@ impl Display {
     }
 }
 
+#[inline]
+fn pack_xrgb([r, g, b]: [u8; 3]) -> [u8; 4] {
+    ((u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b)).to_ne_bytes()
+}
+
 fn mix(current: [u8; 3], previous: [u8; 3], weight: u8) -> [u8; 3] {
     let w = u16::from(weight);
     core::array::from_fn(|i| {
@@ -284,22 +352,22 @@ fn mix(current: [u8; 3], previous: [u8; 3], weight: u8) -> [u8; 3] {
     })
 }
 
-fn colour(code: PixelCode, settings: GbPresentation) -> [u8; 3] {
+#[inline]
+fn colour_with_palette(
+    code: PixelCode,
+    palette: [[u8; 3]; 4],
+    correction: GbLcdCorrection,
+) -> [u8; 3] {
     if code == GB_PIXEL_BLANK {
         return [255; 3];
     }
     if code.0 & (1 << 16) == 0 {
-        let palette = match settings.palette {
-            GbPalette::Green => [[155, 188, 15], [139, 172, 15], [48, 98, 48], [15, 56, 15]],
-            GbPalette::PocketGrey => [[224, 224, 224], [168, 168, 168], [88, 88, 88], [32, 32, 32]],
-            GbPalette::Custom(palette) => palette,
-        };
         return palette[(code.0 & 3) as usize];
     }
     let [r, g, b] = [code.0 & 31, (code.0 >> 5) & 31, (code.0 >> 10) & 31];
     // Integer presentation matrices. The coefficients for each channel
     // sum to 32 and preserve black and white.
-    let rgb = match settings.correction {
+    let rgb = match correction {
         GbLcdCorrection::Off => [32 * r, 32 * g, 32 * b],
         GbLcdCorrection::Cgb => [
             26 * r + 4 * g + 2 * b,

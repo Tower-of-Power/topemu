@@ -50,6 +50,9 @@ impl Panel<'_> {
         };
         ui.add_space(space::MD);
         ui.add(egui::Label::new(text::label(player.track_title(player.selected))).truncate());
+        if let Some(subtitle) = player.track_subtitle(player.selected) {
+            ui.add(egui::Label::new(text::help(subtitle)).truncate());
+        }
         let can_seek = player.seekable && !player.loading && track.sectors > 0;
         let id = self.id.with(("seek", game.id, player.selected));
         let (sense, accessible) = self.sense(ui, id, false);

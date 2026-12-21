@@ -64,10 +64,13 @@ impl BoxAspect {
             | System::Atari2600
             | System::GameBoy
             | System::GameBoyColor
+            | System::Nes
+            | System::Fds
             | System::Snes
             | System::Lynx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
+            | System::Tdo
             | System::NeoGeoCd
             | System::MegaLd
             | System::Unidentified => Self::Standard,
@@ -94,9 +97,12 @@ fn system_of(system: &str) -> System {
         "Atari 2600" => System::Atari2600,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
+        "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
+        "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "Neo Geo" => System::NeoGeo,
+        "3DO" => System::Tdo,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
         "Neo Geo Pocket Color" | "Pocket Color" => System::NeoGeoPocketColor,
@@ -410,6 +416,8 @@ mod tests {
             ("GB", (System::GameBoy.info().color, "GB")),
             ("Game Boy Color", (System::GameBoyColor.info().color, "GBC")),
             ("GBC", (System::GameBoyColor.info().color, "GBC")),
+            ("NES / Famicom", (System::Nes.info().color, "NES")),
+            ("Famicom Disk System", (System::Fds.info().color, "FDS")),
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
         ] {
             assert_eq!(system_mark(name), expected, "{name}");
@@ -443,6 +451,8 @@ mod tests {
             System::Atari2600,
             System::GameBoy,
             System::GameBoyColor,
+            System::Nes,
+            System::Fds,
             System::Snes,
             System::Lynx,
             System::NeoGeoPocket,
@@ -595,5 +605,36 @@ mod tests {
             assert_eq!(mark, "LYNX");
         }
         assert_eq!(BoxAspect::of(System::Lynx), BoxAspect::Standard);
+    }
+
+    #[test]
+    fn nes_cover_uses_nes_mark_and_standard_aspect() {
+        for label in [
+            "NES / Famicom",
+            "Nintendo - NES / Famicom",
+            "NES",
+            "Famicom",
+        ] {
+            assert_eq!(system_of(label), System::Nes, "{label}");
+            let (color, mark) = system_mark(label);
+            assert_eq!(color, System::Nes.info().color);
+            assert_eq!(mark, "NES");
+        }
+        assert_eq!(BoxAspect::of(System::Nes), BoxAspect::Standard);
+    }
+
+    #[test]
+    fn fds_cover_uses_fds_mark_and_standard_aspect() {
+        for label in [
+            "Famicom Disk System",
+            "Nintendo - Famicom Disk System",
+            "FDS",
+        ] {
+            assert_eq!(system_of(label), System::Fds, "{label}");
+            let (color, mark) = system_mark(label);
+            assert_eq!(color, System::Fds.info().color);
+            assert_eq!(mark, "FDS");
+        }
+        assert_eq!(BoxAspect::of(System::Fds), BoxAspect::Standard);
     }
 }

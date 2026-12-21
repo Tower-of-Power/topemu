@@ -124,6 +124,67 @@ impl LynxMixer {
         self.at = to;
     }
 
+    /// Integrate held stems over `[self.at, to)` using caller-cached ear levels.
+    #[inline]
+    pub(super) fn integrate_to_cached(&mut self, to: u64, powered: bool, levels: [i64; 2]) {
+        debug_assert!(to >= self.at);
+        let ticks = to - self.at;
+        if ticks != 0 && powered {
+            let ticks_i64 = i64::try_from(ticks).expect("sub-sample tick span fits in i64");
+            self.partial_area[0] += levels[0] * ticks_i64;
+            self.partial_area[1] += levels[1] * ticks_i64;
+        }
+        self.at = to;
+    }
+
+    /// Phase 1 lazy close: returns `None` immediately when `at != *next_edge`.
+    #[inline]
+    pub(super) fn close_due_cached(
+        &mut self,
+        at: u64,
+        next_edge: &mut u64,
+        powered: bool,
+        levels: [i64; 2],
+    ) -> Option<[i16; 2]> {
+        if at != *next_edge {
+            return None;
+        }
+        if self.at < at {
+            self.integrate_to_cached(at, powered, levels);
+        }
+        let width: i64 = if self.phase_rem == 0 { 334 } else { 333 };
+        let frame = [
+            i16::try_from((self.partial_area[0] / width).clamp(-32_768, 32_767))
+                .expect("clamped left sample fits in i16"),
+            i16::try_from((self.partial_area[1] / width).clamp(-32_768, 32_767))
+                .expect("clamped right sample fits in i16"),
+        ];
+        let step = u64::from(self.phase_rem + 1_000) / 3;
+        *next_edge = next_edge.saturating_add(step);
+        self.phase_rem = (self.phase_rem + 1_000) % 3;
+        self.index += 1;
+        self.partial_area = [0; 2];
+        Some(frame)
+    }
+
+    /// Flush `[self.at, at)` and refresh cached ear levels when stems or weights change.
+    #[inline]
+    pub(super) fn sync_state(
+        &mut self,
+        at: u64,
+        powered: bool,
+        stems: [i8; 4],
+        weights: [[u8; 4]; 2],
+        levels: &mut [i64; 2],
+    ) {
+        if self.stems != stems || self.weights != weights {
+            self.integrate_to_cached(at, powered, *levels);
+            self.stems = stems;
+            self.weights = weights;
+            *levels = self.ear_levels();
+        }
+    }
+
     /// Phase 1: integrate up to `at` and close the due sample if `B(index + 1) == at`.
     pub(super) fn close_due(
         &mut self,
@@ -201,6 +262,7 @@ impl LynxMixer {
 /// Non-serialized staged PCM capture buffer and cached next-sample edge.
 pub(super) struct PcmCapture {
     next_edge: u64,
+    levels: [i64; 2],
     armed: bool,
     first: u64,
     frames: Vec<[i16; 2]>,
@@ -210,6 +272,7 @@ impl PcmCapture {
     pub(super) fn new(mixer: &LynxMixer) -> Self {
         Self {
             next_edge: mixer.next_edge(),
+            levels: mixer.ear_levels(),
             armed: false,
             first: 0,
             frames: Vec::new(),
@@ -218,10 +281,47 @@ impl PcmCapture {
 
     pub(super) fn sync_edge(&mut self, mixer: &LynxMixer) {
         self.next_edge = mixer.next_edge();
+        self.levels = mixer.ear_levels();
         if self.armed {
             self.first = mixer.index();
             self.frames.clear();
         }
+    }
+
+    #[inline]
+    pub(super) fn sync_levels(&mut self, mixer: &LynxMixer) {
+        self.levels = mixer.ear_levels();
+    }
+
+    #[inline]
+    pub(super) const fn next_edge(&self) -> u64 {
+        self.next_edge
+    }
+
+    #[inline]
+    pub(super) const fn levels(&self) -> [i64; 2] {
+        self.levels
+    }
+
+    #[inline]
+    pub(super) fn close_due_cached(&mut self, mixer: &mut LynxMixer, at: u64, powered: bool) {
+        if let Some(frame) = mixer.close_due_cached(at, &mut self.next_edge, powered, self.levels)
+            && self.armed
+        {
+            self.frames.push(frame);
+        }
+    }
+
+    #[inline]
+    pub(super) fn sync_mixer_state(
+        &mut self,
+        mixer: &mut LynxMixer,
+        at: u64,
+        powered: bool,
+        stems: [i8; 4],
+        weights: [[u8; 4]; 2],
+    ) {
+        mixer.sync_state(at, powered, stems, weights, &mut self.levels);
     }
 
     pub(super) fn arm(&mut self, first: u64) {

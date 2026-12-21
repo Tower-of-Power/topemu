@@ -66,7 +66,7 @@ impl GateState {
         self.open.store(open, Ordering::Release);
     }
 
-    fn is_open(&self) -> bool {
+    pub(super) fn is_open(&self) -> bool {
         self.open.load(Ordering::Acquire)
     }
 }
@@ -276,6 +276,10 @@ pub(super) struct Compare {
 }
 
 impl Compare {
+    pub(super) const fn running(&self) -> &Running {
+        &self.running
+    }
+
     pub(super) const fn running_mut(&mut self) -> &mut Running {
         &mut self.running
     }
@@ -298,9 +302,11 @@ fn system_name(running: &Running) -> &'static str {
     if let Some(cd) = &running.cd {
         return match cd.reading.kind {
             top_ui::shell::DiscKind::X32Cd { .. } => "32X CD",
+            top_ui::shell::DiscKind::Tdo => "3DO",
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
+            top_ui::shell::DiscKind::Fds => Family::Fds.label(),
         };
     }
     match running.family {
@@ -319,6 +325,8 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameBoy => "Game Boy",
         Family::GameBoyColor => "Game Boy Color",
         Family::Snes => Family::Snes.label(),
+        Family::Nes => Family::Nes.label(),
+        Family::Fds => Family::Fds.label(),
         Family::Lynx => Family::Lynx.label(),
     }
 }
@@ -332,10 +340,13 @@ fn shared_store(running: &Running) -> Option<&'static str> {
     if running.ngcd {
         return Some(NGCD_CARD);
     }
-    running.cd.as_ref().map(|cd| match cd.reading.kind {
-        top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
-        top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
-        top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
+    running.cd.as_ref().and_then(|cd| {
+        Some(match cd.reading.kind {
+            top_ui::shell::DiscKind::Tdo | top_ui::shell::DiscKind::Fds => return None,
+            top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
+            top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
+            top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
+        })
     })
 }
 

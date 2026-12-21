@@ -17,7 +17,7 @@ use elf::{ElfBytes, abi, endian::AnyEndian};
 use gimli::{Dwarf, EndianSlice, RunTimeEndian};
 
 /// `e_machine` of the MOS 6502 back end.
-const MACHINE: u16 = 0x1966;
+const MACHINE: u16 = crate::symbols::EM_MOS;
 /// The bits of a linked address above the 16 the 6507 sees say what a segment is.
 const KIND_SHIFT: u32 = 24;
 /// Fixed program memory.

@@ -19,7 +19,7 @@
 //! five bits each for red, green and blue (consensus \[1]\[2]\[3],
 //! single-source (Fullsnes) for clock rates \[5]).
 //!
-//! TopEmu uses one catch-up renderer for Play and Exact. A bus strobe or cut
+//! `TopEmu` uses one catch-up renderer for Play and Exact. A bus strobe or cut
 //! observes the fetch and latch sequence in addition to the emitted samples.
 //! §2 defines the reference ordering and §10 defines the state a cut retains.
 //! These are project requirements from epic #651 \[10].
@@ -110,13 +110,13 @@
 //!
 //! V=0 primes the first visible line and clears range/time overflow at
 //! field wrap. Visible output is V=1–224 or V=1–239 with overscan.
-//! VBlank starts at V=225 or 240 and lasts until V=0. Mesen2 latches
+//! `VBlank` starts at V=225 or 240 and lasts until V=0. Mesen2 latches
 //! overscan at the end of V=0 for output placement and computes the
 //! blanking limit from that setting. Write SETINI.2 before that edge to
 //! select the current field's limit (single-source (Mesen2) \[1]). Stable
-//! geometry is consensus \[1]\[2]\[5]. The board exposes HBlank in $4212.6.
+//! geometry is consensus \[1]\[2]\[5]. The board exposes `HBlank` in $4212.6.
 //! In Mesen2 it is clear at t=4 through t=1096 inclusive and set elsewhere
-//! in the line. HBlank indication, HDMA initiation and the three memory
+//! in the line. `HBlank` indication, HDMA initiation and the three memory
 //! grants have distinct edges (single-source (Mesen2) \[1], U-1521).
 //!
 //! ## 2. Dot table, fetch order and bus strobes
@@ -229,8 +229,8 @@
 //!
 //! ## 3. Memory ports and shared latches
 //!
-//! VRAM is available to the CPU in force blank or VBlank. On the baseline,
-//! rendering, including HBlank and V=0 with force blank off, blocks writes.
+//! VRAM is available to the CPU in force blank or `VBlank`. On the baseline,
+//! rendering, including `HBlank` and V=0 with force blank off, blocks writes.
 //! The selected byte still advances the 15-bit word address. VMAIN.1:0
 //! select 1, 32, 128, 128 words. VMAIN.7 chooses the low or high port as
 //! the trigger. VMAIN.3:2 select identity or rotate the low 8, 9 or 10
@@ -248,7 +248,7 @@
 //! commits the held byte plus bits 6:0 and advances the CPU index modulo
 //! 256. Each read samples the effective word anew, advances on the high
 //! access and takes the high read's bit 7 from PPU2 open bus. At V=0,
-//! VBlank, force blank, t<88 or t>=1096, the effective index is the CPU
+//! `VBlank`, force blank, t<88 or t>=1096, the effective index is the CPU
 //! index. Otherwise the internal palette address supplies it. The redirected
 //! access leaves the CPU phase and increment rules in effect (consensus
 //! \[1]\[2]). Mesen2 updates this address during ordinary indexed BG color
@@ -265,7 +265,7 @@
 //! any pointer with bit 9 set mirrors the 32-byte high table. A low-table
 //! even write holds a byte and an odd write commits the pair. High-table
 //! writes set one byte at a time and even destinations also set the latch.
-//! With force blank off before VBlank, Mesen2 reads byte 0 of the entry
+//! With force blank off before `VBlank`, Mesen2 reads byte 0 of the entry
 //! indicated by the evaluation cursor up to H=255, then the fetch cursor.
 //! A write to the same effective entry redirects into the packed high
 //! table at `$200 + floor(entry/4)`. CPU pointer increment still applies.
@@ -332,9 +332,9 @@
 //! fetch. A fetched row contains indices, palettes and priorities for
 //! the next line, with CGRAM consulted during that line's output
 //! (single-source (Mesen2) \[1]). The two overflow bits are sticky through
-//! the rest of the field and clear at wrap. At VBlank entry Mesen2
+//! the rest of the field and clear at wrap. At `VBlank` entry Mesen2
 //! reloads the CPU OAM pointer if force blank is clear. Any INIDISP
-//! write on the first VBlank line also reloads if force blank was set
+//! write on the first `VBlank` line also reloads if force blank was set
 //! before that write. Fullsnes places automatic reload at about H=10
 //! (single-source (Mesen2) for baseline reload edge \[1], U-1521 \[5]).
 //!
@@ -532,7 +532,7 @@
 //! | Evidence | Observable | Confidence |
 //! | --- | --- | --- |
 //! | Discrete baseline (5C77-01/5C78-03) | Revision nibble pair 1/3 and separate PPU read buses. | consensus \[1]\[2]\[4] |
-//! | Earlier discrete S-PPU2 | Revision 2 nibble is reported, alongside revision 3. ares also permits 1. Its setting alone does not establish a board or additional behavior. | single-source (SNESdev) for board survey \[8], emulator comparison \[2]\[4] |
+//! | Earlier discrete S-PPU2 | Revision 2 nibble is reported, alongside revision 3. ares also permits 1. Its setting alone does not establish a board or additional behavior. | single-source (`SNESdev`) for board survey \[8], emulator comparison \[2]\[4] |
 //! | Japanese NTSC 1CHIP-02 (S-CPUN) | Reports the same PPU revision pair 1/3 as the discrete baseline. The pair cannot identify S-CPUN. | hw-measured \[8] |
 //! | Captured 1CHIP versus discrete video | Faster dark-to-bright transitions on the captured 1CHIP and higher analog RGB level reported for stock 1CHIP. This characterizes the video path. | hw-measured \[9] |
 //!
@@ -622,18 +622,18 @@
 //!    The H-latch count survey records extended dots and H=340. The
 //!    timing narrative's separate four-five-clock-dot description is
 //!    insufficient to place PAL long-line subphases.
-//! 6. SNESdev, [Timing][timing], [PPU registers][registers],
+//! 6. `SNESdev`, [Timing][timing], [PPU registers][registers],
 //!    [PPU memory accesses][memory] and [Open bus][open-bus]. Anomie,
 //!    [SNES timing notes][anomie] (latch/blank edges).
-//! 7. SNESdev [PPU registers, CGWSEL][registers] reports a historical
+//! 7. `SNESdev` [PPU registers, CGWSEL][registers] reports a historical
 //!    black-box Snes9x 1.43 difference: enabling either main-clip bit
 //!    suppresses color math for the line. Mesen2 applies the window
 //!    per pixel (§7). This is a published behavior comparison. No
 //!    Snes9x source was used and no current black-box run was performed.
-//! 8. SNESdev, [Version differences][versions] and the
+//! 8. `SNESdev`, [Version differences][versions] and the
 //!    [Japanese 1CHIP hardware readback][japanese-1chip] in “US and JP
 //!    SNES differences”.
-//! 9. ikari, [1CHIP picture-quality comparison][picture], and RetroRGB,
+//! 9. ikari, [1CHIP picture-quality comparison][picture], and `RetroRGB`,
 //!    [SNS-CPU-1CHIP brightness and signal observations][brightness].
 //! 10. Tower of Power, [epic #651][epic], [spec issue #808][issue],
 //!     [ADR-0013][adr], the [clean-room policy][clean-room] and the
@@ -795,8 +795,11 @@ pub use ppu::{
     PixelSink, Ppu, PpuCore, StagedHalfPixel, StagedPixel, TimedWrite,
 };
 pub use raster::{PpuProfile, Raster};
+pub use view::PpuPortLatches;
 pub use view::{
-    BgLayerView, EvaluatedSpritesView, SpriteEntryView, TileBpp, TilemapEntry, decode_mode7_tile,
-    decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, palette_bgr555, palette_rgb8,
-    palette_scaled_5bit,
+    BgLayerView, BgTileFormat, EvaluatedSpritesView, LayerMask, Mode7View, PpuStateView,
+    SpriteEntryView, TileBpp, TilemapEntry, TilemapGeometry, WindowLogic, WindowTargetView,
+    WindowView, bg_pixel_bgr555, bg_tile_format, decode_mode7_tile, decode_tile_2bpp,
+    decode_tile_4bpp, decode_tile_8bpp, decode_tile_entry_pixel, decode_tile_pixel, palette_bgr555,
+    palette_rgb8, palette_scaled_5bit, render_presentation_line_rgb8,
 };

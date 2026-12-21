@@ -32,6 +32,7 @@ mod library_meta;
 #[cfg(test)]
 mod library_scan_tests;
 mod library_view;
+mod libretro;
 mod living_room;
 mod loading;
 mod lynx_link;
@@ -49,6 +50,7 @@ mod settings_ui;
 mod shutdown;
 mod slots;
 mod soundtrack;
+mod tdo_nvram;
 mod vdp;
 mod visual;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -301,7 +303,9 @@ pub(crate) fn run(launch: crate::DesktopArgs) -> io::Result<()> {
         app.enter_living_room();
         app.apply_window_request(&window);
     }
-    if let Some(path) = launch.rom {
+    if let Some(core_path) = launch.core {
+        app.request_open_libretro(core_path, launch.rom.map(top_content::Source::file), None);
+    } else if let Some(path) = launch.rom {
         app.request_open(&path);
     }
     if !warnings.is_empty() {
@@ -409,7 +413,7 @@ fn event_loop(
         platform.set_sc_capture(app.sc_capture() == Some(true));
         platform.set_mouse_enabled(
             window,
-            app.md_mouse() && !captures_keys && window.has_input_focus(),
+            app.relative_mouse() && !captures_keys && window.has_input_focus(),
         );
         platform.set_mouse_start(app.mega_mouse_start_available());
         if let Some(capture) = app.mouse_capture_request
@@ -455,7 +459,7 @@ fn event_loop(
         }
         previous_mouse_capture = batch.mouse_captured;
         app.shell
-            .set_mouse_capture(app.md_mouse().then_some(batch.mouse_captured));
+            .set_mouse_capture(app.relative_mouse().then_some(batch.mouse_captured));
         if batch.quit {
             if app.music_can_close() {
                 break;
@@ -622,9 +626,8 @@ struct Running {
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
     diagnostic_sha1: Option<String>,
-    /// SHA-1 of the primary cartridge bytes, for per-game files keyed
-    /// by hash (cheats). None for a disc-only boot.
-    rom_sha1: Option<String>,
+    /// Cartridge or 3DO Redump data-track SHA-1 for per-game cheats.
+    cheat_sha1: Option<String>,
     no_disc: bool,
     linked: bool,
     patched: Option<std::sync::Arc<Vec<u8>>>,
@@ -677,8 +680,14 @@ struct Running {
     last_port_two_device: Option<u32>,
     /// The launched ROM's hash and sidecar labels for the diagnostic prompt.
     guest_rom: Option<guest::GuestRom>,
+    /// Active hosted libretro core state, when running a third-party core.
+    hosted: Option<libretro::HostedCoreState>,
 }
 impl Running {
+    fn is_tdo(&self) -> bool {
+        crate::launch::tdo::game_key(&self.key)
+    }
+
     /// Whether the game is paused once every Pause or Resume sent so far has
     /// reached the core: the pending intent, else the published status.
     fn paused(&self) -> bool {
@@ -695,7 +704,11 @@ impl Running {
     }
 
     fn input_layout(&self) -> top_runtime::input::Layout {
-        if self.ngcd {
+        if self.hosted.is_some() {
+            top_runtime::input::Layout::Libretro
+        } else if self.is_tdo() {
+            top_runtime::input::Layout::Snes
+        } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
             controls::input_layout_or_default(Some(self.family))
@@ -707,7 +720,8 @@ impl Running {
     }
 
     fn supports_memory_windows(&self) -> bool {
-        self.family == top_content::Family::MegaDrive
+        self.hosted.is_none()
+            && self.family == top_content::Family::MegaDrive
             && self.cd.is_none()
             && !self.ngcd
             && !self.is_pbc()
@@ -725,6 +739,7 @@ impl Running {
 enum Pending {
     EnableIntegrity,
     ExportBram(PathBuf),
+    ExportTdoNvram(PathBuf),
     Events,
     Palette(bool),
     Cheats,
@@ -747,6 +762,7 @@ struct Desktop<I = SdlInput> {
     gates: compare::Gates,
     cheats: cheats::State,
     achievements: achievements::DesktopAchievements,
+    libretro: libretro::DesktopLibretro,
     performance: Option<performance::History>,
     recording: Option<top_runtime::performance::recording::Recorder>,
     last_present: Option<Instant>,
@@ -800,6 +816,7 @@ struct Desktop<I = SdlInput> {
     config: ConfigFile,
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
+    tdo_nvram: tdo_nvram::Manager,
     ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
@@ -844,6 +861,11 @@ struct Desktop<I = SdlInput> {
     lynx_geometry_prompt: Option<(
         top_content::Source,
         launch::lynx::GeometryChoice,
+        crate::load_error::Problem,
+    )>,
+    nes_board_prompt: Option<(
+        top_content::Source,
+        launch::nes::BoardChoicePrompt,
         crate::load_error::Problem,
     )>,
     /// Landscape window size remembered before rotating to portrait `av_info`
@@ -902,12 +924,7 @@ struct Desktop<I = SdlInput> {
     gdb: Option<crate::GdbLaunch>,
 }
 fn save_lspc_png(window: &Window, name: &str, bytes: Vec<u8>) -> io::Result<()> {
-    let suggested = format!("{name}.png");
-    top_platform_sdl::choose_export(window, &suggested, "png", move |path| {
-        if let Ok(Some(path)) = path {
-            let _ = top_runtime::atomic_replace(&path, &bytes);
-        }
-    })
+    save_debug_export(window, name, bytes, "png")
 }
 
 fn save_ym2610_vgm(
@@ -916,7 +933,10 @@ fn save_ym2610_vgm(
     bytes: Vec<u8>,
     compressed: bool,
 ) -> io::Result<()> {
-    let ext = if compressed { "vgz" } else { "vgm" };
+    save_debug_export(window, name, bytes, if compressed { "vgz" } else { "vgm" })
+}
+
+fn save_debug_export(window: &Window, name: &str, bytes: Vec<u8>, ext: &str) -> io::Result<()> {
     let suggested = format!("{name}.{ext}");
     top_platform_sdl::choose_export(window, &suggested, ext, move |path| {
         if let Ok(Some(path)) = path {
@@ -967,6 +987,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .path(DataFolder::Root, &config.settings)
                 .join(library_meta::FILE),
         );
+        let locale = settings_ui::interface_locale(&config.settings.language);
+        let mut options = DesktopOptions::default();
+        options.localize_tdo(&locale);
         let mut app = Self {
             database_online: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                 config
@@ -985,6 +1008,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             gates: compare::Gates::default(),
             cheats: cheats::State::default(),
             achievements,
+            libretro: libretro::DesktopLibretro::default(),
             launch_id: 0,
             performance: None,
             recording: None,
@@ -996,7 +1020,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             presenter: Presenter::new(backend),
             bridge: {
                 let mut bridge = UiBridge::default();
-                bridge.set_locale(settings_ui::interface_locale(&config.settings.language));
+                bridge.set_locale(locale);
                 bridge
             },
             shell,
@@ -1022,7 +1046,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known_pads: std::collections::BTreeMap::new(),
             controls_lit: Vec::new(),
             controls_conflict: None,
-            options: DesktopOptions::default(),
+            options,
             shader: None,
             shader_off: None,
             vsync_refused: false,
@@ -1032,6 +1056,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
+            tdo_nvram: tdo_nvram::Manager::default(),
             ngcd_card_prep: None,
             config,
             config_save_after: None,
@@ -1064,6 +1089,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             known: HashMap::new(),
             disc_prompt: None,
             lynx_geometry_prompt: None,
+            nes_board_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1102,6 +1128,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         app.audio
             .configure(audio::Wanted::from_config(&app.config.settings));
+        app.rescan_libretro_cores();
         app.load_report_logs();
         app.restore_library();
         if let Some(error) = library_meta_error {
@@ -1129,6 +1156,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_runtime::launch::lynx::LYNX_GEOMETRY_KEY.into(),
                 top_runtime::launch::lynx::encode_geometry(geometry),
             );
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Persist a chosen NES / Famicom board for an ambiguous legacy iNES 1.0
+    /// image and retry opening cleanly without disturbing any running session.
+    pub(super) fn apply_nes_board_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        choice: top_runtime::nes::NesBoardChoice,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), choice.key().into());
         self.save_config();
         self.request_open_source(source);
     }
@@ -1300,6 +1343,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         changed |= self.poll_xband_file();
         changed |= self.poll_tape_picker();
         changed |= self.poll_music_file();
+        changed |= self.poll_libretro();
         changed |= self.poll_hacks();
         changed |= self.poll_library_data();
         changed |= self.poll_library_details();
@@ -1363,8 +1407,26 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             env!("TOP_APP_VERSION").to_owned(),
             top_i18n::t!("dialog-about-name"),
         ];
-        if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref()) {
-            lines.extend([cd.reading.detail.clone(), disc::UNAVAILABLE.into()]);
+        if let Some(cd) = self.game.as_ref().and_then(|game| game.cd.as_ref())
+            && self.game.as_ref().is_some_and(|game| game.hosted.is_none())
+        {
+            lines.push(cd.reading.detail.clone());
+            if cd.reading.kind != top_ui::shell::DiscKind::Fds {
+                lines.push(disc::UNAVAILABLE.into());
+            }
+        }
+        if let Some(hosted) = self.game.as_ref().and_then(|game| game.hosted.as_ref()) {
+            let mut summary = format!(
+                "Hosted libretro core: {} {}",
+                hosted.snapshot.info.name, hosted.snapshot.info.version
+            );
+            if !hosted.system_name.is_empty() {
+                summary.push_str(" (");
+                summary.push_str(&hosted.system_name);
+                summary.push(')');
+            }
+            lines.push(summary);
+            lines.push(hosted.core_path.display().to_string());
         }
         self.dialog = Some(Dialog::plain(&top_i18n::t!("dialog-about-title"), lines));
     }
@@ -1432,6 +1494,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         self.report(error);
                     }
                 }
+                top_ui::debugger::Command::SaveSnesAudio {
+                    name,
+                    bytes,
+                    format,
+                } => {
+                    let ext = match format {
+                        top_ui::debugger::SnesAudioFormat::Wav => "wav",
+                        top_ui::debugger::SnesAudioFormat::Pcm => "pcm",
+                        top_ui::debugger::SnesAudioFormat::Spc => "spc",
+                    };
+                    if let Err(error) = save_debug_export(window, &name, bytes, ext) {
+                        self.report(error);
+                    }
+                }
                 other => {
                     if let Err(error) = self.debug(other) {
                         self.report(error);
@@ -1458,9 +1534,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if self.settings_edits(edits) {
             self.browse_folders(window);
         }
+        if let Err(error) = self.pick_tdo_export(window) {
+            self.report(error);
+        }
         if let Err(error) = self.bios.show_picker(window) {
             self.report(error);
         }
+        self.show_libretro_pickers(window);
         if let Some(source) = self.mdplus_browse.take() {
             let sender = self.mdplus_picker.0.clone();
             if let Err(error) = top_platform_sdl::choose_cue(window, move |result| {
@@ -1597,6 +1677,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),
+            ShellCommand::OpenTdo => self.request_tdo(),
             ShellCommand::OpenGame => {
                 self.begin_game_picker();
                 let sender = self.chooser.clone();
@@ -1606,6 +1687,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     self.game_picker_choice(Err(error))?;
                 }
             }
+            ShellCommand::OpenWithLibretroCore => self.open_with_libretro_core(window)?,
             ShellCommand::OpenTape => {
                 let (send, receive) = mpsc::channel();
                 top_platform_sdl::choose_wav(window, move |choice| {
@@ -1673,6 +1755,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             | ShellCommand::OpenLibraryGameSettings(_)
             | ShellCommand::OpenControls
             | ShellCommand::OpenBios
+            | ShellCommand::OpenLibretroSettings
             | ShellCommand::SelectSlot(_)
             | ShellCommand::Quit => {}
             _ => self.game_command(command)?,

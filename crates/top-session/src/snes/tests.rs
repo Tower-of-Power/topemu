@@ -16,7 +16,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
     Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, StopOutcome,
-    board::PowerOnPolicy, cart::Mapper,
+    XBAND_SRAM_BYTES, XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec,
+    board::PowerOnPolicy, cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AchievementConsole, AchievementMemory, AudioSink, CoreSession, DebugError, Effect, EffectSink,
@@ -28,10 +29,11 @@ use top_host_api::{
 use crate::{
     IntegrityClaim, WriteAck,
     snes::{
-        SNES_JOYPAD, SNES_MULTITAP, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
+        SNES_JOYPAD, SNES_MOUSE, SNES_MULTITAP, SNES_PORT2_KEY, SNES_XBAND_KEYBOARD,
+        SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
         SnesMovie, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
-        SnesNetplaySession, SnesPort2Input, SnesResyncReason, SnesSession,
-        snes_pad_from_host_buttons,
+        SnesNetplaySession, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesResyncReason,
+        SnesSession, SnesXbandBoot, snes_pad_from_host_buttons,
     },
     state::Buffer,
 };
@@ -134,6 +136,16 @@ fn all_devices_lorom() -> Box<[u8]> {
     for idx in 0u8..8u8 {
         p.extend_from_slice(&[0xAD, 0x18 + idx, 0x42, 0x8D, idx, 0x01]);
     }
+    // Accumulate Port 2 / Multitap history into WRAM $0112 so a mispredicted earlier field
+    // leaves a durable state difference even after a subsequent identical-input field.
+    p.extend_from_slice(&[
+        0xAD, 0x12, 0x01, // LDA $0112
+        0x4D, 0x02, 0x01, // EOR $0102
+        0x4D, 0x03, 0x01, // EOR $0103
+        0x4D, 0x06, 0x01, // EOR $0106
+        0x4D, 0x07, 0x01, // EOR $0107
+        0x8D, 0x12, 0x01, // STA $0112
+    ]);
     // Capture APUIO0 ($2140) -> WRAM $0111
     p.extend_from_slice(&[0xAD, 0x40, 0x21, 0x8D, 0x11, 0x01]);
     // Increment WRAM $0110 and mirror to SRAM $70:0000
@@ -223,7 +235,14 @@ fn boot_session(
         instance: INSTANCE,
         ipl: IplRequest::OpenIpl,
         mode: BootMode::Play,
-        multitap_port2,
+        peripherals: [
+            SnesPeripheral::Pad,
+            if multitap_port2 {
+                SnesPeripheral::Multitap
+            } else {
+                SnesPeripheral::Pad
+            },
+        ],
         machine_altering_options: Vec::new(),
     })
     .unwrap()
@@ -563,12 +582,13 @@ fn movie_binary_round_trip_with_multitap_and_identity_rejection() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
     let rom = all_devices_lorom();
 
     // 1. Wire encoding round-trip for 2-pad and 5-player multitap inputs.
     let two_pad = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Standard(Some(0x4000)),
         warm_reset: false,
     };
@@ -577,7 +597,7 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
         two_pad
     );
     let five_pad = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x4000), Some(0x2000), Some(0x1000), None]),
         warm_reset: true,
     };
@@ -612,6 +632,7 @@ fn netplay_loopback_with_multitap_forced_rollback_and_resync() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn netplay_loopback_forced_rollback_and_resync_converge() {
     let rom = all_devices_lorom();
     let peer_a_sess = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, true);
@@ -627,22 +648,22 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
     let mut peer_b = SnesNetplaySession::new(peer_b_sess, policy);
 
     let auth_0 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x4000), Some(0x2000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let auth_1 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x9000), Some(0x5000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let wrong_pred_1 = SnesNetplayInput {
-        port1: Some(0x8000),
+        port1: SnesPort1Input::Standard(Some(0x8000)),
         port2: SnesPort2Input::Multitap([Some(0x0000), Some(0x0000), Some(0), Some(0)]),
         warm_reset: false,
     };
     let auth_2 = SnesNetplayInput {
-        port1: Some(0x1000),
+        port1: SnesPort1Input::Standard(Some(0x1000)),
         port2: SnesPort2Input::Multitap([Some(0x9000), Some(0x5000), Some(0), Some(0)]),
         warm_reset: false,
     };
@@ -699,6 +720,7 @@ fn netplay_loopback_forced_rollback_and_resync_converge() {
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn game_genie_mirrors_dma_and_par_wram_sram_and_unsupported_target_rejection() {
     let rom = cheat_mirror_dma_lorom();
     let mut session = boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, false);
@@ -839,7 +861,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
             instance: INSTANCE,
             ipl: IplRequest::OpenIpl,
             mode,
-            multitap_port2: false,
+            peripherals: [SnesPeripheral::Pad; 2],
             machine_altering_options: Vec::new(),
         });
         assert!(matches!(
@@ -875,7 +897,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
         instance: INSTANCE,
         ipl: IplRequest::OpenIpl,
         mode: BootMode::Play,
-        multitap_port2: false,
+        peripherals: [SnesPeripheral::Pad; 2],
         machine_altering_options: vec![String::from("snes.no_sprite_limit")],
     })
     .unwrap();
@@ -900,6 +922,7 @@ fn claim_gates_refuse_open_ipl_machine_altering_options_and_enforce_cold_boot() 
 }
 
 #[test]
+#[allow(clippy::similar_names)]
 fn verify_hardcore_and_ranked_claim_gates_from_cold_boot() {
     let rom = all_devices_lorom();
 
@@ -986,4 +1009,425 @@ fn verify_hardcore_and_ranked_claim_gates_from_cold_boot() {
     assert_eq!(snes_pad_from_host_buttons(0x0001), 0x8000);
     assert_eq!(snes_pad_from_host_buttons(0x0030), 0x0000); // Up+Down suppressed
     assert_eq!(snes_pad_from_host_buttons(0x00C0), 0x0000); // Left+Right suppressed
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // Exercise all device variants through the same fixture.
+fn snes_peripheral_movies_round_trip_and_replay_hot_swaps() {
+    use crate::{SnesGunInput, SnesMouseInput};
+
+    let mouse = SnesMouseInput {
+        dx: -23,
+        dy: 17,
+        buttons: 3,
+    };
+    let blue = SnesGunInput {
+        aim: Some([39, 43]),
+        buttons: 3,
+    };
+    let pink = SnesGunInput {
+        aim: Some([155, 110]),
+        buttons: 2,
+    };
+    for (port, kind, input, secondary) in [
+        (
+            0,
+            SnesPeripheral::Mouse,
+            SnesInputEvent::Mouse {
+                port: 0,
+                input: mouse,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::Mouse,
+            SnesInputEvent::Mouse {
+                port: 1,
+                input: mouse,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::SuperScope,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::Justifier,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            None,
+        ),
+        (
+            1,
+            SnesPeripheral::DualJustifier,
+            SnesInputEvent::Gun {
+                secondary: false,
+                input: blue,
+            },
+            Some(pink),
+        ),
+    ] {
+        let rom = all_devices_lorom();
+        let mut recorder =
+            boot_session(Board::Ntsc3Chip213, LOROM, rom.clone(), 0x2000, true, false);
+        let mut player = boot_session(Board::Ntsc3Chip213, LOROM, rom, 0x2000, true, false);
+        recorder.begin_movie().unwrap();
+        let cut = recorder.cut();
+        recorder
+            .submit_input(cut, SnesInputEvent::Peripheral { port, kind })
+            .unwrap();
+        recorder.submit_input(cut, input).unwrap();
+        if let Some(input) = secondary {
+            recorder
+                .submit_input(
+                    cut,
+                    SnesInputEvent::Gun {
+                        secondary: true,
+                        input,
+                    },
+                )
+                .unwrap();
+        }
+        let _ = step_field(&mut recorder, ExecutionPhase::Retained);
+        for context in [StateContext::File, StateContext::Netplay] {
+            let mut state = Buffer(Vec::new());
+            recorder.save_state(context, &mut state).unwrap();
+            player
+                .load_state(context, StateSource::Bytes(&state.0))
+                .unwrap();
+            assert_eq!(
+                player.system().snes_peripheral(usize::from(port)),
+                Some(kind)
+            );
+            assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
+        }
+        let cut = recorder.cut();
+        recorder
+            .submit_input(
+                cut,
+                SnesInputEvent::Peripheral {
+                    port,
+                    kind: SnesPeripheral::Pad,
+                },
+            )
+            .unwrap();
+        let _ = step_field(&mut recorder, ExecutionPhase::Retained);
+        let movie = recorder.finish_movie().unwrap();
+        let decoded = SnesMovie::decode(&movie.encode()).unwrap();
+        assert_eq!(decoded, movie);
+
+        player.set_device(u32::from(port), SNES_JOYPAD).unwrap();
+        decoded.restore_start(&mut player).unwrap();
+        let mut cursor = 0;
+        for _ in 0..2 {
+            decoded.replay_due(&mut player, &mut cursor).unwrap();
+            let _ = step_field(&mut player, ExecutionPhase::Replay);
+        }
+        assert_eq!(cursor, decoded.entries.len());
+        assert_eq!(player.state_hash().unwrap(), recorder.state_hash().unwrap());
+    }
+}
+
+#[test]
+fn snes_netplay_round_trips_new_peripheral_inputs() {
+    use crate::{SnesGunInput, SnesMouseInput};
+    let mouse = SnesMouseInput {
+        dx: i32::MIN,
+        dy: 127,
+        buttons: 3,
+    };
+    let aimed = SnesGunInput {
+        aim: Some([44, 217]),
+        buttons: 3,
+    };
+    let offscreen = SnesGunInput {
+        aim: None,
+        buttons: 1,
+    };
+    for port2 in [
+        SnesPort2Input::Mouse(mouse),
+        SnesPort2Input::SuperScope(aimed),
+        SnesPort2Input::Justifier(offscreen),
+        SnesPort2Input::DualJustifier([aimed, offscreen]),
+    ] {
+        let input = SnesNetplayInput {
+            port1: SnesPort1Input::Mouse(mouse),
+            port2,
+            warm_reset: false,
+        };
+        let wire = input.encode();
+        assert_eq!(SnesNetplayInput::decode(&wire), Ok(input));
+        assert!(SnesNetplayInput::decode(&wire[..wire.len() - 1]).is_err());
+    }
+}
+
+#[test]
+fn desktop_voice_monitor_changes_pcm_and_preserves_aud1_vid2_and_state() {
+    use top_core::snes::{Memory, SnesMemoryWrite};
+    use top_host_api::{SnesVoiceMix, WorkspaceCommand};
+
+    fn session() -> SnesSession {
+        let mut rom = vec![0; 0x8000];
+        rom[0] = 0xdb;
+        rom[0x7ffd] = 0x80;
+        let mut session = boot_session(
+            Board::Ntsc3Chip213,
+            LOROM,
+            rom.into_boxed_slice(),
+            0,
+            false,
+            false,
+        );
+        let mut driver = vec![0x8f, 0x30, 0xf1];
+        for (register, value) in [
+            (0x5d, 3),
+            (0x6c, 0x20),
+            (0x0c, 127),
+            (0x1c, 127),
+            (0, 127),
+            (1, 127),
+            (3, 0x10),
+            (7, 127),
+            (0x4c, 1),
+        ] {
+            driver.extend([0x8f, register, 0xf2, 0x8f, value, 0xf3]);
+        }
+        driver.extend([0x2f, 0xfe]);
+        let system = session.system_mut();
+        system
+            .snes_debug_write_memory(&[
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x200,
+                    bytes: driver,
+                },
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x300,
+                    bytes: vec![0, 4, 0, 4],
+                },
+                SnesMemoryWrite {
+                    region: Memory::Aram,
+                    offset: 0x400,
+                    bytes: vec![0x83, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77, 0x77],
+                },
+            ])
+            .unwrap();
+        let spc = system.snes_spc_registers();
+        system
+            .snes_debug_set_spc_registers(top_core::snes::SpcRegisters { pc: 0x0200, ..spc })
+            .unwrap();
+        session
+    }
+
+    let mut canonical = session();
+    let mut monitored = session();
+    for mix in [
+        SnesVoiceMix { muted: 1, solo: 0 },
+        SnesVoiceMix { muted: 0, solo: 2 },
+    ] {
+        WorkspaceCommand::SnesVoiceMix(mix)
+            .apply(monitored.probe().unwrap())
+            .unwrap();
+        let (expected, normal) = step_field(&mut canonical, ExecutionPhase::Retained);
+        let (actual, filtered) = step_field(&mut monitored, ExecutionPhase::Retained);
+        assert_eq!(actual, expected);
+        assert_eq!(normal.first, filtered.first);
+        assert_eq!(normal.frames.len(), filtered.frames.len());
+        assert!(normal.frames.iter().any(|pair| *pair != [0; 2]));
+        assert!(filtered.frames.iter().all(|pair| *pair == [0; 2]));
+        assert!(canonical.digests().is_some());
+        assert_eq!(monitored.digests(), canonical.digests());
+        let snapshot = |session: &SnesSession| {
+            let system = session.system();
+            let mut bytes = vec![0; system.snes_positional_len()];
+            system
+                .save_snes_positional(&mut bytes, &mut system.state_scratch())
+                .unwrap();
+            bytes
+        };
+        assert_eq!(snapshot(&monitored), snapshot(&canonical));
+        let voices = monitored.probe().unwrap().snes_audio_view().unwrap().voices;
+        assert_eq!(voices[0].pitch, 0x1000);
+        assert_eq!(voices[0].directory.start, 0x400);
+        assert!(voices[0].level > 0);
+    }
+}
+
+fn synth_snes_xband_fixture() -> (Box<[u8]>, XbandFirmwareSpec, Box<[u8]>) {
+    let xband_rom =
+        snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &[0x78, 0xdb], 0x8000, 0x10);
+    let spec = snes_xband_digest_firmware(
+        "synth-snes-xband-session",
+        XbandFirmwareProfile::UsaV101,
+        &xband_rom,
+    );
+    (xband_rom, spec, all_devices_lorom())
+}
+
+#[test]
+fn snes_xband_boot_threads_peripherals_and_port2_keyboard() {
+    use top_host_api::OptionSet;
+
+    let (xband_rom, spec, game_rom) = synth_snes_xband_fixture();
+
+    // 1. Invalid Port 1 peripheral is rejected before constructing the session.
+    let invalid = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: true,
+            initial_xband_sram: None,
+            game_mapper: LOROM,
+            game_rom: game_rom.clone(),
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: None,
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::SuperScope, SnesPeripheral::Pad],
+            xband_keyboard_port2: false,
+            machine_altering_options: Vec::new(),
+        },
+    );
+    assert!(matches!(invalid, Err(SnesBootError::InvalidPeripheral)));
+
+    // 2. Non-keyboard peripherals apply cleanly on both ports when keyboard is off.
+    let no_kb = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: false,
+            initial_xband_sram: None,
+            game_mapper: LOROM,
+            game_rom,
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: None,
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Multitap],
+            xband_keyboard_port2: false,
+            machine_altering_options: Vec::new(),
+        },
+    )
+    .expect("boot XBAND with Mouse + Multitap");
+    assert_eq!(PortSet::device(&no_kb, 0), Some(SNES_MOUSE));
+    assert_eq!(PortSet::device(&no_kb, 1), Some(SNES_MULTITAP));
+    assert!(!no_kb.xband_keyboard_attached());
+    assert_eq!(no_kb.value(SNES_XBAND_OFFLINE_MODEM_KEY), Some("off"));
+}
+
+#[test]
+fn snes_xband_separate_saves_and_live_keyboard_events() {
+    use top_host_api::OptionSet;
+
+    let (xband_rom, spec, game_rom) = synth_snes_xband_fixture();
+
+    // Port 1 Mouse is preserved when Port 2 attaches the XBAND keyboard, and
+    // XBAND 64 KiB SRAM stays independent of the fitted game's 8 KiB SRAM.
+    let mut init_xband_sram = vec![0u8; XBAND_SRAM_BYTES];
+    init_xband_sram[0x0010] = 0xab;
+    let mut init_game_sram = vec![0u8; 0x2000];
+    init_game_sram[0x0008] = 0xcd;
+    let mut session = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: true,
+            initial_xband_sram: Some(&init_xband_sram),
+            game_mapper: LOROM,
+            game_rom,
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: Some(&init_game_sram),
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Multitap],
+            xband_keyboard_port2: true,
+            machine_altering_options: Vec::new(),
+        },
+    )
+    .expect("boot XBAND with Mouse + Port-2 XBAND keyboard");
+    assert_eq!(PortSet::device(&session, 0), Some(SNES_MOUSE));
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_XBAND_KEYBOARD));
+    assert!(session.xband_keyboard_attached());
+    assert!(PortSet::keyboard_capacity(&session, 1) > 0);
+    assert_eq!(session.value(SNES_PORT2_KEY), Some("xband-keyboard"));
+    assert_eq!(session.value(SNES_XBAND_OFFLINE_MODEM_KEY), Some("on"));
+    assert_ne!(
+        session.xband_battery_save_filename(),
+        session.battery_save_filename()
+    );
+    assert_eq!(
+        session.persisted_xband_save().unwrap().len(),
+        XBAND_SRAM_BYTES
+    );
+    assert_eq!(session.persisted_xband_save().unwrap()[0x0010], 0xab);
+    assert_eq!(session.persisted_save().len(), 0x2000);
+    assert_eq!(session.persisted_save()[0x0008], 0xcd);
+
+    // Atomic XbandKey delivery and live Port-2 toggle between pad and keyboard.
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::XbandKey {
+                port: 1,
+                scan: [0x1c, 0, 0, 0, 0, 0, 0, 0],
+            },
+        })
+        .unwrap();
+    assert_eq!(session.system().snes_xband_keyboard_queued(), 1);
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: SNES_PORT2_KEY.into(),
+                value: "pad".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_JOYPAD));
+    assert!(!session.xband_keyboard_attached());
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: SNES_PORT2_KEY.into(),
+                value: "xband-keyboard".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_XBAND_KEYBOARD));
+    assert!(session.xband_keyboard_attached());
 }

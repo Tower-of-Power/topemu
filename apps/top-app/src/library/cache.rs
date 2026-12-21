@@ -221,6 +221,8 @@ pub(super) mod family {
             Family::GameBoy,
             Family::GameBoyColor,
             Family::Snes,
+            Family::Nes,
+            Family::Fds,
             Family::Lynx,
         ]
         .into_iter()
@@ -244,6 +246,8 @@ pub(super) struct Details {
     missing: bool,
     #[serde(with = "badge")]
     disc: Option<DiscBadge>,
+    #[serde(default)]
+    console_badge: Option<String>,
     header_name: Option<String>,
     archive: Option<String>,
     file: Option<String>,

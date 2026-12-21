@@ -23,7 +23,11 @@ pub(super) fn unavailable(game: &Running, integrity: bool) -> Option<&'static st
         Some("Capture suspended in integrity mode.")
     } else if game.ngcd {
         Some("Event viewer unavailable for Neo Geo CD sessions.")
-    } else if game.cd.is_some() {
+    } else if game
+        .cd
+        .as_ref()
+        .is_some_and(|cd| cd.reading.kind != top_ui::shell::DiscKind::Fds)
+    {
         Some("Event viewer unavailable for Mega CD sessions")
     } else if game.is_pbc() {
         Some("Event viewer unavailable for the Power Base Converter.")

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Authored cartridge source. Generate each headerless LoROM locally.
+//! Authored cartridge source. Generate each headerless `LoROM` locally.
 //! Register and timing basis: SNES `board.rs` (DMA and raster), `apu.rs`
 //! (ports and DSP timing), `apu_tests.rs` (IPL upload), and ADR-0028.
 
@@ -189,7 +189,7 @@ fn hdma(code: &mut Vec<u8>, rom: &mut [u8]) {
         }
         let mut table = Vec::new();
         for start in [0, 112] {
-            table.push(0x80 | 112);
+            table.push(0x80 | 0x70);
             for line in start..start + 112 {
                 match channel {
                     0 => table.push(1),                // CGADD selects the color.

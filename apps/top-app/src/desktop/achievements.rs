@@ -41,7 +41,9 @@ use std::{
 use top_achievements::{
     AchievementEvent, AchievementsService, AchievementsSnapshot, BadgeCacheConfig,
     BadgeFetchStatus, CartridgeMedia, ConnectionState, ContentIdentity, EligibilityDecision,
-    EligibilityPolicy, EligibilityRequest, ServiceConfig, SnapshotHandle, validate_badge_key,
+    EligibilityPolicy, EligibilityRequest, HostedAchievementMemory, HostedCoreInfo,
+    HostedMemoryRegion, ServiceConfig, SnapshotHandle, evaluate_hosted_eligibility,
+    hosted_console_for_core, validate_badge_key,
 };
 use top_host_api::{
     EnhancementClass, IntegrityReport,
@@ -183,8 +185,25 @@ enum ServiceCommand {
         initial: usize,
         integrity: IntegrityReport,
     },
+    LoadHostedCartridge {
+        build_id: String,
+        console: AchievementConsole,
+        bytes: Vec<u8>,
+        path_hint: Option<String>,
+        integrity: IntegrityReport,
+        hosted_core: HostedCoreInfo,
+    },
+    LoadHostedDiscPath {
+        build_id: String,
+        console: AchievementConsole,
+        disc_paths: Vec<PathBuf>,
+        initial: usize,
+        integrity: IntegrityReport,
+        hosted_core: HostedCoreInfo,
+    },
     UnloadGame,
     Frame(CapturedMemory),
+    HostedFrame(HostedAchievementMemory),
     Idle,
     Reset,
     MediaChanged(u32),
@@ -340,6 +359,70 @@ impl OwnerState {
                     self.emit_error(&err.to_string());
                 }
             }
+            ServiceCommand::LoadHostedCartridge {
+                build_id,
+                console,
+                bytes,
+                path_hint,
+                integrity,
+                hosted_core,
+            } => {
+                self.disc_console = None;
+                self.disc_paths.clear();
+                let label = path_hint.as_deref().unwrap_or("cartridge");
+                let content = ContentIdentity::from_resolved_bytes(label, &bytes, false);
+                let req = EligibilityRequest {
+                    build_id: &build_id,
+                    console: Some(console),
+                    content: &content,
+                    integrity: &integrity,
+                    hosted_core: Some(&hosted_core),
+                };
+                let media = CartridgeMedia {
+                    bytes: &bytes,
+                    path_hint: path_hint.as_deref(),
+                    is_patched: false,
+                };
+                if let Err(err) = self.service.load_cartridge(&req, &media) {
+                    self.emit_error(&err.to_string());
+                }
+            }
+            ServiceCommand::LoadHostedDiscPath {
+                build_id,
+                console,
+                disc_paths,
+                initial,
+                integrity,
+                hosted_core,
+            } => {
+                let Some(path) = disc_paths.get(initial).cloned() else {
+                    self.emit_error("no disc image available for achievements");
+                    self.sync_and_forward();
+                    return true;
+                };
+                self.disc_console = Some(console);
+                self.disc_paths = disc_paths;
+                let content = ContentIdentity {
+                    label: path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("disc")
+                        .to_owned(),
+                    sha256: None,
+                    is_virtual_or_patched: false,
+                    has_resolved_bytes: true,
+                };
+                let req = EligibilityRequest {
+                    build_id: &build_id,
+                    console: Some(console),
+                    content: &content,
+                    integrity: &integrity,
+                    hosted_core: Some(&hosted_core),
+                };
+                if let Err(err) = self.service.load_disc_path(&req, &path) {
+                    self.emit_error(&err.to_string());
+                }
+            }
             ServiceCommand::UnloadGame => {
                 self.disc_console = None;
                 self.disc_paths.clear();
@@ -357,6 +440,14 @@ impl OwnerState {
                 {
                     pool.push(captured.bytes);
                 }
+            }
+            ServiceCommand::HostedFrame(memory) => {
+                self.service.do_frame(&memory);
+                self.frames_in_flight
+                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        Some(n.saturating_sub(1))
+                    })
+                    .ok();
             }
             ServiceCommand::Idle => self.service.idle(),
             ServiceCommand::Reset => self.service.reset(),
@@ -403,6 +494,7 @@ struct DesktopAchievementHook {
     frames_in_flight: Arc<AtomicUsize>,
     hardcore: Arc<AtomicBool>,
     console: Option<AchievementConsole>,
+    hosted: bool,
 }
 
 impl AchievementHook for DesktopAchievementHook {
@@ -426,7 +518,20 @@ impl AchievementHook for DesktopAchievementHook {
             return;
         };
         self.frames_in_flight.fetch_add(1, Ordering::AcqRel);
-        if self.cmd_tx.send(ServiceCommand::Frame(captured)).is_err() {
+        let command = if self.hosted {
+            let fallback = captured.bytes.clone();
+            let region = HostedMemoryRegion::from_system_ram(captured.bytes);
+            let hosted_memory = HostedAchievementMemory::from_memory_map_or_raw(
+                expected,
+                vec![region],
+                fallback,
+                Vec::new(),
+            );
+            ServiceCommand::HostedFrame(hosted_memory)
+        } else {
+            ServiceCommand::Frame(captured)
+        };
+        if self.cmd_tx.send(command).is_err() {
             self.frames_in_flight
                 .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     Some(n.saturating_sub(1))
@@ -1066,6 +1171,34 @@ impl DesktopAchievements {
 
         let build_id = self.session_build_id.clone();
         let wants_hardcore = ra.hardcore && blocker.is_none();
+
+        if let AchievementMedia::Hosted {
+            core_name,
+            core_version,
+            system_name,
+            extension,
+            core_options,
+            rom_path,
+            rom_bytes,
+            is_disc,
+        } = media
+        {
+            return self.prepare_hosted_launch(
+                ra,
+                &build_id,
+                wants_hardcore,
+                &integrity,
+                core_name,
+                core_version,
+                system_name,
+                extension,
+                core_options,
+                rom_path,
+                rom_bytes,
+                is_disc,
+            );
+        }
+
         self.send(ServiceCommand::SetHardcore {
             enabled: wants_hardcore,
             allow_pre_game: true,
@@ -1125,6 +1258,7 @@ impl DesktopAchievements {
                 });
                 (console, identity)
             }
+            AchievementMedia::Hosted { .. } => unreachable!("handled above"),
         };
 
         let decision = desktop_policy().evaluate(&EligibilityRequest {
@@ -1153,6 +1287,157 @@ impl DesktopAchievements {
                 frames_in_flight: Arc::clone(&owner.frames_in_flight),
                 hardcore: Arc::clone(&self.hardcore_active),
                 console: Some(console),
+                hosted: false,
+            }) as Box<dyn AchievementHook>
+        });
+
+        LaunchPrep {
+            hook,
+            enter_integrity,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn prepare_hosted_launch(
+        &mut self,
+        ra: &RetroAchievementsConfig,
+        build_id: &str,
+        wants_hardcore: bool,
+        integrity: &IntegrityReport,
+        core_name: &str,
+        core_version: &str,
+        system_name: &str,
+        extension: &str,
+        core_options: &[(String, String)],
+        rom_path: Option<&Path>,
+        rom_bytes: Option<&[u8]>,
+        is_disc: bool,
+    ) -> LaunchPrep {
+        let console = hosted_console_for_core(system_name, extension);
+        let path_hint = rom_path
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str());
+        let content_identity = if let Some(bytes) = rom_bytes {
+            ContentIdentity::from_resolved_bytes(path_hint.unwrap_or("content"), bytes, false)
+        } else if let Some(_path) = rom_path {
+            ContentIdentity {
+                label: path_hint.unwrap_or("disc").to_owned(),
+                sha256: None,
+                is_virtual_or_patched: false,
+                has_resolved_bytes: true,
+            }
+        } else {
+            self.game_active = false;
+            self.hardcore_active.store(false, Ordering::Release);
+            self.push_log("RA skipped for hosted core without content");
+            self.send(ServiceCommand::UnloadGame);
+            return LaunchPrep {
+                hook: None,
+                enter_integrity: false,
+            };
+        };
+
+        let policy = desktop_policy();
+        let decision = evaluate_hosted_eligibility(
+            &policy,
+            build_id,
+            core_name,
+            core_version,
+            console,
+            &content_identity,
+            integrity,
+            core_options,
+        );
+        if !decision.softcore_allowed() {
+            self.game_active = false;
+            self.hardcore_active.store(false, Ordering::Release);
+            if let Some(reason) = decision.reason() {
+                self.last_ineligible_reason = Some(reason.to_owned());
+                self.push_log(&format!(
+                    "RA disabled for hosted core '{core_name}': {reason}"
+                ));
+            }
+            self.send(ServiceCommand::UnloadGame);
+            return LaunchPrep {
+                hook: None,
+                enter_integrity: false,
+            };
+        }
+
+        let Some(console) = console else {
+            self.game_active = false;
+            self.hardcore_active.store(false, Ordering::Release);
+            self.send(ServiceCommand::UnloadGame);
+            return LaunchPrep {
+                hook: None,
+                enter_integrity: false,
+            };
+        };
+
+        let enter_integrity = wants_hardcore && decision.hardcore_allowed();
+        self.hardcore_active
+            .store(enter_integrity, Ordering::Release);
+        self.send(ServiceCommand::SetHardcore {
+            enabled: enter_integrity,
+            allow_pre_game: true,
+        });
+        if ra.hardcore
+            && !enter_integrity
+            && self.last_ineligible_reason.is_none()
+            && let Some(reason) = decision.reason()
+        {
+            self.last_ineligible_reason = Some(reason.to_owned());
+            self.push_log(&format!(
+                "RA hosted core '{core_name}' forced to Softcore: {reason}"
+            ));
+        }
+
+        let hosted_core = HostedCoreInfo {
+            library_name: core_name.to_owned(),
+            build_id: core_version.to_owned(),
+            settings: core_options.to_vec(),
+        };
+        if let Some(bytes) = rom_bytes.filter(|_| !is_disc) {
+            self.push_log(&format!(
+                "RA identifying hosted cartridge via '{core_name}' (console={}, bytes={})",
+                console.console_id(),
+                bytes.len()
+            ));
+            self.send(ServiceCommand::LoadHostedCartridge {
+                build_id: build_id.to_owned(),
+                console,
+                bytes: bytes.to_vec(),
+                path_hint: path_hint.map(str::to_owned),
+                integrity: integrity.clone(),
+                hosted_core,
+            });
+        } else if let Some(path) = rom_path {
+            let (disc_paths, initial) = top_runtime::mdcd::disc_set_selection(path)
+                .unwrap_or_else(|_| (vec![path.to_path_buf()], 0));
+            self.push_log(&format!(
+                "RA identifying hosted disc path via '{core_name}' (console={}, discs={})",
+                console.console_id(),
+                disc_paths.len()
+            ));
+            self.send(ServiceCommand::LoadHostedDiscPath {
+                build_id: build_id.to_owned(),
+                console,
+                disc_paths,
+                initial,
+                integrity: integrity.clone(),
+                hosted_core,
+            });
+        }
+
+        self.game_active = true;
+        let hook = self.owner.as_ref().map(|owner| {
+            Box::new(DesktopAchievementHook {
+                cmd_tx: owner.cmd_tx.clone(),
+                buf_pool: Arc::clone(&owner.buf_pool),
+                frames_in_flight: Arc::clone(&owner.frames_in_flight),
+                hardcore: Arc::clone(&self.hardcore_active),
+                console: Some(console),
+                hosted: true,
             }) as Box<dyn AchievementHook>
         });
 
@@ -2219,5 +2504,40 @@ mod tests {
             "OBS Game-only mode must emit zero RA overlay meshes"
         );
         frame.textures.clear();
+    }
+
+    #[test]
+    fn hosted_libretro_session_is_forced_softcore_under_q19_empty_allowlist() {
+        let (_dir, mut config) = temp_config();
+        config.settings.retroachievements.enabled = true;
+        config.settings.retroachievements.hardcore = true;
+        let mut ra = DesktopAchievements::offline_for_test();
+        let rom = PathBuf::from("game.md");
+        let prep = ra.prepare_launch(
+            &config.settings,
+            "hosted-key",
+            false,
+            false,
+            false,
+            Some(AchievementMedia::Hosted {
+                core_name: "Genesis Plus GX",
+                core_version: "1.7.4",
+                system_name: "Sega - Mega Drive - Genesis",
+                extension: "md",
+                core_options: &[],
+                rom_path: Some(&rom),
+                rom_bytes: Some(b"synthetic-rom"),
+                is_disc: false,
+            }),
+        );
+        assert!(!prep.enter_integrity);
+        assert!(!ra.is_hardcore_active());
+        assert!(
+            ra.last_ineligible_reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("Q19")),
+            "expected Q19 refusal reason, got {:?}",
+            ra.last_ineligible_reason
+        );
     }
 }

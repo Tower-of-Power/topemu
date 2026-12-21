@@ -10,7 +10,8 @@ use top_cart::{
     sms::{BoardChoice, System},
 };
 use top_host_api::{
-    CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionDef, OptionSet, OptionValue,
+    CoreSession, EnhancementClass, HostEvent, HostEventKind, OptionCategory, OptionDef, OptionSet,
+    OptionValue,
 };
 use top_libretro_abi as abi;
 use top_session::{MdSettings, PbcLaunch, SmsBoard};
@@ -413,12 +414,7 @@ fn register_legacy(environment: Environment) {
 }
 
 pub fn register(environment: Environment, settings: &mut MdSettings) {
-    let mut version = 0u32;
-    if !environment.call(
-        abi::RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
-        &mut version,
-    ) || version < 2
-    {
+    if !supports_v2(environment) {
         register_legacy(environment);
         return;
     }
@@ -426,7 +422,6 @@ pub fn register(environment: Environment, settings: &mut MdSettings) {
     // A frontend may already have saved values when its menu first opens.
     // Read them after publishing the keys, before installing the menu callback.
     read_values(environment, settings);
-    // Header payload is a struct with a single display-update function pointer.
     let mut callback = abi::CoreOptionsUpdateDisplayCallback {
         callback: Some(update_display),
     };
@@ -436,23 +431,79 @@ pub fn register(environment: Environment, settings: &mut MdSettings) {
     );
 }
 
+fn supports_v2(environment: Environment) -> bool {
+    let mut version = 0u32;
+    environment.call(
+        abi::RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION,
+        &mut version,
+    ) && version >= 2
+}
+
+pub(super) fn register_schema(
+    environment: Environment,
+    categories: &[OptionCategory],
+    schema: &[OptionDef],
+) {
+    let mut strings = Strings::default();
+    if supports_v2(environment) {
+        let categories = categories
+            .iter()
+            .map(|category| category_row(&mut strings, category))
+            .collect();
+        let definitions = schema
+            .iter()
+            .map(|option| definition(&mut strings, option))
+            .collect();
+        publish_v2(environment, categories, definitions);
+        return;
+    }
+    let mut variables: Vec<_> = schema
+        .iter()
+        .map(|option| {
+            let values = std::iter::once(option.default.as_str())
+                .chain(option.values.iter().filter_map(|value| {
+                    (value.key != option.default).then_some(value.key.as_str())
+                }))
+                .collect::<Vec<_>>()
+                .join("|");
+            let restart = if option.takes_effect_on_load {
+                " (applies at next load)"
+            } else {
+                ""
+            };
+            abi::Variable {
+                key: strings.put(&option.key),
+                value: strings.put(&format!("{}{restart}; {values}", option.label)),
+            }
+        })
+        .collect();
+    variables.push(abi::Variable {
+        key: ptr::null(),
+        value: ptr::null(),
+    });
+    environment.call(abi::RETRO_ENVIRONMENT_SET_VARIABLES, &mut variables[0]);
+}
+
+fn category_row(strings: &mut Strings, category: &OptionCategory) -> abi::CoreOptionV2Category {
+    abi::CoreOptionV2Category {
+        key: strings.put(&category.key),
+        desc: strings.put(&category.label),
+        info: strings.put(&category.description),
+    }
+}
+
 fn register_v2(
     environment: Environment,
     settings: &MdSettings,
     profile: &super::ngcd::MenuProfile,
 ) {
     let mut strings = Strings::default();
-    let mut categories: Vec<_> = settings
+    let categories = settings
         .categories()
         .iter()
         .filter(|category| category.key != "controls")
-        .map(|category| abi::CoreOptionV2Category {
-            key: strings.put(&category.key),
-            desc: strings.put(&category.label),
-            info: strings.put(&category.description),
-        })
+        .map(|category| category_row(&mut strings, category))
         .collect();
-    categories.push(abi::CoreOptionV2Category::default());
     let mut definitions: Vec<_> = settings
         .schema()
         .iter()
@@ -494,6 +545,15 @@ fn register_v2(
         );
         definitions.push(definition(&mut strings, &option));
     }
+    publish_v2(environment, categories, definitions);
+}
+
+fn publish_v2(
+    environment: Environment,
+    mut categories: Vec<abi::CoreOptionV2Category>,
+    mut definitions: Vec<abi::CoreOptionV2Definition>,
+) {
+    categories.push(abi::CoreOptionV2Category::default());
     definitions.push(abi::CoreOptionV2Definition {
         key: ptr::null(),
         desc: ptr::null(),

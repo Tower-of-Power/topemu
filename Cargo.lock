@@ -3164,6 +3164,7 @@ dependencies = [
  "top-gfx-sdl",
  "top-host-api",
  "top-i18n",
+ "top-libretro-host",
  "top-mmi-synth",
  "top-music",
  "top-platform-sdl",
@@ -3294,6 +3295,7 @@ dependencies = [
  "top-apu",
  "top-arm",
  "top-audio",
+ "top-ay",
  "top-bus",
  "top-cart",
  "top-cheats",
@@ -3301,6 +3303,8 @@ dependencies = [
  "top-dspp",
  "top-gb-apu",
  "top-gb-ppu",
+ "top-gsu",
+ "top-hg51b",
  "top-io",
  "top-k2ge",
  "top-lspc",
@@ -3319,17 +3323,22 @@ dependencies = [
  "top-ppu",
  "top-psg",
  "top-riot",
+ "top-sdsp",
  "top-sh7604",
  "top-sm83",
  "top-sms",
  "top-sound-rig",
+ "top-spc700",
+ "top-sppu",
  "top-state",
  "top-suzy",
  "top-svp",
  "top-tia",
  "top-time",
  "top-tlcs900",
+ "top-upd77c25",
  "top-vdp",
+ "top-w65c816",
  "top-ym2413",
  "top-z80",
 ]
@@ -3394,6 +3403,20 @@ dependencies = [
  "sdl3-sys",
  "top-gfx",
  "top-ui",
+]
+
+[[package]]
+name = "top-gsu"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
+name = "top-hg51b"
+version = "0.1.0"
+dependencies = [
+ "top-state",
 ]
 
 [[package]]
@@ -3700,6 +3723,7 @@ dependencies = [
  "top-gfx",
  "top-host-api",
  "top-io",
+ "top-libretro-host",
  "top-mmi-synth",
  "top-music",
  "top-probe",
@@ -3713,6 +3737,10 @@ dependencies = [
 [[package]]
 name = "top-sdsp"
 version = "0.1.0"
+dependencies = [
+ "top-spc700",
+ "top-state",
+]
 
 [[package]]
 name = "top-session"
@@ -3793,10 +3821,16 @@ dependencies = [
 [[package]]
 name = "top-spc700"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-sppu"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-state"
@@ -3878,6 +3912,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-upd77c25"
+version = "0.1.0"
+dependencies = [
+ "top-state",
+]
+
+[[package]]
 name = "top-vdp"
 version = "0.1.0"
 dependencies = [
@@ -3912,6 +3953,9 @@ dependencies = [
 [[package]]
 name = "top-w65c816"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-ym2413"

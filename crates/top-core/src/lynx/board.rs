@@ -482,12 +482,16 @@ impl AudioObservation {
     }
 }
 
+type CartAccessSnapshot = (Option<(u8, u8, u32)>, EepromState);
+
 impl Bus {
     fn apply_bll_mikey(&mut self) {
         self.mikey.write(0x00, 0x9e, false);
         self.mikey.write(0x01, 0x18, false);
+        self.mikey.write(0x02, 0x9e, false);
         self.mikey.write(0x08, 0x68, false);
         self.mikey.write(0x09, 0x1f, false);
+        self.mikey.write(0x0a, 0x68, false);
         self.mikey.write(0x92, 0x09, false);
         self.mikey.write(0x93, 0x29, false);
         for pen in 0..16u8 {
@@ -1093,6 +1097,7 @@ impl Bus {
         at: u64,
         observe: Observations,
     ) -> bool {
+        let mut completed_at = None;
         if let Some((proposal, grant, timing)) = cpu.in_flight() {
             if timing.effect == Some(at) {
                 return self.effect(cpu, run, proposal, grant, at, observe);
@@ -1103,8 +1108,9 @@ impl Bus {
             cpu.complete(proposal.id, at)
                 .expect("retire Lynx CPU cycle");
             self.board.request = None;
+            completed_at = Some(at);
         }
-        self.arbitrate(cpu, run, at);
+        self.arbitrate(cpu, run, at, completed_at);
         false
     }
 
@@ -1113,6 +1119,7 @@ impl Bus {
         cpu: &mut Cpu<P>,
         run: &mut Execution<'_, X>,
         at: u64,
+        completed_at: Option<u64>,
     ) {
         if !self.mikey.powered() {
             return;
@@ -1131,6 +1138,9 @@ impl Bus {
         let timing = at
             .checked_add(self.cost(proposal))
             .map_or_else(Timing::default, |end| Timing::timed(end - 1, end - 1, end));
+        cpu.grant(proposal.id, at, timing)
+            .expect("grant an unoccupied Lynx bus");
+        run.count(|c| c.masters[0].cycles += 1);
         if X::OBSERVED && proposal.kind == AccessKind::Opcode {
             if <X::Obs as top_bus::Observer>::CPU_REGISTERS
                 && let Some(observer) = run.exec.observer()
@@ -1149,15 +1159,18 @@ impl Bus {
                     ],
                 );
             }
-            run.probe(&ProbeEvent::Insn {
-                master: self.master(),
-                pc: u32::from(proposal.logical_address),
-                at,
-            });
+            // The cycle that completed at this edge retires the previous instruction.
+            // Holding that retirement (ADR-0013 rule 1) shows the registers of the
+            // instruction about to run and leaves the CPU between instructions.
+            run.probe_committed(
+                &ProbeEvent::Insn {
+                    master: self.master(),
+                    pc: u32::from(proposal.logical_address),
+                    at,
+                },
+                completed_at,
+            );
         }
-        cpu.grant(proposal.id, at, timing)
-            .expect("grant an unoccupied Lynx bus");
-        run.count(|c| c.masters[0].cycles += 1);
     }
 
     #[allow(clippy::too_many_lines)] // Single CPU bus-effect commit and observation site.
@@ -1378,11 +1391,7 @@ impl Bus {
         }
     }
 
-    fn cart_access_snapshot(
-        &self,
-        target: Target,
-        address: u16,
-    ) -> Option<(Option<(u8, u8, u32)>, EepromState)> {
+    fn cart_access_snapshot(&self, target: Target, address: u16) -> Option<CartAccessSnapshot> {
         if target != Target::Suzy || !matches!(address, 0xfcb2 | 0xfcb3) {
             return None;
         }
@@ -1403,7 +1412,7 @@ impl Bus {
         grant: u64,
         at: u64,
         byte: u8,
-        cart_obs: Option<(Option<(u8, u8, u32)>, EepromState)>,
+        cart_obs: Option<CartAccessSnapshot>,
     ) {
         if X::OBSERVED {
             let addr = u32::from(proposal.pin_address);
@@ -1872,24 +1881,76 @@ impl Machine {
     /// or possible hardware UART sample. Without a grant, a fresh CPU cycle
     /// takes at least four ticks, including its effect on the last tick.
     pub(super) fn link_deadline(&self, from: u64) -> u64 {
-        let timing = match &self.cpu {
-            MainCpu::I(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
-            MainCpu::II(cpu) => cpu.in_flight().map(|(_, _, timing)| timing),
+        let cpu = match &self.cpu {
+            MainCpu::I(cpu) => cpu
+                .in_flight()
+                .map(|(proposal, _, timing)| (proposal.pin_address, timing)),
+            MainCpu::II(cpu) => cpu
+                .in_flight()
+                .map(|(proposal, _, timing)| (proposal.pin_address, timing)),
         };
-        let cpu = timing.map_or(from.saturating_add(3), |timing| {
-            timing
+        let cpu = match cpu {
+            Some((address, timing)) if self.bus.board.decode(address) == Target::Mikey => timing
                 .effect
                 .filter(|&effect| effect >= from)
-                .or(timing.end)
-                .unwrap_or(u64::MAX)
-        });
+                .or_else(|| timing.end.map(|end| end.saturating_add(4)))
+                .unwrap_or(u64::MAX),
+            Some((_, timing)) => timing.end.map_or(u64::MAX, |end| end.saturating_add(4)),
+            None if !self.bus.mikey.sleeping() && from < self.bus.board.bus_until => {
+                self.bus.board.bus_until.saturating_add(4)
+            }
+            None => from.saturating_add(4),
+        };
         let input = self.bus.board.inputs[0].map_or(u64::MAX, |input| input.tick);
         let uart = self
             .bus
             .mikey
-            .uart_deadline()
+            .uart_link_deadline()
             .map_or(u64::MAX, |offset| from.saturating_add(offset));
         cpu.min(input).min(uart)
+    }
+
+    pub(super) fn run_link_play<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        ticks: core::ops::Range<u64>,
+        wire_high: bool,
+        connected: bool,
+        masters: (u8, u8),
+        sink: &mut impl PlaySink,
+    ) {
+        self.bus.link = Some(LinkPins {
+            wire_high,
+            local_high: self.bus.mikey.local_tx_high(),
+            noexp: !connected,
+            masters,
+        });
+        let config = self.parameters.config;
+        match &mut self.cpu {
+            MainCpu::I(cpu) => {
+                run_ticks_play(
+                    &mut self.bus,
+                    cpu,
+                    run,
+                    config,
+                    ticks.start,
+                    ticks.end,
+                    sink,
+                );
+            }
+            MainCpu::II(cpu) => {
+                run_ticks_play(
+                    &mut self.bus,
+                    cpu,
+                    run,
+                    config,
+                    ticks.start,
+                    ticks.end,
+                    sink,
+                );
+            }
+        }
+        self.bus.link = None;
     }
 
     pub(super) fn link_power_due(&self, at: u64) -> bool {
@@ -1972,6 +2033,11 @@ fn run_ticks<P: Profile, X: Exec>(
     video: &mut impl FrameSink,
     observe: ObserveOpts,
 ) {
+    if !X::OBSERVED {
+        let mut sink = VideoPlaySink(video);
+        run_ticks_play(bus, cpu, run, config, at, run.stop_at, &mut sink);
+        return;
+    }
     let observe_audio = X::OBSERVED
         && <X::Obs as Observer>::BUS_STREAMS
         && !run.checking_ties()
@@ -1997,6 +2063,423 @@ fn run_ticks<P: Profile, X: Exec>(
         }
         at += 1;
     }
+}
+
+pub(super) trait PlaySink {
+    fn pixel(&mut self, pixel: LcdPixel, at: u64);
+    fn power(&mut self);
+    fn field_edge(&mut self, at: u64);
+}
+
+struct VideoPlaySink<'a, V>(&'a mut V);
+
+impl<V: FrameSink> PlaySink for VideoPlaySink<'_, V> {
+    #[inline]
+    fn pixel(&mut self, pixel: LcdPixel, at: u64) {
+        video::emit_pixel(pixel, at, self.0);
+    }
+
+    #[inline]
+    fn power(&mut self) {}
+
+    #[inline]
+    fn field_edge(&mut self, _at: u64) {}
+}
+
+type CpuFlight = Option<(Proposal, u64, Timing)>;
+
+impl Bus {
+    fn transfer_play<S: PlaySink>(&mut self, proposal: Proposal, at: u64, sink: &mut S) -> u8 {
+        let address = proposal.pin_address;
+        let reg = address.to_le_bytes()[0];
+        let target = self.board.decode(address);
+        let data = match proposal.direction {
+            Direction::Read if target == Target::Suzy => {
+                self.suzy.read(reg, |port, op| self.cart.access(port, op))
+            }
+            Direction::Read if target == Target::Mikey && matches!(reg, 0x20..=0x50) => {
+                self.audio.read(reg)
+            }
+            Direction::Read if target == Target::Mikey => {
+                let audin = if reg == 0x8b && self.mikey.cart_pins().audin.is_none() {
+                    self.cart.poll_audin()
+                } else {
+                    self.cart.audin_out()
+                };
+                self.mikey
+                    .read_bus(reg, self.link.is_none_or(|pins| pins.noexp), audin)
+            }
+            Direction::Read => self.peek(address),
+            Direction::Write(data) => {
+                self.write_play(target, address, data, at, sink);
+                data
+            }
+        };
+        match (target, proposal.kind) {
+            (Target::Ram | Target::Rom, AccessKind::Opcode | AccessKind::Operand) => {
+                self.board.row = (at >= self.board.bus_until).then_some(address & !15);
+                self.board.next_fetch = address.wrapping_add(1);
+                if proposal.kind == AccessKind::Opcode {
+                    self.board.jmp = data == 0x4c;
+                }
+            }
+            (Target::Ram | Target::Rom, AccessKind::DummyRead) => {}
+            _ => {
+                self.board.row = None;
+                self.board.jmp = false;
+            }
+        }
+        data
+    }
+
+    fn write_play<S: PlaySink>(
+        &mut self,
+        target: Target,
+        address: u16,
+        data: u8,
+        at: u64,
+        sink: &mut S,
+    ) {
+        let reg = address.to_le_bytes()[0];
+        match target {
+            Target::Ram | Target::Rom => {
+                assert!(self.dram.set(usize::from(address), data));
+            }
+            Target::Map => {
+                self.board.map = data;
+                self.board.map_written = true;
+            }
+            Target::Mikey => {
+                if matches!(reg, 0..=3 | 8..=11) && data != self.mikey.read(reg, true, true) {
+                    self.board.retime = self.board.retime.wrapping_add(1);
+                }
+                if matches!(reg, 0x20..=0x50) {
+                    if self.audio.write(reg, data, self.mikey.timer7_period()) {
+                        self.mikey.audio3_borrow();
+                    }
+                    self.pcm.sync_mixer_state(
+                        &mut self.mixer,
+                        at,
+                        self.mikey.powered(),
+                        self.audio.stems(),
+                        self.audio.active_weights(),
+                    );
+                } else {
+                    if reg == 0x87 {
+                        self.mixer
+                            .integrate_to_cached(at, self.mikey.powered(), self.pcm.levels());
+                    }
+                    let edges = self.mikey.write(reg, data, self.suzy.eligible());
+                    if edges.timer4 {
+                        if let Some(pins) = self.link {
+                            self.mikey
+                                .software_link_uart_borrow(pins.wire_high, pins.local_high);
+                        } else {
+                            let wire_high = self.mikey.tx_pin_drive();
+                            self.mikey.software_uart_borrow(wire_high);
+                        }
+                    }
+                    if edges.field {
+                        self.board.fields = self.board.fields.wrapping_add(1);
+                        sink.field_edge(at);
+                    }
+                    if edges.audio0 {
+                        self.audio.link_channel(0);
+                    }
+                    if matches!(reg, 0x04..=0x07 | 0x0c..=0x0f | 0x14..=0x17 | 0x1c..=0x1f) {
+                        self.audio.refresh_ultrasonic(self.mikey.timer7_period());
+                        self.pcm.sync_mixer_state(
+                            &mut self.mixer,
+                            at,
+                            self.mikey.powered(),
+                            self.audio.stems(),
+                            self.audio.active_weights(),
+                        );
+                    }
+                    self.cart.pins(self.mikey.cart_pins());
+                }
+            }
+            Target::Suzy => {
+                if self
+                    .suzy
+                    .write(reg, data, |port, op| self.cart.access(port, op))
+                {
+                    self.mikey.suzy_done();
+                }
+            }
+        }
+    }
+
+    fn inputs_play<P: Profile, S: PlaySink>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        cpu_flight: &mut CpuFlight,
+        at: u64,
+        config: LynxConfig,
+        sink: &mut S,
+    ) {
+        while let Some(edge) = self.board.inputs[0].filter(|edge| edge.tick == at) {
+            self.board.inputs.rotate_left(1);
+            self.board.inputs[HOST_SLOTS - 1] = None;
+            if edge.power {
+                sink.power();
+                self.mixer
+                    .integrate_to_cached(at, self.mikey.powered(), self.pcm.levels());
+                *cpu = match &self.bll {
+                    Some(bll) => bll_cpu(bll.load_addr),
+                    None => cold_cpu(config),
+                };
+                self.reset_devices(config, at);
+                self.pcm.sync_levels(&self.mixer);
+                *cpu_flight = cpu.in_flight();
+            } else {
+                let mut buttons = edge.buttons;
+                if self.suzy.left_hand() {
+                    buttons = (buttons & 15) | ((buttons & 0xa0) >> 1) | ((buttons & 0x50) << 1);
+                }
+                self.suzy.pad(buttons, edge.pause);
+            }
+        }
+    }
+
+    fn effect_play<P: Profile, S: PlaySink>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        proposal: Proposal,
+        at: u64,
+        sink: &mut S,
+    ) -> bool {
+        let address = proposal.pin_address;
+        let target = self.board.decode(address);
+        let triggered = target == Target::Suzy
+            && matches!(address, 0xfc55 | 0xfc63)
+            && matches!(proposal.direction, Direction::Write(_));
+        cpu.effect(proposal.id, at, |p| self.transfer_play(p, at, sink))
+            .expect("single Lynx CPU effect");
+        cpu.sample(proposal.id, at, self.lines())
+            .expect("single Lynx CPU sample");
+        triggered
+    }
+
+    fn arbitrate_play<P: Profile, X: Exec>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        cpu_flight: &mut CpuFlight,
+        run: &mut Execution<'_, X>,
+        at: u64,
+    ) {
+        if !self.mikey.powered() {
+            return;
+        }
+        let Some(proposal) = cpu.proposal() else {
+            return;
+        };
+        self.board.request.get_or_insert(at);
+        if self.mikey.sleeping() || at < self.board.bus_until {
+            if !cpu.was_held() {
+                cpu.hold(proposal.id, self.lines())
+                    .expect("Lynx cycles accept holds");
+            }
+            return;
+        }
+        let timing = at
+            .checked_add(self.cost(proposal))
+            .map_or_else(Timing::default, |end| Timing::timed(end - 1, end - 1, end));
+        cpu.grant(proposal.id, at, timing)
+            .expect("grant an unoccupied Lynx bus");
+        run.count(|c| c.masters[0].cycles += 1);
+        *cpu_flight = Some((proposal, at, timing));
+    }
+
+    fn service_play<P: Profile, X: Exec, S: PlaySink>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        cpu_flight: &mut CpuFlight,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        sink: &mut S,
+    ) -> bool {
+        if let Some((proposal, _, timing)) = *cpu_flight {
+            if timing.effect == Some(at) {
+                return self.effect_play(cpu, proposal, at, sink);
+            }
+            if timing.end != Some(at) {
+                return false;
+            }
+            cpu.complete(proposal.id, at)
+                .expect("retire Lynx CPU cycle");
+            self.board.request = None;
+            *cpu_flight = None;
+        }
+        self.arbitrate_play(cpu, cpu_flight, run, at);
+        false
+    }
+
+    fn tick_play<P: Profile, X: Exec, S: PlaySink>(
+        &mut self,
+        cpu: &mut Cpu<P>,
+        cpu_flight: &mut CpuFlight,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        config: LynxConfig,
+        sink: &mut S,
+    ) {
+        if self.board.inputs[0].is_some_and(|edge| edge.tick == at) {
+            self.inputs_play(cpu, cpu_flight, at, config, sink);
+        }
+        let powered = self.mikey.powered();
+        if at == self.pcm.next_edge() {
+            self.pcm.close_due_cached(&mut self.mixer, at, powered);
+        }
+        if !powered {
+            let _ = self.service_play(cpu, cpu_flight, run, at, sink);
+            return;
+        }
+        let wire_high = if let Some(pins) = &mut self.link {
+            pins.local_high = self.mikey.local_tx_high();
+            pins.wire_high
+        } else {
+            self.mikey.tx_pin_drive()
+        };
+        if let Some(pixel) = self.mikey.tick_pixel() {
+            sink.pixel(pixel, at);
+        }
+        let (edges, audio_borrowed) = self.mikey.tick_timers_with_audio_play(&mut self.audio);
+        if edges.field {
+            self.board.fields = self.board.fields.wrapping_add(1);
+            sink.field_edge(at);
+        }
+        if audio_borrowed {
+            self.pcm.sync_mixer_state(
+                &mut self.mixer,
+                at,
+                powered,
+                self.audio.stems(),
+                self.audio.active_weights(),
+            );
+        }
+        self.mikey.tick_uart(wire_high, edges.timer4);
+        let claim = self
+            .mikey
+            .tick_bus(|address| self.dram.bytes()[usize::from(address)]);
+        if claim.ticks != 0 {
+            self.board.row = None;
+            if self.mikey.sleeping() && claim.lcd_dma {
+                self.suzy.queue_lcd_ticks(claim.ticks);
+            }
+            let start = cpu_flight
+                .and_then(|(_, _, timing)| timing.end)
+                .unwrap_or(at);
+            self.board.bus_until = self
+                .board
+                .bus_until
+                .max(start)
+                .saturating_add(u64::from(claim.ticks));
+        }
+        let woke = self.mikey.wake_irq();
+        let sleeping = self.mikey.sleeping();
+        let triggered = self.service_play(cpu, cpu_flight, run, at, sink);
+        if !woke {
+            self.suzy.tick_math(triggered);
+            if sleeping && self.suzy.eligible() && cpu_flight.is_none() {
+                let dram = &mut self.dram;
+                let row = &mut self.board.row;
+                let (done, _) = self.suzy.advance_sprites_play(1, |access| {
+                    *row = None;
+                    match access {
+                        RamAccess::Read(address) => dram.bytes()[usize::from(address)],
+                        RamAccess::Write(address, data) => {
+                            assert!(dram.set(usize::from(address), data));
+                            data
+                        }
+                    }
+                });
+                if done {
+                    self.mikey.suzy_done();
+                }
+            }
+        }
+    }
+}
+
+fn run_ticks_play<P: Profile, X: Exec, S: PlaySink>(
+    bus: &mut Bus,
+    cpu: &mut Cpu<P>,
+    run: &mut Execution<'_, X>,
+    config: LynxConfig,
+    mut at: u64,
+    end: u64,
+    sink: &mut S,
+) {
+    bus.pcm.sync_levels(&bus.mixer);
+    let mut cpu_flight = cpu.in_flight();
+    while at < end {
+        if bus.mikey.powered() {
+            let mut skip = end - at;
+            if let Some(edge) = bus.board.inputs[0] {
+                skip = skip.min(edge.tick.saturating_sub(at));
+            }
+            skip = skip.min(bus.pcm.next_edge().saturating_sub(at));
+            let cpu_dt = if let Some((_, _, timing)) = cpu_flight {
+                let next_edge = timing
+                    .effect
+                    .filter(|&e| e >= at)
+                    .or(timing.end)
+                    .unwrap_or(u64::MAX);
+                next_edge.saturating_sub(at)
+            } else if bus.mikey.sleeping() {
+                if cpu.was_held() || cpu.proposal().is_none() {
+                    u64::MAX
+                } else {
+                    0
+                }
+            } else if at < bus.board.bus_until && (cpu.was_held() || cpu.proposal().is_none()) {
+                bus.board.bus_until - at
+            } else {
+                0
+            };
+            skip = skip.min(cpu_dt);
+            if skip > 0 {
+                skip = skip.min(bus.mikey.idle_ticks(&bus.audio));
+            }
+            skip = skip.min(u64::from(u32::MAX));
+            if skip > 0 {
+                if bus.mikey.sleeping() && cpu_flight.is_none() && bus.suzy.eligible() {
+                    let dram = &mut bus.dram;
+                    let row = &mut bus.board.row;
+                    let (done, consumed) = bus.suzy.advance_sprites_play(
+                        u32::try_from(skip).expect("bounded fast-forward"),
+                        |access| {
+                            *row = None;
+                            match access {
+                                RamAccess::Read(address) => dram.bytes()[usize::from(address)],
+                                RamAccess::Write(address, data) => {
+                                    assert!(dram.set(usize::from(address), data));
+                                    data
+                                }
+                            }
+                        },
+                    );
+                    let step = u64::from(consumed);
+                    bus.mikey.fast_forward(step);
+                    bus.suzy.tick_math_n(step);
+                    if done {
+                        bus.mikey.suzy_done();
+                    }
+                    at += step;
+                } else {
+                    bus.mikey.fast_forward(skip);
+                    bus.suzy.tick_math_n(skip);
+                    at += skip;
+                }
+                continue;
+            }
+        }
+        bus.tick_play(cpu, &mut cpu_flight, run, at, config, sink);
+        at += 1;
+    }
+    bus.mixer
+        .integrate_to_cached(at, bus.mikey.powered(), bus.pcm.levels());
 }
 
 impl System<Lynx> {
@@ -2402,6 +2885,7 @@ mod guest_sleep_tests {
         // The modeled CPUSLEEP strobe checks Suzy eligibility. Inject the
         // sleeping latch directly through Mikey to exercise the state the
         // watchdog is meant to catch, with Suzy idle on the board.
+        bus.mikey.write(0x90, 0, false); // SDONEACK clears power-on done latch.
         bus.mikey.write(0x91, 0, true);
         assert!(bus.sleep_without_wake_source());
 

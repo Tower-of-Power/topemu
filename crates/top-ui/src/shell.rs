@@ -186,10 +186,12 @@ impl ShellModel<'_> {
         self.game.is_some()
             && self.status.hosted_core.is_none()
             && !self.status.integrity
-            && self
-                .status
-                .cd
-                .is_none_or(|disc| matches!(disc.kind, DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd))
+            && self.status.cd.is_none_or(|disc| {
+                matches!(
+                    disc.kind,
+                    DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd | DiscKind::Fds
+                )
+            })
             && self.status.linked_gg.is_none()
     }
 
@@ -197,7 +199,7 @@ impl ShellModel<'_> {
     fn integrity_available(&self) -> bool {
         self.game.is_some()
             && self.status.hosted_core.is_none()
-            && self.status.cd.is_none()
+            && self.status.cd.is_none_or(|disc| disc.kind == DiscKind::Fds)
             && self.status.linked_gg.is_none()
     }
 
@@ -344,6 +346,7 @@ pub enum ShellCommand {
     ImportCdBram,
     ExportCdBram,
     OpenNeoGeoCd,
+    OpenTdo,
     OpenMegaLd {
         japan: bool,
     },
@@ -2151,7 +2154,12 @@ impl Shell {
                     if let Some(disc) = model.status.cd
                         && let Some((open, count, selected)) = disc.tray
                     {
-                        ui.menu_button(t!("shell-menu-disc"), |ui| {
+                        let label = if disc.kind == DiscKind::Fds {
+                            t!("shell-menu-disk")
+                        } else {
+                            t!("shell-menu-disc")
+                        };
+                        ui.menu_button(label, |ui| {
                             disc_items(ui, disc, (open, count, selected), out);
                         });
                     }
@@ -2219,11 +2227,12 @@ impl Shell {
                     menu_role(ui, &picker_button, Role::MenuItem);
                     item_focus(ui, &picker_button);
                     let picker = picker_button.clicked();
-                    if model
-                        .status
-                        .cd
-                        .is_some_and(|disc| disc.kind != DiscKind::NeoGeoCd)
-                    {
+                    if model.status.cd.is_some_and(|disc| {
+                        !matches!(
+                            disc.kind,
+                            DiscKind::NeoGeoCd | DiscKind::Tdo | DiscKind::Fds
+                        )
+                    }) {
                         menu_item(
                             ui,
                             &t!("shell-menu-import-backup-ram"),
@@ -2234,6 +2243,19 @@ impl Shell {
                         menu_item(
                             ui,
                             &t!("shell-menu-export-backup-ram"),
+                            true,
+                            ShellCommand::ExportCdBram,
+                            out,
+                        );
+                    }
+                    if model
+                        .status
+                        .cd
+                        .is_some_and(|disc| disc.kind == DiscKind::Tdo)
+                    {
+                        menu_item(
+                            ui,
+                            &t!("tdo-nvram-working-export"),
                             true,
                             ShellCommand::ExportCdBram,
                             out,
@@ -3149,16 +3171,70 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::MegaLdUsa => ShellCommand::OpenMegaLd { japan: false },
         ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
+        ConsoleBoot::Tdo => ShellCommand::OpenTdo,
     }
 }
 
-/// Game → Disc: the tray and the discs or `LaserDisc` sides it can hold.
+/// Game → Disk: eject/insert and side selection for Famicom Disk System images.
+fn fds_disk_items(
+    ui: &mut Ui,
+    disc: &DiscReading,
+    (open, count, selected): (bool, u32, u32),
+    out: &mut Vec<ShellCommand>,
+) {
+    menu_item(
+        ui,
+        &t!("shell-menu-eject-disk"),
+        !open,
+        ShellCommand::CdTray(true),
+        out,
+    );
+    menu_item(
+        ui,
+        &t!("shell-menu-insert-disk"),
+        open,
+        ShellCommand::CdTray(false),
+        out,
+    );
+    if count == 0 {
+        return;
+    }
+    ui.separator();
+    for index in 0..count {
+        let title = disc
+            .titles
+            .get(index as usize)
+            .cloned()
+            .unwrap_or_else(|| t!("shell-menu-disk-side", number = index + 1));
+        let label = if index == selected {
+            t!("shell-menu-disc-selected", title = title.as_str())
+        } else {
+            title
+        };
+        let enabled = open && index != selected;
+        let response = ui.add_enabled(enabled, Button::new(&label));
+        menu_role(ui, &response, Role::MenuItem);
+        item_focus(ui, &response);
+        if response.clicked() {
+            out.push(ShellCommand::CdDisc(index));
+            ui.close();
+        } else if !open && index != selected {
+            response.on_disabled_hover_text(t!("shell-menu-fds-side-closed"));
+        }
+    }
+}
+
+/// Game → Disc / Disk: the tray and the discs, `LaserDisc` sides, or FDS disk sides.
 fn disc_items(
     ui: &mut Ui,
     disc: &DiscReading,
     (open, count, selected): (bool, u32, u32),
     out: &mut Vec<ShellCommand>,
 ) {
+    if disc.kind == DiscKind::Fds {
+        fds_disk_items(ui, disc, (open, count, selected), out);
+        return;
+    }
     menu_item(
         ui,
         &t!("shell-menu-open-tray"),

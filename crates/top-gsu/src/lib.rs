@@ -184,7 +184,7 @@ impl GsuScalars {
             && self.pbr < 128
             && self.rombr < 128
             && self.rambr < 2
-            && self.cbr & 15 == 0
+            && self.cbr.trailing_zeros() >= 4
             && self.scmr < 64
             && self.cfgr & !0xa0 == 0
             && self.clsr < 2
@@ -194,8 +194,8 @@ impl GsuScalars {
             && self.flag(R) == (self.rom_left != 0)
             && self.write_left <= 6
             && self.write_addr < 0x2_0000
-            && self.primary.x & 7 == 0
-            && self.secondary.x & 7 == 0
+            && self.primary.x.trailing_zeros() >= 3
+            && self.secondary.x.trailing_zeros() >= 3
             && self.primary.valid != u8::MAX
             && self.pipeline_pc.is_none_or(|pc| pc < 0x80_0000)
             && self.opcode_pc.is_none_or(|pc| pc < 0x80_0000)

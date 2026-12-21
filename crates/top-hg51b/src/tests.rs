@@ -203,6 +203,7 @@ fn reset_defaults_and_host_registers() {
 
 #[test]
 fn alu_flags_multiply_and_shifts() {
+    type ShiftSuite = (&'static str, u16, [(u8, u32); 6]);
     let mut core = Core::power_on();
     let mut bus = TestBus::new(0x8000);
     // Program at $00:8000:
@@ -240,7 +241,7 @@ fn alu_flags_multiply_and_shifts() {
     assert_eq!(lo, 0xFF_FFFA);
 
     // Shifts of $800001 by 0, 1, 23, 24, 25, 32 (SHR, ASR, ROR, SHL).
-    let shift_suites: [(&str, u16, [(u8, u32); 6]); 4] = [
+    let shift_suites: [ShiftSuite; 4] = [
         (
             "SHR",
             0xC400,

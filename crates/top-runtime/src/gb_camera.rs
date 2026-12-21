@@ -346,7 +346,7 @@ pub fn render_test_pattern(pattern: TestPattern) -> Box<[u8; GB_CAMERA_PIXELS]> 
                     }
                 }
                 TestPattern::Checkerboard => {
-                    if ((x / 8) + (y / 8)).is_multiple_of(2) {
+                    if ((x / 8) + (y / 8)) % 2 == 0 {
                         232
                     } else {
                         24
@@ -448,19 +448,19 @@ fn resample_nearest(src: &[u8], width: usize, height: usize) -> Box<[u8; GB_CAME
 
 fn resample_bilinear(src: &[u8], width: usize, height: usize) -> Box<[u8; GB_CAMERA_PIXELS]> {
     let mut out = Box::new([0u8; GB_CAMERA_PIXELS]);
-    let w_max = u64::try_from(width - 1).unwrap_or(0);
-    let h_max = u64::try_from(height - 1).unwrap_or(0);
-    let dst_w_max = u64::try_from(GB_CAMERA_WIDTH - 1).unwrap_or(1);
-    let dst_h_max = u64::try_from(GB_CAMERA_HEIGHT - 1).unwrap_or(1);
+    let src_max_x = u64::try_from(width - 1).unwrap_or(0);
+    let src_max_y = u64::try_from(height - 1).unwrap_or(0);
+    let dst_max_width = u64::try_from(GB_CAMERA_WIDTH - 1).unwrap_or(1);
+    let dst_max_height = u64::try_from(GB_CAMERA_HEIGHT - 1).unwrap_or(1);
 
     for dy in 0..GB_CAMERA_HEIGHT {
-        let pos_y = (u64::try_from(dy).unwrap_or(0) * h_max * 65_536) / dst_h_max;
+        let pos_y = (u64::try_from(dy).unwrap_or(0) * src_max_y * 65_536) / dst_max_height;
         let y0 = usize::try_from(pos_y >> 16).unwrap_or(0);
         let y1 = (y0 + 1).min(height - 1);
         let fy = pos_y & 0xffff;
         let iy = 65_536 - fy;
         for dx in 0..GB_CAMERA_WIDTH {
-            let pos_x = (u64::try_from(dx).unwrap_or(0) * w_max * 65_536) / dst_w_max;
+            let pos_x = (u64::try_from(dx).unwrap_or(0) * src_max_x * 65_536) / dst_max_width;
             let x0 = usize::try_from(pos_x >> 16).unwrap_or(0);
             let x1 = (x0 + 1).min(width - 1);
             let fx = pos_x & 0xffff;
@@ -661,7 +661,7 @@ fn decode_png(bytes: &[u8]) -> Result<RawHostImage, GbCameraError> {
         match chunk_type {
             b"IHDR" => header = Some(parse_png_ihdr(data)?),
             b"PLTE" => {
-                if !data.len().is_multiple_of(3) {
+                if data.len() % 3 != 0 {
                     return Err(GbCameraError::InvalidImage("invalid PNG PLTE length"));
                 }
                 palette.clear();
@@ -769,17 +769,17 @@ fn unfilter_png(
         let dst = &mut out[row * stride..(row + 1) * stride];
         for i in 0..stride {
             let left = if i >= bpp { dst[i - bpp] } else { 0 };
-            let up = prev[i];
-            let up_left = if i >= bpp { prev[i - bpp] } else { 0 };
-            let pred = match filter {
+            let above = prev[i];
+            let diag = if i >= bpp { prev[i - bpp] } else { 0 };
+            let predictor = match filter {
                 0 => 0,
                 1 => left,
-                2 => up,
-                3 => u8::try_from((u16::from(left) + u16::from(up)) / 2).unwrap_or(0),
-                4 => paeth_predictor(left, up, up_left),
+                2 => above,
+                3 => u8::try_from(u16::midpoint(u16::from(left), u16::from(above))).unwrap_or(0),
+                4 => paeth_predictor(left, above, diag),
                 _ => return Err(GbCameraError::InvalidImage("unknown PNG filter type")),
             };
-            dst[i] = scanline[i].wrapping_add(pred);
+            dst[i] = scanline[i].wrapping_add(predictor);
         }
         prev.copy_from_slice(dst);
     }
@@ -991,10 +991,7 @@ fn inflate_zlib(data: &[u8], max_out: usize) -> Result<Vec<u8>, GbCameraError> {
     }
     let cmf = data[0];
     let flg = data[1];
-    if (cmf & 0x0f) != 8
-        || !(u16::from(cmf) * 256 + u16::from(flg)).is_multiple_of(31)
-        || (flg & 0x20) != 0
-    {
+    if (cmf & 0x0f) != 8 || (u16::from(cmf) * 256 + u16::from(flg)) % 31 != 0 || (flg & 0x20) != 0 {
         return Err(GbCameraError::InvalidImage("invalid zlib header"));
     }
     let body = &data[2..data.len() - 4];

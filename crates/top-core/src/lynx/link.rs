@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Two Lynx boards on the shared ComLynx wire (ADR-0027 §7).
+//! Two Lynx boards on the shared `ComLynx` wire (ADR-0027 §7).
 //! The digital wire uses the ideal open-collector model in U-2263 and U-2264.
 //! Both receivers see the same Phase-0 level. Drive changes from either board
 //! take effect on the wire at the next tick.
@@ -65,7 +65,7 @@ fn cable_mask(count: usize) -> u8 {
     u8::MAX >> (MAX_SEATS - count)
 }
 
-/// A zero-based seat on a local ComLynx link.
+/// A zero-based seat on a local `ComLynx` link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum LynxSeat {
@@ -384,6 +384,47 @@ impl LynxLinkMachine {
         let board = &mut self.seats[seat.index()];
         let panel = &mut self.link.panels[seat.index()];
         let mem = &mut self.pictures[seat.index()];
+        if !X::OBSERVED {
+            struct LinkPlaySink<'a> {
+                seat: LynxSeat,
+                panel: &'a mut Panel,
+                mem: &'a mut MemBlock,
+                completed: Option<&'a mut Vec<FinishedPicture>>,
+            }
+            impl super::board::PlaySink for LinkPlaySink<'_> {
+                #[inline]
+                fn pixel(&mut self, pixel: top_mikey::LcdPixel, _at: u64) {
+                    self.panel.write(self.mem, pixel);
+                }
+
+                #[inline]
+                fn power(&mut self) {
+                    self.panel.clear_back(self.mem);
+                }
+
+                #[inline]
+                fn field_edge(&mut self, at: u64) {
+                    self.panel.front = !self.panel.front;
+                    self.panel.last = Some(at);
+                    if let Some(completed) = &mut self.completed {
+                        completed.push(FinishedPicture {
+                            seat: self.seat,
+                            at,
+                            pixels: self.panel.front(self.mem).into(),
+                        });
+                    }
+                    self.panel.clear_back(self.mem);
+                }
+            }
+            let mut sink = LinkPlaySink {
+                seat,
+                panel,
+                mem,
+                completed,
+            };
+            board.run_link_play(run, ticks, wire_high, connected, masters, &mut sink);
+            return;
+        }
         for at in ticks {
             if board.link_power_due(at) {
                 panel.clear_back(mem);
@@ -682,7 +723,7 @@ impl LinkIdentity {
     }
 }
 
-/// Reusable File serializer and decode staging area for a ComLynx link.
+/// Reusable File serializer and decode staging area for a `ComLynx` link.
 pub struct LynxLinkFileTools {
     scratch: Scratch<LynxLinkMachine>,
     directory: Directory,

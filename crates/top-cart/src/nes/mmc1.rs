@@ -146,6 +146,7 @@ impl Mmc1State {
 
     fn chr_pins(self) -> u8 {
         self.chr
+            .as_slice()
             .get(usize::from(self.last_chr) * usize::from(self.chr_4k()))
             .copied()
             .unwrap_or(0)
@@ -237,6 +238,11 @@ impl Mmc1Board {
             self.store_prg_ram((0x1000 + index) % len, byte);
         }
         Ok(())
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> Mmc1Config {
+        self.config
     }
 
     #[must_use]
@@ -372,6 +378,12 @@ impl Mmc1Board {
         decoded % self.chr_len().max(self.config.chr_ram_len)
     }
 
+    /// Whether the current banking and enable pins accept a CPU WRAM write.
+    #[must_use]
+    pub fn prg_ram_write_enabled(&self, addr: u16) -> bool {
+        (0x6000..=0x7fff).contains(&addr) && self.prg_ram_offset(addr).is_some()
+    }
+
     fn prg_ram_offset(&self, addr: u16) -> Option<usize> {
         let pins = self.state.chr_pins();
         let variant = self.config.variant;
@@ -470,6 +482,20 @@ impl NesBoardTrait for Mmc1Board {
             self.store_prg_ram(offset, value);
         }
         None
+    }
+
+    fn prg_rom_len(&self) -> usize {
+        self.prg_len()
+    }
+
+    fn prg_rom_byte(&self, offset: usize) -> Option<u8> {
+        self.prg_rom.get(offset).copied()
+    }
+
+    fn prg_rom_offset(&self, addr: u16) -> Option<usize> {
+        (addr >= 0x8000)
+            .then(|| self.prg_offset(addr))
+            .filter(|&offset| offset < self.prg_rom_len())
     }
 
     fn peek_cpu(&self, addr: u16, _open_bus: u8) -> CpuReadResult {

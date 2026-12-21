@@ -4,7 +4,8 @@ use alloc::vec::Vec;
 use top_state::Pod;
 
 use crate::{
-    BgLayerView, Ppu, PpuCore, PpuProfile, PpuRam, Raster, TimedWrite,
+    BgLayerView, BgTileFormat, LayerMask, Ppu, PpuCore, PpuProfile, PpuRam, Raster,
+    SNES_PRESENT_WIDTH, TileBpp, TilemapEntry, TimedWrite, WindowLogic,
     color::{
         PRESENTATION_LUT_VERSION, SNES_PPU_SOURCE_ID, canonical_pixel_code, direct_color_bgr555,
         expand_span_to_row_512, pixel_bgr555, pixel_brightness, pixel_is_blank, pixel_to_rgb8,
@@ -12,8 +13,9 @@ use crate::{
     },
     ppu::PixelSink,
     view::{
-        decode_mode7_tile, decode_tile_2bpp, decode_tile_4bpp, decode_tile_8bpp, palette_bgr555,
-        palette_rgb8, palette_scaled_5bit,
+        bg_pixel_bgr555, bg_tile_format, decode_mode7_tile, decode_tile_2bpp, decode_tile_4bpp,
+        decode_tile_8bpp, decode_tile_entry_pixel, decode_tile_pixel, palette_bgr555, palette_rgb8,
+        palette_scaled_5bit, render_presentation_line_rgb8,
     },
 };
 
@@ -144,6 +146,7 @@ fn write_reg(ppu: &mut Ppu, reg: u16, value: u8) {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn gate1_cut_at_fetch_boundary_mode0_and_mode1() {
     // Fixture 1 part A: Mode 0 BG1SC write at H=10 vs H=11 on V=1.
     let run_mode0 = |write_dot: u16, cut_at: Option<u64>| {
@@ -627,7 +630,7 @@ fn sprites_sizes_rotation_and_x_minus_256() {
     rect.ram.write_cgram_word(129, 0x001f); // Red
     rect.ram.write_cgram_word(130, 0x03e0); // Green
     for i in 0..128_u8 {
-        set_oam_sprite(&mut rect, i, 0, 240, 0, 0, false);
+        set_oam_sprite(&mut rect, i, 0, 224, 0, 0, false);
     }
     // Small sprite (16x32) at (8, 0), tile 0, V-flip set (0x80 | 0x30 = 0xB0).
     set_oam_sprite(&mut rect, 0, 8, 0, 0, 0xb0, false);
@@ -1300,9 +1303,9 @@ fn windows_and_color_math_matrix() {
             write_vram_word(&mut p, 0x0400 + col, 1);
         }
         // Main OBJ color: R=20, G=10, B=31 -> (31<<10)|(10<<5)|20 = 0x7d54.
-        let main_c = (31u16 << 10) | (10u16 << 5) | 20;
+        let main_c = (31u16 << 10) | (10u16 << 5) | 0x14;
         // Sub BG2 color: R=10, G=30, B=31 -> (31<<10)|(30<<5)|10 = 0x7fca.
-        let sub_c = (31u16 << 10) | (30u16 << 5) | 10;
+        let sub_c = (31u16 << 10) | (30u16 << 5) | 0x0a;
         p.ram.write_cgram_word(0x80 | (obj_pal << 4) | 1, main_c);
         p.ram.write_cgram_word(32 + 1, sub_c); // Mode 0 BG2 pal 0 color 1
 
@@ -1324,7 +1327,7 @@ fn windows_and_color_math_matrix() {
         // Fixed color = (R=6, G=8, B=10) written independently via $2132.
         write_reg(&mut p, 0x2132, 0x20 | 6);
         write_reg(&mut p, 0x2132, 0x40 | 8);
-        write_reg(&mut p, 0x2132, 0x80 | 10);
+        write_reg(&mut p, 0x2132, 0x80 | 0x0a);
         write_reg(&mut p, 0x212c, 0x10); // TM = OBJ
         write_reg(&mut p, 0x212d, ts); // TS = BG2 (0x02) or empty (0x00)
         write_reg(&mut p, 0x2130, cgwsel);
@@ -1616,7 +1619,7 @@ fn catch_up_matches_exact_across_ppu2_modes_hires_math_and_interlace() {
         write_reg(&mut ppu, 0x212e, 0x01);
         write_reg(&mut ppu, 0x2130, 0x82);
         write_reg(&mut ppu, 0x2131, 0x43);
-        write_reg(&mut ppu, 0x2132, 0xe0 | 12);
+        write_reg(&mut ppu, 0x2132, 0xe0 | 0x0c);
         write_reg(&mut ppu, 0x2133, 0x09); // Interlace + pseudo-hires
         write_reg(&mut ppu, 0x2100, 0x0f);
         ppu
@@ -1656,4 +1659,410 @@ fn catch_up_matches_exact_across_ppu2_modes_hires_math_and_interlace() {
         assert_eq!(exact.core, catchup.core);
     }
     assert_eq!(exact_log, catchup_log);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn viewer_tilemap_geometries_and_layouts_modes_0_to_7() {
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    // Mode 0..6 expected formats across BG1..BG4.
+    let expected: [[BgTileFormat; 4]; 8] = [
+        [
+            BgTileFormat::Bpp2,
+            BgTileFormat::Bpp2,
+            BgTileFormat::Bpp2,
+            BgTileFormat::Bpp2,
+        ],
+        [
+            BgTileFormat::Bpp4,
+            BgTileFormat::Bpp4,
+            BgTileFormat::Bpp2,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Bpp4,
+            BgTileFormat::Bpp4,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Bpp8,
+            BgTileFormat::Bpp4,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Bpp8,
+            BgTileFormat::Bpp2,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Bpp4,
+            BgTileFormat::Bpp2,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Bpp4,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+        [
+            BgTileFormat::Mode7,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+            BgTileFormat::Unused,
+        ],
+    ];
+    for (mode, formats) in expected.iter().enumerate() {
+        let mode_u8 = u8::try_from(mode).unwrap();
+        write_reg(&mut ppu, 0x2105, mode_u8);
+        for (bg, &fmt) in formats.iter().enumerate() {
+            assert_eq!(bg_tile_format(mode_u8, bg, false), fmt);
+            let geom = ppu.core.tilemap_geometry(ppu.raster, bg).unwrap();
+            assert_eq!(geom.format, fmt);
+        }
+    }
+    assert_eq!(bg_tile_format(7, 1, true), BgTileFormat::Mode7ExtBg);
+
+    // 64x64 layout + 16x16 large tiles on BG1 in Mode 1.
+    write_reg(&mut ppu, 0x2105, 0x11); // Mode 1, BG1 16x16
+    write_reg(&mut ppu, 0x2107, 0x13); // Map base $1000, wide + tall (64x64)
+    let geom = ppu.core.tilemap_geometry(ppu.raster, 0).unwrap();
+    assert_eq!(
+        (
+            geom.tiles_x,
+            geom.tiles_y,
+            geom.tile_width,
+            geom.tile_height,
+            geom.pixel_width,
+            geom.pixel_height
+        ),
+        (64, 64, 16, 16, 1024, 1024)
+    );
+    // Write distinct tile IDs into all four 32x32 screens of the 64x64 map.
+    write_vram_word(&mut ppu, 0x1000, 0x0011); // (0, 0)
+    write_vram_word(&mut ppu, 0x1400, 0x4022); // (32, 0) hflip
+    write_vram_word(&mut ppu, 0x1800, 0x8033); // (0, 32) vflip
+    write_vram_word(&mut ppu, 0x1c00, 0xe444); // (32, 32) prio+hflip+vflip+pal1
+    assert_eq!(
+        ppu.core.tilemap_entry(&ppu.ram, 0, 0, 0).unwrap().tile,
+        0x011
+    );
+    let q1 = ppu.core.tilemap_entry(&ppu.ram, 0, 32, 0).unwrap();
+    assert_eq!((q1.tile, q1.hflip, q1.vflip), (0x022, true, false));
+    let q2 = ppu.core.tilemap_entry(&ppu.ram, 0, 0, 32).unwrap();
+    assert_eq!((q2.tile, q2.hflip, q2.vflip), (0x033, false, true));
+    let q3 = ppu.core.tilemap_entry(&ppu.ram, 0, 32, 32).unwrap();
+    assert_eq!(
+        (q3.tile, q3.palette, q3.priority, q3.hflip, q3.vflip),
+        (0x044, 1, true, true, true)
+    );
+    assert_eq!(ppu.core.tilemap_entry(&ppu.ram, 0, 64, 0), None);
+
+    // Mode 5 uses 16x8 tiles when large_tiles=false and 16x16 when large_tiles=true.
+    write_reg(&mut ppu, 0x2105, 0x05);
+    let m5_small = ppu.core.tilemap_geometry(ppu.raster, 0).unwrap();
+    assert_eq!((m5_small.tile_width, m5_small.tile_height), (16, 8));
+    write_reg(&mut ppu, 0x2105, 0x15);
+    let m5_large = ppu.core.tilemap_geometry(ppu.raster, 0).unwrap();
+    assert_eq!((m5_large.tile_width, m5_large.tile_height), (16, 16));
+
+    // Mode 7 128x128 tilemap + EXTBG.
+    write_reg(&mut ppu, 0x2105, 0x07);
+    write_reg(&mut ppu, 0x2133, 0x40); // EXTBG
+    ppu.ram.write_vram_low((5_u16 << 7) | 0x0c, 0xab);
+    assert_eq!(ppu.core.mode7_tilemap_entry(&ppu.ram, 12, 5), Some(0xab));
+    assert_eq!(ppu.core.mode7_tilemap_entry(&ppu.ram, 128, 0), None);
+    let m7_bg1 = ppu.core.tilemap_geometry(ppu.raster, 0).unwrap();
+    let m7_bg2 = ppu.core.tilemap_geometry(ppu.raster, 1).unwrap();
+    assert_eq!(
+        (m7_bg1.tiles_x, m7_bg1.tiles_y, m7_bg1.pixel_width),
+        (128, 128, 1024)
+    );
+    assert_eq!(m7_bg2.format, BgTileFormat::Mode7ExtBg);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn viewer_tile_decoding_2_4_8bpp_mode7_and_16x16_flips() {
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    fill_solid_2bpp_tile(&mut ppu, 0x0000, 1, 3);
+    fill_solid_4bpp_tile(&mut ppu, 0x1000, 2, 11);
+    fill_solid_8bpp_tile(&mut ppu, 0x2000, 3, 0xa5);
+    // Distinct Mode 7 tile 4: pixel (x, y) = y * 8 + x + 1.
+    for row in 0..8_u16 {
+        for col in 0..8_u16 {
+            let val = (row * 8 + col + 1).to_le_bytes()[0];
+            ppu.ram.write_vram_high(4 * 64 + row * 8 + col, val);
+        }
+    }
+
+    let t2 = decode_tile_2bpp(ppu.ram.vram(), 0x0000, 1);
+    let t4 = decode_tile_4bpp(ppu.ram.vram(), 0x1000, 2);
+    let t8 = decode_tile_8bpp(ppu.ram.vram(), 0x2000, 3);
+    let tm7 = decode_mode7_tile(ppu.ram.vram(), 4);
+    for row in 0..8_u8 {
+        for col in 0..8_u8 {
+            assert_eq!(
+                decode_tile_pixel(ppu.ram.vram(), 0x0000, 1, TileBpp::Bpp2, col, row),
+                t2[usize::from(row)][usize::from(col)]
+            );
+            assert_eq!(
+                decode_tile_pixel(ppu.ram.vram(), 0x1000, 2, TileBpp::Bpp4, col, row),
+                t4[usize::from(row)][usize::from(col)]
+            );
+            assert_eq!(
+                decode_tile_pixel(ppu.ram.vram(), 0x2000, 3, TileBpp::Bpp8, col, row),
+                t8[usize::from(row)][usize::from(col)]
+            );
+            assert_eq!(tm7[usize::from(row)][usize::from(col)], row * 8 + col + 1);
+        }
+    }
+
+    // 16x16 subtile layout (+1 right, +16 down) with hflip and vflip.
+    fill_solid_4bpp_tile(&mut ppu, 0x3000, 0x00, 1); // TL
+    fill_solid_4bpp_tile(&mut ppu, 0x3000, 0x01, 2); // TR
+    fill_solid_4bpp_tile(&mut ppu, 0x3000, 0x10, 3); // BL
+    fill_solid_4bpp_tile(&mut ppu, 0x3000, 0x11, 4); // BR
+    let entry_flip = TilemapEntry {
+        tile: 0,
+        palette: 0,
+        priority: false,
+        hflip: true,
+        vflip: true,
+    };
+    assert_eq!(
+        decode_tile_entry_pixel(
+            ppu.ram.vram(),
+            0x3000,
+            entry_flip,
+            TileBpp::Bpp4,
+            16,
+            16,
+            0,
+            0
+        ),
+        4
+    );
+    assert_eq!(
+        decode_tile_entry_pixel(
+            ppu.ram.vram(),
+            0x3000,
+            entry_flip,
+            TileBpp::Bpp4,
+            16,
+            16,
+            15,
+            0
+        ),
+        3
+    );
+    assert_eq!(
+        decode_tile_entry_pixel(
+            ppu.ram.vram(),
+            0x3000,
+            entry_flip,
+            TileBpp::Bpp4,
+            16,
+            16,
+            0,
+            15
+        ),
+        2
+    );
+    assert_eq!(
+        decode_tile_entry_pixel(
+            ppu.ram.vram(),
+            0x3000,
+            entry_flip,
+            TileBpp::Bpp4,
+            16,
+            16,
+            15,
+            15
+        ),
+        1
+    );
+
+    // BG color resolution: Mode 0 per-BG bank, 8bpp direct color, and Mode 7 EXTBG.
+    ppu.ram.write_cgram_word(32 + 4 + 2, 0x03e0); // Mode 0 BG2 pal 1 color 2
+    ppu.ram.write_cgram_word(0x25, 0x7c00);
+    assert_eq!(
+        bg_pixel_bgr555(ppu.ram.cgram(), 0, 1, false, 1, 2),
+        Some(0x03e0)
+    );
+    assert_eq!(bg_pixel_bgr555(ppu.ram.cgram(), 0, 1, false, 1, 0), None);
+    assert_eq!(
+        bg_pixel_bgr555(ppu.ram.cgram(), 3, 0, true, 5, 0x49),
+        Some(direct_color_bgr555(0x49, 5))
+    );
+    assert_eq!(
+        bg_pixel_bgr555(ppu.ram.cgram(), 7, 1, false, 0, 0x80 | 0x25),
+        Some(0x7c00)
+    );
+    assert_eq!(bg_pixel_bgr555(ppu.ram.cgram(), 7, 1, false, 0, 0x80), None);
+}
+
+#[test]
+fn viewer_mode7_and_window_inspectors() {
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    write_reg(&mut ppu, 0x2105, 0x07);
+    write_reg(&mut ppu, 0x211a, 0xc3); // Tile 0 fill + H/V flip
+    write_m7_pair(&mut ppu, 0x211b, 0x0200); // M7A = +512
+    write_m7_pair(&mut ppu, 0x211c, -0x0300); // M7B = -768 (high byte = -3)
+    write_m7_pair(&mut ppu, 0x211d, 0x0080); // M7C = +128
+    write_m7_pair(&mut ppu, 0x211e, 0x0100); // M7D = +256
+    write_m7_pair(&mut ppu, 0x211f, 128);
+    write_m7_pair(&mut ppu, 0x2120, -64);
+    write_m7_pair(&mut ppu, 0x210d, 12);
+    write_m7_pair(&mut ppu, 0x210e, -8);
+    write_reg(&mut ppu, 0x2133, 0x40); // EXTBG
+
+    let m7 = ppu.core.mode7_view(ppu.raster);
+    assert_eq!((m7.m7a, m7.m7b, m7.m7c, m7.m7d), (512, -768, 128, 256));
+    assert_eq!((m7.m7x, m7.m7y, m7.hofs, m7.vofs), (128, -64, 12, -8));
+    assert_eq!(
+        (m7.hflip, m7.vflip, m7.screen_over, m7.extbg),
+        (true, true, 3, true)
+    );
+    assert_eq!(m7.product, 512 * -3);
+
+    // Windows: W1=[10, 40], W2=[30, 60]; BG1=OR, BG2=AND, BG3=XOR, BG4=XNOR.
+    write_reg(&mut ppu, 0x2126, 10);
+    write_reg(&mut ppu, 0x2127, 40);
+    write_reg(&mut ppu, 0x2128, 30);
+    write_reg(&mut ppu, 0x2129, 60);
+    write_reg(&mut ppu, 0x2123, 0xaa); // BG1 & BG2: W1+W2 enable, uninverted
+    write_reg(&mut ppu, 0x2124, 0xaa); // BG3 & BG4: W1+W2 enable, uninverted
+    write_reg(&mut ppu, 0x2125, 0x23); // OBJ: W1 inv+en; Color: W1 en
+    write_reg(&mut ppu, 0x212a, 0xe4); // BG1=00(OR), BG2=01(AND), BG3=10(XOR), BG4=11(XNOR)
+    write_reg(&mut ppu, 0x212e, 0x15); // TMW: BG1, BG3, OBJ
+    write_reg(&mut ppu, 0x212f, 0x0a); // TSW: BG2, BG4
+    write_reg(&mut ppu, 0x2130, 0x93); // clip=2 (inside), prevent=1 (outside), subscreen+direct
+    write_reg(&mut ppu, 0x2131, 0xc3); // subtract + half + BG1/BG2
+    write_reg(&mut ppu, 0x2132, 0x20 | 0x0a); // R=10
+    write_reg(&mut ppu, 0x2132, 0x40 | 0x14); // G=20
+    write_reg(&mut ppu, 0x2132, 0x80 | 0x1e); // B=30
+
+    let win = ppu.core.window_view();
+    assert_eq!((win.wh0, win.wh1, win.wh2, win.wh3), (10, 40, 30, 60));
+    assert_eq!(win.bg[0].logic, WindowLogic::Or);
+    assert_eq!(win.bg[1].logic, WindowLogic::And);
+    assert_eq!(win.bg[2].logic, WindowLogic::Xor);
+    assert_eq!(win.bg[3].logic, WindowLogic::Xnor);
+    assert!(win.bg[0].main_mask && !win.bg[0].sub_mask);
+    assert!(!win.bg[1].main_mask && win.bg[1].sub_mask);
+    assert!(win.obj.w1_enable && win.obj.w1_invert && win.obj.main_mask);
+    assert_eq!(
+        (
+            win.clip_to_black,
+            win.prevent_math,
+            win.add_subscreen,
+            win.direct_color,
+            win.subtract,
+            win.half_color,
+            win.math_layers,
+            win.fixed_color_r,
+            win.fixed_color_g,
+            win.fixed_color_b
+        ),
+        (2, 1, true, true, true, true, 0x03, 10, 20, 30)
+    );
+    // At x=35 (inside both W1 and W2): OR=true, AND=true, XOR=false, XNOR=true.
+    assert!(ppu.core.window_eval(0, 35));
+    assert!(ppu.core.window_eval(1, 35));
+    assert!(!ppu.core.window_eval(2, 35));
+    assert!(ppu.core.window_eval(3, 35));
+    // At x=20 (inside W1 only): OR=true, AND=false, XOR=true, XNOR=false.
+    assert!(ppu.core.window_eval(0, 20));
+    assert!(!ppu.core.window_eval(1, 20));
+    assert!(ppu.core.window_eval(2, 20));
+    assert!(!ppu.core.window_eval(3, 20));
+}
+
+#[test]
+fn viewer_presentation_layer_mask_hides_layers_without_mutating_ppu() {
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    // Mode 0: BG1 tile 1 (color 1 -> red), BG2 tile 1 (color 1 -> green), OBJ 0 (color 1 -> blue), backdrop white.
+    fill_solid_2bpp_tile(&mut ppu, 0x1000, 1, 1);
+    fill_solid_4bpp_tile(&mut ppu, 0x2000, 1, 1);
+    write_vram_word(&mut ppu, 0x0000, 0x0001); // BG1 map at $0000
+    write_vram_word(&mut ppu, 0x0400, 0x0001); // BG2 map at $0400
+    ppu.ram.write_cgram_word(0, 0x7fff); // Backdrop white
+    ppu.ram.write_cgram_word(1, 0x001f); // BG1 red
+    ppu.ram.write_cgram_word(33, 0x03e0); // BG2 green (Mode 0 bank 1)
+    ppu.ram.write_cgram_word(0x81, 0x7c00); // OBJ pal 0 color 1 blue
+    set_oam_sprite(&mut ppu, 0, 0, 0, 1, 0x30, false); // Priority 3, Y=0 -> visible on line 1
+
+    write_reg(&mut ppu, 0x2101, 0x01); // OBJ char base $2000, 8x8/16x16
+    write_reg(&mut ppu, 0x2105, 0x00); // Mode 0
+    write_reg(&mut ppu, 0x2107, 0x00); // BG1 map $0000
+    write_reg(&mut ppu, 0x2108, 0x04); // BG2 map $0400
+    write_reg(&mut ppu, 0x210b, 0x11); // BG1/BG2 char base $1000
+    write_reg(&mut ppu, 0x212c, 0x13); // Main: BG1, BG2, OBJ
+    write_reg(&mut ppu, 0x2100, 0x0f); // Brightness 15
+
+    let before_core = ppu.core;
+    let mut row = [[0u8; 3]; SNES_PRESENT_WIDTH];
+
+    render_presentation_line_rgb8(&ppu.core, ppu.raster, &ppu.ram, 1, LayerMask::ALL, &mut row);
+    assert_eq!(row[0], [0, 0, 255]); // OBJ wins at priority 3
+
+    let hide_obj = LayerMask::ALL.with_layer(LayerMask::OBJ, false, false);
+    render_presentation_line_rgb8(&ppu.core, ppu.raster, &ppu.ram, 1, hide_obj, &mut row);
+    assert_eq!(row[0], [255, 0, 0]); // BG1 wins when OBJ hidden
+
+    let hide_obj_bg1 = hide_obj.with_layer(LayerMask::BG1, false, false);
+    render_presentation_line_rgb8(&ppu.core, ppu.raster, &ppu.ram, 1, hide_obj_bg1, &mut row);
+    assert_eq!(row[0], [0, 255, 0]); // BG2 wins when OBJ+BG1 hidden
+
+    render_presentation_line_rgb8(
+        &ppu.core,
+        ppu.raster,
+        &ppu.ram,
+        1,
+        LayerMask::NONE,
+        &mut row,
+    );
+    assert_eq!(row[0], [255, 255, 255]); // Backdrop when all hidden
+
+    // Presentation-only layer mask never mutates PpuCore (including cgram_internal_addr).
+    assert_eq!(ppu.core, before_core);
+}
+
+#[test]
+fn viewer_oam_eval_range_over_and_time_over() {
+    // 1. 33 8x8 sprites on Y=0 -> range_overflow=true, count=32, time_overflow=false.
+    let mut ppu = Ppu::new(PpuProfile::ntsc_baseline());
+    write_reg(&mut ppu, 0x2101, 0x00); // 8x8 / 16x16
+    for i in 0..33_u8 {
+        set_oam_sprite(&mut ppu, i, i16::from(i) * 4, 0, i, 0x30, false);
+    }
+    write_reg(&mut ppu, 0x2100, 0x0f);
+    ppu.advance_catch_up_to(1364, &mut ());
+    let eval = ppu.core.evaluated_sprites();
+    assert_eq!(eval.count, 32);
+    assert!(eval.range_overflow);
+    assert!(!eval.time_overflow);
+    assert_eq!(eval.fetched_tiles, 32);
+
+    // 2. Five 64x64 sprites on Y=0 (40 tiles) -> time_overflow=true, fetched_tiles=34, range_overflow=false.
+    let mut ppu2 = Ppu::new(PpuProfile::ntsc_baseline());
+    write_reg(&mut ppu2, 0x2101, 0x40); // 8x8 / 64x64
+    for i in 0..128_u8 {
+        set_oam_sprite(&mut ppu2, i, 0, 192, 0, 0, false);
+    }
+    for i in 0..5_u8 {
+        set_oam_sprite(&mut ppu2, i, i16::from(i) * 32, 0, i, 0x30, true);
+    }
+    write_reg(&mut ppu2, 0x2100, 0x0f);
+    ppu2.advance_catch_up_to(1364, &mut ());
+    let eval2 = ppu2.core.evaluated_sprites();
+    assert_eq!(eval2.count, 5);
+    assert!(!eval2.range_overflow);
+    assert!(eval2.time_overflow);
+    assert_eq!(eval2.fetched_tiles, 34);
 }

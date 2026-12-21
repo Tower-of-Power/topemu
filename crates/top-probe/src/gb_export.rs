@@ -300,7 +300,9 @@ fn pc_of(at: usize) -> u16 {
 
 const fn rel_target(pc: u16, raw: u8) -> u16 {
     let disp = i8::from_ne_bytes([raw]);
-    pc.wrapping_add(2).wrapping_add_signed(i16::from(disp))
+    #[allow(clippy::cast_lossless)]
+    let offset = disp as i16;
+    pc.wrapping_add(2).wrapping_add_signed(offset)
 }
 
 /// RGBDS 1.0 keywords, directives, built-in functions, registers, conditions,
@@ -1060,6 +1062,8 @@ mod tests {
         let symbols = GbSymbols::default();
         assert!(export_rgbds(&[], &[], &symbols).is_err());
         assert!(export_rgbds(&[0; 16], &[0; 15], &symbols).is_err());
+        let oversized = vec![0u8; MAX_BYTES + 1];
+        assert!(export_rgbds(&oversized, &oversized, &symbols).is_err());
     }
 
     #[test]

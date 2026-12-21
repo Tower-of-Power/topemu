@@ -229,6 +229,7 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+pub mod cassette;
 mod gun;
 mod keyboard;
 pub mod nes;

@@ -767,6 +767,7 @@ fn pal_rp2a07_logical_sync_gating_and_dma_get_controller_suppression() {
     arbiter.state.held_addr = 0x4016;
 
     let mut ctx = DmaBusContext {
+        expansion: [0; 2],
         profile: NesConsoleProfile::PalNes,
         is_put: false, // GET cycle
         m2_cycle: 20,

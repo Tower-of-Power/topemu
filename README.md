@@ -5,8 +5,8 @@
 TopEmu stands for Tower of Power Emulator, named after the “Tower of Power”
 nickname for a Mega Drive, Mega CD and 32X stacked together.
 TopEmu is a pre-release emulator focused on hardware accuracy. It covers the Sega Mega Drive / Genesis, Mega CD / Sega CD, 32X and 32X
-CD, Master System, Game Gear, SG-1000, SC-3000, and Neo Geo CD. Support for
-Pioneer LaserActive with the Sega PAC (Mega LD) and
+CD, Master System, Game Gear, SG-1000, SC-3000, Neo Geo CD, and 3DO Interactive
+Multiplayer. Support for Pioneer LaserActive with the Sega PAC (Mega LD) and
 Super Nintendo / Super Famicom is in development.
 
 ## Build from source
@@ -20,8 +20,9 @@ cargo build --locked --release -p top-app
 
 The desktop executable is `target/release/topemu` (`topemu.exe` on Windows). Game
 images and console BIOS files are user-supplied. If a system requires a BIOS,
-configure your own file in the app. The project includes source for its open
-TMSS replacement.
+configure your own file in the app. 3DO requires a user-supplied system BIOS
+for the selected console model. The project includes source for its open TMSS
+replacement.
 
 ## Downloads
 
@@ -30,6 +31,17 @@ and Arm64) are published on the
 [releases page](https://github.com/Tower-of-Power/topemu/releases). Releases
 without the pre-release mark are the stable builds. macOS builds are not
 notarized: open the app the first time with right-click > Open.
+
+## Libretro cores
+
+Put compatible libretro libraries in TopEmu's `Cores` folder, or add a core
+folder and rescan in **Settings → Libretro cores**. Use **Open with libretro
+core…** to open a game, or run `topemu --core PATH [ROM]`. For headless use,
+run `topemu --headless-libretro CORE [ROM] [--fields N]`.
+
+TopEmu hosts software-rendered cores. GPU hardware rendering (Tier H2) is
+deferred. See the [libretro host spec](docs/specs/libretro-host.md) for
+compatibility, discovery and save behaviour.
 
 ## Listen to a game soundtrack
 
@@ -49,6 +61,8 @@ Music** editor before listening.
 Choose **Debug → Open debugger**. The [workspace guide](docs/debug-workspace.md)
 covers memory search, edits, CPU profiling, hardware diagnostics and local GDB.
 For an Atari 2600 game, see the [Atari 2600 debugger guide](docs/debug-atari-2600.md).
+For a Game Boy or Game Boy Color game, see the [Game Boy debugger guide](docs/debug-game-boy.md).
+For an Atari Lynx game, see the [Atari Lynx debugger guide](docs/debug-atari-lynx.md).
 
 ## Capture a game in OBS
 
@@ -88,9 +102,10 @@ which the app reads:
 - **Compatibility reports**: one issue per system, game and region. Open a
   [test report](https://github.com/Tower-of-Power/games/issues/new?template=test-report.yml)
   or a [new game entry](https://github.com/Tower-of-Power/games/issues/new?template=new-game.yml).
-- **Cheats** (Game Genie, Pro Action Replay and RAM codes validated against
-  the exact ROM hash) and **media** (box art, title screen, screenshots): use
+- **Cheats** and **media** (box art, title screen, screenshots): use
   [Media or cheats](https://github.com/Tower-of-Power/games/issues/new?template=resource.yml).
+  Validate cartridge codes against the exact ROM hash. 3DO supports RAM codes
+  tied to the disc's raw Redump data-track SHA-1.
 - **ROM hacks, translations and recolors**: each gets its own entry with a
   hosted patch that the app applies at load. Use
   [Hack / translation / recolor](https://github.com/Tower-of-Power/games/issues/new?template=hack.yml).

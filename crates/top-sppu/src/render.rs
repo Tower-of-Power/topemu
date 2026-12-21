@@ -25,7 +25,7 @@ pub(crate) const OBJ_SIZES: [[(u8, u8); 2]; 8] = [
 ];
 
 #[derive(Clone, Copy)]
-enum WinnerKind {
+pub(crate) enum WinnerKind {
     Bg1,
     Bg2,
     Bg3,
@@ -35,13 +35,13 @@ enum WinnerKind {
 }
 
 #[derive(Clone, Copy)]
-struct ScreenHit {
-    bgr555: u16,
-    kind: WinnerKind,
+pub(crate) struct ScreenHit {
+    pub(crate) bgr555: u16,
+    pub(crate) kind: WinnerKind,
 }
 
 impl MosaicBgSample {
-    const TRANSPARENT: Self = Self {
+    pub(crate) const TRANSPARENT: Self = Self {
         opaque: false,
         priority_hi: false,
         direct_color: false,
@@ -200,20 +200,20 @@ impl PpuCore {
         // Fetch VRAM planes for the already-set-up tile (H=272..=339) before
         // setup overwrites `obj_in_flight` on odd dots.
         if dot >= 272 && self.obj_in_flight.valid {
-            if !odd {
-                self.obj_in_flight.plane01 = ram.read_vram_word(self.obj_in_flight.vram_addr);
-            } else {
+            if odd {
                 let job = self.obj_in_flight;
                 self.obj_in_flight.valid = false;
                 let plane23 = ram.read_vram_word(job.vram_addr.wrapping_add(8) & 0x7fff);
                 self.commit_obj_tile(job, plane23);
+            } else {
+                self.obj_in_flight.plane01 = ram.read_vram_word(self.obj_in_flight.vram_addr);
             }
         }
 
-        if !odd {
-            self.step_obj_setup_even(ram);
-        } else {
+        if odd {
             self.step_obj_setup_odd(raster, ram);
+        } else {
+            self.step_obj_setup_even(ram);
         }
     }
 
@@ -357,6 +357,7 @@ impl PpuCore {
         (x, y, width, height)
     }
 
+    #[allow(clippy::match_same_arms)] // Keeps the per-mode dot fetch table readable against spec §3.
     fn step_bg_fetch(&mut self, raster: Raster, ram: &PpuRam, dot: u16) {
         let group = (dot >> 3).to_le_bytes()[0];
         let slot = dot.to_le_bytes()[0] & 7;
@@ -596,7 +597,7 @@ impl PpuCore {
         (u16::from_le_bytes([nibble, 0]) << 12) & 0x7fff
     }
 
-    const fn fixed_color_bgr555(&self) -> u16 {
+    pub(crate) const fn fixed_color_bgr555(&self) -> u16 {
         let r = u16::from_le_bytes([self.coldata_r & 0x1f, 0]);
         let g = u16::from_le_bytes([self.coldata_g & 0x1f, 0]);
         let b = u16::from_le_bytes([self.coldata_b & 0x1f, 0]);
@@ -778,7 +779,7 @@ impl PpuCore {
                     *dst = self.sample_bg_tiled(bg, x, 1);
                 }
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 sub_bgs[0] = self.sample_bg_tiled(0, x, mode);
                 sub_bgs[1] = self.sample_bg_tiled(1, x, mode);
             }
@@ -939,7 +940,8 @@ impl PpuCore {
         }
     }
 
-    fn sample_mode7_byte(&self, ram: &PpuRam, x: u8, line_y: u16) -> u8 {
+    #[allow(clippy::many_single_char_names)] // Standard Mode 7 affine matrix names (a, b, c, d, x).
+    pub(crate) fn sample_mode7_byte(&self, ram: &PpuRam, x: u8, line_y: u16) -> u8 {
         // Full-line H/V flips preserve identical output across any mid-line cut (spec §6).
         let x_eff = if self.m7sel & 0x01 != 0 {
             255_i32 - i32::from(x)
@@ -978,10 +980,10 @@ impl PpuCore {
             return ram.read_vram_word(word_addr).to_le_bytes()[1];
         }
 
-        let wx_bytes = (src_x & 0x03ff).to_le_bytes();
-        let wy_bytes = (src_y & 0x03ff).to_le_bytes();
-        let wx = u16::from_le_bytes([wx_bytes[0], wx_bytes[1]]);
-        let wy = u16::from_le_bytes([wy_bytes[0], wy_bytes[1]]);
+        let col_bytes = (src_x & 0x03ff).to_le_bytes();
+        let row_bytes = (src_y & 0x03ff).to_le_bytes();
+        let wx = u16::from_le_bytes([col_bytes[0], col_bytes[1]]);
+        let wy = u16::from_le_bytes([row_bytes[0], row_bytes[1]]);
         let map_addr = ((wy >> 3) << 7) | (wx >> 3);
         let tile = u16::from(ram.read_vram_word(map_addr).to_le_bytes()[0]);
         let char_addr = tile * 64 + (wy & 7) * 8 + (wx & 7);
@@ -1041,7 +1043,7 @@ impl PpuCore {
         }
     }
 
-    fn resolve_priority(
+    pub(crate) fn resolve_priority(
         &self,
         ram: &PpuRam,
         mode: u8,
@@ -1146,7 +1148,7 @@ impl PpuCore {
         }
     }
 
-    fn window_active(&self, target: usize, x: u8) -> bool {
+    pub(crate) fn window_active(&self, target: usize, x: u8) -> bool {
         let byte = self.w_sel[target / 2];
         let nibble = if target & 1 == 0 {
             byte & 0x0f
@@ -1179,7 +1181,7 @@ impl PpuCore {
         }
     }
 
-    const fn layer_math_eligible(&self, kind: WinnerKind) -> bool {
+    pub(crate) const fn layer_math_eligible(&self, kind: WinnerKind) -> bool {
         match kind {
             WinnerKind::Bg1 => self.cgadsub & 0x01 != 0,
             WinnerKind::Bg2 => self.cgadsub & 0x02 != 0,
@@ -1191,7 +1193,7 @@ impl PpuCore {
         }
     }
 
-    fn apply_color_math(
+    pub(crate) fn apply_color_math(
         &self,
         primary_bgr: u16,
         paired_bgr: u16,

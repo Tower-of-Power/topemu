@@ -103,6 +103,37 @@ impl SnesSession {
             .is_some_and(|saves| saves.acknowledge(id, ack))
     }
 
+    /// Durable-storage save key for the mounted SNES XBAND cartridge's 64 KiB
+    /// SRAM, separate from the fitted game's save key (`xband.rs` note 10).
+    #[must_use]
+    pub fn xband_save_key(&self) -> Option<SnesSaveKey> {
+        self.xband_saves.as_ref().map(SnesSaves::key)
+    }
+
+    /// Stable filename for the mounted SNES XBAND cartridge's 64 KiB SRAM.
+    #[must_use]
+    pub fn xband_battery_save_filename(&self) -> Option<String> {
+        Some(self.xband_save_key()?.filename())
+    }
+
+    /// Last acknowledged XBAND SRAM image, or the initial image loaded at boot.
+    #[must_use]
+    pub fn persisted_xband_save(&self) -> Option<&[u8]> {
+        self.xband_saves.as_ref().map(SnesSaves::persisted)
+    }
+
+    /// Offer newly confirmed XBAND SRAM pages to the persistence writer.
+    pub fn xband_save_write(&mut self) -> Option<&SaveWrite> {
+        self.xband_saves.as_mut()?.offer()
+    }
+
+    /// Acknowledge a previously offered XBAND SRAM write batch.
+    pub fn acknowledge_xband_save(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.xband_saves
+            .as_mut()
+            .is_some_and(|saves| saves.acknowledge(id, ack))
+    }
+
     /// Confirm live SRAM bytes after a completed, retained, non-speculative field.
     pub(super) fn confirm_retained_sram(&mut self) {
         if self.claim == Some(crate::IntegrityClaim::Verify) {
@@ -110,6 +141,11 @@ impl SnesSession {
         }
         if let Some(saves) = &mut self.saves {
             saves.confirm(self.system.snes_sram());
+        }
+        if let (Some(xband_saves), Some(xband_sram)) =
+            (&mut self.xband_saves, self.system.snes_xband_sram())
+        {
+            xband_saves.confirm(xband_sram);
         }
     }
 }

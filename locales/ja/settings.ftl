@@ -724,36 +724,115 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
 
+## Famicom Disk System BIOS (Settings → BIOS).
+
+settings-bios-slot-fds-bios = Famicom Disk System BIOS
+
 ## Libretro cores page and hosted core options (E3.8-2).
 
+# Context: Settings page list and page heading: external libretro cores. Room: ~18 characters.
 settings-page-libretro = Libretro コア
+# Context: Libretro cores page, intro under the heading. Room: one line.
 settings-libretro-intro = 外部 libretro コア、コアフォルダ、拡張子の関連付けを管理します。
+# Context: Libretro cores page, heading of the core folders section. Room: ~20 characters.
 settings-libretro-folders-heading = コアフォルダ
+# Context: Libretro cores page, quiet note showing the built-in default core folder; $path is a filesystem path. Room: one line.
 settings-libretro-default-dir = 標準フォルダ: { $path }
+# Context: Libretro cores page, shown when no extra core folders have been added. Room: one line.
 settings-libretro-no-folders = 追加のコアフォルダはありません。
+# Context: Libretro cores page, button beside a core folder that removes it from the search list. Room: ~10 characters.
 settings-libretro-remove-folder = 削除
+# Context: Libretro cores page, accessible name of Remove beside a core folder; $path is the folder path. Read by screen readers only.
 settings-libretro-remove-folder-for = { $path } を削除
+# Context: Libretro cores page, button that opens the folder picker to add a cores folder. Room: ~16 characters.
 settings-libretro-add-folder = フォルダを追加…
+# Context: Libretro cores page, button that rescans core folders for libretro cores. Room: ~12 characters.
 settings-libretro-rescan = 再スキャン
+# Context: Libretro cores page, Rescan button label and live status note while a scan runs. Room: ~12 characters.
 settings-libretro-scanning = スキャン中…
+# Context: Libretro cores page, accessible name of Rescan while scanning. Read by screen readers only.
 settings-libretro-rescan-scanning = 再スキャン、スキャン中
+# Context: Libretro cores page, heading of the discovered cores list. Room: ~20 characters.
 settings-libretro-cores-heading = インストール済みコア
+# Context: Libretro cores page, empty state when no cores were found. Room: two lines.
 settings-libretro-no-cores = libretro コアが見つかりません。フォルダを追加するか標準フォルダに配置して、再スキャンを選んでください。
+# Context: Libretro cores page, small chip on a core card when a matching .info file was loaded. Room: ~8 characters.
 settings-libretro-info-badge = Info
+# Context: Libretro cores page, small warning chip on a core card when no .info file was found. Room: ~12 characters.
 settings-libretro-no-info-badge = .info なし
+# Context: Libretro cores page, line listing supported ROM file extensions; $extensions is a comma-separated list like ".nes, .unf". Room: one line.
 settings-libretro-extensions = 拡張子: { $extensions }
+# Context: Libretro cores page, line summarizing required firmware for a core; $summary is host-provided text. Room: one line.
 settings-libretro-firmware = ファームウェア: { $summary }
+# Context: Libretro cores page, button that starts a core without a ROM (when the core supports contentless launch). Room: ~10 characters.
 settings-libretro-launch = 起動
+# Context: Libretro cores page, accessible name of Launch; $core is the core's display name. Read by screen readers only.
 settings-libretro-launch-for = ゲームなしで { $core } を起動
+# Context: Libretro cores page, button that picks a ROM file to open with this core. Room: ~14 characters.
 settings-libretro-open-rom = ROM を開く…
+# Context: Libretro cores page, accessible name of Open ROM…; $core is the core's display name. Read by screen readers only.
 settings-libretro-open-rom-for = { $core } で ROM を開く
+# Context: Libretro cores page, heading of the file extension associations table. Room: ~28 characters.
 settings-libretro-assoc-heading = 拡張子の関連付け
+# Context: Libretro cores page, help line under Extension associations. Room: one line.
 settings-libretro-assoc-help = 各拡張子で使う標準の libretro コアを選ぶか、自動 / 毎回確認のままにします。
+# Context: Libretro cores page, empty state when no extension associations exist. Room: one line.
 settings-libretro-no-assoc = 拡張子の関連付けはありません。
+# Context: Libretro cores page, dropdown choice meaning no fixed core is pinned for an extension. Room: ~14 characters.
 settings-libretro-assoc-auto = 自動 / 毎回確認
+# Context: Libretro cores page, accessible name of an extension's core dropdown; $extension is such as ".nes". Read by screen readers only.
 settings-libretro-assoc-for = { $extension } ファイルの標準 libretro コア
+# Context: Game settings window for a hosted libretro core: page heading. Room: ~20 characters.
 settings-libretro-options-heading = コアオプション
+# Context: Game settings window for a hosted libretro core: heading for uncategorized options. Room: ~16 characters.
 settings-libretro-options-general = 一般
+# Context: Game settings window for a hosted libretro core: quiet line showing an option's default choice; $value is the choice label. Room: one line.
 settings-libretro-option-default = 標準: { $value }
+# Context: Game settings window for a hosted libretro core: button that clears a per-game override back to the default. Room: ~10 characters.
 settings-libretro-option-reset = リセット
+# Context: Game settings window for a hosted libretro core: accessible name of Reset; $option is the option's label. Read by screen readers only.
 settings-libretro-option-reset-for = { $option } を標準に戻す
+
+# 3DO desktop settings and profile saves.
+tdo-console = 3DO 本体
+tdo-console-help = 機種によって地域と映像方式が決まります。ドライブは実機と同じ速度（最大 2 倍速）で動作します。
+tdo-model = 本体の機種
+tdo-model-help = 機種を選ぶか、システム ROM1 から自動判別します。既定は米国向け Panasonic FZ-1 です。
+tdo-auto = 自動
+tdo-clock = ARM クロック倍率
+tdo-clock-help = 1 倍を超える設定はエミュレーションのタイミングを変え、ハードコア、ランキング、検証を無効にします。
+tdo-firmware-source = ファームウェアの場所
+tdo-firmware-source-help = BIOS 設定で指定したファイルを使うか、BIOS フォルダーから機種に合う純正ファイルを名前で探します。
+tdo-firmware-configured = BIOS 設定
+tdo-firmware-folder = BIOS フォルダー
+tdo-firmware-invalid = { $role } に対応する純正ファイルを選んでください。
+tdo-firmware-missing = ファイルが必要です
+tdo-firmware-optional = 日本向け機種で使用します
+tdo-firmware-setup = 設定 → BIOS で 3DO のファームウェアを確認してください。
+tdo-firmware-required = 設定 → BIOS で { $role } を選ぶか、対応ファイルを BIOS フォルダーに置いてください（{ $files }）。
+tdo-firmware-unqualified = 別の機種を選んでください。{ $model } に対応する純正ファームウェアは登録されていません。
+tdo-port = コントロールポート { $number }
+tdo-port-help = 割り当ては操作設定で変更できます。マウスと光線銃はポインターで操作します。フライトスティックでは X で発射し、Select + X で軸からハットとスロットルに切り替えます。アーケードポッドでは X でコインを入れ、Select でコインとスタートをプレイヤー 2 に切り替えます。
+tdo-device-none = 未接続
+tdo-device-pad = 標準パッド
+tdo-device-mouse = マウス
+tdo-device-gun = 光線銃
+tdo-device-flightstick = フライトスティック
+tdo-device-arcade-stick = アーケードスティック
+tdo-device-arcade-pod = 拡張アーケードポッド
+tdo-start-console = 3DO（ディスクなし）
+tdo-nvram = 3DO のセーブデータを管理
+tdo-nvram-reload = セーブデータを更新
+tdo-nvram-in-use = セーブデータを削除する前に、この本体プロファイルを使用しているゲームを終了してください。
+tdo-nvram-empty = この本体プロファイルには保存済みのボリュームがありません。
+tdo-nvram-invalid = 保存済みボリュームは未フォーマットか破損しています。
+tdo-nvram-free = 空き容量 { $bytes } バイト
+tdo-nvram-file = { $name } · { $bytes } バイト
+tdo-nvram-export = セーブデータを書き出す
+tdo-nvram-delete = セーブデータを削除
+tdo-nvram-confirm = 削除を確定
+tdo-nvram-working-export = 現在の 3DO NVRAM を書き出す
+tdo-nvram-exported = 3DO NVRAM を書き出しました。
+tdo-nvram-export-profile = 作業コピーには別の保存先を選んでください。このパスは本体プロファイルに使われています。
+tdo-control-fire = 発射
+tdo-control-coin = コイン

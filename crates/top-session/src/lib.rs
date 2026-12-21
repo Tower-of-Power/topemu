@@ -31,6 +31,15 @@ mod board_choice;
 mod debug;
 pub use debug::snes::SnesDebugSession;
 pub use debug::snes_cdl::SnesWidthHint;
+pub use debug::snes_ppu::{
+    encode_rgba_png as snes_ppu_encode_png, export_oam_sheet_png as snes_ppu_export_oam_sheet_png,
+    export_palette_png as snes_ppu_export_palette_png,
+    export_tilemap_png as snes_ppu_export_tilemap_png,
+    export_tiles_png as snes_ppu_export_tiles_png,
+    render_oam_sheet_rgba as snes_ppu_oam_sheet_rgba, render_palette_rgba as snes_ppu_palette_rgba,
+    render_sprite_rgba as snes_ppu_sprite_rgba, render_tilemap_rgba as snes_ppu_tilemap_rgba,
+    render_tiles_rgba as snes_ppu_tiles_rgba,
+};
 pub use debug::snes_stack::{SnesCallFrame, SnesCallKind};
 mod palette;
 pub use debug::cdl::{PhysicalCdl, PhysicalCdlSpace};
@@ -64,6 +73,7 @@ pub use debug::{DebugSession, M68K, M68K_SPACE, PaletteEdit, PauseHandle, VDP, Z
 mod effects;
 pub mod gb;
 pub mod gb_pair;
+pub mod gb_quad;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
@@ -72,8 +82,17 @@ pub use hosted_rewind::{HostedRewindPicture, HostedRewindRing};
 pub use top_core::sms::{GgLinkOptions, GgPairBoard, GgPairSessionIdentity, GgSeat};
 pub mod tdo;
 pub use tdo::{
-    TDO_RGB_REVISION, TdoCheckpoint, TdoInput, TdoLaunchError, TdoMovie, TdoMovieEntry,
-    TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoSession, tdo_nvram_filename,
+    ResolvedTdoSettings, TDO_ARM_CLOCK_KEY, TDO_ARM_OVERCLOCK_CLAIM_REFUSAL,
+    TDO_CD_SPEED_CLAIM_REFUSAL, TDO_CD_SPEED_KEY, TDO_CEL_SPEED_KEY, TDO_FAST_CD_WARNING,
+    TDO_FAST_CEL_CLAIM_REFUSAL, TDO_OPEN_FIRMWARE_CLAIM_REFUSAL, TDO_PATCHED_NORSA_CLAIM_REFUSAL,
+    TDO_RGB_REVISION, TDO_RUN_AHEAD_CLAIM_REFUSAL, TdoCheckpoint, TdoInput, TdoLaunchError,
+    TdoMovie, TdoMovieEntry, TdoNvramProfiles, TdoNvramStatus, TdoPresentation, TdoReplayIdentity,
+    TdoSession, tdo_arm_clock_option, tdo_cd_speed_option, tdo_cel_speed_option,
+    tdo_nvram_filename, tdo_option_schema,
+};
+pub use top_core::tdo::{
+    TdoCdSpeed, TdoCdSpeedQualification, TdoCelSpeed, TdoClockMultiplier, TdoClockMultiplierError,
+    qualified_tdo_cd_speeds, tdo_cd_speed_native_only_reason, tdo_cd_speed_qualification,
 };
 pub mod lynx;
 pub use lynx::{
@@ -100,7 +119,28 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
-pub use nes::{NesBreak, NesMemory, NesSession, NesStep, NesStop};
+pub use nes::{
+    ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
+    ApuStems, ApuTriangleView, MAX_NES_A12_LOG, MAX_NES_DMC_FETCH_LOG, NES_3D_KEY, NES_ASPECT_KEY,
+    NES_CONSOLE_KEY, NES_EXPANSION_AUDIO_MOD_KEY, NES_FAMILY_TRAINER_A, NES_FAMILY_TRAINER_B,
+    NES_FOUR_SCORE, NES_HORI_4P, NES_JOYPAD, NES_NTSC_FILTER_KEY, NES_OVERCLOCK_KEY,
+    NES_OVERSCAN_CROP_KEY, NES_PALETTE_DATA_KEY, NES_PALETTE_FILE_KEY, NES_PALETTE_KEY,
+    NES_PORT_KEYS, NES_PORT1_KEY, NES_PORT2_KEY, NES_POWER_ON_RAM_KEY, NES_POWER_PAD_A,
+    NES_POWER_PAD_B, NES_REGION_KEY, NES_RUN_AHEAD_KEY, NES_SNES_MOUSE, NES_SPRITE_LIMIT_KEY,
+    NES_VAUS, NES_ZAPPER, Nes3dView, NesA12EdgeDirection, NesA12EdgeEntry, NesA12LogView,
+    NesApuMix, NesApuRevision, NesApuSnapshot, NesApuView, NesAudioChannel, NesBoardIrqState,
+    NesBoardKind, NesBoardRegisters, NesBoardSnapshot, NesBoardView, NesBootError, NesBootOptions,
+    NesBreak, NesChrBankMap, NesChrBankSelect, NesChrPaletteSelect, NesChrView, NesConsoleChoice,
+    NesCropPreset, NesDmcDmaSnapshot, NesDmcFetchEntry, NesDmcFetchLogView, NesEventFrame,
+    NesEventGrid, NesEventKind, NesEventsView, NesExpansionAudioSample, NesExpansionAudioSnapshot,
+    NesFdsAudioSnapshot, NesFdsEnvelopeView, NesFrameEvent, NesMemory, NesMmc5AudioSnapshot,
+    NesMmc5PcmView, NesMmc5PulseView, NesN163AudioSnapshot, NesN163ChannelView, NesNametableSlot,
+    NesNametableView, NesOamView, NesPaletteMode, NesPaletteView, NesPowerOnRamChoice,
+    NesPpuSnapshot, NesPpuView, NesPrgBacking, NesPrgWindow, NesRegionChoice, NesSession, NesStep,
+    NesStop, NesSunsoft5bAudioSnapshot, NesSunsoft5bChannelView, NesVrc6AudioSnapshot,
+    NesVrc6PulseView, NesVrc6SawView, NesVrc7AudioSnapshot, NesVrc7ChannelView, encode_pal_hex,
+    nes_option_schema, nes_port_device_from_option, nes_port_device_key,
+};
 mod neogeo;
 pub mod neogeo_persist;
 mod neogeo_saves;
@@ -187,12 +227,15 @@ mod snes;
 mod state;
 pub use sms::{SmsSession, SmsStaging};
 pub use snes::{
-    SNES_BOARD_KEY, SNES_IPL_KEY, SNES_JOYPAD, SNES_MULTITAP, SNES_PORT2_KEY, SNES_REGION_KEY,
-    SNES_RUN_AHEAD_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesInputEvent,
-    SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
+    SNES_BOARD_KEY, SNES_DUAL_JUSTIFIER, SNES_IPL_KEY, SNES_JOYPAD, SNES_JUSTIFIER, SNES_MOUSE,
+    SNES_MULTITAP, SNES_PORT_KEYS, SNES_PORT1_KEY, SNES_PORT2_KEY, SNES_REGION_KEY,
+    SNES_RUN_AHEAD_KEY, SNES_SUPER_SCOPE, SNES_XBAND_KEYBOARD, SNES_XBAND_OFFLINE_MODEM_KEY,
+    SnesBoot, SnesBootError, SnesCheatError, SnesFirmwareClass, SnesGunInput, SnesInputEvent,
+    SnesMouseInput, SnesMovie, SnesMovieEntry, SnesMovieError, SnesNetplayError, SnesNetplayInput,
     SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy, SnesNetplaySession,
-    SnesPeerIdentity, SnesPort2Input, SnesReplayIdentity, SnesResyncReason, SnesSaveKey,
-    SnesSession, snes_option_schema, snes_pad_from_host_buttons,
+    SnesPeerIdentity, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesReplayIdentity,
+    SnesResyncReason, SnesSaveKey, SnesSession, SnesSgbBoot, SnesXbandBoot, snes_option_schema,
+    snes_pad_from_host_buttons, snes_peripheral_from_option,
 };
 pub use top_core::cartridge::sms::{
     BatterySave as SmsBatterySave, BoardChoice as SmsBoardChoice,

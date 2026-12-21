@@ -29,6 +29,9 @@ mod neo_faults;
 mod neo_system;
 mod ngp;
 mod profiler;
+mod snes_events;
+mod snes_hw;
+mod snes_ppu;
 mod tdo_audio;
 mod tdo_system;
 mod tdo_video;
@@ -54,6 +57,9 @@ pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
 pub use profiler::*;
+pub use snes_events::*;
+pub use snes_hw::*;
+pub use snes_ppu::*;
 pub use tdo_audio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
@@ -2174,6 +2180,34 @@ pub trait Probe {
     fn clear_a2600_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether this probe supports the SNES event viewer and whether it is enabled.
+    fn snes_events_tracking(&self) -> Option<bool> {
+        None
+    }
+    /// Enable or disable passive SNES event capture.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_snes_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Owned SNES event history at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` while capture is disabled.
+    fn snes_events_view(&self) -> Result<SnesEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    /// Clear SNES capture history.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` while capture is disabled.
+    fn clear_snes_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the Game Boy / Game Boy Color 456 × 154
     /// event viewer and per-line PPU mode timeline (`#828`), and whether
     /// capture is enabled.
@@ -2406,6 +2440,93 @@ pub trait Probe {
     /// # Errors
     /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
     fn gb_ppu_view(&self) -> Result<GbPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether SNES register and audio inspection is available.
+    fn snes_hw_supported(&self) -> bool {
+        false
+    }
+
+    /// # Errors
+    /// Returns an error when the SNES register view is unavailable.
+    fn snes_register_view(&self) -> Result<SnesRegisterView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the S-DSP view is unavailable.
+    fn snes_audio_view(&self) -> Result<SnesAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when voice monitoring is unavailable.
+    fn set_snes_voice_mix(&mut self, _mix: SnesVoiceMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the BRR directory is unavailable.
+    fn snes_brr_sample(&self, _source: u8) -> Result<SnesBrrSample, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Arm one capture at the next supported cut, or clear the request and its result.
+    ///
+    /// # Errors
+    /// Returns an error when armed capture is unavailable.
+    fn set_snes_spc_capture(&mut self, _tags: Option<SnesSpcTags>) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error if no armed capture has completed.
+    fn snes_spc_download(&self) -> Result<Vec<u8>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Refuses cuts outside the supported capture window.
+    fn snes_capture_spc(&self, _tags: &SnesSpcTags) -> Result<Vec<u8>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the SNES PPU viewers (`#959`).
+    fn snes_ppu_supported(&self) -> bool {
+        false
+    }
+
+    /// Read a complete, side-effect-free SNES PPU viewer snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn snes_ppu_view(&self) -> Result<SnesPpuView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Current presentation-only SNES PPU layer visibility mask, if supported.
+    fn snes_ppu_layer_mask(&self) -> Option<SnesPpuLayerMask> {
+        None
+    }
+
+    /// Update the presentation-only SNES PPU layer visibility mask.
+    ///
+    /// Presentation-only: never alters emulation state, savestates, or `VID2` digests.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_snes_ppu_layer_mask(&mut self, _mask: SnesPpuLayerMask) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Admit a 15-bit BGR555 CGRAM palette edit (`index` in `0..=255`) through
+    /// the debug mutation contract (`docs/debug-mutation.md`).
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` under an integrity claim,
+    /// `Unavailable` on a provisional cut, or `InvalidTarget` if out of range.
+    fn snes_ppu_edit_cgram(&mut self, _index: u8, _bgr555: u16) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2903,6 +3024,25 @@ pub mod snes {
     pub const CX4_DATA_ROM: AddressSpace = AddressSpace(22);
     pub const BSX_PSRAM: AddressSpace = AddressSpace(26);
     pub const BSX_FLASH: AddressSpace = AddressSpace(27);
+    pub const ST_SLOT_A_ROM: AddressSpace = AddressSpace(28);
+    pub const ST_SLOT_A_SRAM: AddressSpace = AddressSpace(29);
+    pub const ST_SLOT_B_ROM: AddressSpace = AddressSpace(30);
+    pub const ST_SLOT_B_SRAM: AddressSpace = AddressSpace(31);
+    pub const ST018: SourceId = SourceId(25);
+    pub const ST018_PROG_ROM: AddressSpace = AddressSpace(32);
+    pub const ST018_DATA_ROM: AddressSpace = AddressSpace(33);
+    pub const ST018_RAM: AddressSpace = AddressSpace(34);
+    pub const ST018_LOGICAL: AddressSpace = AddressSpace(35);
+    pub const XBAND_ROM: AddressSpace = AddressSpace(36);
+    pub const XBAND_SRAM: AddressSpace = AddressSpace(37);
+    pub const SGB: SourceId = SourceId(26);
+    pub const SGB_LOGICAL: AddressSpace = AddressSpace(38);
+    pub const SGB_ROM: AddressSpace = AddressSpace(39);
+    pub const SGB_WRAM: AddressSpace = AddressSpace(40);
+    pub const SGB_HRAM: AddressSpace = AddressSpace(41);
+    pub const SGB_VRAM: AddressSpace = AddressSpace(42);
+    pub const SGB_OAM: AddressSpace = AddressSpace(43);
+    pub const SGB_CART_RAM: AddressSpace = AddressSpace(44);
     pub const CPU_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 4);
     pub const SMP_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 5);
     pub const SA1_MASK: TraceCpuMask = TraceCpuMask::from_bits(1 << 6);

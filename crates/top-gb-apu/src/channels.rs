@@ -6,7 +6,7 @@ pub(super) const fn pace(value: u8) -> u8 {
     if value == 0 { 8 } else { value }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Voice {
     pub active: bool,
     pub length: u16,
@@ -15,6 +15,11 @@ pub(super) struct Voice {
 pod_struct!(Voice { 1 => active: bool, 2 => length: u16 });
 
 impl Voice {
+    pub(super) const ZERO: Self = Self {
+        active: false,
+        length: 0,
+    };
+
     pub fn clock_length(&mut self) {
         if self.length != 0 {
             self.length -= 1;
@@ -38,7 +43,7 @@ impl Voice {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Envelope {
     pub volume: u8,
     pub remaining: u8,
@@ -51,11 +56,19 @@ pod_struct!(Envelope {
 });
 
 impl Envelope {
+    pub(super) const ZERO: Self = Self {
+        volume: 0,
+        remaining: 0,
+        locked: false,
+        clock_high: false,
+    };
+
     pub fn trigger(&mut self, reg: u8) {
         *self = Self {
             volume: reg >> 4,
             remaining: pace(reg & 7),
-            ..Self::default()
+            locked: false,
+            clock_high: false,
         };
     }
 
@@ -71,7 +84,7 @@ impl Envelope {
     }
 
     pub fn clock(&mut self, reg: u8) {
-        if !core::mem::take(&mut self.clock_high) || self.locked || reg & 7 == 0 {
+        if !core::mem::take(&mut self.clock_high) || self.locked || reg.trailing_zeros() >= 3 {
             return;
         }
         if reg & 8 == 0 {
@@ -84,8 +97,8 @@ impl Envelope {
     }
 
     fn live_transition(&mut self, old: u8, new: u8) {
-        let mut step =
-            !self.locked && ((old & 7 == 0 && new & 7 != 0) || (old & 15 == 8 && new & 15 == 8));
+        let mut step = !self.locked
+            && ((old.trailing_zeros() >= 3 && new & 7 != 0) || (old & 15 == 8 && new & 15 == 8));
         if self.clock_high {
             self.remaining = pace(new & 7);
         }
@@ -124,7 +137,7 @@ impl Envelope {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Pulse {
     pub remaining: u16,
     pub position: u8,
@@ -134,6 +147,12 @@ pub(super) struct Pulse {
 pod_struct!(Pulse { 1 => remaining: u16, 2 => position: u8, 3 => latch: bool });
 
 impl Pulse {
+    pub(super) const ZERO: Self = Self {
+        remaining: 0,
+        position: 0,
+        latch: false,
+    };
+
     pub fn trigger(&mut self, period: u16, active: bool, phase: u8) {
         let alignment = if self.remaining == 0 {
             u16::from(phase & 1)
@@ -162,7 +181,7 @@ impl Pulse {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Sweep {
     pub shadow: u16,
     pub remaining: u8,
@@ -175,6 +194,13 @@ pod_struct!(Sweep {
 });
 
 impl Sweep {
+    pub(super) const ZERO: Self = Self {
+        shadow: 0,
+        remaining: 0,
+        enabled: false,
+        subtracted: false,
+    };
+
     fn calculate(&mut self, reg: u8) -> Option<u16> {
         let delta = self.shadow >> (reg & 7);
         let result = if reg & 8 != 0 {
@@ -212,7 +238,7 @@ impl Sweep {
             voice.active = false;
             return None;
         };
-        if reg & 7 == 0 {
+        if reg.trailing_zeros() >= 3 {
             return None;
         }
         self.shadow = frequency;
@@ -223,7 +249,7 @@ impl Sweep {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Wave {
     pub remaining: u16,
     pub position: u8,
@@ -236,6 +262,13 @@ pod_struct!(Wave {
 });
 
 impl Wave {
+    pub(super) const ZERO: Self = Self {
+        remaining: 0,
+        position: 0,
+        latched_byte: 0,
+        fetch_window: false,
+    };
+
     pub fn elapse(&mut self, ticks: u16, period: u16, ram: &[u8; 16]) {
         self.fetch_window = false;
         if self.remaining == 0 {
@@ -275,7 +308,7 @@ impl Wave {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct Noise {
     pub remaining: u16,
     pub counter: u16,
@@ -288,10 +321,19 @@ pod_struct!(Noise {
 });
 
 impl Noise {
+    pub(super) const ZERO: Self = Self {
+        remaining: 0,
+        counter: 0,
+        shift_register: 0,
+        feedback: false,
+    };
+
     pub fn trigger(&mut self, reg: u8) {
         *self = Self {
             remaining: Self::divisor(reg),
-            ..Self::default()
+            counter: 0,
+            shift_register: 0,
+            feedback: false,
         };
     }
 

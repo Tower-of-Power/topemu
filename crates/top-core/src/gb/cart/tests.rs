@@ -167,7 +167,7 @@ fn rtc_rollovers_match_invalid_widths_and_offline_large_deltas() {
     ] {
         cart.set_rtc_start(RtcSnapshot {
             live: start,
-            ..RtcSnapshot::default()
+            ..RtcSnapshot::ZERO
         })
         .unwrap();
         cart.advance_rtc_offline(delta);
@@ -297,7 +297,7 @@ fn board_rtc_second_remains_pending_at_an_exclusive_cut() {
     .unwrap();
     sys.gb_set_rtc_start(RtcSnapshot {
         phase: u32::try_from(SECOND - 4).unwrap(),
-        ..RtcSnapshot::default()
+        ..RtcSnapshot::ZERO
     })
     .unwrap();
     assert_eq!(

@@ -13,12 +13,12 @@
 //! # Overview
 //!
 //! `detect` recognizes magic; `apply` checks the requested magic and the
-//! embedded checksums. `apply_verified` checks patch and base SHA-1 before
-//! applying, then the result SHA-1 before returning bytes. Digests are
-//! binary `[u8; 20]` values. All outputs are limited to 64 MiB
-//! ([`MAX_OUTPUT_BYTES`]). Checked arithmetic, bounded reads, fallible
-//! reservation and copy-range checks reject malformed input. See
-//! [`apply`] and [`apply_verified`].
+//! embedded checksums. `apply_verified` checks patch, base and result SHA-1
+//! (`[u8; 20]`) before returning bytes; `apply_verified_sha256` checks base
+//! SHA-256 and optional patch/result SHA-256 (`[u8; 32]`). All outputs are
+//! limited to 64 MiB ([`MAX_OUTPUT_BYTES`]). Checked arithmetic, bounded
+//! reads, fallible reservation and copy-range checks reject malformed input.
+//! See [`apply`], [`apply_verified`] and [`apply_verified_sha256`].
 //!
 //! # Register / port map
 //!
@@ -90,7 +90,8 @@
 //! 2. byuu, [BPS description, archived copy](https://github.com/btimofeev/UniPatcher/wiki/BPS-%28old-doc%29).
 //! 3. byuu, [UPS specification, 2008-04-18, archived copy](https://github.com/btimofeev/UniPatcher/wiki/UPS).
 
-use sha1::{Digest, Sha1};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 use std::fmt;
 
 /// Maximum size of a returned patched image.
@@ -125,6 +126,7 @@ pub enum PatchError {
     SizeMismatch,
     CrcMismatch(HashSubject),
     Sha1Mismatch(HashSubject),
+    Sha256Mismatch(HashSubject),
 }
 
 impl fmt::Display for PatchError {
@@ -140,16 +142,19 @@ impl fmt::Display for PatchError {
                 f.write_str("There is not enough memory to apply this patch.")
             }
             Self::SizeMismatch => f.write_str("The ROM size does not match the patch."),
-            Self::CrcMismatch(subject) | Self::Sha1Mismatch(subject) => {
+            Self::CrcMismatch(subject)
+            | Self::Sha1Mismatch(subject)
+            | Self::Sha256Mismatch(subject) => {
                 let name = match subject {
                     HashSubject::Patch => "patch",
                     HashSubject::Base => "base ROM",
                     HashSubject::Result => "patched ROM",
                 };
-                let algorithm = if matches!(self, Self::CrcMismatch(_)) {
-                    "CRC32"
-                } else {
-                    "SHA-1"
+                let algorithm = match self {
+                    Self::CrcMismatch(_) => "CRC32",
+                    Self::Sha1Mismatch(_) => "SHA-1",
+                    Self::Sha256Mismatch(_) => "SHA-256",
+                    _ => unreachable!(),
                 };
                 write!(f, "The {name} failed its {algorithm} check.")
             }
@@ -207,9 +212,40 @@ pub fn apply_verified(
     Ok(result)
 }
 
+/// Detect and apply a patch only when the base SHA-256 (and optional patch
+/// and result SHA-256 digests) match.
+///
+/// # Errors
+/// Returns [`PatchError::Sha256Mismatch`] before returning any result; also
+/// propagates format, malformed-data, allocation and output-limit errors.
+pub fn apply_verified_sha256(
+    base: &[u8],
+    patch: &[u8],
+    expected_patch_sha256: Option<[u8; 32]>,
+    expected_base_sha256: [u8; 32],
+    expected_result_sha256: Option<[u8; 32]>,
+) -> Result<Vec<u8>, PatchError> {
+    if let Some(expected) = expected_patch_sha256 {
+        check_sha256(patch, expected, HashSubject::Patch)?;
+    }
+    check_sha256(base, expected_base_sha256, HashSubject::Base)?;
+    let result = apply(detect(patch).ok_or(PatchError::UnknownFormat)?, base, patch)?;
+    if let Some(expected) = expected_result_sha256 {
+        check_sha256(&result, expected, HashSubject::Result)?;
+    }
+    Ok(result)
+}
+
 fn check_sha1(bytes: &[u8], expected: [u8; 20], subject: HashSubject) -> Result<(), PatchError> {
     if <[u8; 20]>::from(Sha1::digest(bytes)) != expected {
         return Err(PatchError::Sha1Mismatch(subject));
+    }
+    Ok(())
+}
+
+fn check_sha256(bytes: &[u8], expected: [u8; 32], subject: HashSubject) -> Result<(), PatchError> {
+    if <[u8; 32]>::from(Sha256::digest(bytes)) != expected {
+        return Err(PatchError::Sha256Mismatch(subject));
     }
     Ok(())
 }

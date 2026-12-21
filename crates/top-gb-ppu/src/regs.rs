@@ -111,12 +111,6 @@ impl PpuModel {
         self.is_dmg_family()
     }
 
-    /// DMG-family silicon spends one additional startup dot after LCD enable (R-PPU §6).
-    #[must_use]
-    pub const fn has_dmg_startup_dot(self) -> bool {
-        self.is_dmg_family()
-    }
-
     /// Through `CGB-C` at normal speed, `STAT.2` clears while the LY comparator is unavailable (R-PPU §5).
     #[must_use]
     pub const fn clears_lyc_when_unavailable(self, double_speed: bool) -> bool {
@@ -377,9 +371,28 @@ impl TransientGlitches {
         }
     }
 
+    /// True when all transient write-glitch counters and flags are idle.
+    #[inline]
+    #[must_use]
+    pub const fn is_clear(&self) -> bool {
+        (self.bgp_ticks
+            | self.obp0_ticks
+            | self.obp1_ticks
+            | self.lcdc_ticks
+            | self.wx_inhibit_ticks
+            | self.dmg_stat_bug_ticks
+            | self.cgb_stat_ticks)
+            == 0
+            && !self.stat_suppress_oam_bug
+    }
+
     /// Advance all 1-dot write glitch counters by one PPU dot.
     /// Returns `true` if a CGB retained-enable STAT transient just expired.
+    #[inline]
     pub const fn tick_dot(&mut self) -> bool {
+        if self.is_clear() {
+            return false;
+        }
         self.bgp_ticks = self.bgp_ticks.saturating_sub(1);
         self.obp0_ticks = self.obp0_ticks.saturating_sub(1);
         self.obp1_ticks = self.obp1_ticks.saturating_sub(1);

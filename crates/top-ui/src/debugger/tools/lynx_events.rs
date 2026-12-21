@@ -49,7 +49,7 @@ const CATEGORY_COLORS: [Color32; 5] = [
 const SLEEP_STRIPE: Color32 = Color32::from_rgb(232, 120, 166);
 
 /// Source and symbol context captured on the core thread for the selected event PC.
-pub(super) struct SelectedSource {
+pub(in crate::debugger) struct SelectedSource {
     pub pc: u16,
     pub symbol: Option<(String, u32)>,
     pub instruction: Option<String>,

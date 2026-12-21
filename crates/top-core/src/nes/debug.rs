@@ -8,12 +8,14 @@
 //!    read buffers, address latches, open bus and mapper clocks. [1]
 //! 2. Writes land at a canonical instruction boundary and address backing
 //!    storage directly. Palette and primary OAM use their hardware masks. [2]
-//! 3. Physical ROM resolution currently covers fixed NROM wiring. Banked
-//!    board ROM images/offsets require a physical mapping API on those boards.
+//! 3. Physical PRG-ROM reads use cartridge image offsets. The board projects
+//!    CPU read addresses through its current mapping without driving the bus.
+//!    Physical CHR-ROM resolution covers fixed NROM wiring. [3]
 //!
 //! References (local implementation and debugger policy):
 //! [1] `machine.rs:561`, `ppu_regs.rs:192`, `board.rs:255`.
 //! [2] `ppu_regs.rs:295`, `docs/debug-mutation.md` §§2–3.
+//! [3] `crates/top-cart/src/nes/board.rs:114`, `board.rs:376`.
 
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -128,6 +130,12 @@ pub enum NesDebugEvent {
         write: bool,
         render: bool,
     },
+    PpuAddr {
+        address: u16,
+        render: bool,
+        irq_clocked: bool,
+        a12_low_edges: u8,
+    },
     Storage {
         space: NesMemory,
         offset: usize,
@@ -137,6 +145,10 @@ pub enum NesDebugEvent {
     Dmc {
         address: u16,
         value: u8,
+    },
+    Audio {
+        stems: top_apu::ApuStems,
+        expansion: super::NesExpansionAudioSample,
     },
     Raster {
         line: u16,
@@ -154,7 +166,11 @@ impl NesDebugEvent {
             | Self::Ppu { address, value, .. }
             | Self::Dmc { address, value } => Some((u32::from(address), value)),
             Self::Storage { offset, value, .. } => Some((u32::try_from(offset).ok()?, value)),
-            Self::Instruction(_) | Self::Raster { .. } | Self::Signals(_) => None,
+            Self::Instruction(_)
+            | Self::PpuAddr { .. }
+            | Self::Audio { .. }
+            | Self::Raster { .. }
+            | Self::Signals(_) => None,
         }
     }
 }
@@ -200,7 +216,7 @@ impl<'a> NesDebugView<'a> {
         match space {
             M::CpuBus => 0x1_0000,
             M::PpuBus => 0x4000,
-            M::PrgRom if self.0.cart.nrom().is_some() => self.0.cart.prg_len(),
+            M::PrgRom => self.0.cart.prg_rom_len(),
             M::ChrRom if self.0.cart.nrom().is_some() => self.0.cart.chr_len(),
             M::SecondaryOam => self.0.ppu.state.secondary_oam.len(),
             _ => self.storage(space).len(),
@@ -213,7 +229,7 @@ impl<'a> NesDebugView<'a> {
         storage(self.0, space)
     }
 
-    /// Resolve a live CPU address to physical RAM or a fixed NROM byte.
+    /// Resolve a live CPU address to physical RAM or the currently mapped PRG-ROM byte.
     #[must_use]
     pub fn cpu_storage(self, address: u16, write: bool) -> Option<(NesMemory, usize)> {
         use NesMemory as M;
@@ -223,9 +239,11 @@ impl<'a> NesDebugView<'a> {
             0x6000..=0x7fff if self.0.cart.nrom().is_some() && self.memory_len(M::PrgRam) != 0 => {
                 Some((M::PrgRam, (off - 0x6000) % self.memory_len(M::PrgRam)))
             }
-            0x8000..=0xffff if !write && self.memory_len(M::PrgRom) != 0 => {
-                Some((M::PrgRom, (off - 0x8000) % self.memory_len(M::PrgRom)))
-            }
+            _ if !write => self
+                .0
+                .cart
+                .prg_rom_offset(address)
+                .map(|offset| (M::PrgRom, offset)),
             _ => None,
         }
     }
@@ -240,17 +258,83 @@ impl<'a> NesDebugView<'a> {
     #[must_use]
     pub fn peek(self, space: NesMemory, offset: usize) -> Option<u8> {
         use NesMemory as M;
-        if offset >= self.memory_len(space) {
-            return None;
-        }
         let addr = u16::try_from(offset).ok();
         match space {
+            M::PrgRom => self.0.cart.prg_rom_byte(offset),
+            _ if offset >= self.memory_len(space) => None,
             M::CpuBus => Some(self.0.peek_cpu(addr?)),
             M::PpuBus | M::ChrRom => Some(self.0.peek_ppu(addr?)),
-            M::PrgRom => Some(self.0.peek_cpu(addr? + 0x8000)),
             M::Palette => Some(self.0.peek_palette(u8::try_from(offset).ok()?)),
             _ => self.storage(space).get(offset).copied(),
         }
+    }
+
+    /// Regional timing profile for the active console (`Ntsc`, `Pal`, or `Dendy`).
+    #[must_use]
+    pub const fn timing(self) -> top_time::NesTimingProfile {
+        self.0.config.profile.timing()
+    }
+
+    /// Coordinates `(line, dot)` of the most recently executed PPU dot on the
+    /// active profile's raster grid (`341×262` NTSC, `341×312` PAL/Dendy).
+    #[must_use]
+    pub const fn current_dot_position(self) -> (u16, u16) {
+        self.0
+            .ppu
+            .current_dot_position(self.0.config.profile.timing())
+    }
+
+    /// Immutable view of the shared OAM/DMC DMA arbiter scalars.
+    #[must_use]
+    pub const fn dma_state(self) -> &'a super::DmaState {
+        self.0.dma_state()
+    }
+
+    /// Capture a strictly peek-only snapshot of live PPU registers, memory,
+    /// mirroring, and CHR bank descriptors.
+    #[must_use]
+    pub fn ppu_snapshot(self) -> super::NesPpuSnapshot {
+        super::ppu_view::capture(self.0)
+    }
+
+    /// Inspect active cartridge CHR banking metadata without mutating latches.
+    #[must_use]
+    pub fn chr_bank_map(self) -> super::NesChrBankMap {
+        super::ppu_view::chr_bank_map(self.0)
+    }
+
+    /// Peek raw CHR pattern bytes for a mapped table/slot or physical bank
+    /// without clocking mapper latches or `A12` filters.
+    #[must_use]
+    pub fn peek_chr_bank(self, select: super::NesChrBankSelect) -> Option<Vec<u8>> {
+        super::ppu_view::peek_chr_bank(self.0, select)
+    }
+
+    /// Capture a strictly peek-only snapshot of mounted board bank maps,
+    /// nametable routing, mapper IRQ counter/reload state, and latches.
+    #[must_use]
+    pub fn board_snapshot(self) -> super::NesBoardSnapshot {
+        super::board_view::capture(self.0)
+    }
+
+    /// Capture a strictly peek-only snapshot of live 2A03/2A07 APU channels,
+    /// frame counter, DMC DMA state, and merged expansion-audio channels.
+    #[must_use]
+    pub fn apu_snapshot(self) -> super::NesApuSnapshot {
+        super::apu_view::capture(self.0)
+    }
+
+    /// Peek-only copy of the canonical 48 kHz resampler state (for phase-locked
+    /// tool-only monitor remixing outside machine state).
+    #[must_use]
+    pub const fn mixer_snapshot(self) -> top_apu::Resampler {
+        self.0.mixer
+    }
+
+    /// Active immutable boot configuration for this machine.
+    #[must_use]
+    pub const fn config(self) -> super::NesConfig {
+        self.0.config
     }
 }
 
@@ -594,7 +678,40 @@ impl PpuBusCapture<'_> {
 
 impl PpuBus for PpuBusCapture<'_> {
     fn observe_addr(&mut self, address: u16) {
-        self.board.observe_ppu_addr(address & 0x3fff, self.cycle);
+        let addr14 = address & 0x3fff;
+        let mmc3_before = match &*self.board {
+            NesBoard::Mmc3(board) => Some((board.config().revision, board.save_state())),
+            _ => None,
+        };
+        let tier2_before = match &*self.board {
+            NesBoard::Tier2(board) => board.peek_a12_filter(),
+            _ => None,
+        };
+        self.board.observe_ppu_addr(addr14, self.cycle);
+        let high = (addr14 & 0x1000) != 0;
+        let (irq_clocked, a12_low_edges) = match (mmc3_before, tier2_before) {
+            (Some((revision, before)), _) => {
+                let was_high = (before.signals & 0x01) != 0;
+                let clocked = match revision {
+                    super::Mmc3Revision::DxRom => false,
+                    super::Mmc3Revision::McAcc => !high && was_high && before.prescaler == 0,
+                    super::Mmc3Revision::Standard
+                    | super::Mmc3Revision::Mmc6
+                    | super::Mmc3Revision::Alternate => {
+                        high && !was_high && before.a12_low_edges == 3
+                    }
+                };
+                (clocked, before.a12_low_edges)
+            }
+            (None, Some((was_high, low_edges, ready))) => (high && !was_high && ready, low_edges),
+            (None, None) => (false, 0),
+        };
+        self.journal.get_mut().push(NesDebugEvent::PpuAddr {
+            address: addr14,
+            render: self.render,
+            irq_clocked,
+            a12_low_edges,
+        });
     }
 
     fn read_vram(&mut self, address: u16) -> u8 {
@@ -683,8 +800,12 @@ impl NesMachine {
     ) -> super::ppu_regs::DotEvent {
         let revision = PpuRevision::from_timing(self.config.profile.timing());
         let secondary = secondary_access(&self.ppu.state, revision);
+        let rendering_dot = (self.ppu.state.line < 240
+            || self.ppu.state.line == revision.pre_render_line())
+            && self.ppu.state.effective_rendering();
         let (state, mut bus) =
             ppu_capture(&mut self.ppu, &mut self.cart, self.board.m2_cycle, journal);
+        bus.render = rendering_dot;
         let dot = Ppu::tick_dot(state, revision, at, &mut bus, output);
         for event in journal.drain(..) {
             self.debug_after(exec, hook, at, event);

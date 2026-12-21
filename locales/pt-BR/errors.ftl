@@ -175,9 +175,20 @@ error-lynx-firmware-wrong-length = O arquivo selecionado para { $slot } tem { $f
 error-lynx-firmware-unknown = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
 error-lynx-firmware-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
 
+## Famicom Disk System BIOS firmware. $slot is the BIOS slot's name as the BIOS page shows it.
+
+error-fds-firmware-missing = { $slot } não foi encontrada. Escolha a imagem verificada de 8.192 bytes em Configurações → BIOS.
+error-fds-firmware-wrong-size = O arquivo selecionado para { $slot } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correspondente em Configurações → BIOS.
+error-fds-firmware-unverified = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-256 verificado. Escolha uma imagem verificada em Configurações → BIOS.
+error-fds-firmware-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
+
 ## Hosted libretro cores (E3.8-2).
 
+# Context: Error dialog when a hosted libretro core binary could not be loaded; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-core = { -product-name } não pôde carregar o núcleo libretro. { $detail }
+# Context: Error dialog when a hosted libretro core rejected a ROM file; $detail is the technical error text. Room: a paragraph.
 error-libretro-load-game = O núcleo libretro não pôde carregar este arquivo. { $detail }
+# Context: Error dialog when no installed libretro core supports a file's extension; $extension is without leading dot. Room: a paragraph.
 error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $extension }. Adicione um núcleo em Configurações → Núcleos Libretro.
+# Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }

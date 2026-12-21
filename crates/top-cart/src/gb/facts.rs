@@ -7,6 +7,15 @@ use super::{
 
 const TABLE: &str = include_str!("fact_table.tsv");
 
+/// Full-image SHA-1 of *Gyogun Tanchiki: Pocket Sonar* (DMG-P-AHWJ, 512 KiB).
+pub const POCKET_SONAR_SHA1: [u8; 20] = [
+    0x78, 0x8c, 0xdf, 0x14, 0x84, 0x31, 0xb8, 0x2b, 0x53, 0x08, 0xc6, 0x8b, 0x3e, 0x45, 0xb1, 0x33,
+    0xa7, 0x07, 0x41, 0x96,
+];
+
+/// Exact full-image length of *Gyogun Tanchiki: Pocket Sonar* (32 × 16 KiB banks).
+pub const POCKET_SONAR_ROM_BYTES: usize = 524_288;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Classification {
     Tier1(MapperKind),
@@ -57,10 +66,13 @@ impl Fact {
     }
 
     pub(super) const fn label(self, fallback: CgbSupport) -> LibraryLabel {
-        match self.set.as_bytes() {
-            b"GB" => LibraryLabel::GameBoy,
-            b"GBC" => LibraryLabel::GameBoyColor,
-            _ => fallback.label(),
+        let bytes = self.set.as_bytes();
+        if bytes.len() == 2 && bytes[0] == b'G' && bytes[1] == b'B' {
+            LibraryLabel::GameBoy
+        } else if bytes.len() == 3 && bytes[0] == b'G' && bytes[1] == b'B' && bytes[2] == b'C' {
+            LibraryLabel::GameBoyColor
+        } else {
+            fallback.label()
         }
     }
 }
@@ -97,6 +109,10 @@ pub fn classify(sha1: [u8; 20]) -> Classification {
     lookup(sha1).map_or(Classification::Unknown, Fact::classification)
 }
 
+#[allow(
+    clippy::similar_names,
+    reason = "fact columns rom_bytes and ram_bytes match Fact field names"
+)]
 fn parse(line: &'static str) -> Option<Fact> {
     let mut fields = line.split('\t');
     let hex = fields.next()?;
@@ -147,6 +163,18 @@ fn parse(line: &'static str) -> Option<Fact> {
     if fields.next().is_some() || !matches!(set, "GB" | "GBC" | "TEST") || evidence.is_empty() {
         return None;
     }
+    let (mapper_name, mapper, ram_bytes, battery, preferred_model) =
+        if sha1 == POCKET_SONAR_SHA1 && rom_bytes == POCKET_SONAR_ROM_BYTES {
+            (
+                "POCKET_SONAR",
+                Some(MapperKind::PocketSonar),
+                0,
+                false,
+                PreferredModel::Dmg,
+            )
+        } else {
+            (mapper_name, mapper, ram_bytes, battery, preferred_model)
+        };
     Some(Fact {
         sha1,
         rom_bytes,
@@ -193,6 +221,7 @@ fn mapper_name_to_kind(name: &str) -> Option<MapperKind> {
         "HUC3" => M::Huc3,
         "TAMA5" => M::Tama5,
         "MMM01" => M::Mmm01,
+        "POCKET_SONAR" => M::PocketSonar,
         "WISDOM_TREE" => M::WisdomTree,
         "SACHEN_MMC1" => M::SachenMmc1,
         "SACHEN_MMC2" => M::SachenMmc2,

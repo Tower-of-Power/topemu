@@ -18,7 +18,7 @@
 //! execution and 32 KiB of battery-backed SRAM for town data. The detachable
 //! 8 Mbit (1 MiB) Memory Pack is normally rewritable flash. Slotted games
 //! also used immutable mask-ROM Data Packs. The underside receiver has a
-//! B-bus interface and a separate analogue SoundLink path \[2]–\[7], \[11].
+//! B-bus interface and a separate analogue `SoundLink` path \[2]–\[7], \[11].
 //!
 //! The Sufami Turbo BIOS boots the adapter. The S-CPU sees its ROM and two
 //! ordered sets of ROM and SRAM windows. Games use the secondary windows
@@ -128,9 +128,9 @@
 //!    through $3F or $BF respectively. A bank group adds $00 (low) or
 //!    $80 (high) to each bank in the following descriptions.
 //!
-//!    In LoROM, pack upper halves start at pack offset zero in each
+//!    In `LoROM`, pack upper halves start at pack offset zero in each
 //!    group. Lower halves in group banks $40 onward also start at offset
-//!    zero at bank $40 and advance by 32 KiB per bank. In HiROM, group
+//!    zero at bank $40 and advance by 32 KiB per bank. In `HiROM`, group
 //!    banks $00–$3F select the pack's corresponding upper 32 KiB of a
 //!    64 KiB bank, and group banks $40 onward expose the full 64 KiB pack
 //!    banks. Pack offsets mirror within the physical array. If $09 (low)
@@ -146,20 +146,20 @@
 //!    ```
 //!
 //!    No memory is fitted in the hole. ares and bsnes differ on the
-//!    LoROM hole's upper half and some aliases. MAME uses a partial decode
+//!    `LoROM` hole's upper half and some aliases. MAME uses a partial decode
 //!    (single-source (Mesen2) on exact windows, U-3046, \[2]–\[5], \[7]).
 //!
 //! 4. **PSRAM and town SRAM.** Both PSRAM enables address a single array.
-//!    In LoROM, $06:$05 selects base bank $00, $20, $40 or $60 in the
+//!    In `LoROM`, $06:$05 selects base bank $00, $20, $40 or $60 in the
 //!    group. Map 16 banks from the base. Banks starting at $00 and $20
 //!    use the upper half with a 32 KiB stride. Banks starting at $40 and
 //!    $60 use both halves and a 64 KiB stride, mirrored within 512 KiB.
 //!    Each enabled group also has lower halves in $70 onward ($70–$7D
 //!    in the low group, $F0–$FF in the high group) mapped sequentially
-//!    in 32 KiB pages from array offset zero. In HiROM the selector
+//!    in 32 KiB pages from array offset zero. In `HiROM` the selector
 //!    chooses $00, $10, $20 or $30 with eight upper halves and eight
 //!    full banks $40 higher, at a 64 KiB stride. The former address
-//!    the upper halves of the latter. The enabled HiROM group also
+//!    the upper halves of the latter. The enabled `HiROM` group also
 //!    maps $20–$3F:$6000–$7FFF as contiguous 8 KiB pages starting at
 //!    array offset $6000. Use the selected map at each commit. Edges
 //!    where the reference can leave a stale PSRAM window are U-3046.
@@ -233,7 +233,7 @@
 //!    prefix, which ORs into status. A disabled prefix or data latch
 //!    reads zero. An enabled empty data read holds its last byte,
 //!    initially zero. Status reads report accumulated flags and clear
-//!    them if $2194 D0 is set. $2197 latches output with SoundLink
+//!    them if $2194 D0 is set. $2197 latches output with `SoundLink`
 //!    silent. The fixed readings in the table are reference defaults
 //!    (single-source (Mesen2), U-3049, \[2]–\[5], \[11]).
 //!
@@ -255,7 +255,7 @@
 //!    bsnes and MAME use a shorter time read with different fields.
 //!    The layout and readiness here are single-source (Mesen2) with
 //!    the deterministic time source above. Offline mode has no file-fed
-//!    or network broadcasts, downloaded channel data or SoundLink PCM
+//!    or network broadcasts, downloaded channel data or `SoundLink` PCM
 //!    \[1]–\[5], \[11].
 //!
 //! 8. **Boot paths and offline catalog.** Town boot starts at the
@@ -268,9 +268,9 @@
 //!    snes9x interface documents both launch modes. Stock-equivalent
 //!    direct handoff is unverified (U-3050, \[1]\[2]\[10]).
 //!
-//!    For pack headers at LoROM $7FB0 or HiROM $FFB0, the map/speed
-//!    field $xFD8 has a low nibble of 0 for LoROM or 1 for HiROM.
-//!    In execution byte $xFD9, D4 mutes SoundLink, D6–D5 value 0
+//!    For pack headers at `LoROM` $7FB0 or `HiROM` $FFB0, the map/speed
+//!    field $xFD8 has a low nibble of 0 for `LoROM` or 1 for `HiROM`.
+//!    In execution byte $xFD9, D4 mutes `SoundLink`, D6–D5 value 0
 //!    requests flash execution and value 1 copies to 512 KiB PSRAM
 //!    for execution. Values 2–3 fail. D7 skips the broadcast intro
 //!    and D3–D0 lack an established function. The firmware owns these
@@ -284,24 +284,24 @@
 //!    (historical sources \[5]\[9], U-3051).
 //!
 //!    - **BS The Legend of Zelda** (Maps 1 and 2) and **BS Zelda:
-//!      Ancient Stone Tablets** (all weeks) require live SoundLink.
+//!      Ancient Stone Tablets** (all weeks) require live `SoundLink`.
 //!      Ancient Stone Tablets also uses PSRAM data required for stock
 //!      gameplay. The original BS Zelda has broadcast intro and ending
 //!      material.
 //!    - **BS F-Zero Grand Prix** (four leagues) and **BS F-Zero Grand
-//!      Prix 2** (broadcast episodes) require SoundLink and timed
+//!      Prix 2** (broadcast episodes) require `SoundLink` and timed
 //!      broadcast material. Grand Prix 2's downloadable Practice
 //!      edition has a separate identity and excludes the full episodes.
 //!    - **BS Fire Emblem: Archanea Saga**, **BS Super Mario USA Power
 //!      Challenge**, **BS Super Mario Collection**, **BS Marvelous**
 //!      (Camp Arnold and Time Athletic), **BS Dragon Quest I** and
-//!      **Excitebike: Bunbun Mario Battle** are SoundLink editions.
-//!      SoundLink classification establishes missing original audio or
+//!      **Excitebike: Bunbun Mario Battle** are `SoundLink` editions.
+//!      `SoundLink` classification establishes missing original audio or
 //!      cues. Code progress must be verified by revision.
 //!    - **Waiwai de Q / Satella-Q** uses live PSRAM content with no
 //!      complete Memory Pack program to start offline.
 //!
-//!    Apply the same label to other evidenced SoundLink or live-data
+//!    Apply the same label to other evidenced `SoundLink` or live-data
 //!    editions. Classify recordings, restorations, practice versions
 //!    and independently playable editions by exact identity. An
 //!    unclassified pack has unknown broadcast dependence.
@@ -328,7 +328,7 @@
 //!     An empty socket drives neither its ROM nor its SRAM window and
 //!     ignores writes. Use the board's normal open-bus handling there.
 //!     Slot B is visible as secondary media to BIOS or game code. The
-//!     loader never promotes it to A. This is the TopEmu composition
+//!     loader never promotes it to A. This is the `TopEmu` composition
 //!     contract \[1]. ares, bsnes and MAME have independent sockets.
 //!     Mesen2's mini-cart launcher begins with A, and the public snes9x
 //!     interface documents all four combinations. The exact stock
@@ -361,7 +361,7 @@
 //!     independent SRAM and guest-controlled linking, project policy
 //!     on identity, \[1]–\[6], \[10]).
 //!
-//! 12. **Atomic resolution and identity (TopEmu contract).** Under
+//! 12. **Atomic resolution and identity (`TopEmu` contract).** Under
 //!     D2/D8 and #859, a bare .bs returns `CompositionRequired` with the
 //!     Memory Pack role and a bare .st returns it with the Sufami
 //!     mini-cartridge role. The explicit manifest, CLI or UI selects
@@ -399,7 +399,7 @@
 //!
 //! # References
 //!
-//! 1. TopEmu, [M-SNES #651](https://github.com/Tower-of-Power/topemu/issues/651)
+//! 1. `TopEmu`, [M-SNES #651](https://github.com/Tower-of-Power/topemu/issues/651)
 //!    (D1/D2/D8/D10), [cartridge spec #859](https://github.com/Tower-of-Power/topemu/issues/859)
 //!    (crates/top-cart/src/snes/mod.rs:196–216),
 //!    [this brief #918](https://github.com/Tower-of-Power/topemu/issues/918),
@@ -430,34 +430,34 @@
 //! 5. MAME [0.289, f34f02505e32c1993c6a782b6814232cbfc74e36](https://github.com/mamedev/mame/tree/f34f02505e32c1993c6a782b6814232cbfc74e36).
 //!    src/devices/bus/snes/bsx.cpp:5–12,131–233,286–455,533–547,
 //!    src/devices/bus/snes/sufami.cpp:59–154,
-//!    src/devices/bus/snes/snes_slot.cpp:176–213,
+//!    `src/devices/bus/snes/snes_slot.cpp:176–213`,
 //!    hash/snes.xml:341–343,9442–9470,67869–67879,
-//!    hash/snes_strom.xml:73–217 and
-//!    hash/snes_bspack.xml:81–126,306–674,984–1123,1211–1285,1805–1931.
+//!    `hash/snes_strom.xml:73–217` and
+//!    `hash/snes_bspack.xml:81–126,306–674,984–1123,1211–1285,1805–1931`.
 //!    The local research mirror at 38d342ae00aeed50494d00697b8ca14d56c7bdc1
 //!    contains research tooling. Citations use the upstream tag.
 //! 6. Martin Korth, [Fullsnes](https://problemkaputt.de/fullsnes.htm),
 //!    Satellaview MCC, receiver, cartridge hardware, and Sufami Turbo
 //!    hardware and headers ([numbered mirror](https://patrickjohnston.org/ASM/ROM%20data/snestek.htm),
 //!    lines 7500–8053).
-//! 7. ikari_01 and Martin Korth, [BS-X MMIO](https://wiki.superfamicom.org/bs-x-mmio)
+//! 7. `ikari_01` and Martin Korth, [BS-X MMIO](https://wiki.superfamicom.org/bs-x-mmio)
 //!    (decode and protection observations). See also \[13] for hardware
 //!    discussion about the unpopulated MCC memory window.
 //! 8. Super Famicom Development Wiki, [BS-X Satellaview Header](https://wiki.superfamicom.org/bs-x-satellaview-header),
 //!    map mode, limited starts, file/execution type and checksum sections.
-//! 9. LuigiBlood, [Dispelling confusion about Satellaview](https://superfamicom.org/blog/2022/07/dispelling-confusion-about-satellaview/)
+//! 9. `LuigiBlood`, [Dispelling confusion about Satellaview](https://superfamicom.org/blog/2022/07/dispelling-confusion-about-satellaview/)
 //!    and [Satellaview — An Explainer](https://project.satellaview.org/articles/2026-01-23-SatellaviewExplainer.html),
-//!    preservation status and the individual SoundLink title sections.
+//!    preservation status and the individual `SoundLink` title sections.
 //! 10. Snes9x project, [Unix 1.63 user documentation](https://github.com/snes9xgit/snes9x/blob/921f9f7b83660eb44ad263022a57a4a029057c37/unix/docs/readme_unix.html),
-//!     Satellaview and Sufami Turbo sections (readme_unix.html:299–342).
+//!     Satellaview and Sufami Turbo sections (`readme_unix.html:299–342`).
 //!     No snes9x source or runtime comparison was used.
-//! 11. TopEmu, [S-SNES-SYS #865](https://github.com/Tower-of-Power/topemu/issues/865),
+//! 11. `TopEmu`, [S-SNES-SYS #865](https://github.com/Tower-of-Power/topemu/issues/865),
 //!     crates/top-core/src/snes/sys.rs:66–83,116–131,534–555
 //!     for the board and connector and
 //!     [U-1596](../../../../../docs/unknowns/U-1596-snes-expansion-port-soundlink-and-irq-contract.md).
-//! 12. TopEmu, [clean-room policy](../../../../../docs/process/CLEAN-ROOM.md),
+//! 12. `TopEmu`, [clean-room policy](../../../../../docs/process/CLEAN-ROOM.md),
 //!     SNES reference settings and Stage 1/Stage 2 separation.
-//! 13. LuigiBlood, ikari_01 and Martin Korth, [BS-X Satellaview Datapak discussion](https://forums.nesdev.org/viewtopic.php?t=14493)
+//! 13. `LuigiBlood`, `ikari_01` and Martin Korth, [BS-X Satellaview Datapak discussion](https://forums.nesdev.org/viewtopic.php?t=14493)
 //!     and [Data Packs](https://wiki.superfamicom.org/data-packs), board and
 //!     mask-ROM versus flash observations.
 //!
@@ -484,8 +484,8 @@
 //!   lower halves in both modes and sample a hole underneath PSRAM and BIOS.
 //!   Snapshot with an uncommitted change and commit after restore.
 //! - **PSRAM and SRAM (notes 3–4, 12).** Write a marker through the lower
-//!   group's HiROM PSRAM full-bank window and read it through the high
-//!   group after enabling both. Switch to LoROM and check the $70/$F0
+//!   group's `HiROM` PSRAM full-bank window and read it through the high
+//!   group after enabling both. Switch to `LoROM` and check the $70/$F0
 //!   aliases after mapping changes. Town SRAM survives changing packs and
 //!   reloading its save. PSRAM survives a snapshot round trip and is
 //!   initialized afresh on a fresh power cycle.
@@ -505,7 +505,7 @@
 //!   prefix/status and read-clear behavior, and one 22-byte clock reply
 //!   at the emulated tick. Exercise second/day rollover from a fixed
 //!   seed and restore midway through a reply. Repeated runs give equal
-//!   time bytes and silent SoundLink. Unrelated B-bus accesses reach the
+//!   time bytes and silent `SoundLink`. Unrelated B-bus accesses reach the
 //!   console, and a board without the connector rejects attachment.
 //! - **BS-X boot selection and flags (notes 8, 12).** A synthetic base
 //!   starts with its own reset marker. Separate test pack descriptors
@@ -513,7 +513,7 @@
 //!   The synthetic menu handoff exposes these choices through marker
 //!   reads. A declared native direct entry has its own boot identity.
 //!   An undeclared direct entry yields a typed failure. A catalog
-//!   fixture for a known stock SoundLink edition reports missing
+//!   fixture for a known stock `SoundLink` edition reports missing
 //!   broadcast content even with a valid clock and pack.
 //! - **Sufami slot matrix (notes 9–10).** For A-only, A+B, B-only and
 //!   neither, read the BIOS reset marker, distinct A/B ROM markers
@@ -615,6 +615,7 @@ pub struct BsxBootIdentity {
 /// # Errors
 /// Returns a typed [`BsxBaseRomError`] when missing, bound to the wrong role,
 /// wrong length, or failing SHA-1 / SHA-256 checks.
+#[allow(clippy::result_large_err)]
 pub fn admit_stock_base_rom(
     input: BsxBaseRomInput<'_>,
 ) -> Result<VerifiedBsxBaseRom, BsxBaseRomError> {
@@ -626,6 +627,7 @@ pub fn admit_stock_base_rom(
 ///
 /// # Errors
 /// See [`admit_stock_base_rom`].
+#[allow(clippy::result_large_err)]
 pub fn admit_base_rom(
     expected: &BsxBaseRomSpec,
     stock: bool,
@@ -1055,6 +1057,7 @@ impl BsxFlashScalars {
         }
     }
 
+    #[allow(clippy::trivially_copy_pass_by_ref)]
     const fn extended_status_byte(&self, pack_offset: usize) -> Option<u8> {
         if !self.ext_status {
             return None;
@@ -1066,6 +1069,7 @@ impl BsxFlashScalars {
         }
     }
 
+    #[allow(clippy::trivially_copy_pass_by_ref)]
     fn pack_info_byte(&self, address: u32) -> Option<u8> {
         if !self.info_mode {
             return None;
@@ -1490,6 +1494,7 @@ pub(in crate::snes) struct BsxCartridge {
 
 impl BsxCartridge {
     /// Construct and validate a BS-X composition before mutating machine state.
+    #[allow(clippy::result_large_err)]
     pub(in crate::snes) fn build(
         board: Board,
         base_rom: &VerifiedBsxBaseRom,
@@ -1741,6 +1746,7 @@ impl BsxCartridge {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn validate_direct_entry(
     boot: BsxBootProfile,
     pack_kind: BsxPackKind,
@@ -1782,6 +1788,7 @@ type BuiltPack = (
     Option<[u8; 32]>,
 );
 
+#[allow(clippy::result_large_err)]
 fn build_pack_storage(pack: BsxPackInput<'_>) -> Result<BuiltPack, BsxBootError> {
     match pack {
         BsxPackInput::Empty => Ok((BsxPackKind::Empty, None, None, [0; 32], 0, None)),
@@ -1834,6 +1841,7 @@ fn build_pack_storage(pack: BsxPackInput<'_>) -> Result<BuiltPack, BsxBootError>
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn apply_durable_flash(
     block: &mut MemBlock,
     durable: Option<top_cart::snes::BsxDurableFlash<'_>>,

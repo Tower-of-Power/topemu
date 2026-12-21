@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! GBDK-2020 linked addresses from ASxxxx maps and SDCC debug sidecars.
+//! GBDK-2020 linked addresses from `ASxxxx` maps and `SDCC` debug sidecars.
 
 use alloc::collections::BTreeMap;
 

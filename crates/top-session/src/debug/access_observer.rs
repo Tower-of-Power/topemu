@@ -276,6 +276,16 @@ impl Observer for SharedObserver<'_> {
 }
 
 impl top_core::snes::DebugObserver for SharedObserver<'_> {
+    fn wants_raster_events(&self) -> bool {
+        matches!(&self.0, Target::Snes(obs) if obs.wants_raster_events())
+    }
+
+    fn raster_event(&mut self, event: top_core::snes::RasterEvent) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.raster_event(event);
+        }
+    }
+
     fn edge(&mut self, at: Time) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.edge(at);
@@ -316,6 +326,29 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
     fn apu_sample(&mut self, at: Time, stems: top_core::snes::SampleStems) {
         if let Target::Snes(obs) = &mut self.0 {
             obs.apu_sample(at, stems);
+        }
+    }
+
+    fn audio_voice_mask(&self) -> u8 {
+        match &self.0 {
+            Target::Md(_) => u8::MAX,
+            Target::Snes(obs) => obs.audio_voice_mask(),
+        }
+    }
+
+    fn monitor_pcm(&mut self, sample: top_core::snes::SnesSample) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.monitor_pcm(sample);
+        }
+    }
+
+    fn wants_spc_capture(&self) -> bool {
+        matches!(&self.0, Target::Snes(obs) if obs.wants_spc_capture())
+    }
+
+    fn spc_capture(&mut self, snapshot: top_core::snes::SpcSnapshot<'_>) {
+        if let Target::Snes(obs) = &mut self.0 {
+            obs.spc_capture(snapshot);
         }
     }
 
@@ -472,6 +505,20 @@ impl top_core::snes::DebugObserver for SharedObserver<'_> {
         match &mut self.0 {
             Target::Md(_) => false,
             Target::Snes(obs) => obs.nec_retired(at, pc, regs),
+        }
+    }
+
+    fn st018_execute(&self, pc: u32) -> bool {
+        match &self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.st018_execute(pc),
+        }
+    }
+
+    fn st018_retired(&mut self, at: Time, pc: u32, regs: &top_core::snes::St018Registers) -> bool {
+        match &mut self.0 {
+            Target::Md(_) => false,
+            Target::Snes(obs) => obs.st018_retired(at, pc, regs),
         }
     }
 

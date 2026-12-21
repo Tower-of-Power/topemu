@@ -52,19 +52,19 @@ impl NesApuRevision {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 pub struct ApuState {
     #[id(1)]
-    revision: u8,
+    pub(crate) revision: u8,
     #[id(2)]
-    frame: FrameState,
+    pub(crate) frame: FrameState,
     #[id(3)]
-    pulse: [Pulse; 2],
+    pub(crate) pulse: [Pulse; 2],
     #[id(4)]
-    triangle: Triangle,
+    pub(crate) triangle: Triangle,
     #[id(5)]
-    noise: Noise,
+    pub(crate) noise: Noise,
     #[id(6)]
-    dmc: Dmc,
+    pub(crate) dmc: Dmc,
     #[id(7)]
-    pending_length: [u8; 4],
+    pub(crate) pending_length: [u8; 4],
 }
 
 impl ApuState {
@@ -313,5 +313,11 @@ impl NesApu {
             noise: self.state.noise.output(noise),
             dmc: self.state.dmc.level,
         }
+    }
+
+    /// Side-effect-free inspection snapshot of all five channels and the frame counter.
+    #[must_use]
+    pub fn debug_snapshot(&self) -> crate::ApuDebugSnapshot {
+        crate::debug::snapshot(self.revision, &self.state)
     }
 }

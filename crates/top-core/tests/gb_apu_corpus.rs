@@ -127,9 +127,57 @@ fn blargg_dmg_sound() {
     }
 }
 
+fn read_vram_text(sys: &System<Gb>) -> String {
+    let mut out = String::new();
+    for row in 0u16..18 {
+        let mut line = String::new();
+        for col in 0u16..20 {
+            let tile = sys.gb_peek(0x9800 + row * 32 + col);
+            let ch = if (0x20..=0x7e).contains(&tile) {
+                char::from(tile)
+            } else {
+                ' '
+            };
+            line.push(ch);
+        }
+        let trimmed = line.trim_end();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(trimmed);
+        }
+    }
+    if out.is_empty() {
+        let mut shown = 0usize;
+        for row in 0u16..18 {
+            let bytes: Vec<u8> = (0u16..20)
+                .map(|col| sys.gb_peek(0x9800 + row * 32 + col))
+                .collect();
+            if bytes.iter().any(|&b| b != 0) {
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                let hex = bytes
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                out.push_str(&format!("row{row:02}: {hex}"));
+                shown += 1;
+                if shown >= 3 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/gb/game-boy-test-roms-v7.0"]
 fn mooneye_dmg_apu_readback_and_divider() {
+    let mut failures = Vec::new();
     for &(path, digest) in MOONEYE_APU {
         let mut system = power_on(load_rom(path, digest));
         let result = (1..=80).find_map(|step| {
@@ -142,8 +190,20 @@ fn mooneye_dmg_apu_readback_and_divider() {
             let signature = [regs.b, regs.c, regs.d, regs.e, regs.h, regs.l];
             ([3, 5, 8, 13, 21, 34] == signature || [0x42; 6] == signature).then_some(signature)
         });
-        assert_eq!(result, Some([3, 5, 8, 13, 21, 34]), "{path}");
+        if result == Some([3, 5, 8, 13, 21, 34]) {
+            println!("PASS {path}");
+        } else {
+            let vram = read_vram_text(&system);
+            let line = format!("{path}: got {result:?} vram={vram:?}");
+            println!("FAIL {line}");
+            failures.push(line);
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "failing APU Mooneye cases:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[derive(Default)]

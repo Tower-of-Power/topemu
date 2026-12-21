@@ -103,7 +103,7 @@
 //! internal output-register staging latches (`S5/S6/S7` -> `S7/S8/S9`); see §1.3.
 //!
 //! **Power-on and reset state.** Cold power-on register RAM contents are
-//! undefined on real hardware (deterministic zero-fill in TopEmu's reference
+//! undefined on real hardware (deterministic zero-fill in `TopEmu`'s reference
 //! profile; see [U-1556]). On both power-on and reset, internal `FLG` behaviour
 //! is forced to **`$E0`** (`reset = 1`, `mute = 1`, `ECEN = 1`, `noise rate = 0`)
 //! even if the external `$6C` register RAM reads back another value (`consensus`
@@ -563,7 +563,7 @@
 //! `(left: i16, right: i16)` at `F_dsp = F_apu / 768` (one pair every `32`
 //! steps, at `T27`).
 //!
-//! **Exact integer rational conversion to TopEmu's canonical 48,000 Hz grid
+//! **Exact integer rational conversion to `TopEmu`'s canonical 48,000 Hz grid
 //! (ADR-0005 §4 \[7]):**
 //!
 //! ```text
@@ -686,7 +686,7 @@
 //!
 //! # References
 //!
-//! 1. SourMesen (`Mesen2`), [Mesen2 at 20ba206cef5b](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
+//! 1. `SourMesen` (`Mesen2`), [Mesen2 at 20ba206cef5b](https://github.com/SourMesen/Mesen2/tree/20ba206cef5ba207c21203176d02cb9f43dda9fb)
 //!    (SNES reference authority): `Core/SNES/DSP/Dsp.h:1–82`,
 //!    `Core/SNES/DSP/DspTypes.h:1–99`, `Core/SNES/DSP/Dsp.cpp:1–424`,
 //!    `Core/SNES/DSP/DspVoice.h:1–58`, `Core/SNES/DSP/DspVoice.cpp:1–396`,
@@ -737,4 +737,4 @@
 
 mod dsp;
 
-pub use dsp::{Aram, Dsp, SampleStems};
+pub use dsp::{Aram, Dsp, EnvelopeMode, SampleStems, VoiceView, decode_brr_block};

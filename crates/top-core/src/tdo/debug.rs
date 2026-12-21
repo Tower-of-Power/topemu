@@ -31,7 +31,7 @@ use super::{
     video::{NoVideo, SinkOut},
 };
 use crate::{
-    Play, RunOutcome, System,
+    Play, System,
     exec::{Composition, Execution},
 };
 
@@ -1364,6 +1364,7 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::*;
+    use crate::RunOutcome;
     use crate::tdo::{ROM_LEN, TdoConfig, TdoFirmware, TdoProfile};
 
     const ROM_PC: u32 = 0x0300_0040;

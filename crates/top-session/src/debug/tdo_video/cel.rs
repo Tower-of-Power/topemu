@@ -522,24 +522,24 @@ fn read_passive_ccb_words(
     );
 
     let mut cursor = ccb_addr.wrapping_add(24);
-    let mut push_opt = |addr: u32| {
+    let push_opt = |words: &mut Vec<(u32, u32)>, addr: u32| {
         if let Some(word) = read_ram_word(addr, dram, vram) {
             words.push((addr, word));
         }
     };
     if (flags & FLAG_LDSIZE) != 0 {
         for off in [0u32, 4, 8, 12] {
-            push_opt(cursor.wrapping_add(off));
+            push_opt(&mut words, cursor.wrapping_add(off));
         }
         cursor = cursor.wrapping_add(16);
     }
     if (flags & FLAG_LDPRS) != 0 {
-        push_opt(cursor);
-        push_opt(cursor.wrapping_add(4));
+        push_opt(&mut words, cursor);
+        push_opt(&mut words, cursor.wrapping_add(4));
         cursor = cursor.wrapping_add(8);
     }
     if (flags & FLAG_LDPPMP) != 0 {
-        push_opt(cursor);
+        push_opt(&mut words, cursor);
         cursor = cursor.wrapping_add(4);
     }
 
@@ -552,7 +552,7 @@ fn read_passive_ccb_words(
             words.push((cursor, word));
         }
         if !packed {
-            push_opt(cursor.wrapping_add(4));
+            push_opt(&mut words, cursor.wrapping_add(4));
         }
     } else if !skipped && source_ptr != 0 {
         if let Some(word) = read_ram_word(source_ptr, dram, vram) {
@@ -560,7 +560,7 @@ fn read_passive_ccb_words(
             words.push((source_ptr, word));
             if !packed {
                 let pre1_addr = source_ptr.wrapping_add(4) & CEL_ADDR_MASK;
-                push_opt(pre1_addr);
+                push_opt(&mut words, pre1_addr);
             }
         }
     }

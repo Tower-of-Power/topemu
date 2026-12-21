@@ -195,7 +195,7 @@ impl TdoAudioState {
 }
 
 /// Non-serialized staging buffer for `System::<Tdo>::tdo_run_until_audio`.
-pub(super) struct TdoPcmCapture {
+pub(crate) struct TdoPcmCapture {
     armed: bool,
     first: u64,
     frames: Vec<[i16; 2]>,

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use std::{
+    collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
     sync::mpsc::TryRecvError,
@@ -107,6 +108,12 @@ enum Action {
         device: Option<String>,
         cue: Option<PathBuf>,
         firmware: Option<String>,
+        #[serde(default)]
+        xband_game: Option<PathBuf>,
+        #[serde(default)]
+        xband_keyboard: bool,
+        #[serde(default)]
+        xband_no_offline_modem: bool,
     },
     VideoView {
         view: String,
@@ -123,6 +130,13 @@ enum Action {
         #[serde(default)]
         cue: Option<PathBuf>,
         bios: PathBuf,
+    },
+    OpenLibretro {
+        core: PathBuf,
+        #[serde(default)]
+        rom: Option<PathBuf>,
+        #[serde(default)]
+        options: BTreeMap<String, String>,
     },
     Play {
         fields: u32,
@@ -358,6 +372,7 @@ fn report_cd_import(prepared: &top_runtime::PreparedMdCd) {
 }
 
 impl<B: GfxBackend> Runner<'_, B> {
+    #[allow(clippy::too_many_lines)] // Dispatches all scripted headless actions in one match.
     fn configured_action(
         &mut self,
         action: Action,
@@ -373,8 +388,30 @@ impl<B: GfxBackend> Runner<'_, B> {
                 device,
                 cue,
                 firmware,
+                xband_game,
+                xband_keyboard,
+                xband_no_offline_modem,
             } => {
                 let path = base.join(rom);
+                if let Some(game) = xband_game {
+                    if adapter.is_some()
+                        || symbols.is_some()
+                        || device.is_some()
+                        || cue.is_some()
+                        || firmware.is_some()
+                    {
+                        return Err(io::Error::other(
+                            "SNES --xband-game cannot be combined with adapter, device, cue, firmware, or symbols.",
+                        ));
+                    }
+                    return self.open_snes_xband(
+                        &path,
+                        &base.join(game),
+                        !xband_no_offline_modem,
+                        xband_keyboard,
+                        config,
+                    );
+                }
                 if device.as_deref() == Some("megasd") {
                     if adapter.is_some() || symbols.is_some() {
                         return Err(io::Error::other(
@@ -441,6 +478,12 @@ impl<B: GfxBackend> Runner<'_, B> {
                 cue.map(|path| base.join(path)),
                 &base.join(bios),
                 profile,
+                config,
+            ),
+            Action::OpenLibretro { core, rom, options } => self.open_libretro(
+                &base.join(core),
+                rom.map(|path| base.join(path)).as_deref(),
+                &options,
                 config,
             ),
             action => self.action(action, base),
@@ -536,6 +579,23 @@ impl<B: GfxBackend> Runner<'_, B> {
             self.field_step_only = true;
             return Ok(());
         }
+        if matches!(
+            resolution.family,
+            top_content::Family::Nes | top_content::Family::Fds
+        ) {
+            let config = config.unwrap_or(&defaults).clone();
+            self.game = Some(GameRuntime::new(Runtime::spawn_with(
+                MonotonicClock::default(),
+                None,
+                RuntimeOptions {
+                    audio_device: Box::new(NullAudioDevice::default()),
+                    ..RuntimeOptions::default()
+                },
+                move |_| crate::launch::nes::headless_session(&config, &key, &rom),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
+        }
         if resolution.family != top_content::Family::MegaDrive {
             let config = config.unwrap_or(&defaults);
             let settings = crate::launch::sms_settings(resolution.family, config, &key, &rom)
@@ -617,6 +677,50 @@ impl<B: GfxBackend> Runner<'_, B> {
             None,
             RuntimeOptions::default(),
             move |_| Ok(desktop),
+        )?));
+        self.field_step_only = true;
+        Ok(())
+    }
+
+    fn open_snes_xband(
+        &mut self,
+        xband_path: &Path,
+        game_path: &Path,
+        offline_modem: bool,
+        keyboard_port2: bool,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown || self.game.is_some() {
+            return Err(io::Error::other(
+                "open requires a script with no loaded cartridge",
+            ));
+        }
+        let (xband_rom, _) = crate::launch::read(&top_content::Source::file(xband_path))?;
+        let (game_rom, _) = crate::launch::read(&top_content::Source::file(game_path))?;
+        let defaults = top_runtime::config::Config::default();
+        let config = config.unwrap_or(&defaults).clone();
+        let game_key = crate::game_key(&game_rom);
+        let xband_path = xband_path.to_path_buf();
+        let game_path = game_path.to_path_buf();
+        self.game = Some(GameRuntime::new(Runtime::spawn_with(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::new(NullAudioDevice::default()),
+                ..RuntimeOptions::default()
+            },
+            move |_| {
+                crate::launch::snes::headless_xband_session(
+                    &config,
+                    &xband_path,
+                    &xband_rom,
+                    &game_path,
+                    &game_key,
+                    &game_rom,
+                    offline_modem,
+                    keyboard_port2,
+                )
+            },
         )?));
         self.field_step_only = true;
         Ok(())
@@ -976,6 +1080,109 @@ impl<B: GfxBackend> Runner<'_, B> {
         Ok(())
     }
 
+    #[cfg(any(unix, windows))]
+    fn open_libretro(
+        &mut self,
+        core: &Path,
+        rom: Option<&Path>,
+        options: &BTreeMap<String, String>,
+        config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        if self.shutdown {
+            return Err(io::Error::other("open_libretro after quit"));
+        }
+        let core_id = core.file_stem().map_or_else(
+            || "libretro".to_owned(),
+            |stem| stem.to_string_lossy().into_owned(),
+        );
+        let mut variables = config
+            .and_then(|cfg| cfg.libretro.core_options.get(&core_id))
+            .cloned()
+            .unwrap_or_default();
+        for (key, value) in options {
+            variables.insert(key.clone(), value.clone());
+        }
+        let content = match rom {
+            None => top_runtime::libretro::HostedContent::NoGame,
+            Some(rom_path) => {
+                let ext = crate::launch::libretro::normalized_extension(rom_path);
+                if crate::launch::libretro::is_disc_extension(&ext) {
+                    top_runtime::libretro::HostedContent::Path(rom_path.to_path_buf())
+                } else {
+                    let bytes = fs::read(rom_path)?;
+                    top_runtime::libretro::HostedContent::Data {
+                        path: Some(rom_path.to_path_buf()),
+                        bytes,
+                    }
+                }
+            }
+        };
+        let launch = top_runtime::libretro::HostedLaunch {
+            core_path: core.to_path_buf(),
+            content,
+            system_dir: config
+                .and_then(|cfg| crate::bios::path(cfg, crate::bios::FOLDER))
+                .map(Path::to_path_buf),
+            save_dir: self.saves.clone(),
+            assets_dir: None,
+            variables,
+            username: None,
+        };
+        let resume = self.hold()?;
+        let started = Runtime::spawn_libretro(
+            MonotonicClock::default(),
+            None,
+            RuntimeOptions {
+                audio_device: Box::<NullAudioDevice>::default(),
+                ..RuntimeOptions::default()
+            },
+            launch,
+        );
+        let started = match started {
+            Ok(started) => started,
+            Err(error) => {
+                if resume {
+                    self.command(Command::Resume, false)?;
+                }
+                return Err(io::Error::new(
+                    error.kind(),
+                    crate::load_error::from_start(&error, Path::new("")).summary,
+                ));
+            }
+        };
+        eprintln!(
+            "topemu: hosted libretro {} ({})",
+            started.2.info.name, started.2.info.version
+        );
+        if let Some(previous) = self.game.replace(GameRuntime::new_libretro(started))
+            && let Err(error) = previous.runtime.shutdown()
+        {
+            self.transcript
+                .warnings
+                .push(format!("previous session shutdown: {error}"));
+        }
+        self.breakpoint = None;
+        self.field_step_only = true;
+        self.mars_view = None;
+        self.presenter.picture = None;
+        self.presenter.video_rotation = top_gfx::Rotation::R0;
+        Ok(())
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn open_libretro(
+        &mut self,
+        _core: &Path,
+        _rom: Option<&Path>,
+        _options: &BTreeMap<String, String>,
+        _config: Option<&top_runtime::config::Config>,
+    ) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Hosted libretro cores are only supported on Unix and Windows targets.",
+        ))
+    }
+
     fn hold(&mut self) -> io::Result<bool> {
         let Some(game) = &mut self.game else {
             return Ok(false);
@@ -1001,7 +1208,8 @@ impl<B: GfxBackend> Runner<'_, B> {
             Action::Open { .. }
             | Action::OpenCd { .. }
             | Action::OpenMegaCd { .. }
-            | Action::OpenDisc { .. } => {
+            | Action::OpenDisc { .. }
+            | Action::OpenLibretro { .. } => {
                 unreachable!("open supplies configuration")
             }
             Action::VideoView { view } => {
@@ -1098,6 +1306,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     Presenter::<Reference>::encode_picture(
                         &frame,
                         top_ui::shell::GgView::default(),
+                        top_gfx::Rotation::R0,
                     )?
                 } else {
                     self.presenter.capture_png()?
@@ -1230,6 +1439,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                     self.transcript.frame_pumps += 1;
                 }
                 self.presenter.take(&mut game.frames);
+                self.presenter.video_rotation = game.runtime.status().video_rotation;
                 return Ok((reply, stop));
             }
             if Instant::now() >= deadline {
@@ -1271,6 +1481,15 @@ impl<B: GfxBackend> Runner<'_, B> {
         }
         let size = [800, 600];
         let status = game.runtime.status();
+        self.presenter.video_rotation = status.video_rotation;
+        let hosted_core =
+            game.hosted_snapshot
+                .as_ref()
+                .map(|snapshot| top_ui::shell::HostedCoreReading {
+                    name: &snapshot.info.name,
+                    version: &snapshot.info.version,
+                    serialization_note: None,
+                });
         let model = ShellModel {
             game: Some(RunningGame {
                 id: GameId(0),
@@ -1282,6 +1501,7 @@ impl<B: GfxBackend> Runner<'_, B> {
             }),
             status: top_ui::shell::ShellStatus {
                 mars_view: self.mars_view,
+                hosted_core,
                 ..shell_status(&status, AudioConfig::default(), self.backend, &[])
             },
             ..ShellModel::default()
@@ -1537,6 +1757,34 @@ mod mdcd_tests {
     }
 }
 
+/// Hosted libretro headless entry using the same scripted runner (zero SDL
+/// windows or audio devices).
+pub(crate) fn run_libretro(core: &Path, rom: Option<&Path>, fields: u32) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::OpenLibretro {
+                    core: core.into(),
+                    rom: rom.map(Path::to_owned),
+                    options: BTreeMap::new(),
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
 /// Explicit command-line cartridge device launch through the scripted open path.
 pub(crate) fn run_cartridge_device(
     rom: &Path,
@@ -1560,6 +1808,48 @@ pub(crate) fn run_cartridge_device(
                     device: Some(device.into()),
                     cue: cue.map(Path::to_owned),
                     firmware: firmware.map(str::to_owned),
+                    xband_game: None,
+                    xband_keyboard: false,
+                    xband_no_offline_modem: false,
+                },
+                Action::Play {
+                    fields,
+                    input: Vec::new(),
+                },
+                Action::Quit,
+            ],
+        },
+        Presenter::new(Reference::default()),
+        "Reference",
+    )
+}
+
+/// Explicit command-line SNES XBAND + game pass-through launch mirroring MD `--xband-game`.
+pub(crate) fn run_snes_xband(
+    xband: &Path,
+    game: &Path,
+    fields: u32,
+    offline_modem: bool,
+    keyboard: bool,
+) -> io::Result<()> {
+    run_on(
+        Path::new("."),
+        Script {
+            config: None,
+            synthetic_dac: false,
+            #[cfg(target_os = "linux")]
+            opengl: None,
+            commands: vec![
+                Action::Open {
+                    rom: xband.into(),
+                    symbols: None,
+                    adapter: None,
+                    device: None,
+                    cue: None,
+                    firmware: None,
+                    xband_game: Some(game.into()),
+                    xband_keyboard: keyboard,
+                    xband_no_offline_modem: !offline_modem,
                 },
                 Action::Play {
                     fields,
@@ -1733,5 +2023,58 @@ fn mdplus_folder_rule_only_checks_direct_paths() {
     if !collision.exists() {
         fs::write(collision, []).unwrap();
         assert_eq!(find().unwrap(), Some(dir.path().join("game.cue")));
+    }
+}
+
+#[cfg(test)]
+mod libretro_script_tests {
+    use super::*;
+
+    #[test]
+    fn open_libretro_script_serde_supports_optional_rom_and_options() {
+        let script: Script = serde_json::from_str(
+            r#"{
+                "commands": [
+                    {
+                        "op": "open_libretro",
+                        "core": "cores/sample.so",
+                        "rom": null,
+                        "options": { "region": "auto" }
+                    },
+                    { "op": "play", "fields": 4 },
+                    { "op": "quit" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(script.commands.len(), 3);
+        match &script.commands[0] {
+            Action::OpenLibretro { core, rom, options } => {
+                assert_eq!(core, Path::new("cores/sample.so"));
+                assert_eq!(rom, &None);
+                assert_eq!(options.get("region").map(String::as_str), Some("auto"));
+            }
+            _ => panic!("expected OpenLibretro action"),
+        }
+
+        let with_rom: Action = serde_json::from_str(
+            r#"{"op":"open_libretro","core":"cores/sample.so","rom":"game.bin"}"#,
+        )
+        .unwrap();
+        match with_rom {
+            Action::OpenLibretro { core, rom, options } => {
+                assert_eq!(core, Path::new("cores/sample.so"));
+                assert_eq!(rom, Some(PathBuf::from("game.bin")));
+                assert!(options.is_empty());
+            }
+            _ => panic!("expected OpenLibretro action"),
+        }
+
+        assert!(
+            serde_json::from_str::<Action>(
+                r#"{"op":"open_libretro","core":"cores/sample.so","unknown":1}"#
+            )
+            .is_err()
+        );
     }
 }

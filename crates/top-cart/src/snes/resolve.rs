@@ -113,7 +113,7 @@ impl BoardProfile {
             && match self.mapper {
                 Mapper::SuperFx { battery, .. } => battery == self.sram.is_battery(),
                 Mapper::Sdd1 => matches!(self.sram, SramKind::None | SramKind::Battery(_)),
-                Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc => {
+                Mapper::Obc1 { .. } | Mapper::Spc7110 { .. } | Mapper::SharpRtc | Mapper::St018 => {
                     self.sram.is_battery()
                 }
                 Mapper::LoRom { .. }
@@ -121,7 +121,9 @@ impl BoardProfile {
                 | Mapper::ExHiRom
                 | Mapper::Sa1 { .. }
                 | Mapper::Cx4 { .. }
-                | Mapper::Bsx { .. } => true,
+                | Mapper::Bsx { .. }
+                | Mapper::SufamiTurbo { .. }
+                | Mapper::Sgb { .. } => true,
             }
     }
 
@@ -446,7 +448,11 @@ fn score_header_at(canonical: &[u8], location: HeaderLocation) -> Option<Interna
     if mode_matches {
         score += 1;
     }
-    if cart_type < 0x08
+    if (location == HeaderLocation::LoRom
+        && map_mode == 0x30
+        && cart_type == 0xf5
+        && canonical.get(base - 1) == Some(&0x02))
+        || cart_type < 0x08
         || matches!(
             (mode_base, cart_type),
             (0x23, 0x34 | 0x35)
@@ -518,7 +524,7 @@ pub fn resolve_header_fallback(
         return Err(SnesResolveError::AmbiguousBoard);
     }
     let winner = winners[0];
-    let mapper = mapper_from_header(winner, canonical.len())?;
+    let mapper = mapper_from_header(winner, canonical)?;
     let sram = sram_from_header(winner)?;
     if !mapper.accepts(canonical.len(), sram.bytes()) {
         return Err(SnesResolveError::InconsistentHeader(
@@ -538,7 +544,15 @@ pub fn resolve_header_fallback(
     ))
 }
 
-fn mapper_from_header(winner: InternalHeader, len: usize) -> Result<Mapper, SnesResolveError> {
+fn mapper_from_header(winner: InternalHeader, rom: &[u8]) -> Result<Mapper, SnesResolveError> {
+    let len = rom.len();
+    if winner.location == HeaderLocation::LoRom
+        && winner.map_mode == 0x30
+        && winner.cart_type == 0xf5
+        && rom.get(winner.location.title_offset() - 1) == Some(&0x02)
+    {
+        return Ok(Mapper::St018);
+    }
     if winner.location == HeaderLocation::ExLoRom
         || (winner.mode_base() == 0x22
             && !(winner.location == HeaderLocation::LoRom
@@ -641,10 +655,10 @@ fn sram_from_header(winner: InternalHeader) -> Result<SramKind, SnesResolveError
                 ));
             }
             let bytes = 1024usize << usize::from(winner.sram_exp);
-            if winner.cart_type != 0x01 {
-                Ok(SramKind::Battery(bytes))
-            } else {
+            if winner.cart_type == 0x01 {
                 Ok(SramKind::Volatile(bytes))
+            } else {
+                Ok(SramKind::Battery(bytes))
             }
         }
         _ => Err(SnesResolveError::UnsupportedMapper(
@@ -713,6 +727,21 @@ pub fn resolve_board(
             row.canonical_sha256 == canonical_sha256 && row.canonical_len == canonical.len()
         })
         .collect();
+    #[cfg(any(feature = "board-exceptions", feature = "identify"))]
+    if canonical.len() == super::ST018_CART_ROM_BYTES {
+        use sha1::{Digest, Sha1};
+        let digest: [u8; 20] = Sha1::digest(canonical).into();
+        if digest == super::st018::ST018_CART_SHA1 {
+            let profile = super::St018BoardSpec.profile(BoardTier::HashCatalogue);
+            if matches
+                .iter()
+                .any(|entry| !entry.profile.same_hardware(profile))
+            {
+                return Err(SnesResolveError::AmbiguousBoard);
+            }
+            return Ok(profile);
+        }
+    }
     if let Some(first) = matches.first() {
         if matches
             .iter()
@@ -840,16 +869,8 @@ pub fn inspect_copier_prefix(
 
 const fn fig_hirom_hint(b3: u8, b4: u8, b5: u8) -> Option<bool> {
     match (b3, b4, b5) {
-        (0x00, 0x77, 0x83)
-        | (0x00, 0x00, 0x80)
-        | (0x00, 0x00, 0x00)
-        | (0x00, 0x47, 0x83)
-        | (0x00, 0x11, 0x02) => Some(false),
-        (0x80, 0x77, 0x83)
-        | (0x80, 0xDD, 0x82)
-        | (0x80, 0xDD, 0x02)
-        | (0x80, 0xF7, 0x83)
-        | (0x80, 0xFD, 0x82) => Some(true),
+        (0x00, 0x77 | 0x47, 0x83) | (0x00, 0x00, 0x80 | 0x00) | (0x00, 0x11, 0x02) => Some(false),
+        (0x80, 0x77 | 0xF7, 0x83) | (0x80, 0xDD | 0xFD, 0x82) | (0x80, 0xDD, 0x02) => Some(true),
         _ => None,
     }
 }
@@ -1052,7 +1073,7 @@ fn resolve_envelope_interleave(
     }
 
     let mut diagnostics = Vec::with_capacity(order.len());
-    let mut winners: Vec<(Interleave, Vec<u8>)> = Vec::new();
+    let mut winners: Vec<(Interleave, Vec<u8>, bool)> = Vec::new();
     for interleave in order {
         let Ok(candidate) = deinterleave(payload, interleave) else {
             diagnostics.push(LayoutCandidateDiagnostic {
@@ -1063,18 +1084,24 @@ fn resolve_envelope_interleave(
             });
             continue;
         };
-        let valid = if let Some(mapper) = has_known_board(&candidate) {
-            interleave == Interleave::Linear || mapper.hirom_family()
+        let (valid, known_board) = if let Some(mapper) = has_known_board(&candidate) {
+            (
+                interleave == Interleave::Linear || mapper.hirom_family(),
+                true,
+            )
         } else {
             match resolve_header_fallback(&candidate) {
                 Ok((profile, header)) => {
                     if interleave == Interleave::Linear {
-                        true
+                        (true, false)
                     } else {
-                        profile.mapper.hirom_family() && header.valid_checksum()
+                        (
+                            profile.mapper.hirom_family() && header.valid_checksum(),
+                            false,
+                        )
                     }
                 }
-                Err(_) => false,
+                Err(_) => (false, false),
             }
         };
         if valid {
@@ -1084,7 +1111,7 @@ fn resolve_envelope_interleave(
                 admitted: true,
                 reason: "candidate passed board and header verification",
             });
-            winners.push((interleave, candidate));
+            winners.push((interleave, candidate, known_board));
         } else {
             diagnostics.push(LayoutCandidateDiagnostic {
                 copier,
@@ -1095,8 +1122,25 @@ fn resolve_envelope_interleave(
         }
     }
 
+    if winners.iter().any(|&(_, _, known)| known) {
+        winners.retain(|&(_, _, known)| known);
+    } else if copier == CopierHeaderKind::GameDoctorSf3
+        && payload.len() == 0x30_0000
+        && winners.len() == 2
+        && winners
+            .iter()
+            .any(|&(il, _, _)| il == Interleave::SplitHalves)
+        && winners
+            .iter()
+            .any(|&(il, _, _)| il == Interleave::GameDoctor24Mbit)
+    {
+        // Bank 0 upper 32 KiB and the permutation-invariant checksum agree under
+        // both layouts for 3 MiB HiROM; SF3 24 Mbit splits 16 Mbit + 8 Mbit.
+        winners.retain(|&(il, _, _)| il == Interleave::GameDoctor24Mbit);
+    }
+
     if winners.len() == 1
-        && let Some((interleave, prg)) = winners.pop()
+        && let Some((interleave, prg, _)) = winners.pop()
     {
         Ok(NormalizedLayout {
             prg,

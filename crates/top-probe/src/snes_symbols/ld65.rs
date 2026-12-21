@@ -379,36 +379,34 @@ impl ParsedDb {
                 definitions.push((name, label.value));
                 continue;
             }
-            let (addr, rom_offset) = match label.segment {
-                Some(seg_id) => match self.segments.get(&seg_id) {
-                    Some(seg) => {
-                        let base = seg.runtime_base();
-                        let relocated = match seg.bank {
-                            Some(bank) if bank > 0 && bank <= 0xff && label.value <= 0xffff => {
-                                (u64::from(bank) << 16) | label.value
-                            }
-                            _ => label.value,
-                        };
-                        let rom = seg.ooffs.and_then(|ooffs| {
-                            let rel = relocated.checked_sub(base)?;
-                            let rel_u32 = u32::try_from(rel).ok()?;
-                            ooffs.checked_add(rel_u32)
-                        });
-                        (relocated, rom)
-                    }
-                    None => {
-                        diags.push(SymbolDiagnostic {
-                            importer: SnesImporter::Ld65,
-                            origin: origin.to_string(),
-                            kind: SymbolDiagnosticKind::UnresolvedReference {
-                                line: Some(label.line_no),
-                                detail: format!("symbol '{name}' references unknown seg {seg_id}"),
-                            },
-                        });
-                        (label.value, None)
-                    }
-                },
-                None => (label.value, None),
+            let (addr, rom_offset) = if let Some(seg_id) = label.segment {
+                if let Some(seg) = self.segments.get(&seg_id) {
+                    let base = seg.runtime_base();
+                    let relocated = match seg.bank {
+                        Some(bank) if bank > 0 && bank <= 0xff && label.value <= 0xffff => {
+                            (u64::from(bank) << 16) | label.value
+                        }
+                        _ => label.value,
+                    };
+                    let rom = seg.ooffs.and_then(|ooffs| {
+                        let rel = relocated.checked_sub(base)?;
+                        let rel_u32 = u32::try_from(rel).ok()?;
+                        ooffs.checked_add(rel_u32)
+                    });
+                    (relocated, rom)
+                } else {
+                    diags.push(SymbolDiagnostic {
+                        importer: SnesImporter::Ld65,
+                        origin: origin.to_string(),
+                        kind: SymbolDiagnosticKind::UnresolvedReference {
+                            line: Some(label.line_no),
+                            detail: format!("symbol '{name}' references unknown seg {seg_id}"),
+                        },
+                    });
+                    (label.value, None)
+                }
+            } else {
+                (label.value, None)
             };
             if addr > u64::from(SnesCpu::Scpu.mask()) {
                 diags.push(SymbolDiagnostic {

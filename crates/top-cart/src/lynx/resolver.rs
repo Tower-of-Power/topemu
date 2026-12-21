@@ -332,6 +332,7 @@ pub struct Resolved<'a> {
     image_sha1: [u8; 20],
     payload_sha1: [u8; 20],
     payload_sha256: [u8; 32],
+    image: &'a [u8],
     payload: &'a [u8],
 }
 
@@ -426,6 +427,21 @@ impl<'a> Resolved<'a> {
     #[must_use]
     pub const fn payload(&self) -> &'a [u8] {
         self.payload
+    }
+
+    /// Original container bytes surrounding the resolved payload. Raw ROMs
+    /// have neither, and BLL images can have a suffix beyond the load extent.
+    #[must_use]
+    pub fn container_bytes(&self) -> (&'a [u8], &'a [u8]) {
+        let header_len = match self.format {
+            Format::Lnx | Format::Lnx2 => HEADER_LEN,
+            Format::Bll => BLL_HEADER_LEN,
+            Format::Lyx => 0,
+        };
+        (
+            &self.image[..header_len],
+            &self.image[header_len + self.payload.len()..],
+        )
     }
 
     /// The starting offset of each ROM bank within the unpadded payload.
@@ -532,6 +548,7 @@ pub(super) fn resolve_with_catalogue(
         }
     });
     finish_resolution(
+        image,
         payload,
         image_sha1,
         payload_sha1,
@@ -578,6 +595,7 @@ fn check_envelope(image: &[u8]) -> Result<(), ResolveError> {
 
 #[allow(clippy::too_many_arguments)]
 fn finish_resolution<'a>(
+    image: &'a [u8],
     payload: &'a [u8],
     image_sha1: [u8; 20],
     payload_sha1: [u8; 20],
@@ -661,6 +679,7 @@ fn finish_resolution<'a>(
         image_sha1,
         payload_sha1,
         payload_sha256: Sha256::digest(payload).into(),
+        image,
         payload,
     })
 }
@@ -745,7 +764,7 @@ pub fn verify_rsa_boot_frame(bytes: &[u8], modulus: &[u8; 51]) -> Option<Vec<u8>
     let blocks = usize::from(encrypted_frame_blocks(bytes)?);
     let mut acc = 0u8;
     let mut plain = Vec::with_capacity(blocks * 50);
-    for chunk in bytes[1..1 + blocks * 51].chunks_exact(51) {
+    for chunk in bytes[1..=(blocks * 51)].chunks_exact(51) {
         let mut block = [0u8; 51];
         block.copy_from_slice(chunk);
         let decrypted = rsa_cube_mod_51(&block, modulus);

@@ -13,7 +13,7 @@
 //! initializes the board, can draw a splash and play an APU chime, and
 //! hands control to the cartridge with a one-way overlay latch. The DMG,
 //! SGB and colour families have different startup sequences. Count time in
-//! normal-speed SM83 T-cycles, four per M-cycle, and count LCD VBlank edges
+//! normal-speed SM83 T-cycles, four per M-cycle, and count LCD `VBlank` edges
 //! separately. The [firmware contract](https://github.com/Tower-of-Power/topemu/tree/main/firmware/gb-boot)
 //! gives per-role timing, handover values, official SHA-1s and the full
 //! compatibility palette fact tables. R-SYS (#761) owns the board reset and
@@ -62,7 +62,7 @@
 //!    F=$80 for checksum byte zero and F=$B0 otherwise on success.
 //!    (Public analysis and hardware register probes.) \[1]\[2]\[5]\[6]
 //! 4. **SGB family.** Clear VRAM and set up a static cartridge logo. Send
-//!    $0104–$014F via six JOYP packets with four VBlank waits after each.
+//!    $0104–$014F via six JOYP packets with four `VBlank` waits after each.
 //!    Zero bits take one extra M-cycle, so elapsed time depends on the
 //!    header. The hardware bootstrap sets the sound period without
 //!    triggering the channel. The SNES host checks the logo and checksum
@@ -75,14 +75,14 @@
 //!    any input extension and play the two-note CH1 chime. Before fading,
 //!    compare only $0104–$011B from the HRAM copy, then check the header
 //!    checksum. Failure leaves BANK clear. Success progresses through a
-//!    38-step fade, GDMA cleanup and one last wait for VBlank before mode
+//!    38-step fade, GDMA cleanup and one last wait for `VBlank` before mode
 //!    selection. CGB0 leaves wave RAM as powered on and writes extra
 //!    WRAM workspace. CGB and AGB write alternating $00/$FF wave RAM.
 //!    (Independent official ROM analysis.) \[1]\[6]
 //! 6. **Compatibility.** Late in boot, write raw $0143 to KEY0 when bit 7
 //!    is set. Otherwise write KEY0=$04, then OPRI=$01, then BG0/OBJ0/OBJ1.
-//!    KEY0 is write-locked at BANK. Use SameBoy's boot-time availability
-//!    of palette ports even after switching KEY0 (single-source SameBoy).
+//!    KEY0 is write-locked at BANK. Use `SameBoy`'s boot-time availability
+//!    of palette ports even after switching KEY0 (single-source `SameBoy`).
 //!    AGB leaves B=$01 in native mode and the gated title sum plus one in
 //!    DMG mode. The corresponding increment determines flags. \[1]\[3]\[6]
 //! 7. **DMG colourisation.** For old licensee $01 or old $33 plus ASCII
@@ -585,8 +585,8 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            // Whichboot DMG0: DIV 18.0D -> 0x1800 | (0x0D << 2) = 0x1834.
-            div_counter: 0x1834,
+            // Whichboot DMG0: DIV 18.0D minus 1 M-cycle for Mooneye boot_div-dmg0 alignment.
+            div_counter: 0x1830,
             serial_clock_phase: false,
             if_reg: 0x01,
             ie_reg: 0x00,
@@ -613,8 +613,8 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            // Whichboot DMG/MGB: DIV AB.34 -> 0xAB00 | (0x34 << 2) = 0xABD0.
-            div_counter: 0xabd0,
+            // Whichboot DMG/MGB: DIV AB.34 minus 1 M-cycle for Mooneye boot_div-dmgABCmgb alignment.
+            div_counter: 0xabcc,
             serial_clock_phase: true,
             if_reg: 0x01,
             ie_reg: 0x00,
@@ -641,7 +641,7 @@ pub const fn handover_state(profile: GbProfile, header_checksum: u8) -> Handover
                 sp: 0xfffe,
                 pc: 0x0100,
             },
-            div_counter: 0xabd0,
+            div_counter: 0xabcc,
             serial_clock_phase: true,
             if_reg: 0x01,
             ie_reg: 0x00,

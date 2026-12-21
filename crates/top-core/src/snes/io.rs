@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! 5A22 interrupt timing and controller shift registers (board §§5–6).
 
-use super::ppu::Raster;
+use super::{SnesPeripheral, peripheral::Peripheral, ppu::Raster};
 use top_state::pod_struct;
 
 #[derive(Clone, Copy)]
@@ -31,6 +31,7 @@ pub(super) struct Io {
     pub(super) multitap: bool,
     pub(super) tap_pad: [Option<u16>; 4],
     tap_shift: [u16; 4],
+    pub(super) peripherals: [Peripheral; 2],
 }
 
 pod_struct!(Io {
@@ -41,6 +42,7 @@ pod_struct!(Io {
     16 => joy_at: Option<u64>, 17 => joy_step: u8, 18 => sampled: [u8; 2],
     19 => pad: [Option<u16>; 2], 20 => shift: [u16; 2], 21 => joy: [u16; 4],
     22 => multitap: bool, 23 => tap_pad: [Option<u16>; 4], 24 => tap_shift: [u16; 4],
+    25 => peripherals: [Peripheral; 2],
 });
 
 impl Default for Io {
@@ -70,13 +72,18 @@ impl Default for Io {
             multitap: false,
             tap_pad: [Some(0); 4],
             tap_shift: [0; 4],
+            peripherals: [Peripheral::default(); 2],
         }
     }
 }
 
 impl Io {
     pub(super) fn valid(self, master: u64) -> bool {
-        self.h_target <= 511
+        let [p1, p2] = self.peripherals.map(|p| p.kind);
+        matches!(p1, SnesPeripheral::Pad | SnesPeripheral::Mouse)
+            && p2 != SnesPeripheral::Multitap
+            && (!self.multitap || p2 == SnesPeripheral::Pad)
+            && self.h_target <= 511
             && self.v_target <= 511
             && self.h_counter <= 340
             && self.v_counter <= 312
@@ -99,8 +106,23 @@ impl Io {
             multitap: self.multitap,
             tap_pad: self.tap_pad,
             tap_shift: self.tap_shift,
+            peripherals: self.peripherals,
             ..Self::default()
         };
+    }
+
+    pub(super) fn tick_light_gun(&self, raster: &mut Raster) -> bool {
+        // Calibrated targets are before the long dots; H is in master clocks.
+        if self.wrio & 0x80 != 0
+            && raster.h % 4 == 0
+            && self.peripherals[1].latch_target(raster.display_end)
+                == Some([raster.h / 4, raster.v])
+        {
+            raster.latch();
+            true
+        } else {
+            false
+        }
     }
 
     pub(super) fn tick(&mut self, raster: Raster, now: u64) {
@@ -118,7 +140,7 @@ impl Io {
             self.joy_step = 0;
         }
         if self.joy_at == Some(now) {
-            self.poll_step(now);
+            self.poll_step(now, raster.display_end);
         }
         if raster.h % 4 != 2 {
             return;
@@ -178,25 +200,31 @@ impl Io {
         }
         if self.joy_at.is_some() {
             match self.joy_step {
-                1 | 2 => self.set_strobe(self.manual, value & 1 != 0),
-                3..=34 if value & 1 == 0 => self.finish_poll(),
+                1 | 2 => self.set_strobe(self.manual, value & 1 != 0, raster.display_end),
+                3..=34 if value & 1 == 0 => self.finish_poll(raster.display_end),
                 _ => {}
             }
         }
         self.compare(raster.h, now);
     }
 
-    fn set_strobe(&mut self, manual: bool, auto: bool) {
-        if (self.manual || self.auto_strobe) != (manual || auto) {
+    fn set_strobe(&mut self, manual: bool, auto: bool, display_end: u16) {
+        let strobe = manual || auto;
+        if (self.manual || self.auto_strobe) != strobe {
             self.shift = self.pad.map(|pad| pad.unwrap_or(0));
             self.tap_shift = self.tap_pad.map(|pad| pad.unwrap_or(0));
+            if !strobe {
+                for peripheral in &mut self.peripherals {
+                    peripheral.latch(display_end);
+                }
+            }
         }
         self.manual = manual;
         self.auto_strobe = auto;
     }
 
-    pub(super) fn manual_strobe(&mut self, active: bool) {
-        self.set_strobe(active, self.auto_strobe);
+    pub(super) fn manual_strobe(&mut self, active: bool, display_end: u16) {
+        self.set_strobe(active, self.auto_strobe, display_end);
     }
 
     pub(super) fn bit(&self, port: usize) -> u8 {
@@ -209,6 +237,9 @@ impl Io {
             let d0 = self.tap_shift[base].to_be_bytes()[0] >> 7;
             let d1 = self.tap_shift[base + 1].to_be_bytes()[0] >> 7;
             return (d1 << 1) | d0;
+        }
+        if self.peripherals[port].kind != SnesPeripheral::Pad {
+            return self.peripherals[port].bit(self.manual || self.auto_strobe);
         }
         if self.manual || self.auto_strobe {
             self.pad[port].map_or(0, |pad| pad.to_be_bytes()[0] >> 7)
@@ -235,6 +266,9 @@ impl Io {
             }
             return bits;
         }
+        if self.peripherals[port].kind != SnesPeripheral::Pad {
+            return self.peripherals[port].clock(self.manual || self.auto_strobe);
+        }
         let bit = self.bit(port);
         if !(self.manual || self.auto_strobe) {
             self.shift[port] = (self.shift[port] << 1) | u16::from(self.pad[port].is_some());
@@ -242,22 +276,22 @@ impl Io {
         bit
     }
 
-    fn finish_poll(&mut self) {
+    fn finish_poll(&mut self, display_end: u16) {
         self.joy_at = None;
         self.busy = false;
-        self.set_strobe(self.manual, false);
+        self.set_strobe(self.manual, false, display_end);
     }
 
-    fn poll_step(&mut self, now: u64) {
+    fn poll_step(&mut self, now: u64, display_end: u16) {
         self.joy_at = Some(now + 128);
         match self.joy_step {
-            0 => self.set_strobe(self.manual, self.enable & 1 != 0),
+            0 => self.set_strobe(self.manual, self.enable & 1 != 0, display_end),
             1 if self.enable & 1 != 0 => {
                 self.busy = true;
                 self.joy = [0; 4];
             }
-            1 => self.finish_poll(),
-            2 => self.set_strobe(self.manual, false),
+            1 => self.finish_poll(display_end),
+            2 => self.set_strobe(self.manual, false, display_end),
             odd if odd & 1 != 0 => self.sampled = [self.clock(0), self.clock(1)],
             even => {
                 self.joy[0] = (self.joy[0] << 1) | u16::from(self.sampled[0] & 1);
@@ -265,7 +299,7 @@ impl Io {
                 self.joy[2] = (self.joy[2] << 1) | u16::from((self.sampled[0] >> 1) & 1);
                 self.joy[3] = (self.joy[3] << 1) | u16::from((self.sampled[1] >> 1) & 1);
                 if even == 34 {
-                    self.finish_poll();
+                    self.finish_poll(display_end);
                 }
             }
         }

@@ -182,8 +182,8 @@ mod tests {
         let mut unknown_eeprom = 0;
         let mut eeprom_rows = 0;
         let mut nvram_rows = 0;
-        let mut cw90_rows = 0;
-        let mut ccw90_rows = 0;
+        let mut clockwise_rows = 0;
+        let mut counterclockwise_rows = 0;
         let mut known_fps_rows = 0;
         for (sha1, fields) in TABLE
             .lines()
@@ -208,8 +208,8 @@ mod tests {
             }
             match entry.rotation {
                 Rotation::None => {}
-                Rotation::Cw90 => cw90_rows += 1,
-                Rotation::Ccw90 => ccw90_rows += 1,
+                Rotation::Cw90 => clockwise_rows += 1,
+                Rotation::Ccw90 => counterclockwise_rows += 1,
             }
             if entry.frame_rate_hz.is_some() {
                 known_fps_rows += 1;
@@ -221,8 +221,8 @@ mod tests {
         assert_eq!(unknown_eeprom, 12);
         assert_eq!(eeprom_rows, 2);
         assert_eq!(nvram_rows, 2);
-        assert_eq!(cw90_rows, 3);
-        assert_eq!(ccw90_rows, 4);
+        assert_eq!(clockwise_rows, 3);
+        assert_eq!(counterclockwise_rows, 4);
         assert_eq!(known_fps_rows, 1);
     }
 
