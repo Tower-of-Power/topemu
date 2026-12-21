@@ -1,0 +1,7 @@
+# Append only. See docs/specs/STATE-FILE-FORMAT.md §5 for the row format.
+# Implemented Jaguar board chunks (ADR-0035).
+4a414742 1 d1cbc3e385481429
+4a425553 1 7f2e8aa97490e732
+4a473638 1 686ee6c06b079e5d
+4a544f4d 1 4315456494f6ace5
+4a505254 1 2d68ac50cbaee2df

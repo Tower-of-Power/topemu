@@ -1,0 +1,721 @@
+// SPDX-License-Identifier: MPL-2.0
+use top_bus::{
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, SampleAt, Timing,
+};
+use top_state::Pod;
+use top_time::Time;
+
+use crate::exec::{Exec, Execution, Resource};
+
+use super::super::board::Board;
+use super::super::machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH};
+
+pub(in crate::jag) fn deadline(at: u64, ticks: u64, period: u64) -> u64 {
+    ticks
+        .checked_mul(period)
+        .and_then(|dt| at.checked_add(dt))
+        .unwrap_or(u64::MAX)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub(in crate::jag) enum Target {
+    #[default]
+    Hole = 0,
+    Dram0 = 1,
+    Dram1 = 2,
+    Console = 3,
+    Cart = 4,
+    Asic = 5,
+    Butch = 6,
+    Expansion = 7,
+    Iack = 8,
+    Fault = 9,
+    Pin = 10,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub(in crate::jag) struct Request {
+    #[id(1)]
+    pub owner: u8,
+    #[id(2)]
+    pub seq: u32,
+    #[id(3)]
+    pub addr: u32,
+    #[id(4)]
+    pub width: u8,
+    #[id(5)]
+    pub kind: CycleKind,
+    #[id(6)]
+    pub data: u64,
+    #[id(7)]
+    pub ready: u64,
+    #[id(8)]
+    pub dma: bool,
+    #[id(9)]
+    pub hog: bool,
+    #[id(10)]
+    pub cpu: Option<CycleReq>,
+    /// Bit 7 is the first requested byte. Ignored for reads.
+    #[id(11)]
+    pub byte_enable: u8,
+}
+
+impl Request {
+    fn cpu(req: CycleReq) -> Self {
+        Self {
+            owner: CPU,
+            seq: req.seq,
+            addr: req.addr & 0xff_ffff,
+            width: req.size as u8,
+            kind: req.kind,
+            data: u64::from(req.data),
+            ready: req.request.edge,
+            dma: false,
+            hog: false,
+            cpu: Some(req),
+            byte_enable: u8::MAX,
+        }
+    }
+
+    fn rank(self, boost: bool, bushi: bool, dma: [bool; 2]) -> u8 {
+        match self.owner {
+            DSP if self.kind != CycleKind::Fetch && dma[1] => 3,
+            GPU if self.kind != CycleKind::Fetch && dma[0] => 4,
+            BLITTER if bushi => 5,
+            OP => 6,
+            DSP => 7,
+            CPU if boost => 8,
+            GPU => 9,
+            BLITTER => 10,
+            _ => 11,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub(in crate::jag) struct Beat {
+    #[id(1)]
+    pub target: Target,
+    #[id(2)]
+    pub addr: u32,
+    #[id(3)]
+    pub len: u8,
+    #[id(4)]
+    pub lanes: u8,
+    #[id(5)]
+    pub data: [u8; 8],
+    #[id(6)]
+    pub byte_enable: u8,
+}
+
+impl Beat {
+    pub fn word(self) -> (u16, u16) {
+        let first = u16::from(self.byte_enable & 0x80 != 0) * 0xff;
+        let second = u16::from(self.byte_enable & 0x40 != 0) * 0xff;
+        if self.len == 1 {
+            let shift = (1 - (self.addr & 1)) * 8;
+            (
+                u16::from(self.data[0] & first.to_le_bytes()[0]) << shift,
+                first << shift,
+            )
+        } else {
+            let mask = first << 8 | second;
+            (
+                u16::from_be_bytes([self.data[0], self.data[1]]) & mask,
+                mask,
+            )
+        }
+    }
+
+    pub fn select_word(self, word: u16) -> u64 {
+        if self.len == 1 {
+            u64::from(word.to_be_bytes()[(self.addr & 1) as usize])
+        } else {
+            u64::from(word)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Grant {
+    #[id(1)]
+    req: Request,
+    #[id(2)]
+    at: u64,
+    #[id(3)]
+    effect: u64,
+    #[id(4)]
+    offset: u8,
+    #[id(5)]
+    beat: Beat,
+    #[id(6)]
+    data: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Receipt {
+    #[id(1)]
+    req: Request,
+    #[id(2)]
+    grant: u64,
+    #[id(3)]
+    effect: u64,
+    #[id(4)]
+    sample: u64,
+    #[id(5)]
+    end: u64,
+    #[id(6)]
+    data: u64,
+    #[id(7)]
+    status: CycleStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
+pub(in crate::jag) struct BusState {
+    #[id(1)]
+    pub memcon1: u16,
+    #[id(2)]
+    pub memcon2: u16,
+    #[id(3)]
+    pending: [Option<Request>; 5],
+    #[id(4)]
+    active: Option<Grant>,
+    #[id(5)]
+    receipts: [Option<Receipt>; 5],
+    #[id(6)]
+    release: u64,
+    #[id(7)]
+    tas: bool,
+    #[id(8)]
+    pub boost: bool,
+    #[id(9)]
+    refresh_at: Option<u64>,
+    #[id(10)]
+    refresh_due: u32,
+    #[id(11)]
+    refresh_batch: u32,
+    #[id(12)]
+    rows: [Option<u32>; 2],
+}
+
+impl Default for BusState {
+    fn default() -> Self {
+        Self {
+            memcon1: 1,
+            memcon2: 1 << 12,
+            pending: [None; 5],
+            active: None,
+            receipts: [None; 5],
+            release: 0,
+            tas: false,
+            boost: false,
+            refresh_at: None,
+            refresh_due: 0,
+            refresh_batch: 0,
+            rows: [None; 2],
+        }
+    }
+}
+
+pub(in crate::jag) struct Arbiter {
+    pub state: BusState,
+    pub period: u64,
+}
+
+impl Arbiter {
+    pub fn new(period: u64) -> Self {
+        Self {
+            state: BusState::default(),
+            period,
+        }
+    }
+
+    pub fn refresh_config(&mut self, data: u16, at: u64) {
+        let old = self.state.memcon2;
+        self.state.memcon2 = data;
+        if old & 0xff != data & 0xff {
+            self.state.rows = [None; 2];
+        }
+        if old & 0xf00 != data & 0xf00 {
+            self.state.refresh_at = self.refresh_next(at);
+            self.state.refresh_due = 0;
+            self.state.refresh_batch = 0;
+        }
+    }
+
+    fn refresh_next(&self, at: u64) -> Option<u64> {
+        let rate = u64::from((self.state.memcon2 >> 8) & 15);
+        (rate != 0).then(|| deadline(at, 64 * (rate + 1), self.period))
+    }
+
+    pub fn refresh(&mut self, at: u64, op_idle: bool) {
+        if self.state.refresh_at == Some(at) {
+            self.state.refresh_due = self.state.refresh_due.saturating_add(1);
+            self.state.refresh_at = self.refresh_next(at);
+        }
+        if self.state.refresh_due >= 8 || op_idle {
+            self.state.refresh_batch = self.state.refresh_due;
+        }
+    }
+
+    pub fn post(&mut self, req: Request) {
+        let i = usize::from(req.owner);
+        if self.state.active.is_some_and(|g| g.req == req) || self.state.receipts[i].is_some() {
+            return;
+        }
+        debug_assert!(self.state.pending[i].is_none_or(|old| old == req));
+        self.state.pending[i] = Some(req);
+    }
+
+    /// Publish or poll an independent initiator's stable token. Use this
+    /// from a device hook to consume a completed result exactly once.
+    pub fn dma_access(&mut self, req: Request) -> Option<u64> {
+        let i = usize::from(req.owner);
+        if let Some(result) = self.state.receipts[i].filter(|r| r.req.seq == req.seq) {
+            self.state.receipts[i] = None;
+            return Some(result.data);
+        }
+        if self.state.pending[i].is_none()
+            && self.state.active.is_none_or(|g| g.req.owner != req.owner)
+        {
+            self.post(req);
+        }
+        None
+    }
+
+    pub fn winner(
+        &self,
+        at: u64,
+        bushi: bool,
+        dma: [bool; 2],
+        held_rank: Option<u8>,
+    ) -> Option<u8> {
+        if self.state.active.is_some() || at < self.state.release {
+            return None;
+        }
+        if self.state.tas {
+            return self.state.pending[usize::from(CPU)]
+                .filter(|req| req.kind == CycleKind::RmwWrite && req.ready <= at)
+                .map(|_| CPU);
+        }
+        if self.state.refresh_batch != 0 {
+            return Some(REFRESH);
+        }
+        self.state
+            .pending
+            .iter()
+            .flatten()
+            .filter(|r| r.ready <= at)
+            .filter(|r| held_rank.is_none_or(|rank| r.rank(self.state.boost, bushi, dma) <= rank))
+            .min_by_key(|r| r.rank(self.state.boost, bushi, dma))
+            .map(|r| r.owner)
+    }
+
+    pub fn grant(&mut self, at: u64, owner: u8, board: &Board) {
+        if owner == REFRESH {
+            self.state.refresh_batch -= 1;
+            self.state.refresh_due -= 1;
+            self.state.rows = [None; 2];
+            let cost = [5, 4, 4, 3][self.dram_speed()];
+            self.state.release = deadline(at, cost, self.period);
+            return;
+        }
+        let Some(req) = self.state.pending[usize::from(owner)].take() else {
+            return;
+        };
+        let sync = u64::from(owner == CPU && req.kind != CycleKind::Pin) * 2;
+        let (beat, effect) = self.beat(req, 0, at, sync, board);
+        self.state.tas |= req.kind == CycleKind::RmwRead;
+        self.state.active = Some(Grant {
+            req,
+            at,
+            offset: 0,
+            beat,
+            effect,
+            data: 0,
+        });
+    }
+
+    fn dram_speed(&self) -> usize {
+        usize::from((self.state.memcon1 >> 5) & 3)
+    }
+
+    fn beat(
+        &mut self,
+        req: Request,
+        offset: u8,
+        at: u64,
+        extra: u64,
+        board: &Board,
+    ) -> (Beat, u64) {
+        let addr = req.addr.wrapping_add(u32::from(offset)) & 0xff_ffff;
+        let target = board.decode(
+            addr,
+            req.owner,
+            req.kind,
+            req.cpu.map_or(0, |cpu| cpu.fc),
+            self.state.memcon1,
+        );
+        let rom_width = 1 << ((self.state.memcon1 >> 1) & 3);
+        let mut width = 2;
+        let cost = match target {
+            Target::Dram0 | Target::Dram1 => {
+                let bank = usize::from(target == Target::Dram1);
+                let conf = self.state.memcon2 >> (4 * bank);
+                width = 1 << ((conf >> 2) & 3);
+                let row = addr / (u32::from(width) * (256 << (conf & 3)));
+                let hit = self.state.rows[bank].replace(row) == Some(row);
+                if hit {
+                    2
+                } else {
+                    [9, 9, 7, 5][self.dram_speed()]
+                }
+            }
+            Target::Console | Target::Cart | Target::Expansion => {
+                width = rom_width;
+                if self.state.memcon1 & 0x80 != 0 {
+                    2
+                } else {
+                    [10, 8, 6, 5][usize::from((self.state.memcon1 >> 3) & 3)]
+                }
+            }
+            Target::Butch => [18, 10, 4, 6][usize::from((self.state.memcon1 >> 11) & 3)],
+            Target::Asic => {
+                width = Board::asic_width(addr, req.kind);
+                2
+            }
+            Target::Iack | Target::Fault | Target::Hole => 2,
+            Target::Pin => 1,
+        };
+        if req.owner == DSP {
+            width = width.min(2);
+        }
+        let len = (req.width - offset).min(width - ((addr.to_le_bytes()[0]) & (width - 1)));
+        let mut data = [0; 8];
+        let first = usize::from(8 - req.width + offset);
+        data[..usize::from(len)]
+            .copy_from_slice(&req.data.to_be_bytes()[first..first + usize::from(len)]);
+        let mut lanes = 0;
+        let byte_enable = if req.kind.is_write() {
+            req.byte_enable << offset
+        } else {
+            u8::MAX
+        };
+        for i in 0..len {
+            if byte_enable & (0x80 >> i) == 0 {
+                continue;
+            }
+            let lane = ((addr.to_le_bytes()[0]).wrapping_add(i)) & 7;
+            lanes |= if self.state.memcon2 & 0x1000 != 0 {
+                0x80 >> lane
+            } else {
+                1 << lane
+            };
+        }
+        (
+            Beat {
+                target,
+                addr,
+                len,
+                lanes,
+                data,
+                byte_enable,
+            },
+            deadline(at, extra + cost, self.period),
+        )
+    }
+
+    pub fn effect<X: Exec>(&mut self, at: u64, board: &mut Board, run: &mut Execution<'_, X>) {
+        let Some(mut grant) = self.state.active.filter(|g| g.effect == at) else {
+            return;
+        };
+        let req = grant.req;
+        let (data, status) = board.effect(grant.beat, req.owner, req.kind, at, self);
+        grant.data = ((grant.data << (8 * u32::from(grant.beat.len - 1))) << 8) | data;
+        grant.offset += grant.beat.len;
+        if grant.offset < req.width && status != CycleStatus::BusError {
+            let pause = u64::from(req.owner == DSP);
+            (grant.beat, grant.effect) = self.beat(req, grant.offset, at, pause, board);
+            self.state.active = Some(grant);
+            return;
+        }
+        self.state.active = None;
+        let (sample, end) = if let Some(cpu) = req.cpu {
+            let phase = self.period * 2;
+            let start = grant.at.div_ceil(phase).saturating_mul(phase);
+            let s4 = deadline(start, 5, self.period);
+            let delay = at.saturating_sub(s4).div_ceil(self.period * 2);
+            let end_clocks = 8 + delay * 2 + u64::from(cpu.extra_clocks) * 2;
+            let sample = deadline(start, 7 + delay * 2, self.period);
+            (sample, deadline(start, end_clocks, self.period))
+        } else {
+            (at, at)
+        };
+        self.state.release = end;
+        if matches!(req.kind, CycleKind::RmwWrite) || status == CycleStatus::BusError {
+            self.state.tas = false;
+        }
+        self.state.receipts[usize::from(req.owner)] = Some(Receipt {
+            req,
+            grant: grant.at,
+            effect: at,
+            sample,
+            end,
+            data: grant.data,
+            status,
+        });
+        run.event(
+            req.owner,
+            &Event::Cycle {
+                seq: req.seq,
+                target: Resource::Global as u16,
+                kind: req.kind,
+                addr: req.addr,
+                data: if req.kind.is_write() {
+                    low_word(req.data)
+                } else {
+                    low_word(grant.data)
+                },
+                status,
+                request: req.ready,
+                grant: grant.at,
+                effect: at,
+                end,
+            },
+        );
+    }
+
+    pub fn effect_deadline(&self) -> Option<u64> {
+        self.state.active.map(|g| g.effect)
+    }
+
+    pub fn refresh_deadline(&self) -> Option<u64> {
+        self.state.refresh_at
+    }
+}
+
+pub(in crate::jag) struct Port<'a> {
+    pub bus: &'a mut Arbiter,
+    pub at: u64,
+}
+
+impl Bus for Port<'_> {
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        if let Some(grant) = self.bus.state.active.filter(|g| g.req.cpu == Some(*req)) {
+            return Access::Granted(Timing {
+                grant: grant.at,
+                sample: SampleAt::None,
+                effect: None,
+                end: None,
+            });
+        }
+        if let Some(r) =
+            self.bus.state.receipts[usize::from(CPU)].filter(|r| r.req.cpu == Some(*req))
+        {
+            return Access::Granted(Timing {
+                grant: r.grant,
+                sample: SampleAt::At(r.sample),
+                effect: Some(r.effect),
+                end: Some(r.end),
+            });
+        }
+        self.bus.post(Request::cpu(*req));
+        Access::Posted
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        let receipt = &mut self.bus.state.receipts[usize::from(master)];
+        let Some(r) = receipt.filter(|r| r.req.seq == seq && r.effect <= self.at) else {
+            return Finish::Pending;
+        };
+        *receipt = None;
+        Finish::Done(Cycle {
+            grant: r.grant,
+            sample: SampleAt::At(r.sample),
+            effect: r.effect,
+            end: r.end,
+            data: low_word(r.data),
+            status: r.status,
+        })
+    }
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.bus
+            .state
+            .active
+            .is_some_and(|g| g.req.owner == master && g.req.seq == seq)
+            || self.bus.state.receipts[usize::from(master)].is_some_and(|r| r.req.seq == seq)
+    }
+
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        let i = usize::from(master);
+        if self.bus.state.active.is_some_and(|g| g.req.owner == master) {
+            self.bus.state.active = None;
+        }
+        self.bus.state.pending[i] = None;
+        self.bus.state.receipts[i] = None;
+        self.bus.state.tas = false;
+        at.max(self.bus.state.release)
+    }
+
+    fn dismiss(&mut self, _: u8, _: u64) {}
+
+    fn until(&self) -> u64 {
+        self.at.saturating_add(1)
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        u32::from(nominal.max(1))
+    }
+}
+
+pub(in crate::jag) struct RiscPort<'a> {
+    pub bus: &'a mut Arbiter,
+    pub at: u64,
+}
+
+impl top_jrisc::Bus for RiscPort<'_> {
+    fn access(&mut self, _: u64, r: top_jrisc::Request) -> Option<u64> {
+        let owner = match r.master {
+            top_jrisc::Variant::Gpu => GPU,
+            top_jrisc::Variant::Dsp => DSP,
+        };
+        self.bus.dma_access(Request {
+            owner,
+            seq: r.seq,
+            addr: r.address,
+            width: r.width as u8,
+            kind: risc_kind(r.kind),
+            data: r.data,
+            ready: self.at,
+            dma: r.dma,
+            hog: r.bus_hog,
+            cpu: None,
+            byte_enable: u8::MAX,
+        })
+    }
+}
+
+impl BusState {
+    pub fn matches_gpu(self, request: Option<top_jrisc::Request>) -> bool {
+        let board = self.pending[usize::from(GPU)]
+            .or_else(|| self.active.filter(|g| g.req.owner == GPU).map(|g| g.req))
+            .or_else(|| self.receipts[usize::from(GPU)].map(|r| r.req));
+        board
+            .zip(request)
+            .map_or(board.is_none() && request.is_none(), |(b, r)| {
+                b.seq == r.seq
+                    && b.addr == r.address
+                    && b.width == r.width as u8
+                    && b.data == r.data
+                    && b.dma == r.dma
+                    && b.hog == r.bus_hog
+                    && b.kind == risc_kind(r.kind)
+            })
+    }
+
+    pub fn validate_cpu(
+        self,
+        cpu: &top_m68000::Scalars,
+        config: top_m68000::Config,
+    ) -> Result<(), top_state::StateError> {
+        use top_bus::Transaction;
+        let receipt = self.receipts[usize::from(CPU)];
+        let active = self.active.filter(|g| g.req.owner == CPU);
+        let req = self.pending[usize::from(CPU)]
+            .or_else(|| active.map(|g| g.req))
+            .or_else(|| receipt.map(|r| r.req));
+        let mut record = req
+            .and_then(|r| r.cpu)
+            .map_or_else(Transaction::default, Transaction::posted);
+        if let Some((_, grant, finish)) = cpu.active_grant() {
+            if let Some(timing) = receipt
+                .map(|r| Timing {
+                    grant: r.grant,
+                    sample: SampleAt::At(r.sample),
+                    effect: Some(r.effect),
+                    end: Some(r.end),
+                })
+                .or_else(|| {
+                    active.map(|g| Timing {
+                        grant: g.at,
+                        sample: SampleAt::None,
+                        effect: None,
+                        end: None,
+                    })
+                })
+            {
+                if grant != timing.grant
+                    || finish.is_some() && finish != timing.effect
+                    || !record.grant(Resource::Global as u16, timing, 1)
+                {
+                    return Err(top_state::StateError::InvalidScalar);
+                }
+            }
+        }
+        top_m68000::M68000::validate_transaction(cpu, config, &record, 0).map(|_| ())
+    }
+
+    pub fn valid_at(self, cut: Time) -> bool {
+        let valid_req = |r: Request, i: usize| {
+            usize::from(r.owner) == i
+                && r.addr <= 0xff_ffff
+                && matches!(r.width, 1 | 2 | 4 | 8)
+                && r.ready < cut.edge
+                && if let Some(cpu) = r.cpu {
+                    i == usize::from(CPU)
+                        && cpu.request.domain == cut.domain
+                        && r == Request::cpu(cpu)
+                        && r.width <= 2
+                } else {
+                    i != usize::from(CPU)
+                }
+        };
+        self.pending
+            .iter()
+            .zip(self.receipts)
+            .enumerate()
+            .all(|(i, (p, r))| {
+                p.is_none_or(|p| valid_req(p, i) && r.is_none())
+                    && r.is_none_or(|r| {
+                        valid_req(r.req, i)
+                            && r.req.ready <= r.grant
+                            && r.grant < r.effect
+                            && r.effect < cut.edge
+                            && r.effect <= r.sample
+                            && r.sample <= r.end
+                    })
+            })
+            && self.active.is_none_or(|g| {
+                let i = usize::from(g.req.owner);
+                i < self.pending.len()
+                    && valid_req(g.req, i)
+                    && self.pending[i].is_none()
+                    && self.receipts[i].is_none()
+                    && g.req.ready <= g.at
+                    && g.at < cut.edge
+                    && g.effect >= cut.edge
+                    && g.offset < g.req.width
+                    && g.beat.len != 0
+                    && g.beat.len <= g.req.width - g.offset
+                    && (g.beat.addr & 7) + u32::from(g.beat.len) <= 8
+                    && g.beat.addr == (g.req.addr + u32::from(g.offset)) & 0xff_ffff
+            })
+            && self.refresh_at.is_none_or(|at| at >= cut.edge)
+            && self.refresh_batch <= self.refresh_due
+    }
+}
+
+fn risc_kind(kind: top_jrisc::Kind) -> CycleKind {
+    match kind {
+        top_jrisc::Kind::Fetch => CycleKind::Fetch,
+        top_jrisc::Kind::Read => CycleKind::Read,
+        top_jrisc::Kind::Write => CycleKind::Write,
+    }
+}
+
+fn low_word(value: u64) -> u32 {
+    let [a, b, c, d, ..] = value.to_le_bytes();
+    u32::from_le_bytes([a, b, c, d])
+}

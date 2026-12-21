@@ -19,3 +19,9 @@ Issue the command matrix on multiple drive revisions and discs, capturing every 
 **Current implementation choice**
 
 Use the documented windows and the specified baseline for already modeled replies, keeping the omitted or divergent commands and unmeasured timing visible in the header.
+
+The Part A target uses the documented sector windows when software programs
+them. The normalized single-disc adapter does not supply an A0 PSEC disc-type
+tag, so it starts with the ordinary defaults. The target checks EDC and
+applicable P/Q parity and reports bad sectors immediately. Retry scheduling
+and recovery from a correctable sector need hardware captures.
