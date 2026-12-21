@@ -67,6 +67,8 @@ U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx
 
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
 
+U-1800 through U-1803 were filed from the [Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569).
+
 U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
 
 U-1820 through U-1827 were filed from the [Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21.
@@ -1006,6 +1008,10 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1757](U-1757-lighting-and-raster-rules.md) | pcfx | HuC6273 lighting and rasteriser rules | What are the lighting and specular curves, intensity rounding, pixel coverage, interpolation and Z compare rules? | medium — picture fidelity in the card composition. |
 | [U-1758](U-1758-card-software-set.md) | pcfx | PC-FXGA software coverage | Which commands do the in-scope titles use, do the uploaded programs need host data, and what does the second N-nyuu disc hold? | low — acceptance set only. |
 | [U-1759](U-1759-register-offsets.md) | pcfx | HuC6273 register offsets and reset values | Are the offsets and reset values taken from PCFXemu the ones in the manual figures? | low — settled by reading the figures during S-HuC6273. |
+| [U-1800](U-1800-a7800-slow-clock-transitions.md) | a7800 | SALLY slow-clock transitions | Which PHI2 half-periods stretch when entering or leaving a run of slow accesses? | medium — The phase of an I/O access affects beam-relative timing. |
+| [U-1801](U-1801-a7800-inpt-sample-aperture.md) | a7800 | INPT sample aperture | How late in PHI2 can a TIA input change reach SALLY's sampled byte? | medium — Light-gun polling depends on the sample time. |
+| [U-1802](U-1802-a7800-halt-during-writes.md) | a7800 | MARIA handoff during SALLY writes | When does MARIA get the bus if HALT asserts during a fast or slow write? | medium — The handoff can determine which byte a DMA fetch sees. |
+| [U-1803](U-1803-a7800-clock-resume-phase.md) | a7800 | SALLY clock phase after DMA | Which clock phase resumes after DMA near slow I/O, WSYNC or DLI? | medium — The first resumed access may land on a different pixel or input level. |
 | [U-1804](U-1804-maria-colour-ram-access.md) | a7800 | MARIA colour RAM access | Which bits does a retail MARIA drive when the CPU reads a palette address, and which active dots does a CPU colour access disturb? | medium — Raster effects and dummy reads can change otherwise unrelated dots. |
 | [U-1805](U-1805-maria-offset-slot.md) | a7800 | MARIA former OFFSET slot | Does CPU address `$38` have any effect on a retail or earlier MARIA revision? | low — A live zone-offset write would change both pattern addresses and zone transition timing. |
 | [U-1806](U-1806-maria-dma-test-control.md) | a7800 | MARIA CTRL DMA test encodings | What do DM=00 and DM=01 do on retail parts, and when do normal mid-field enable and disable changes reach the sequencer? | medium — Test encodings and late writes may change when the bus first belongs to SALLY. |

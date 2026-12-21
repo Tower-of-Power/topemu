@@ -270,10 +270,10 @@
 //! cycle is slow as specified by the board. \[37]\[38]\[41] (high for
 //! the nominal rates and base selects, single-source MiSTer for some
 //! mirrors and the disabled case). js7800 accumulates the extra time at
-//! instruction completion and excludes the RIOT mirrors at `$0380` and
-//! `$0580` \[42]. A7800 uses a fixed CPU clock and approximates TIA
-//! timing for light guns only, deferring by a whole CPU cycle on every
-//! second TIA read or write with a gun attached. Pinned upstream MAME
+//! instruction completion and excludes the RIOT mirror ranges
+//! `$0380–$03FF` and `$0580–$05FF` \[42]. A7800 uses a fixed CPU clock
+//! and approximates TIA timing for light guns only, deferring by a whole
+//! CPU cycle on every second TIA read or write with a gun attached. Upstream MAME
 //! and ProSystem run the CPU at a fixed rate for these accesses.
 //! \[39]\[40]\[43] (high for the respective model behaviour).
 //!
@@ -303,7 +303,8 @@
 //! sample even if the input changes at `g+12`. The light gun uses the
 //! emitted raster at the sample's MARIA dot per `a7800/io.rs`. For
 //! example, an INPT read granted on dot 100 captures on dot 105, and
-//! retires at the start of dot 106. This is the board's §2 sample instant.
+//! retires at the start of dot 106. Use this tick for read capture under
+//! §2 (Core bus interface contract, Grant, effect and completion).
 //! MOS read setup is relative to φ2 falling \[1] (official for NMOS,
 //! inferred for SALLY). The integer tick is a project convention (low
 //! confidence for the analog aperture, U-1801). A7800 queries the beam

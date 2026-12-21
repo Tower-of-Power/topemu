@@ -156,7 +156,8 @@
 //!     11 master ticks after CPU grant (S-A78-SALLY in `top-6502`, #569).
 //!     Gun games poll INPT4/5 in tight loops on the active line and derive
 //!     horizontal position from which iteration first reads 0. That requires
-//!     a per-access sample. Issue #588 addendum (high as a requirement).
+//!     a per-access sample. Issue #588 addendum (high as a requirement;
+//!     the hardware sample aperture is U-1801).
 //! 17. **Latch.** With VBLANK D6 = 1, a lit interval captures INPT4/5 low even
 //!     if no read falls inside it; D6 = 0 returns the port to the live
 //!     sensor (`top-tia` §9). The core must therefore publish every pin-6
