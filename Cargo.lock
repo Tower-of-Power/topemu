@@ -3139,6 +3139,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-agb-ppu"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-antic"
+version = "0.1.0"
+
+[[package]]
 name = "top-app"
 version = "0.0.32-dev"
 dependencies = [
@@ -3238,6 +3251,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-butch"
+version = "0.1.0"
+
+[[package]]
 name = "top-cart"
 version = "0.1.0"
 dependencies = [
@@ -3292,6 +3309,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-agb-ppu",
  "top-apu",
  "top-arm",
  "top-audio",
@@ -3413,6 +3431,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-gtia"
+version = "0.1.0"
+
+[[package]]
 name = "top-hg51b"
 version = "0.1.0"
 dependencies = [
@@ -3426,6 +3448,10 @@ dependencies = [
  "top-bus",
  "top-time",
 ]
+
+[[package]]
+name = "top-huc6280"
+version = "0.1.0"
 
 [[package]]
 name = "top-i18n"
@@ -3519,6 +3545,10 @@ dependencies = [
  "top-state",
  "top-time",
 ]
+
+[[package]]
+name = "top-maria"
+version = "0.1.0"
 
 [[package]]
 name = "top-md"
@@ -3636,6 +3666,10 @@ dependencies = [
  "top-test-pattern",
  "top-ui",
 ]
+
+[[package]]
+name = "top-pokey"
+version = "0.1.0"
 
 [[package]]
 name = "top-ppu"
@@ -3890,6 +3924,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-tom"
+version = "0.1.0"
 
 [[package]]
 name = "top-ui"
