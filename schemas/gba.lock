@@ -1,2 +1,5 @@
 # GBA File schema layouts (ADR-0034).
-# Layout rows are registered when their state chunks are introduced.
+# Standalone AGB board, DMA and timers (C-BOARD1, #484).
+47424142 1 af36661425022437
+47424144 1 f68df5b4b3de43b8
+47424154 1 a1cbbd1bbf09d5a1

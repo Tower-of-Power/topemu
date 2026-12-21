@@ -1564,3 +1564,22 @@ fn gba_shared_tags_are_append_only() {
     assert_eq!(GBA_AUDIO_SOURCE, SourceId::GbaSound);
     assert_eq!(GBA_AUDIO_SOURCE as u8, 19);
 }
+
+#[test]
+fn gba_standalone_board_identity() {
+    use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
+    use top_state::file;
+
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 1));
+    let layouts = gba_file_layouts();
+    assert_eq!(
+        layouts[1..]
+            .iter()
+            .map(|(tag, version, _)| (*tag, *version))
+            .collect::<Vec<_>>(),
+        [(*b"GBAB", 1), (*b"GBAD", 1), (*b"GBAT", 1)]
+    );
+    for (tag, version, layout) in layouts {
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
