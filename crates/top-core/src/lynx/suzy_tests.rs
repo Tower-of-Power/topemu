@@ -231,14 +231,17 @@ fn lynx_tie_suzy_ram_write_and_lcd_dma_burst() {
             );
         },
     );
+    // First pixel commits after 10 header + 20 setup + 2 offset + 60 row + 10 source = 102 ticks.
     let mut baseline = make(false);
-    until(&mut baseline, 3_196);
+    until(&mut baseline, 3_203);
+    assert_eq!(baseline.lynx_peek(VIDEO), 0x56);
+    until(&mut baseline, 3_204);
     assert_eq!(baseline.lynx_peek(VIDEO), 0x96);
     let mut stolen = make(true);
-    until(&mut stolen, 3_195 + 28);
+    // Cold LCD DMA grant is deferred while decoding, then adds 28 burst + 10 handshake ticks.
+    until(&mut stolen, 3_203 + 28 + 10);
     assert_eq!(stolen.lynx_peek(VIDEO), 0x56);
-    // Cold grant adds the ten-tick handshake on top of the burst.
-    until(&mut stolen, 3_195 + 28 + 10 + 1);
+    until(&mut stolen, 3_203 + 28 + 10 + 1);
     assert_eq!(stolen.lynx_peek(VIDEO), 0x96);
 }
 

@@ -203,8 +203,8 @@ fn lynx_movie_production_codec_roundtrip() {
         hashes.push((original.state_hash().unwrap(), original.digests()));
     }
     let bytes = original.finish_movie().unwrap().encode().unwrap();
+    assert!(bytes.starts_with(b"TOPLYNXM"));
     let movie = LynxMovie::decode(&bytes).unwrap();
-    assert_eq!(movie.family(), top_core::cartridge::identify::Family::Lynx);
     let mut playback = session(TIMER_PROGRAM);
     playback.set_presentation(LynxPresentation {
         rotation: Rotation::Ccw90,

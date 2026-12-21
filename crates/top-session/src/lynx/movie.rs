@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::vec::Vec;
-use top_core::{cartridge::identify::Family, lynx::LynxInput};
+use top_core::lynx::LynxInput;
 use top_host_api::{EventError, StateContext, StateError, Time};
 use top_state::{Put, Xxh64};
 
@@ -38,11 +38,6 @@ pub(super) struct Verification {
 }
 
 impl LynxMovie {
-    #[must_use]
-    pub const fn family(&self) -> Family {
-        Family::Lynx
-    }
-
     #[must_use]
     pub fn entries(&self) -> &[LynxMovieEntry] {
         &self.entries

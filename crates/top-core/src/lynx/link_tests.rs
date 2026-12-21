@@ -484,7 +484,7 @@ fn eight_seats_reverse_order_and_mid_byte_restore() {
     let make = || link_with_seats(8, LynxSeat::F);
     let mut straight = make();
     let mut split = make();
-    let target = straight.next_frame_cut().edge;
+    let target = straight.next_frame_cut().edge + 1;
     let (mut whole, mut restored) = (Output::default(), Output::default());
     advance::<false>(&mut straight, target, &mut whole);
     advance::<true>(&mut split, 80, &mut restored);

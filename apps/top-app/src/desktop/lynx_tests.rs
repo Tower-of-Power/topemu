@@ -77,7 +77,7 @@ fn cancelling_lynx_geometry_dialog_preserves_running_session() {
     let running_key = game(&mut app).key.clone();
     let running_source = game(&mut app).source.clone();
 
-    let raw = vec![0x42u8; 512 * 1024];
+    let raw = vec![0xa5u8; 512 * 1024];
     let ambiguous = write(&scratch.0, "ambiguous.lyx", &raw);
     app.open(&ambiguous).unwrap();
     assert!(app.lynx_geometry_prompt.is_some());
