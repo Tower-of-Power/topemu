@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_state::{MemId, StateError, file::Schema, pod_struct};
 
-use crate::{BG_PROGRAM_SLOTS, CLOCKS_PER_LINE, LINE_PIXELS};
+use crate::{
+    BG_PROGRAM_SLOTS, CLOCKS_PER_LINE, LINE_PIXELS, rainbow::Rainbow, scsi_dma::Dma, scsi_pio::Pio,
+    sound::Sound,
+};
 
 /// KING's scalar chunk. KRAM is a separate volatile memory block.
 pub const CHUNK: [u8; 4] = *b"KING";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const SCHEMA: Schema<KingState> = Schema {
     tag: CHUNK,
     version: VERSION,
-    previous: None,
+    previous: Some(migrate_v1),
 };
 pub const KRAM_ID: MemId = MemId {
     path: CHUNK,
@@ -77,27 +80,75 @@ pod_struct!(Fetch {
     6 => pair_luma: u16,
 });
 
-/// Complete scalar continuation, including partial fetch groups and KRAM requests.
-#[derive(Clone, Copy)]
-pub struct KingState {
-    pub(crate) index: u8,
-    pub(crate) regs: [u32; REGISTER_COUNT],
-    pub(crate) program: [u16; BG_PROGRAM_SLOTS],
-    pub(crate) priority: u16,
-    pub(crate) latched: [u16; LATCHED_COUNT],
-    pub(crate) clock: u16,
-    pub(crate) raster: u16,
-    pub(crate) long_field: bool,
-    pub(crate) pending: u16,
-    pub(crate) dma_end: bool,
-    pub(crate) sound_flags: u8,
-    pub(crate) subcode: u8,
-    pub(crate) scsi_data: u8,
-    pub(crate) scsi_lines: u8,
-    pub(crate) requests: [Option<Request>; 4],
-    pub(crate) results: [Option<u16>; 4],
-    pub(crate) fetch: [Fetch; 4],
-    pub(crate) pixels: [[u32; LINE_PIXELS]; 4],
+// Keep the v1 field order and descriptors in one place. New engines append
+// fields in v2; a v1 image had programmable latches but no running engines.
+macro_rules! king_state {
+    ($($id:literal => $name:ident: $ty:ty $(=> $lo:tt .. $hi:tt)?),+ $(,)?) => {
+        #[derive(Clone, Copy)]
+        struct KingStateV1 {
+            $($name: $ty),+
+        }
+
+        pod_struct!(KingStateV1 {
+            $($id => $name: $ty $(=> $lo .. $hi)?),+
+        });
+
+        /// Complete scalar continuation, including KRAM and transfer engine requests.
+        #[derive(Clone, Copy)]
+        pub struct KingState {
+            $(pub(crate) $name: $ty),+,
+            pub(crate) pio: Pio,
+            pub(crate) dma: Dma,
+            pub(crate) sound: Sound,
+            pub(crate) rainbow: Rainbow,
+        }
+
+        pod_struct!(KingState {
+            $($id => $name: $ty $(=> $lo .. $hi)?),+,
+            19 => pio: Pio,
+            20 => dma: Dma,
+            21 => sound: Sound,
+            22 => rainbow: Rainbow,
+        });
+
+        fn migrate_v1(
+            prior: top_state::file::Prior<'_>,
+            state: &mut KingState,
+        ) -> Result<(), top_state::file::Error> {
+            const V1_SCHEMA: Schema<KingStateV1> = Schema {
+                tag: CHUNK,
+                version: 1,
+                previous: None,
+            };
+            let mut old = KingStateV1 { $($name: KingState::COLD.$name),+ };
+            prior.decode(&V1_SCHEMA, &mut old)?;
+            *state = KingState { $($name: old.$name),+, ..KingState::COLD };
+            // V1 could latch an enable without any SoundBox engine present.
+            state.sound.start_enabled(&state.regs, 0);
+            Ok(())
+        }
+    };
+}
+
+king_state! {
+    1 => index: u8 => 0..128,
+    2 => regs: [u32; REGISTER_COUNT],
+    3 => program: [u16; BG_PROGRAM_SLOTS],
+    4 => priority: u16,
+    5 => latched: [u16; LATCHED_COUNT],
+    6 => clock: u16 => 0..CLOCKS_PER_LINE,
+    7 => raster: u16 => 0..263,
+    8 => long_field: bool,
+    9 => pending: u16,
+    10 => dma_end: bool,
+    11 => sound_flags: u8,
+    12 => subcode: u8,
+    13 => scsi_data: u8,
+    14 => scsi_lines: u8,
+    15 => requests: [Option<Request>; 4],
+    16 => results: [Option<u16>; 4],
+    17 => fetch: [Fetch; 4],
+    18 => pixels: [[u32; LINE_PIXELS]; 4],
 }
 
 impl KingState {
@@ -124,15 +175,26 @@ impl KingState {
         results: [None; 4],
         fetch: [Fetch::EMPTY; 4],
         pixels: [[0; LINE_PIXELS]; 4],
+        pio: Pio::IDLE,
+        dma: Dma::IDLE,
+        sound: Sound::IDLE,
+        rainbow: Rainbow::IDLE,
     };
 
     pub(crate) fn validate(&self) -> Result<(), StateError> {
         if self.regs.iter().enumerate().any(|(index, &value)| {
-            value & !crate::king::register_mask(index) != 0 && (index, value) != (0x0a, 0x3_ffff)
+            let mask = if index == 0x0a { 0x3_ffff } else { crate::king::register_mask(index) };
+            value & !mask != 0
         }) || self.program.iter().any(|&slot| slot > 0x1ff)
             || self.priority > 0x1fff
             || self.pending & !0x7c00 != 0
             || self.sound_flags > 15
+            || !self.dma.valid()
+            || !self.sound.valid()
+            || !self.rainbow.valid()
+            || self.dma.waiting() && !self.kram_continuation(crate::KramClient::Scsi, true)
+            || self.sound.requested() && !self.kram_continuation(crate::KramClient::SoundBox, false)
+            || self.rainbow.requested() && !self.kram_continuation(crate::KramClient::Rainbow, false)
             || self.requests.iter().zip(self.results).any(|(request, result)| {
                 request.is_some() && result.is_some()
             })
@@ -147,25 +209,8 @@ impl KingState {
         }
         Ok(())
     }
+    fn kram_continuation(&self, client: crate::KramClient, write: bool) -> bool {
+        self.results[client as usize].is_some()
+            || self.requests[client as usize].is_some_and(|request| request.data.is_some() == write)
+    }
 }
-
-pod_struct!(KingState {
-    1 => index: u8 => 0..128,
-    2 => regs: [u32; REGISTER_COUNT],
-    3 => program: [u16; BG_PROGRAM_SLOTS],
-    4 => priority: u16,
-    5 => latched: [u16; LATCHED_COUNT],
-    6 => clock: u16 => 0..CLOCKS_PER_LINE,
-    7 => raster: u16 => 0..263,
-    8 => long_field: bool,
-    9 => pending: u16,
-    10 => dma_end: bool,
-    11 => sound_flags: u8,
-    12 => subcode: u8,
-    13 => scsi_data: u8,
-    14 => scsi_lines: u8,
-    15 => requests: [Option<Request>; 4],
-    16 => results: [Option<u16>; 4],
-    17 => fetch: [Fetch; 4],
-    18 => pixels: [[u32; LINE_PIXELS]; 4],
-});

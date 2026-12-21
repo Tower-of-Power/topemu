@@ -810,4 +810,4 @@ mod state;
 pub use bus::{Bus, Kind, Request, Width};
 pub use cpu::{Commit, Cpu, Issue, Tick, Transfer};
 pub use decode::{Decoded, Op, decode};
-pub use state::{State, Variant};
+pub use state::{Continuation, State, Variant};

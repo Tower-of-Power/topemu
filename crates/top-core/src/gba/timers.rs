@@ -111,3 +111,214 @@
 //! 4. Same revision, `src/nba/src/hw/irq/irq.cc:102–159`.
 //! 5. [mGBA suite](https://github.com/mgba-emu/suite)
 //!    `e6942030d25ffe3ba76c72b73a86da073ec857cc`, `src/timer-irq.c:14–29,39–103`.
+
+use top_bus::Size;
+use top_state::Pod;
+
+use super::{board::merge_bytes, ports::TimerId};
+
+const DIVIDER: [u64; 4] = [1, 64, 256, 1024];
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Timer {
+    #[id(1)]
+    count: u16,
+    #[id(2)]
+    reload: u16,
+    #[id(3)]
+    control: u8,
+    #[id(4)]
+    increment: Option<u64>,
+    #[id(5)]
+    pending: Option<Write>,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+struct Write {
+    #[id(1)]
+    at: u64,
+    #[id(2)]
+    reload: u16,
+    #[id(3)]
+    control: Option<u8>,
+}
+
+impl Timer {
+    fn period(self) -> u64 {
+        DIVIDER[usize::from(self.control & 3)]
+    }
+
+    fn overflow(self) -> Option<u64> {
+        self.increment
+            .map(|first| first + u64::from(u16::MAX - self.count) * self.period())
+    }
+
+    fn sample(self, at: u64) -> u16 {
+        let ticks = self
+            .increment
+            .filter(|&first| first <= at)
+            .map_or(0, |first| (at - first) / self.period() + 1);
+        self.count.wrapping_add(ticks as u16)
+    }
+
+    fn cascade(self) -> bool {
+        self.control & 0x84 == 0x84
+    }
+
+    fn set_control(&mut self, at: u64, control: u8) {
+        let enabled = self.control & 0x80 != 0;
+        let old_count = self.sample(at);
+        self.count = old_count;
+        self.control = control;
+        self.increment = None;
+        if control & 0x80 == 0 {
+            return;
+        }
+        if self.cascade() {
+            if !enabled {
+                self.count = self.reload;
+            }
+            return;
+        }
+        let period = self.period();
+        let phase = at % period;
+        let mut first = at + period - phase;
+        if !enabled && !(old_count == u16::MAX && phase == 0) {
+            self.count = self.reload;
+            first += 1;
+        }
+        self.increment = Some(first);
+    }
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct Timers {
+    #[id(1)]
+    channels: [Timer; 4],
+}
+
+impl Timers {
+    pub(super) fn step(&mut self, at: u64, mut overflow: impl FnMut(TimerId, u16)) {
+        let mut cascade = false;
+        for (index, (id, timer)) in [
+            TimerId::Timer0,
+            TimerId::Timer1,
+            TimerId::Timer2,
+            TimerId::Timer3,
+        ]
+        .into_iter()
+        .zip(&mut self.channels)
+        .enumerate()
+        {
+            let clocked = cascade && timer.cascade();
+            cascade = timer.overflow() == Some(at) || clocked && timer.count == u16::MAX;
+            if cascade {
+                timer.count = timer.reload;
+                if timer.increment.is_some() {
+                    timer.increment = Some(at + timer.period());
+                }
+                overflow(
+                    id,
+                    if timer.control & 0x40 != 0 {
+                        1 << (3 + index)
+                    } else {
+                        0
+                    },
+                );
+            } else if clocked {
+                timer.count += 1;
+            }
+        }
+        for timer in &mut self.channels {
+            if let Some(write) = timer.pending.filter(|write| write.at == at) {
+                timer.pending = None;
+                timer.reload = write.reload;
+                if let Some(control) = write.control {
+                    timer.set_control(at, control);
+                }
+            }
+        }
+    }
+
+    pub(super) fn read(&self, at: u64, offset: u16) -> u8 {
+        let timer = self.channels[usize::from((offset - 0x100) / 4)];
+        let value = u32::from(timer.sample(at)) | (u32::from(timer.control) << 16);
+        value.to_le_bytes()[usize::from(offset & 3)]
+    }
+
+    pub(super) fn write(&mut self, at: u64, offset: u16, size: Size, value: u32) {
+        let index = usize::from((offset - 0x100) / 4);
+        let timer = &mut self.channels[index];
+        let pending = timer.pending;
+        let old = u32::from(pending.map_or(timer.reload, |w| w.reload))
+            | (u32::from(pending.and_then(|w| w.control).unwrap_or(timer.control)) << 16);
+        let next = merge_bytes(old, offset & 3, size, value);
+        timer.pending = Some(Write {
+            at: at + 1,
+            reload: next as u16,
+            control: if offset & 3 < 3 && (offset & 3) + size as u16 > 2 {
+                Some((next >> 16) as u8 & if index == 0 { 0xc3 } else { 0xc7 })
+            } else {
+                pending.and_then(|w| w.control)
+            },
+        });
+    }
+
+    pub(super) fn valid(&self, next: u64) -> bool {
+        self.channels.iter().enumerate().all(|(index, timer)| {
+            let mask = if index == 0 { 0xc3 } else { 0xc7 };
+            timer.control & !mask == 0
+                && timer.increment.is_some() == (timer.control & 0x84 == 0x80)
+                && timer.increment.is_none_or(|t| t <= next + 1025)
+                && timer.overflow().is_none_or(|t| t >= next)
+                && timer.pending.is_none_or(|w| {
+                    w.at == next && w.control.is_none_or(|control| control & !mask == 0)
+                })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Size, TimerId, Timers};
+
+    #[test]
+    fn cascade_precedes_reload_and_prescaler_is_board_aligned() {
+        let mut timers = Timers::default();
+        timers.write(0, 0x104, Size::Long, 0x00c4_ffff);
+        timers.step(1, |_, _| unreachable!());
+        timers.write(1, 0x108, Size::Long, 0x00c4_fffe);
+        timers.step(2, |_, _| unreachable!());
+        timers.write(2, 0x100, Size::Long, 0x0080_ffff);
+        for cycle in 3..=4 {
+            timers.step(cycle, |_, _| unreachable!());
+        }
+
+        let mut events = alloc::vec::Vec::new();
+        timers.step(5, |id, irq| events.push((id, irq)));
+        assert_eq!(events, [(TimerId::Timer0, 0), (TimerId::Timer1, 0x10)]);
+        assert_eq!(timers.read(5, 0x108), 0xff);
+        timers.write(5, 0x108, Size::Word, 0x1234);
+
+        events.clear();
+        timers.step(6, |id, irq| events.push((id, irq)));
+        assert_eq!(
+            events,
+            [
+                (TimerId::Timer0, 0),
+                (TimerId::Timer1, 0x10),
+                (TimerId::Timer2, 0x20)
+            ]
+        );
+        // The reload 1234 becomes visible only after the wrap reloaded FFFE.
+        assert_eq!(timers.read(6, 0x108), 0xfe);
+
+        let mut timers = Timers::default();
+        timers.write(9, 0x100, Size::Long, 0x0081_fffe);
+        timers.step(10, |_, _| unreachable!());
+        assert_eq!(timers.read(64, 0x100), 0xfe);
+        assert_eq!(timers.read(65, 0x100), 0xff);
+        timers.step(129, |id, irq| assert_eq!((id, irq), (TimerId::Timer0, 0)));
+        assert_eq!(timers.read(129, 0x100), 0xfe);
+    }
+}
