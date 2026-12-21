@@ -152,11 +152,12 @@
 //!     Inferred, medium.
 //! 16. **Evaluation point.** The level is evaluated at the exact MARIA clock
 //!     of the CPU's data sample for each INPT4/5 read. A TIA access runs on the
-//!     slow CPU cycle (§7); where in that cycle the sample falls is owned by
-//!     the bus specification (`board.rs`, issue #577). Gun games poll INPT4/5 in
-//!     tight loops during the active line and derive the horizontal position
-//!     from which iteration first reads 0, so a per-line or per-frame value
-//!     is wrong. Issue #588 addendum; high as a requirement.
+//!     slow CPU cycle (§7). In 7800 mode sample on its final MARIA dot,
+//!     11 master ticks after CPU grant (S-A78-SALLY in `top-6502`, #569).
+//!     Gun games poll INPT4/5 in tight loops on the active line and derive
+//!     horizontal position from which iteration first reads 0. That requires
+//!     a per-access sample (issue #588 addendum, high as a requirement).
+//!     The hardware sample aperture is U-1801.
 //! 17. **Latch.** With VBLANK D6 = 1, a lit interval captures INPT4/5 low even
 //!     if no read falls inside it; D6 = 0 returns the port to the live
 //!     sensor (`top-tia` §9). The core must therefore publish every pin-6
