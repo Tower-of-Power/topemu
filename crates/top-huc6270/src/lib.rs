@@ -1,10 +1,10 @@
-//! Hudson HuC6270 and HuC6270A Video Display Controller (VDC).
+//! Hudson `HuC6270` and `HuC6270A` Video Display Controller (VDC).
 //!
 //! # Used in
 //!
 //! One VDC in the PC Engine and TurboGrafx-16 family, including their CD and
-//! LaserActive configurations. SuperGrafx and PC-FX each use two. The PC-FX
-//! uses its own HuC6261 encoder and address routing. \[1]\[2]\[8]
+//! `LaserActive` configurations. `SuperGrafx` and PC-FX each use two. The PC-FX
+//! uses its own `HuC6261` encoder and address routing. \[1]\[2]\[8]
 //!
 //! # Overview
 //!
@@ -186,9 +186,9 @@
 //!    Mesen2 exact edge and nonstandard counts.) \[1] H7-7 \[3]\[4]\[5]
 //!
 //!    At VDW entry close the normal VRAM DMA window. At the first
-//!    VDW→VDE advance queue VBlank. Deliver at the next scheduled HDS IRQ
-//!    point and open the DMA window regardless of the VBlank IRQ enable.
-//!    If no ordinary VBlank was reached, queue it at the start of line
+//!    VDW→VDE advance queue `VBlank`. Deliver at the next scheduled HDS IRQ
+//!    point and open the DMA window regardless of the `VBlank` IRQ enable.
+//!    If no ordinary `VBlank` was reached, queue it at the start of line
 //!    N−2. When that line's HDS event is already past at preparation,
 //!    delivery waits for the next HDS event. The window stays open until
 //!    VDW entry. (Single-source Mesen2.) \[3]
@@ -279,9 +279,9 @@
 //!    0,1,2,3 from CG0. Use its observable behavior for the PCE baseline.
 //!    \[1] H7-8–H7-9, H7-14–H7-18 \[3]\[4]
 //!
-//!    **Outside BG fetch (single-source Mesen2).** In VBlank, burst, or
+//!    **Outside BG fetch (single-source Mesen2).** In `VBlank`, burst, or
 //!    after sprite work, a CPU operation may take an even dot
-//!    (`floor(h/d)` even). In active HBlank, when sprites are enabled,
+//!    (`floor(h/d)` even). In active `HBlank`, when sprites are enabled,
 //!    reserve the first selected-cell-count × sprite-cost dots from the
 //!    end of BG fetch, counting across the line boundary. The reference
 //!    measures elapsed time as h−end for h > end and line period−end+h
@@ -321,7 +321,7 @@
 //!      half if only one cell remains, even if flipped. Queue OR if a
 //!      qualifying cell exceeds that list. Fetch can reduce the number
 //!      drawn further. The manual also describes overflow on insufficient
-//!      HBlank time alone. The reference drops unfetched cells in that
+//!      `HBlank` time alone. The reference drops unfetched cells in that
 //!      case without queuing OR unless the search also exceeded 16.
 //!      \[1] H7-4, H7-19 \[3]\[7]
 //!    * **Pattern address (official and consensus).** The cell number
@@ -374,11 +374,11 @@
 //!    clobbers overlapping copies in transfer order. It may start in an
 //!    already open DMA window after arming. On VDW entry outside burst,
 //!    the reference pauses it and resumes with the preserved half-word
-//!    phase and clock credit at the next VBlank event. The manual says
+//!    phase and clock credit at the next `VBlank` event. The manual says
 //!    an overlong transfer is canceled there without a completion flag.
 //!    \[1] H7-4, H7-11–H7-12 \[3]\[4]\[5]
 //!
-//!    DVSSR high schedules a one-shot at the next VBlank delivery.
+//!    DVSSR high schedules a one-shot at the next `VBlank` delivery.
 //!    A low write changes the address but does not arm. At delivery
 //!    DCR.4 also requests a transfer even without a new DVSSR write.
 //!    Start SATB offset zero, clear the one-shot and copy 256 words from
@@ -389,7 +389,7 @@
 //!    operands. The manual warns against programming these during DMA.
 //!    \[1] H7-11–H7-12 \[3]\[4]
 //!
-//!    The engines share the window opened by VBlank and closed at VDW
+//!    The engines share the window opened by `VBlank` and closed at VDW
 //!    entry, with forced burst permitting progress after arming. Burst
 //!    alone never starts a new SATB transfer. The
 //!    pinned scheduler advances SATB first whenever SATB is running,
@@ -438,7 +438,7 @@
 //! 1. Hudson Soft, [HuC6270 CMOS Video Display Controller Manual],
 //!    §§2.1–2.5, pages H7-2–H7-26.
 //! 2. PC-FX development community, [PC-FX Programming Notes], PC-FX map.
-//! 3. SourMesen, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
+//! 3. `SourMesen`, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
 //!    `Core/PCE/PceVdc.cpp:13–42,71–285,287–510,512–661,663–825,827–979,
 //!    981–1155,1157–1349,1351–1529`,
 //!    `Core/PCE/PceVdc.h:60–138`, `Core/PCE/PceConstants.h:7–44`.
@@ -449,8 +449,8 @@
 //!    651–748,864–1016,1096–1176,1305–1377,1493–1502`.
 //! 6. pce-devel, [HuC6270 development notes], VRAM widths and burst mode
 //!    (see quirk 5 and U-1630).
-//! 7. Charles MacDonald, [TurboGrafx-16 Hardware Notes], §§5.0–5.3.
-//! 8. Hudson Soft, HuC6270 manual §§2.1.1 and 2.5 (16-bit interface),
+//! 7. Charles `MacDonald`, [TurboGrafx-16 Hardware Notes], §§5.0–5.3.
+//! 8. Hudson Soft, `HuC6270` manual §§2.1.1 and 2.5 (16-bit interface),
 //!    PC-FX Programming Notes, and [PC-FX development discussion]
 //!    (VDC VRAM population).
 //!

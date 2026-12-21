@@ -1,15 +1,15 @@
-//! Hudson HuC6260 and HuC6260A Video Color Encoder (VCE).
+//! Hudson `HuC6260` and `HuC6260A` Video Color Encoder (VCE).
 //!
 //! # Used in
 //!
-//! PC Engine, TurboGrafx-16, SuperGrafx and their CD and LaserActive
-//! configurations. PC-FX uses the separate HuC6261. \[1]\[2]\[8]
+//! PC Engine, TurboGrafx-16, `SuperGrafx` and their CD and `LaserActive`
+//! configurations. PC-FX uses the separate `HuC6261`. \[1]\[2]\[8]
 //!
 //! # Overview
 //!
 //! The VCE divides the board master oscillator down to the VDC dot clock,
 //! generates sync, and translates the video bus's 9-bit palette indices to
-//! color. The SuperGrafx routes the selection of its two VDCs through the
+//! color. The `SuperGrafx` routes the selection of its two VDCs through the
 //! VPC before this lookup. At this boundary keep the master-clock extent
 //! of each pixel span and the color code that applied when it was emitted.
 //! Raw GRB333 and colorburst state are sufficient for digital rendering
@@ -56,7 +56,7 @@
 //!
 //! 2. **CPU port contention and mid-line palette effects.** Palette
 //!    changes can split a line at the write time. Independent low and
-//!    high writes can leave a visible intermediate color. MacDonald
+//!    high writes can leave a visible intermediate color. `MacDonald`
 //!    reports snow on active-display data reads and writes. Furrtek's
 //!    die inspection and palette experiment identify a CPU-priority
 //!    mux on the lookup path: the CPU's palette access can displace the
@@ -95,7 +95,7 @@
 //!    that frame, and a 263→262 write before entering line 262 can
 //!    omit it. If line 262 is already in progress, it completes before
 //!    the short-frame wrap. The VDC checks its sync at line N−3 and
-//!    fallback VBlank at N−2 using the current N at each edge.
+//!    fallback `VBlank` at N−2 using the current N at each edge.
 //!    Changing N does not replay a threshold already passed. Geargrafx
 //!    latches D2 at frame wrap, while Mednafen uses D2 to choose the
 //!    interval when the next VSYNC timing period is armed. The nominal
@@ -150,7 +150,7 @@
 //! # References
 //!
 //! 1. Hudson Soft, [HuC6260 CMOS Video Color Encoder Manual], §§2.1–2.5.
-//! 2. SourMesen, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
+//! 2. `SourMesen`, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
 //!    `Core/PCE/PceVce.cpp:10–94`, `Core/PCE/PceMemoryManager.cpp:210–218,268–276`.
 //! 3. Same revision, `Core/PCE/PceConstants.h:7–44`,
 //!    `Core/PCE/PceVdc.cpp:731–797,873–979`,
@@ -158,7 +158,7 @@
 //! 4. drhelius, [Geargrafx] at `9e871983493275a77c56829a33d432d940e18f39`.
 //!    `src/huc6260.h:27–31,225–240`, `src/huc6260.cpp:220–323`,
 //!    `src/huc6260_inline.h:56–243,562–576`.
-//! 5. MagicEngine, [MagicKit PC Engine VCE documentation], color table data.
+//! 5. `MagicEngine`, [MagicKit PC Engine VCE documentation], color table data.
 //! 6. Furrtek, [Dumping the NEC PC Engine YUV table], palette access mux
 //!    and RGB DAC observations.
 //! 7. pce-devel, [HuC6260 development notes], control and composite effects,

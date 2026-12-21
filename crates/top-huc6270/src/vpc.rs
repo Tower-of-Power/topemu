@@ -1,15 +1,15 @@
-//! Hudson HuC6202 Video Priority Controller (VPC).
+//! Hudson `HuC6202` Video Priority Controller (VPC).
 //!
 //! # Used in
 //!
-//! SuperGrafx, between its two HuC6270-family VDCs and its HuC6260 VCE.
+//! `SuperGrafx`, between its two `HuC6270`-family VDCs and its `HuC6260` VCE.
 //! The single-VDC PC Engine maps one VDC directly and has no window or
 //! priority controller. \[1]\[3]\[4]
 //!
 //! # Overview
 //!
 //! The VPC decodes the video bank's CPU register strobes, steers the
-//! HuC6280's dedicated store-immediate video instructions, and selects
+//! `HuC6280`'s dedicated store-immediate video instructions, and selects
 //! one of two indexed pixel inputs at each dot. Each VDC keeps separate
 //! register, VRAM, SATB, fetch and IRQ state. Both VDCs are driven by
 //! common external dot/sync timing even if a VPC window hides a VDC's
@@ -19,7 +19,7 @@
 //! # Register / port map
 //!
 //! The PCE family video aperture is physical $1FE000–$1FE3FF (bank $FF
-//! offsets $0000–$03FF). SuperGrafx repeats the following layout every
+//! offsets $0000–$03FF). `SuperGrafx` repeats the following layout every
 //! $20 bytes. On a single-VDC board its four byte lanes repeat every
 //! four bytes across the aperture. Ordinary CPU reads and writes use
 //! this address decode regardless of the ST destination bit.
@@ -44,7 +44,7 @@
 //!
 //! 1. **CPU routing and wait (consensus register decode, single-source
 //!    Mesen2 cycle placement).** ST0 drives VDC offset 0 (index), ST1
-//!    offset 2 (data low), and ST2 offset 3 (data high). In SuperGrafx
+//!    offset 2 (data low), and ST2 offset 3 (data high). In `SuperGrafx`
 //!    the target at the execution of each instruction is D0 of $0E,
 //!    which is write-only and affects neither ordinary memory-mapped
 //!    I/O nor the other VDC's index latch. On the base PCE all ST
@@ -115,7 +115,7 @@
 //!
 //! # References
 //!
-//! 1. SourMesen, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
+//! 1. `SourMesen`, [Mesen2] at `20ba206cef5ba207c21203176d02cb9f43dda9fb`.
 //!    `Core/PCE/PceVpc.cpp:39–166,194–302,351–390`,
 //!    `Core/PCE/PceVdc.cpp:882–970,1105–1134`.
 //! 2. Same revision, `Core/PCE/PceMemoryManager.cpp:210–218,246–255,268–315`,
