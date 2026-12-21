@@ -83,10 +83,10 @@
 //! 134          R/W   REGCTL1: CLIPX [10:0], CLIPY [26:16] in address
 //!                    map. Behaviour manual describes 10-bit compares.
 //! 138/13C      R/W   REGCTL2/3: separate framebuffer read/write bases
-//! 140/144      R/W   Position integer/fraction halves, X high, Y low
-//! 148/14C      R/W   Vertical-delta integer/fraction halves, X high, Y low
-//! 150/154      R/W   Horizontal-delta integer/fraction slices, X and Y
-//! 158/15C      R/W   Horizontal second-delta slices
+//! 140/144      R/W   XYPOS (Q16.16): [X_hi16 | Y_hi16] / [X_lo16 | Y_lo16]
+//! 148/14C      R/W   LINEDXY (Q16.16): [VDX_hi16 | VDY_hi16] / [VDX_lo16 | VDY_lo16]
+//! 150/154      R/W   DXY (Q12.20): [HDX_hi16 | HDY_hi16] / [HDX_lo16 | HDY_lo16]
+//! 158/15C      R/W   DDXY (Q12.20): [HDDX_hi16 | HDDY_hi16] / [HDDX_lo16 | HDDY_lo16]
 //! 180..1FC    R/W*   PIP/PLUT, read one 16-bit pen per word address,
 //!                    write pairs at 180..1BC
 //! 218/21C      W     Fence words 0 and 1
@@ -166,29 +166,46 @@
 //! 0         2D: final divide 0 /1 or 1 /2
 //! ```
 //!
-//! Matrix stack on Green. The 16 shared coefficients are ordered by output
-//! row. Each of the two vector banks occupies four words in each subsequent
-//! group. The meanings of those words depend on the operation. \[2]\[3]
+//! Matrix stack on Green. The 16 shared coefficients at `0x0600..=0x063C` are
+//! unbanked and ordered by output row (`OUT[r] = sum_c M[r][c] * V[c]`). The
+//! remaining 24 words form two physical 12-word banks (`phys[0]` and `phys[1]`)
+//! dynamically mapped by `BANK` (`0x07F0`/`0x07F4` bit 4; `0` after cold reset
+//! or `MathInit`, immediately remapping `B0`/`B1` when set or cleared): CPU-side
+//! `B0` (`0x0640..0x064C`, `0x0660..0x066C`, `0x0680..0x068C`) always addresses
+//! `phys[BANK]`, while math-side `B1` (`0x0650..0x065C`, `0x0670..0x067C`,
+//! `0x0690..0x069C`) always addresses `phys[BANK ^ 1]`. Every write to `0x07FC`
+//! flips `BANK` (`BANK ^= 1`); implemented math ops (`1..5`, `8`, `9`, `C`) then
+//! execute on the newly swapped-in math bank `B1`, while `0` (`SWAP`), `D`
+//! (unimplemented on stock silicon), and reserved nibbles `6/7/A/B/E/F` launch
+//! no math (see note 11). \[2]\[3]\[18]
 //!
 //! ```text
-//! Offset(s)                  Meaning
-//! 600 + 0x10*r + 4*c         Signed Q16.16 coefficient (r,c in 0..3)
-//! 640/650 + 4*i              Bank input component i (X/Y/Z/W)
-//! 660/670 + 4*i              Bank output or CEL delta component i
-//! 680/690 + 4*i              Extended outputs or operation auxiliaries
-//! 680:684 / 690:694          High:low N for N/Z, or conversion operand
-//! 688/698                    N/Z or reciprocal auxiliary
-//! 68C/69C                    Fourth extended output or reciprocal auxiliary
+//! Offset(s) (B0 / B1)        MAC (ops 1..5)        CCoB-in (ops 8/9)     CCoB-out (ops 8/9)
+//! 600 + 0x10*r + 4*c         Signed Q16.16 matrix coefficient (r,c in 0..3), unbanked
+//! 640 / 650 (+0x00)          X (also op C divisor) WIDTH (Q16.16)        1/HW (Q16.16)
+//! 644 / 654 (+0x04)          Y                     HEIGHT (Q16.16)       (unchanged)
+//! 648 / 658 (+0x08)          Z                     X01                   HDX
+//! 64C / 65C (+0x0C)          W                     Y01                   HDY
+//! 660 / 670 (+0x20)          OUTX (Q16.16)         X03                   VDX
+//! 664 / 674 (+0x24)          OUTY (Q16.16)         Y03                   VDY
+//! 668 / 678 (+0x28)          OUTZ (Q16.16)         X0123                 DDX
+//! 66C / 67C (+0x2C)          OUTW (Q16.16)         Y0123                 DDY
+//! 680 / 690 (+0x40)          OUTX* / N(MSB)        N(MSB) (op 8)         N(MSB) (unchanged)
+//! 684 / 694 (+0x44)          OUTY* / N(LSB)        N(LSB) (op 8)         N(LSB) (unchanged)
+//! 688 / 698 (+0x48)          OUTZ* / N/Z (op 3/C)  1/W (op 9 in)         1/W (op 8 out)
+//! 68C / 69C (+0x4C)          OUTW*                 1/H (op 9 in)         1/H (op 8 out)
 //! 7F0/7F4 control            [1:0] accumulator delay (01 on Green),
-//!                            \[2] early-busy selection, \[3] math ownership,
-//!                            \[4] bank, \[5] signed divide, \[6] BIGNUM enable
-//! 7F8 status                 \[0] selected busy, \[1] actual busy,
-//!                            \[2] overflow, \[3] divide by zero, [7:4] op
-//! 7FC write value            0 swap, 1 4x4 MAC, 2 3x3 MAC, 3 3x3 with N/Z,
+//!                            [2] early-busy selection, [3] math ownership,
+//!                            [4] bank (R/W, immediate B0/B1 remap, 0 at reset),
+//!                            [5] signed divide (ops 3/8/C), [6] BIGNUM enable
+//! 7F8 status                 [0] selected busy, [1] actual busy,
+//!                            [2] overflow, [3] divide by zero, [7:4] op
+//! 7FC write value            Every write toggles BANK ^= 1: 0 swap only,
+//!                            1 4x4 MAC, 2 3x3 MAC, 3 3x3 with N/Z,
 //!                            4 4x1 MAC, 5 four 1x1 products, 8 CCB conversion,
-//!                            9 pre-divided CCB conversion, C short divide,
-//!                            D long divide (absent on stock silicon),
-//!                            6/7/A/B/E/F reserved
+//!                            9 pre-divided CCB conversion, C short divide;
+//!                            D (long divide, absent on stock silicon) and
+//!                            reserved 6/7/A/B/E/F toggle BANK and launch no math
 //! ```
 //!
 //! DMA group = four words at base + 0, +4, +8, +C. By default these are
@@ -358,8 +375,29 @@
 //!    SPRSTRT/NEXTCCB and LAST/SKIP for list head and termination.
 //!    They identify no separate HEAD or MARKER flag. Opera also stops
 //!    on a zero next pointer and can load optional state on skipped
-//!    entries. Malformed lists and exact skip-side effects are U-1028.
-//!    \[2]\[3]\[4]\[7]\[13]
+//!    entries. **End-of-CEL Regis shape register write-back (settled Stage 2
+//!    contract):** after processing a non-skipped CEL of `SPRHI` source rows
+//!    (`VCNT + 1`, doubled for `LRFORM`), the Regis shape registers retain the
+//!    stepped end-of-CEL position and horizontal deltas:
+//!    - `XYPOSH`/`XYPOSL` (`0x0140`/`0x0144`) hold
+//!      `(XPOS + SPRHI * VDX, YPOS + SPRHI * VDY)` so a subsequent chained CCB
+//!      with `YOXY = 0` starts seamlessly at the preceding CEL's bottom-left
+//!      edge (`official` \[2] §3.6.2.1 p. 47, §3.6.4.1 p. 51, \[4] `5gpgc.html`;
+//!      `single-source (Opera)` \[7]
+//!      `opera_madam.c:1156–1186,2087–2090,2324,2408–2426,2536–2537,2588,2832–2833,2868`).
+//!    - `DXYH`/`DXYL` (`0x0150`/`0x0154`) hold
+//!      `(HDX + SPRHI * HDDX, HDY + SPRHI * HDDY)` so a subsequent chained CCB
+//!      with `LDSIZE = 0` inherits the perspective-evolved horizontal deltas
+//!      (hardware/SDK `LDSIZE = 0` inheritance contract: `official` \[2]
+//!      §3.6.2.1 p. 47, §3.6.4.1 p. 51, \[4] `5gpgc.html`; Opera updates local
+//!      `HDX`/`HDY` during rendering without storing back to `DXYH`/`DXYL`).
+//!    - `LINEDXYH`/`LINEDXYL` (`0x0148`/`0x014C`, `VDX`/`VDY`) and
+//!      `DDXYH`/`DDXYL` (`0x0158`/`0x015C`, `HDDX`/`HDDY`) remain unchanged.
+//!    When `SKIP = 1`, `XYPOS` and `DXY` are not stepped. All four Regis shape
+//!    register pairs (`0x0140..=0x015C`) pack `[X_hi16 | Y_hi16]` in the even
+//!    word and `[X_lo16 | Y_lo16]` in the odd word (`official` \[3] p. 13).
+//!    Malformed lists, mid-CEL abort write-back, and exact skip side effects
+//!    remain U-1028. \[2]\[3]\[4]\[7]\[13]
 //!
 //! 5. **Rows and packets (official unless noted).** For unpacked rows
 //!    consume PRE1 width + 1 samples, with the first SKIPX samples
@@ -427,13 +465,25 @@
 //!    blend. Selecting and scaling just the framebuffer produces a
 //!    shadow without a separate blend mode. \[2]\[4]\[7]
 //!
-//! 8. **Corner metadata and black (official).** BGND admits decoded
-//!    RGB zero to PIXC. Run-coded transparency bypasses the math
+//! 8. **Corner metadata and black (official).** BGND admits
+//!    decoded RGB zero to PIXC. Run-coded transparency bypasses the math
 //!    regardless of BGND. With NOBLK clear, black at the output is
 //!    promoted via red bit 0 (RGB555 0x0400) so the video background
-//!    test will leave it visible. CCOBCTL0 and PRE1 govern blue-LSB
-//!    substitution and the two output subposition bits. The V/H pair
-//!    normally comes from the origin or decoded pixel positions.
+//!    test will leave it visible; per official \[2] §3.6.2 p. 46, the blue
+//!    LSB participates in the output black test only when `CCOBCTL0.B0POS == 2`
+//!    (PPMP math output). CCOBCTL0 and PRE1 govern blue-LSB substitution and
+//!    the two output subposition bits: for **unpacked (`PACKED = 0`) CELs**
+//!    (both coded and uncoded), `PRE1.TLLSB` (`[13:12]`) replaces
+//!    `CCOBCTL0.IPNLSB` (`[21:20]`) as the source blue-LSB selector, whereas
+//!    `PACKED = 1` uses `CCOBCTL0.IPNLSB` (`official` \[2] §3.6.3.1 p. 48,
+//!    `single-source (Opera)` \[7] `opera_madam.c:1640–1648`). Decoded RGB
+//!    zero transparency (`BGND = 0`) is tested **before** blue-LSB
+//!    substitution so forcing blue LSB to 0 does not turn RGB555 `0x0001`
+//!    transparent (`single-source (Opera)` \[7] `opera_madam.c:1640–1648`).
+//!    The V/H pair normally comes from bit 15 of the CEL's Q16.16 `XPOS`/
+//!    `YPOS` origin (`PLUTPOS = 0`, `official` \[2] §3.7.8.1 p. 63, \[4]
+//!    `3gpge.html`; Opera erroneously reads bit 0 at `opera_madam.c:1296`)
+//!    or from the decoded pixel/PLUT (`PLUTPOS = 1`).
 //!    SWAPHV exchanges the pair unless unpacked and NOSWAP is set.
 //!    When framebuffer data is selected, CFBDSUB can select its V/H
 //!    instead. Opera disables CFBDSUB and performs its black test
@@ -442,52 +492,102 @@
 //!    \[2]\[4]\[7]
 //!
 //! 9. **Projection and ordering (official geometry, single-source edge
-//!    fallback).** Treat X/Y and the vertical step as signed Q16.16.
-//!    The horizontal step and change to that step per source row are
+//!    fallback).** Treat X/Y and the vertical step as signed
+//!    Q16.16. The horizontal step and change to that step per source row are
 //!    signed Q12.20. For source row j, the origin is O+j*V and the
 //!    horizontal step is D+j*DD. The four corners of source sample
 //!    (i,j) are its position and its right neighbour on row j and on
-//!    row j+1. Keep the 20 fraction bits through edge accumulation
-//!    pending the internal width probe. Opera discards four low slope
-//!    bits before stepping. CLIPX/CLIPY form an inclusive zero-based
-//!    clipping window (referred to in this spec as the clip window, with no separately
-//!    documented port). ACSC and ALSC require ASCALL. A corner outside
-//!    a bound and the relevant slopes all pointing farther away can
-//!    terminate a CEL at row start or skip the rest of a source row.
-//!    TWD applies to the first renderable region of the CEL. ACW/ACCW
-//!    gate region winding. The vendor warns of a hang with super-clipping
-//!    on LRFORM. MARIA projects one point instead of filling
-//!    the region. The documented scan converter fills horizontal runs
-//!    from the left edge through the pixel before the right edge, with
-//!    the clip maximum writable and equal endpoints producing no run.
+//!    row j+1 (matching Portfolio `MapCel` / `FastMapCel` corner deltas
+//!    `HD = (P1 - P0) / W`, `VD = (P3 - P0) / H`,
+//!    `HDD = (P2 - P3 - P1 + P0) / (W * H)`, `official (vendor source)` \[18]
+//!    `intgraf.c:903–922`, `fastmapcel.s:126–297`). Keep the 20 fraction
+//!    bits through edge accumulation pending the internal width probe. Opera
+//!    discards four low slope bits before stepping (`opera_madam.c:1298–1323`).
+//!    CLIPX/CLIPY (`REGCTL1` `[10:0]` / `[26:16]`, `official` \[3] p. 13,
+//!    \[18] `madam.h:347–350`) form an inclusive zero-based clipping window
+//!    (referred to in this spec as the clip window, with no separately
+//!    documented port). ACSC and ALSC require `CCOBCTL0.ASCALL = 1`. A
+//!    corner outside a bound and the relevant slopes all pointing farther
+//!    away can terminate a CEL at row start (`ACSC`) or skip the rest of a
+//!    source row (`ALSC`). In screen space (`+X` right, `+Y` down), a
+//!    sample's signed cross product `(HD x VD) > 0` — equivalently
+//!    `((C - A) x (D - B)) > 0` — is clockwise (`ACW`), and `< 0` is
+//!    counter-clockwise (`ACCW`); when `HDDX`/`HDDY` twists a quad so
+//!    winding flips across rows or within a bow-tie, `ACW`/`ACCW` gates each
+//!    pixel/lobe individually (`official` \[4] `3gpge.html`, `single-source
+//!    (Opera)` \[7] `opera_madam.c:2892–2931,3608–3658`, where Opera
+//!    classifies zero-area samples as `ACCW`). `TWD` applies only to the
+//!    first renderable region that actually enters the line filler (not
+//!    transparent, zero-area, or off-screen samples; `official` \[2] §3.8.2
+//!    p. 66, §3.9.1.3 p. 68, \[4] `5gpgc.html`). The vendor warns of a
+//!    silicon hang with super-clipping on LRFORM (`official` \[2] §3.8.2.1
+//!    p. 67) and Portfolio SDK notes `ACSC` is disabled on retail titles
+//!    (\[4] `3gpge.html`). MARIA disables regional fill so each sample
+//!    projects one speed-fill point; Opera still drops a CEL when both `ACW`
+//!    and `ACCW` are clear regardless of `MARIA` (`opera_madam.c:2934,3647–3658`).
+//!    The documented scan converter fills horizontal runs from the left edge
+//!    through the pixel before the right edge (`[X(l), X(r))`), with the
+//!    clip maximum writable and equal endpoints producing no run (`official`
+//!    \[2] §3.8.2 p. 67; Opera draws inclusive `xpoints[1] + 1` after
+//!    truncating corners to integer coordinates at `opera_madam.c:3390–3585`).
 //!    Opera clips with ten-bit bounds, MAME loads sixteen for each axis.
 //!    Dual corner engines can feed the writer in pairs. A later write
 //!    to a covered address is a new write and a framebuffer-dependent
 //!    mode can observe the preceding write. Preserve Opera's source
 //!    traversal for unmeasured overlaps. Slope truncation, coincident
 //!    vertices, shared-edge ties, double draw and engine issue order
-//!    are U-1032. \[2]\[3]\[7]\[13]
+//!    are U-1032. \[2]\[3]\[4]\[7]\[13]\[18]
 //!
-//! 10. **CEL time and visibility (official budgets, unknown exact
-//!     schedule).** The hardware reference gives 44 ticks as normal
-//!     CCB setup in its performance example, with 2 ticks of alignment
-//!     penalty in that example. The mandatory six words, variable
-//!     optional burst (up to seven words), one/two preamble words and
-//!     optional PLUT burst are distinct reads. A same-page RAM word
-//!     is 2 ticks and a new-page MADAM read/write is 5/7 respectively.
-//!     The documented ideal paired write throughput is one 16-bit
-//!     pixel per tick. Source starvation, short paired writes,
-//!     framebuffer read/modify/write, clipping and grants reduce it.
-//!     Explicit transparent packets can bypass work, while a decoded
-//!     transparent pixel can spend up to two pipeline ticks. A CEL
+//! 10. **CEL time, control/pause status, and no-IRQ contract (official
+//!     budgets and control FSM, settled Stage 2 contract).** The
+//!     hardware reference gives 44 ticks as normal CCB setup in its
+//!     performance example, with 2 ticks of alignment penalty in that
+//!     example. The mandatory six words, variable optional burst (up to
+//!     seven words), one/two preamble words and optional PLUT burst are
+//!     distinct reads. A same-page RAM word is 2 ticks and a new-page MADAM
+//!     read/write is 5/7 respectively. The documented ideal paired write
+//!     throughput is one 16-bit pixel per tick. Source starvation, short
+//!     paired writes, framebuffer read/modify/write, clipping and grants
+//!     reduce it. Explicit transparent packets can bypass work, while a
+//!     decoded transparent pixel can spend up to two pipeline ticks. A CEL
 //!     completes after its trailing pixels and FIFO writes drain.
-//!     SPRPAUS takes effect at a CEL boundary, SPRCNTU resumes retained
-//!     work and SPRSTOP kills pending processing. The design describes
-//!     SPRSTRT while already on as ignored, subject to the end-of-list
-//!     race. Opera allows a new start to replace its pending busy
-//!     period. It draws a list
-//!     at its next CPU instruction boundary, then reports busy using
-//!     44 ticks per CCB and a 9 Mpixel/s estimate based on work.
+//!
+//!     **Control commands, `STATBITS` (`0x0028`) pause state, and NO CLIO
+//!     IRQ (settled Stage 2 contract):**
+//!     - **Green MADAM raises NO CLIO interrupt on CEL list completion or
+//!       pause (`official` \[2] §3.6.4 p. 50, §3.11.1 pp. 70–71, \[3] p. 24;
+//!       `official (vendor source)` \[18] `clio.h:346–362`, `intgraf.c:854–896`;
+//!       `consensus` \[7]\[8]).** CLIO `INT0` bit 9 (`0x0000_0200`) is
+//!       `TIMINT3` (Timer 3 underflow); CEL completion/pause MUST NOT assert
+//!       `INT0` bit 9 or any other CLIO interrupt bit. (A dedicated corner-
+//!       engine interrupt appeared only as an optional Anvil `AnvilFeature`
+//!       bit 7, \[18] `madam.h:291`.) Software observes completion and pause
+//!       strictly by polling `STATBITS` (`0x0028`).
+//!     - **Pause keeps `SPRON` (bit 4) set (`official` \[2] §3.6.4 p. 50,
+//!       \[3] p. 12 `STATBITS[6]` `SPREND`; `official (vendor source)` \[18]
+//!       `intgraf.c:866–894`; `single-source (Opera)` \[7]
+//!       `opera_madam.c:891–894`).** When the CEL engine pauses at a CCB
+//!       boundary — whether due to `SPRPAUS` or a CLIO `nFIQ` interrupting
+//!       an active list — MADAM MUST leave `SPRON` (bit 4) SET alongside
+//!       `SPRPAU` (bit 5); setting `SPREND` (bit 6, "CEL engine at end of
+//!       CEL", \[3] p. 12) alongside `SPRON | SPRPAU` at the pause boundary
+//!       is the chosen Stage 2 pause contract, clearing `SPRPRQ` (bit 7)
+//!       only when `SPRPAUS` triggered the pause (not on an external
+//!       interrupt pause). Portfolio's `SWIDrawCels` polls
+//!       `while (*STATBits & SPRON)` and issues `*SPRCNTU = 0` inside that
+//!       loop whenever `SPRPAU` is set (`intgraf.c:866–894`); clearing `SPRON`
+//!       on pause causes `SWIDrawCels` to exit prematurely mid-list!
+//!     - **`SPRSTRT` / `SPRPAUS` / `SPRCNTU` / `SPRSTOP`:** `SPRSTRT` is
+//!       ignored while `SPRON = 1` (subject to the end-of-list race; Opera
+//!       allows a new start to replace its pending busy period). `SPRPAUS`
+//!       sets `SPRPRQ` (bit 7) even while `SPRON = 0`, and `SPRSTOP` clears
+//!       `SPRON`/`SPRPAU` and discards pointers while preserving `SPRPRQ`
+//!       (`official` \[2] §3.6.4 p. 50). `SPRCNTU` clears `SPRPAU`/`SPREND`
+//!       and resumes from `NEXTCCB` when `SPRON && SPRPAU` (or clears `SPRON`
+//!       if no CELs remain).
+//!
+//!     Opera draws a list at its next CPU instruction boundary, then reports
+//!     busy using 44 ticks per CCB and a 9 Mpixel/s estimate based on work.
 //!     D1 gives precedence to the vendor model here. CPU and DMA may
 //!     observe a write at its RAM commit. CLIO samples via the scheduled
 //!     SAM transfer and pixel shift. A batch is equivalent only if it
@@ -495,38 +595,202 @@
 //!     observation, read of source/CCB/PLUT/target, serial transfer,
 //!     pause/stop, interrupt, and save cut. Preserve FIFO state and
 //!     outstanding operations across cuts. Exact setup, overlap and
-//!     commit edges are U-1033/U-1034. \[1]\[2]\[7]\[14]
+//!     commit edges are U-1033/U-1034. \[1]\[2]\[3]\[7]\[8]\[14]\[18]
 //!
-//! 11. **Matrix operations (official formats, Opera baseline where
-//!     documented below).** The multiplier uses signed 32x32 products
-//!     and a 64-bit accumulator. A normal row product is the sum of
-//!     its coefficient times each vector component. 3x3 reports
-//!     Q16.16. The documentation describes Q32.32 full results for
-//!     4x4, 4x1 and the four independent 1x1 products. The emulator
-//!     common path exports Q16.16 for 4x4 by discarding 16 fraction
-//!     bits. Operation 3 scales transformed X and Y by N/Z and
-//!     preserves transformed Z. Opera truncates the row products to
-//!     Q16.16 before dividing and uses its unscaled N operand when
-//!     Z is zero. MAME uses a full-width Z and zero factor at Z=0.
-//!     Affine translate is representable with a 4x4 homogeneous
-//!     multiply and input W=1, or a software add after 3x3. No
-//!     independent 3x3-plus-translation opcode is assigned by the
-//!     vendor map. Operations 8 and 9 convert corner differences
-//!     into CCB step values using dimensions or reciprocals. The
-//!     geometry is top-edge delta divided by width, left-edge delta
-//!     divided by height, and bottom-minus-top edge delta divided by
-//!     width times height for the horizontal second delta. Short
-//!     divide is Q16.16 / Q16.16 yielding Q16.16 without remainder.
-//!     The banked interface permits overlapping CPU access and math.
-//!     The documented completion mechanism is status polling, with
-//!     no dedicated matrix completion source in the interrupt list.
-//!     Opera/MAME compute synchronously and model a result handoff on
-//!     the next trigger or swap. Their math differs on bank detail
-//!     and precision above. The period description proposes positive
-//!     and negative BIGNUM limits of `0x7FFF_FFFF` and `0x8000_0001`.
-//!     Exact flags, effective overflow clamps,
-//!     discarded bits, operand/result slots for less common operations
-//!     and latencies are U-1035/U-1036. \[2]\[3]\[7]\[8]
+//! 11. **Matrix operations (official formats and settled Stage 2 contract,
+//!     U-1035 / U-1036).** The multiplier uses signed 32×32 products and a
+//!     64-bit accumulator. The 16 shared matrix coefficients at
+//!     `0x0600 + 0x10*r + 4*c` are unbanked and row-major by output
+//!     component (`OUT[r] = sum_c M[r][c] * V[c]`; Portfolio's `vec * mat`
+//!     convention transposes matrices on load in `hardmath_asm.s:453–458,1007–1025`,
+//!     `official` \[2] §3.16.1 p. 90, \[3] p. 18; `official (vendor source)`
+//!     \[18]).
+//!
+//!     **Double-buffered logical banking, `MATRIX_CTRL[4]` (`BANK`), and
+//!     `0x07FC` trigger swap (`official` \[2] §3.16.1 p. 90, \[3] pp. 18–20;
+//!     `official (vendor source)` \[18]
+//!     `hardmath_asm.s:90–135,193–235,310–355,433–642,828–895,976–1330`,
+//!     `mathfolio.c:318–322`):**
+//!     - MADAM holds two physical 12-word banks (`phys[0]` and `phys[1]`,
+//!       each containing 4 input/aux words at `+0x00..+0x0C`, 4 output/aux
+//!       words at `+0x20..+0x2C`, and 4 extended/aux words at `+0x40..+0x4C`).
+//!     - CPU accesses to `B0` (`0x0640..0x064C`, `0x0660..0x066C`,
+//!       `0x0680..0x068C`) ALWAYS address **`phys[BANK]`**, and CPU accesses
+//!       to `B1` (`0x0650..0x065C`, `0x0670..0x067C`, `0x0690..0x069C`)
+//!       ALWAYS address **`phys[BANK ^ 1]`**, where `BANK` is `MATRIX_CTRL`
+//!       bit 4 (`0x07F0`/`0x07F4`). Reading `0x07F0` or `0x07F4` returns the
+//!       live `MATRIX_CTRL` register including bit 4 (`BANK`); setting bit 4
+//!       via `0x07F0` or clearing bit 4 via `0x07F4` immediately updates
+//!       `BANK` and immediately remaps `B0` (`phys[BANK]`) and `B1`
+//!       (`phys[BANK ^ 1]`). Cold reset leaves `BANK = 0`; Portfolio's
+//!       `MathInit()` (`mathfolio.c:318–322`) clears `0x07F4` with
+//!       `0xFFFF_FFFF` and sets `0x07F0` with `0x0000_0065` (`DELAY = 01`,
+//!       `EARLY_BUSY = 1`, `SIGNED_DIV = 1`, `BIGNUM_EN = 1`, `BANK = 0`).
+//!     - **Every write to `0x07FC` (`StartProcess`) — `op 0`, ops `1..5`,
+//!       `8`, `9`, `C`, unimplemented `D`, and reserved nibbles `6/7/A/B/E/F`
+//!       — commits any finishing operation into the previous math bank and
+//!       flips `BANK ^= 1`.** For implemented math ops (`1..5`, `8`, `9`,
+//!       `C`), the math engine then executes on the newly swapped-in math
+//!       bank `B1 = phys[BANK ^ 1]` (the bank the CPU just populated through
+//!       `B0`), while the previous math bank's finished outputs immediately
+//!       become readable by the CPU through `B0` (`0x0660..0x066C`). For
+//!       `op 0` (`SWAP`), `op D` (long divide, absent on stock silicon), and
+//!       reserved nibbles `6/7/A/B/E/F`, `BANK` flips and **no math operation
+//!       is launched**: all math-bank registers remain unchanged,
+//!       `Status[7:4]` records the written low nibble, and `Status[3:0]`
+//!       (`DIV_ZERO`, `OVERFLOW`, `ACTUAL_BUSY`, `SELECTED_BUSY`) are clear.
+//!       A single-vector caller (such as Portfolio's `gMulVec3Mat33_F16` or
+//!       `gMulVec3Mat33DivZ_F16`) issues `op 0` (`SWAP`) to read results from
+//!       `B0`; a caller polling `Status[1]` (`ACTUAL_BUSY`) may also read
+//!       `B1` directly without swapping (per `official` \[3] pp. 18–19; also
+//!       shown in uncompiled `IF {FALSE}` routines at `hardmath_asm.s:1233–1325`).
+//!     - *Emulator divergences on banking and `N`:* Opera
+//!       (`opera_madam.c:927–1105`) models a single vector buffer plus a
+//!       `tmpMO` staging copy and treats `0x0680:0x0684` (`N`) as unbanked;
+//!       MAME (`3do_madam.cpp:2362–2476`) copies outputs through fixed
+//!       `m_mult[24..31]` slots without full 12-word `B0`/`B1` remapping and
+//!       treats `N` as unbanked. Official Green silicon banks all 12 words
+//!       (`0x640/660/680` vs `0x650/670/690`), and Green Portfolio
+//!       `gMulManyVec3Mat33DivZ_F16` (`hardmath_asm.s:523–558`) pairs every
+//!       `op 3` with `op 0` (`SWAP`) so `B0` returns to the bank holding `N`
+//!       (avoiding Green's divide-overlap erratum tracked in
+//!       `OperamathRelease.doc` and `sysinfo.c:86`). Stage 2 implements full
+//!       Green 12-word logical banking; Anvil unbanked-`N` overlap remains
+//!       tracked under U-1035.
+//!
+//!     **Unified divider rule (`MATRIX_CTRL[5]` `Signdiv`, `MATRIX_CTRL[6]`
+//!     `BIGNUM_EN`, and divide-by-zero across `op 3`, `op 8`, and `op C`;
+//!     `official` \[2] §3.16.1 p. 90, \[3] pp. 18–19; `official (vendor
+//!     source)` \[18] `mathfolio.c:318–322`, `testmat.c:109–194,283–315`):**
+//!     Every hardware divide (`op 3` `N/Z`, `op 8` `1/W` and `1/H`, and
+//!     `op C` `N/d`) reads 64-bit `N_64 = (N(MSB) << 32) | N(LSB)` from
+//!     math-bank `+0x40:+0x44`, **leaves `+0x40` and `+0x44` unchanged**, and
+//!     divides by a 32-bit divisor `d` (`Z'` for `op 3`, `WIDTH`/`HEIGHT` for
+//!     `op 8`, word `+0x00` for `op C`) shifted left by 16 bits under
+//!     `MATRIX_CTRL[5]` (`Signdiv`) and `MATRIX_CTRL[6]` (`BIGNUM_EN`):
+//!     - **`Signdiv = 1` (signed, Portfolio default via `MathInit` `0x65`):**
+//!       Interpret `N_64` as signed two's-complement `i64` and `d` as signed
+//!       `i32`, forming signed denominator `denom = (d as i128) << 16`.
+//!       - When `d != 0`: compute truncated-toward-zero quotient
+//!         `q = (N_64 as i128) / denom`. If `q < -0x7FFF_FFFF` or
+//!         `q > 0x7FFF_FFFF`, set `Status[2]` (`OVERFLOW`) and clamp to
+//!         `-0x7FFF_FFFF` (`0x8000_0001`) or `+0x7FFF_FFFF` (`0x7FFF_FFFF`)
+//!         when `BIGNUM_EN = 1`, or truncate to low 32 bits `(q as i32) as u32`
+//!         when `BIGNUM_EN = 0`.
+//!       - When `d == 0`: set `Status[3]` (`DIV_ZERO = 1`). When
+//!         `BIGNUM_EN = 1`, emit `0x8000_0001` (`-BIGNUM`) if
+//!         `(N_64 as i64) < 0` and `0x7FFF_FFFF` (`+BIGNUM`) if
+//!         `(N_64 as i64) >= 0` (including `N_64 == 0 -> +0x7FFF_FFFF`); when
+//!         `BIGNUM_EN = 0`, emit `0x0000_0000`.
+//!     - **`Signdiv = 0` (unsigned):** Interpret `N_64` as unsigned `u64` and
+//!       `d` as unsigned `u32`, forming unsigned denominator
+//!       `denom = (d as u128) << 16`.
+//!       - When `d != 0`: compute unsigned quotient
+//!         `q = (N_64 as u128) / denom`. If `q > 0xFFFF_FFFF`, set `Status[2]`
+//!         (`OVERFLOW`) and clamp to `0xFFFF_FFFF` when `BIGNUM_EN = 1`, or
+//!         truncate to low 32 bits `q as u32` when `BIGNUM_EN = 0`.
+//!       - When `d == 0`: set `Status[3]` (`DIV_ZERO = 1`). Emit `0xFFFF_FFFF`
+//!         when `BIGNUM_EN = 1`, or `0x0000_0000` when `BIGNUM_EN = 0`.
+//!     - Downstream multiplications after a divide (`X' * scale`, `Y' * scale`,
+//!       `inv_w * inv_h`, `inv_* * delta`) always use the multiplier's signed
+//!       32×32 → 64-bit Q16.16 path with signed `BIGNUM` clamping
+//!       (`+0x7FFF_FFFF` / `0x8000_0001`) when `BIGNUM_EN = 1` (or low-32
+//!       truncation when `BIGNUM_EN = 0`), setting `Status[2]` (`OVERFLOW`) on
+//!       signed overflow.
+//!
+//!     **Exact MAC (`ops 1, 2, 4, 5`) and `op 3` (`3x3 MAC + N/Z`) scaling
+//!     (`official` \[2] §3.16.1 p. 90, \[3] p. 18; `official (vendor source)`
+//!     \[18] `hardmath_asm.s:502–585`, `hardmath.c:89–109`,
+//!     `testmat.c:212–345`, `operamath.h:96–100`):**
+//!     - **`op 1` (`4x4`), `op 2` (`3x3`), `op 4` (`4x1`), `op 5` (`1x1×4`):**
+//!       Accumulate signed 32×32 products in 64 bits (Q32.32) and export
+//!       Q16.16 `(acc >> 16)` (with signed `BIGNUM` clamp when `BIGNUM_EN = 1`)
+//!       to math-bank `OUTX..W` (`+0x20..+0x2C`, with `op 2` leaving `OUTW`
+//!       at `+0x2C` unchanged), matching Portfolio `testmat.c:212–280`
+//!       (`ConvertF32_F16`). Official \[2] §3.16.1 p. 90 additionally notes
+//!       32.32 extended outputs in `OUTX*..W*` (`+0x40..+0x4C`) for ops `1`,
+//!       `4`, and `5` (exact extended-word split remains U-1035). Affine
+//!       translate uses `4x4` with `W = 1` (`0x0001_0000`) or a software add
+//!       after `3x3`.
+//!     - **`op 3` (`3x3` with `N/Z` perspective scaling):** First compute the
+//!       3×3 Q16.16 row products `(X', Y', Z')`. Read `N_64 = (N(MSB) << 32) | N(LSB)`
+//!       from math-bank `+0x40:+0x44` (where a Q16.16 focal constant `n` in
+//!       `N(MSB)` with `N(LSB) = 0` represents `n_q16 << 32`, i.e. **Q16.48**)
+//!       and **leave `+0x40` (`N(MSB)`), `+0x44` (`N(LSB)`), `+0x4C`, and
+//!       `+0x2C` unchanged** — `op 3` writes only `+0x48` (`N/Z`) in the
+//!       extended group and MUST NOT overwrite `N` with extended products.
+//!       Compute `scale_q16` via the unified divider rule above with `d = Z'`
+//!       and write `scale_q16` to math-bank `+0x48` (`N/Z`), then compute
+//!       `OUT_X = (X' * scale_q16) >> 16` (`+0x20`),
+//!       `OUT_Y = (Y' * scale_q16) >> 16` (`+0x24`), and write `OUT_Z = Z'`
+//!       (`+0x28`) (`official (vendor source)` \[18] `testmat.c:283–315`,
+//!       `hardmath.c:89–109`, `operamath.h:96–100`).
+//!       On **`Z' == 0`**, `Status[3]` (`DIV_ZERO = 1`) is set, `scale_q16`
+//!       takes the exact unified zero-divisor result above (`0x8000_0001` for
+//!       signed `N_64 < 0`, `0x7FFF_FFFF` for signed `N_64 >= 0` including
+//!       `N_64 == 0`, `0xFFFF_FFFF` for unsigned, or `0x0000_0000` when
+//!       `BIGNUM_EN = 0`) and is written to `+0x48`, `OUT_X` and `OUT_Y` are
+//!       computed from that exact `scale_q16` (with normal `BIGNUM_EN` /
+//!       `OVERFLOW` handling), `OUT_Z = 0` is written to `+0x28`, and
+//!       `+0x40:+0x44` (`N`) remain unchanged.
+//!       *Emulator divergences:* MAME (`3do_madam.cpp:2434–2459`) divides
+//!       `N_64` by the unshifted Q32.32 accumulator `acc_z` (yielding Q16.16
+//!       `n_z`), multiplies `(acc_x * n_z) >> 16` then `>> 16` on output, and
+//!       sets `n_z = 0` on `acc_z == 0`; Opera (`opera_madam.c:981–1006`)
+//!       divides `N_64` by Q16.16 `Z'` (yielding **Q32.32** `M`), shifts
+//!       `(X' * M) >> 32`, and leaves `M = N_64` unscaled on `Z' == 0`. All
+//!       three agree on the non-zero Q16.16 projection scale `(X' * n) / Z'`;
+//!       dividing `N_64` by `Z'` and then shifting `(X' * quot) >> 16` is
+//!       wrong by a factor of `2^16` (65,536×) and saturates projections to
+//!       `BIGNUM`. Green silicon also exhibited an `op 3` divider glitch for
+//!       `|Z'| >= 0x4000_0000` that Portfolio works around in software
+//!       (`hardmath_asm.s:550–584`, `testmat.c:117,154`); Stage 2 does not
+//!       emulate the broken silicon glitch.
+//!
+//!     **Exact `op 8` (`CCB_CONV`), `op 9` (`CCB_CONV_PREDIV`), and `op C`
+//!     (`SHORT_DIV`) slots and formulas (`official` \[3] pp. 18–20 for
+//!     opcodes `8`/`9`/`C` and register slots; `official (vendor source)`
+//!     \[18] `testmat.c:109–194` `testdiv`/`testccb` formulas,
+//!     `mathfolio.c:64–77`; uncompiled `IF {FALSE}` routines at
+//!     `hardmath_asm.s:1233–1325` provide corroborating slot layout only, as
+//!     `qdiv` triggers `#&3` rather than `#&C`):**
+//!     - **`op 8` / `op 9` (CCB conversion):** Read `WIDTH`, `HEIGHT`,
+//!       `X01`, `Y01` from `+0x00..+0x0C` and `X03`, `Y03`, `X0123`, `Y0123`
+//!       from `+0x20..+0x2C`. For `op 8`, read `N_64` from `+0x40:+0x44`
+//!       (leaving `+0x40:+0x44` unchanged) and compute `inv_w` (`d = WIDTH`)
+//!       and `inv_h` (`d = HEIGHT`) via the unified divider rule above,
+//!       writing `inv_w` to `+0x48` and `inv_h` to `+0x4C`; for `op 9`, read
+//!       pre-loaded `inv_w` and `inv_h` from `+0x48/+0x4C` (leaving
+//!       `+0x40..+0x4C` unchanged). Using those settled `inv_w` and `inv_h`
+//!       values, compute `inv_hw = (inv_w * inv_h) >> 16`,
+//!       `HDX = (inv_w * X01) >> 16`, `HDY = (inv_w * Y01) >> 16`,
+//!       `VDX = (inv_h * X03) >> 16`, `VDY = (inv_h * Y03) >> 16`,
+//!       `DDX = (inv_hw * X0123) >> 16`, `DDY = (inv_hw * Y0123) >> 16`
+//!       (pure signed Q16.16 multiplies with normal `BIGNUM_EN`/`OVERFLOW`
+//!       handling and no implicit `<< 4` / `<< 20` shifts; callers pre-shift
+//!       Q12.20 operands or scale `N`). Write outputs into the math bank:
+//!       `1/HW` at `+0x00`, `HDX`/`HDY` at `+0x08/+0x0C`, and
+//!       `VDX`/`VDY`/`DDX`/`DDY` at `+0x20..+0x2C`, leaving `+0x04`
+//!       (`HEIGHT`) unchanged. On `op 8` **`WIDTH == 0` and/or
+//!       `HEIGHT == 0`**, set `Status[3]` (`DIV_ZERO = 1`), publish the exact
+//!       unified zero-divisor quotient rule to `inv_w` (`+0x48`) when
+//!       `WIDTH == 0` and/or `inv_h` (`+0x4C`) when `HEIGHT == 0` (computing
+//!       any non-zero reciprocal normally), and compute all dependent outputs
+//!       (`1/HW`, `HDX`, `HDY`, `VDX`, `VDY`, `DDX`, `DDY`) from those
+//!       settled `inv_w`/`inv_h` values.
+//!     - **`op C` (`SHORT_DIV`):** Read 64-bit numerator `N_64` from
+//!       `+0x40:+0x44` and 32-bit divisor `d` from `+0x00` (`B0-X`). Compute
+//!       the Q16.16 quotient via the unified divider rule above (`Signdiv`
+//!       selects signed vs unsigned; on `d == 0`, set `Status[3]`
+//!       `DIV_ZERO = 1` and publish the exact unified zero-divisor quotient),
+//!       write it to math-bank `+0x48` (`N/Z`), and leave `+0x40:+0x44` (`N`)
+//!       and all other slots unchanged.
+//!     - **Completion and remaining unknowns:** Completion is polled via
+//!       `0x07F8` (`Status[0]` selected busy / `Status[1]` actual busy), with
+//!       no matrix interrupt line. Exact hardware tick counts, `4x4`/`4x1`/
+//!       `1x1×4` extended-word split, rounding/zero-divisor silicon
+//!       confirmation, and Anvil unbanked-`N` overlap remain U-1035/U-1036.
+//!       \[2]\[3]\[7]\[8]\[18]
 //!
 //! 12. **DMA handoff (official).** A standard requester advances its
 //!     current word address and decrements a count-minus-one length.
@@ -879,8 +1143,13 @@
 //! - U-1032 — CEL corner precision, clipping and write ties.
 //! - U-1033 — CEL fetch, render and pause latency.
 //! - U-1034 — RAM write and SAM/CPU/DMA visibility edges.
-//! - U-1035 — Matrix banking, rounding and exceptional arithmetic.
-//! - U-1036 — Matrix operation timing and uncommon commands.
+//! - U-1035 — Matrix extended-word split (`4x4`/`4x1`/`1x1×4`), rounding and
+//!   divide-by-zero silicon confirmation, and Anvil unbanked-`N` overlap
+//!   (Green 12-word `BANK` remapping and `op 3`/`8`/`9`/`C` fixed-point,
+//!   `Signdiv`, and `BIGNUM` contracts settled).
+//! - U-1036 — Matrix hardware tick counts and busy/publish edges (`0x07FC`
+//!   `BANK` flip, `op 8`/`9`/`C` slots and formulas, and `op D`/reserved
+//!   no-ops settled).
 //! - U-1037 — DMA register masks, reload and completion semantics.
 //! - U-1038 — Grant ties and PBUS serial completion.
 //! - U-1039 — SPORT gate timing, `SPSC`/`PRIVINT` routing, and SAM semantics.
@@ -899,14 +1168,17 @@
 //! 2. The 3DO Company, [Opera Hardware Specification](https://3dodev.com/_media/documentation/hardware/opera/opera_-_specification_1993-08-18_.pdf),
 //!    scan with 1993-11-16 footer. §§2.2–2.5 (pp. 15–29), 3.1–3.3
 //!    (pp. 30–38), 3.6–3.9 (pp. 44–69), 3.11 (pp. 69–73),
-//!    3.15–3.21 (pp. 78–103, incl. §3.19 Control Port pp. 96–102),
+//!    3.15–3.21 (pp. 78–103, incl. §3.16 Hardware Math Assistance p. 90,
+//!    §3.19 Control Port pp. 96–102),
 //!    appendix performance and errata (pp. 117–120). Official design
 //!    evidence, including provisional and superseded material.
 //! 3. The 3DO Company, [Opera Hardware Addresses](https://3dodev.com/_media/documentation/hardware/opera/opera_-_hardware_addresses_1993-10-20_.pdf),
-//!    scan with 1993-11-16 footer, §§2.1–2.3 pp. 7–21 and CLIO interrupt
-//!    and DSPP register chapters. Official revision-specific map.
+//!    scan with 1993-11-16 footer, §§2.1–2.3 pp. 7–21 (incl. Hardware
+//!    Multiplier pp. 18–20) and CLIO interrupt (p. 24) and DSPP register
+//!    chapters. Official revision-specific map.
 //! 4. The 3DO Company, Portfolio 2.5 Graphics Programmer's Guide,
 //!    [CEL pipeline](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/3gpga.html),
+//!    [The Projector](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/3gpge.html),
 //!    [CCB and PIXC](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/5gpgc.html),
 //!    and [Pixel decoder](https://ext.3dodev.com/3DO/Portfolio_2.5/OnLineDoc/DevDocs/ppgfldr/ggsfldr/gpgfldr/3gpgc.html).
 //! 5. The 3DO Company, [US 5,502,462, Display list management](https://patents.google.com/patent/US5502462A/en),
@@ -918,16 +1190,16 @@
 //!    `libopera/opera_mem.c:98–159` (`MSYSBits` stock encoding),
 //!    `libopera/opera_madam.c:61–247` (CEL fields),
 //!    `libopera/opera_madam.c:399–563` (registers, busy estimate),
-//!    `libopera/opera_madam.c:821–1140` (layout, `STATBITS` 884–896, read-only `MADAMREV`/`MSYSBits` 1047–1053, matrix),
+//!    `libopera/opera_madam.c:821–1186` (layout, `STATBITS` 884–896, matrix 899–1105, read-only `MADAMREV`/`MSYSBits` 1047–1053, XY register persistence 1156–1186),
 //!    `libopera/opera_madam.c:1189–1486` (list and PBUS),
-//!    `libopera/opera_madam.c:1489–2006` (init including `MSYSBits` 1506, decoder and PIXC),
-//!    `libopera/opera_madam.c:2016–2887` (rows, LRFORM, soft reset 2881–2887),
-//!    and `libopera/opera_madam.c:2892–3687` (projection paths).
+//!    `libopera/opera_madam.c:1489–2006` (init including `MSYSBits` 1506, decoder/TLLSB/black 1549–1648, PIXC 1756–2006),
+//!    `libopera/opera_madam.c:2016–2887` (rows, LRFORM, Regis XYPOS write-back and local HDX/HDY stepping 2087–2090,2324,2408–2426,2536–2537,2588,2832–2833,2868, soft reset 2881–2887),
+//!    and `libopera/opera_madam.c:2892–3687` (projection paths, `QuadCCWTest` 2892–2931, `TestInitVisual` 2940–3099, `_rasterize_arbitrary` 3371–3603, `TexelFacing`/`TexelDrawArbitrary` 3608–3687).
 //! 8. [MAME at 043dda967f580d5d926124c2f866b9e5ce46f663](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/misc),
 //!    `src/mame/misc/3do.cpp:154–167,364–405,428–475,538–540,577–607`,
 //!    `src/mame/misc/3do_m.cpp:144–214` (SVF/SPORT, CBR 169–171,211–212),
 //!    `src/mame/misc/3do_madam.h:40–42,110–145`,
-//!    `src/mame/misc/3do_madam.cpp:62–63,123–456,468–595,605–733,744–785,2359–2477`,
+//!    `src/mame/misc/3do_madam.cpp:62–63,123–456,468–595,605–733,744–785,789–1369,2359–2477` (CEL 789–1369, matrix 2362–2477),
 //!    and `src/mame/misc/3do_amy.cpp:39–167`.
 //! 9. Opera at the same pin, `libopera/opera_vdlp.c:27–201,254–400,646–795,826–895`,
 //!    `libopera/opera_region.c:6–68`, `libopera/opera_timing.h:4–8`,
@@ -959,7 +1231,9 @@
 //!     IMD9504003C2, system block description and Anvil pinout.
 //! 18. The 3DO Company, [Portfolio source, public mirror](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e),
 //!     at `bee7b0c8e4287083c73cb5497b658880c9e7af8e`,
-//!     `src/includes/madam.h:95–130,216–306,664`, `src/kernel/mem.c:314–386`,
+//!     `src/includes/madam.h:95–130,216–350,664`, `src/kernel/mem.c:314–386`,
+//!     `src/kernel/includes/clio.h:346–362`,
+//!     `src/kernel/sysinfo.c:85–87`,
 //!     `src/kernel/exceptions.c:45–73,199–244,289–340,412–441`,
 //!     `src/kernel/firq.c:71,262–280,370–385,489–535,1270–1375`,
 //!     `src/app/oper/ControlPort.c:153–469`,
@@ -969,7 +1243,14 @@
 //!     `src/app/oper/sportxfer.s:108–119,178–192`,
 //!     `src/app/oper/ramdevice.c:248–275,417–466,585–599`,
 //!     `src/kernel/main.c:353–383`,
-//!     `src/graphics/intgraf.c:815–900`,
+//!     `src/graphics/intgraf.c:815–925` (`SWIDrawCels` 817–896, `MapCel` 903–922),
+//!     `src/graphics/lib/fastmapcel.s:56–297`,
+//!     `src/libs/operamath/hardmath_asm.s:90–135,193–235,310–355,433–642,828–895,976–1330`,
+//!     `src/libs/operamath/hardmath.c:73–115,321–335`,
+//!     `src/libs/operamath/mathfolio.c:64–77,245–265,318–323`,
+//!     `src/libs/operamath/testmat.c:109–345`,
+//!     `src/libs/operamath/OperamathRelease.doc`,
+//!     `src/libs/operamath/includes/operamath.h:96–105`,
 //!     and `src/dipir/dipirutils.c:43–83`. Official vendor source.
 //!
 //! **Provenance and separation.** Research consulted public copies of
@@ -979,11 +1260,11 @@
 //! Phoenix were not used as independent evidence. The Stage 1 researchers
 //! who authored and updated this specification (including the `U-1001` /
 //! cold-boot POST update, the `U-1039` SPORT/SVF/`ABORT`/`PRIV` update,
-//! and the `U-1070` PBUS channel-8 timing/DMA update) read pinned Opera,
-//! MAME, and Portfolio source and will **not implement** MADAM, board
-//! memory decode, PBUS DMA, or the VDLP behaviour covered here.
-//! Implementation proceeds from this spec and project tests under the
-//! clean-room policy.
+//! the `U-1070` PBUS channel-8 timing/DMA update, and the Need for Speed
+//! Matrix/CEL audit) read pinned Opera, MAME, and Portfolio
+//! source and will **not implement** MADAM, board memory decode, PBUS DMA,
+//! CEL, matrix, or VDLP behaviour covered here. Implementation proceeds
+//! from this spec and project tests under the clean-room policy.
 
 #![no_std]
 #![forbid(unsafe_code)]

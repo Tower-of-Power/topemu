@@ -20,7 +20,8 @@
 //!   `REGCTL0..=3` stride/clipping/bases, `CCOBCTL0` output bit 15 / bit 0 /
 //!   `SWAPHV` / `ASCALL`, unpacked uncoded 8 bpp (`REP8`) and 16 bpp (`TLLSB`,
 //!   `LRFORM`, `SKIPX`) pixel rendering, and resumable per-CCB / per-pixel
-//!   timing with CLIO `INT0` bit 9 (`SPR`) completion/pause signaling.
+//!   timing with `STATBITS` polling (no CLIO IRQ on Green MADAM; `INT0` bit 9
+//!   is `TIMINT3`, see `crates/top-madam/src/lib.rs` note 10).
 //! - **Implemented in CEL2 (`#627`):** coded (`PRE0.LINEAR == 0`)
 //!   1/2/4/6/8/16 bpp `PLUT` decoding (`LDPLUT`, `PLUTA`, `PLUTPOS`, `IPNLSB`,
 //!   `BGND`/`NOBLK`), packed (`CCB_PACKED == 1`) MSB-first packet streams
