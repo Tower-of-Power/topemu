@@ -86,7 +86,7 @@
 //!
 //! # Timing
 //!
-//! The master clock is 21 477 273 Hz. A line is [`LINE_CLOCKS`] clocks in both dot
+//! The master clock is 945/44 MHz ([`super::board::PCFX_MASTER_CLOCK_HZ`]). A line is [`LINE_CLOCKS`] clocks in both dot
 //! clock modes. With clock 0 at the start of the display period:
 //!
 //! | Clock | Event |
@@ -293,7 +293,7 @@
 //! `docs/TETSU_COLOR_CONVERSION_V24.md`, `docs/YUV_INVERSE_MATRIX_V27.md`.
 
 /// Master clocks per line, at both dot clocks.
-pub const LINE_CLOCKS: u32 = 1365;
+pub const LINE_CLOCKS: u32 = super::board::PCFX_CLOCKS_PER_LINE;
 /// Master clocks of the display period; horizontal blank starts here.
 pub const ACTIVE_CLOCKS: u32 = 1024;
 /// Line position where the raster counter changes.
@@ -312,9 +312,9 @@ pub const FIRST_VISIBLE_RASTER: u32 = 22;
 /// Visible rasters per field.
 pub const VISIBLE_LINES: u32 = 240;
 /// Lines of a long field.
-pub const LONG_FIELD_LINES: u32 = 263;
+pub const LONG_FIELD_LINES: u32 = super::board::PCFX_LINES_PER_FIELD;
 /// Lines of a short field.
-pub const SHORT_FIELD_LINES: u32 = 262;
+pub const SHORT_FIELD_LINES: u32 = super::board::PCFX_LINES_PER_SHORT_FIELD;
 /// Raster at which `VSYNC` to the VDCs ends.
 pub const VSYNC_END_RASTER: u32 = 3;
 
