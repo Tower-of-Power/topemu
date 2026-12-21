@@ -402,6 +402,15 @@ pub trait Bus {
     /// Unlike `COUNT_STEPS` this does not request individually dispatched steps.
     fn phase_step(&mut self, _: u64) {}
 
+    /// Set ARM's live execution context before the leading fetch. A board
+    /// can use the architectural PC for BIOS protection and the executing
+    /// address for attribution, including on an interrupt's discarded fetch.
+    fn arm_execute(&mut self, _master: MasterId, _at: u64, _execute: u32, _pc: u32) {}
+
+    /// Trace a nominal ARM internal clock alongside any concurrent DMA.
+    /// This carries the CPU's broadcast pins without a memory access.
+    fn arm_internal(&mut self, _master: MasterId, _at: u64, _work: arm::ArmInternalWork) {}
+
     /// Starts one access, or returns where its record stands. Calling
     /// again with the same `seq` never starts a second cycle. The result
     /// is inline if the grant and effect are legal at the call, even if

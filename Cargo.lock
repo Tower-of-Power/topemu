@@ -3455,6 +3455,19 @@ name = "top-huc6270"
 version = "0.1.0"
 
 [[package]]
+name = "top-huc6271"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+ "top-time",
+]
+
+[[package]]
+name = "top-huc6272"
+version = "0.1.0"
+
+[[package]]
 name = "top-huc6280"
 version = "0.1.0"
 dependencies = [
@@ -3712,6 +3725,7 @@ dependencies = [
  "serde_json",
  "top-bus",
  "top-core",
+ "top-v810",
 ]
 
 [[package]]
@@ -3982,6 +3996,9 @@ dependencies = [
 [[package]]
 name = "top-v810"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-vdp"
@@ -4025,6 +4042,9 @@ dependencies = [
 [[package]]
 name = "top-ym2151"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-ym2413"

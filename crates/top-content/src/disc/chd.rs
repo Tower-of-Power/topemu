@@ -1117,12 +1117,9 @@ pub(super) fn probe(
     let h = header(&mut file, path)?;
     let size = file.metadata().map_err(|e| io_at(path, &e))?.len();
     let (built, tracks) = layout(&mut file, path, &h)?;
-    let first = &built.tracks[0];
-    family::check_layout(built.tracks.iter().skip(1).any(|track| track.data))?;
-    if !first.data {
+    if !built.tracks.iter().any(|track| track.data) {
         return Ok(family::no_data(crate::DiscIdentification::AudioOnly));
     }
-    let (start, blocks) = (first.index_one, first.program);
     let (chd, entries) = decode_map(file, path, &h, size)?;
     // The probe owns this validated decoder. It has no launch identity and a
     // read failure aborts the probe before there can be another hunk request.
@@ -1147,9 +1144,18 @@ pub(super) fn probe(
         evidence_digest: [0; 32],
         data_track: DataTrackHashes::default(),
     };
-    family::identify_blocks(blocks, |lba| {
+    let data = source
+        .built
+        .tracks
+        .iter()
+        .filter(|track| track.data)
+        .map(|track| family::ProbeTrack {
+            number: track.number,
+            blocks: track.program,
+        });
+    family::identify_tracks(data, |number, lba| {
         ensure_running(options)?;
-        let at = start + lba;
+        let at = source.built.tracks[usize::from(number) - 1].index_one + lba;
         let frame = source
             .frame(at)
             .map_err(|error| family::read_error(&error))?;

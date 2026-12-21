@@ -1081,7 +1081,7 @@ fn assert_tdo_chunk_layouts() {
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 8, 0xd048_3291_7488_6ff7),
+            (*b"MADA", 9, 0x91d3_10ab_2fb0_a5ac),
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
@@ -1115,7 +1115,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 15);
+    assert_eq!(base_id.1, 16);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
@@ -1525,6 +1525,17 @@ fn lynx_standalone_and_link_identity() {
             .state_hash(&mut l_scratch, &mut l_cache)
             .unwrap(),
         link.state_hash(&mut l_scratch, &mut l_cache).unwrap()
+    );
+}
+
+#[test]
+fn gba_arm7_cpu_identity() {
+    use top_arm::gba::{GbaCpu, GbaState};
+    use top_state::{Stateful, file};
+
+    assert_eq!(
+        (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
+        (*b"ARM7", 1, 0x3d4a_784c_380d_b2c9),
     );
 }
 
