@@ -775,3 +775,26 @@ impl SoundBox {
 fn psg_register(offset: u32) -> u8 {
     offset.to_le_bytes()[0] >> 1
 }
+
+/// Board-facing slot for the write-only `HuC6230`. CORE1 publishes timed
+/// silence; #700 mounts the chip here.
+pub(super) struct SoundBoxSlot;
+
+impl super::devices::Device for SoundBoxSlot {}
+
+#[allow(
+    clippy::unused_self,
+    reason = "CORE1 mounts this device slot without chip state"
+)]
+impl SoundBoxSlot {
+    /// ADPCM runs before drive/KING transfer writes. The board lends KING for word fetches.
+    pub fn service_adpcm(&mut self, _king: &mut super::king::King, at: u64) {
+        super::devices::Device::service(self, at);
+    }
+
+    pub const fn next_psg_edge(&self) -> u64 {
+        u64::MAX
+    }
+
+    pub fn service_psg(&mut self, _at: u64) {}
+}
