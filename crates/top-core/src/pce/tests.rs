@@ -303,7 +303,7 @@ fn pce_ingress_pad_reset_and_field() {
         vec![SourceLine::default(); 262],
         vec![SourceSpan::default(); 262],
     );
-    let mut codes = vec![PixelCode::default(); 262 * 341];
+    let mut codes = vec![PCE_BLANK; 262 * 341];
     let mut writer = FieldWriter::new(&mut lines, &mut spans, &mut codes);
     let end = sys.pce_field_end().unwrap();
     assert_eq!(

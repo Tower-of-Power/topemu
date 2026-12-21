@@ -60,20 +60,21 @@ fn image<P: Pod, const N: usize>(value: &P) -> Image<N> {
         bytes: [0; N],
         pos: 0,
     };
-    value.put(&mut image);
+    value.put_file(&mut image);
     image
 }
 
 const fn offset<P: Pod>(id: u16, len: usize) -> usize {
+    const HEADER: usize = 2 + 1 + 4; // Field ID, wire type and payload length.
     let mut index = 0;
-    let mut offset = 0;
+    let mut offset = HEADER;
     while index < P::FIELDS.len() {
         let field = &P::FIELDS[index];
         if field.id == id {
-            assert!(field.len == len);
+            assert!(field.len == len && offset + len <= P::FILE_LEN);
             return offset;
         }
-        offset += field.len;
+        offset += field.len + HEADER;
         index += 1;
     }
     panic!("missing HuC6280 snapshot field");
@@ -83,7 +84,7 @@ pub(super) fn cpu_timing(snapshot: &Snapshot) -> (u32, u32, bool) {
     const PROGRAM: usize = offset::<Snapshot>(5, 1);
     const REMAIN: usize = offset::<Snapshot>(20, 4);
     const POST: usize = offset::<Snapshot>(21, 4);
-    let Image { bytes, .. } = image::<_, { Snapshot::WIRE_LEN }>(snapshot);
+    let Image { bytes, .. } = image::<_, { Snapshot::FILE_LEN }>(snapshot);
     let remaining = u32::from_be_bytes([
         bytes[REMAIN],
         bytes[REMAIN + 1],
@@ -117,7 +118,7 @@ impl IoView {
         const SCALE: usize = offset::<Io>(3, 2);
         const ENABLED: usize = offset::<Io>(4, 1);
         let io = cpu.io();
-        let Image { bytes, .. } = image::<_, { Io::WIRE_LEN }>(io);
+        let Image { bytes, .. } = image::<_, { Io::FILE_LEN }>(io);
         Self {
             latch: io.buffer(),
             raw: io.raw_requests(lines),

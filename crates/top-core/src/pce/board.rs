@@ -432,18 +432,18 @@
 //!
 //! Board research and firmware provenance.
 //!
-//! - **H1:** [PCEdev CPU memory map](https://pce.nesdev.org/wiki/CPU_memory_map)
-//!   and [HuC memory map notes](https://github.com/pce-devel/huc/wiki/Memory-Map).
+//! - **H1:** [`PCEdev` CPU memory map](https://pce.nesdev.org/wiki/CPU_memory_map)
+//!   and [`HuC` memory map notes](https://github.com/pce-devel/huc/wiki/Memory-Map).
 //! - **H2:** [NEC compatibility guide](https://www.pcengine-fx.com/main/nec_compatibility_guide.html),
 //!   especially LT and `SuperGrafx` adapter notes.
-//! - **H3:** [ConsoleMods model differences](https://consolemods.org/wiki/TG16:TurboGrafx-16_Model_Differences).
-//! - **H4:** [HuC6280 revision observations](https://nicole.express/2023/im-gonna-open-the-doom-gate-now.html).
+//! - **H3:** [`ConsoleMods` model differences](https://consolemods.org/wiki/TG16:TurboGrafx-16_Model_Differences).
+//! - **H4:** [`HuC6280` revision observations](https://nicole.express/2023/im-gonna-open-the-doom-gate-now.html).
 //! - **H5:** [Arcade Card teardown and RAM organization](https://nicole.express/2020/why-do-you-need-an-arcade-card.html).
 //! - **H6:** [Tennokoe and Populous hardware inspection](https://nicole.express/2022/the-voice-of-the-heavens-is-only-2kb.html).
 //! - **H7:** [PCE controller signals and transaction sequences](https://github.com/pce-devel/PCE_Controller_Info/blob/1d9c76c3ec041d20f959c7a7aaae38aaffe0fdcd/README.md),
 //!   `README.md:85–199,232–262,313–341`.
 //! - **H8:** [Avenue Pad 3 switch](https://www.classicplastic.net/trt/issue039/).
-//! - **H9:** [GT / TurboExpress board photograph and chip marking](https://kytor.com/store/wp-content/uploads/2022/06/TE-Board-Installation-Instructions.pdf#page=2).
+//! - **H9:** [GT / `TurboExpress` board photograph and chip marking](https://kytor.com/store/wp-content/uploads/2022/06/TE-Board-Installation-Instructions.pdf#page=2).
 //! - **F1:** Owner-provided PC Engine BIOS pool. Byte count and SHA-1 were
 //!   computed directly for seven loose files and eight ZIP members read in
 //!   memory. Duplicate payload hashes are collapsed. No bytes were exported.
@@ -553,7 +553,10 @@ impl Devices {
     }
 
     pub fn reset(&mut self, at: u64) -> Option<u8> {
-        self.wram.fill(0, mapper::PAGE, 0);
+        assert!(
+            self.wram.fill(0, mapper::PAGE, 0),
+            "reset covers the fixed WRAM block"
+        );
         self.card.reset();
         self.expansion.reset(at);
         self.video.reset(at);

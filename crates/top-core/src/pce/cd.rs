@@ -7,7 +7,7 @@
 //!
 //! ## Overview
 //!
-//! The HuC6280 reads a byte-wide SCSI-style target through the CD interface.
+//! The `HuC6280` reads a byte-wide SCSI-style target through the CD interface.
 //! The drive supplies 2,048-byte data sectors or 588 stereo PCM frames per
 //! audio sector. The interface also supplies CD work RAM, gated battery RAM
 //! and 64 KiB of dedicated sample DRAM. The sample DRAM sits behind a CPU
@@ -385,12 +385,12 @@
 //! 14. [Geargrafx][geargrafx], `9e871983493275a77c56829a33d432d940e18f39`:
 //!     `src/cdrom.cpp:131–228`, `src/memory.h:162`,
 //!     `src/scsi_controller.cpp:503–510,589–630,726–809`.
-//! 15. RGalland, [IFU-30 fader and mixer reconstruction][ifu-audio] and
+//! 15. `RGalland`, [IFU-30 fader and mixer reconstruction][ifu-audio] and
 //!     [ADPCM conditioning][ifu-adpcm], including the IC115–117 calculations.
 //! 16. Board-Folk/Cosam, [Duo PWA-3285-A schematic][duo], rev. 1.3.1,
-//!     interface and interface memory sheets, and [HuC Super CD-ROM²][supercd].
-//! 17. [HuC Arcade Card register notes][arcade].
-//! 18. [RetroAchievements, Game Identification Methods by Console][disc-id],
+//!     interface and interface memory sheets, and [`HuC` Super CD-ROM²][supercd].
+//! 17. [`HuC` Arcade Card register notes][arcade].
+//! 18. [`RetroAchievements`, Game Identification Methods by Console][disc-id],
 //!     PC Engine CD section. The Games Express BIOS hashes are local
 //!     SHA-1 of the 16 KiB and 32 KiB unheadered images, with content
 //!     matched to the published ares SHA-256 rows in \[12].

@@ -160,7 +160,10 @@ impl Devices {
         match self.decode(physical) {
             Target::Card(address) => self.card.write(address, data),
             Target::Wram(offset) => {
-                self.wram.write(offset, &[data]);
+                assert!(
+                    self.wram.write(offset, &[data]),
+                    "WRAM decode masks the offset"
+                );
                 PortWrite {
                     storage: Some(wram_byte(offset)),
                     pins: None,
