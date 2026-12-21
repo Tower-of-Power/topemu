@@ -351,7 +351,7 @@
 //! 5. Jeffrey Pfau and contributors, [mGBA at `568c431e0d`](https://github.com/mgba-emu/mgba/tree/568c431e0dbd32c1a1ef24230a423d6414178195),
 //!    `src/gb/mbc.c:109-692`, `src/gb/gb.c:130-350,900-1150`, `include/mgba/internal/gb/mbc.h:32-58`.
 //! 6. ares contributors, [ares at `f14ca4059b`](https://github.com/ares-emulator/ares/tree/f14ca4059b788e1f8e57ccafa98d70b0bdfcb558),
-//!    `mia/medium/game-boy.cpp:1-408`.
+//!    `mia/medium/game-boy.cpp:1-408`, `ares/gb/cartridge/board/tama.cpp:20-60`.
 //! 7. MAME 0.289 software lists (`gameboy.xml`, `gbcolor.xml`, CC0-1.0) and
 //!    `c-sp/gameboy-test-roms v7.0` (`corpus/testroms/gb.sha1`).
 
