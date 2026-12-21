@@ -413,3 +413,8 @@
 
 pub mod audio;
 pub mod board;
+
+/// CD-side DMA channels in ADPCM service order.
+pub(super) enum Channel {
+    Adpcm,
+}

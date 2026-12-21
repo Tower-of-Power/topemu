@@ -1527,3 +1527,32 @@ fn lynx_standalone_and_link_identity() {
         link.state_hash(&mut l_scratch, &mut l_cache).unwrap()
     );
 }
+
+#[test]
+fn pce_core1_identity() {
+    use top_core::pce::{Pce, PceProfile, pce_chunk_layouts};
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
+    let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
+    assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
+    assert_eq!(sys.pce_schema_digest(), 0x4605_23a6_3d7c_f1b0);
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xe8, 0xf3, 0xa0, 0x2c, 0x4a, 0x0b, 0xa2, 0x50, 0xe7, 0x42, 0xf0, 0xe0, 0x92, 0x46,
+            0xdf, 0x2e
+        ]
+    );
+    assert_eq!(
+        pce_chunk_layouts(),
+        [
+            (*b"PCCA", 1, 0x5d48_b05d_66de_8786),
+            (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
+            (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
+            (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
+            (*b"PCEB", 1, 0xadd1_2aea_fcf9_8c25),
+            (*b"PCVT", 1, 0x968a_694c_5909_0c09),
+        ]
+    );
+}

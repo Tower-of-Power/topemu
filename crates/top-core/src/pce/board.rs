@@ -454,3 +454,194 @@ pub const MASTER_CLOCK_HZ: (u64, u64) = (236_250_000, 11);
 pub const MASTER_TICKS_PER_LINE: u32 = 1_365;
 /// VCE field lengths with control bit 2 clear and set, respectively.
 pub const FIELD_LINES: [u16; 2] = [262, 263];
+
+use core::num::NonZeroU64;
+
+use top_huc6280::{Cpu, Lines};
+use top_state::{MemBlock, MemClass, MemId, StateError, Synced};
+use top_time::{PceTimeError, PceTimebase as Grid, Time};
+
+use super::{
+    expansion::Expansion,
+    input::{Input, PadState, PceButtons},
+    mapper::{self, SlotCard},
+    profile::PceProfile,
+    sound::{MixState, Sound},
+    state::{BoardState, Parameters, StampedInput},
+    video::{Raster, Video},
+};
+use crate::{
+    System,
+    exec::{Resource, ResourceTable, register_masters},
+};
+use top_bus::arbitration::DmaChannel;
+
+register_masters!(PceMaster { Cpu, Video, Cd });
+
+pub(super) const CPU: u8 = PceMaster::Cpu as u8;
+pub(super) const VIDEO: u8 = PceMaster::Video as u8;
+pub(super) const CD: u8 = PceMaster::Cd as u8;
+pub(super) const VIDEO_DMA: [DmaChannel<super::video::Channel>; 2] = [
+    DmaChannel {
+        key: super::video::Channel::Satb,
+        master: VIDEO,
+    },
+    DmaChannel {
+        key: super::video::Channel::Vram,
+        master: VIDEO,
+    },
+];
+pub(super) const CD_DMA: DmaChannel<super::cd::Channel> = DmaChannel {
+    key: super::cd::Channel::Adpcm,
+    master: CD,
+};
+
+pub(super) const PATH: [u8; 4] = *b"PCE0";
+pub(super) const WRAM: MemId = MemId { path: PATH, key: 1 };
+pub(super) const POLICY: &[u8] =
+    b"PCE CORE1 synthetic; master lattice; tie order 1; VCE tap 1; mixer 1";
+pub(super) const QUEUE: u16 = 64;
+pub(super) const MASTER: NonZeroU64 = NonZeroU64::new(Grid::MASTER).unwrap();
+pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
+    { PceMaster::COUNT },
+    { Resource::Global as usize + 1 },
+>(|seed| top_state::xxh64(seed, POLICY));
+const _: () = assert!(TABLE.closed(PceMaster::COUNT));
+
+pub struct Pce;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PceError {
+    RomSize,
+    State(StateError),
+    Time(PceTimeError),
+    Past,
+    QueueFull,
+    OrdinalExhausted,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PceHostInput {
+    Pad(PceButtons),
+    Reset,
+}
+
+pub struct Machine {
+    pub(super) params: Parameters,
+    pub(super) cpu: Cpu,
+    pub(super) devices: Devices,
+    pub(super) board: BoardState,
+}
+
+pub(super) struct Devices {
+    pub japanese: bool,
+    pub wram: MemBlock,
+    pub card: SlotCard,
+    pub input: Input,
+    pub expansion: Expansion,
+    pub video: Video,
+    pub sound: Sound,
+}
+
+impl Devices {
+    pub fn lines(&self) -> Lines {
+        Lines {
+            irq1: self.video.irq_level(),
+            irq2: self.expansion.irq_level(),
+            nmi: false,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.wram.fill(0, mapper::PAGE, 0);
+        self.card.reset();
+        self.input.reset();
+        self.expansion.reset();
+        self.video.reset();
+        self.sound.reset();
+    }
+}
+
+impl System<Pce> {
+    /// Build a CORE1 fixture from a normalized synthetic HuCard image.
+    /// CPU bootstrap and vector observations are due at the initial cut.
+    ///
+    /// # Errors
+    /// Rejects an image that cannot populate the selected linear aperture
+    /// or an invalid machine state layout.
+    pub fn new_pce(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        let card = SlotCard::linear(rom, profile.linear).ok_or(PceError::RomSize)?;
+        let params = Parameters::new(profile, card.bytes());
+        let fingerprint = params.machine_identity();
+        let sys = Machine {
+            params,
+            cpu: Cpu::default(),
+            board: BoardState::default(),
+            devices: Devices {
+                japanese: profile.japanese(),
+                wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
+                card,
+                input: Input::Pad(PadState::default()),
+                expansion: Expansion::Absent,
+                video: Video::Blank(Raster::default()),
+                sound: Sound::Silent(MixState::default()),
+            },
+        };
+        let mut machine = Synced::new(sys, instance, &fingerprint).map_err(PceError::State)?;
+        machine.set_cut(Time::pce(0));
+        Ok(Self::new(machine))
+    }
+
+    /// Enqueue a host input on the PCE grid. An omitted time means the cut.
+    ///
+    /// # Errors
+    /// Rejects a foreign, past or out-of-range time, a full queue or an
+    /// exhausted acceptance ordinal before changing the board.
+    pub fn pce_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<u64, PceError> {
+        let cut = self.cut();
+        let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
+        if tick < cut.edge {
+            return Err(PceError::Past);
+        }
+        if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
+            return Err(PceError::Time(PceTimeError::Horizon));
+        }
+        let board = &mut self.machine.sys.board;
+        let ordinal = board.ordinal;
+        let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        let len = board.queued();
+        if len == usize::from(QUEUE) {
+            return Err(PceError::QueueFull);
+        }
+        let index = board.queue[..len].partition_point(|event| event.tick <= tick);
+        board.queue.copy_within(index..len, index + 1);
+        board.queue[index] = StampedInput::new(tick, ordinal, input);
+        board.queue_len += 1;
+        board.ordinal = next;
+        self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        Ok(ordinal)
+    }
+
+    #[must_use]
+    pub const fn pce_profile(&self) -> PceProfile {
+        self.machine.sys.params.profile
+    }
+}
+
+impl Machine {
+    pub(super) fn live_cut(tick: u64) -> bool {
+        tick < Grid::HORIZON
+            && Grid::align(tick, MASTER, 0).is_some()
+            && Grid::align(tick, NonZeroU64::new(Grid::FIELD).unwrap(), 0).is_some()
+            && Grid::align(tick.max(Grid::PCM), NonZeroU64::new(Grid::PCM).unwrap(), 0).is_some()
+    }
+
+    pub(super) fn reference_bounds(from: Time, to: Time) -> Option<(u64, u64)> {
+        Grid.reference_bounds(from, to)
+            .filter(|&(_, end)| Self::live_cut(end))
+    }
+}

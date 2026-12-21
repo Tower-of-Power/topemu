@@ -575,6 +575,7 @@ mod domain_tests {
             DomainId::SnesMaster,
             DomainId::SnesApu,
             DomainId::Nes,
+            DomainId::Pce,
         ]
         .into_iter()
         .enumerate()
@@ -588,7 +589,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in 13..=255 {
+        for tag in 14..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }
