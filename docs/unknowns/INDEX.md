@@ -81,7 +81,7 @@ U-1854 through U-1859 were filed from the [YM2151 OPM specification](../../crate
 
 U-1900..U-1959 are reserved for M-A52 (Atari 5200, epic #438): SALLY U-1900..U-1904, ANTIC U-1905..U-1924, GTIA U-1925..U-1934, POKEY U-1935..U-1944, board, cartridges, controllers and BIOS API U-1945..U-1959.
 
-U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1959 remain available for #469 and later implementation questions.
+U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1957 were filed from the [open BIOS contract](../../firmware/a5200-open/README.md) (#469). U-1958..U-1959 remain available.
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
 
@@ -1059,6 +1059,9 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1901](U-1901-sally-nmi-pulse-inside-halt.md) | a5200, a7800 | NMI pulse inside halted cycles | Is an NMI pulse that starts and ends while SALLY has no clock still taken? | low — the edge is latched |
 | [U-1902](U-1902-sally-nmi-lost-at-status-push.md) | a5200, a7800 | NMI lost at the IRQ/BRK status push | Is the loss unconditional, or does it depend on the source's pulse width? Does MARIA trigger it? | medium — SALLY discards the edge |
 | [U-1903](U-1903-sally-unstable-stores-under-holds.md) | a5200, a7800 | SALLY unstable stores under holds | Does a `/HALT` or RDY hold remove the high-byte mask of SHA, SHX, SHY or TAS? | low — the mask is kept |
+| [U-1955](U-1955-a5200-revised-bios-delta.md) | a5200 | What C019156A changes | What does the revised monitor's region check refuse, and which addresses move? | low — the open BIOS follows C019156 |
+| [U-1956](U-1956-a5200-bios-unseen-dependencies.md) | a5200 | BIOS dependencies a static scan cannot see | Which other monitor addresses does software reach through computed pointers or data reads? | medium — a miss breaks a title on the open BIOS |
+| [U-1957](U-1957-a5200-bios-incidental-state.md) | a5200 | Reliance on title-screen state | Does software depend on incidental state left by the original screen? | low — documented addresses are kept |
 | [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
 | [U-2001](U-2001-sm83-cgb-speed-switch.md) | gb | CGB speed switch | How long does the CPU pause after STOP with KEY1 armed, in which cycle does the speed bit flip, what are the PPU and APU alignment modes after the switch (including... | medium — Every CGB game that changes speed pauses; titles that switch with the LCD on or time the pause with DIV or... |
 | [U-2002](U-2002-sm83-illegal-opcode-lockup.md) | gb | Illegal opcodes | What do the address, data and control pins do while the SM83 is locked after an illegal opcode, do IF bits and interrupts keep changing, and is there anything other... | low — Only crash behaviour of broken ROMs and test ROMs that deliberately execute an illegal opcode depend on it |
