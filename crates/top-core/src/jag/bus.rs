@@ -170,7 +170,7 @@
 //!    This is the initial ordering policy pending pin-level confirmation
 //!    (U-2810, ordering inferred from official \[1] pp. 29, 121–122,
 //!    127–128 and project edge rules \[5]). Autonomous device samples and
-//!    transport publications that feed a tied host strobe follow ADR-0034's
+//!    transport publications that feed a tied host strobe follow ADR-0035's
 //!    device phases before arbitration.
 //!
 //! 6. **DRAM and other target latencies.** In DRAM, two ticks per page-mode

@@ -190,7 +190,7 @@
 //!     quotient at PIT1. Disabled reads return zero. The manual lists
 //!     both as write-only. See U-2841. (official \[1], consensus on period
 //!     and GPU line \[3]\[5], single-source (Virtual Jaguar) for readback \[3])
-//! 12. **Native digest input (project policy, ADR-0034).** Emit the full
+//! 12. **Native digest input (project policy, ADR-0035).** Emit the full
 //!     programmed raster as native samples with explicit blanking, driven
 //!     RGB border and field parity. Keep the 16-bit word for CRY16, RGB16 and
 //!     mixed, including VARMOD bit 0. Encode the G, R, spare, B hardware slot

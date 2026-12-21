@@ -199,7 +199,7 @@
 //!    handler. Normal CD-DA feeds 44.1 kHz stereo. When the firmware
 //!    restores SMODE `$15`, Jerry supplies the internal bit clock
 //!    `system clock / (2 × (SCLK + 1))`. The reference models external
-//!    SSI at 44.1 kHz in both modes. ADR-0034 uses 588 pairs per data sector
+//!    SSI at 44.1 kHz in both modes. ADR-0035 uses 588 pairs per data sector
 //!    at 75 or 150 sectors/s, with CD-DA fixed at 44.1 kHz. External
 //!    clock-switch and idle timing remain U-2867.
 //!    (**official** \[1]\[2]\[8], **single-source (Virtual Jaguar)** for
@@ -214,7 +214,7 @@
 //!    order. Keep sector byte-order normalization at the image boundary so
 //!    that the media model supplies equivalent BIN bytes. Convert those
 //!    bytes to Jaguar word order once at the Butch consumer boundary, as
-//!    specified by S-JAG-MEDIA and ADR-0034. Atari defines a partition
+//!    specified by S-JAG-MEDIA and ADR-0035. Atari defines a partition
 //!    marker as 16 identical 32-bit words (64 bytes). The BIOS searches
 //!    the stream for the marker before
 //!    delivering the payload. Atari track framing uses `ATRI` repetitions

@@ -153,7 +153,7 @@
 //!     its own enable and latch, so a handler clears Jerry and the taker's
 //!     latch. Leaving an enabled Jerry source pending keeps DINT asserted.
 //!     Tom detects its rising edge and the level-2 CPU acknowledge releases
-//!     its CPU request independently, per S-JAG-SYS note 7 and ADR-0034
+//!     its CPU request independently, per S-JAG-SYS note 7 and ADR-0035
 //!     (U-2805). The reference also gates
 //!     the *latching* of timer events on Tom's enable; this spec does not
 //!     adopt that: Jerry's latch depends only on Jerry's enable (U-2850).
@@ -169,7 +169,7 @@
 //!     That manual calls the source Jerry's I²S interrupt (enable 5); the
 //!     reference delivers the CD unit's request as external source 0
 //!     (enable 0) (divergence, U-2853). For the initial contract, use
-//!     EINT0 for Butch FIFO/DSA service per #562 and ADR-0034. Serial
+//!     EINT0 for Butch FIFO/DSA service per #562 and ADR-0035. Serial
 //!     shifter events retain their independent SSI source 5.
 //!
 //! ## Synchronous serial port (I²S)
@@ -187,7 +187,7 @@
 //!     `INTERNAL`) and restores `$15` afterwards (official \[3] p.7). As
 //!     slave the frame clock comes from the CD unit: 44,100 frames per
 //!     second at single speed and for CD-DA, and 88,200 for 2× data per
-//!     ADR-0034 (U-2867). Butch and the mechanism own that cadence. With no
+//!     ADR-0035 (U-2867). Butch and the mechanism own that cadence. With no
 //!     device driving the pins a slave port sees no edges and raises no
 //!     interrupt.
 //! 16. **Frame format.** The mode described is 16-bit I²S: MSB first, the
@@ -328,7 +328,7 @@
 //!     \[5] `src/jerry/wavetable.c:20` is byte-identical). A missing or
 //!     different file gets a diagnostic. No table bytes and no partial
 //!     synthesis are part of the default machine. The family ADR requires
-//!     the wave ROM before power-on in both profiles (ADR-0034).
+//!     the wave ROM before power-on in both profiles (ADR-0035).
 //!
 //! # Known unknowns
 //!

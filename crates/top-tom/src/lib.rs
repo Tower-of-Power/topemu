@@ -9,8 +9,9 @@
 //! control, video timing and RGB output, and a programmable interrupt timer.
 //! The OP composes one line-buffer segment from an object list in shared
 //! memory while video scans out the other buffer. The system clock drives the
-//! OP and PIT. A separate video time base drives scanout. See `op.rs` for the
-//! object, line-buffer, raster and colour contracts. (official \[1])
+//! OP and PIT. The video clock drives scanout on the common board grid.
+//! See `op.rs` for the object, line-buffer, raster and colour contracts.
+//! (official \[1])
 //!
 //! ## Register map
 //!
@@ -27,7 +28,7 @@
 //! ## Behaviour and quirks
 //!
 //! 1. Schedule system and video work independently on the same board grid
-//!    (ADR-0034, S-JAG-SYS note 3). PCLK and VCLK use the same nominal
+//!    (ADR-0035, S-JAG-SYS note 3). PCLK and VCLK use the same nominal
 //!    frequency, 26,590,906 Hz (NTSC) or 26,593,900 Hz (PAL). Use the
 //!    programmed halfline period, even when it differs from the reference's
 //!    region-derived interval. (official \[1], single-source (Virtual Jaguar) \[3])

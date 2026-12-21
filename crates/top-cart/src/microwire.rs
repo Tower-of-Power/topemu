@@ -140,7 +140,7 @@
 //!     DRAM `$000000..$1FFFFF` (Alpine: in the cartridge window), else the load fails and changes nothing.
 //!     BSS is zeroed. The 68000 starts in supervisor mode at the entry address with the stack pointer at
 //!     `$200000`. `single-source (Virtual Jaguar)` \[9\]\[11\]; the rest of the machine state at entry
-//!     (video setup the boot ROM leaves) is `U-2878`. ADR-0034 requires the console firmware
+//!     (video setup the boot ROM leaves) is `U-2878`. ADR-0035 requires the console firmware
 //!     to reach the developer-ready boundary first. A console reset re-arms the sideload for that boundary. No
 //!     cartridge EEPROM is attached unless the user picks one.
 //!

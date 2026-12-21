@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# ADR-0034 — Atari Jaguar family
+# ADR-0035 — Atari Jaguar family
 
 - Status: Accepted
 - Date: 2026-12-21
@@ -98,8 +98,8 @@ selection, reset and EEPROM command retention follow the component specs.
 
 ### Time grid
 
-Reserve `DomainId::Jag = 14`, the next free domain on main after
-[ADR-0033]'s reservation of `Pce = 13`, for both profiles.
+Reserve `DomainId::Jag = 15` for both profiles. This is the next free domain
+on main after `Pce = 13` and `Gba = 14` in [ADR-0033] and [ADR-0034].
 All observable console and transport events are on this grid. Use
 `Composition::REFERENCE_DOMAIN = DomainId::Jag` and `top_time::JagTimebase`.
 The drive needs neither its own tag nor the Mega CD-specific
@@ -432,7 +432,7 @@ a detached writer. [ADR-0016], [Microwire] notes 5–8, [Butch] notes 10–11.
 
 | Issue | Contract |
 | --- | --- |
-| [#580] Time | Register `Jag = 14`, `JagTimebase` and strict tag admission using the clock table. Recheck the reservation at merge. Test unknown and known-but-foreign pin, cut, observation and event tags for every family. |
+| [#580] Time | Register `Jag = 15`, `JagTimebase` and strict tag admission using the clock table. Recheck the reservation at merge. Test unknown and known-but-foreign pin, cut, observation and event tags for every family. |
 | [#584] A/V | Register `JagTom` and `JagTomNative`, implement the above codec, and audit bit-18 consumers. Preserve existing source hashes and cover all native Jaguar modes, tagged black/blank and wide spans. |
 | [#587] Core | Install profiles, immutable firmware set, bus/grant phases, timed CPU and GPU reset interlock. Reserve master IDs, use the chunk paths, and exercise reset, latching, races and atomic restore with authored fixtures. |
 | [#600] Video | Own raster, CLUT, PIT and double buffers in Tom. Emit full-raster spans with the codec and test programmed timing and mode boundaries by direct line-buffer writes. |
@@ -477,6 +477,7 @@ These gates apply when their implementation cuts land.
 [ADR-0031]: 0031-wide-timebase-and-video-spans.md
 [ADR-0032]: 0032-multi-master-dma-arbitration.md
 [ADR-0033]: 0033-pc-engine-family.md
+[ADR-0034]: 0034-gba-family.md
 [#580]: https://github.com/Tower-of-Power/topemu/issues/580
 [#584]: https://github.com/Tower-of-Power/topemu/issues/584
 [#587]: https://github.com/Tower-of-Power/topemu/issues/587

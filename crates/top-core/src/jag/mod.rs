@@ -95,7 +95,7 @@
 //!    sector cadence is 75/s at 1× and 150/s at 2×, or 588 32-bit transfers
 //!    per sector. This gives external frame cadences of 44,100/s and
 //!    88,200/s at 1× and 2× data respectively, with CD audio at 44,100 stereo
-//!    frames/s. ADR-0034 puts the separate cadences and retained phases on
+//!    frames/s. ADR-0035 puts the separate cadences and retained phases on
 //!    one exact integer grid. Official for hardware dividers and nominal
 //!    CD rates, with external wire timing under U-2867. \[1\] \[2\] \[3\] \[4\]
 //!
