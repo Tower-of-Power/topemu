@@ -122,6 +122,8 @@ CHIP_CRATES = {
     "top-lspc",
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
+    # Atari 7800 and 5200 chips (M-A78 and M-A52), including shared POKEY.
+    "top-maria", "top-antic", "top-gtia", "top-pokey",
     # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
     # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
     "top-arm",

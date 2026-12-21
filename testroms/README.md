@@ -321,6 +321,14 @@ for tool in ca65 ld65 cc65; do
 done
 ```
 
+## Atari 5200 (ca65 + ld65)
+
+Use the [cc65 V2.19 tools installed for NES](#nes-ca65) for future fixtures in
+`testroms/a5200/`. Assemble with `ca65 -t atari5200` and link with
+`ld65 -t atari5200`. Use a fixture-specific linker configuration (`ld65 -C`)
+when the test needs a different cartridge layout. cc65 is a host build tool
+for these ROMs and adds no linked dependency to TopEmu.
+
 ## SNES (ca65 + wla-spc700)
 
 SNES fixtures in `testroms/snes/` use two pinned assemblers:
