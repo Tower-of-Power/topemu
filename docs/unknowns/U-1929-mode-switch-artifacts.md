@@ -23,4 +23,8 @@ Capture each mode transition on several consoles, cold and warm.
 
 ## Current implementation choice
 
-The Altirra transition table of note 24.
+The Altirra transition table of note 24. The table gives colour output only, so the implementation also chooses:
+
+- in the clocks after an off to mode 10 change, collisions use the same transitional value as the colour;
+- the mode 10 background test of note 22 applies to the code that supplied the low half of the value, also in those clocks;
+- a second mode change during a transition starts over, with the mode just selected as the previous one.
