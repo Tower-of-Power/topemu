@@ -296,14 +296,31 @@
 //!      p. 21; idle zero value `single-source (Opera)` \[6]) and writes
 //!      complete without aborting (`CycleStatus::Ok`).
 //!
-//!    SPORT uses the 9-bit page address, 1-bit VRAM set selector (bit 11),
-//!    and 3-bit special function selector (`[15:13]`) to perform VRAM
-//!    transfers, latch a fill word, fill masked pixels, or issue CBR reset
-//!    (official \[3] pp. 21, 32–33, \[14] p. 21; see `top-madam` note 14
-//!    for the full SPORT decode and `MSYSBits` VRAM-coherence contract).
+//!    SPORT/SVF (`0x0320_0000..=0x032F_FFFF`) uses the 9-bit page address,
+//!    1-bit VRAM set selector (bit 11), and 3-bit special function selector
+//!    (`[15:13]`) to perform SAM transfers (`Function 0`), latch a flash-fill
+//!    word (`Function 1`), flash-fill masked pixels (`Function 2`), or issue
+//!    CBR reset (`Function 3`) (official \[3] pp. 21, 32–33, \[14] p. 21; see
+//!    `top-madam` note 14 for the full decode, `MSYSBits` VRAM coherence, and
+//!    `U-1039` fault-routing contract). Only `Function 0` (`SPORT` read/write
+//!    transfer) is gated by active VRAM serial clocks — faulting iff
+//!    `bitmap_sc || clut_sc || slipstream_sc` (see `top-madam` note 14 and
+//!    `top-clio` §3 note 11; `ABORT` bit 8 `SPSC` -> ARM60 Data Abort,
+//!    checked before `PRIV`); `Function 1` (`SetColor`),
+//!    `Function 2` (`FlashFill`), and `Function 3` (`CbrReset`) are RAM-port
+//!    operations exempt from serial-clock aborts (`official (vendor source)`
+//!    \[4] `sportdev.c:60–61,288–312`, corroborated by \[3] pp. 21, 32–33).
+//!    For declared-`VRAMSIZE` range checks, `Function 1` and `Function 3`
+//!    ignore `set`, `Functions 4..=7` return `Done`, and `Function 0` /
+//!    `Function 2` with `set >= (MSYSBits & 7)` suppress the transfer, latch
+//!    MADAM `PRIV` bit 4, raise CLIO `BADBITS[20]` (`PRIVINT` -> `INT1[8]`
+//!    `nFIQ`), and complete with `CycleStatus::Ok` (`0` on read) rather than
+//!    asserting ARM60 Data Abort (official \[3] §2.4.2 p. 27, \[14] pp. 11,
+//!    25; vendor source \[4] `exceptions.c:412–441`).
 //!    Opera dispatches writes across 1 MiB and accepts source reads in the
-//!    first 8 KiB. MAME maps 64 KiB for both directions (single-source per
-//!    model \[6]\[7], U-1002, U-1003, U-1039).
+//!    first 8 KiB without `SPSC`/`PRIVINT` checks. MAME maps 64 KiB for both
+//!    directions without `SPSC`/`PRIVINT` checks (single-source per model
+//!    \[6]\[7], U-1002, U-1003, U-1039).
 //!
 //! 4. **Unclaimed cycles and expansion.** Opera returns `BADACCE5` for
 //!    many unhandled reads and drops unhandled writes, with exceptions
@@ -321,10 +338,21 @@
 //!    its UNCLE handler. In the follow-on implementation, retain Opera's
 //!    fallback value as the reference where no device responds and track
 //!    actual bus data, timeouts, aliasing and abort conditions in U-1003
-//!    (official \[3], single-source \[6]\[7]\[9]). A CLIO/XBUS timeout can
-//!    report a MADAM abort. It is an ARM abort exception with its own
-//!    vector, distinct from a CLIO fast interrupt (official \[3]\[5],
-//!    single-source \[6]\[7]). CD data uses CLIO's FIFO or MADAM expansion
+//!    (official \[3], single-source \[6]\[7]\[9]). A CLIO/XBUS timeout
+//!    (`CLIOT`) or other enforced MADAM `ABORT` (`0x0020`) fault (such as
+//!    `Function 0` `SPORT` during active serial clocks `SPSC`, `ROMW`,
+//!    `HARDU`, `FENCEV`, or `BITE`) latches write-once in MADAM `ABORT` and
+//!    asserts an ARM60 Data Abort (`CycleStatus::BusError` -> vector
+//!    `0x0000_0010`), distinct from a CLIO fast interrupt (`nFIQ`, vector
+//!    `0x0000_001C`). By contrast, MADAM `PRIV` (`0x0024`) violations
+//!    (including `PRIV_SPORT_RANGE` bit 4 for SVF accesses above declared
+//!    `VRAMSIZE`) never assert ARM60 Data Abort; MADAM suppresses the
+//!    transfer, latches `PRIV`, and raises CLIO `BADBITS[20]` (`PRIVINT` ->
+//!    `INT1[8]` `nFIQ`) (official \[3] §§2.4.1–2.4.2 pp. 26–27, \[5], \[14]
+//!    pp. 11, 25; vendor source \[4] `exceptions.c:200–244,289–340,412–441`;
+//!    `top-madam` note 14; single-source \[6]\[7]).
+//!
+//!    CD data uses CLIO's FIFO or MADAM expansion
 //!    DMA. CLIO selects the target, exposes ready/enable state in the
 //!    poll register and exchanges bytes through the low data lane of
 //!    the command/status and data ports. An unpopulated target can
@@ -547,11 +575,22 @@
 //!    external XBUS devices (`top-clio` §4 note 15, `U-1078`). Opera resets
 //!    its XBUS controller object while retaining external devices; MAME's warm
 //!    callback resets the ARM, reinstalls the overlay and selects ROM1. The
-//!    vendor also describes watchdog rollover (cause bit 1, cold-like
+//!    vendor also describes watchdog rollover (`ROD`, cause bit 1, cold-like
 //!    chip reset) and a diagnostic restart pin with reduced reset scope.
+//!    Across `ROD`, official *Opera Hardware Addresses* (\[14] pp. 22–24, 27)
+//!    specifies `(R) -> no change` for CLIO `HCNT`, `VCNT` (including `F0`),
+//!    `VINT0`, `VINT1`, and timer count/backup registers (`0x0100..=0x017C`),
+//!    while clearing `INT0`/`INT1` pending & enables, `SetMode`/`ClrMode`,
+//!    `BADBITS` (`0x0058`), `AUDIN`/`AUDOUT`, `ADBIO` DDR, timer control words
+//!    (`0x0200..=0x020C`), XBUS host, and `WDOG`, and setting `CSTATBITS = RODBIT`.
+//!    Stage 2 `Clio::watchdog_reset` MUST therefore stop using a full
+//!    `ClioState::power_on` overwrite for those preserved fields so live
+//!    raster phase, `VINT0`/`VINT1`, and timer counts/backups survive `ROD`
+//!    and BIOS `VCNT` polling (`VCNT == 10`) after reboot advances without
+//!    stalling at `0` (`top-clio` §5 note 17).
 //!    Timing of those inputs, effects of reset with a grant in flight
 //!    and differences in watchdog behavior on Anvil are open (official
-//!    \[3]\[4]\[5], single-source \[6]\[7], U-1008 and U-1009).
+//!    \[3]\[4]\[5]\[14], single-source \[6]\[7], U-1008 and U-1009).
 //!
 //!    CLIO combines enabled sources into the ARM60 fast interrupt path
 //!    (active-low nFIQ, vector `1C`, CPSR F gate). The ARM also has nIRQ
@@ -751,6 +790,9 @@
 //!    `src/includes/madam.h:20–134,216–306`;
 //!    `src/kernel/includes/clio.h:19–96,130–219,250–338,347–435,443–464`;
 //!    `src/kernel/mem.c:314–386`; `src/dipir/dipirutils.c:43–83`;
+//!    `src/kernel/exceptions.c:45–73,199–244,289–340,412–441`;
+//!    `src/app/oper/sportdev.c:52–61,114–138,288–326`;
+//!    `src/app/oper/sportxfer.s:108–119,178–192`;
 //!    `scripts/3DOBoot.doc:5–28`;
 //!    `src/kernel/startup.s:74–117,217–290`;
 //!    `src/audio/audiofolio/dspp_instr.c:220–245`. Period interface and
@@ -821,9 +863,9 @@
 //! original media and no real console or emulator trace were used. No
 //! `hw-measured` confidence is claimed. The Stage 1 researchers who
 //! authored and updated this specification (including the `U-1001` /
-//! cold-boot POST update and the `U-1078` XBUS/DIPIR handoff update) read
-//! pinned Opera, MAME and Portfolio source and will **not implement this
-//! component**.
+//! cold-boot POST update, the `U-1078` XBUS/DIPIR handoff update, and the
+//! `U-1039` SPORT/`ABORT`/`PRIVINT`/`ROD` update) read pinned Opera, MAME
+//! and Portfolio source and will **not implement this component**.
 //!
 //! Pinned Opera comparison profile for future traces (source inspection
 //! only here) is fixed `opera_random_seed=0x00000001`, matched retail

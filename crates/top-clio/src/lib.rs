@@ -19,9 +19,10 @@
 //! own words without copying code, comments or emulator-private identifiers.
 //! Per `docs/process/CLEAN-ROOM.md`, **the Stage 1 researchers who authored
 //! and updated this specification (including the cold-boot POST `AUDIN`/
-//! `AUDOUT` and `WDOG` update and the `U-1078` XBUS `ExpCtl`/DIPIR update)
-//! read pinned Opera, MAME, and Portfolio vendor sources and will NOT
-//! implement `top-clio`, `top-dspp`, or `top-core`**.
+//! `AUDOUT` and `WDOG` update, the `U-1078` XBUS `ExpCtl`/DIPIR update, and
+//! the `U-1039` raster/VCNT/serial-clock/`ROD` update) read pinned Opera,
+//! MAME, and Portfolio vendor sources and will NOT implement `top-clio`,
+//! `top-dspp`, or `top-core`**.
 //!
 //! # Overview
 //!
@@ -385,19 +386,92 @@
 //!       interpolation), and the 12-bit `V25M` `TMUXSEL`/`AMYCTL` digital
 //!       video output bus to AMY / Brooktree / VP536 (official \[1] §3.15
 //!       p. 77–89, \[3] §3-1-3 p. 3-2).
-//! 11. **`VINT0`/`VINT1` and counter wrap windows.** `VINT0` (`0x0008`) and
-//!     `VINT1` (`0x000C`) fire an interrupt edge when `VCNT[10:0]` matches the
-//!     programmed 11-bit scanline at `HCNT` positions `4..=6`; programming a
-//!     line already passed in the current field suppresses the interrupt until
-//!     the next field (official \[1] §3.11.1 p. 71). On sync receipt from AMY,
-//!     `HCNT` restarts at `0` (window `1400..=1800`, self-restart at `1800`)
-//!     and `VCNT` restarts at `4` (counts `0..=3` do not exist; window
-//!     `260..=2047`, self-restart at `2047`, toggling `F0`) (official \[1]
-//!     §2.5 p. 29). *Divergence:* Opera updates `VCNT` across `0..262` (NTSC)
-//!     or `0..311` (PAL) and triggers both `VINT0` and `VINT1` on every field
-//!     (`opera_3do.c:197-203`); MAME triggers only `VINT1` on every field
-//!     (`3do_clio.cpp:837-840`); 3DOessence claims `VINT0` is even-field only
-//!     and `VINT1` is odd-field only. Follow Opera's both-fields firing for
+//! 11. **`VINT0`/`VINT1`, counter wrap windows, Portfolio VBL/VDL alignment,
+//!     and VRAM serial-clock window (`U-1039`, `U-1046`).** `VINT0` (`0x0008`)
+//!     and `VINT1` (`0x000C`) fire an interrupt edge when `VCNT[10:0]` matches
+//!     the programmed 11-bit scanline at `HCNT` positions `4..=6`; programming
+//!     a line already passed in the current field suppresses the interrupt
+//!     until the next field (official \[1] §3.11.1 p. 71). On sync receipt
+//!     from AMY, `HCNT` restarts at `0` (window `1400..=1800`, self-restart at
+//!     `1800`) and `VCNT` restarts at `4` (counts `0..=3` do not exist; window
+//!     `260..=2047`, self-restart at `2047`, toggling `F0` at bit 11)
+//!     (official \[1] §2.5 p. 29). Official forced CLUT transfer fires near
+//!     the end of line `5` (fields 1/3) or line `4` (fields 2/4), taking
+//!     effect on line `6`, with VIRS on line `19` and 240 active NTSC lines
+//!     on `22..=261` (official \[1] §3.15.6 p. 84).
+//!
+//!     **Portfolio `VInt1` / `VCNT` / VDL alignment (official vendor source
+//!     \[8]):** Portfolio's kernel routes all VBL FIRQ handlers (`graphicsFirq`
+//!     pri 250, `ControlPortSetup` pri 200, `SPORTFirqC` pri 0, `kernelVBL`
+//!     pri 0) through `INT_V1` with `DEFAULT_HLINT_LINE = 5` (`VInt1 = 5`,
+//!     writing `~0` to disable; `VInt0` unused on stock retail titles; \[8]
+//!     `kernel/firq.c:71,262,275,374,1000,1303–1352`). Both `graphicsFirq`
+//!     (\[8] `graphics/firq.c:129–156`) and `ControlPortSetup` (\[8]
+//!     `ControlPort.c:204–210` full `VCNT` read, `296` bit 11 `F0` test)
+//!     actively sample `VCNT` bit 11 (`F0`) to synchronize even/odd VDL and
+//!     controller flip parity. Portfolio's VBL manager (\[8]
+//!     `vblmgr.c:124–131` default tags with `VBL_TAG_FORCELINE = 6`, `392–401`
+//!     `sportlines = [7, 17)` / PAL-wide `+3` slew math, `703–705` `forced`
+//!     line count; `vdl.c:57–61` `VDL_DMA_BLANK`/`VDL_DMA_LAST`, `183–214`
+//!     `gf_VDLPreDisplay`/`gf_VDLPostDisplay`) builds a VBL VDL chain starting
+//!     at `VBL_TAG_FORCELINE = 6`: `forced` covers 13 lines (`6..=18`) with
+//!     `VDL_ENVIDDMA = 0` (no VRAM bitmap serial scanout), `dispvirs` enables
+//!     `VDL_ENVIDDMA = 1` for 1 line on line `19`, `killvirs` and
+//!     `gf_VDLPreDisplay` clear `VDL_ENVIDDMA = 0` on lines `20..=21`, active
+//!     display enables `VDL_ENVIDDMA = 1` for 240 lines (`22..=261`), and
+//!     `gf_VDLPostDisplay` (`persist_len = 0`, `VDL_ENVIDDMA = 0`) terminates
+//!     scanout until next field's forced transfer. Portfolio therefore bounds
+//!     `Function 0` (`SPORT` copy/clone) to `sportlines = [7, 17)` NTSC
+//!     (`[10, 20)` PAL-wide with `+3` slew when `VDL_PALSEL` is set; fallback
+//!     `[10, 13)` before graphics folio opens; \[8] `sportdev.c:52–53,114–138`),
+//!     whereas `FLASHWRITE_CMD` (`Function 1` `SetColor` + `Function 2`
+//!     `FlashFill`) runs immediately at any `VCNT`/`HCNT` including active
+//!     display (`sportdev.c:288–312`).
+//!
+//!     **VRAM serial-clock (`SC`) boolean contract for `Function 0` `SPSC`
+//!     (`U-1039`):** At a `Function 0` (`Transfer` R/W) CPU strobe
+//!     (`effect_tick`), VRAM serial clocks are active — causing MADAM to latch
+//!     `ABORT::SPORT_SERIAL` and assert ARM60 Data Abort — **iff** any of the
+//!     following three SC sources is active
+//!     (`bitmap_sc || clut_sc || slipstream_sc`; official \[1] §§2.4.1,
+//!     3.1.1.1, 3.15.9, 6.2 pp. 27, 33, 89, 115):
+//!     - **Bitmap SC (`bitmap_sc`):** `MCTL[14]` (`VSCTXEN`)
+//!       `&& vdlp_line_active && VDL_ENVIDDMA` (VDL control bit 21,
+//!       `bitmap_enabled`) `&& !line_blank && hcnt in [vdlp_h_start, vdlp_h_start + active_dots)`,
+//!       where `active_dots = vdlp.line_dots()` (640 NTSC/320-doubled or S640,
+//!       768 PAL 384-doubled) and `vdlp_h_start = (base_h_start + HDELAY).min(line_dots - active_dots)`
+//!       (`base_h_start = 120` NTSC / `144` PAL, `line_dots = 780` NTSC / `944`
+//!       PAL). Here `vdlp_line_active` means the current scanline lies in the
+//!       VDL-driven region (`5..261` NTSC / `8..312` PAL) with a loaded VDL
+//!       entry and is not force-blanked, and `line_blank` is the VDLP
+//!       per-line blank latch. Zero-persistence terminator entries (`persist_len = 0`,
+//!       `VDL_ENVIDDMA = 0`) and VBlank `forced` entries (`VDL_ENVIDDMA = 0`)
+//!       clear `VDL_ENVIDDMA` and keep `bitmap_sc = false`.
+//!     - **CLUT SC (`clut_sc`):** `MCTL[13]` (`CLUTXEN`) during an active
+//!       HBlank CLUT/VDL transfer beat/window, **independent of `VSCTXEN`**.
+//!       Under `TopEmu`'s atomic line-start (`hcnt == 0`) VDL/CLUT capture
+//!       model (Step 2 before tied CPU cycles), no sub-line HBlank CLUT
+//!       transfer beat overlaps a CPU `effect_tick`, so `clut_sc` evaluates
+//!       `false` in Stage 2 (guaranteeing `Function 0` inside VBlank
+//!       `sportlines = [7, 17)` when `VDL_ENVIDDMA = 0` never spuriously
+//!       faults; exact HBlank CLUT-beat collision timing remains `U-1039`).
+//!     - **SlipStream SC (`slipstream_sc`):** `MCTL[17]` (`SLIPXEN`) `&&` VDL
+//!       bit 22 during an active SlipStream capture (independent of `VSCTXEN`;
+//!       evaluates `false` while SlipStream capture is unmodeled).
+//!
+//!     *Divergence:* Opera updates `VCNT` across `0..262` (NTSC) or `0..311`
+//!     (PAL), triggers both `VINT0` and `VINT1` on every field
+//!     (`opera_3do.c:193–203`), starts forced VDL at line `5` (`8` when
+//!     `VDL_PALSEL` is set; `opera_vdlp.c:29–30,868–895`), and displays
+//!     visible lines `21..261` NTSC (`opera_region.c:8–18`), shifting the
+//!     effective VDL chain 1 line earlier than official silicon (`forced` on
+//!     `5..=17`, `dispvirs` on `18`, active screen on `21..=260`) while still
+//!     keeping Portfolio's `[7, 17)` NTSC and `[10, 20)` PAL-wide `Function 0`
+//!     SPORT windows inside the `VDL_ENVIDDMA = 0` `forced` span. MAME
+//!     triggers only `VINT1` on every field (`3do_clio.cpp:837–840`) and
+//!     starts VDLP at scanline `16` (`22 - 6`); 3DOessence claims `VINT0` is
+//!     even-field only and `VINT1` is odd-field only. Follow Opera's
+//!     both-fields `VINT` firing and `5..261` / `8..312` VDL range for
 //!     compatibility and track exact hardware phase and field gating in
 //!     `U-1046`.
 //!
@@ -709,6 +783,35 @@
 //!       - Any `0x0B` write resets the counter to `0`; `PON`, `ROD`, and
 //!         `SOFTRES` disarm the watchdog and reset the counter to `0`. Exact
 //!         per-board RC time constants remain open under `U-1050`.
+//!       - **`ROD` (`Clio::watchdog_reset`) preservation contract (official
+//!         \[1] §6.1–6.1.2 pp. 110–114, \[2] pp. 22–24, 27):** Per *Opera
+//!         Hardware Addresses* pp. 22–23 & 27, `VINT0` (`0x0008`), `VINT1`
+//!         (`0x000C`), `HCNT` (`0x0030`), `VCNT` (`0x0034`, including `F0`),
+//!         and timer count/backup registers (`0x0100..=0x017C`) specify
+//!         `(R) -> no change` across hardware reset (raster counters pause
+//!         only during the 4-tick `ROD` pulse while AMY sync is held in reset,
+//!         then resume immediately on release), whereas `INT0`/`INT1` pending
+//!         and enables (`0x0040..=0x006C`), `SetMode`/`ClrMode` (`0x0050`/
+//!         `0x0054`), `BADBITS` (`0x0058`, p. 24), `AUDIN`/`AUDOUT` (`0x0020`/
+//!         `0x0024`), `ADBIO` DDR (`0x0084` `[7:4]`), timer control words
+//!         (`0x0200..=0x020C`, p. 27), XBUS host state, and `WDOG` clear to
+//!         `0` (`WDOG` disarmed) and `CSTATBITS` becomes `RODBIT`. Stock FZ-1
+//!         BIOS executes its full cold sequence on `RODBIT = 1`, including
+//!         polling `VCNT == 10` on two consecutive fields to re-enable
+//!         `CLUTXEN` and `VSCTXEN` (\[1] p. 114, MAME \[5] `3do_m.cpp:39–40`).
+//!         Accordingly, Stage 2 `Clio::watchdog_reset` MUST NOT overwrite
+//!         those preserved fields via a full `ClioState::power_on(...)` reset:
+//!         it MUST preserve live raster phase (`hcnt`, `vcnt`, `f0_odd`,
+//!         `field_index`, `dot_emitted`, `vint_sampled`), `VINT0`/`VINT1`
+//!         compare registers (`vint0`, `vint1`), and timer count/backup
+//!         registers (`timer_count`, `timer_reload`, while clearing
+//!         `timer_ctrl` to `0` so all timers stop counting), while resetting
+//!         `INT0`/`INT1` pending & enables, `dma_mode`, `BADBITS`,
+//!         `AUDIN`/`AUDOUT`, `ADBIO` DDR, XBUS host, `WDOG`, and setting
+//!         `CSTATBITS = RODBIT` (other `(R) -> no change` registers such as
+//!         `CSYSBITS` `0x0004`, `SEED` `0x0038`, `RAND` `0x003C`, and `SLACK`
+//!         `0x0220` remain a `U-1009` choice; MAME \[5] `3do_clio.cpp:350–353`
+//!         likewise reads live `m_screen->vpos()`, which never resets to `0`).
 //! 18. **`ADBIO` (`0x0084`) and `ADBCTL` (`0x0088`).** Bits `7:4` of `ADBIO`
 //!     set direction (`0 = input`, `1 = output`; cleared to `0` on hard reset)
 //!     for pins `3:0` (each has a 22 kOhm external pulldown). Reads return live
@@ -766,10 +869,12 @@
 //!    `libopera/opera_clio.c:57–74,385–449,558–568,636–648,671–698,790,802–878,960–1074`,
 //!    `libopera/opera_xbus.c:74–165,221–382`,
 //!    `libopera/opera_clock.c:10–386`, `libopera/opera_3do.c:151–250`,
+//!    `libopera/opera_vdlp.c:29–30,868–895`, `libopera/opera_region.c:8–18`,
 //!    `libopera/opera_arm.c:99–201`.
 //! 5. MAME contributors, [MAME](https://github.com/mamedev/mame/tree/043dda967f580d5d926124c2f866b9e5ce46f663)
 //!    at `043dda967f580d5d926124c2f866b9e5ce46f663`:
-//!    `src/mame/misc/3do.cpp:415–422,465–620`, `src/mame/misc/3do_clio.h:1–199`,
+//!    `src/mame/misc/3do.cpp:415–422,465–620`, `src/mame/misc/3do_m.cpp:39–40`,
+//!    `src/mame/misc/3do_clio.h:1–199`,
 //!    `src/mame/misc/3do_clio.cpp:52–929` (`m_expctl` init `94`, `xbus_unit_present`/`dexp_w`/`arm_ctl_w` `206–247`, `AUDIN`/`AUDOUT` `282–297`, `CSTATBITS`/`DIPIR` `308–328`, `WDOG` `333–340`, `SetExpCtl`/`ClrExpCtl` `564–579`, `SEL`/`POLL`/`CMDSTAT` `610–685`),
 //!    `src/mame/misc/3do_madam.cpp:400–596`.
 //! 6. Donald Gray / The 3DO Company, *Digital Signal Processor Architecture*
@@ -783,9 +888,17 @@
 //!    [Memory Mappings](https://3dodev.com/documentation/hardware/opera/memory_mappings).
 //! 8. The 3DO Company, archived Portfolio OS vendor source at
 //!    [bee7b0c8e4287083c73cb5497b658880c9e7af8e](https://github.com/trapexit/portfolio_os/tree/bee7b0c8e4287083c73cb5497b658880c9e7af8e):
-//!    `src/kernel/includes/clio.h:19–96`,
+//!    `src/kernel/includes/clio.h:19–96,158–159,335–338`,
+//!    `src/kernel/firq.c:71,262,275,374,902,1000,1303–1352`,
+//!    `src/kernel/exceptions.c:45–73,199–244,289–340,412–441`,
+//!    `src/graphics/vblmgr.c:124–131,392–401,703–705`,
+//!    `src/graphics/vdl.c:57–61,183–214`,
+//!    `src/graphics/firq.c:129–156,247–249`,
+//!    `src/app/oper/sportdev.c:52–61,114–138,288–326`,
+//!    `src/app/oper/ControlPort.c:183–210,296`,
+//!    `src/app/oper/duckandcover.c:13–14,42–79`,
 //!    `src/app/oper/xbusdevice.c:201–213,274–349,433–434,559–572,610–622,887–899,1012–1036,1457,1752–1755`,
-//!    `src/dipir/cdipir.c:725–727,1881–1887,1910–1922,1980–1983`.
+//!    `src/dipir/cdipir.c:725–748,1881–1887,1910–1922,1980–1983`.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
