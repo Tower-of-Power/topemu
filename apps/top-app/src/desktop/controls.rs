@@ -245,14 +245,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    /// Whether a keyboard device is plugged in: a Mega Drive keyboard, or the
-    /// Atari 2600 `CompuMate`, which the player captures to type on.
+    /// Whether a keyboard device is plugged in: a Mega Drive keyboard, an SNES
+    /// XBAND keyboard, or the Atari 2600 `CompuMate`, which the player captures
+    /// to type on.
     pub(super) fn md_keyboard(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
             if game.family == top_content::Family::Atari2600 {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::A2600_COMPUMATE));
+            }
+            if game.family == top_content::Family::Snes {
+                return status.port_two_device == Some(top_session::SNES_XBAND_KEYBOARD);
             }
             matches!(
                 game.family,

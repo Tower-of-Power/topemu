@@ -196,6 +196,7 @@ pub fn build_snes_xband_session(
         instance: launch.base.instance,
         ipl: launch.base.ipl,
         mode: launch.base.mode,
+        peripherals: launch.base.peripherals,
         xband_keyboard_port2: launch.xband_keyboard_port2,
         machine_altering_options: launch.base.machine_altering_options.clone(),
     })
@@ -233,6 +234,7 @@ pub fn build_snes_xband_session_with_spec(
             instance: launch.base.instance,
             ipl: launch.base.ipl,
             mode: launch.base.mode,
+            peripherals: launch.base.peripherals,
             xband_keyboard_port2: launch.xband_keyboard_port2,
             machine_altering_options: launch.base.machine_altering_options.clone(),
         },
@@ -388,5 +390,104 @@ mod tests {
         assert_eq!(session.ticks_per_second_ratio().numerator, 236_250_000);
         assert_eq!(session.ticks_per_second_ratio().denominator.get(), 11);
         assert!(session.rewind_session().is_some());
+    }
+
+    #[test]
+    fn snes_xband_runtime_persists_modem_and_game_saves_independently() {
+        use std::fs;
+        use top_core::snes::{
+            XBAND_SRAM_BYTES, snes_xband_digest_firmware, snes_xband_synthetic_rom,
+        };
+        use top_session::{SNES_MOUSE, SNES_XBAND_KEYBOARD};
+
+        // XBAND code: SEI; LDA #$42; STA $E0:0000; LDA #$08; STA $FB:FE00 (switch to game at $00:800D).
+        let xband_code = [
+            0x78, 0xA9, 0x42, 0x8F, 0x00, 0x00, 0xE0, 0xA9, 0x08, 0x8F, 0x00, 0xFE, 0xFB,
+        ];
+        let xband_rom =
+            snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &xband_code, 0x8000, 0x10);
+        let spec = snes_xband_digest_firmware(
+            "synth-runtime-xband",
+            XbandFirmwareProfile::UsaV101,
+            &xband_rom,
+        );
+
+        let mut game_raw = synthetic_lorom_with_sram();
+        // At $00:800D (offset 0x000D): LDA #$77; STA $70:0000; BRA -2.
+        game_raw[0x000D..0x0015].copy_from_slice(&[0xA9, 0x77, 0x8F, 0x00, 0x00, 0x70, 0x80, 0xFE]);
+        let resolved_game = resolve_snes_for_loader(
+            &game_raw,
+            &SnesLoadOptions::default(),
+            SnesLoaderKind::Desktop,
+        )
+        .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let modem_save_path = dir.path().join("xband-modem.srm");
+        let game_save_path = dir.path().join("game.srm");
+        let mut init_modem = vec![0u8; XBAND_SRAM_BYTES];
+        init_modem[1] = 0xAB;
+        let mut init_game = vec![0u8; resolved_game.board.battery_bytes()];
+        init_game[1] = 0xCD;
+        fs::write(&modem_save_path, &init_modem).unwrap();
+        fs::write(&game_save_path, &init_game).unwrap();
+
+        let (runtime, _frames) = crate::Runtime::spawn_with_xband(
+            crate::MonotonicClock::default(),
+            modem_save_path.clone(),
+            Some(game_save_path.clone()),
+            crate::RuntimeOptions::default(),
+            move |modem_save, game_save| {
+                let launch = SnesXbandLaunch {
+                    base: SnesLaunch {
+                        peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Pad],
+                        initial_sram: game_save,
+                        ..SnesLaunch::default()
+                    },
+                    offline_modem: true,
+                    initial_xband_sram: modem_save,
+                    xband_keyboard_port2: true,
+                };
+                build_snes_xband_session_with_spec(
+                    &spec,
+                    false,
+                    &xband_rom,
+                    &resolved_game,
+                    &launch,
+                )
+                .map_err(|err| std::io::Error::other(format!("{err:?}")))
+            },
+        )
+        .unwrap();
+        runtime
+            .send(1, crate::Command::Step(top_host_api::StepUnit::Field))
+            .unwrap();
+        loop {
+            match runtime.events().recv().unwrap() {
+                crate::Event::Command { result, .. } => {
+                    result.unwrap();
+                }
+                crate::Event::Stopped(stop) => {
+                    assert!(stop.field_finalized);
+                    break;
+                }
+                event => assert!(!matches!(event, crate::Event::SaveFailed(_))),
+            }
+        }
+        assert_eq!(runtime.status().port_one_device, Some(SNES_MOUSE));
+        assert_eq!(runtime.status().port_two_device, Some(SNES_XBAND_KEYBOARD));
+
+        let commit = runtime.commit_save().unwrap();
+        commit.recv().unwrap().unwrap();
+        runtime.shutdown().unwrap();
+
+        let saved_modem = fs::read(&modem_save_path).unwrap();
+        let saved_game = fs::read(&game_save_path).unwrap();
+        assert_eq!(saved_modem.len(), XBAND_SRAM_BYTES);
+        assert_eq!(saved_modem[0], 0x42);
+        assert_eq!(saved_modem[1], 0xAB);
+        assert_eq!(saved_game.len(), 0x2000);
+        assert_eq!(saved_game[0], 0x77);
+        assert_eq!(saved_game[1], 0xCD);
     }
 }

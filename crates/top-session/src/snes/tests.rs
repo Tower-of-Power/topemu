@@ -16,7 +16,8 @@ use core::num::{NonZeroU8, NonZeroU64};
 
 use top_core::snes::{
     Board, BootError, BootMode, IplError, IplIdentity, IplRequest, Memory, StopOutcome,
-    board::PowerOnPolicy, cart::Mapper,
+    XBAND_SRAM_BYTES, XbandFirmwareInput, XbandFirmwareProfile, XbandFirmwareSpec,
+    board::PowerOnPolicy, cart::Mapper, snes_xband_digest_firmware, snes_xband_synthetic_rom,
 };
 use top_host_api::{
     AchievementConsole, AchievementMemory, AudioSink, CoreSession, DebugError, Effect, EffectSink,
@@ -28,10 +29,11 @@ use top_host_api::{
 use crate::{
     IntegrityClaim, WriteAck,
     snes::{
-        SNES_JOYPAD, SNES_MULTITAP, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
+        SNES_JOYPAD, SNES_MOUSE, SNES_MULTITAP, SNES_PORT2_KEY, SNES_XBAND_KEYBOARD,
+        SNES_XBAND_OFFLINE_MODEM_KEY, SnesBoot, SnesBootError, SnesCheatError, SnesInputEvent,
         SnesMovie, SnesNetplayInput, SnesNetplayMismatch, SnesNetplayOutcome, SnesNetplayPolicy,
         SnesNetplaySession, SnesPeripheral, SnesPort1Input, SnesPort2Input, SnesResyncReason,
-        SnesSession, snes_pad_from_host_buttons,
+        SnesSession, SnesXbandBoot, snes_pad_from_host_buttons,
     },
     state::Buffer,
 };
@@ -1152,4 +1154,173 @@ fn snes_netplay_round_trips_new_peripheral_inputs() {
         assert_eq!(SnesNetplayInput::decode(&wire), Ok(input));
         assert!(SnesNetplayInput::decode(&wire[..wire.len() - 1]).is_err());
     }
+}
+
+fn synth_snes_xband_fixture() -> (Box<[u8]>, XbandFirmwareSpec, Box<[u8]>) {
+    let xband_rom =
+        snes_xband_synthetic_rom(XbandFirmwareProfile::UsaV101, &[0x78, 0xdb], 0x8000, 0x10);
+    let spec = snes_xband_digest_firmware(
+        "synth-snes-xband-session",
+        XbandFirmwareProfile::UsaV101,
+        &xband_rom,
+    );
+    (xband_rom, spec, all_devices_lorom())
+}
+
+#[test]
+fn snes_xband_boot_threads_peripherals_and_port2_keyboard() {
+    use top_host_api::OptionSet;
+
+    let (xband_rom, spec, game_rom) = synth_snes_xband_fixture();
+
+    // 1. Invalid Port 1 peripheral is rejected before constructing the session.
+    let invalid = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: true,
+            initial_xband_sram: None,
+            game_mapper: LOROM,
+            game_rom: game_rom.clone(),
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: None,
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::SuperScope, SnesPeripheral::Pad],
+            xband_keyboard_port2: false,
+            machine_altering_options: Vec::new(),
+        },
+    );
+    assert!(matches!(invalid, Err(SnesBootError::InvalidPeripheral)));
+
+    // 2. Non-keyboard peripherals apply cleanly on both ports when keyboard is off.
+    let no_kb = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: false,
+            initial_xband_sram: None,
+            game_mapper: LOROM,
+            game_rom,
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: None,
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Multitap],
+            xband_keyboard_port2: false,
+            machine_altering_options: Vec::new(),
+        },
+    )
+    .expect("boot XBAND with Mouse + Multitap");
+    assert_eq!(PortSet::device(&no_kb, 0), Some(SNES_MOUSE));
+    assert_eq!(PortSet::device(&no_kb, 1), Some(SNES_MULTITAP));
+    assert!(!no_kb.xband_keyboard_attached());
+    assert_eq!(no_kb.value(SNES_XBAND_OFFLINE_MODEM_KEY), Some("off"));
+}
+
+#[test]
+fn snes_xband_separate_saves_and_live_keyboard_events() {
+    use top_host_api::OptionSet;
+
+    let (xband_rom, spec, game_rom) = synth_snes_xband_fixture();
+
+    // Port 1 Mouse is preserved when Port 2 attaches the XBAND keyboard, and
+    // XBAND 64 KiB SRAM stays independent of the fitted game's 8 KiB SRAM.
+    let mut init_xband_sram = vec![0u8; XBAND_SRAM_BYTES];
+    init_xband_sram[0x0010] = 0xab;
+    let mut init_game_sram = vec![0u8; 0x2000];
+    init_game_sram[0x0008] = 0xcd;
+    let mut session = SnesSession::boot_with_xband_spec(
+        &spec,
+        false,
+        SnesXbandBoot {
+            board: Board::Ntsc3Chip213,
+            xband_firmware: XbandFirmwareInput::Image {
+                role_id: spec.role_id,
+                bytes: &xband_rom,
+            },
+            offline_modem: true,
+            initial_xband_sram: Some(&init_xband_sram),
+            game_mapper: LOROM,
+            game_rom,
+            game_sram_len: 0x2000,
+            game_battery_backed: true,
+            initial_game_sram: Some(&init_game_sram),
+            power: PowerOnPolicy::Zeroed,
+            instance: INSTANCE,
+            ipl: IplRequest::OpenIpl,
+            mode: BootMode::Play,
+            peripherals: [SnesPeripheral::Mouse, SnesPeripheral::Multitap],
+            xband_keyboard_port2: true,
+            machine_altering_options: Vec::new(),
+        },
+    )
+    .expect("boot XBAND with Mouse + Port-2 XBAND keyboard");
+    assert_eq!(PortSet::device(&session, 0), Some(SNES_MOUSE));
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_XBAND_KEYBOARD));
+    assert!(session.xband_keyboard_attached());
+    assert!(PortSet::keyboard_capacity(&session, 1) > 0);
+    assert_eq!(session.value(SNES_PORT2_KEY), Some("xband-keyboard"));
+    assert_eq!(session.value(SNES_XBAND_OFFLINE_MODEM_KEY), Some("on"));
+    assert_ne!(
+        session.xband_battery_save_filename(),
+        session.battery_save_filename()
+    );
+    assert_eq!(
+        session.persisted_xband_save().unwrap().len(),
+        XBAND_SRAM_BYTES
+    );
+    assert_eq!(session.persisted_xband_save().unwrap()[0x0010], 0xab);
+    assert_eq!(session.persisted_save().len(), 0x2000);
+    assert_eq!(session.persisted_save()[0x0008], 0xcd);
+
+    // Atomic XbandKey delivery and live Port-2 toggle between pad and keyboard.
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::XbandKey {
+                port: 1,
+                scan: [0x1c, 0, 0, 0, 0, 0, 0, 0],
+            },
+        })
+        .unwrap();
+    assert_eq!(session.system().snes_xband_keyboard_queued(), 1);
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: SNES_PORT2_KEY.into(),
+                value: "pad".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_JOYPAD));
+    assert!(!session.xband_keyboard_attached());
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Option {
+                key: SNES_PORT2_KEY.into(),
+                value: "xband-keyboard".into(),
+            },
+        })
+        .unwrap();
+    assert_eq!(PortSet::device(&session, 1), Some(SNES_XBAND_KEYBOARD));
+    assert!(session.xband_keyboard_attached());
 }

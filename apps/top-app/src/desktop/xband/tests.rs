@@ -34,30 +34,50 @@ fn xband_library_classifies_normalized_headers_and_remembers_an_exact_member() {
     fs::write(&other, synthetic_cartridge()).unwrap();
     let scan =
         crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
-    let rows = scan
-        .games
-        .into_iter()
-        .map(|row| (row.source, row.xband_compatible));
+    let rows = scan.games.into_iter().map(|row| Row {
+        source: row.source,
+        compatible: row.xband_compatible,
+        incompatible_board: None,
+    });
     let game = Source::file(other);
     let member = Source::archive_member(known.clone(), 42, "Games/A.md".into());
     let mut config = Config::default();
     let modem = Source::file("Modem.md");
     let other_modem = Source::file("Other modem.md");
-    assert!(remember(&mut config, "another-modem", &other_modem, &member).unwrap());
-    assert!(remember(&mut config, "this-modem", &modem, &game).unwrap());
+    assert!(
+        remember(
+            &mut config,
+            "another-modem",
+            Family::MegaDrive,
+            &other_modem,
+            &member
+        )
+        .unwrap()
+    );
+    assert!(remember(&mut config, "this-modem", Family::MegaDrive, &modem, &game).unwrap());
     let document = toml::to_string(&config).unwrap();
     let mut config: Config = toml::from_str(&document).unwrap();
     assert_eq!(remembered(&config, "another-modem"), Some(member));
     assert_eq!(
         recent(&config)
-            .map(|(source, _)| source)
+            .map(|(source, family, _)| (source, family))
             .collect::<Vec<_>>(),
-        [other_modem, modem.clone()]
+        [
+            (other_modem, Family::MegaDrive),
+            (modem.clone(), Family::MegaDrive)
+        ]
     );
     forget_recent(&mut config, &modem);
     assert_eq!(recent(&config).count(), 1);
     assert_eq!(remembered(&config, "this-modem"), Some(game.clone()));
-    let prompt = Prompt::new(modem, remembered(&config, "this-modem"), None, rows);
+    let prompt = Prompt::new(
+        Family::MegaDrive,
+        modem,
+        None,
+        remembered(&config, "this-modem"),
+        None,
+        rows,
+    );
     assert_eq!(prompt.sources, [Source::file(known), game]);
     assert!(prompt.candidates[0].compatible);
     assert!(!prompt.candidates[1].compatible);
@@ -76,10 +96,16 @@ fn xband_archive_and_file_choices_are_checked_before_selection() {
     zip.finish().unwrap();
     let stale = Source::archive_member(archive.clone(), 0, "Previous name.md".into());
     let mut prompt = Prompt::new(
+        Family::MegaDrive,
         Source::file("Modem.md"),
         None,
         None,
-        [(stale.clone(), true)],
+        None,
+        [Row {
+            source: stale.clone(),
+            compatible: true,
+            incompatible_board: None,
+        }],
     );
     validate_pick(&mut prompt, stale, false);
     assert!(prompt.sources.is_empty());
@@ -128,8 +154,26 @@ fn xband_remembered_validation_preserves_a_new_selection_after_rescan() {
     let first = Source::file("First.md");
     let selected = Source::file("Selected.md");
     let remembered = Source::archive_member("Remembered.zip".into(), 0, "Game.md".into());
-    let rows = [(first.clone(), false), (selected.clone(), false)];
-    let mut prompt = Prompt::new(Source::file("Modem.md"), None, None, rows.clone());
+    let rows = [
+        Row {
+            source: first.clone(),
+            compatible: false,
+            incompatible_board: None,
+        },
+        Row {
+            source: selected.clone(),
+            compatible: false,
+            incompatible_board: None,
+        },
+    ];
+    let mut prompt = Prompt::new(
+        Family::MegaDrive,
+        Source::file("Modem.md"),
+        None,
+        None,
+        None,
+        rows.clone(),
+    );
     let (send, receive) = mpsc::channel();
     prompt.validation = Some(ValidationWork {
         receive,
@@ -139,13 +183,26 @@ fn xband_remembered_validation_preserves_a_new_selection_after_rescan() {
     });
     prompt.picker.select(1);
     prompt.replace_rows(
-        [(Source::file("Added.md"), false)].into_iter().chain(rows),
+        [Row {
+            source: Source::file("Added.md"),
+            compatible: false,
+            incompatible_board: None,
+        }]
+        .into_iter()
+        .chain(rows),
         Some(&selected),
     );
     send.send(Ok((remembered.clone(), true))).unwrap();
     assert!(prompt.poll_validation());
     assert_eq!(prompt.selected_source(), Some(&selected));
-    assert_eq!(prompt.extra, Some((remembered, true)));
+    assert_eq!(
+        prompt.extra,
+        Some(Row {
+            source: remembered,
+            compatible: true,
+            incompatible_board: None,
+        })
+    );
 }
 
 #[test]
@@ -159,10 +216,23 @@ fn xband_remembered_validation_keeps_search_text_when_selecting_remembered_game(
     let other = Source::file("Match.md");
     let remembered = Source::archive_member("Remembered.zip".into(), 0, "Game.md".into());
     let mut prompt = Prompt::new(
+        Family::MegaDrive,
         Source::file("Modem.md"),
         None,
         None,
-        [(first.clone(), false), (other, false)],
+        None,
+        [
+            Row {
+                source: first.clone(),
+                compatible: false,
+                incompatible_board: None,
+            },
+            Row {
+                source: other,
+                compatible: false,
+                incompatible_board: None,
+            },
+        ],
     );
     let (send, receive) = mpsc::channel();
     prompt.validation = Some(ValidationWork {
@@ -521,4 +591,182 @@ impl Drop for Render {
     fn drop(&mut self) {
         self.textures.clear();
     }
+}
+
+fn synthetic_snes_rom(title: &[u8; 21], map_mode: u8, cart_type: u8, sram_exp: u8) -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0] = 0x78; // SEI
+    rom[1] = 0xdb; // STP
+    let base = 0x7FC0;
+    rom[base..base + 21].copy_from_slice(title);
+    rom[base + 0x15] = map_mode;
+    rom[base + 0x16] = cart_type;
+    rom[base + 0x17] = 0x05;
+    rom[base + 0x18] = sram_exp;
+    rom[base + 0x3C..base + 0x3E].copy_from_slice(&0x8000u16.to_le_bytes());
+    rom[base + 0x1C..base + 0x20].copy_from_slice(&[0xFF, 0xFF, 0x00, 0x00]);
+    let mut sum: u16 = 0;
+    for &byte in &rom {
+        sum = sum.wrapping_add(u16::from(byte));
+    }
+    let complement = sum ^ 0xFFFF;
+    rom[base + 0x1C..base + 0x1E].copy_from_slice(&complement.to_le_bytes());
+    rom[base + 0x1E..base + 0x20].copy_from_slice(&sum.to_le_bytes());
+    rom
+}
+
+#[test]
+fn snes_xband_library_ordering_coprocessor_flags_and_validation() {
+    let scratch = Scratch::new("snes-xband-choices");
+    let compatible_rom = synthetic_snes_rom(b"SNES XBAND COMPAT    ", 0x20, 0x02, 0x03);
+    let other_rom = synthetic_snes_rom(b"SNES XBAND OTHER     ", 0x20, 0x00, 0x00);
+    let sa1_rom = synthetic_snes_rom(b"SNES XBAND SA1 GAME  ", 0x23, 0x35, 0x03);
+
+    let compat_fp =
+        top_content::snes::snes_xband_header_fingerprint(&compatible_rom, false).unwrap();
+    let mut synth_modem = vec![0u8; 0x1000];
+    synth_modem[0x200..0x202].copy_from_slice(&compat_fp.0.to_le_bytes());
+    synth_modem[0x202..0x204].copy_from_slice(&compat_fp.1.to_le_bytes());
+    let fingerprints = Arc::new(SnesXbandFingerprints::from_modem(&synth_modem, None));
+
+    let compat_path = scratch.0.join("Z Compatible.sfc");
+    let other_path = scratch.0.join("A Plain Game.sfc");
+    let sa1_path = scratch.0.join("B SA1 Game.sfc");
+    fs::write(&compat_path, &compatible_rom).unwrap();
+    fs::write(&other_path, &other_rom).unwrap();
+    fs::write(&sa1_path, &sa1_rom).unwrap();
+
+    let scan =
+        crate::library::scan(std::slice::from_ref(&scratch.0), &AtomicBool::new(false)).unwrap();
+    assert_eq!(scan.games.len(), 3);
+    let matched = fingerprints.match_candidates(
+        scan.games
+            .iter()
+            .filter(|row| row.snes_xband_incompatible_board.is_none())
+            .filter_map(|row| row.snes_xband_fingerprint),
+    );
+    let rows = scan.games.into_iter().map(|row| {
+        let incompatible_board = row.snes_xband_incompatible_board;
+        let compatible = incompatible_board.is_none()
+            && row
+                .snes_xband_fingerprint
+                .is_some_and(|fp| matched.contains(&fp));
+        Row {
+            source: row.source,
+            compatible,
+            incompatible_board,
+        }
+    });
+    let mut prompt = Prompt::new(
+        Family::Snes,
+        Source::file("XBAND (USA).sfc"),
+        Some(fingerprints),
+        None,
+        None,
+        rows,
+    );
+    // Compatible game first, then other plain game, then incompatible SA-1 board last.
+    assert_eq!(
+        prompt.sources,
+        [
+            Source::file(compat_path.clone()),
+            Source::file(other_path),
+            Source::file(sa1_path.clone()),
+        ]
+    );
+    assert!(prompt.candidates[0].compatible);
+    assert_eq!(prompt.candidates[0].incompatible_board, None);
+    assert!(!prompt.candidates[1].compatible);
+    assert_eq!(prompt.candidates[1].incompatible_board, None);
+    assert!(!prompt.candidates[2].compatible);
+    assert_eq!(
+        prompt.candidates[2].incompatible_board.as_deref(),
+        Some("SA-1")
+    );
+
+    // Explicit file validation refuses incompatible coprocessor boards and accepts plain SNES games.
+    validate_pick(&mut prompt, Source::file(sa1_path), true);
+    assert!(matches!(
+        &prompt.picker.validation,
+        Some(Validation::Refused(reason)) if reason.contains("SA-1")
+    ));
+    validate_pick(&mut prompt, Source::file(compat_path), true);
+    assert!(prompt.picker.validation.is_none());
+    assert!(prompt.candidates[0].compatible);
+}
+
+#[test]
+fn snes_xband_per_modem_persistence_keeps_family_and_separate_choices() {
+    let scratch = Scratch::new("snes-xband-persist");
+    let us_game = scratch.0.join("Mario Kart (USA).sfc");
+    let jp_game = scratch.0.join("Panel de Pon (Japan).sfc");
+    let md_game = scratch.0.join("Mortal Kombat.md");
+    for path in [&us_game, &jp_game, &md_game] {
+        fs::write(path, [0u8; 16]).unwrap();
+    }
+    let us_modem = Source::file("XBAND (USA) (v1.0.1).sfc");
+    let jp_modem = Source::file("XBAND (Japan).sfc");
+    let md_modem = Source::file("XBAND (USA).md");
+    let mut config = Config::default();
+
+    assert!(
+        remember(
+            &mut config,
+            "snes-us-key",
+            Family::Snes,
+            &us_modem,
+            &Source::file(&us_game),
+        )
+        .unwrap()
+    );
+    assert!(
+        remember(
+            &mut config,
+            "snes-jp-key",
+            Family::Snes,
+            &jp_modem,
+            &Source::file(&jp_game),
+        )
+        .unwrap()
+    );
+    assert!(
+        remember(
+            &mut config,
+            "md-us-key",
+            Family::MegaDrive,
+            &md_modem,
+            &Source::file(&md_game),
+        )
+        .unwrap()
+    );
+
+    let document = toml::to_string(&config).unwrap();
+    let mut reloaded: Config = toml::from_str(&document).unwrap();
+    assert_eq!(
+        remembered(&reloaded, "snes-us-key"),
+        Some(Source::file(&us_game))
+    );
+    assert_eq!(
+        remembered(&reloaded, "snes-jp-key"),
+        Some(Source::file(&jp_game))
+    );
+    assert_eq!(
+        remembered(&reloaded, "md-us-key"),
+        Some(Source::file(&md_game))
+    );
+
+    let recents: Vec<_> = recent(&reloaded)
+        .map(|(source, family, _)| (source, family))
+        .collect();
+    assert!(recents.contains(&(us_modem.clone(), Family::Snes)));
+    assert!(recents.contains(&(jp_modem.clone(), Family::Snes)));
+    assert!(recents.contains(&(md_modem, Family::MegaDrive)));
+
+    // Forgetting recent only clears last_launch while keeping remembered game choice.
+    assert!(forget_recent(&mut reloaded, &us_modem));
+    assert_eq!(
+        remembered(&reloaded, "snes-us-key"),
+        Some(Source::file(&us_game))
+    );
+    assert!(recent(&reloaded).all(|(source, _, _)| source != us_modem));
 }

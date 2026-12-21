@@ -2,7 +2,7 @@
 use top_ui::{
     Key, Modifiers, UiBridge, UiEvent, UiFrame, UiInput,
     accesskit::{Action, ActionRequest, Role, TreeId},
-    xband::{Answer, Candidate, Picker},
+    xband::{Answer, Candidate, Console, Picker},
 };
 
 fn pass(
@@ -67,14 +67,17 @@ fn enter_from_named_search_starts_first_match_after_a_rescan() {
         Candidate {
             title: "Not related".into(),
             compatible: false,
+            incompatible_board: None,
         },
         Candidate {
             title: "Match A".into(),
             compatible: false,
+            incompatible_board: None,
         },
         Candidate {
             title: "Match B".into(),
             compatible: false,
+            incompatible_board: None,
         },
     ];
     let mut picker = Picker::default();
@@ -138,6 +141,7 @@ fn restart_explains_the_inserted_game_and_search_starts_a_different_match() {
     let games = ["Match A", "Match B"].map(|title| Candidate {
         title: title.into(),
         compatible: false,
+        incompatible_board: None,
     });
     let mut picker = Picker::default();
     let mut bridge = UiBridge::default();
@@ -187,14 +191,17 @@ fn xband_picker_preselects_compatible_and_accepts_arrows_enter_and_escape() {
         Candidate {
             title: "An ordinary game".into(),
             compatible: false,
+            incompatible_board: None,
         },
         Candidate {
             title: "First compatible game".into(),
             compatible: true,
+            incompatible_board: None,
         },
         Candidate {
             title: "Second compatible game".into(),
             compatible: true,
+            incompatible_board: None,
         },
     ];
     let mut picker = Picker::default();
@@ -226,10 +233,12 @@ fn xband_picker_gives_a_remembered_other_game_keyboard_focus() {
         Candidate {
             title: "Compatible game".into(),
             compatible: true,
+            incompatible_board: None,
         },
         Candidate {
             title: "Remembered game".into(),
             compatible: false,
+            incompatible_board: None,
         },
     ];
     let mut picker = Picker::default();
@@ -241,5 +250,77 @@ fn xband_picker_gives_a_remembered_other_game_keyboard_focus() {
     assert_eq!(
         pass(&mut bridge, &mut picker, &games, Some(Key::Enter), false),
         Some(Answer::Start(1))
+    );
+}
+
+#[test]
+fn snes_xband_picker_flags_incompatible_coprocessor_boards_and_blocks_start() {
+    let games = [
+        Candidate {
+            title: "SA-1 Game".into(),
+            compatible: false,
+            incompatible_board: Some("SA-1".into()),
+        },
+        Candidate {
+            title: "Compatible SNES Game".into(),
+            compatible: true,
+            incompatible_board: None,
+        },
+        Candidate {
+            title: "Other SNES Game".into(),
+            compatible: false,
+            incompatible_board: None,
+        },
+    ];
+    let mut picker = Picker::for_console(Console::Snes);
+    let mut bridge = UiBridge::default();
+    for _ in 0..3 {
+        assert_eq!(pass(&mut bridge, &mut picker, &games, None, false), None);
+    }
+    // Compatible game is preselected over both other and incompatible games.
+    assert_eq!(picker.selected(), Some(1));
+    assert_eq!(
+        pass(&mut bridge, &mut picker, &games, Some(Key::Enter), false),
+        Some(Answer::Start(1))
+    );
+
+    // Selecting an incompatible coprocessor board disables Start and flags the board.
+    picker.select(0);
+    draw(&mut bridge, &mut picker, &games, None, []);
+    let (_, frame) = draw(&mut bridge, &mut picker, &games, None, []);
+    let tree = frame.accessibility.as_ref().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.value() == Some("Other Super Nintendo games"))
+    );
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.role() == Role::Button
+            && node.label() == Some("SA-1 Game Unsupported (SA-1)")
+            && node.description() == Some("SA-1 cartridge boards cannot be used with XBAND.")
+    }));
+    assert!(tree.nodes.iter().any(|(_, node)| {
+        node.label() == Some("Start")
+            && node.is_disabled()
+            && node.description() == Some("SA-1 cartridge boards cannot be used with XBAND.")
+    }));
+    assert_eq!(
+        pass(&mut bridge, &mut picker, &games, Some(Key::Enter), false),
+        None
+    );
+
+    // Searching for the incompatible board and pressing Enter never starts it.
+    let focus = search_focus(frame);
+    draw(&mut bridge, &mut picker, &games, None, [focus]);
+    draw(
+        &mut bridge,
+        &mut picker,
+        &games,
+        None,
+        [UiEvent::Text("SA-1".into())],
+    );
+    assert_eq!(
+        pass(&mut bridge, &mut picker, &games, Some(Key::Enter), false),
+        None
     );
 }

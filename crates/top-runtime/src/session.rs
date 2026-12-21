@@ -606,8 +606,13 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
-        let write = self.save_write()?.clone();
-        Some(save_image(&write, self.persisted_save()))
+        if self.has_xband() {
+            let write = self.xband_save_write()?.clone();
+            Some(save_image(&write, self.persisted_xband_save()?))
+        } else {
+            let write = self.save_write()?.clone();
+            Some(save_image(&write, self.persisted_save()))
+        }
     }
 
     fn snes_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
@@ -625,7 +630,25 @@ impl RuntimeSession for top_session::SnesSession {
     }
 
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
-        self.acknowledge_save(id, ack);
+        if self.has_xband() {
+            self.acknowledge_xband_save(id, ack);
+        } else {
+            self.acknowledge_save(id, ack);
+        }
+    }
+
+    fn xband_game_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        if !self.has_xband() {
+            return None;
+        }
+        let write = self.save_write()?.clone();
+        Some(save_image(&write, self.persisted_save()))
+    }
+
+    fn acknowledge_xband_game(&mut self, id: u64, ack: WriteAck) {
+        if self.has_xband() {
+            self.acknowledge_save(id, ack);
+        }
     }
 }
 
