@@ -51,20 +51,26 @@
 //! (single-source, M). The manual describes a five-bit linear DAC per voice
 //! and a separate five-bit logarithmic level control (official, N).
 //!
-//! The two noise generators and LFO are those of the shared profile. The PSG
-//! clock conversion applies to both. For noise, the baseline clocks each
+//! Use the following noise and LFO behavior for the PC-FX configuration of
+//! the shared core, including where the PC Engine configuration differs.
+//! The PSG clock conversion applies to both. For noise, the baseline clocks each
 //! 18-bit right-shifting LFSR every `128*(31-rate)` PSG ticks, with a special
 //! period of 64 at rate 31. Feedback into bit 17 is XOR of old bits 0, 1, 11,
 //! 12 and 17. Seed 1, output from bit 0, advance even while noise is inaudible.
+//! On an enabled non-DDA voice, noise replaces the audible wave but the
+//! waveform counter keeps running.
 //! With nonzero LFO depth `d`, use voice 1 as the modulator for voice 0. Its
 //! five-bit data `s` adjusts the carrier period by `(s-16)*4^(d-1)`, wrapping
 //! in 12 bits. The modulator's wave step interval is twice its period times
 //! R08 in PSG ticks. The shared baseline interprets zero tone period as 4096
 //! and zero R08 as 256. Trigger bit 7 resets the modulator to entry 0 and
-//! holds its waveform progression while set. If held or if voice 1 is off,
+//! holds its waveform progression while set, including when depth is zero.
+//! If held or if voice 1 is off,
 //! the reference stops tracking modulation dynamically but can still use
-//! the latched modulator datum in the period calculation. These are shared
-//! core requirements (single-source, M). N documents both voices enabled for
+//! the latched modulator datum in the period calculation. During active
+//! modulation the reference reloads the carrier counter with at least seven
+//! PSG ticks, a software shortcut when the calculated period is very short.
+//! These are PC-FX profile requirements (single-source, M). N documents both voices enabled for
 //! LFO, reserves zero tone and LFO periods, and leaves maximum noise rate's
 //! period undefined. See U-1751 for silicon differences.
 //!
@@ -268,7 +274,7 @@
 //!   `src/pcfx/pcfx.h:36` (clock), `src/pcfx/pcfx.cpp:264–282,358–359`
 //!   (mix scheduling and reset order). `src/pcfx/soundbox.cpp:34–46,264–288,322–359,374–455,469–635,638–707`
 //!   (codec, gain and event order). `src/pcfx/king.cpp:810–838,1044–1058,1242–1253,1509–1511,1640–1729`
-//!   (KING DMA/IRQ boundary). `src/hw_sound/pce_psg/pce_psg.cpp:30–67,105–139,174–207,412–435,539–590,609–638,695–725,781–821`
+//!   (KING DMA/IRQ boundary). `src/hw_sound/pce_psg/pce_psg.cpp:30–67,105–139,174–207,412–435,539–590,609–676,695–725,781–821`
 //!   (shared PSG profile). `src/cdrom/scsicd.cpp:227–246,2470–2504,2608–2614,2647–2749,3149–3181`
 //!   (CD-DA scaling), `src/sound/OwlResampler.cpp:124–162,183–202,415–436`
 //!   (mix before final resampler and clamp). Confidence is single-source.
