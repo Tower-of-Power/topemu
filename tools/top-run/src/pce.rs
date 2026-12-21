@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Headless HuCard launch and canonical A/V capture.
+//! Headless `HuCard` launch and canonical A/V capture.
 
 use std::{
     ffi::OsString,

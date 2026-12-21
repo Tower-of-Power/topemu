@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! HuCard movies preserve host admission cuts, effect timestamps and tie order.
+//! `HuCard` movies preserve host admission cuts, effect timestamps and tie order.
 
 use alloc::vec::Vec;
 use top_core::pce::{PceError, PceHostInput};

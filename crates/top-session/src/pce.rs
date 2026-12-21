@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PC Engine HuCard host session (ADR-0033 §§3–6).
+//! PC Engine `HuCard` host session (ADR-0033 §§3–6).
 
 use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -444,6 +444,7 @@ impl CoreSession for PceSession {
         out.video = VideoOut::None;
         self.digests = None;
         self.cadence = None;
+        self.states.predicted_picture = None;
         let from = self.cut();
         let Some(target) = self.system.pce_field_end() else {
             return RunOutcome::Stopped(stopped(from, from));
@@ -451,6 +452,7 @@ impl CoreSession for PceSession {
         if ctl.phase == ExecutionPhase::Retained && self.pause.take_debug_pause() {
             return RunOutcome::Stopped(stopped(from, target));
         }
+        let resumed = self.capture.is_some();
         let profiling = self
             .profiling
             .filter(|_| ctl.phase == ExecutionPhase::Retained);
@@ -488,6 +490,7 @@ impl CoreSession for PceSession {
         let paused = ctl.phase == ExecutionPhase::Retained && self.pause.take_field_pause();
         if ctl.video
             && complete
+            && !resumed
             && ctl.phase == ExecutionPhase::Retained
             && !paused
             && let Some(picture) = self.predict()
