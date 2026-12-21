@@ -3,6 +3,7 @@
 //!
 //! [`board`] holds the board specification: memory map, bus timing, interrupts, timer,
 //! controller ports, backup memory and reset. Each chip's specification lives in its own
-//! submodule.
+//! module.
 
 pub mod board;
+pub mod soundbox;
