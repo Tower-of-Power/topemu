@@ -142,13 +142,16 @@
 //!    profile follows it (medium, single-source (FPGA)). A7800 only notes
 //!    the slow-down and does not model it (`drivers/a7800.cpp:1202`).
 //! 6. **Open bus.** A read that no chip drives returns the byte last on the
-//!    data bus. A chip that drives only some lines leaves the others holding
-//!    theirs: `MSTAT` (`$0028`) drives D7 only, every other MARIA address
-//!    drives nothing and TIA reads drive at most D7-D6 (medium, consensus
-//!    \[5]\[6]; `rtl/top.sv:344-361`, `rtl/Maria/control.sv:158-167`,
-//!    `Memory.js:128-131,308-311`). A7800 returns fixed placeholder values
-//!    that it marks as unknown (`video/maria.cpp:461-472`), so it takes no
-//!    position here. See [U-1822].
+//!    data bus: unassigned ranges, unpopulated cartridge space and the lines
+//!    a chip does not drive, so TIA reads supply at most D7-D6 (medium,
+//!    consensus \[5]\[6]; `rtl/top.sv:344-361`, `Memory.js:128-131,308-311`).
+//!    A7800 returns fixed placeholders that it marks as unknown
+//!    (`video/maria.cpp:461-472`), so it takes no position here. MARIA register
+//!    reads are the exception and belong to the MARIA specification
+//!    (`top-maria`): `MSTAT` is vertical blank in D7 over zeros and every other
+//!    register reads `$00` (single-source (A7800), its U-1804). The FPGA core
+//!    leaves those bits undriven instead (`rtl/Maria/control.sv:158-167`). See
+//!    [U-1822].
 //! 7. **MARIA's view.** MARIA reads DMA data through the same map as the CPU:
 //!    RAM and its aliases, BIOS and cartridge. A7800 returns 0 for DMA reads
 //!    below `$0020`; the profile does the same. The FPGA core deselects TIA,

@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! MOS Technology MCS6502 / MCS6507, Ricoh RP2A03 / RP2A07 and Mikey 65SC02 — NMOS and CMOS CPU profiles.
+//! MOS Technology MCS6502 / MCS6507, Ricoh RP2A03 / RP2A07, Atari 6502C SALLY and Mikey 65SC02 — NMOS and CMOS CPU profiles.
 //!
 //! # Used in
 //!
 //! Atari VCS / 2600 (6507), Famicom and NTSC NES (2A03), PAL NES (2A07),
-//! and Atari Lynx I / II (Mikey 65SC02). The plain NMOS profile is the
-//! full-pin reference. Atari 5200/7800 Sally is reserved below. \[1]\[3]\[6]\[9]\[16]\[19]
-//! (official pinouts, consensus high for boards).
+//! Atari 5200 and 7800 (6502C SALLY) and Atari Lynx I / II (Mikey 65SC02).
+//! The plain NMOS profile is the full-pin reference.
+//! \[1]\[3]\[6]\[9]\[16]\[19]\[31]\[32] (official pinouts, consensus
+//! high for boards).
 //!
 //! # Overview
 //!
@@ -30,6 +31,7 @@
 //! R/W        1    out  high for read, low for write
 //! SYNC       1    out  opcode fetch on full 6502
 //! RDY        1    in   low holds a read
+//! /HALT      1    in   SALLY only, low takes the whole cycle
 //! RES IRQ    1 ea in   active low reset and maskable request
 //! NMI SO     1 ea in   falling edges request NMI and set V respectively
 //! $FFFA/B    low/high  NMI vector in external memory
@@ -49,7 +51,7 @@
 //! NMOS 6502        A0–15    yes      IRQ NMI SO         reads
 //! Atari 6507       A0–12    yes      none               reads
 //! Ricoh 2A03/2A07  A0–15    no       IRQ NMI, no SO     reads (internal RDY)
-//! 6502C Sally      A0–15    yes      IRQ NMI, SO TBD    any cycle boundary (HALT), pending #447
+//! 6502C Sally      A0–15    yes      IRQ NMI, no SO     any cycle boundary (HALT), reads (RDY)
 //! Lynx I / II      A0–15    yes      IRQ                any cycle boundary
 //! ```
 //!
@@ -57,10 +59,9 @@
 //! read. The board rechecks **would read now** on every proposal. No CPU
 //! lookahead is needed. \[12]\[19] (consensus high).
 //!
-//! Sally reserves the ability to withhold even a write for ANTIC (M-A52)
-//! or MARIA (M-A78). The actual HALT phases, SO and sampling policy during
-//! a burst await #447. The 7800 clock details belong to #569. \[19]
-//! (interface reservation).
+//! SALLY can have even a write withheld for ANTIC (M-A52) or MARIA
+//! (M-A78). Its variant below fixes the HALT phases, pins and interrupt
+//! sampling. The 7800 clock details belong to #569. \[19] (interface).
 //!
 //! The first three share sections 3–10 with these overrides. On 6507 retain
 //! all 16 bits for arithmetic, PC, stack images and page tests. Present only
@@ -68,6 +69,185 @@
 //! ($1FFC/$1FFD). No external SYNC, IRQ, NMI or SO. BRK, I and the remaining
 //! flags still work. \[1]\[3]\[6]\[9]\[12] (official MOS, consensus high
 //! for integration).
+//!
+//! ### 6502C SALLY variant (M-A52, M-A78)
+//!
+//! SALLY is Atari's custom NMOS 6502, often called the 6502C, used by
+//! the 5200 and the 7800. It is not the CMOS 65C02. It adds `/HALT` (pin 35),
+//! which takes a whole CPU cycle away from the processor so that a display
+//! processor, ANTIC or MARIA, can use the bus. Registers, decode, cycle
+//! sequences, arithmetic and interrupt entry are the NMOS rules of §§3–9
+//! with the differences below. A board keeps both of its stop inputs:
+//! \[31]–\[34] (official for the pins and board wiring, consensus for the
+//! NMOS core).
+//!
+//! ```text
+//! Input  Used for           Stops a write  CPU clock  CPU on the bus
+//! /HALT  display DMA        yes            stopped    no, released
+//! RDY    WSYNC (5200)       no             running    yes, repeats the read
+//! ```
+//!
+//! **1. Whole-cycle ownership.** `/HALT` is sampled once per CPU cycle, at
+//! the boundary where φ2 falls and φ1 rises. Low at that edge loses the whole
+//! following cycle: the CPU gets no φ2, makes no transfer, releases the
+//! address and data buses and presents R/W as read. Release is sampled at the
+//! same edge. The first boundary that sees the pin high runs the pending
+//! cycle, with its transfer, from φ1. No cycle is split and none is run
+//! twice. The 400/800 builds this from a flip-flop clocked by φ1 that gates
+//! the CPU's clock input, disables the address buffers and forces R/W high
+//! \[31], and its manual places the bus release in the computer cycle after
+//! the request. SALLY integrates the function \[33]. Altirra and Atari800
+//! take whole cycles whatever their type \[34]\[35] (official for the
+//! discrete circuit, consensus for SALLY; the chip's own sample point is
+//! U-1900).
+//!
+//! In §2 terms the board withholds grant for every proposal whose cycle is
+//! halted and passes the line levels to each `hold` call \[19] (project
+//! contract). The CPU loses every cycle that starts with `/HALT` low, whether
+//! or not the master drives the bus in that cycle. How long before its first
+//! fetch the master asserts the pin, and how long after its last it releases,
+//! belong to that master (S-A52-ANTIC, #569). MAME instead charges ANTIC's
+//! stolen cycles as one lump per line \[36]. It has no per-cycle ownership and
+//! is not followed.
+//!
+//! **2. Writes are deferred.** `/HALT` stops a write as it stops a read.
+//! The address and byte appear once, in the first cycle that runs: never
+//! early, lost or repeated. This covers stores, both writes of an RMW
+//! instruction (DMA may separate them), and every stack push of JSR, PHA,
+//! PHP, BRK, IRQ and NMI. Dummy reads cannot overlap DMA either. RDY keeps
+//! the NMOS rule of §10: writes complete and the next read is held. Since
+//! SALLY declares every proposal hold-eligible, **the board** must apply RDY
+//! only when `would_read_now`; `/HALT` applies to any proposal, and wins when
+//! both are low. \[31]\[33]–\[35] (official for the gated clock and R/W,
+//! consensus for SALLY).
+//!
+//! **3. WSYNC on the 5200 is RDY, not `/HALT`.** ANTIC has two outputs on two
+//! separate nets: pin 9 drives CPU `/HALT` (and GTIA), pin 15 drives CPU RDY
+//! (pin 2, with a pull-up). Both the four-port and two-port boards are wired
+//! this way \[32] (official). So after a WSYNC write the CPU stays clocked,
+//! finishes any further writes, then repeats one read on the bus until RDY
+//! rises, while DMA may still halt it. When RDY falls and rises is ANTIC's
+//! contract (#450) \[33]\[34] (consensus). The 7800 wiring belongs to #569.
+//!
+//! **4. Interrupt sampling while halted.** The interrupt pipeline advances
+//! only in cycles the CPU runs.
+//!
+//! - No poll, entry or vector decision happens in a halted cycle. A decision
+//!   already taken from a completed cycle stands, and the instruction or
+//!   entry sequence resumes where it was.
+//! - **NMI.** A high-to-low transition during a hold is latched and counts as
+//!   first sampled in the first cycle that runs afterwards. So an edge in a
+//!   hold before an instruction's final cycle is too late for that
+//!   instruction, and an edge before its penultimate cycle is taken when it
+//!   retires (§9 points 2 and 3). A pulse that also ends inside the hold is
+//!   still latched (U-1901). Altirra latches on assertion and counts its two
+//!   cycle recognition delay in cycles not taken by `/HALT`, including RDY
+//!   waits \[34] (single-source (Altirra)).
+//! - **IRQ** is a level. Only the samples of running cycles count. A request
+//!   raised in a hold and still low is sampled in the first running cycle. One
+//!   raised and released inside the hold is never seen. Altirra likewise
+//!   stretches the IRQ delay across DMA \[33]\[34] (single-source (Altirra)).
+//! - A cycle held by RDY is still clocked. §10 applies unchanged (U-1403).
+//!
+//! **5. NMI during an IRQ or BRK entry.** Count the CPU cycle of the seven
+//! cycle entry in which the edge is first sampled, including edges latched in
+//! a hold before that cycle.
+//!
+//! ```text
+//! Cycle         Result
+//! 1–4           NMI takes both vector reads; return PC and pushed B unchanged
+//! 5 (push P)    the edge is lost: IRQ/BRK vector and no NMI for it, ever
+//! 6–7           IRQ/BRK vector; NMI after the first handler instruction
+//! ```
+//!
+//! Rows one and three are §9 point 4. Row two is the SALLY difference: at
+//! completion of the status push, discard a pending edge if cycle 4 selected
+//! $FFFE. ANTIC's NMIST still reports the event. The manual describes this as
+//! an observed loss (an IRQ sequence starting on cycle 4 against ANTIC's edge
+//! on cycle 8) and Altirra reproduces it with its NMI blocking option
+//! \[33]\[34] (single-source (Altirra)). **Divergence:** Altirra 4.40 ships
+//! that option off and then lets an edge as late as the vector read take the
+//! entry, and the shared rule of §9 would keep a cycle 5 edge pending
+//! \[34] (single-source (Altirra)). The documented hardware behaviour wins, so
+//! oracle captures turn the option on.
+//! Whether the loss depends on the source's pulse width, and applies to
+//! MARIA, is U-1902.
+//!
+//! **6. Pins.** 16 address bits, IRQ, NMI, RDY, SYNC and `/HALT`. The 5200
+//! ties SO (pin 38) to ground and leaves SYNC unconnected \[32] (official),
+//! so the profile has no SO input and §9 sets no V from it. The 7800's wiring
+//! of these pins belongs to #569.
+//!
+//! **7. Decimal and unstable operations.** Decimal mode is enabled and
+//! follows §7 exactly, including flags and invalid digits \[33]\[34]
+//! (consensus). ANE and LXA use $EE as in §8 and the `6502` vectors. Altirra
+//! uses $00 \[34], which stays inside U-1400. SHA, SHX, SHY and TAS follow
+//! §8's normal and page-carry rules, but **a hold never removes the high-byte
+//! mask**: under `/HALT` the CPU is not clocked, and Altirra never drops it
+//! \[34] (single-source (Altirra), U-1903). §8's held-dummy pin change does
+//! not apply either: the CPU is off the bus.
+//!
+//! **8. Mandatory witnesses.** These follow from points 1–7 and are not
+//! hardware captures. M counts board CPU cycles from the first opcode fetch
+//! shown. H is a halted cycle with no CPU transfer. R is any read, including
+//! fetches and dummies; F and F! are as in §4. Writes are `W address=byte`.
+//! S=$FF and P=$20 unless stated.
+//!
+//! ```text
+//! Store: STA $1234 at $0200, A=$5A, /HALT on M4–M5
+//!   M1 R $0200, M2 R $0201, M3 R $0202, M4 H, M5 H, M6 W $1234=$5A
+//! RMW: INC $1234 (old $7F), /HALT on M5 and M7
+//!   M1–M3 fetch, M4 R $1234, M5 H, M6 W $1234=$7F, M7 H, M8 W $1234=$80
+//!   With RDY low on M5–M7 instead: M5 W $7F, M6 W $80, M7 next fetch held
+//! BRK at $0200, /HALT on M3, M5 and M7
+//!   M1 F, M2 R $0201, M3 H, M4 W $01FF=$02, M5 H, M6 W $01FE=$02,
+//!   M7 H, M8 W $01FD=$30, M9 R $FFFE, M10 R $FFFF
+//! IRQ: NOP at $0200, IRQ low, /HALT on M5–M9
+//!   M1–M2 NOP, M3 F! $0201, M4 R $0201, M5–M9 H, M10 W $01FF=$02,
+//!   M11 W $01FE=$01, M12 W $01FD=$20, M13 R $FFFE, M14 R $FFFF
+//! NMI in DMA: LDA $1234 at $0200, then NOPs from $0203
+//!   edge during /HALT on M3–M4: LDA ends M6, NMI entry F! at M7, PC $0203
+//!   edge during /HALT on M4–M5: LDA ends M6, NOP M7–M8, F! at M9, PC $0204
+//!   the same two results if the pulse also ends inside the hold
+//!   IRQ low only inside either hold: no IRQ entry
+//! NMI in IRQ or BRK entry, edge during a hold before entry cycle n
+//!   n=3 takes $FFFA; n=5 takes $FFFE and no NMI follows;
+//!   n=6 takes $FFFE, one handler instruction, then NMI
+//! RDY and /HALT both low over a store: no write until /HALT rises, then
+//!   the write runs despite RDY and the following read is held
+//! SHX $12FF,Y with X=$0F, Y=1, /HALT before the dummy or the write:
+//!   dummy R $1200, W $0300=$03, the same as without a hold
+//! ```
+//!
+//! **9. HALT test suite.** `SingleStepTests` has no stalls, so the suite is
+//! ours. A test board takes a program, a register seed, a set of halted
+//! cycles, a set of RDY-low cycles and a line script per board cycle. It
+//! denies proposals as in points 1 and 2 and logs every transfer with its
+//! board cycle.
+//!
+//! - **Transparency.** Run the `6502` set of §11, with an empty exception
+//!   list, once unheld and once with a hold before every CPU cycle, lengths
+//!   cycling through 1, 2 and 7. A fixed subset of each opcode file also moves
+//!   one hold through every cycle position. Transfers, order, final registers,
+//!   flags and RAM must be identical to the unheld run. Elapsed cycles grow by
+//!   exactly the hold lengths. No transfer occurs in a halted cycle, and
+//!   identity, address and write byte stay constant through it. Include every
+//!   unstable store, and JAM as a finite prefix.
+//! - **Long and dense patterns.** Halt every other cycle, several cycles in a
+//!   row, and a span longer than a scan line.
+//! - **Contraction.** For LDA absolute, BRK, IRQ and NMI entry, CLI, SEI, RTI
+//!   and both branch crossings, sweep NMI edges and IRQ pulses over every
+//!   board cycle with holds at every position. The result must equal the
+//!   unheld run whose script moves each NMI edge inside a hold to the first
+//!   running cycle and keeps IRQ levels of running cycles only.
+//! - The witnesses of point 8, exactly. The RDY variants must show the writes
+//!   proceeding.
+//! - Stop, save and restore at every halted cycle and on release, as in §2.
+//!
+//! A board-level oracle against Altirra needs a display processor and belongs
+//! to the ANTIC and MARIA specifications. For the implementation, SALLY is a
+//! new profile identity inside the §2 interface, unchanged: writes are
+//! hold-eligible, and two profile choices cover points 5 and 7.
 //!
 //! ### 65SC02 variant (M-LYNX)
 //!
@@ -885,6 +1065,10 @@
 //! - U-1402 — Ricoh SHA/TAS variation and DMA overlap. Use §8.
 //! - U-1403 — held-read strobes and pending edges. Use §10.
 //! - U-1404 — pre-entry reset bus activity. Use the §9 boundary.
+//! - U-1900 — SALLY `/HALT` sample point. Use the cycle boundary.
+//! - U-1901 — NMI pulse wholly inside halted cycles. Latch it.
+//! - U-1902 — NMI lost at the IRQ/BRK status push. Drop the edge.
+//! - U-1903 — SALLY unstable stores across holds. Keep the mask.
 //!
 //! - U-2200 — Lynx CPU bit-op fitting and revision boundary.
 //! - U-2201 — $CB/$DB decode and wake behavior by revision.
@@ -1018,6 +1202,33 @@
 //!     `cpu/main.c:19–72`, `cpu/tests.s:58–82,144–926`,
 //!     `page-mode/main.c:18–26`, `page-mode/tests.s:69–317`,
 //!     `sdoneack/main.c:18–44`, `sdoneack/tests.s:458–569`.
+//! 31. Atari, [400/800 Field Service Manual, May 1983](https://archive.org/details/atari400800fieldservicemanualmay1983),
+//!     text PDF SHA-1 `aa001ece301382265aa6598c4cbd343003b13558`, CPU board
+//!     schematic, Figure 2-12, p. 2-17 (PDF p. 55: Z302, Z301, Z303/Z304).
+//!     [Updated System Service Manual](http://atariverse.com/files/technical/Atari%20400-800%20Field%20Service%20Manual%20(Updated).pdf),
+//!     SHA-1 `0466d964268f20b1e77941feaec1b6e1ab541aac`, pp. 4-6 (RDY) and
+//!     4-7 (HALT and ANTIC DMA), and p. 5-26 (Z301, Z302).
+//! 32. Atari, [CX5200 Field Service Manual, Rev. 4, July 1983](https://gamingdoc.org/wp-content/uploads/2021/03/atari_cx_5200_field_service_manual.pdf),
+//!     SHA-1 `c59bb0c2f0cd46561f7fe753496bf75e7617cabf`, motherboard
+//!     schematics Figure 2-2A, p. 2-4 (PDF p. 22, four-port) and Figure 2-9,
+//!     p. 2-21 (PDF p. 33, two-port), with the MPU and ANTIC pin lists in
+//!     Figures 1-3 and 1-4.
+//! 33. Avery Lee, [Altirra Hardware Reference Manual](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf),
+//!     2026-01-02 edition, SHA-256
+//!     `1909927618a7f4a6771d2dc7ef1785ba9b13453edba57122165f57c1504d1c89`,
+//!     PDF pp. 30, 32, 43, 45, 47–48, 51–52, 75–78 and 123.
+//! 34. Avery Lee, [Altirra 4.40 source](https://virtualdub.org/altirra.html),
+//!     under `src/Altirra/`: `source/simulator.cpp:3344–3356,5492–5494`,
+//!     `h/antic.h:396–405,627`,
+//!     `source/cpu.cpp:657,1453–1460,1675–1690,1861–1885,2100–2150`,
+//!     `source/cpu6502.cpp:20–50`, `h/cpumachine.inl:267–300,499–579,847,875`,
+//!     `source/cpu6502ill.cpp:390–393,462–467`, `source/settings.cpp:854`.
+//! 35. [Atari800](https://github.com/atari800/atari800/tree/c85992c782f0ba04133e437e7d676b9f409c9936),
+//!     `src/antic.c:4039–4078`, `src/cpu.c:374–395,588–620`,
+//!     `src/antic.h:54–62`.
+//! 36. [MAME](https://github.com/mamedev/mame/tree/83e7f7b5b91124bb5ce351468b944e8415277726),
+//!     `src/mame/atari/antic.cpp:1242–1245,1957–1963`,
+//!     `src/mame/atari/atari400.cpp:2060,2311`.
 
 mod alu;
 mod bus;
