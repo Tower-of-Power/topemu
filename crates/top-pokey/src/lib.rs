@@ -326,7 +326,7 @@
 //!    value. Release the discharge switch during the scan. Until timeout
 //!    update each comparator at input-clock cadence, even between ÷114
 //!    taps. A low input tracks the common count. On the rising comparator
-//!    crossing, copy the stable count into POTn and clear the associated
+//!    crossing, copy the stable count into `POTn` and clear the associated
 //!    ALLPOT bit. A drop below threshold during a scan resumes tracking.
 //!    Once all comparators cross, the common count still runs to timeout.
 //!    When it expires, any tracking channels get the terminal count and
@@ -464,7 +464,7 @@
 //!     ```
 //!
 //!     Altirra 4.40 uses the scale 2.1. The manual's unity-normalized
-//!     fit uses 2.171. The TopEmu mixed level is the excursion times
+//!     fit uses 2.171. The `TopEmu` mixed level is the excursion times
 //!     32767 rounded to the nearest integer, with ties away from zero.
 //!     Use the following exact integer levels at runtime. Both tables
 //!     have row k = n2 + 2n3. Choose the group for n1 and the column
@@ -525,6 +525,8 @@
 //!
 //! # Known unknowns
 //!
+//! - [U-1836] — Serial clock and shifter handoff.
+//! - [U-1837] — Coincident reload and mode-change stages.
 //! - [U-1935] — Cold latches and board-to-board power-on variance.
 //! - [U-1936] — Prescaler restart phases and short INIT pulses.
 //! - [U-1937] — Live divider mux changes and STIMER overlap with borrows.
@@ -536,6 +538,8 @@
 //! - [U-1943] — Serial edge/reset details on the expansion pins.
 //! - [U-1944] — DAC fit across chip revisions and output loads.
 //!
+//! [U-1836]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1836-pokey-serial-mode-handoff.md
+//! [U-1837]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1837-pokey-overlapping-reloads.md
 //! [U-1935]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1935-pokey-cold-latches.md
 //! [U-1936]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1936-pokey-prescaler-init-phase.md
 //! [U-1937]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1937-pokey-timer-write-overlap.md
@@ -597,3 +601,299 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+
+mod audio;
+mod input;
+mod serial;
+mod timer;
+
+use audio::{Audio, Noise};
+use input::{Keyboard, Pots};
+use serial::Serial;
+use timer::Timers;
+use top_state::{StateError, Stateful, pod_struct};
+
+pub use audio::AudioOutput;
+pub use input::PotInput;
+
+const fn in_init(skctl: u8) -> bool {
+    // Both SKCTL keyboard bits must be clear.
+    skctl.trailing_zeros() >= 2
+}
+
+/// Complete digital and analog-approximation state at a native half-clock cut.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PokeyState {
+    half_clock: u64,
+    audctl: u8,
+    skctl: u8,
+    irqen: u8,
+    irqst: u8,
+    skstat: u8,
+    timers: Timers,
+    audio: Audio,
+    noise: Noise,
+    keyboard: Keyboard,
+    pots: Pots,
+    serial: Serial,
+}
+
+pod_struct!(PokeyState {
+    1 => half_clock: u64,
+    2 => audctl: u8,
+    3 => skctl: u8,
+    4 => irqen: u8,
+    5 => irqst: u8,
+    6 => skstat: u8,
+    7 => timers: Timers,
+    8 => audio: Audio,
+    9 => noise: Noise,
+    10 => keyboard: Keyboard,
+    11 => pots: Pots,
+    12 => serial: Serial,
+});
+
+/// POKEY with caller-driven clock, bus transactions and external pins.
+///
+/// Even half-clock timestamps are input-clock boundaries. Advance through the
+/// scheduled events at a timestamp, apply its bus writes, then sample the
+/// outputs to obtain the level held until the next timestamp.
+#[derive(Clone, Debug)]
+pub struct Pokey {
+    state: PokeyState,
+}
+
+impl Default for Pokey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pokey {
+    /// Deterministic cold profile described in quirk 1, at half-clock zero.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: PokeyState {
+                irqst: 0xf7,
+                skstat: 0x7f,
+                noise: Noise::cold(),
+                audio: Audio::cold(),
+                serial: Serial::cold(),
+                ..PokeyState::default()
+            },
+        }
+    }
+
+    /// The current timestamp, in half-clocks from power-on (wrapping).
+    #[must_use]
+    pub const fn half_clock(&self) -> u64 {
+        self.state.half_clock
+    }
+
+    /// Advance one native half-clock. On a scan tap, calls `sense_keys` with
+    /// the current K0–K5 code and samples the returned asserted (KR1, KR2).
+    pub fn clock_half(&mut self, sense_keys: impl FnOnce(u8) -> (bool, bool)) {
+        let st = &mut self.state;
+        let was_whole = st.half_clock & 1 == 0;
+        st.half_clock = st.half_clock.wrapping_add(1);
+        if was_whole {
+            st.audio.clock_filter(st.audctl);
+            return;
+        }
+
+        let init = in_init(st.skctl);
+        st.noise.clock(init);
+        let taps = st.timers.prescalers(init);
+        let hold = st.serial.hold_timers(st.skctl);
+        let pulses = st.timers.clock(st.audctl, taps, hold, &mut st.audio);
+        st.audio.clock_waveform(pulses, &st.noise, init);
+        st.request_irq(
+            u8::from(pulses[0]) | (u8::from(pulses[1]) << 1) | (u8::from(pulses[3]) << 2),
+        );
+
+        if taps[1] && st.skctl & 2 != 0 {
+            let (kr1, kr2) = sense_keys(st.keyboard.code);
+            let irq = st
+                .keyboard
+                .sample(kr1, kr2, st.skctl & 1 != 0, st.irqst, &mut st.skstat);
+            st.request_irq(irq);
+        }
+        st.pots.clock(taps[1]);
+        let resync = st
+            .serial
+            .clock(pulses, st.skctl, &mut st.irqst, &mut st.skstat, st.irqen);
+        if resync {
+            st.timers.schedule_resync();
+        }
+        if !hold && st.serial.hold_timers(st.skctl) {
+            st.timers.hold_serial_pair();
+        }
+    }
+
+    /// Read a register at the current cut. Only the low four address bits are decoded.
+    #[must_use]
+    pub fn read(&self, address: u8) -> u8 {
+        let st = &self.state;
+        match usize::from(address & 15) {
+            channel @ 0..=7 => st
+                .pots
+                .read(channel, st.timers.before_pot_tap(in_init(st.skctl))),
+            8 => st.pots.tracking,
+            9 => st.keyboard.kbcode,
+            10 => st.noise.random(st.audctl),
+            13 => st.serial.serin,
+            14 => st.irqst,
+            15 => st.skstat,
+            _ => 0xff,
+        }
+    }
+
+    /// Write a register at the current cut, after scheduled events.
+    /// Only the low four address bits are decoded.
+    pub fn write(&mut self, address: u8, value: u8) {
+        let st = &mut self.state;
+        match usize::from(address & 15) {
+            channel @ 0..=7 if channel & 1 == 0 => {
+                st.timers.audf[channel / 2] = value;
+                if channel >= 4 && st.serial.hold_timers(st.skctl) {
+                    st.timers.hold_serial_pair();
+                }
+            }
+            channel @ 0..=7 => st.audio.audc[channel / 2] = value,
+            8 => {
+                st.audctl = value;
+                st.audio.select_filters(value);
+            }
+            9 => st.timers.strobe(),
+            10 => st.skstat |= 0xe0,
+            11 => st.pots.start(),
+            13 => st.serial.write(value),
+            14 => {
+                st.irqen = value;
+                st.irqst |= !value & 0xf7;
+            }
+            15 => st.write_skctl(value),
+            _ => {}
+        }
+    }
+
+    /// Set all eight pot inputs at the current cut. Grounding discharges
+    /// immediately. Charging rates advance on the input clock.
+    pub fn set_pot_inputs(&mut self, inputs: [PotInput; 8]) {
+        self.state.pots.set_inputs(inputs);
+    }
+
+    /// Whether POKEY is currently closing the pot discharge switch.
+    #[must_use]
+    pub const fn pot_discharge(&self) -> bool {
+        self.state.pots.discharge()
+    }
+
+    /// Drive SID and the external serial clock at the current cut.
+    /// Repeating the same clock level generates no edge.
+    pub fn set_serial_inputs(&mut self, sid: bool, clock: bool) {
+        let st = &mut self.state;
+        st.serial.set_inputs(
+            sid,
+            clock,
+            st.skctl,
+            &mut st.irqst,
+            &mut st.skstat,
+            st.irqen,
+        );
+    }
+
+    /// Current serial data output pin level (true is high).
+    #[must_use]
+    pub const fn serial_output(&self) -> bool {
+        self.state.serial.output(self.state.skctl)
+    }
+
+    /// Driven serial clock level, or `None` if POKEY is not driving the pin.
+    #[must_use]
+    pub const fn serial_clock_output(&self) -> Option<bool> {
+        self.state.serial.clock_output(self.state.skctl)
+    }
+
+    /// Whether the active-low IRQ pin is asserted.
+    #[must_use]
+    pub const fn irq_asserted(&self) -> bool {
+        self.state.irqen & !self.state.irqst != 0
+    }
+
+    /// The four DAC codes and exact nonlinear pin level at the current cut.
+    #[must_use]
+    pub fn audio(&self) -> AudioOutput {
+        self.state
+            .audio
+            .output(self.state.audctl, self.half_clock() & 1 == 0)
+    }
+}
+
+impl PokeyState {
+    fn request_irq(&mut self, sources: u8) {
+        self.irqst &= !(self.irqen & sources);
+    }
+
+    fn write_skctl(&mut self, value: u8) {
+        let previous = self.skctl;
+        self.skctl = value;
+        match (in_init(previous), in_init(value)) {
+            (true, false) => {
+                self.timers.restart_prescalers();
+                self.noise.exit_init();
+            }
+            (false, true) => self.noise.enter_init(),
+            _ => {}
+        }
+        if value & 2 == 0 {
+            self.keyboard.disable(&mut self.skstat);
+        }
+        if (previous ^ value) & 4 != 0 {
+            self.pots.select_fast(value & 4 != 0);
+        }
+        self.serial
+            .control(previous, value, &mut self.irqst, &mut self.skstat);
+        if self.serial.hold_timers(value) {
+            self.timers.hold_serial_pair();
+        }
+    }
+}
+
+impl Stateful for Pokey {
+    type Scalars = PokeyState;
+    type Config = ();
+    const CHUNK: [u8; 4] = *b"POKY";
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Self::Config {
+        &()
+    }
+
+    fn save_scalars(&self, out: &mut Self::Scalars) {
+        *out = self.state;
+    }
+
+    fn load_scalars(&mut self, source: &Self::Scalars) {
+        self.state = *source;
+    }
+
+    fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
+        if st.timers.valid()
+            && st.audio.valid()
+            && st.noise.valid()
+            && st.keyboard.valid()
+            && st.pots.valid()
+            && st.serial.valid()
+        {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    fn blocks<F: FnMut(&top_state::MemBlock)>(&self, _f: F) {}
+
+    fn blocks_mut<F: FnMut(&mut top_state::MemBlock)>(&mut self, _f: F) {}
+}

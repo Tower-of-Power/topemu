@@ -3338,6 +3338,7 @@ dependencies = [
  "top-ngp",
  "top-opn2",
  "top-opnb",
+ "top-pokey",
  "top-ppu",
  "top-psg",
  "top-riot",
@@ -3693,6 +3694,9 @@ dependencies = [
 [[package]]
 name = "top-pokey"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-ppu"
