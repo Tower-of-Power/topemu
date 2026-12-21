@@ -39,7 +39,7 @@
 //!
 //! ```text
 //! Offsets in the HuC6280 I/O page (bank $FF, physical $1FE000 + offset)
-//! $1800-$180F  CD-ROM² registers (CD spec), mirrored up to $191F except
+//! $1800-$180F  CD-ROM² registers (CD spec), mirrored up to $191F (quirk 1) except
 //! $18C0-$18C3  Super CD-ROM² signature / RAM unlock (board spec)
 //! $1920-$193F  I[$00-$1F]  R/W, one byte per register
 //! $1940-$195F  O[$00-$1F]  R/W, one byte per register
@@ -111,7 +111,11 @@
 //!    there is no strobe, lane or bank-alias decode (the Sega PAC's Sub-bus
 //!    window has all three). Reading `I[n]` returns the last value written,
 //!    the staged copy while staging \[1\] (`io.cpp:40–49,160–167`,
-//!    `ldrom2.cpp:185–218`).
+//!    `ldrom2.cpp:185–218`). On a PAC,
+//!    `$1810–$191F` also mirror `$1800–$180F` (reads of `$18C0–$18C3` give
+//!    the signature instead). This is the reference's `LaserActive` decode
+//!    only; the board spec (`crate::pce::board`) gives the other boards no
+//!    aliases there \[1\] (`io.cpp:40–49`).
 //! 2. **\[N\] Power.** Power-on only: every byte of I and O is 0 except
 //!    I1A–I1D = `$FF`; mechanism closed (2); not staging, no snapshot, no
 //!    echo, no error, no seek or stop saved; stored picture discarded. There

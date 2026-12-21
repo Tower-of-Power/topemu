@@ -2,4 +2,7 @@
 //! NEC PC Engine family.
 //!
 //! [`ld`] holds the `LaserActive` NEC PAC (LD-ROM²) contract.
+
+pub mod board;
+pub mod cd;
 pub mod ld;
