@@ -217,9 +217,13 @@ impl Presentation {
                     top_content::Family::Nes | top_content::Family::Fds
                 ) {
                     let devices = [status.port_one_device, status.port_two_device];
-                    devices
-                        .contains(&Some(top_session::NES_ZAPPER))
-                        .then(|| "zapper".into())
+                    if devices.contains(&Some(top_session::NES_ZAPPER)) {
+                        Some("zapper".into())
+                    } else if devices.contains(&Some(top_session::NES_VAUS)) {
+                        Some("paddle".into())
+                    } else {
+                        None
+                    }
                 } else {
                     match status.port_two_device {
                         Some(260) => Some("menacer".into()),

@@ -31,10 +31,12 @@ pub enum Profile {
     SnesPad,
     SnesMultitap,
     NesPad,
+    NesFourScore,
+    NesHori4p,
 }
 
 impl Profile {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -61,6 +63,8 @@ impl Profile {
         Self::SnesPad,
         Self::SnesMultitap,
         Self::NesPad,
+        Self::NesFourScore,
+        Self::NesHori4p,
     ];
 
     #[must_use]
@@ -92,6 +96,8 @@ impl Profile {
             Self::SnesPad => "SNES Controller",
             Self::SnesMultitap => "Super Multitap (Players 2–5)",
             Self::NesPad => "NES / Famicom Controller",
+            Self::NesFourScore => "Four Score (Players 1–4)",
+            Self::NesHori4p => "Hori 4 Players Adapter (Players 3–6)",
         }
     }
 
@@ -124,6 +130,8 @@ impl Profile {
             Self::SnesPad => "snes-pad",
             Self::SnesMultitap => "snes-multitap",
             Self::NesPad => "nes-pad",
+            Self::NesFourScore => "nes-four-score",
+            Self::NesHori4p => "nes-hori-4p",
         }
     }
 
@@ -162,6 +170,8 @@ impl Profile {
             (Layout::Snes, Some(top_session::SNES_MULTITAP)) => Some(Self::SnesMultitap),
             (Layout::Snes, Some(top_session::SNES_XBAND_KEYBOARD)) => Some(Self::XbandKeyboard),
             (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
+            (Layout::Nes, Some(top_session::NES_FOUR_SCORE)) => Some(Self::NesFourScore),
+            (Layout::Nes, Some(top_session::NES_HORI_4P)) => Some(Self::NesHori4p),
             _ => None,
         }
     }
@@ -172,6 +182,20 @@ impl Profile {
             self,
             Self::SaturnKeyboard | Self::Ps2Keyboard | Self::XbandKeyboard
         )
+    }
+
+    fn multitap_actions(
+        base: Self,
+        exclude_action: Option<u16>,
+    ) -> Vec<(u16, &'static str, Option<u16>)> {
+        (0..4)
+            .flat_map(|socket| {
+                base.actions()
+                    .into_iter()
+                    .filter(move |&(action, _, _)| exclude_action != Some(action))
+                    .map(move |(action, name, usage)| (16 * socket + action, name, usage))
+            })
+            .collect()
     }
 
     /// Stable guest action IDs. Keyboard actions also carry their default USB usage.
@@ -190,14 +214,9 @@ impl Profile {
                 .iter()
                 .map(|&(bit, name, usage, _)| (bit, name, Some(usage)))
                 .collect(),
-            Self::TeamPlayer | Self::EaTap | Self::NeoGeoKizuna4p => (0..4)
-                .flat_map(|socket| {
-                    Self::Md6
-                        .actions()
-                        .into_iter()
-                        .map(move |(action, name, usage)| (16 * socket + action, name, usage))
-                })
-                .collect(),
+            Self::TeamPlayer | Self::EaTap | Self::NeoGeoKizuna4p => {
+                Self::multitap_actions(Self::Md6, None)
+            }
             Self::SnesPad => {
                 rows.extend([
                     pad(Button::B, "B"),
@@ -221,14 +240,10 @@ impl Profile {
                 ]);
                 rows
             }
-            Self::SnesMultitap => (0..4)
-                .flat_map(|socket| {
-                    Self::SnesPad
-                        .actions()
-                        .into_iter()
-                        .map(move |(action, name, usage)| (16 * socket + action, name, usage))
-                })
-                .collect(),
+            Self::SnesMultitap => Self::multitap_actions(Self::SnesPad, None),
+            Self::NesFourScore | Self::NesHori4p => {
+                Self::multitap_actions(Self::NesPad, Some(Button::X as u16))
+            }
             Self::NeoGeoMahjong => NEOGEO_MAHJONG_KEYS
                 .iter()
                 .map(|&(action, name, usage)| (action, name, Some(usage)))

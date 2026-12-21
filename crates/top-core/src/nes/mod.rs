@@ -565,6 +565,8 @@ mod n163_tests;
 #[cfg(test)]
 mod pal_tests;
 #[cfg(test)]
+mod periph_tests;
+#[cfg(test)]
 mod ppu_tests;
 #[cfg(test)]
 mod seam_tests;
@@ -611,10 +613,12 @@ pub use top_cart::nes::{
     vrc24::{Vrc24Board, Vrc24Config, Vrc24State, Vrc24Variant},
 };
 pub use top_io::nes::{
-    NesExpansionDevice, NesPortDevice, ZAPPER_APERTURE_HEIGHT, ZAPPER_APERTURE_WIDTH,
-    ZAPPER_DARK_THRESHOLD_MV, ZAPPER_DOTS_PER_LINE, ZapperState, ZapperTrigger,
-    zapper_luminance_mv, zapper_persistence_dots, zapper_pixel_persistence_ticks,
-    zapper_trigger_release_ticks,
+    FOUR_SCORE_TURBO_NTSC_DOTS, FamilyTrainerState, FourScoreState, Hori4PlayersState, MatSide,
+    MicInputMode, MultitapMode, NesExpansionDevice, NesPortDevice, PowerPadState, SnesMouseState,
+    VAUS_CENTER_POS, VAUS_MAX_POS, VAUS_MIN_POS, VausState, ZAPPER_APERTURE_HEIGHT,
+    ZAPPER_APERTURE_WIDTH, ZAPPER_DARK_THRESHOLD_MV, ZAPPER_DOTS_PER_LINE, ZapperState,
+    ZapperTrigger, four_score_turbo_half_period_ticks, snes_mouse_magnitude, zapper_luminance_mv,
+    zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,

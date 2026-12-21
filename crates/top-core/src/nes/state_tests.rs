@@ -112,7 +112,7 @@ fn famicom_shutter_commits_out1_and_latches_at_picture_start() {
 #[test]
 fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     use super::shutter::Shutter;
-    use top_state::{Pod, file, xxh64};
+    use top_state::{file, xxh64};
 
     fn payload_end(bytes: &[u8], frame: usize) -> usize {
         let len = u32::from_be_bytes(bytes[frame + 19..frame + 23].try_into().unwrap());
@@ -148,13 +148,14 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     let board = end + 8;
     assert_eq!(&prior[board..board + 4], b"NESB");
     let end = payload_end(&prior, board);
-    let previous_end = end - 7 - Shutter::FILE_LEN;
-    drop(prior.drain(previous_end..end));
+    let v5_payload = source.machine.sys.encode_nesb_v5_payload();
+    prior.splice(board + 23..end, v5_payload.iter().copied());
+    let new_end = board + 23 + v5_payload.len();
     prior[board + 9..board + 11].copy_from_slice(&5u16.to_be_bytes());
     prior[board + 11..board + 19].copy_from_slice(&0xe52d_8a6a_691b_9b53u64.to_be_bytes());
-    let len = u32::try_from(previous_end - (board + 23)).unwrap();
+    let len = u32::try_from(v5_payload.len()).unwrap();
     prior[board + 19..board + 23].copy_from_slice(&len.to_be_bytes());
-    update_checksum(&mut prior, board, previous_end);
+    update_checksum(&mut prior, board, new_end);
 
     let mut loaded = boot(config);
     let mut tools = loaded.nes_file_tools().unwrap();
@@ -163,6 +164,84 @@ fn famicom_shutter_portable_v5_migration_keeps_board_state() {
     assert_eq!(loaded.cut(), cut);
     assert_eq!(loaded.nes_picture_shutter(), (None, 0));
     source.machine.sys.shutter = Shutter::cold();
+    assert_eq!(save(&loaded), save(&source));
+}
+
+#[test]
+fn nes_peripherals_portable_v6_migration_preserves_board_zapper_and_shutter() {
+    use super::{NesExpansionDevice, ZapperTrigger};
+    use top_state::{file, xxh64};
+
+    fn payload_end(bytes: &[u8], frame: usize) -> usize {
+        let len = u32::from_be_bytes(bytes[frame + 19..frame + 23].try_into().unwrap());
+        frame + 23 + usize::try_from(len).unwrap()
+    }
+
+    fn update_checksum(bytes: &mut [u8], frame: usize, end: usize) {
+        let checksum = xxh64(0, &bytes[frame..end]);
+        bytes[end..end + 8].copy_from_slice(&checksum.to_be_bytes());
+    }
+
+    let config = NesConfig::new(super::NesConsoleProfile::FamicomRf);
+    let mut source = boot(config);
+    source
+        .nes_push_event(
+            Time::nes(0),
+            NesHostEvent::AttachExpansion(NesExpansionDevice::Zapper),
+        )
+        .unwrap();
+    source
+        .nes_push_event(
+            Time::nes(0),
+            NesHostEvent::Zapper {
+                port: 1,
+                x: 64,
+                y: 80,
+                offscreen: false,
+                trigger: ZapperTrigger::Half,
+            },
+        )
+        .unwrap();
+    source.set_pad2_mic_level(true);
+    let cut = Time::nes(12_345);
+    run(&mut source, cut);
+    assert!(source.nes_shutter_eye().is_some());
+    assert_eq!(source.nes_expansion_device(), NesExpansionDevice::Zapper);
+
+    let mut prior = save(&source);
+    let epoch = 18u32.to_be_bytes();
+    prior[6..10].copy_from_slice(&epoch);
+    let id = 22;
+    assert_eq!(&prior[id..id + 4], b"IDEN");
+    let end = payload_end(&prior, id);
+    let body = id + 23;
+    prior[body..body + 4].copy_from_slice(&epoch);
+    prior[body + 14..body + 18].copy_from_slice(&epoch);
+    let fingerprint = file::FileMachine::prior_file_fingerprint(&source.machine.sys, 18).unwrap();
+    prior[end - 25..end - 9].copy_from_slice(&fingerprint);
+    update_checksum(&mut prior, id, end);
+
+    let board = end + 8;
+    assert_eq!(&prior[board..board + 4], b"NESB");
+    let end = payload_end(&prior, board);
+    let v6_payload = source.machine.sys.encode_nesb_v6_payload();
+    prior.splice(board + 23..end, v6_payload.iter().copied());
+    let new_end = board + 23 + v6_payload.len();
+    prior[board + 9..board + 11].copy_from_slice(&6u16.to_be_bytes());
+    prior[board + 11..board + 19].copy_from_slice(&0x9c65_1622_59a9_e4f6u64.to_be_bytes());
+    let len = u32::try_from(v6_payload.len()).unwrap();
+    prior[board + 19..board + 23].copy_from_slice(&len.to_be_bytes());
+    update_checksum(&mut prior, board, new_end);
+
+    let mut loaded = boot(config);
+    let mut tools = loaded.nes_file_tools().unwrap();
+    let report = loaded.nes_load_file(&prior, &mut tools).unwrap();
+    assert_eq!(report.compatibility, file::Compatibility::Migrated);
+    assert_eq!(loaded.cut(), cut);
+    assert_eq!(loaded.nes_expansion_device(), NesExpansionDevice::Zapper);
+    assert_eq!(loaded.nes_zapper_state(1), source.nes_zapper_state(1));
+    assert_eq!(loaded.nes_shutter_eye(), source.nes_shutter_eye());
+    assert_eq!(loaded.nes_mic_mode(), super::MicInputMode::DirectHigh);
     assert_eq!(save(&loaded), save(&source));
 }
 

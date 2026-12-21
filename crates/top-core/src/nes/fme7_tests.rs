@@ -921,7 +921,7 @@ fn mismatched_sunsoft5b_sample_and_board_identity_are_rejected_atomically() {
     ))
     .unwrap();
     let nesb_end = nesb_frame + 23 + nesb_len;
-    // The NESB v6 shutter field follows expansion_sample, with a 7-byte field header.
+    // The NESB v7 shutter field follows expansion_sample, with a 7-byte field header.
     let sample_end = nesb_end - (7 + super::shutter::Shutter::FILE_LEN);
     let sample_range = sample_end - i16::FILE_LEN..sample_end;
     assert_eq!(

@@ -1163,8 +1163,8 @@ fn nes_standalone_identity_and_file_round_trip() {
     use top_state::{Stateful, file};
 
     assert_eq!(Nes::REFERENCE_DOMAIN, top_time::DomainId::Nes);
-    assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 6));
-    assert_eq!(file::layout::<NesContinuation>(), 0xd20a_f407_e02d_ef0b);
+    assert_eq!((NesMachine::CHUNK, NesMachine::VERSION), (*b"NESB", 7));
+    assert_eq!(file::layout::<NesContinuation>(), 0x9509_b36e_be55_8ff5);
 
     assert_eq!((NESC_CHUNK, NESC_VERSION), (*b"NESC", 13));
     assert_eq!(file::layout::<NesCartState>(), 0x5cd7_4390_2226_0545);
@@ -1189,7 +1189,7 @@ fn nes_standalone_identity_and_file_round_trip() {
     let mut base = boot(modded);
     let identity = base.nes_state_identity();
     assert_ne!(identity, boot(stock).nes_state_identity());
-    assert_eq!(identity.1, 18);
+    assert_eq!(identity.1, 19);
     let mut seeded = modded;
     seeded.ram_pattern = PowerOnRamPattern::DeterministicPattern(0x1234_5678_89ab_cdef);
     assert_ne!(identity, boot(seeded).nes_state_identity());
@@ -1216,7 +1216,7 @@ fn nes_standalone_identity_and_file_round_trip() {
         .find(|header| header.starts_with(b"NESB\x00\x00\x00\x00\x01"))
         .unwrap();
     assert_eq!(bus_frame[9..11], NesMachine::VERSION.to_be_bytes());
-    assert_eq!(bus_frame[11..19], 0x9c65_1622_59a9_e4f6u64.to_be_bytes());
+    assert_eq!(bus_frame[11..19], 0xd652_8b32_b6bb_bd9eu64.to_be_bytes());
     let cart_frame = bytes[..len]
         .windows(19)
         .find(|header| header.starts_with(b"NESC\x03\x00\x00\x00\x01"))

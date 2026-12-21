@@ -1097,3 +1097,214 @@ fn family_basic_export_follows_confirmed_fields_through_prediction_and_load() {
     session.run_frame().unwrap();
     assert!(session.confirmed_tape_image().unwrap().packed().1 > tape.packed().1);
 }
+
+#[test]
+fn desktop_port_catalogs_respect_profile_and_family_basic_da15_exclusion() {
+    use top_core::nes::NesConsoleProfile;
+    use top_host_api::PortSet;
+
+    let rom = battery_rom();
+
+    // 1. Nes001 exposes NES jack peripherals (Four Score, Vaus, Power Pad, SNES Mouse), no Hori/Trainer.
+    let nes = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+    let nes_p1: Vec<_> = PortSet::ports(&nes)[0]
+        .devices
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    let nes_p2: Vec<_> = PortSet::ports(&nes)[1]
+        .devices
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(nes_p1.contains(&super::NES_FOUR_SCORE));
+    assert!(nes_p1.contains(&super::NES_VAUS));
+    assert!(nes_p1.contains(&super::NES_POWER_PAD_B));
+    assert!(nes_p1.contains(&super::NES_SNES_MOUSE));
+    assert!(!nes_p2.contains(&super::NES_HORI_4P));
+    assert!(!nes_p2.contains(&super::NES_FAMILY_TRAINER_B));
+
+    // 2. AvFamicom exposes Four Score + SNES Mouse on J1, and DA-15 devices (Hori, Vaus, Trainer, Mouse) on P2.
+    let av = boot_desktop_session(
+        &rom,
+        NesConfig::new(NesConsoleProfile::AvFamicom),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+    let av_p1: Vec<_> = PortSet::ports(&av)[0]
+        .devices
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    let av_p2: Vec<_> = PortSet::ports(&av)[1]
+        .devices
+        .iter()
+        .map(|d| d.id)
+        .collect();
+    assert!(av_p1.contains(&super::NES_FOUR_SCORE));
+    assert!(av_p1.contains(&super::NES_SNES_MOUSE));
+    assert!(!av_p1.contains(&super::NES_VAUS));
+    assert!(!av_p1.contains(&super::NES_POWER_PAD_B));
+    assert!(av_p2.contains(&super::NES_HORI_4P));
+    assert!(av_p2.contains(&super::NES_VAUS));
+    assert!(av_p2.contains(&super::NES_FAMILY_TRAINER_B));
+    assert!(av_p2.contains(&super::NES_SNES_MOUSE));
+
+    // 3. FamicomRf with Family BASIC reserves DA-15: only StandardPad remains on both ports.
+    let mut fb_cfg = NesConfig::famicom();
+    fb_cfg.family_basic = true;
+    let fb = boot_desktop_session(&rom, fb_cfg, super::NesBootOptions::default(), None).unwrap();
+    assert_eq!(PortSet::ports(&fb)[0].devices.len(), 1);
+    assert_eq!(PortSet::ports(&fb)[1].devices.len(), 1);
+}
+
+#[test]
+fn desktop_nes_jack_multitap_vaus_power_pad_and_mouse_mapping() {
+    use top_core::nes::NesPortDevice;
+    use top_host_api::{CoreSession, PortSet};
+
+    let rom = battery_rom();
+    let mut nes = boot_desktop_session(
+        &rom,
+        NesConfig::ntsc(),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+
+    // 1. Four Score atomic PortSet attach + TapPad sockets 0..4.
+    PortSet::set_device(&mut nes, 0, super::NES_FOUR_SCORE).unwrap();
+    assert_eq!(PortSet::device(&nes, 0), Some(super::NES_FOUR_SCORE));
+    assert_eq!(PortSet::device(&nes, 1), Some(super::NES_FOUR_SCORE));
+    CoreSession::push_event(
+        &mut nes,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::TapPad {
+                ea: true,
+                port: 0,
+                socket: 2,
+                buttons: 1 << 8, // Button::A -> NES A (0x01) on socket 2
+            },
+        },
+    )
+    .unwrap();
+    nes.run_frame().unwrap();
+    assert_eq!(nes.system().nes_port_device(0), NesPortDevice::FourScore);
+    assert_eq!(nes.system().nes_four_score_state().unwrap().pads_live[2], 1);
+
+    // 2. Arkanoid Vaus on J2 via Paddle event.
+    PortSet::set_device(&mut nes, 1, super::NES_VAUS).unwrap();
+    CoreSession::push_event(
+        &mut nes,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Paddle {
+                port: 1,
+                position: 0x80,
+                fire: true,
+            },
+        },
+    )
+    .unwrap();
+    nes.run_frame().unwrap();
+    assert_eq!(nes.system().nes_port_device(1), NesPortDevice::Vaus);
+    let vaus = nes.system().nes_vaus_state(1).unwrap();
+    assert!(vaus.fire);
+    assert!(vaus.position >= top_core::nes::VAUS_MIN_POS);
+    assert!(vaus.position <= top_core::nes::VAUS_MAX_POS);
+
+    // 3. Power Pad Side B on J2 via 12-bit Pad event.
+    PortSet::set_device(&mut nes, 1, super::NES_POWER_PAD_B).unwrap();
+    CoreSession::push_event(
+        &mut nes,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Pad {
+                port: 1,
+                buttons: 0x05a5,
+            },
+        },
+    )
+    .unwrap();
+    nes.run_frame().unwrap();
+    assert_eq!(
+        nes.system().nes_power_pad_state(1).unwrap().contacts,
+        0x05a5
+    );
+
+    // 4. SNES Mouse on J1: Mouse (+Y up) negates to SNES Mouse (+Y down).
+    PortSet::set_device(&mut nes, 0, super::NES_SNES_MOUSE).unwrap();
+    CoreSession::push_event(
+        &mut nes,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::Mouse {
+                port: 0,
+                dx: 5,
+                dy: 4, // +4 up -> dy = -4 in SnesMouseState
+                buttons: 0x03,
+            },
+        },
+    )
+    .unwrap();
+    nes.run_frame().unwrap();
+    let mouse = nes.system().nes_mouse_state(0).unwrap();
+    assert_eq!((mouse.accum_x, mouse.accum_y, mouse.buttons), (5, -4, 0x03));
+}
+
+#[test]
+fn desktop_famicom_hori_and_family_trainer_mapping_and_savestate_sync() {
+    use top_core::nes::{NesConsoleProfile, NesExpansionDevice};
+    use top_host_api::{CoreSession, PortSet};
+
+    let rom = battery_rom();
+    let mut fc = boot_desktop_session(
+        &rom,
+        NesConfig::new(NesConsoleProfile::FamicomRf),
+        super::NesBootOptions::default(),
+        None,
+    )
+    .unwrap();
+    PortSet::set_device(&mut fc, 1, super::NES_HORI_4P).unwrap();
+    CoreSession::push_event(
+        &mut fc,
+        HostEvent {
+            at: None,
+            kind: HostEventKind::TapPad {
+                ea: false,
+                port: 1,
+                socket: 3,
+                buttons: 1 << 0, // Button::B -> NES B (0x02) on socket 3
+            },
+        },
+    )
+    .unwrap();
+    fc.run_frame().unwrap();
+    assert_eq!(
+        fc.system().nes_expansion_device(),
+        NesExpansionDevice::Hori4Players
+    );
+    assert_eq!(fc.system().nes_hori_state().unwrap().pads_live[3], 2);
+
+    let saved = fc.save_bytes(StateContext::File).unwrap();
+    PortSet::set_device(&mut fc, 1, super::NES_FAMILY_TRAINER_A).unwrap();
+    fc.run_frame().unwrap();
+    assert_eq!(
+        fc.system().nes_expansion_device(),
+        NesExpansionDevice::FamilyTrainerSideA
+    );
+    fc.load_bytes(StateContext::File, &saved).unwrap();
+    assert_eq!(PortSet::device(&fc, 1), Some(super::NES_HORI_4P));
+    assert_eq!(
+        fc.system().nes_expansion_device(),
+        NesExpansionDevice::Hori4Players
+    );
+}

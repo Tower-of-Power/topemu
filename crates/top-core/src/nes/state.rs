@@ -10,7 +10,11 @@ use core::fmt;
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Rp2a03, Rp2a07, Snapshot as CpuSnapshot};
 use top_apu::{ApuState, ExpansionAudioRouting, NesMixerRevision, Resampler};
-use top_io::nes::{NesExpansionDevice, NesPortDevice, ZAPPER_APERTURE_HEIGHT, ZapperTrigger};
+use top_io::nes::{
+    FamilyTrainerState, FourScoreState, Hori4PlayersState, MicInputMode, MultitapMode,
+    NesExpansionDevice, NesPortDevice, PowerPadState, SnesMouseState, VausState,
+    ZAPPER_APERTURE_HEIGHT, ZapperState, ZapperTrigger,
+};
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful, Xxh64,
     file::{
@@ -37,7 +41,7 @@ use super::{
 };
 
 const CORE1_MAGIC: [u8; 4] = *b"NC1S";
-const CORE1_VERSION: u16 = 5;
+const CORE1_VERSION: u16 = 6;
 
 /// Complete scalar snapshot of a Core1 [`NesMachine`].
 ///
@@ -99,7 +103,7 @@ impl Stateful for NesMachine {
     type Scalars = NesSnapshotScalars;
     type Config = NesConfig;
     const CHUNK: [u8; 4] = *b"NESB";
-    const VERSION: u16 = 6;
+    const VERSION: u16 = 7;
 
     fn config(&self) -> &NesConfig {
         &self.config
@@ -695,8 +699,10 @@ const HOST_QUEUE_LEN: usize = HOST_EVENT_CAPACITY as usize;
 pub enum NesHostEvent {
     /// Complete NES button mask, in serial order.
     Pad { port: u8, buttons: u8 },
-    /// RF Famicom controller 2 microphone level.
+    /// RF Famicom controller 2 microphone push-to-talk (pulsed `frame % 3 == 0`).
     Microphone(bool),
+    /// RF Famicom controller 2 microphone direct recorded/timestamped threshold level.
+    MicrophoneLevel(bool),
     /// Console reset button.
     Reset,
     /// Connect or disconnect a standard pad on an exposed port.
@@ -722,15 +728,53 @@ pub enum NesHostEvent {
         offscreen: bool,
         trigger: ZapperTrigger,
     },
+    /// Four Score adapter pad button mask for socket `0..4` (sockets 1..=4).
+    FourScorePad { socket: u8, buttons: u8 },
+    /// Four Score operating mode (`4P`/`2P`) and common A/B turbo switches.
+    FourScoreConfig {
+        mode: MultitapMode,
+        turbo_a: bool,
+        turbo_b: bool,
+    },
+    /// Hori 4 Players Adapter pad button mask for socket `0..4` (sockets 1..=4).
+    HoriPad { socket: u8, buttons: u8 },
+    /// Hori 4 Players Adapter operating mode (`4P`/`2P`).
+    HoriMode(MultitapMode),
+    /// Arkanoid Vaus calibrated position (`$54..=$F4` clamped) and parallel fire button
+    /// (`port == 0` = J1, `port == 1` = J2 or Famicom DA-15).
+    Vaus { port: u8, position: u8, fire: bool },
+    /// NES Power Pad 12-contact bitmask (`0..=0x0FFF`) on jack `port` (`0` = J1, `1` = J2).
+    PowerPad { port: u8, contacts: u16 },
+    /// Famicom Family Trainer 12-contact bitmask (`0..=0x0FFF`) on DA-15.
+    FamilyTrainer { contacts: u16 },
+    /// Passive SNES Mouse relative integer displacement (`+dx` right, `+dy` down) and
+    /// button levels (bit 0 = left, bit 1 = right) on slot `port` (`0` = J1, `1` = J2, `2` = DA-15).
+    Mouse {
+        port: u8,
+        dx: i8,
+        dy: i8,
+        buttons: u8,
+    },
 }
 
 impl NesHostEvent {
-    fn supported_expansion(self, family_basic: bool) -> bool {
+    fn supported_expansion(self, profile: NesConsoleProfile, family_basic: bool) -> bool {
         match self {
             Self::FamilyBasicAttach(_) | Self::FamilyBasicKey { .. } | Self::FamilyBasicTape(_) => {
                 family_basic
             }
-            Self::AttachExpansion(NesExpansionDevice::Zapper) => !family_basic,
+            Self::AttachExpansion(device) => {
+                !family_basic || device == NesExpansionDevice::Unplugged
+            }
+            Self::HoriPad { .. }
+            | Self::HoriMode(_)
+            | Self::FamilyTrainer { .. }
+            | Self::Mouse { port: 2, .. } => !family_basic,
+            Self::Vaus { port: 1, .. } | Self::Zapper { port: 1, .. }
+                if profile.has_famicom_expansion() =>
+            {
+                !family_basic
+            }
             _ => true,
         }
     }
@@ -815,6 +859,38 @@ impl QueuedEvent {
                 let (x, y) = if offscreen { (0, 0) } else { (x, y) };
                 (8, port, (u8::from(offscreen) << 2) | (trigger as u8), x, y)
             }
+            NesHostEvent::FourScorePad { socket, buttons } => (12, socket, buttons, 0, 0),
+            NesHostEvent::FourScoreConfig {
+                mode,
+                turbo_a,
+                turbo_b,
+            } => (13, 0, mode as u8, u8::from(turbo_a), u8::from(turbo_b)),
+            NesHostEvent::HoriPad { socket, buttons } => (14, socket, buttons, 0, 0),
+            NesHostEvent::HoriMode(mode) => (15, 0, mode as u8, 0, 0),
+            NesHostEvent::Vaus {
+                port,
+                position,
+                fire,
+            } => (16, port, position, u8::from(fire), 0),
+            NesHostEvent::PowerPad { port, contacts } => {
+                let [lo, hi] = contacts.to_le_bytes();
+                (17, port, lo, hi, 0)
+            }
+            NesHostEvent::FamilyTrainer { contacts } => {
+                let [lo, hi] = contacts.to_le_bytes();
+                (18, 0, lo, hi, 0)
+            }
+            NesHostEvent::MicrophoneLevel(active) => (19, 0, u8::from(active), 0, 0),
+            NesHostEvent::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } => {
+                let [dx_byte] = dx.to_le_bytes();
+                let [dy_byte] = dy.to_le_bytes();
+                (20, port, buttons, dx_byte, dy_byte)
+            }
         };
         Self {
             edge,
@@ -892,6 +968,74 @@ impl QueuedEvent {
             (11, 0, value, 0, 0) => {
                 CassetteKey::from_wire(value).map(NesHostEvent::FamilyBasicTape)
             }
+            _ => self.peripheral_event(profile),
+        }
+    }
+
+    fn peripheral_event(self, profile: NesConsoleProfile) -> Option<NesHostEvent> {
+        match (self.tag, self.port, self.value, self.arg1, self.arg2) {
+            (12, socket @ 0..=3, buttons, 0, 0)
+                if JoyPortsState::port_device_supported(profile, 0, NesPortDevice::FourScore) =>
+            {
+                Some(NesHostEvent::FourScorePad { socket, buttons })
+            }
+            (13, 0, raw_mode, turbo_a @ 0..=1, turbo_b @ 0..=1)
+                if JoyPortsState::port_device_supported(profile, 0, NesPortDevice::FourScore) =>
+            {
+                let mode = MultitapMode::from_u8(raw_mode)?;
+                Some(NesHostEvent::FourScoreConfig {
+                    mode,
+                    turbo_a: turbo_a != 0,
+                    turbo_b: turbo_b != 0,
+                })
+            }
+            (14, socket @ 0..=3, buttons, 0, 0) if profile.has_famicom_expansion() => {
+                Some(NesHostEvent::HoriPad { socket, buttons })
+            }
+            (15, 0, raw_mode, 0, 0) if profile.has_famicom_expansion() => {
+                MultitapMode::from_u8(raw_mode).map(NesHostEvent::HoriMode)
+            }
+            (16, port, position, fire @ 0..=1, 0)
+                if JoyPortsState::vaus_port_supported(profile, usize::from(port)) =>
+            {
+                Some(NesHostEvent::Vaus {
+                    port,
+                    position,
+                    fire: fire != 0,
+                })
+            }
+            (17, port @ 0..=1, lo, hi, 0)
+                if (hi & !0x0f) == 0
+                    && JoyPortsState::port_device_supported(
+                        profile,
+                        usize::from(port),
+                        NesPortDevice::PowerPadSideB,
+                    ) =>
+            {
+                Some(NesHostEvent::PowerPad {
+                    port,
+                    contacts: u16::from_le_bytes([lo, hi]),
+                })
+            }
+            (18, 0, lo, hi, 0) if (hi & !0x0f) == 0 && profile.has_famicom_expansion() => {
+                Some(NesHostEvent::FamilyTrainer {
+                    contacts: u16::from_le_bytes([lo, hi]),
+                })
+            }
+            (19, 0, value @ 0..=1, 0, 0) if profile.has_pad2_mic() => {
+                Some(NesHostEvent::MicrophoneLevel(value != 0))
+            }
+            (20, port, buttons, dx_byte, dy_byte)
+                if (buttons & !0x03) == 0
+                    && JoyPortsState::mouse_port_supported(profile, usize::from(port)) =>
+            {
+                Some(NesHostEvent::Mouse {
+                    port,
+                    dx: i8::from_le_bytes([dx_byte]),
+                    dy: i8::from_le_bytes([dy_byte]),
+                    buttons,
+                })
+            }
             _ => None,
         }
     }
@@ -926,7 +1070,7 @@ impl HostInputs {
         if !profile.timebase().is_live(at)
             || !event
                 .event(profile)
-                .is_some_and(|event| event.supported_expansion(config.family_basic))
+                .is_some_and(|event| event.supported_expansion(profile, config.family_basic))
         {
             return Err(NesHostEventError::Unsupported);
         }
@@ -1007,7 +1151,7 @@ impl HostInputs {
             !timebase.is_live(Time::nes(e.edge))
                 || !e
                     .event(profile)
-                    .is_some_and(|event| event.supported_expansion(config.family_basic))
+                    .is_some_and(|event| event.supported_expansion(profile, config.family_basic))
         }) || pending.windows(2).any(|w| w[0].edge > w[1].edge)
             || unused.iter().any(|e| *e != QueuedEvent::EMPTY)
         {
@@ -1070,18 +1214,180 @@ impl NesMachine {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum NesPortDeviceV6 {
+    Unplugged = 0,
+    StandardPad = 1,
+    Zapper = 2,
+}
+
+impl NesPortDeviceV6 {
+    const fn into_v7(self) -> NesPortDevice {
+        match self {
+            Self::Unplugged => NesPortDevice::Unplugged,
+            Self::StandardPad => NesPortDevice::StandardPad,
+            Self::Zapper => NesPortDevice::Zapper,
+        }
+    }
+
+    #[cfg(test)]
+    const fn from_v7(device: NesPortDevice) -> Option<Self> {
+        match device {
+            NesPortDevice::Unplugged => Some(Self::Unplugged),
+            NesPortDevice::StandardPad => Some(Self::StandardPad),
+            NesPortDevice::Zapper => Some(Self::Zapper),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum NesExpansionDeviceV6 {
+    Unplugged = 0,
+    Zapper = 1,
+}
+
+impl NesExpansionDeviceV6 {
+    const fn into_v7(self) -> NesExpansionDevice {
+        match self {
+            Self::Unplugged => NesExpansionDevice::Unplugged,
+            Self::Zapper => NesExpansionDevice::Zapper,
+        }
+    }
+
+    #[cfg(test)]
+    const fn from_v7(device: NesExpansionDevice) -> Option<Self> {
+        match device {
+            NesExpansionDevice::Unplugged => Some(Self::Unplugged),
+            NesExpansionDevice::Zapper => Some(Self::Zapper),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+struct JoyPortsStateV6 {
+    #[id(1)]
+    pad_live: [u8; 2],
+    #[id(2)]
+    mic_live: bool,
+    #[id(3)]
+    out_pending: u8,
+    #[id(4)]
+    out_latched: u8,
+    #[id(5)]
+    shift: [u8; 2],
+    #[id(6)]
+    shifts_done: [u8; 2],
+    #[id(7)]
+    port_devices: [NesPortDeviceV6; 2],
+    #[id(8)]
+    expansion_device: NesExpansionDeviceV6,
+    #[id(9)]
+    zappers: [ZapperState; 2],
+    #[id(10)]
+    oe_hold_mask: u8,
+    #[id(11)]
+    oe_hold_driven: [u8; 2],
+}
+
+impl JoyPortsStateV6 {
+    const fn cold() -> Self {
+        Self {
+            pad_live: [0; 2],
+            mic_live: false,
+            out_pending: 0,
+            out_latched: 0,
+            shift: [0; 2],
+            shifts_done: [0; 2],
+            port_devices: [NesPortDeviceV6::StandardPad, NesPortDeviceV6::StandardPad],
+            expansion_device: NesExpansionDeviceV6::Unplugged,
+            zappers: [ZapperState::cold(); 2],
+            oe_hold_mask: 0,
+            oe_hold_driven: [0; 2],
+        }
+    }
+
+    const fn into_v7(self) -> JoyPortsState {
+        JoyPortsState {
+            pad_live: self.pad_live,
+            out_pending: self.out_pending,
+            out_latched: self.out_latched,
+            shift: self.shift,
+            shifts_done: self.shifts_done,
+            port_devices: [
+                self.port_devices[0].into_v7(),
+                self.port_devices[1].into_v7(),
+            ],
+            expansion_device: self.expansion_device.into_v7(),
+            zappers: self.zappers,
+            oe_hold_mask: self.oe_hold_mask,
+            oe_hold_driven: self.oe_hold_driven,
+            four_score: FourScoreState::cold(),
+            hori: Hori4PlayersState::cold(),
+            vaus: [VausState::cold(); 2],
+            power_pads: [PowerPadState::cold(); 2],
+            trainer: FamilyTrainerState::cold(),
+            mice: [SnesMouseState::cold(); 3],
+            mic_mode: if self.mic_live {
+                MicInputMode::DirectHigh
+            } else {
+                MicInputMode::Silent
+            },
+        }
+    }
+
+    #[cfg(test)]
+    fn from_v7(joy: &JoyPortsState) -> Option<Self> {
+        Some(Self {
+            pad_live: joy.pad_live,
+            mic_live: joy.mic_mode != MicInputMode::Silent,
+            out_pending: joy.out_pending,
+            out_latched: joy.out_latched,
+            shift: joy.shift,
+            shifts_done: joy.shifts_done,
+            port_devices: [
+                NesPortDeviceV6::from_v7(joy.port_devices[0])?,
+                NesPortDeviceV6::from_v7(joy.port_devices[1])?,
+            ],
+            expansion_device: NesExpansionDeviceV6::from_v7(joy.expansion_device)?,
+            zappers: joy.zappers,
+            oe_hold_mask: joy.oe_hold_mask,
+            oe_hold_driven: joy.oe_hold_driven,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Pod)]
 struct NesBoardFileV5 {
     #[id(1)]
     clock: NesBoardScalars,
     #[id(2)]
-    joy: JoyPortsState,
+    joy: JoyPortsStateV6,
     #[id(3)]
     dma: DmaState,
     #[id(4)]
     host: HostInputs,
     #[id(5)]
     expansion_sample: i16,
+}
+
+#[derive(Clone, Copy, Pod)]
+struct NesBoardFileV6 {
+    #[id(1)]
+    clock: NesBoardScalars,
+    #[id(2)]
+    joy: JoyPortsStateV6,
+    #[id(3)]
+    dma: DmaState,
+    #[id(4)]
+    host: HostInputs,
+    #[id(5)]
+    expansion_sample: i16,
+    #[id(6)]
+    shutter: Shutter,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -1100,6 +1406,96 @@ struct NesBoardFile {
     shutter: Shutter,
 }
 
+#[cfg(test)]
+impl NesMachine {
+    /// Encode this machine's board state as a historical `NESB` v5 File payload for migration tests.
+    pub(super) fn encode_nesb_v5_payload(&self) -> Vec<u8> {
+        let board = NesBoardFileV5 {
+            clock: self.board,
+            joy: JoyPortsStateV6::from_v7(&self.joy).expect("v5-compatible joy state"),
+            dma: self.dma.state,
+            host: self.host,
+            expansion_sample: self.expansion_sample(),
+        };
+        let mut out = VecPut(Vec::with_capacity(NesBoardFileV5::FILE_LEN));
+        board.put_file(&mut out);
+        out.0
+    }
+
+    /// Encode this machine's board state as a historical `NESB` v6 File payload for migration tests.
+    pub(super) fn encode_nesb_v6_payload(&self) -> Vec<u8> {
+        let board = NesBoardFileV6 {
+            clock: self.board,
+            joy: JoyPortsStateV6::from_v7(&self.joy).expect("v6-compatible joy state"),
+            dma: self.dma.state,
+            host: self.host,
+            expansion_sample: self.expansion_sample(),
+            shutter: self.shutter,
+        };
+        let mut out = VecPut(Vec::with_capacity(NesBoardFileV6::FILE_LEN));
+        board.put_file(&mut out);
+        out.0
+    }
+}
+
+fn migrate_nesb_v5_to_v6(
+    prior: file::Prior<'_>,
+    current: &mut NesBoardFileV6,
+) -> Result<(), Error> {
+    let mut old = NesBoardFileV5 {
+        clock: current.clock,
+        joy: current.joy,
+        dma: current.dma,
+        host: current.host,
+        expansion_sample: current.expansion_sample,
+    };
+    prior.decode(
+        &Schema {
+            tag: *b"NESB",
+            version: PRIOR_NESB_VERSION_V5,
+            previous: None,
+        },
+        &mut old,
+    )?;
+    *current = NesBoardFileV6 {
+        clock: old.clock,
+        joy: old.joy,
+        dma: old.dma,
+        host: old.host,
+        expansion_sample: old.expansion_sample,
+        shutter: Shutter::cold(),
+    };
+    Ok(())
+}
+
+fn migrate_nesb_v6_to_v7(prior: file::Prior<'_>, current: &mut NesBoardFile) -> Result<(), Error> {
+    let mut old = NesBoardFileV6 {
+        clock: current.clock,
+        joy: JoyPortsStateV6::cold(),
+        dma: current.dma,
+        host: current.host,
+        expansion_sample: current.expansion_sample,
+        shutter: current.shutter,
+    };
+    prior.decode(
+        &Schema {
+            tag: *b"NESB",
+            version: PRIOR_NESB_VERSION_V6,
+            previous: Some(migrate_nesb_v5_to_v6),
+        },
+        &mut old,
+    )?;
+    *current = NesBoardFile {
+        clock: old.clock,
+        joy: old.joy.into_v7(),
+        dma: old.dma,
+        host: old.host,
+        expansion_sample: old.expansion_sample,
+        shutter: old.shutter,
+    };
+    Ok(())
+}
+
 impl FileMachine for NesMachine {
     fn visit<V: Visitor>(s: &mut NesSnapshotScalars, v: &mut V) -> Result<(), Error> {
         let mut board = NesBoardFile {
@@ -1115,32 +1511,7 @@ impl FileMachine for NesMachine {
             &Schema {
                 tag: Self::CHUNK,
                 version: Self::VERSION,
-                previous: Some(|prior, current: &mut NesBoardFile| {
-                    let mut old = NesBoardFileV5 {
-                        clock: current.clock,
-                        joy: current.joy,
-                        dma: current.dma,
-                        host: current.host,
-                        expansion_sample: current.expansion_sample,
-                    };
-                    prior.decode(
-                        &Schema {
-                            tag: *b"NESB",
-                            version: PRIOR_NESB_VERSION,
-                            previous: None,
-                        },
-                        &mut old,
-                    )?;
-                    *current = NesBoardFile {
-                        clock: old.clock,
-                        joy: old.joy,
-                        dma: old.dma,
-                        host: old.host,
-                        expansion_sample: old.expansion_sample,
-                        shutter: Shutter::cold(),
-                    };
-                    Ok(())
-                }),
+                previous: Some(migrate_nesb_v6_to_v7),
             },
             &mut board,
         )?;
@@ -1196,11 +1567,13 @@ impl FileMachine for NesMachine {
     }
 
     fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
-        if epoch != PRIOR_FILE_EPOCH {
-            return None;
-        }
+        let version = match epoch {
+            PRIOR_FILE_EPOCH_V5 => PRIOR_NESB_VERSION_V5,
+            PRIOR_FILE_EPOCH_V6 => PRIOR_NESB_VERSION_V6,
+            _ => return None,
+        };
         let identity = self.boot_identity.as_ref()?;
-        Some(identity.fingerprint_for(identity.config_identity, epoch, PRIOR_NESB_VERSION))
+        Some(identity.fingerprint_for(identity.config_identity, epoch, version))
     }
 }
 
@@ -1233,9 +1606,11 @@ pub struct NesBootMedia<'a> {
     pub tape: Option<&'a NesTapeImage>,
 }
 
-pub(super) const BEHAVIOUR_EPOCH: u32 = 18;
-const PRIOR_FILE_EPOCH: u32 = 17;
-const PRIOR_NESB_VERSION: u16 = 5;
+pub(super) const BEHAVIOUR_EPOCH: u32 = 19;
+const PRIOR_FILE_EPOCH_V5: u32 = 17;
+const PRIOR_NESB_VERSION_V5: u16 = 5;
+const PRIOR_FILE_EPOCH_V6: u32 = 18;
+const PRIOR_NESB_VERSION_V6: u16 = 6;
 const POLICY: &[u8] = b"NES/RP2A03-RP2A07/tie-v1/frame-cut-1/expmix-1/pcm48000";
 
 #[derive(Clone)]
@@ -1557,7 +1932,7 @@ impl System<Nes> {
     ) -> Result<LoadReport, Error> {
         if !matches!(
             file::image_epoch(bytes)?,
-            PRIOR_FILE_EPOCH | BEHAVIOUR_EPOCH
+            PRIOR_FILE_EPOCH_V5 | PRIOR_FILE_EPOCH_V6 | BEHAVIOUR_EPOCH
         ) {
             return Err(Error::Identity("NES behaviour epoch"));
         }
