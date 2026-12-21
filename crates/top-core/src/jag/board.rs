@@ -105,7 +105,8 @@ impl Board {
             ..BoardState::default()
         };
         self.gpu = Cpu::new(Variant::Gpu);
-        self.gpu_ram.write(0, &[0; 0x1000]);
+        let written = self.gpu_ram.write(0, &[0; 0x1000]);
+        debug_assert!(written);
         self.tom.reset();
         self.ports.reset();
         self.cart.reset();
