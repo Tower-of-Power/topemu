@@ -1,0 +1,47 @@
+# TopEmu Atari 7800 cartridge facts, schema 1, revision 1
+# Exact keys are lowercase SHA-1 of the declared payload (whole file for a raw BIN).
+# Length is decimal bytes. Rows are in SHA-1 order. A dash means no assignment.
+# Source groups are the named No-Intro set directories sampled on 2026-12-21.
+# BIN = Atari - Atari 7800 (BIN), the main set, which includes prototypes and unlicensed tools.
+# Aftermarket A78 = Atari - Atari 7800 (A78) (Aftermarket).
+# Private BIN/A78 = Atari - Atari 7800 (BIN)/(A78) (Private).
+# Identity grade for every row is measured: hash and length computed from the named local archive
+# member. For A78, the envelope and any bytes past its declared length were excluded. Labels name
+# the sampled member without its extension. Coverage is intentionally incomplete. BIOS is a separate role.
+# The facts column is sparse; a missing fact is unknown here. A claim marked "header" is the
+# effective intent in that sampled envelope, not evidence that a shipped PCB uses that wiring.
+# "traced" means a schematic supports the populated board and wired function. "period notes"
+# means a contemporary board description. "single-source" means an emulator or secondary
+# observation. "profile" means the proposed emulated configuration where physical evidence is absent.
+# MAME is supporting evidence, never the source of the keys:
+# https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/hash/a7800.xml
+# ProSystem is supporting evidence, independently matched to locally computed MD5 for two dumps:
+# https://github.com/libretro/prosystem-libretro/blob/8a88014287c7a01cd568067e5a557d0a2b2a051f/core/Database.c
+# Mapper/RAM/IRQ shorthand refers to the board specification in top-core/src/a7800/cart/mod.rs.
+# Jindroush board inventory: https://www.atarimax.com/jindroush.atari.org/7800cart.html
+# Stolberg notes: https://7800.8bitdev.org/index.php/ATARI_7800_BANKSWITCHING_GUIDE
+# Boris/Guru traced schematics: https://atarihq.com/danb/7800cart/a7800cart.shtml
+# Identity and board facts have distinct confidence. No matching row supplies runtime content identity.
+sha1	bytes	set	member	facts	evidence
+13a18a6b85db6222b01d37800e5e57db616a85a6	65536	BIN	F-18 Hornet (USA)	Absolute 64 KiB; NTSC	period notes: Stolberg, 78AB map and title; single-source: MAME:975–992 corroborates ROM, map and TV
+1aa1a508ada1521ae1d373a6860681093e3f851c	32768	BIN	Ballblazer (Europe)	linear 32 KiB; PAL; POKEY at $4000; profile IRQ disconnected	single-source: MAME:446–459 associates ROM, TV and POKEY, marks PCB unverified; profile IRQ uses traced C026461 until PAL board confirmed
+1cddbc51c924f38ee7f7587bc608aaa71bb16c24	8192	BIN	7800 Monitor Cart (USA) (Program) (Unl)	role=monitor program; board unresolved	single-source: AtariAge software label 1018 and Stolberg guide, Monitor Cartridge entries; the documented early and later board sizes differ from the measured program length
+2b2230e06e1822d8a3588f71699e2da3dfe8cacd	262144	Aftermarket A78	Attack of the PETSCII Robots (World) (Demo) (Aftermarket) (Unl)	header: 2×128 KiB SuperGame BankSet, EXRAM/M2, POKEY at $0800, NTSC default, SNES2Atari port 1, 7800 controller port 2	measurement on media: local v3 envelope; designer's Bankset Bankswitching guide independently identifies game family and memory scheme
+2bdad24967fe4f5492ae294b1ccf8f148930a419	131072	BIN	Commando (Europe)	SuperGame 128 KiB; PAL; POKEY at $4000; profile IRQ disconnected	single-source: MAME:662–675 associates ROM, TV and POKEY, marks PCB unverified; profile IRQ uses traced C301105-001 until PAL board confirmed
+472bc12c437b015a9e317bac092529f3295033b8	131072	BIN	Jinks (USA)	SuperGame 128 KiB; NTSC; 8 KiB RAM at $6000	traced: C300565 sheet 1, 6264 population and A13 select; single-source: MAME:1432–1447 associates ROM and TV with this board
+4a850d4b97bea621e9b6df142afeec8b398d6d6c	147456	Aftermarket A78	Bentley Bear's Crystal Quest (World) (NTSC) (Aftermarket) (Unl)	header: SuperGame 144 KiB EXROM, POKEY at $0450, NTSC default, two 7800 controllers	measurement on media: local v1 envelope; MAME:528–539 corroborates payload identity and broad mapper/POKEY assignment
+4df3657f57e3086bee26fb5c6ea946c509d08553	16384	BIN	Atari 7800 Development Card (USA)	role=development RAM card ROM; PCB=C300358; PIA drives IRQ; no POKEY	traced: C300358 schematic sheets 1–2 (https://www.atari7800.org/manuals/C300358.pdf); ROM identity corroborated by MAME:236–247
+4eb5424360691a38b199d91a0e2c9095d0862dbe	32768	BIN	Ballblazer (USA)	linear 32 KiB; NTSC; POKEY at $4000, IRQ disconnected	traced: C026461 Rev A sheet 1; single-source: MAME:431–444 associates ROM and TV with this board
+53976013986e0ad3694ab9c021420b8172465de7	65536	BIN	Tower Toppler (USA)	SuperGame 64 KiB; NTSC; 8 KiB RAM at $6000	traced: C300565 sheet 1, 6264 population and A13 select; single-source: MAME:2686–2701 associates ROM and TV with this board
+6653022f38e553d475896a918850158eaf8f77ff	32768	BIN	Rescue on Fractalus (USA) (Proto)	linear 32 KiB; NTSC; 2 KiB A8-mirrored RAM in $4000–$4fff	period notes: Stolberg, 2 KiB block mirrors; single-source: MAME:2221–2236 corroborates capacity, TV and ROM
+76ec76c423d88bdf739e673c051c5b9c174881c6	32768	BIN	Diagnostic Test Cartridge (USA)	role=diagnostic; linear 32 KiB; NTSC	single-source: MAME:249–260, Atari diagnostic CB101195; family/region corroborated by Jindroush-era game inventory in MAME:131–135
+7825c1946e3c7492fa9bbfae33029cd68c0d1135	147456	Aftermarket A78	Donkey Kong XM (World) (Demo) (NTSC) (Aftermarket) (Unl)	header: SuperGame 144 KiB EXROM, POKEY at $4000, NTSC default, two 7800 controllers, XM flag clear	measurement on media: local v1 envelope; the name is not an expansion request
+7d89b96fb535015967afcb4139e92778ef1975c2	147456	Private BIN/A78	Popeye (World) (v2.40) (Aftermarket) (Unl)	header: SuperGame 144 KiB EXROM, POKEY at $0450, NTSC preference and multi-region, two 7800 controllers, HSC and SaveKey capability	measurement on media: local v4 A78 envelope; local Private BIN independently matches the stripped SHA-1 and length
+a3af676991391a6dd716c79022d4947206b78164	4096	BIN	High Score Cartridge (USA) (Proto)	role=pass-through HSC firmware; ROM at $3000; 2 KiB battery RAM at $1000	period notes: Stolberg guide, HSC memory map; single-source: MAME:2879–2892 corroborates ROM identity and battery RAM size
+b26d3125a109fed15e380dc32f2e55d84f350450	524288	Private BIN	Rikki & Vikki (World) (R14) (Aftermarket) (Unl)	Souper; BupChip audio is separate from main ROM mapping	single-source: manufacturer identifies game hardware in https://forums.atariage.com/topic/285896-rikki-vikki/; ProSystem:core/Cartridge.c:402–406,432–462 models the board
+b3725d6f0834c68ac62ce13eb9eb0d01d1124e5e	131072	BIN	Winter Games (USA)	SuperGame 128 KiB; NTSC; 16 KiB accessible RAM at $4000	traced: C300565 sheet 1, 62256 population and select; single-source: MAME:2751–2766 associates ROM and TV with this board
+c3fb140836a4ed84cda7a999832703e8b72c0d21	131072	BIN	Double Dragon (USA)	Activision 128 KiB; NTSC	single-source: exact local payload MD5 match to ProSystem:518–530; supporting period notes: Stolberg, 78AC Double Dragon; MAME:945–958 lists a different payload
+d5e47da88e232cd9ea059e133e7c0f13d921a04c	147456	BIN	Crossbow (USA)	SuperGame 144 KiB EXROM; NTSC; light gun supported	single-source: exact local payload MD5 match to ProSystem:362–374; supporting period notes: Stolberg, 78S9 Crossbow; MAME:736–750 independently identifies hardware but lists separate chip dumps
+d96ec4e043fcdacab367d8a69d29904b3b2896f1	16384	BIN	Asteroids (USA)	linear 16 KiB; NTSC	single-source: MAME:355–369 matches ROM, TV and linear board
+ea4df28c6bedc09f7013013f257c984aed9b5319	16384	BIN	Diagnostic Test Cartridge (USA) (Beta)	role=diagnostic prototype; linear 16 KiB candidate; boot compatibility unresolved	single-source: MAME:262–273
+f8ae7da650ad38675b81675b77096794a9cd52e8	131072	BIN	Commando (USA)	SuperGame 128 KiB; NTSC; POKEY at $4000, IRQ disconnected	traced: C301105-001 Rev A sheet 1; single-source: MAME:647–660 associates ROM and TV with this board

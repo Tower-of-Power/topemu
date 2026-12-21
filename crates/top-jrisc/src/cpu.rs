@@ -1,0 +1,698 @@
+// SPDX-License-Identifier: MPL-2.0
+use crate::alu::{self, ZN};
+use crate::decode::{A, ALT_A, B, Decoded, MATRIX, Op, R14, R15, decode, signed};
+use crate::state::{
+    ADDRESS, Divide, DivideMode, GO, IMASK, Immediate, Matrix, Memory, NO_REG, REGPAGE, Redirect,
+    ResultLatch, STEP,
+};
+use crate::{Bus, Kind, State, Variant, Width};
+
+mod memory;
+mod ports;
+
+/// Opcode issue. For MOVEI this record is emitted when its final literal
+/// arrives, with both literal words and the original opcode address.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Issue {
+    pub pc: u32,
+    pub word: u16,
+    pub literals: Option<[u16; 2]>,
+    pub bank: u8,
+    pub next_pc: u32,
+}
+
+/// Deferred architectural register/flag writeback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Commit {
+    pub pc: u32,
+    pub register: Option<(u8, u8, u32)>,
+    pub flags: u32,
+}
+
+/// A serviced transfer. Local transfers have no external sequence token.
+/// External strobes and grant-time effects are observable on the board bus.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Transfer {
+    pub seq: Option<u32>,
+    pub kind: Kind,
+    pub width: Width,
+    pub address: u32,
+    pub data: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Tick {
+    pub now: u64,
+    pub issue: Option<Issue>,
+    pub commit: Option<Commit>,
+    pub transfer: Option<Transfer>,
+    pub interrupt: Option<u8>,
+}
+
+pub struct Cpu {
+    st: State,
+}
+
+impl Cpu {
+    #[must_use]
+    pub const fn new(variant: Variant) -> Self {
+        Self {
+            st: State {
+                variant,
+                now: 0,
+                regs: [[0; 32]; 2],
+                sram: [0; 2048],
+                pc: variant.sram_base(),
+                flags: 0,
+                ctrl: if matches!(variant, Variant::Gpu) {
+                    1 << 11
+                } else {
+                    0
+                },
+                irq: 0,
+                mtxa: 0,
+                mtxc: 0,
+                endian: if matches!(variant, Variant::Gpu) {
+                    7
+                } else {
+                    5
+                },
+                hidata: 0,
+                modulo: u32::MAX,
+                divctrl: DivideMode::Integer,
+                remain: 0,
+                acc: 0,
+                mac_chain: false,
+                io_read: 0,
+                io_write: 0,
+                cpu_irq: false,
+                step_go: false,
+                old_bank: None,
+                words: [0; 4],
+                words_ready: 0,
+                refill: 0,
+                redirect: None,
+                immediate: None,
+                results: [None; 8],
+                divider: None,
+                matrix: None,
+                local: None,
+                external: [None; 2],
+                gateway: None,
+                seq: 0,
+            },
+        }
+    }
+
+    /// Restore a continuation captured at a tick boundary. Restore the
+    /// board's corresponding arbiter state before ticking.
+    ///
+    /// # Errors
+    /// Rejects invalid register, SRAM, queue and arithmetic continuation fields.
+    pub fn from_state(st: &State) -> Result<Self, top_state::StateError> {
+        st.validate()?;
+        Ok(Self { st: *st })
+    }
+
+    #[must_use]
+    pub const fn state(&self) -> &State {
+        &self.st
+    }
+
+    #[must_use]
+    pub const fn variant(&self) -> Variant {
+        self.st.variant
+    }
+
+    #[must_use]
+    pub const fn now(&self) -> u64 {
+        self.st.now
+    }
+
+    /// Byte address of the next word to consume.
+    #[must_use]
+    pub const fn pc(&self) -> u32 {
+        self.st.pc
+    }
+
+    #[must_use]
+    pub const fn flags(&self) -> u32 {
+        self.st.flags
+    }
+
+    #[must_use]
+    pub const fn accumulator(&self) -> i64 {
+        self.st.acc
+    }
+
+    #[must_use]
+    pub const fn remainder(&self) -> u32 {
+        self.st.remain
+    }
+
+    #[must_use]
+    pub const fn running(&self) -> bool {
+        self.st.ctrl & GO != 0 && (self.st.ctrl & STEP == 0 || self.st.step_go)
+    }
+
+    #[must_use]
+    pub const fn active_bank(&self) -> u8 {
+        if let Some(bank) = self.st.old_bank {
+            bank
+        } else {
+            self.selected_bank()
+        }
+    }
+
+    #[must_use]
+    pub const fn registers(&self, bank: u8) -> &[u32; 32] {
+        &self.st.regs[(bank & 1) as usize]
+    }
+
+    /// Debugger register edit at a tick boundary. Pending producers still
+    /// write their previously latched destinations.
+    pub fn set_register(&mut self, bank: u8, index: u8, value: u32) {
+        self.st.regs[usize::from(bank & 1)][usize::from(index & 31)] = value;
+    }
+
+    /// Latch an asserted IRQ input. IRQ lines are edge/occurrence events
+    /// supplied by the board, which owns its peripheral-level policy.
+    pub fn assert_irq(&mut self, source: u8) {
+        if source < 6
+            && (self.variant() == Variant::Dsp || (self.running() && self.st.ctrl & STEP == 0))
+        {
+            self.st.irq |= (1 << source) & self.variant().irq_mask();
+        }
+    }
+
+    /// Consume the CPUINT command for routing through Tom or Jerry.
+    pub fn take_cpu_irq(&mut self) -> bool {
+        core::mem::take(&mut self.st.cpu_irq)
+    }
+
+    const fn selected_bank(&self) -> u8 {
+        (self.st.flags & (REGPAGE | IMASK) == REGPAGE) as u8
+    }
+
+    fn register(&self, physical: u8) -> u32 {
+        self.st.regs[usize::from(physical >> 5)][usize::from(physical & 31)]
+    }
+
+    fn schedule(&mut self, result: ResultLatch) {
+        if let Some(slot) = self.st.results.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(result);
+        } else {
+            unreachable!("at most one new issue per tick and five deferred producers");
+        }
+    }
+
+    fn flush_fetch(&mut self, pc: u32) {
+        self.st.pc = pc & ADDRESS & !1;
+        self.st.words = [0; 4];
+        self.st.words_ready = 0;
+        if let Some(gateway) = &mut self.st.gateway {
+            gateway.discard |= gateway.operand.is_none();
+        }
+    }
+
+    fn pop_word(&mut self) -> Option<u16> {
+        if self.st.words_ready == 0 {
+            return None;
+        }
+        let word = self.st.words[0];
+        self.st.words.rotate_left(1);
+        self.st.words[3] = 0;
+        self.st.words_ready -= 1;
+        self.st.pc = self.st.pc.wrapping_add(2) & ADDRESS;
+        Some(word)
+    }
+
+    fn ready_result(&self) -> Option<usize> {
+        self.st
+            .results
+            .iter()
+            .position(|slot| slot.is_some_and(|r| r.ready <= self.now()))
+    }
+
+    fn commit(&mut self, slot: usize) -> Option<Commit> {
+        let result = self.st.results[slot].take()?;
+        let register = (result.register != NO_REG).then(|| {
+            let bank = result.register >> 5;
+            let index = result.register & 31;
+            self.set_register(bank, index, result.value);
+            (bank, index, result.value)
+        });
+        self.st.flags = (self.st.flags & !u32::from(result.flag_mask)) | u32::from(result.flags);
+        self.st.results[slot..].rotate_left(1);
+        Some(Commit {
+            pc: result.pc,
+            register,
+            flags: self.flags(),
+        })
+    }
+
+    fn pending_register(&self, reg: u8, except: Option<usize>) -> bool {
+        self.st
+            .results
+            .iter()
+            .enumerate()
+            .any(|(i, slot)| Some(i) != except && slot.is_some_and(|r| r.register == reg))
+            || self.st.divider.is_some_and(|d| d.result.register == reg)
+            || self.st.matrix.is_some_and(|m| m.result.register == reg)
+            || self
+                .st
+                .local
+                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
+            || self
+                .st
+                .external
+                .iter()
+                .flatten()
+                .any(|m| m.kind == Kind::Read && m.register == reg)
+            || self
+                .st
+                .gateway
+                .and_then(|g| g.operand)
+                .is_some_and(|m| m.kind == Kind::Read && m.register == reg)
+    }
+
+    fn can_issue(&self, inst: Decoded, retiring: Option<usize>) -> bool {
+        let bank = self.active_bank() << 5;
+        let reads = inst.form.reads;
+        let operands = [
+            (A, bank | inst.a),
+            (B, bank | inst.b),
+            (R14, bank + 14),
+            (R15, bank + 15),
+            (ALT_A, (bank ^ 32) | inst.a),
+        ];
+        let enabled = operands.into_iter().filter(|(bit, _)| reads & bit != 0);
+        if enabled
+            .clone()
+            .any(|(_, reg)| self.pending_register(reg, retiring))
+        {
+            return false;
+        }
+        if reads & MATRIX != 0
+            && (0..((self.st.mtxc & 15) as u8).div_ceil(2)).any(|offset| {
+                self.pending_register(32 | (inst.a.wrapping_add(offset) & 31), retiring)
+            })
+        {
+            return false;
+        }
+        let flags = match inst.op {
+            Op::Addc | Op::Subc => 2,
+            Op::Jump | Op::Jr => {
+                let z = u8::from(inst.b & 3 != 0);
+                let other = if inst.b & 16 == 0 { 2 } else { 4 };
+                z | if inst.b & 0x0c == 0 { 0 } else { other }
+            }
+            _ => 0,
+        };
+        if inst.form.reads_flags
+            && self.st.results.iter().enumerate().any(|(i, slot)| {
+                Some(i) != retiring && slot.is_some_and(|r| r.flag_mask & flags != 0)
+            })
+        {
+            return false;
+        }
+        if let Some(slot) = retiring {
+            let register = self.st.results[slot].map_or(NO_REG, |r| r.register);
+            let mut ports = enabled.map(|(_, reg)| reg);
+            if register != NO_REG
+                && ports.next().is_some_and(|first| {
+                    first != register
+                        && ports.clone().any(|reg| reg != first)
+                        && !ports.any(|reg| reg == register)
+                })
+            {
+                return false;
+            }
+        }
+        inst.op != Op::Div || self.st.divider.is_none()
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "REMAIN exposes the raw partial remainder truncated to 32 bits"
+    )]
+    fn advance_divider(&mut self) {
+        let Some(mut div) = self.st.divider else {
+            return;
+        };
+        for _ in 0..2 {
+            if div.left == 0 {
+                break;
+            }
+            let adjustment = if div.work < 0 {
+                div.divisor
+            } else {
+                -div.divisor
+            };
+            let next = (div.work << 1) + i64::from(div.shift >> 31) + adjustment;
+            div.work = (next << 31) >> 31;
+            div.shift = (div.shift << 1) | u32::from(div.work >= 0);
+            div.left -= 1;
+        }
+        if self.now() < div.result.ready {
+            self.st.divider = Some(div);
+        } else {
+            self.st.remain = div.work as u32;
+            div.result.value = div.shift;
+            self.st.divider = None;
+            self.schedule(div.result);
+        }
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "coefficient registers pack signed 16-bit lanes"
+    )]
+    fn start_matrix(&mut self, inst: Decoded, result: ResultLatch) {
+        let count = (self.st.mtxc & 15) as u8;
+        let mut matrix = Matrix {
+            result: ResultLatch {
+                ready: self.now() + 2,
+                flag_mask: ZN,
+                ..result
+            },
+            coefficients: [0; 15],
+            count,
+            index: 0,
+            stride: if self.st.mtxc & 16 == 0 {
+                4
+            } else {
+                u32::from(count) * 4
+            },
+        };
+        for j in 0..count {
+            let index = (inst.a + j / 2) & 31;
+            let packed = self.register(32 | index);
+            matrix.coefficients[usize::from(j)] = (packed >> (16 * (j & 1))) as i16;
+        }
+        self.st.matrix = Some(matrix);
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "multiplying signed low halfwords accumulates a wrapped word"
+    )]
+    fn advance_matrix(&mut self) {
+        let Some(mut matrix) = self.st.matrix else {
+            return;
+        };
+        if self.now() < matrix.result.ready {
+            return;
+        }
+        if matrix.index == matrix.count {
+            matrix.result.flags = alu::zn(matrix.result.value);
+            self.st.matrix = None;
+            self.schedule(matrix.result);
+        } else {
+            let address = self.variant().sram_base() + self.st.mtxa;
+            let row = self.read_local(address).unwrap_or(0);
+            let product =
+                i32::from(row as i16) * i32::from(matrix.coefficients[usize::from(matrix.index)]);
+            matrix.result.value = matrix.result.value.wrapping_add(product as u32);
+            matrix.index += 1;
+            matrix.result.ready = self.now() + 2;
+            self.st.mtxa = (self.st.mtxa + matrix.stride) & 0x0ffc;
+            self.st.matrix = Some(matrix);
+        }
+    }
+
+    fn finish_issue(
+        &mut self,
+        pc: u32,
+        word: u16,
+        bank: u8,
+        literals: Option<[u16; 2]>,
+        slot: Option<Redirect>,
+        tick: &mut Tick,
+    ) {
+        if let Some(redirect) = slot {
+            self.flush_fetch(redirect.target);
+            self.st.refill = redirect.refill;
+        }
+        if self.st.ctrl & STEP != 0 && self.st.redirect.is_none() {
+            self.st.step_go = false;
+        }
+        tick.issue = Some(Issue {
+            pc,
+            word,
+            literals,
+            bank,
+            next_pc: self.pc(),
+        });
+    }
+
+    fn continue_immediate(&mut self, tick: &mut Tick) {
+        let (Some(mut imm), Some(word)) = (self.st.immediate, self.pop_word()) else {
+            return;
+        };
+        if let Some(low) = imm.low {
+            imm.result.ready = self.now();
+            imm.result.value = u32::from(low) | (u32::from(word) << 16);
+            self.schedule(imm.result);
+            self.st.immediate = None;
+            let slot = self.st.redirect.take();
+            self.finish_issue(
+                imm.result.pc,
+                imm.opcode,
+                imm.bank,
+                Some([low, word]),
+                slot,
+                tick,
+            );
+        } else {
+            imm.low = Some(word);
+            self.st.immediate = Some(imm);
+        }
+    }
+
+    fn issue(&mut self, inst: Decoded, bank: u8, word: u16, tick: &mut Tick) {
+        let pc = self.pc();
+        let s = self.register(
+            (if inst.op == Op::Movefa {
+                bank ^ 1
+            } else {
+                bank
+            }) << 5
+                | inst.a,
+        );
+        let d = self.register(bank << 5 | inst.b);
+        let mut result = ResultLatch {
+            pc,
+            ready: self.now() + u64::from(inst.form.cycle.saturating_sub(1)),
+            register: bank << 5 | inst.b,
+            value: 0,
+            flag_mask: 0,
+            flags: 0,
+        };
+        let memory = self.memory_for(inst, s, d, result, self.st.redirect.is_some());
+        if memory.is_some_and(|access| !self.can_enqueue(access)) {
+            return;
+        }
+        self.pop_word();
+        self.st.old_bank = None;
+        self.st.mac_chain = inst.op == Op::Imultn || (inst.op == Op::Imacn && self.st.mac_chain);
+        if inst.op == Op::Movei {
+            self.st.immediate = Some(Immediate {
+                result,
+                opcode: word,
+                bank,
+                low: None,
+            });
+            return;
+        }
+        let slot = self.st.redirect.take();
+        if let Some(value) = alu::execute(inst, s, d, self.st.flags, self.st.modulo, self.st.acc) {
+            if inst.op == Op::Imultn {
+                self.st.acc = i64::from(alu::product(s, d));
+            }
+            if !value.write {
+                result.register = NO_REG;
+            }
+            self.schedule(ResultLatch {
+                value: value.value,
+                flag_mask: value.mask,
+                flags: value.flags,
+                ..result
+            });
+        } else if let Some(memory) = memory {
+            self.enqueue(memory);
+        } else {
+            self.execute_control(inst, result, s, d, slot.is_some());
+        }
+        self.finish_issue(pc, word, bank, None, slot, tick);
+    }
+
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "RESMAC selects only the low 32 accumulator bits"
+    )]
+    fn execute_control(
+        &mut self,
+        inst: Decoded,
+        mut result: ResultLatch,
+        s: u32,
+        d: u32,
+        in_slot: bool,
+    ) {
+        match inst.op {
+            Op::Move | Op::Movefa | Op::Moveta | Op::Moveq | Op::Movepc | Op::Resmac => {
+                result.value = match inst.op {
+                    Op::Moveq => u32::from(inst.a),
+                    Op::Movepc => result.pc,
+                    Op::Resmac => self.st.acc as u32,
+                    _ => s,
+                };
+                if inst.op == Op::Moveta {
+                    result.register ^= 32;
+                }
+                self.schedule(result);
+            }
+            Op::Imacn => {
+                let shift = if self.variant() == Variant::Dsp {
+                    24
+                } else {
+                    32
+                };
+                self.st.acc = ((self.st.acc + i64::from(alu::product(s, d))) << shift) >> shift;
+            }
+            Op::Div => {
+                self.st.divider = Some(Divide {
+                    result,
+                    divisor: i64::from(s),
+                    work: if self.st.divctrl == DivideMode::Fixed {
+                        i64::from(d >> 16)
+                    } else {
+                        0
+                    },
+                    shift: if self.st.divctrl == DivideMode::Fixed {
+                        d << 16
+                    } else {
+                        d
+                    },
+                    left: 32,
+                });
+            }
+            Op::Jump | Op::Jr if !in_slot && alu::condition(inst.b, self.flags()) => {
+                let relative = inst.op == Op::Jr;
+                let target = if relative {
+                    self.pc().wrapping_add_signed(2 * signed(inst.a))
+                } else {
+                    s
+                };
+                self.st.redirect = Some(Redirect {
+                    target,
+                    refill: 2 + u8::from(relative),
+                });
+            }
+            Op::Mmult => self.start_matrix(inst, result),
+            _ => {}
+        }
+    }
+
+    fn try_irq(&mut self, tick: &mut Tick) -> bool {
+        let enables = (((self.st.flags >> 4) & 31) as u8) | (((self.st.flags >> 11) & 32) as u8);
+        let eligible = self.st.irq & enables;
+        if eligible == 0
+            || self.st.flags & IMASK != 0
+            || self.st.mac_chain
+            || self.st.redirect.is_some()
+            || self.st.old_bank.is_some()
+            || self.st.ctrl & STEP != 0
+        {
+            return false;
+        }
+        let sp = self.register(31).wrapping_sub(4);
+        let memory = self.normalize(
+            Memory {
+                pc: self.pc(),
+                ready: self.now() + 4,
+                address: sp,
+                width: Width::Long,
+                kind: Kind::Write,
+                register: NO_REG,
+                data: u64::from(self.pc().wrapping_sub(2)),
+                late_read: false,
+                slot: false,
+                irq_stack: true,
+            },
+            false,
+        );
+        if !self.can_enqueue(memory)
+            || self.pending_register(31, None)
+            || self.pending_register(30, None)
+        {
+            return true;
+        }
+        let source = 7 - (eligible.leading_zeros() & 7) as u8;
+        let vector = self.variant().sram_base() + u32::from(source) * 16;
+        self.st.flags |= IMASK;
+        self.set_register(0, 31, sp);
+        self.set_register(0, 30, vector);
+        self.enqueue(memory);
+        self.flush_fetch(vector);
+        tick.interrupt = Some(source);
+        true
+    }
+
+    /// Advance exactly one system clock. `host_local_busy` reserves this
+    /// core's local port on behalf of a host access already applied by the
+    /// board. The bus can acknowledge one external transaction per call.
+    pub fn tick(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
+        let mut tick = Tick {
+            now: self.now(),
+            issue: None,
+            commit: None,
+            transfer: None,
+            interrupt: None,
+        };
+        self.advance_divider();
+        let local_busy = self.advance_memory(bus, host_local_busy, &mut tick);
+        let matrix_busy = self.st.matrix.is_some();
+        if matrix_busy && !local_busy {
+            self.advance_matrix();
+        }
+        let retiring = self.ready_result();
+        let bank = self.active_bank();
+        let word = self.st.words[0];
+        let inst = decode(self.variant(), word);
+        let ready = self.can_issue(inst, retiring);
+        if let Some(slot) = retiring {
+            tick.commit = self.commit(slot);
+        }
+        let late_operand = self.read_indexed_store();
+        let write_collision = retiring.is_some() && self.ready_result().is_some();
+        let flags_store_pending = self.st.local.is_some_and(|memory| {
+            memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
+        });
+        if self.running() && !matrix_busy && !self.irq_stack_pending() && !flags_store_pending {
+            if self.st.refill != 0 {
+                self.st.refill -= 1;
+            } else if self.st.immediate.is_some() {
+                self.continue_immediate(&mut tick);
+                if tick.commit.is_none() {
+                    tick.commit = self.ready_result().and_then(|slot| self.commit(slot));
+                }
+            } else if !self.try_irq(&mut tick)
+                && self.st.words_ready > 0
+                && ready
+                && !write_collision
+                && !late_operand
+            {
+                self.issue(inst, bank, word, &mut tick);
+            }
+        }
+        if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {
+            self.fetch_local(&mut tick);
+        }
+        self.st.now += 1;
+        tick
+    }
+}

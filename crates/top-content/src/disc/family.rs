@@ -3,8 +3,8 @@
 //!
 //! # Used in
 //!
-//! Host disc import for Sega CD, Neo Geo CD, and 3DO family selection. The
-//! Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
+//! Host disc import for Sega CD, Neo Geo CD, 3DO and PC Engine CD family
+//! selection. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
 //! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.
 //!
 //! # Overview
@@ -20,8 +20,10 @@
 //!
 //! **Project policy.** Run one resolver after opening a normalized disc in the
 //! library, desktop launch, headless and libretro paths. Read logical data
-//! payloads relative to track 1 INDEX 01. A valid ISO 9660 volume and root
-//! `IPL.TXT` are the Neo Geo CD signal. Check directory extents and volume
+//! payloads relative to INDEX 01, stopping at the end of each data program.
+//! Sega CD, Neo Geo CD and 3DO retain the single data track 1 rule.
+//! A valid ISO 9660 volume and root `IPL.TXT` are the Neo Geo CD signal.
+//! Check directory extents and volume
 //! bounds, strip ISO file-version suffixes for lookup, and recognize the IPL
 //! record shape (8.3 file, bank and hex offset, CR/LF and terminating `$1A`).
 //! Check `ABS.TXT`, `BIB.TXT` and `CPY.TXT` and PVD file references as boot
@@ -39,8 +41,8 @@
 //! Read `SEGADISCSYSTEM` from the Mega CD boot sector payload (at byte 0,
 //! equivalent to raw Mode 1 offset 16). Keep 32X CD composition checks in the
 //! Sega resolver. A generic `.iso`, CUE, CHD, Mode 1 sync and the `CD001`
-//! volume marker establish a container/format only. For a two-signature
-//! conflict, propose a typed ambiguity requiring explicit family selection. For
+//! volume marker establish a container/format only. For competing signatures,
+//! retain every candidate and require explicit family selection. For
 //! valid unidentified data, offer explicit launch and let the BIOS decide. An
 //! audio-only disc is neutral and can be presented to the selected CD player
 //! without a game IPL. Booting with an empty drive uses explicit board
@@ -49,6 +51,18 @@
 //! is a prefix probe, not a substitute for this resolver. Mega CD boot contract
 //! — the Mega CD boot spec (`crates/top-core/src/mcd/bios.rs`), \[3] §§8–9, M-NGCD
 //! plan (ADR-0016 scope).
+//!
+//! ### PC Engine CD probe (S-PCE-CD, #493)
+//!
+//! 1. Read the second program sector of every Mode 1 data track. The full
+//!    normalized block contains the 128-byte boot record. The licensed
+//!    marker is the 23 bytes at offset 32. Firmware validates the boot extent
+//!    separately. Evidence can occur after an audio track. \[4]
+//! 2. Games Express requires a data track 1. At disc LBA 16 require either
+//!    the Games Express marker at offset 8 or the ISO marker plus a matching
+//!    CRC-32 of the entire LBA 20 user payload. The windows are bounded by
+//!    track 1's program, which begins at disc LBA 0. A missing block provides
+//!    no evidence. A failed provider read remains an import error. \[4]
 //!
 //! ## 7. Jaguar CD probe (S-JAG-MEDIA, #566)
 //!
@@ -137,6 +151,10 @@
 //! 3. ECMA-119,
 //!    [ECMA-119](https://ecma-international.org/publications-and-standards/standards/ecma-119/)
 //!
+//! 4. PC Engine CD board spec, section 12,
+//!    `crates/top-core/src/pce/cd/board.rs:115–153` (PR #1587).
+//!    U-1673 tracks coverage of Games Express pressings.
+//!
 //! [U-0716]: archived source
 use super::operafs::{self, OperaProbe};
 use super::{DiscError, ErrorKind, ResidentDisc};
@@ -144,6 +162,8 @@ use top_core::{
     Frame, SectorKind,
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
+mod pce_cd;
+
 const SEGA: &[u8] = b"SEGADISCSYSTEM";
 const ANCILLARY: [(&[u8], usize); 3] = [(b"ABS.TXT", 739), (b"BIB.TXT", 776), (b"CPY.TXT", 702)];
 
@@ -152,9 +172,16 @@ pub enum DiscFamily {
     Sega,
     NeoGeoCd,
     Tdo,
+    PceCd,
 }
 
 impl DiscFamily {
+    const ALL: [Self; 4] = [Self::Sega, Self::NeoGeoCd, Self::Tdo, Self::PceCd];
+
+    const fn bit(self) -> u128 {
+        1 << (self as u32)
+    }
+
     /// Human-readable disc family label for host diagnostics and prompts.
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -162,127 +189,78 @@ impl DiscFamily {
             Self::Sega => "Mega CD",
             Self::NeoGeoCd => "Neo Geo CD",
             Self::Tdo => "3DO",
+            Self::PceCd => "PC Engine CD",
         }
     }
 }
 
 /// Canonical deterministic set of competing disc families.
-///
-/// Entries are always stored in canonical order:
-/// `[DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo]`, without duplicates.
+/// Entries are unique and ordered by the family declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DiscCandidates {
-    items: [DiscFamily; 3],
-    len: u8,
+    items: [DiscFamily; DiscFamily::ALL.len()],
+    len: usize,
 }
 
 impl DiscCandidates {
     /// Construct a canonical candidate set from any slice of disc families.
     ///
-    /// Canonicalizes order to `[Sega, NeoGeoCd, Tdo]` and removes duplicates.
-    ///
     /// # Panics
-    /// Never panics: internal indexing is bounded by `i < families.len()`.
+    /// Never panics. The loop stays within the supplied slice.
     #[must_use]
     pub const fn from_slice(families: &[DiscFamily]) -> Self {
-        let mut sega = false;
-        let mut ngcd = false;
-        let mut tdo = false;
-        let mut i = 0;
-        while i < families.len() {
-            match families[i] {
-                DiscFamily::Sega => sega = true,
-                DiscFamily::NeoGeoCd => ngcd = true,
-                DiscFamily::Tdo => tdo = true,
-            }
-            i += 1;
+        let mut bits = 0;
+        let mut index = 0;
+        while index < families.len() {
+            bits |= families[index].bit();
+            index += 1;
         }
-        Self::from_flags(sega, ngcd, tdo)
+        Self::from_bits(bits)
     }
 
     /// Construct a canonical candidate set from two disc families.
-    ///
-    /// Duplicate families are deduplicated and ordered canonically
-    /// (`[Sega, NeoGeoCd, Tdo]`), matching [`Self::from_slice`].
     #[must_use]
     pub const fn pair(a: DiscFamily, b: DiscFamily) -> Self {
-        Self::from_flags(
-            matches!(a, DiscFamily::Sega) || matches!(b, DiscFamily::Sega),
-            matches!(a, DiscFamily::NeoGeoCd) || matches!(b, DiscFamily::NeoGeoCd),
-            matches!(a, DiscFamily::Tdo) || matches!(b, DiscFamily::Tdo),
-        )
+        Self::from_bits(a.bit() | b.bit())
     }
 
-    /// Construct the canonical three-way candidate set `[Sega, NeoGeoCd, Tdo]`.
+    /// Construct the canonical set of all disc families.
     #[must_use]
     pub const fn all() -> Self {
         Self {
-            items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo],
-            len: 3,
+            items: DiscFamily::ALL,
+            len: DiscFamily::ALL.len(),
         }
     }
 
-    #[must_use]
-    pub(crate) const fn from_flags(sega: bool, ngcd: bool, tdo: bool) -> Self {
-        match (sega, ngcd, tdo) {
-            (false, false, false) => Self {
-                items: [DiscFamily::Sega; 3],
-                len: 0,
-            },
-            (true, false, false) => Self {
-                items: [DiscFamily::Sega, DiscFamily::Sega, DiscFamily::Sega],
-                len: 1,
-            },
-            (false, true, false) => Self {
-                items: [DiscFamily::NeoGeoCd, DiscFamily::Sega, DiscFamily::Sega],
-                len: 1,
-            },
-            (false, false, true) => Self {
-                items: [DiscFamily::Tdo, DiscFamily::Sega, DiscFamily::Sega],
-                len: 1,
-            },
-            (true, true, false) => Self {
-                items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Sega],
-                len: 2,
-            },
-            (true, false, true) => Self {
-                items: [DiscFamily::Sega, DiscFamily::Tdo, DiscFamily::Sega],
-                len: 2,
-            },
-            (false, true, true) => Self {
-                items: [DiscFamily::NeoGeoCd, DiscFamily::Tdo, DiscFamily::Sega],
-                len: 2,
-            },
-            (true, true, true) => Self {
-                items: [DiscFamily::Sega, DiscFamily::NeoGeoCd, DiscFamily::Tdo],
-                len: 3,
-            },
+    const fn from_bits(bits: u128) -> Self {
+        let mut items = [DiscFamily::Sega; DiscFamily::ALL.len()];
+        let mut len = 0;
+        let mut index = 0;
+        while index < DiscFamily::ALL.len() {
+            let family = DiscFamily::ALL[index];
+            if bits & family.bit() != 0 {
+                items[len] = family;
+                len += 1;
+            }
+            index += 1;
         }
+        Self { items, len }
     }
 
-    /// Active candidates in canonical order (`[Sega, NeoGeoCd, Tdo]`).
+    /// Active candidates in canonical order.
     ///
     /// # Panics
-    /// Never panics: internal slice bounds are invariant-bounded by `len <= 3`.
+    /// Never panics. The active length cannot exceed the array capacity.
     #[must_use]
     pub fn as_slice(&self) -> &[DiscFamily] {
-        match self.len {
-            0 => &[],
-            1 => &self.items[..1],
-            2 => &self.items[..2],
-            _ => &self.items[..3],
-        }
+        &self.items[..self.len]
     }
 
-    /// Number of candidate families in this set (`0..=3`).
+    /// Number of candidate families in this set.
     #[must_use]
     pub const fn len(self) -> usize {
-        match self.len {
-            0 => 0,
-            1 => 1,
-            2 => 2,
-            _ => 3,
-        }
+        self.len
     }
 
     /// Returns `true` when this candidate set is empty.
@@ -294,21 +272,15 @@ impl DiscCandidates {
     /// Returns `true` when `family` is present in this candidate set.
     ///
     /// # Panics
-    /// Never panics: internal indexing is bounded by `i < self.len <= 3`.
+    /// Never panics. The loop stays within the active candidates.
     #[must_use]
     pub const fn contains(self, family: DiscFamily) -> bool {
-        let mut i = 0;
-        let count = self.len();
-        while i < count {
-            if matches!(
-                (self.items[i], family),
-                (DiscFamily::Sega, DiscFamily::Sega)
-                    | (DiscFamily::NeoGeoCd, DiscFamily::NeoGeoCd)
-                    | (DiscFamily::Tdo, DiscFamily::Tdo)
-            ) {
+        let mut index = 0;
+        while index < self.len {
+            if self.items[index].bit() == family.bit() {
                 return true;
             }
-            i += 1;
+            index += 1;
         }
         false
     }
@@ -339,7 +311,7 @@ pub enum SegaDiscTargetHint {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscIdentification {
     Identified(DiscFamily),
-    /// Two or three competing console disc-family signatures are present.
+    /// Two or more competing console disc-family signatures are present.
     Ambiguous {
         candidates: DiscCandidates,
     },
@@ -375,28 +347,57 @@ pub struct DiscEvidence {
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
     pub opera: OperaProbe,
+    later_data: bool,
 }
 
-/// Probe only normalized data track 1 program sectors, relative to INDEX 01.
-/// A malformed ISO signature is recorded as a diagnostic so that an admitted
-/// data disc can still be explicitly mounted in a guest player.
+impl DiscEvidence {
+    /// Check the layout supported by Sega CD, Neo Geo CD and 3DO launch.
+    ///
+    /// # Errors
+    /// Returns `UnsupportedLayout` when data occurs after track one.
+    pub fn check_track_one_layout(&self) -> Result<(), DiscError> {
+        if self.later_data {
+            return Err(DiscError::new(
+                ErrorKind::UnsupportedLayout,
+                "data after track one",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether this media can be admitted to a Sega tray without an explicit
+    /// choice resolving conflicting evidence.
+    #[must_use]
+    pub fn allows_sega_tray(&self) -> bool {
+        !self.later_data
+            && matches!(
+                self.identification,
+                DiscIdentification::Identified(DiscFamily::Sega)
+                    | DiscIdentification::Unidentified
+                    | DiscIdentification::AudioOnly
+                    | DiscIdentification::Empty
+            )
+    }
+}
+
+/// Probe normalized data track program sectors relative to each INDEX 01.
 ///
 /// # Errors
-/// Reports an unsupported track layout or a host failure reading admitted media.
+/// Reports a host failure reading admitted media.
 pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscError> {
     let Some(disc) = disc else {
         return Ok(no_data(DiscIdentification::Empty));
     };
     let tracks = &disc.manifest().tracks;
-    let track = tracks
-        .first()
-        .ok_or_else(|| DiscError::new(ErrorKind::InvalidTimeline, "missing track one"))?;
-    check_layout(tracks.iter().skip(1).any(|track| track.data))?;
-    if !track.data {
-        return Ok(no_data(DiscIdentification::AudioOnly));
-    }
-    identify_blocks(track.program, |lba| {
-        let at = track.index_one + lba;
+    let data = tracks
+        .iter()
+        .filter(|track| track.data)
+        .map(|track| ProbeTrack {
+            number: track.number,
+            blocks: track.program,
+        });
+    identify_tracks(data, |number, lba| {
+        let at = tracks[usize::from(number) - 1].index_one + lba;
         let mut frame = Frame::default();
         disc.toc()
             .read_normalized(at, &mut frame)
@@ -405,22 +406,13 @@ pub fn identify_disc(disc: Option<&ResidentDisc>) -> Result<DiscEvidence, DiscEr
     })
 }
 
-pub(super) fn check_layout(data_after_one: bool) -> Result<(), DiscError> {
-    if data_after_one {
-        return Err(DiscError::new(
-            ErrorKind::UnsupportedLayout,
-            "data after track one",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
     DiscEvidence {
         identification,
         diagnostics: Vec::new(),
         sega_target_hint: None,
         opera: OperaProbe::default(),
+        later_data: false,
     }
 }
 
@@ -441,11 +433,47 @@ pub(super) fn mode1_payload(at: u32, frame: &Frame) -> Result<Block, DiscError> 
     Ok(frame.raw[16..2064].try_into().unwrap())
 }
 
-pub(super) fn identify_blocks(
+/// A validated Mode 1 program extent. Readers are called only for offsets
+/// within this track and relative to its INDEX 01.
+pub(super) struct ProbeTrack {
+    pub number: u8,
+    pub blocks: u32,
+}
+
+pub(super) fn identify_tracks(
+    tracks: impl IntoIterator<Item = ProbeTrack>,
+    mut read: impl FnMut(u8, u32) -> Result<Block, DiscError>,
+) -> Result<DiscEvidence, DiscError> {
+    let mut tracks = tracks.into_iter().peekable();
+    let Some(first) = tracks.next() else {
+        return Ok(no_data(DiscIdentification::AudioOnly));
+    };
+    let mut evidence = no_data(DiscIdentification::Unidentified);
+    evidence.later_data = first.number != 1 || tracks.peek().is_some();
+    let mut bits = 0;
+    for track in std::iter::once(first).chain(tracks) {
+        let mut read = |lba| read(track.number, lba);
+        if !evidence.later_data {
+            bits |= probe_track_one(track.blocks, &mut read, &mut evidence)?;
+        }
+        if pce_cd::matches(track.number, track.blocks, &mut read)? {
+            bits |= DiscFamily::PceCd.bit();
+        }
+    }
+    let candidates = DiscCandidates::from_bits(bits);
+    evidence.identification = match candidates.as_slice() {
+        [] => DiscIdentification::Unidentified,
+        [only] => DiscIdentification::Identified(*only),
+        _ => DiscIdentification::Ambiguous { candidates },
+    };
+    Ok(evidence)
+}
+
+fn probe_track_one(
     blocks: u32,
     mut read: impl FnMut(u32) -> Result<Block, DiscError>,
-) -> Result<DiscEvidence, DiscError> {
-    let mut diagnostics = Vec::new();
+    evidence: &mut DiscEvidence,
+) -> Result<u128, DiscError> {
     let mut data = DataTrack::new(blocks, &mut read);
     let sector = data.block(0).map_err(|error| match error {
         ProbeError::Malformed => {
@@ -454,32 +482,28 @@ pub(super) fn identify_blocks(
         ProbeError::Read(error) => error,
     })?;
     let sega = sector.starts_with(SEGA);
-    let sega_target_hint =
+    evidence.sega_target_hint =
         (sega && &sector[0x100..0x110] == b"SEGA 32X        ").then_some(SegaDiscTargetHint::X32Cd);
-    let ngcd = match probe_iso(&mut data, &mut diagnostics) {
-        // ADR-0016: only a valid IPL is family evidence. A malformed one stays
-        // a diagnostic, and the player can still launch the disc explicitly.
+    let ngcd = match probe_iso(&mut data, &mut evidence.diagnostics) {
         Ok(ipl) => matches!(ipl, Ipl::Valid),
         Err(ProbeError::Malformed) => {
-            diagnostics.push(IsoDiagnostic::InvalidVolume);
+            evidence.diagnostics.push(IsoDiagnostic::InvalidVolume);
             false
         }
         Err(ProbeError::Read(error)) => return Err(error),
     };
-    let opera = operafs::probe_with_sector0(blocks, &sector, &mut read)?;
-    let tdo = opera.is_valid();
-    let candidates = DiscCandidates::from_flags(sega, ngcd, tdo);
-    let identification = match candidates.as_slice() {
-        [] => DiscIdentification::Unidentified,
-        [only] => DiscIdentification::Identified(*only),
-        _ => DiscIdentification::Ambiguous { candidates },
-    };
-    Ok(DiscEvidence {
-        identification,
-        diagnostics,
-        sega_target_hint,
-        opera,
-    })
+    evidence.opera = operafs::probe_with_sector0(blocks, &sector, &mut read)?;
+    let mut bits = 0;
+    for (family, positive) in [
+        (DiscFamily::Sega, sega),
+        (DiscFamily::NeoGeoCd, ngcd),
+        (DiscFamily::Tdo, evidence.opera.is_valid()),
+    ] {
+        if positive {
+            bits |= family.bit();
+        }
+    }
+    Ok(bits)
 }
 
 type Probe<T> = Result<T, ProbeError<DiscError>>;
@@ -605,7 +629,14 @@ mod tests {
             sector[..attribute.len()].copy_from_slice(attribute);
             sector[0x100..0x110].copy_from_slice(designation);
             sector[0x190] = b'J';
-            let evidence = identify_blocks(1, |_| Ok(sector)).unwrap();
+            let evidence = identify_tracks(
+                [ProbeTrack {
+                    number: 1,
+                    blocks: 1,
+                }],
+                |_, _| Ok(sector),
+            )
+            .unwrap();
             assert_eq!(evidence.sega_target_hint, expected);
             assert_eq!(
                 evidence.identification,

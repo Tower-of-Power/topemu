@@ -9,3 +9,8 @@
 **How to settle it.** After cold and warm reset sample every control port, both register banks and SRAM before initialization. With each GO/step state inject each IRQ source, write PC and CTRL from each master, and sweep END bits with ordered and reversed halfword accesses. Record the board, CTRL version, clock region and test configuration.
 
 **Implementation choice.** Use notes 9, 13 and 17 for startup/stop and readback. The SRAM initialization fallback must be deterministic.
+
+The core powers on with zero-filled SRAM. Clearing GO discards queued fetch
+words and preserves already-issued arithmetic and transfers. END.BIG_INST
+selects the halfword order of a fetched pair. Pixel layout belongs to the
+board's pixel path.
