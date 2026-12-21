@@ -42,10 +42,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"tdo/epoch-15/tie-11";
-pub(super) const BEHAVIOUR_EPOCH: u32 = 15;
-/// CLIO `INT0` bit 9: MADAM CEL engine completion / pause (`SPR`).
-const CLIO_INT0_SPR: u32 = 1 << 9;
+pub(super) const POLICY: &[u8] = b"tdo/epoch-16/tie-11";
+pub(super) const BEHAVIOUR_EPOCH: u32 = 16;
 crate::exec::register_masters!(Slot {
     Arm,
     Pbus,
@@ -798,10 +796,8 @@ impl TdoMachine {
     }
 
     fn service_cel_internal<B: Exec>(&mut self, run: &mut Execution<'_, B>, at: u64) {
-        if let Some(end) = self.bus.madam.advance_cel_internal(at) {
-            if end.raise_spr_irq {
-                self.bus.clio.raise_int0(CLIO_INT0_SPR);
-            }
+        let fiq = self.bus.board.fiq_line;
+        if let Some(end) = self.bus.madam.advance_cel_internal_with_fiq(at, fiq) {
             if B::OBSERVED {
                 emit_cel_end_obs(run, end, at);
             }

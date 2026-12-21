@@ -114,6 +114,19 @@ pub enum PotInput {
     Level(bool),
 }
 
+/// Read-only snapshot of one pot input and its captured result.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PotState {
+    /// Stored charge in the chip's integer charge units.
+    pub charge: u32,
+    /// Current comparator level, including any external override.
+    pub above_threshold: bool,
+    /// Whether the register tracks the live counter.
+    pub tracking: bool,
+    /// Last completed conversion value, retained while tracking.
+    pub latch: u8,
+}
+
 impl PotInput {
     /// Convert a position expressed in 1/65536 of a slow tick to a charge rate.
     #[must_use]
@@ -161,6 +174,15 @@ pod_struct!(Pots {
 });
 
 impl Pots {
+    pub(crate) fn state(&self) -> [PotState; 8] {
+        core::array::from_fn(|i| PotState {
+            charge: self.charges[i],
+            above_threshold: !self.below_threshold(i),
+            tracking: self.tracking & (1 << i) != 0,
+            latch: self.latches[i],
+        })
+    }
+
     pub(crate) const fn discharge(&self) -> bool {
         !self.active && !self.fast
     }

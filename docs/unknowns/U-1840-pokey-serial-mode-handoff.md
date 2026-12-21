@@ -1,4 +1,4 @@
-# U-1836 — POKEY serial clock and shifter handoff
+# U-1840 — POKEY serial clock and shifter handoff
 
 **Question** — What happens to an in-flight serial edge when the clock source
 changes, and what phase does an asynchronous start establish on timer 4

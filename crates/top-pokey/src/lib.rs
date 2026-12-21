@@ -525,8 +525,8 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-1836] — Serial clock and shifter handoff.
-//! - [U-1837] — Coincident reload and mode-change stages.
+//! - [U-1840] — Serial clock and shifter handoff.
+//! - [U-1841] — Coincident reload and mode-change stages.
 //! - [U-1935] — Cold latches and board-to-board power-on variance.
 //! - [U-1936] — Prescaler restart phases and short INIT pulses.
 //! - [U-1937] — Live divider mux changes and STIMER overlap with borrows.
@@ -538,8 +538,8 @@
 //! - [U-1943] — Serial edge/reset details on the expansion pins.
 //! - [U-1944] — DAC fit across chip revisions and output loads.
 //!
-//! [U-1836]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1836-pokey-serial-mode-handoff.md
-//! [U-1837]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1837-pokey-overlapping-reloads.md
+//! [U-1840]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1840-pokey-serial-mode-handoff.md
+//! [U-1841]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1841-pokey-overlapping-reloads.md
 //! [U-1935]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1935-pokey-cold-latches.md
 //! [U-1936]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1936-pokey-prescaler-init-phase.md
 //! [U-1937]: https://github.com/Tower-of-Power/topemu/blob/main/docs/unknowns/U-1937-pokey-timer-write-overlap.md
@@ -614,7 +614,7 @@ use timer::Timers;
 use top_state::{StateError, Stateful, pod_struct};
 
 pub use audio::AudioOutput;
-pub use input::PotInput;
+pub use input::{PotInput, PotState};
 
 const fn in_init(skctl: u8) -> bool {
     // Both SKCTL keyboard bits must be clear.
@@ -782,6 +782,12 @@ impl Pokey {
     /// immediately. Charging rates advance on the input clock.
     pub fn set_pot_inputs(&mut self, inputs: [PotInput; 8]) {
         self.state.pots.set_inputs(inputs);
+    }
+
+    /// Inspect all eight pots at the current cut without altering the scan.
+    #[must_use]
+    pub fn pot_state(&self) -> [PotState; 8] {
+        self.state.pots.state()
     }
 
     /// Whether POKEY is currently closing the pot discharge switch.

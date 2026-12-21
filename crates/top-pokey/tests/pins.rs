@@ -242,6 +242,11 @@ fn pot_terminals_transient_reads_and_restart() {
     assert_eq!(fast.read(1), 0); // The active latch uses count AND count+1.
     clock(&mut fast, 1);
     assert_eq!(fast.read(0), 1); // Completed latches preserve odd bits.
+    let pots = fast.pot_state();
+    assert!(pots[0].above_threshold);
+    assert!(!pots[0].tracking);
+    assert_eq!(pots[0].latch, 1);
+    assert!(pots[1].tracking);
     clock(&mut fast, 226);
     assert_eq!(fast.read(8), 0xfe);
     clock(&mut fast, 1);

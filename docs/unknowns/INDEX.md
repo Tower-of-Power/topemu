@@ -50,7 +50,7 @@ U-1550 through U-1559 were filed from the [S-SMP (SPC700)](../../crates/top-spc7
 
 U-1600..U-1694 are reserved for M-PCE (PC Engine / TurboGrafx-16 family, epic #854, 2026-12-21): HuC6280 CPU U-1600..U-1614, PSG U-1615..U-1624, video U-1625..U-1644, system U-1645..U-1659, CD U-1660..U-1679, LD-ROM² U-1680..U-1694. The ADR number and the `top-time` `DomainId` tag are not reserved here: each takes the next free value when the family ADR merges.
 
-U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610..U-1614 remain available for HuC6280 implementation questions.
+U-1600 through U-1609 were filed from the [HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472). U-1610 records the bare-chip NMI sample edge. U-1611..U-1614 remain available for HuC6280 implementation questions.
 
 U-1615 through U-1623 were filed from the [HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21; U-1624 stays free.
 
@@ -65,13 +65,19 @@ U-1712 through U-1720 were filed from the [PC-FX board specification](../../crat
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
+U-1736 through U-1745 were filed from the [HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21.
+
 U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1803, MARIA U-1804..U-1819, bus and BIOS U-1820..U-1827, cartridges U-1828..U-1835, POKEY U-1836..U-1841, controllers U-1842..U-1847, XM and HSC U-1848..U-1853, YM2151 U-1854..U-1859.
+
+U-1800 through U-1803 were filed from the [Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569).
 
 U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
 
 U-1820 through U-1827 were filed from the [Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21.
 
 U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
+
+U-1836 through U-1839 were filed from the [S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585). U-1840 and U-1841 record chip implementation timing choices from #673.
 
 U-1842 through U-1847 were filed from the [Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21.
 
@@ -86,6 +92,8 @@ U-1905 through U-1917 were filed from the [ANTIC specification](../../crates/top
 U-1945..U-1954 were filed from the [5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466). U-1955..U-1959 remain available for #469 and later implementation questions.
 
 U-2600..U-2679 are reserved for M-GBA (Game Boy Advance, epic #458, 2026-12-21): CPU U-2600..2609, bus, DMA and timers U-2610..2624, PPU U-2625..2644, sound U-2645..2654, cartridge and e-Reader U-2655..2669, system, BIOS and SIO U-2670..2679.
+
+U-2607 through U-2609 were filed from the [GBA cheat format spec](../../crates/top-cheats/src/gba.rs) (#633); they use the CPU spares because the other sub-ranges are full.
 
 S-GBA-PPU (#468) filed the following hardware questions.
 
@@ -921,6 +929,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1607](U-1607-huc6280-timer-read-window.md) | pce | HuC6280 CPU | What does the timer return just before and after underflow and immediately after stopping it? | high — timer polling and timing diagnostics. |
 | [U-1608](U-1608-huc6280-io-buffer-reset-and-unused-writes.md) | pce | HuC6280 CPU | Which value is held in the I/O buffer immediately after /RESET, and do writes to the two unused IRQ slots charge the latch on all revisions? | low — diagnostics and initial held bits. |
 | [U-1609](U-1609-huc6280-video-wait-phase.md) | pce | HuC6280 CPU | What is the exact master-clock phase and duration of VDC/VCE WAIT, including block transfers and VRAM contention? | high — VDC/VCE streaming and IRQ phase. |
+| [U-1610](U-1610-huc6280-nmi-sample-edge.md) | pce | HuC6280 CPU | Which NMI edges qualify during final cycles, waits and interrupt entry? | low — bare-chip designs with NMI wired. |
 | [U-1615](U-1615-psg-lfo-trigger.md) | pce | HuC6280 PSG LFO | While `TRG` is set with `CTL` nonzero, does channel 1 entry 0 keep modulating channel 0, or does modulation stop? What is channel 1's counter phase on release, and does `TRG` reset channel 1 when `CTL` = 0? | low — vibrato and effect notes |
 | [U-1616](U-1616-psg-waveform-under-noise.md) | pce | HuC6280 PSG channels 4 and 5 | Do channel 4's and 5's frequency counter and wave address keep running while `NE` is set? | low — phase of a wave after noise |
 | [U-1617](U-1617-psg-enable-phase.md) | pce | HuC6280 PSG channels | When `ON` changes from 0 to 1, does the wave address advance, and is the frequency counter reloaded? Is the counter reloaded when `DDA` is cleared with `ON` still set? | low — sub-period phase |
@@ -929,7 +938,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1620](U-1620-psg-noise-zero-period.md) | pce | HuC6280 PSG noise | What is the LFSR step period when the noise data is `$1F`, and where is the noise counter after reset? | low — one noise pitch |
 | [U-1621](U-1621-psg-volume-latency.md) | pce | HuC6280 PSG mixer | Do writes to `$1`, `$4` volume and `$5` take effect at once, or when an internal sequencer next visits the channel? | low — sub-millisecond envelope timing |
 | [U-1622](U-1622-psg-lfo-source.md) | pce | HuC6280 PSG LFO | With channel 1 in DDA mode, is channel 0 modulated by the DDA latch or by the waveform entry? When both counters expire on one tick, does channel 0 see the old or new value? | low — unusual LFO setups |
-| [U-1623](U-1623-psg-power-on-reset.md) | pce | HuC6280 PSG | What do wave RAM, the wave addresses, the DDA latches and the registers hold at power-on, and which of them does the reset pin clear? | low — only software that reads nothing and assumes state || [U-2000](U-2000-sm83-stop-modes.md) | gb | Game Boy STOP | What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA... | medium — Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch... |
+| [U-1623](U-1623-psg-power-on-reset.md) | pce | HuC6280 PSG | What do wave RAM, the wave addresses, the DDA latches and the registers hold at power-on, and which of them does the reset pin clear? | low — only software that reads nothing and assumes state |
 | [U-1625](U-1625-huc6270-horizontal-and-raster-phase.md) | pce | VDC horizontal and raster phase | What are the exact latch and IRQ phases at each dot speed, including tiny HDW, omitted HDE and internal sync? | high — line splits and raster IRQ placement. |
 | [U-1626](U-1626-huc6270-vertical-latches-and-burst.md) | pce | VDC vertical latches and burst entry | When do VPR, VDW, VCR, MWR and burst settings become effective around frame wrap, VSW, VDW and VCR? | high — mid-frame timing and DMA eligibility. |
 | [U-1627](U-1627-huc6270-sprite-fetch-and-overflow.md) | pce | VDC sprite fetch and overflow | What are the exact SATB search and pattern read strobes and overflow edge when HBlank is too short to fetch all selected cells? | high — sprite visibility, collision and overflow. |
@@ -1001,6 +1010,16 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1733](U-1733-pcfx-scsi-dma-terminal.md) | pcfx | KING SCSI DMA and PIO | When do count, END, and KRAM visibility change relative to the final handshake, and why can interrupted PIO reads wedge? | high — BIOS and game paths alternate bounded DMA chunks and phase-driven completion. PIO failures can leave retry loops stuck. |
 | [U-1734](U-1734-pcfx-cd-target-modes.md) | pcfx | PC-FX CD drive commands | Which optional commands and mode-list errors does each retail drive revision return, and what are the seek, spin and retry delays? | high — The Photo CD probe saves and restores mode, and movie reads use sector windows beyond 2048 bytes. Drive timings affect boot and streaming. |
 | [U-1735](U-1735-pcfx-subq-toc-audio.md) | pcfx | PC-FX CD TOC and audio | Which raw lead-in/sub-Q fields and boundary behaviors does the retail drive report for mixed-mode, indexed and multisession audio? | medium — The BIOS CD player and disc identification depend on track, control and current-position replies. |
+| [U-1736](U-1736-rainbow-idct-chroma.md) | pcfx | HuC6271 (RAINBOW) | What precision and rounding does the chip's inverse DCT use, and are U and V repeated or interpolated when they are doubled to 16 by 16? | low — ±1 sample differences and chroma edges |
+| [U-1737](U-1737-rainbow-damaged-strips.md) | pcfx | HuC6271 (RAINBOW) | How does the chip treat a block that runs short, contains a header, finds no header or arrives late: how far does it search, how often does it restart in one strip, does an RLE block react to a marker, and what do unwritten RLE pixels hold? | medium — broken or demo streams |
+| [U-1738](U-1738-rainbow-table-headers.md) | pcfx | HuC6271 (RAINBOW) | Does a header of type FF with a zero or negative size (for example 0x8FFF) load the 128 bytes that follow as quantiser tables, and do rescale codes after column 15 take effect for the next strip? | medium — one known title each |
+| [U-1739](U-1739-rainbow-ports.md) | pcfx | HuC6271 (RAINBOW) | Can the ports be read back, what does offset 0x14 do, and when does a write to scroll, control or the null colour take effect? | low — diagnostics and mid-frame writes |
+| [U-1740](U-1740-rainbow-pacing.md) | pcfx | HuC6271 (RAINBOW) | At what rate does the chip request stream bytes during its 16-raster window, how large is its buffer, and can a strip be shown partly decoded? | medium — K-BUS contention and late strips |
+| [U-1741](U-1741-huc6261-latch-points.md) | pcfx | HuC6261 | At which point of a line or field does the HuC6261 take each register, including the dot clock, the VDC combine bits and the VDC palette offsets? | medium — raster effects |
+| [U-1742](U-1742-huc6261-mixer-corners.md) | pcfx | HuC6261 | What happens with equal priorities, with every priority 0 after reset, with front cellophane over a dot that has no plane, and with coefficients 9 to 15? | low — unusual register values |
+| [U-1743](U-1743-huc6261-horizontal-phase.md) | pcfx | HuC6261 | What is the horizontal phase of the VDC picture against the KING and RAINBOW pictures at each dot clock, and how does the half-dot shift of DCC 3 move and mask the picture? | low — sub-dot alignment |
+| [U-1744](U-1744-huc6261-yuv-rgb.md) | pcfx | HuC6261 | Which analog levels and colour-difference coefficients turn the HuC6261's Y, U and V outputs into the picture a television shows? | medium — every colour on screen |
+| [U-1745](U-1745-huc6261-access-timing.md) | pcfx | HuC6261 | What does a palette access during the display period show on screen, and exactly when do the status raster number and display bit change? | low — visible dots and tight polling loops |
 | [U-1746](U-1746-soundbox-divider-and-control-timing.md) | pcfx | ADPCM divider and R10 timing | Which divider wins when KING and SoundBox disagree, and which edge applies an R10 write near HSYNC? | medium — Rate transitions can move nibbles between frames and change the last interpolated sample. |
 | [U-1747](U-1747-soundbox-decoder-reset.md) | pcfx | ADPCM reset with a buffered word | Which pending increments, nibble positions and captured bytes survive a reset between two output ticks? | medium — The first samples after reset can expose stale deltas and affect clicks and gapless looping. |
 | [U-1748](U-1748-soundbox-king-transfer-timing.md) | pcfx | KING to SoundBox transfer timing | Which KRAM requests and byte strobes are serviced at the capture boundary under contention, and when does the IRQ become visible? | medium — The end IRQ can precede audible completion and can race KRAM access or a late stream refill. |
@@ -1015,6 +1034,10 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1757](U-1757-lighting-and-raster-rules.md) | pcfx | HuC6273 lighting and rasteriser rules | What are the lighting and specular curves, intensity rounding, pixel coverage, interpolation and Z compare rules? | medium — picture fidelity in the card composition. |
 | [U-1758](U-1758-card-software-set.md) | pcfx | PC-FXGA software coverage | Which commands do the in-scope titles use, do the uploaded programs need host data, and what does the second N-nyuu disc hold? | low — acceptance set only. |
 | [U-1759](U-1759-register-offsets.md) | pcfx | HuC6273 register offsets and reset values | Are the offsets and reset values taken from PCFXemu the ones in the manual figures? | low — settled by reading the figures during S-HuC6273. |
+| [U-1800](U-1800-a7800-slow-clock-transitions.md) | a7800 | SALLY slow-clock transitions | Which PHI2 half-periods stretch when entering or leaving a run of slow accesses? | medium — The phase of an I/O access affects beam-relative timing. |
+| [U-1801](U-1801-a7800-inpt-sample-aperture.md) | a7800 | INPT sample aperture | How late in PHI2 can a TIA input change reach SALLY's sampled byte? | medium — Light-gun polling depends on the sample time. |
+| [U-1802](U-1802-a7800-halt-during-writes.md) | a7800 | MARIA handoff during SALLY writes | When does MARIA get the bus if HALT asserts during a fast or slow write? | medium — The handoff can determine which byte a DMA fetch sees. |
+| [U-1803](U-1803-a7800-clock-resume-phase.md) | a7800 | SALLY clock phase after DMA | Which clock phase resumes after DMA near slow I/O, WSYNC or DLI? | medium — The first resumed access may land on a different pixel or input level. |
 | [U-1804](U-1804-maria-colour-ram-access.md) | a7800 | MARIA colour RAM access | Which bits does a retail MARIA drive when the CPU reads a palette address, and which active dots does a CPU colour access disturb? | medium — Raster effects and dummy reads can change otherwise unrelated dots. |
 | [U-1805](U-1805-maria-offset-slot.md) | a7800 | MARIA former OFFSET slot | Does CPU address `$38` have any effect on a retail or earlier MARIA revision? | low — A live zone-offset write would change both pattern addresses and zone transition timing. |
 | [U-1806](U-1806-maria-dma-test-control.md) | a7800 | MARIA CTRL DMA test encodings | What do DM=00 and DM=01 do on retail parts, and when do normal mid-field enable and disable changes reach the sequencer? | medium — Test encodings and late writes may change when the bus first belongs to SALLY. |
@@ -1046,8 +1069,12 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1833](U-1833-a7800-souper-hardware.md) | a7800 | Souper board and BupChip hardware boundaries | What are the measured Souper cold-start and reset values, undocumented register aliases and timing at the independent BupChip interface? | medium |
 | [U-1834](U-1834-a7800-development-monitor-media.md) | a7800 | Development and monitor media revisions | Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump? | medium |
 | [U-1835](U-1835-a7800-cart-catalogue-and-raw-probe.md) | a7800 | Catalogue gaps and raw BIN collisions | Which unreviewed No-Intro payloads can be matched to evidenced boards, and how often can a plausible 7800 footer and geometry occur in MD and 2600 binaries? | low |
-| [U-1836](U-1836-pokey-serial-mode-handoff.md) | a5200 / a7800 | POKEY serial mode handoff | How do shifter, clock and two-tone phases interact across mode changes? | medium — serial pin and IRQ timing |
-| [U-1837](U-1837-pokey-overlapping-reloads.md) | a5200 / a7800 | POKEY overlapping reloads | Which stages win coincident STIMER and two-tone reloads or successive fast-pot changes? | medium — closely timed IRQ and pot reads |
+| [U-1836](U-1836-a7800-cart-audio-level.md) | a7800 | Cartridge audio level and polarity against the TIA | How large is a cartridge POKEY against the TIA at the console audio node, with which polarity and frequency response? | medium |
+| [U-1837](U-1837-a7800-cart-phi2.md) | a7800 | Connector Φ2 through slow cycles and HALT | Does connector pin 32 keep pulsing while MARIA holds SALLY halted, and how is its phase aligned on resume? | medium |
+| [U-1838](U-1838-a7800-pokey-apertures.md) | a7800 | POKEY apertures on untraced boards | How wide are the `$0440`, `$0450` and `$0800` apertures, and which `$4000` boards are write-only? | low |
+| [U-1839](U-1839-a7800-pokey-open-pins.md) | a7800 | Unconnected POKEY pins on cartridge boards | Do other boards leave the pot, keyboard and serial pins open, and what do the read registers return? | low |
+| [U-1840](U-1840-pokey-serial-mode-handoff.md) | a5200 / a7800 | POKEY serial mode handoff | How do shifter, clock and two-tone phases interact across mode changes? | medium — serial pin and IRQ timing |
+| [U-1841](U-1841-pokey-overlapping-reloads.md) | a5200 / a7800 | POKEY overlapping reloads | Which stages win coincident STIMER and two-tone reloads or successive fast-pot changes? | medium — closely timed IRQ and pot reads |
 | [U-1842](U-1842-a78-button-mode-edges.md) | a7800 | ProLine button-mode edge cases | Does the two-button mode follow the PB2/PB4 pin level (returning to one-button when the pin becomes an input), do INPT0–3 follow the buttons in one-button mode, and does the VBLANK D7 dump ground a ProLine button line? | low |
 | [U-1843](U-1843-a78-light-gun-sensor.md) | a7800 | XG-1 sensor latency, aperture and threshold | What are the XG-1 sensor's delay from pixel emission, the size and shape of its sensitive area, the luminance it needs, its pulse length, and the same values in 2600 mode? | high |
 | [U-1844](U-1844-a78-light-gun-titles.md) | a7800 | Which titles require the XG-1, and its trigger circuit | Which of Alien Brigade, Crossbow, Barnyard Blaster, Meltdown and Sentinel require the gun rather than merely support it, and what is the XG-1 trigger circuit behind the 0-at-rest reading? | low |
@@ -1318,6 +1345,9 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2604](U-2604-gba-thumb-empty-load.md) | gba | block loads | Does empty Thumb POP/LDMIA have a load I clock, when is base write-back visible, and do the loaded PC low bits remain visible during refill? | The rare empty-list forms are a direct bus and pipeline conformance check. |
 | [U-2605](U-2605-gba-cpu-address-pins.md) | gba | bus trace | Which address bits and transfer-size signals are visible on AGB during internal cycles, unaligned data requests, and an odd LDRSH? | A byte versus a halfword can affect I/O behaviour and external timing, even if the architectural value matches. |
 | [U-2606](U-2606-gba-reset-fetch-edge.md) | gba | reset timing | How many clocks elapse from reset release to the first observable BIOS fetch on AGB, and what clock origin is visible to the board timers? | This changes the timestamp of initial bus activity and timing probes taken around reset. |
+| [U-2607](U-2607-gba-cheat-reseed-tables.md) | gba | cheat encryption | Can `DEADFACE` reseeding be decoded without the device firmware tables? | low — lists that change seeds are rejected. |
+| [U-2608](U-2608-gba-cheat-gameshark-ar-edges.md) | gba | GameShark / Action Replay | Condition operand order, block nesting, slide step sign and `D` sub-forms on real devices? | low — bounded to unusual code lists. |
+| [U-2609](U-2609-gba-codebreaker-list-and-signed.md) | gba | CodeBreaker | Is the type `5` count in bytes or halfwords, and are `B`/`C` signed? | low — type `5` lists are rejected. |
 | [U-2610](U-2610-gba-vram-hole.md) | gba | Video memory | Which value and port contention does the bitmap VRAM hole expose, and what changes in reserved display modes 6/7? | medium — Deliberate VRAM probes and unusual raster code can observe both outcomes. |
 | [U-2611](U-2611-gba-open-bus-lanes.md) | gba | Open bus | Which prior beats drive the two Thumb halfword lanes, and which partial MMIO holes drive zero? | medium — Thumb loads from write-only and mixed-width registers can expose different values. |
 | [U-2612](U-2612-gba-bios-latch.md) | gba | BIOS protection | Does a legal BIOS data read replace the protected BIOS opcode residue? | medium — Guest code can distinguish BIOS service exit paths or test a custom synthetic firmware. |

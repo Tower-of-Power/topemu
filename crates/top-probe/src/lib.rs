@@ -12,6 +12,7 @@ pub use expression::nes::{NesExpression, NesExpressionContext};
 pub mod gb;
 pub mod gb_export;
 pub mod gb_symbols;
+pub mod huc6280;
 pub mod listing;
 pub mod lynx_export;
 pub mod m65sc02;
@@ -26,6 +27,7 @@ pub mod tdo;
 pub mod tdo_portfolio;
 pub mod tdo_symbols;
 pub mod trace;
+pub mod v810;
 pub mod writes;
 
 use alloc::vec::Vec;

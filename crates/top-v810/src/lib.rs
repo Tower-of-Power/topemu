@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! NEC V810 (µPD70732) 32-bit RISC CPU.
+//! NEC V810 (`µPD70732`) 32-bit RISC CPU.
 //!
 //! # Used in
 //!
@@ -20,7 +20,7 @@
 //! the architecture. Mednafen 1.32.1 PC-FX accurate mode supplies the
 //! deterministic reference timing and fills observable gaps. The few places
 //! where the reference differs from NEC are called out with the selected
-//! behavior and a hardware question. PCFXemu inherits the Mednafen CPU, so its
+//! behavior and a hardware question. `PCFXemu` inherits the Mednafen CPU, so its
 //! implementation is one lineage. A console measurement establishes the result
 //! of the named probe; a fitted constant, inferred mechanism, or emulator trace
 //! by itself remains single-source.
@@ -64,7 +64,7 @@
 //! both halt states and all partial instruction state. Initialize r1–r31 to
 //! zero for the reference profile; NEC leaves them undefined. The board owns
 //! the live IRQ input, and reset must discard any older CPU-side acceptance.
-//! The reserved ID 30 read is from FE_game hwtest4 page 8(a), which reported
+//! The reserved ID 30 read is from `FE_game` hwtest4 page 8(a), which reported
 //! zero for the other reserved IDs. Mednafen returns zero for every reserved
 //! ID. Keep 6 for the retail profile; write behavior and stepping variation
 //! are open (U-1710, hw-measured read \[10]).
@@ -207,12 +207,12 @@
 //! profile memory defaults to 16 bits, with top address byte 00 using both
 //! directions at 32 bits, a0–af using 16-bit reads/32-bit writes, and b0–bf
 //! using 32-bit reads/16-bit writes. I/O words split into halfwords on PC-FX.
-//! FE_game hwtest2 page 1 read all ones for IN.H at 0x0fc1 and IN.W at
+//! `FE_game` hwtest2 page 1 read all ones for IN.H at 0x0fc1 and IN.W at
 //! 0x0fc2, while misaligned memory operations accessed the aligned location
 //! without NMI (hw-measured \[10]). For the retail I/O profile, retain the
-//! unmasked address to identify misaligned IN.H/IN.W. Return 0x0000_ffff
-//! or 0xffff_ffff without a port callback in 3 internal clocks, following
-//! PCFXemu's interpretation. NEC and Mednafen mask the address for all IN
+//! unmasked address to identify misaligned IN.H/IN.W. Return `0x0000_ffff`
+//! or `0xffff_ffff` without a port callback in 3 internal clocks, following
+//! `PCFXemu`'s interpretation. NEC and Mednafen mask the address for all IN
 //! widths. Other ports and the exact bus strobe are U-1710.
 //!
 //! CAXI uses aligned memory, with an architectural bus lock from read
@@ -233,15 +233,15 @@
 //!
 //! | Cause | ECR code | Handler PC | Saved PC |
 //! |---|---|---|---|
-//! | Reset | fff0 (EICC) | ffff_fff0 | undefined |
-//! | NMI | ffd0 (FECC) | ffff_ffd0 | next, or interrupted long instruction |
-//! | INT n (0–15) | fe00 + 16n | ffff_fe00 + 16n | next, or interrupted long instruction |
-//! | Address trap | ffc0 | ffff_ffc0 | instruction start |
-//! | TRAP x (0–31) | ffa0 + x | ffff_ffa0 + (x & 16) | instruction start + 2 |
-//! | Illegal instruction or subcode | ff90 | ffff_ff90 | instruction start |
-//! | Integer divide by zero | ff80 | ffff_ff80 | instruction start |
-//! | FRO, FIV, FZD, FOV | ff60, ff70, ff68, ff64 | ffff_ff60 | instruction start |
-//! | Duplexed exception | triggering code (FECC) | ffff_ffd0 | same restore PC as triggering cause |
+//! | Reset | fff0 (EICC) | `ffff_fff0` | undefined |
+//! | NMI | ffd0 (FECC) | `ffff_ffd0` | next, or interrupted long instruction |
+//! | INT n (0–15) | fe00 + 16n | `ffff_fe00` + 16n | next, or interrupted long instruction |
+//! | Address trap | ffc0 | `ffff_ffc0` | instruction start |
+//! | TRAP x (0–31) | ffa0 + x | `ffff_ffa0` + (x & 16) | instruction start + 2 |
+//! | Illegal instruction or subcode | ff90 | `ffff_ff90` | instruction start |
+//! | Integer divide by zero | ff80 | `ffff_ff80` | instruction start |
+//! | FRO, FIV, FZD, FOV | ff60, ff70, ff68, ff64 | `ffff_ff60` | instruction start |
+//! | Duplexed exception | triggering code (FECC) | `ffff_ffd0` | same restore PC as triggering cause |
 //!
 //! Entry saves the restore PC and the pre-entry PSW. IRQ and regular exception
 //! save EIPC/EIPSW and EICC, set EP and ID, clear AE. INT additionally sets I
@@ -262,14 +262,14 @@
 //! and fetches until accepted INT, NMI or reset. Masked requests leave it
 //! halted; acceptance saves the post-HALT PC. Use the NEC halt boundary;
 //! stock Mednafen can continue the dispatch loop until its next event,
-//! corrected in PCFXemu \[4]\[10] (U-1704). RETI restores FEPC/FEPSW if the
+//! corrected in `PCFXemu` \[4]\[10] (U-1704). RETI restores FEPC/FEPSW if the
 //! current NP is set, otherwise EIPC/EIPSW. It restores the whole masked
 //! PSW and the even PC and ends at an IRQ sampling boundary.
 //!
 //! Address trap compares the instruction start PC with ADTRE at an issue
 //! boundary when AE is set, before that instruction performs any effects.
 //! An extension address by itself never triggers a trap. The retail
-//! FE_game hwtest4 page 1(a) measured FFC0, EIPC at the matching instruction,
+//! `FE_game` hwtest4 page 1(a) measured FFC0, EIPC at the matching instruction,
 //! saved AE=1 and handler AE=0 for both short and long instructions, and zero
 //! traps for a matched extension address (hw-measured \[10]). Stock
 //! Mednafen stores ADTRE but omits the trap. Use the official rule.
@@ -338,7 +338,7 @@
 //!
 //! Retail observations and limits (U-1700, U-1701, U-1704, U-1705, U-1709):
 //!
-//! - **hw-measured, FE_game hwtest4 page 3.** Cached CMP; untaken BNE at
+//! - **hw-measured, `FE_game` hwtest4 page 3.** Cached CMP; untaken BNE at
 //!   3.9 clocks, CMP; NOP; BNE also 3.9, CMP; two NOPs; BNE also 3.9.
 //!   CMP; STSR PSW at 3.1, CMP; SETF at 2.1, shift; BNE at 5.0 and
 //!   CMPF.S; BNE at 15.0. ADD writing a load's base then LD.W at 7.1,
@@ -347,28 +347,28 @@
 //!   +3 (shift/multiply), +7 (CMPF.S), +0 (CAXI/LDSR). Bcond waits to
 //!   that point, STSR PSW to one clock earlier, SETF has no flag wait. A load
 //!   reading a recently written base waits to writer end +3, or +4 for a
-//!   preceding load. PCFXemu tracks the last two GPR writers. The combined
+//!   preceding load. `PCFXemu` tracks the last two GPR writers. The combined
 //!   CMPF.S test cannot isolate its execution time from its flag delay
 //!   \[6]\[10]\[11].
 //! - **hw-measured**, DIAG12 K16: cached taken branch to a halfword-offset
 //!   short instruction had no alignment surcharge, a halfword-offset long
-//!   target added 1. In FE_game hwtest5 page 1(b), adding a taken branch
+//!   target added 1. In `FE_game` hwtest5 page 1(b), adding a taken branch
 //!   directly after DIV added ~1 clock in the tested loop; its general
 //!   prediction rule is a fitted model \[7]\[10].
-//! - **hw-measured**, FE_game hwtest6 pages 2 and 10: RETI loop measured 22
+//! - **hw-measured**, `FE_game` hwtest6 pages 2 and 10: RETI loop measured 22
 //!   clocks vs 16 for a JMP control, implying RETI about 9 with the 3-clock
 //!   JMP baseline. Positive/negative unit divisors took 12 clocks in DIV,
 //!   other tested nonzero divisors 38.9, and DIVU took 37.0. A timer IRQ
 //!   probe including handler work took 39.6 clocks warm / 436.4 cold / 72.7
 //!   uncached. DIAG12 K19's different handler took 153 warm / 433 cold;
 //!   neither row yields an isolated CPU acceptance constant \[7]\[10].
-//! - **hw-measured**, FE_game lab and page 11 timed real console mixes of
+//! - **hw-measured**, `FE_game` lab and page 11 timed real console mixes of
 //!   I/O, RAM, and timer operations. Page 11 shows a once-per-line hold
 //!   even with KING fetch off, notably for RAM stores, uncached fetch and
 //!   some reads. Treat these as board observations; the fitted queue depth,
 //!   hold edge, or IRQ surcharge is not evidence of an internal CPU stage
 //!   \[8]\[9]. The audit’s flag-stall citation describes a hypothesis;
-//!   ktrace's phase offsets reproduce PCFXemu and are simulator output
+//!   ktrace's phase offsets reproduce `PCFXemu` and are simulator output
 //!   \[6]\[11].
 //!
 //! ## 5. Instruction cache and CHCW
@@ -408,11 +408,11 @@
 //!   Count zero or CEN out of range clears none (official bounds).
 //!   Clear both valid bits and zero tag/payload storage for deterministic
 //!   dumps. No extra baseline clocks. NEC and Mednafen truncate the span
-//!   at entry 127. FE_game hwtest4 page 2 C5 found that CEN=126, CEC=4
+//!   at entry 127. `FE_game` hwtest4 page 2 C5 found that CEN=126, CEC=4
 //!   also invalidated entry 0 on the retail chip (hw-measured \[10]).
 //!   The retail rule generalizes that wrap to valid starts; upper CEN bits,
 //!   count extremes and raw payload are open (U-1702).
-//! - **ICD/ICR**: SA=value & 0xffff_ff00. Transfer 256 data words in
+//! - **ICD/ICR**: SA=value & `0xffff_ff00`. Transfer 256 data words in
 //!   ascending entry/sub-block order, at SA+8i and SA+8i+4 for entry i.
 //!   Then transfer 128 tag words at SA+1024+4i. Tag word packs tag in bits
 //!   21:0, sub-block 0 valid at 22 and sub-block 1 valid at 23. Dump zero in
@@ -431,11 +431,11 @@
 //!
 //! **hw-measured** (\[7]\[10]): DIAG12 K16 found 6.2 clocks per apparent
 //! line using one word and 5.7 using both, ruling out twice the cost
-//! for the second probe. Later FE_game hwtest5 page 1 software cache probes
+//! for the second probe. Later `FE_game` hwtest5 page 1 software cache probes
 //! saw words 0–3, 1–4, or 15–18 filled when entry targets were at offsets
 //! 0, 4, or 60 respectively, even when execution skipped the trailing words.
-//! FE_game hwtest6 page 5 found eight warmed words on a cold fetch from a
-//! halfword-offset target. PCFXemu's **single-source fit** queues four
+//! `FE_game` hwtest6 page 5 found eight warmed words on a cold fetch from a
+//! halfword-offset target. `PCFXemu`'s **single-source fit** queues four
 //! words (eight in that case) from the addressed word, returning the first
 //! after 11 clocks plus page cost, then one per clock on the RAM probe.
 //! This is evidence for an implementation beyond the reference's sub-block
@@ -501,7 +501,7 @@
 //! bit in a destination word, use its old value as the write buffer
 //! (source read first if both are needed). For MOVBSU or NOTBSU covering
 //! the entire destination word, initialize without reading that word;
-//! the result replaces every bit. FE_game hwtest4 page 1 transfer timings
+//! the result replaces every bit. `FE_game` hwtest4 page 1 transfer timings
 //! on an I/O-mapped source/read window support that absence of a full
 //! destination read (hardware timing inference \[10]); Mednafen always
 //! reads old destination data. For other operations and partial words
@@ -552,9 +552,9 @@
 //! result-dependent totals in tables 5-12–5-14. For example, empty up/down
 //! search is 13/15 clocks, a one-word upward search is 29/31 on 32/16-bit
 //! buses, and a word-aligned, whole-word transfer of at least three source
-//! words is 6N+30 / 12N+30. FE_game page 1(b) timed searches at 45–75 clocks,
+//! words is 6N+30 / 12N+30. `FE_game` page 1(b) timed searches at 45–75 clocks,
 //! 150-bit operations at 105–150, and 1K-word MOVBSU/SCH1BSU at
-//! 12.2/3.1 clocks per word in its loops. PCFXemu adds a fitted 30/35
+//! 12.2/3.1 clocks per word in its loops. `PCFXemu` adds a fitted 30/35
 //! clocks on transfer/search startup. The baseline uses the explicit
 //! beat formula until the silicon startup and overlap timing are isolated
 //! (U-1707).
@@ -636,21 +636,21 @@
 //! settle overflow and underflow edge cases (U-1708).
 //!
 //! **Examples for the integer soft-float implementation** (reference-based
-//! arithmetic, not hardware results): CVT.WS(0x0100_0001) = 0x4b80_0000
-//! with FPR; CVT.SW(0x3fc0_0000) = 2 and TRNC.SW of that operand = 1, both
-//! with FPR; CVT.SW(0xcf00_0000) = 0x8000_0000 without a new FP flag;
-//! CVT.SW(0x4f00_0000) traps FIV. MULF.S(0x8080_0000, 0x3f00_0000) writes
-//! 0x8000_0000 with Z/FUD/FPR, clears CY/S/OV. MULF.S(0x7f00_0000,
-//! 0x4000_0000) writes 0x1f80_0000 with FOV before the trap. DIVF.S of
+//! arithmetic, not hardware results): `CVT.WS(0x0100_0001)` = `0x4b80_0000`
+//! with FPR; `CVT.SW(0x3fc0_0000)` = 2 and TRNC.SW of that operand = 1, both
+//! with FPR; `CVT.SW(0xcf00_0000)` = `0x8000_0000` without a new FP flag;
+//! `CVT.SW(0x4f00_0000)` traps FIV. `MULF.S(0x8080_0000, 0x3f00_0000)` writes
+//! `0x8000_0000` with Z/FUD/FPR, clears CY/S/OV. `MULF.S(0x7f00_0000, 0x4000_0000)`
+//! writes `0x1f80_0000` with FOV before the trap. DIVF.S of
 //! infinity by zero is FRO, and either-sign zero by either-sign zero is
 //! FIV. CMPF.S of two distinct consecutive positive normals at the minimum
 //! exponent must distinguish them without FUD/FPR.
 //!
-//! **Timing evidence:** FE_game hwtest page 13 timings include 21.1 clocks
+//! **Timing evidence:** `FE_game` hwtest page 13 timings include 21.1 clocks
 //! for 1.5+1.5, MULF.S near 25 for normal operands, 9 with a zero operand,
 //! and 26 with underflow (hw-measured probes \[10]). Exception-path totals
 //! of 105.5 for MULF.S overflow and 84.3 for a reserved operand include the
-//! handler and external fetch. PCFXemu's added trap clocks are fitted,
+//! handler and external fetch. `PCFXemu`'s added trap clocks are fitted,
 //! not measured entry clocks. Use the fixed reference column for the
 //! implementation baseline; operand-dependent FPP timings and sampling
 //! remain U-1705/U-1708.
@@ -722,6 +722,21 @@
 //! to detect dropped or duplicate reads/writes. Keep retail observations and
 //! reference-derived expected values independently attributable.
 //!
+//! ## Board integration
+//!
+//! The scheduler drives [`Cpu::advance`] at the next eligible edge, below
+//! its exclusive limit. [`Event::Clock`] consumes one CPU interval.
+//! [`Event::Request`] is a physical beat. The board may post it, then calls
+//! [`Cpu::grant`] at grant and [`Cpu::complete_bus`] when its single effect
+//! applies. Board waits and continued occupancy live on the board timeline.
+//! A requested beat retains its sequence during retries. A delivered result
+//! remains staged across a cut until the CPU consumes it.
+//!
+//! Persist [`Snapshot`] and the matching board receipt together. Validate
+//! both before replacing the live machine. The board assigns the File
+//! chunk identity and timestamps, including the edge of a retirement or
+//! exception and the next eligible CPU edge.
+//!
 //! # Known unknowns
 //!
 //! - U-1700: Flag and address readiness, load/store overlap and branch hazards.
@@ -748,7 +763,7 @@
 //!    September 1996. §§2.3, 3.2–3.3 and 4 (pin functions, external bus,
 //!    dynamic bus sizing, pulse and wait behavior).
 //!    <https://files.virtual-boy.com/download/978646/u10661ej5v0um00.pdf>
-//! 3. NEC, *µPD70732 V810 Data Sheet*, U10691EJ3V0DS00, 3rd ed., September
+//! 3. NEC, *`µPD70732` V810 Data Sheet*, U10691EJ3V0DS00, 3rd ed., September
 //!    1996. Features, software architecture, exception and bus-cycle tables.
 //!    <https://files.virtual-boy.com/download/978645/u10691ej3v0ds00.pdf>
 //! 4. Mednafen 1.32.1 official source, PC-FX accurate CPU mode, source
@@ -762,22 +777,22 @@
 //! 5. PC-FX Programming Notes, commit `276ed1ccf348c90f17b4e6b1944c932399fcb824`,
 //!    `README.md:99–128` (pipeline and cache overview, single-source).
 //!    <https://github.com/pcfx-devel/PC-FX_Programming_Notes/tree/276ed1ccf348c90f17b4e6b1944c932399fcb824>
-//! 6. PCFXemu at `46e09734a9204c0bee09736bc54c68ba358abf55`,
+//! 6. `PCFXemu` at `46e09734a9204c0bee09736bc54c68ba358abf55`,
 //!    `docs/V810_HUC6272_AUDIT_V14.md:3–16,23`,
 //!    `docs/HARDWARE_TESTS_REQUIRED.md:124` (audit and proposed probes).
 //!    <https://github.com/gameblabla/pcfxemu/blob/46e09734a9204c0bee09736bc54c68ba358abf55/docs/V810_HUC6272_AUDIT_V14.md>
-//! 7. Same PCFXemu revision, `docs/DIAG12_HW_FIT.md:1–27,40–43`
+//! 7. Same `PCFXemu` revision, `docs/DIAG12_HW_FIT.md:1–27,40–43`
 //!    (console-photo measurements K16–K19 and separately identified fits).
 //!    <https://github.com/gameblabla/pcfxemu/blob/46e09734a9204c0bee09736bc54c68ba358abf55/docs/DIAG12_HW_FIT.md>
-//! 8. Same PCFXemu revision, `docs/FE_LAB_HW_FIT.md:1–50`
+//! 8. Same `PCFXemu` revision, `docs/FE_LAB_HW_FIT.md:1–50`
 //!    (named capture, console timing results and fitted external costs).
 //!    <https://github.com/gameblabla/pcfxemu/blob/46e09734a9204c0bee09736bc54c68ba358abf55/docs/FE_LAB_HW_FIT.md>
-//! 9. Same PCFXemu revision, `docs/HWTEST_P11_REPORT.md:1–52`
+//! 9. Same `PCFXemu` revision, `docs/HWTEST_P11_REPORT.md:1–52`
 //!    (named console video and tabulated once-per-line board holds).
 //!    `docs/tank3d-hwtest6.md:1–48` reports console video/graphics outcomes;
 //!    it does not isolate a V810 instruction or phase.
 //!    <https://github.com/gameblabla/pcfxemu/blob/46e09734a9204c0bee09736bc54c68ba358abf55/docs/HWTEST_P11_REPORT.md>
-//! 10. Same PCFXemu revision, measured FE_game console results transcribed
+//! 10. Same `PCFXemu` revision, measured `FE_game` console results transcribed
 //!     with their capture dates and test pages in comments. CPU readiness
 //!     and fetch `mednafen/hw_cpu/v810/v810_cpu.c:286–396,469–470,528–531`;
 //!     registers and cache commands `v810_cpu.c:192–200,240–243,626–631,849–856`;
@@ -788,18 +803,18 @@
 //!     the surrounding emulator expressions and timings fitted from them are
 //!     single-source.
 //!     <https://github.com/gameblabla/pcfxemu/tree/46e09734a9204c0bee09736bc54c68ba358abf55/mednafen/hw_cpu/v810>
-//! 11. Same PCFXemu revision, `docs/v810-ktrace.md:1–31` (emulator trace);
+//! 11. Same `PCFXemu` revision, `docs/v810-ktrace.md:1–31` (emulator trace);
 //!     PC-FX Toolchain `0ba9e9814ece14c29206aa9bcad1c74f9432ed19`,
 //!     `PCFX_Skills/pcfx-v810-cpu-model/SKILL.md:54–87,120–197` (fitted model).
 //!     <https://github.com/gameblabla/pcfxemu/blob/46e09734a9204c0bee09736bc54c68ba358abf55/docs/v810-ktrace.md>
-//! 12. TopEmu ADR-0003, ADR-0004 and ADR-0007 D1; generator examples in
+//! 12. `TopEmu` ADR-0003, ADR-0004 and ADR-0007 D1; generator examples in
 //!     `tools/tablegen/src/main.rs`, `validate.rs` and `locks.rs`, plus
 //!     compound opcode handling in `tools/tablegen/src/z80/validate.rs`.
 //!
 //! ## Clean-room provenance
 //!
 //! Research for S-FX-CPU #643 examined the NEC manuals and documentation,
-//! Mednafen's accurate PC-FX CPU source, and the pinned PCFXemu timing
+//! Mednafen's accurate PC-FX CPU source, and the pinned `PCFXemu` timing
 //! reports and code comments. The author of this header is exposed to
 //! those implementations and will not implement this CPU. Stage 2 uses
 //! this specification and its own fixtures. All tables and rules here
@@ -809,6 +824,12 @@
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    reason = "register and instruction arithmetic uses explicit fixed-width bit patterns"
+)]
 
 /// Initial instruction address after reset, NEC Architecture manual §9.
 pub const RESET_VECTOR: u32 = 0xffff_fff0;
@@ -821,3 +842,23 @@ pub const ICACHE_ENTRIES: usize = 128;
 
 /// Independently valid instruction-cache payload bytes, NEC Architecture manual §7.
 pub const ICACHE_SUBBLOCK_BYTES: usize = 4;
+
+mod bus;
+mod cache;
+mod cpu;
+mod decode;
+mod execute;
+mod float;
+pub mod psw;
+mod state;
+mod string;
+
+pub use bus::{Beat, Bus, BusResult, BusState, Grant, Lock, Space, Width, WordBus};
+pub use cpu::{
+    AccessError, Cpu, Event, Exception, ExceptionKind, Halt, InterruptLines, Retirement,
+};
+pub use decode::{
+    BEHAVIOUR_REV, BRANCH_NAMES, Class, Flags, Form, Format, Implicit, Instruction, Op, Path,
+    condition, decode, instruction_len,
+};
+pub use state::{Continuation, Phase, Snapshot};

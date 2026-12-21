@@ -1,4 +1,4 @@
-# U-1837 — POKEY coincident reload and mode-change stages
+# U-1841 — POKEY coincident reload and mode-change stages
 
 **Question** — Which reload wins if STIMER and two-tone resync mature at
 the same clock, and how do rapid SKCTL pot-mode writes traverse the

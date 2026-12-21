@@ -302,6 +302,15 @@ fn nmos_6502_chunk_identity() {
 }
 
 #[test]
+fn huc6280_chunk_identity() {
+    use top_huc6280::{Cpu, Snapshot};
+    use top_state::{Stateful, file};
+
+    assert_eq!((Cpu::CHUNK, Cpu::VERSION), (*b"6280", 1));
+    assert_eq!(file::layout::<Snapshot>(), 0x42bd_d9d4_2399_9c11);
+}
+
+#[test]
 fn ngp_mcu_and_tlcs_chunk_identity() {
     use top_core::ngp::Rtc;
     use top_core::ngp::mcu::Mcu;
@@ -1072,7 +1081,7 @@ fn assert_tdo_chunk_layouts() {
         [
             (*b"TDOB", 2, 0x193e_2f31_8fe2_d0c3),
             (*b"ARM6", 1, 0x7b88_2cf7_8d4f_c8ee),
-            (*b"MADA", 8, 0xd048_3291_7488_6ff7),
+            (*b"MADA", 9, 0x91d3_10ab_2fb0_a5ac),
             (*b"CLIO", 2, 0x032c_bd80_c1f7_56b2),
             (*b"DSPP", 1, 0x369f_b4a1_f2fa_564b),
             (*b"TXBS", 2, 0xdf34_da47_0354_c4ad),
@@ -1106,7 +1115,7 @@ fn tdo_board_identity() {
 
     let base = boot(TdoConfig::stock(TdoProfile::Fz1Usa), rom_a.clone(), None);
     let base_id = base.tdo_state_identity();
-    assert_eq!(base_id.1, 15);
+    assert_eq!(base_id.1, 16);
 
     let pal = boot(
         TdoConfig::stock(TdoProfile::Fz10EuropeAnvil),
