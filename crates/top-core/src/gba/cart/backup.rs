@@ -3,7 +3,7 @@
 //!
 //! ## Used in
 //!
-//! 32 KiB GM76V256CLLFW10 SRAM (F-Zero) and MB85R256 FRAM (WarioWare:
+//! 32 KiB GM76V256CLLFW10 SRAM (F-Zero) and MB85R256 FRAM (`WarioWare`:
 //! Twisted!), plus save routing for parallel Flash and serial EEPROM. \[1]
 //!
 //! ## Overview
@@ -17,7 +17,7 @@
 //! |---|---|---|
 //! | 0E000000–0FFFFFFF | Parallel backup byte | Parallel backup byte or command |
 //! | Low 15 address bits on 32 KiB SRAM/FRAM | SRAM/FRAM index | SRAM/FRAM index |
-//! | Low 16 address bits on Flash | Bank-relative access | See [super::flash] |
+//! | Low 16 address bits on Flash | Bank-relative access | See [`super::flash`] |
 //!
 //! ## Behaviour and quirks
 //!
@@ -28,9 +28,9 @@
 //!    by address bit 0 (halfword) or bits 1:0 (word). There is one side effect
 //!    and no implicit alignment of the backup address. The CPU may impose
 //!    alignment/rotation separately. SRAM/FRAM uses the low 15 address bits,
-//!    writes take effect immediately, and fresh reference backing is FFh.
+//!    writes take effect immediately, and fresh reference backing is `FFh`.
 //!    With no parallel backup or mapped peripheral the NanoBoyAdvance result
-//!    is FFh. GBATEK recommends byte accesses and reads issued from WRAM.
+//!    is `FFh`. GBATEK recommends byte accesses and reads issued from WRAM.
 //! 2. **Identification precedence (single-source NanoBoyAdvance, \[1]\[4]).**
 //!    Apply explicit configuration (including no save), then matching board
 //!    catalog metadata, then scan ROM on four-byte boundaries from offset
@@ -40,10 +40,10 @@
 //!
 //!    | Prefix | Result |
 //!    |---|---|
-//!    | SRAM_V or SRAM_F_V | 32 KiB SRAM-compatible |
-//!    | FLASH_V or FLASH512_V | 64 KiB Flash |
-//!    | FLASH1M_V | 128 KiB Flash |
-//!    | EEPROM_V | EEPROM with unresolved width |
+//!    | `SRAM_V` or `SRAM_F_V` | 32 KiB SRAM-compatible |
+//!    | `FLASH_V` or `FLASH512_V` | 64 KiB Flash |
+//!    | `FLASH1M_V` | 128 KiB Flash |
+//!    | `EEPROM_V` | EEPROM with unresolved width |
 //!
 //!    Catalog records may override the backup type, set EEPROM width,
 //!    select ROM mirroring and identify GPIO/sensors independently. Avoid
@@ -74,19 +74,19 @@
 //!    payload end on RTC boards. Offsets 0–6 of the tail hold the seven RTC
 //!    date/time bytes, 7 holds control, and 8–15 hold the last-latch Unix
 //!    timestamp in little-endian order. mGBA recognizes 01h as a legacy
-//!    FlashGBX filler for control. Mesen2 uses a separate `.rtc` file with
+//!    `FlashGBX` filler for control. Mesen2 uses a separate `.rtc` file with
 //!    date/time, status and two alarm bytes (10 bytes total), followed by an
 //!    eight-byte big-endian last-update timestamp. RTC epoch conversion and
 //!    any real-time catch-up belong to the session. Larger padded dumps must
 //!    be matched to the known device and producer layout before stripping a
 //!    tail (U-2663). A 20000h file alone cannot prove 128 KiB Flash. Import
 //!    must report a size/order conflict without replacing the input file.
-//!    Missing backing bytes in a fresh save are FFh, not zero.
+//!    Missing backing bytes in a fresh save are `FFh`, not zero.
 //!
 //! ## Independent test vectors
 //!
 //! 1. Store word 44332211h at 0E008002h on 32 KiB SRAM. Offset 2 is 33h,
-//!    offsets 1 and 3 remain FFh, word read at 0F000002h is 33333333h.
+//!    offsets 1 and 3 remain `FFh`, word read at 0F000002h is 33333333h.
 //!    Store halfword 7C21h at 0E000003h and expect byte 7Ch only at offset 3.
 //! 2. Marker `FLASH_V123` at 100h and `EEPROM_V456` at 200h give Flash
 //!    64 KiB with a conflict. An unaligned `SRAM_V` at 0F1h is ignored.

@@ -27,7 +27,7 @@
 //! | 0D000000–0DFFFFFF or 0DFFFF00–0DFFFFFF | WS2 EEPROM, see [eeprom] |
 //! | 0E000000–0FFFFFFF | Parallel backup and optional tilt, see [backup] and [sensors] |
 //! | 080000C4, 080000C6, 080000C8 | Optional ROM GPIO, see [gpio] |
-//! | 08800100–0880010F | Matrix mapper registers on equipped boards, see [video_pak] |
+//! | 08800100–0880010F | Matrix mapper registers on equipped boards, see [`video_pak`] |
 //!
 //! ## Behaviour and quirks
 //!
@@ -92,16 +92,16 @@
 //! named bus operations. Each device header adds its own numbered vectors.
 //!
 //! 1. Header of C0h bytes with A0h='A', B2h=96h, BCh=01h and the other
-//!    checksum inputs zero has BDh=0Fh. Changing BCh to 02h invalidates it.
+//!    checksum inputs zero has BDh=0Fh. Changing `BCh` to 02h invalidates it.
 //!    Changing A0h in a C0h-1-byte image must never trigger an out-of-range read.
 //! 2. A cart with bytes 34 12 78 56 at offsets 40h–43h reads 56781234h
 //!    from 08000040h, 0A000040h and 0C000040h on separate nonsequential reads.
-//! 3. A 1 MiB image with halfword BEEFh at offset 4h returns 0002h from
-//!    08100004h by default, BEEFh with mirroring. With mirroring disabled,
+//! 3. A 1 MiB image with halfword `BEEFh` at offset 4h returns 0002h from
+//!    08100004h by default, `BEEFh` with mirroring. With mirroring disabled,
 //!    a word at 08100004h is 00030002h and a byte at 08100007h is 00h.
 //! 4. With a linear image filled through offset 20001h, put 1234h at 1FFFEh
-//!    and ABCDh at 20000h. A burst ending at the former and continuing at
-//!    the latter re-latches at the 128 KiB boundary and returns ABCDh.
+//!    and `ABCDh` at 20000h. A burst ending at the former and continuing at
+//!    the latter re-latches at the 128 KiB boundary and returns `ABCDh`.
 //! 5. A synthetic multiboot header with distinct C0h/E0h ARM entry words
 //!    uses C0h for Multiplay slave 2 and sets C4h/C5h to 03h/02h. Joybus uses
 //!    E0h, sets C4h to 01h and preserves the uploaded C5h byte.

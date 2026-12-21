@@ -473,5 +473,7 @@ library-cheats-help = チートはプレイ中に「表示」→「チート」�
 
 ## Game Boy capability badges.
 
+# Context: Library table, list and details badge for a Game Boy cartridge with Super Game Boy enhancements. Room: ~16 characters.
 library-badge-sgb-enhanced = SGB Enhanced
+# Context: Library row accessible description appended for an SGB Enhanced cartridge. Read by screen readers only.
 library-row-sgb-enhanced = スーパーゲームボーイ対応。
