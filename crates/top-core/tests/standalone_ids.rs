@@ -1643,3 +1643,19 @@ fn pce_core1_identity() {
         );
     }
 }
+
+#[test]
+fn gba_sound_identity() {
+    use top_core::gba::{Sound, SoundState};
+    use top_gb_apu::AgbApu;
+    use top_state::{Stateful, file};
+
+    assert_eq!((Sound::CHUNK, Sound::VERSION), (*b"GBAS", 1));
+    let board = file::layout::<SoundState>();
+    assert_eq!(board, 0x41f7_e3e0_147d_68ea);
+    file::assert_locked_layout(Sound::CHUNK, Sound::VERSION, board);
+    assert_eq!((AgbApu::CHUNK, AgbApu::VERSION), (*b"AGBP", 1));
+    let psg = file::layout::<AgbApu>();
+    assert_eq!(psg, 0x1bcc_edc1_422a_0f1c);
+    file::assert_locked_layout(AgbApu::CHUNK, AgbApu::VERSION, psg);
+}

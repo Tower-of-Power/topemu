@@ -1,3 +1,5 @@
 # GBA File schema layouts (ADR-0034).
 # Layout rows are registered when their state chunks are introduced.
 47424156 1 3cd9b053d2ac6b84
+# GBA board audio: FIFOs, controls, PWM and the 48 kHz integrator (#495).
+47424153 1 41f7e3e0147d68ea
