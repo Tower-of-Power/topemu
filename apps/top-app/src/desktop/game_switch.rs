@@ -320,6 +320,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     /// The desktop's record of a session that has just started: screen 1's
     /// game, or the compare view's screen 2.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn assemble_running(
         &mut self,
         mut staged: launch::Staged,

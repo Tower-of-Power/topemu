@@ -1981,6 +1981,7 @@ fn diagnostic_adapter(
 }
 
 impl Staged {
+    #[allow(clippy::too_many_lines)]
     pub fn diagnostic_media(
         &self,
         attached: Option<&top_runtime::mdcd::MdCdMedia>,

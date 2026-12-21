@@ -93,13 +93,13 @@ impl HostedRewindRing {
             self.disable();
             return false;
         }
-        if bytes != self.byte_limit {
-            *self = Self::new(bytes, fields);
-        } else {
+        if bytes == self.byte_limit {
             let increase = fields.saturating_sub(self.field_limit);
             self.hidden = self.hidden.saturating_sub(increase);
             self.field_limit = fields;
             self.trim_length();
+        } else {
+            *self = Self::new(bytes, fields);
         }
         true
     }
@@ -202,11 +202,11 @@ impl HostedRewindRing {
 
     /// Restore an older cut and discard newer history. One field restores
     /// the previous capture if `cut` is the newest captured cut, or the
-    /// newest capture if `cut` is newer. [Self::available] gives the maximum
+    /// newest capture if `cut` is newer. [`Self::available`] gives the maximum
     /// step count from the same live cut.
     ///
     /// # Errors
-    /// Returns [StateError::Invalid] for zero fields, unavailable history,
+    /// Returns [`StateError::Invalid`] for zero fields, unavailable history,
     /// or a malformed payload. History is preserved on error.
     pub fn rewind(
         &mut self,
