@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! ComLynx state machine for SERCTL ($FD8C), SERDAT ($FD8D) and MTEST0.4.
+//! `ComLynx` state machine for SERCTL ($FD8C), SERDAT ($FD8D) and MTEST0.4.
 //!
 //! The reference contract is Mikey §6 in the crate header. Pipeline delays,
 //! parity, break detection and the echo window use the provisional U-2219
@@ -76,7 +76,7 @@ impl RxByte {
     }
 }
 
-/// ComLynx continuation at an exclusive master tick (LXUA v1).
+/// `ComLynx` continuation at an exclusive master tick (LXUA v1).
 #[derive(Clone, Copy, Pod)]
 #[allow(clippy::struct_excessive_bools)] // Independent UART latches.
 pub struct Uart {
@@ -112,7 +112,7 @@ pub struct Uart {
     overrun: bool,
 }
 
-/// Side-effect-free ComLynx UART debug snapshot.
+/// Side-effect-free `ComLynx` UART debug snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)] // Independent UART debug latches.
 pub struct UartDebugView {
@@ -136,7 +136,7 @@ pub struct UartDebugView {
 }
 
 impl Uart {
-    /// Read-only snapshot of ComLynx UART state without popping `SERDAT`.
+    /// Read-only snapshot of `ComLynx` UART state without popping `SERDAT`.
     #[must_use]
     pub fn debug_view(&self) -> UartDebugView {
         UartDebugView {

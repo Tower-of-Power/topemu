@@ -9,9 +9,8 @@ use top_core::{
 };
 use top_host_api::{
     CoreSession, DebugError, ExecutionPhase, FrameOutputs, LYNX_NOMINAL_FRAME_LINES,
-    LYNX_NOMINAL_FRAME_TICKS, LYNX_NOMINAL_LINE_TICKS, LynxEventKind, LynxSleepWakeReason, Probe,
-    Rule, RuleSelector, RunControl, RunOutcome, VideoOut, WorkspaceCommand, lynx as api,
-    lynx_irq_source,
+    LYNX_NOMINAL_FRAME_TICKS, LYNX_NOMINAL_LINE_TICKS, LynxEventKind, LynxSleepWakeReason, Rule,
+    RuleSelector, RunControl, RunOutcome, VideoOut, WorkspaceCommand, lynx as api, lynx_irq_source,
 };
 use top_session::{
     FrameDigests, IntegrityClaim, LynxCollectorFlags, LynxInitialSaves, LynxSession,

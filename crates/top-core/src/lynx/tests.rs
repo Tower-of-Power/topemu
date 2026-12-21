@@ -297,7 +297,7 @@ fn lynx_tie_timer_borrow_and_cpu_reg_access() {
     };
     let tick = receipt(&make()).unwrap().2.effect.unwrap();
     check_tie(make, tick, |s, after| {
-        assert_eq!(s.lynx_peek(0xfd02), if after { 42 } else { 0 })
+        assert_eq!(s.lynx_peek(0xfd02), if after { 42 } else { 0 });
     });
     let mut s = make();
     until(&mut s, tick + 2);
@@ -348,7 +348,7 @@ fn lynx_tie_timer0_borrow_and_timer2_link() {
         assert_eq!(s.lynx_peek(0xfd80) & 4, 0);
     });
     check_tie(make, 16, |s, after| {
-        assert_eq!(s.lynx_peek(0xfd80) & 4 != 0, after)
+        assert_eq!(s.lynx_peek(0xfd80) & 4 != 0, after);
     });
 }
 

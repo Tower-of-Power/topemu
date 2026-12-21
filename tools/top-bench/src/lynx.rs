@@ -25,6 +25,9 @@ fn write(code: &mut Vec<u8>, address: u16, value: u8) {
 }
 
 fn fixture() -> Vec<u8> {
+    const ROWS: u16 = 56;
+    const STRIDE: u16 = 17;
+
     let mut code = Vec::new();
     let [video_lo, video_hi] = VIDEO.to_le_bytes();
     for (address, value) in [
@@ -55,8 +58,6 @@ fn fixture() -> Vec<u8> {
     }
     let [lo, hi] = entry.to_le_bytes();
     code.extend_from_slice(&[0x4c, lo, hi]);
-    const ROWS: u16 = 56;
-    const STRIDE: u16 = 17;
     let end = SOURCE + ROWS * STRIDE + 1;
     code.resize(usize::from(end - LOAD), 0);
     for sprite in 0..24u16 {

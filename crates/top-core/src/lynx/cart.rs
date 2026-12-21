@@ -210,7 +210,7 @@
 //!      value on `AUDIN`. Holani \[3] ignores `IODIR` bit 4. Provisional
 //!      contract: Gearlynx (`single-source (Gearlynx)`, see `U-2253`).
 //!    - *EEPROM / SD serial data:* On cartridges carrying a `93Cxx` EEPROM
-//!      (or ElCheapoSD mailbox), `IODIR` bit 4 = `1` drives `DI` from `IODAT`
+//!      (or `ElCheapoSD` mailbox), `IODIR` bit 4 = `1` drives `DI` from `IODAT`
 //!      bit 4, and `IODIR` bit 4 = `0` reads `DO` (or Ready/Busy) back on
 //!      `IODAT` bit 4. Notice *Alpine Games* uses **both** `AUDIN` bank
 //!      switching and a `93C46` EEPROM on the same pin: bank switching occurs
@@ -219,7 +219,7 @@
 //!      Felix \[2]).
 //!
 //! 5. **On-board cartridge RAM, NVRAM, and homebrew NOR flash.**
-//!    - *Parallel Bank-1 NVRAM (*Eye of the Beholder*):* The NuFX prototype
+//!    - *Parallel Bank-1 NVRAM (*Eye of the Beholder*):* The `NuFX` prototype
 //!      and community reproduction PCBs populate an 8 KiB non-volatile memory
 //!      (`HN58C65P` / battery SRAM) on `BANK1` with a 32-byte page size
 //!      (`256 × 32 = 8,192` bytes), writable via `RCART1` (`$FCB3`). Gearlynx
@@ -292,24 +292,24 @@
 //!    - *Durable raw `.e2p` byte layout:* Both Gearlynx \[1] and Felix \[2]
 //!      store x16 EEPROM contents as contiguous **little-endian 16-bit words**
 //!      (`128`, `256`, `512`, `1024`, or `2048` bytes matching total bit
-//!      capacity) and x8 contents as linear bytes. This matches RetroHQ
+//!      capacity) and x8 contents as linear bytes. This matches `RetroHQ`
 //!      LynxSD/GameDrive `.e2p` files (`consensus`).
 //!
-//! 7. **Physical EEPROM vs LynxSD / GameDrive / ElCheapoSD save conventions.**
+//! 7. **Physical EEPROM vs `LynxSD` / `GameDrive` / `ElCheapoSD` save conventions.**
 //!    - *Physical EEPROM vs transparent SD `.e2p` redirection:* On a physical
-//!      cartridge (or BennVenn ElCheapoSD's onboard 93C46), software talks
-//!      directly to the Microwire chip via `A7`/`A1`/`AUDIN`. On RetroHQ
-//!      LynxSD / GameDrive, the FPGA intercepts the exact same `93Cxx`
+//!      cartridge (or `BennVenn` `ElCheapoSD`'s onboard 93C46), software talks
+//!      directly to the Microwire chip via `A7`/`A1`/`AUDIN`. On `RetroHQ`
+//!      `LynxSD` / `GameDrive`, the FPGA intercepts the exact same `93Cxx`
 //!      Microwire protocol when no physical chip is soldered and persists the
 //!      raw image to `<rom_basename>.e2p` on the SD card \[1]\[2]. From the
-//!      guest 65SC02's perspective, the hardware protocol is identical; TopEmu
+//!      guest 65SC02's perspective, the hardware protocol is identical; `TopEmu`
 //!      persists the EEPROM array through its standard durable save interface
 //!      (interoperable with raw `.e2p` files).
 //!    - *Explicit SD-card command APIs (LNX `$3C` bit 6 + `$3F`):* Homebrew
-//!      targeted specifically at RetroHQ GameDrive (SD API `0`: command stream
+//!      targeted specifically at `RetroHQ` `GameDrive` (SD API `0`: command stream
 //!      written to `RCART1`, responses/programmed 512 KiB bank read from
-//!      `RCART0`, `AUDIN` signals response-ready \[1]\[2]) or BennVenn
-//!      ElCheapoSD (SD API `1`: 128-byte serial command mailbox selected by
+//!      `RCART0`, `AUDIN` signals response-ready \[1]\[2]) or `BennVenn`
+//!      `ElCheapoSD` (SD API `1`: 128-byte serial command mailbox selected by
 //!      `A8` instead of `A7`, clocked by `A1`, data on `AUDIN`, plus 512 KiB
 //!      SRAM and audio streaming \[1]) issues file open/read/write requests to
 //!      an SD card. Because host filesystem access is strictly forbidden inside
@@ -318,7 +318,7 @@
 //!      future deterministic virtual-SD image specification (`U-2257`).
 //!
 //! 8. **Stock 512-byte boot ROM contract (media boundary only).**
-//!    TopEmu contains **no** boot ROM bytes; an owner-supplied 512-byte stock
+//!    `TopEmu` contains **no** boot ROM bytes; an owner-supplied 512-byte stock
 //!    boot ROM (`lynxboot.img`, SHA-1 `e4ed47fae31693e016b081c6bda48da5b70d7ccb`
 //!    or byte-`$1F9` alternate `de60f2263851bbe10e5801ef8f6c357a4bc077e6`) is
 //!    loaded at `$FE00–$FFFF` (`MAPCTL` reset default `$00`). At power-on/reset
@@ -361,7 +361,7 @@
 //! - `U-2254` — `93C56`/`93C76` wire address-field length (Microchip don't-care MSB vs Gearlynx), `ERAL`/`WRAL` support, and exact `A1` clock edge.
 //! - `U-2255` — Real-hardware `93Cxx` write/erase cycle duration (`t_WC`) vs poll-count / short-tick busy emulation.
 //! - `U-2256` — On-board cartridge RAM/NVRAM (*Eye of the Beholder* 8 KiB Bank 1, `LNX2` RAM banks) and homebrew parallel NOR flash writes.
-//! - `U-2257` — Extended LNX/LNX2 header SD-API bytes and deterministic virtual-SD boundary for GameDrive / ElCheapoSD.
+//! - `U-2257` — Extended LNX/LNX2 header SD-API bytes and deterministic virtual-SD boundary for `GameDrive` / `ElCheapoSD`.
 //! - `U-2258` — Post-load CPU/Mikey state for BLL `.o` direct RAM executables and Epyx headerless development cartridges.
 //!
 //! # References
@@ -379,7 +379,7 @@
 //!    `libFelix/ParallelPort.cpp:1-84`, `libFelix/Suzy.cpp:183-198,427-432`,
 //!    `libFelix/BootROMTraps.cpp:1-178`, `libFelix/Encryption.cpp:1-51`,
 //!    `libFelix/Core.cpp:52-143`.
-//! 3. LLeny, [Holani at `7871f5cc6a`](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338)
+//! 3. `LLeny`, [Holani at `7871f5cc6a`](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338)
 //!    (Stage 1 research-only comparison):
 //!    `src/cartridge/mod.rs:28-470`, `src/cartridge/cartridge_generic.rs:1-171`,
 //!    `src/cartridge/eeprom/ee93cxx.rs:1-306`, `src/consts.rs:72-76`,
@@ -399,7 +399,7 @@
 //!    *93AA76/93LC76/93C76/93AA86/93LC86/93C86* (DS21132 / DS20001749)
 //!    Microwire Serial EEPROM Datasheets (instruction set tables, `ORG` pin,
 //!    and `t_WC` self-timed write cycle specifications).
-//! 8. TopEmu cc65 toolchain and bootstrap documentation:
+//! 8. `TopEmu` cc65 toolchain and bootstrap documentation:
 //!    `docs/tools/CC65-LYNX.md`, `docs/tools/LYNX-ORACLE.md`, and
 //!    `testroms/lynx/README.md`.
 

@@ -330,7 +330,7 @@ impl Lcd {
     }
 
     /// Phase 3 horizontal-blank / vertical-phase transition executed at Timer 0
-    /// terminal borrow using pre-decrement `TIM2CNT`. Returns `true` on VBlank
+    /// terminal borrow using pre-decrement `TIM2CNT`. Returns `true` on `VBlank`
     /// line 0 entry (the canonical field edge).
     pub(crate) fn on_line_start(
         &mut self,
@@ -388,7 +388,7 @@ impl Lcd {
         let index = usize::from(self.read_half) * 16 + usize::from(x & 15);
         let pen = self.pens[index] & 0x0f;
         self.pixel += 1;
-        if self.pixel & 15 == 0 {
+        if self.pixel.trailing_zeros() >= 4 {
             self.read_half ^= 1;
         }
         let gbr = if self.blanked {
@@ -450,7 +450,7 @@ impl Lcd {
     #[must_use]
     pub fn valid(&self, lynx_ii: bool) -> bool {
         self.control <= DISPCTL_MASK
-            && self.latched & 3 == 0
+            && self.latched.trailing_zeros() >= 2
             && self.write_half <= 1
             && self.read_half <= 1
             && self.raster <= LCD_HEIGHT
@@ -547,8 +547,8 @@ mod tests {
         assert_eq!(lcd.dma_address(), 0x2000 + 88);
         assert_eq!(pixels[0], lcd.palette_gbr(0));
         assert_eq!(pixels[1], lcd.palette_gbr(1));
-        assert_eq!(pixels[158], lcd.palette_gbr(79 & 0x0f));
-        assert_eq!(pixels[159], lcd.palette_gbr(80 & 0x0f));
+        assert_eq!(pixels[158], lcd.palette_gbr(0x4f & 0x0f));
+        assert_eq!(pixels[159], lcd.palette_gbr(0x50 & 0x0f));
         assert_eq!(lcd.p4h_tick(), 2_528);
 
         // Visible line 1 starts with NO initial fetch; G0 already came from line 0 burst k=9.

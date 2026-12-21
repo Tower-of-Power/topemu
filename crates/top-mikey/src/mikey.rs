@@ -142,7 +142,7 @@ impl MikeyState {
 }
 
 /// Mikey's register file and timing continuation at an exclusive master tick,
-/// with its LCD scanout (`LXLC`) and ComLynx UART (`LXUA`) attached.
+/// with its LCD scanout (`LXLC`) and `ComLynx` UART (`LXUA`) attached.
 #[derive(Clone, Copy)]
 pub struct Mikey {
     state: MikeyState,
@@ -187,7 +187,7 @@ impl Mikey {
         self.state.phase
     }
 
-    /// Side-effect-free debug snapshot of ComLynx UART state.
+    /// Side-effect-free debug snapshot of `ComLynx` UART state.
     #[must_use]
     pub fn uart_debug_view(&self) -> UartDebugView {
         self.uart.debug_view()
@@ -256,7 +256,7 @@ impl Mikey {
         Self { state, lcd, uart }
     }
 
-    /// External ComLynx drive intent for a Phase-0 wire snapshot (true releases it).
+    /// External `ComLynx` drive intent for a Phase-0 wire snapshot (true releases it).
     #[must_use]
     pub const fn tx_pin_drive(&self) -> bool {
         self.uart.pin_drive()
@@ -652,9 +652,8 @@ impl Mikey {
                 let timer = self.state.timers[usize::from(reg >> 2)];
                 [timer.backup, timer.control, timer.count, timer.status][usize::from(reg & 3)]
             }
-            0x20..=0x3f => 0,
+            0x20..=0x3f | 0x40..=0x44 | 0x50 | 0x84..=0x85 => 0,
             0x40..=0x50 if !self.state.lynx_ii => 0xfd,
-            0x40..=0x44 | 0x50 | 0x84..=0x85 => 0,
             0x80 | 0x81 => self.state.irq_pending,
             0x86 | 0x87 => 0x80,
             0x88 => {

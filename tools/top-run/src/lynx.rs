@@ -80,7 +80,7 @@ impl Options {
                         "lnx2" => Format::Lnx2,
                         "lyx" => Format::Lyx,
                         _ => return Err(USAGE.into()),
-                    })
+                    });
                 }
                 Some("--rotation") => {
                     out.resolve.rotation = Some(match arg_text(next()?)?.as_str() {
@@ -88,17 +88,17 @@ impl Options {
                         "cw90" => Rotation::Cw90,
                         "ccw90" => Rotation::Ccw90,
                         _ => return Err(USAGE.into()),
-                    })
+                    });
                 }
                 Some("--model") => {
                     out.resolve.model = Some(match arg_text(next()?)?.as_str() {
                         "i" => Model::LynxI,
                         "ii" => Model::LynxII,
                         _ => return Err(USAGE.into()),
-                    })
+                    });
                 }
                 Some("--geometry") => {
-                    out.resolve.geometry = Some(parse_geometry(&arg_text(next()?)?).ok_or(USAGE)?)
+                    out.resolve.geometry = Some(parse_geometry(&arg_text(next()?)?).ok_or(USAGE)?);
                 }
                 Some("--claim") => {
                     out.claim = Some(match arg_text(next()?)?.as_str() {
@@ -106,7 +106,7 @@ impl Options {
                         "ranked" => IntegrityClaim::Ranked,
                         "verify" => IntegrityClaim::Verify,
                         _ => return Err(USAGE.into()),
-                    })
+                    });
                 }
                 Some("--movie-in" | "--state-in") if out.load.is_none() => {
                     out.load = Some((flag == "--movie-in", PathBuf::from(next()?)));

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Two Lynx boards on the shared ComLynx wire (ADR-0027 §7).
+//! Two Lynx boards on the shared `ComLynx` wire (ADR-0027 §7).
 //! The digital wire uses the ideal open-collector model in U-2263 and U-2264.
 //! Both receivers see the same Phase-0 level. Drive changes from either board
 //! take effect on the wire at the next tick.
@@ -65,7 +65,7 @@ fn cable_mask(count: usize) -> u8 {
     u8::MAX >> (MAX_SEATS - count)
 }
 
-/// A zero-based seat on a local ComLynx link.
+/// A zero-based seat on a local `ComLynx` link.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum LynxSeat {
@@ -682,7 +682,7 @@ impl LinkIdentity {
     }
 }
 
-/// Reusable File serializer and decode staging area for a ComLynx link.
+/// Reusable File serializer and decode staging area for a `ComLynx` link.
 pub struct LynxLinkFileTools {
     scratch: Scratch<LynxLinkMachine>,
     directory: Directory,

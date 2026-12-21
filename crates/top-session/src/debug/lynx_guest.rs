@@ -14,7 +14,7 @@
 //!    DI-high rising CLK while CS is high and the idle parser is still busy.
 //!    Leading zeroes, early termination of READ, Ready/Busy polls, and the
 //!    model's unsupported WRAL/ERAL no-ops are not violations.
-//! 4. A StackPush strobe at $0100 wraps S from $00 to $FF. A StackPull at the
+//! 4. A `StackPush` strobe at $0100 wraps S from $00 to $FF. A `StackPull` at the
 //!    same address wraps S from $FF to $00. The microcycle role excludes
 //!    ordinary page-one access, TXS and reset dummy cycles.
 //! 5. A consumed CPU read of $FC52–$FC55, $FC60–$FC63 or $FC6C–$FC6F when

@@ -526,7 +526,7 @@ mod tests {
         header[4..6].copy_from_slice(&256u16.to_le_bytes());
         header[8..10].copy_from_slice(&1u16.to_le_bytes());
         let mut bytes = header.to_vec();
-        bytes.extend_from_slice(&[0xeau8; 64 * 1024]);
+        bytes.resize(header.len() + 64 * 1024, 0xea);
         bytes
     }
 

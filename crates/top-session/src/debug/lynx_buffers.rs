@@ -151,15 +151,15 @@ impl LynxBufferFlipTracker {
         };
         let flip = if let Some(prev) = slot.current_base {
             slot.previous_base = Some(prev);
-            if prev != new_base {
+            if prev == new_base {
+                slot.flipped_last_frame = false;
+                None
+            } else {
                 slot.current_base = Some(new_base);
                 slot.last_flip_frame = Some(frame);
                 slot.flipped_last_frame = true;
                 slot.flip_count = slot.flip_count.saturating_add(1);
                 Some(prev)
-            } else {
-                slot.flipped_last_frame = false;
-                None
             }
         } else {
             slot.current_base = Some(new_base);
@@ -305,7 +305,7 @@ mod tests {
         AudioSink, CoreSession, DebugError, Effect, EffectSink, EnhancementClass, ExecutionPhase,
         FrameOutputs, LYNX_BUF_BYTES, LYNX_BUF_HEIGHT, LYNX_BUF_PIXELS, LYNX_BUF_STRIDE,
         LYNX_BUF_WIDTH, LYNX_COLLISION_PALETTE, LynxBufferFollowMode, LynxTrackedBuffer, PcmBatch,
-        Probe, ResetKind, RunControl, RunOutcome, VideoOut, align_dispadr, collision_id_rgb888,
+        ResetKind, RunControl, RunOutcome, VideoOut, align_dispadr, collision_id_rgb888,
         expand_gbr_rgb888,
     };
 
@@ -374,7 +374,7 @@ mod tests {
         code.extend_from_slice(&[opcode, delta.to_le_bytes()[0]]);
     }
 
-    /// Synthetic 65SC02 double-buffering program: on every Timer 2 VBlank edge
+    /// Synthetic 65SC02 double-buffering program: on every Timer 2 `VBlank` edge
     /// (`INTRST` bit 2), alternates `DISPADR`, `VIDBAS`, and `COLLBAS` between
     /// two banks:
     /// - Phase 0: `DISPADR = $2003` (aligns to `$2000`), `VIDBAS = $4000`, `COLLBAS = $6000`

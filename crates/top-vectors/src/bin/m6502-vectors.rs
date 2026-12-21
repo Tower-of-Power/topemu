@@ -24,6 +24,7 @@ const MOS_6507: &str = include_str!("../../../../corpus/singlestep/m6507.excepti
 const RICOH: &str = include_str!("../../../../corpus/singlestep/rp2a03.exceptions.tsv");
 const M65SC02_EXCEPTIONS: &str =
     include_str!("../../../../corpus/singlestep/m65sc02.exceptions.tsv");
+#[cfg(test)]
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 // Each selector is one named case in one file. Adding a waiver requires a

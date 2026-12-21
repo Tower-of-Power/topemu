@@ -482,6 +482,8 @@ impl AudioObservation {
     }
 }
 
+type CartAccessSnapshot = (Option<(u8, u8, u32)>, EepromState);
+
 impl Bus {
     fn apply_bll_mikey(&mut self) {
         self.mikey.write(0x00, 0x9e, false);
@@ -1389,11 +1391,7 @@ impl Bus {
         }
     }
 
-    fn cart_access_snapshot(
-        &self,
-        target: Target,
-        address: u16,
-    ) -> Option<(Option<(u8, u8, u32)>, EepromState)> {
+    fn cart_access_snapshot(&self, target: Target, address: u16) -> Option<CartAccessSnapshot> {
         if target != Target::Suzy || !matches!(address, 0xfcb2 | 0xfcb3) {
             return None;
         }
@@ -1414,7 +1412,7 @@ impl Bus {
         grant: u64,
         at: u64,
         byte: u8,
-        cart_obs: Option<(Option<(u8, u8, u32)>, EepromState)>,
+        cart_obs: Option<CartAccessSnapshot>,
     ) {
         if X::OBSERVED {
             let addr = u32::from(proposal.pin_address);

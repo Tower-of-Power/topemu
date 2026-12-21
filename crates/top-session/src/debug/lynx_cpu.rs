@@ -676,7 +676,7 @@ pub(crate) fn predict_next_line_edge(system: &System<Lynx>) -> Option<Time> {
 
 /// True when Mikey IRQ source `timer` (`0..=7`) is currently both pending and enabled.
 ///
-/// Timer `4` clocks the ComLynx UART, whose IRQ occupies bit 4 of `INTSET`/`INTRST`
+/// Timer `4` clocks the `ComLynx` UART, whose IRQ occupies bit 4 of `INTSET`/`INTRST`
 /// and is enabled by `SERCTL.7` (`TXINTEN`) or `SERCTL.6` (`RXINTEN`).
 #[must_use]
 pub(crate) const fn timer_irq_active(mikey: &MikeyDebugView, timer: u8) -> bool {
@@ -1066,9 +1066,8 @@ mod tests {
     };
     use top_host_api::{
         AccessPhase, CoreSession, DebugError, ExecutionPhase, FrameOutputs, HostEvent,
-        HostEventKind, PcmBatch, Probe, Rule, RuleAction, RuleHitCategory, RuleOptions,
-        RuleSelector, RuleTrigger, RunControl, RunOutcome, StepUnit, StopDetail, VideoOut,
-        lynx as api,
+        HostEventKind, PcmBatch, Rule, RuleAction, RuleHitCategory, RuleOptions, RuleSelector,
+        RuleTrigger, RunControl, RunOutcome, StepUnit, StopDetail, VideoOut, lynx as api,
     };
 
     use super::{LYNX_CLAIM_SUZY_DONE, LYNX_EVENT_SUZY_DONE, LynxCpuRule};

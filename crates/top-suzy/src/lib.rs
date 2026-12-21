@@ -116,7 +116,7 @@
 //! |---:|---|---|---|
 //! | 7 | source depth high bit | 1 totally literal, 0 packed stream | reserved |
 //! | 6 | source depth low bit | broken shifter sizing selector, use 0 | reserved |
-//! | 5 | horizontal flip | reload depth high bit | DONT_COLLIDE, 1 disables this sprite's collision |
+//! | 5 | horizontal flip | reload depth high bit | `DONT_COLLIDE`, 1 disables this sprite's collision |
 //! | 4 | vertical flip | reload depth low bit | reserved |
 //! | 3 | reserved | 1 retain pen table, 0 reload | collision ID bit 3 |
 //! | 2 | type bit 2 | 1 skip SCB after the link fetch | collision ID bit 2 |
@@ -133,14 +133,14 @@
 //!
 //! | Bit | SPRSYS read | SPRSYS write |
 //! |---:|---|---|
-//! | 7 | MATH_IN_PROGRESS | SIGN, signed multiplication |
+//! | 7 | `MATH_IN_PROGRESS` | SIGN, signed multiplication |
 //! | 6 | Math warning, accumulator carry-out or divide by zero | ACCUMULATE |
-//! | 5 | Last carry | DONT_COLLIDE for all sprites |
+//! | 5 | Last carry | `DONT_COLLIDE` for all sprites |
 //! | 4 | VSTRETCH state | VSTRETCH selection |
 //! | 3 | LEFTHAND state | LEFTHAND selection |
 //! | 2 | UNSAFE access latched | Write 1 to clear UNSAFE |
 //! | 1 | STOPONCURRENT requested | STOPONCURRENT selection |
-//! | 0 | SPRITE_IN_PROGRESS | Ignored |
+//! | 0 | `SPRITE_IN_PROGRESS` | Ignored |
 //!
 //! ## Behaviour and quirks
 //!
@@ -251,7 +251,7 @@
 //!    Background can seed a nonzero collision ID and pen E still writes
 //!    video. Pen F can be invisible and still collide. The E behavior
 //!    on Background and XOR Shadow is a documented silicon error.
-//!    Either DONT_COLLIDE removes collision-buffer work and the maximum-ID
+//!    Either `DONT_COLLIDE` removes collision-buffer work and the maximum-ID
 //!    store. For active types 2, 3, 4, 6 and 7 with collision enabled,
 //!    write the maximum prior 4-bit ID (initially 0) as a full byte at
 //!    SCBADR + COLLOFF at sprite end. No same-ID filter applies. Gearlynx
@@ -322,8 +322,8 @@
 //!    | Depository | 0 incremental ticks for the collision store and 0 for the EVERON read/modify/write. Apply the memory effects at sprite end. |
 //!
 //!    For a first, depth-1 active SCB with a fresh palette and an
-//!    immediate terminal data offset, setup costs 38 ticks (10 + 12
-//!    + 8 + 8) and the offset/control stage costs 56 (2 + 54).
+//!    immediate terminal data offset, setup costs 38 ticks (10 + 12 +
+//!    8 + 8) and the offset/control stage costs 56 (2 + 54).
 //!    That is 94 Suzy ticks before completion in the absence of bus
 //!    contention. CPU MMIO costs are separate \[5\].
 //!
@@ -536,7 +536,7 @@
 //!    next cut if their byte/packet/scale counters produce identical
 //!    budget increases. Keep individual commits where an observer can
 //!    read partial RAM. The reference's renderer supplies ordering at
-//!    its modeled cuts; the DSLogic captures have RAS/CAS and address
+//!    its modeled cuts; the `DSLogic` captures have RAS/CAS and address
 //!    probes but lack write enable, data and request/grant/IRQ signals.
 //!    Therefore the precise silicon commit edge and all hardware wait
 //!    combinations remain U-2238, U-2241, U-2244, U-2246 and U-2247.
@@ -675,7 +675,7 @@
 //!       each start and flip, a nonzero 8.8 seed and both signs of tilt
 //!       and stretch. Verify positions, pen outputs and row advances.
 //!     - Seed both buffers and the depository with distinct sentinels.
-//!       Test every operation with 0/E/F/1, both DONT_COLLIDE controls,
+//!       Test every operation with 0/E/F/1, both `DONT_COLLIDE` controls,
 //!       transparent or clipped EVERON, overlap and STOPONCURRENT.
 //!       Verify RAM nibble masks, full depository byte and next pointer.
 //!     - Compare one versus many rows and separate versus linked SCBs.
@@ -733,21 +733,21 @@
 //!    [§12, Other Hardware Features](https://www.monlynx.de/lynx/lynx9.html).
 //!    See palette page breaks, math timing and bugs, Everon, and unsafe access.
 //! 5. drhelius, [Gearlynx at 29d44b8045c45575d1b587188a3d3d2b8dc56ea9](https://github.com/drhelius/Gearlynx/tree/29d44b8045c45575d1b587188a3d3d2b8dc56ea9).
-//!    src/suzy.cpp:280–283,314–455; src/suzy_inline.h:30–36,85–209,
-//!    212–796,888–1462,1464–2464,3090–3414; src/suzy_defines.h:23–93,
-//!    107–185; src/bit_ops.h:43–54; src/bus.h:51–56;
-//!    src/gearlynx_core_inline.h:31–55; src/mikey.cpp:825–897;
-//!    src/mikey_inline.h:457–475,1641–1655,2033–2046;
-//!    src/mikey.h:285–286; src/lcd_screen_inline.h:28–108,147–189;
-//!    src/lcd_screen.h:98–101; src/input_inline.h:28–138;
-//!    src/types.h:89–100; src/media_inline.h:298–352,382–536.
+//!    `src/suzy.cpp:280–283,314–455`; `src/suzy_inline.h:30–36,85–209,
+//!    212–796,888–1462,1464–2464,3090–3414`; `src/suzy_defines.h:23–93,
+//!    107–185`; `src/bit_ops.h:43–54`; `src/bus.h:51–56`;
+//!    `src/gearlynx_core_inline.h:31–55`; `src/mikey.cpp:825–897`;
+//!    `src/mikey_inline.h:457–475,1641–1655,2033–2046`;
+//!    `src/mikey.h:285–286`; `src/lcd_screen_inline.h:28–108,147–189`;
+//!    `src/lcd_screen.h:98–101`; `src/input_inline.h:28–138`;
+//!    `src/types.h:89–100`; `src/media_inline.h:298–352,382–536`.
 //!    Only the incremental sprite path is used here.
 //! 6. laoo, [Felix at f5a9cda3d056ac5484fc0a3600dae4d574c62dc9](https://github.com/laoo/Felix/tree/f5a9cda3d056ac5484fc0a3600dae4d574c62dc9).
 //!    libFelix/Core.cpp:223–228,282–360,775–781;
 //!    libFelix/SuzyProcess.hpp:216–469; libFelix/SuzyMath.cpp:13–175;
 //!    libFelix/Mikey.cpp:350–366,447–454. Coroutine requests and
 //!    CPU arbitration provide the independent timing comparison.
-//! 7. LLeny, [Holani at 7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338).
+//! 7. `LLeny`, [Holani at 7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338](https://github.com/LLeny/holani/tree/7871f5cc6a26cf458f1adaaf54c4ccbd3ab3e338).
 //!    src/suzy/registers.rs:131–181; src/suzy/math.rs:25–159;
 //!    src/suzy/renderer.rs:385–426,919–1237. Research-only comparison.
 //! 8. drhelius, [lynx-tests release 1.4.9, b583dc43d532d3c41563a6fa35420614fbcead89](https://github.com/drhelius/lynx-tests/tree/b583dc43d532d3c41563a6fa35420614fbcead89).
@@ -762,10 +762,10 @@
 //!    for the reported cases only.
 //! 9. drhelius, [Gearlynx DSLogic traces, same pin as reference 5](https://github.com/drhelius/Gearlynx/tree/29d44b8045c45575d1b587188a3d3d2b8dc56ea9/tests/logic-analyzer).
 //!    lynx2-mikey-page_mode.dsl, lynx2-mikey-laoo_slope60_test-60hz.dsl
-//!    and lynx2-mikey-refresh_rate-158_041_104.dsl, DSLogic header
+//!    and lynx2-mikey-refresh_rate-158_041_104.dsl, `DSLogic` header
 //!    and channels (100 MHz). See lynx-page-mode.md:17–79 and
 //!    lynx-video-timing.md:41–83 at the release pin in reference 8.
-//! 10. TopEmu at [1ee266cd](https://github.com/Tower-of-Power/topemu/tree/1ee266cdb4b768c8620c2de25b61ed8640642bed),
+//! 10. `TopEmu` at [1ee266cd](https://github.com/Tower-of-Power/topemu/tree/1ee266cdb4b768c8620c2de25b61ed8640642bed),
 //!     testroms/lynx/README.md and corpus/testroms/lynx.sha1. Also
 //!     [AtariLynx programming tutorial, 04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3](https://github.com/AtariLynx/programming-tutorial/tree/04b6c588370d8bd41a01a1f5379d7c8ea8e8b6e3/math),
 //!     math tutorial fixture.
@@ -776,7 +776,7 @@
 //! 12. Mednafen [1.32.1 official source release](https://mednafen.github.io/releases/files/mednafen-1.32.1.tar.xz),
 //!     src/lynx/susie.cpp:245–273,280–477. Legacy comparison.
 //! 13. MAME [043dda967f580d5d926124c2f866b9e5ce46f663](https://github.com/mamedev/mame/blob/043dda967f580d5d926124c2f866b9e5ce46f663/src/mame/atari/lynx_m.cpp),
-//!     src/mame/atari/lynx_m.cpp:615–713,1794–1802. Legacy comparison.
+//!     `src/mame/atari/lynx_m.cpp:615–713,1794–1802`. Legacy comparison.
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]

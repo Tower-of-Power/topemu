@@ -430,7 +430,7 @@ fn battery_program() -> Vec<u8> {
     store(&mut code, 0xfd8a, 0x10);
     // C46 x16 EWEN: start/opcode/address = 100110000.
     // WRITE cell 0: 101000000, followed by 16 data bits.
-    for (number, bits) in [(0b100_110000, 9), (0b101_000000_1010010100111100, 25)] {
+    for (number, bits) in [(0b100_110000, 9), (0b1_0100_0000_1010_0101_0011_1100, 25)] {
         store(&mut code, 0xfd87, 3);
         store(&mut code, 0xfd87, 2);
         // 128 clocks on RCART0 raise chip select.
@@ -824,9 +824,11 @@ fn lynx_scheduler_instantiation_budget_guard() {
     use top_core::{Exec, Inspect, Observer, Play, Silent};
 
     // Play uses Silent with OBSERVED == false and adds zero generic observer instantiations.
+    const _: () = {
+        assert!(!<Play as Exec>::OBSERVED);
+        assert!(!Silent::ENABLED);
+    };
     assert_eq!(TypeId::of::<<Play as Exec>::Obs>(), TypeId::of::<Silent>());
-    assert!(!<Play as Exec>::OBSERVED);
-    assert!(!Silent::ENABLED);
 
     // Every Lynx debugger run routes through the single concrete non-generic LynxSharedObserver.
     assert_eq!(
@@ -1426,6 +1428,7 @@ fn lynx_audio_program() -> Vec<u8> {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // Verifies mute, solo, scope, mid-frame stop, and canonical PCM parity together.
 fn lynx_audio_monitor_mute_solo_preserves_pcm_digest_and_state() {
     use top_host_api::{LynxAudioMix, WorkspaceCommand};
 

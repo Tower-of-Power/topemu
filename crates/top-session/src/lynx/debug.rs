@@ -68,7 +68,7 @@ impl LynxSession {
 
     fn allocate_rule_id(&mut self) -> Result<RuleId, DebugError> {
         let id = self.next_rule_id;
-        if id >= INTERNAL_TIMER0_RETIME_ID {
+        if id == INTERNAL_TIMER0_RETIME_ID {
             return Err(DebugError::QueueFull);
         }
         self.next_rule_id = id.checked_add(1).ok_or(DebugError::QueueFull)?;
@@ -335,7 +335,7 @@ impl LynxSession {
         self.system.lynx_audio_debug()
     }
 
-    /// Side-effect-free ComLynx UART snapshot (never pops `SERDAT`).
+    /// Side-effect-free `ComLynx` UART snapshot (never pops `SERDAT`).
     #[must_use]
     pub fn lynx_uart_debug(&self) -> UartDebugView {
         self.system.lynx_uart_debug()
@@ -2083,14 +2083,14 @@ mod mikey_tests {
         .unwrap()
     }
 
-    fn chunk<'a>(file: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    fn chunk(file: &[u8], tag: [u8; 4]) -> &[u8] {
         // Skip the 9-byte session prefix and the 22-byte TOPS envelope.
         let mut rest = &file[31..];
         loop {
             let frame = Get::get::<23>(&mut rest).unwrap();
             let version = u16::from_be_bytes(frame[9..11].try_into().unwrap());
             let len = u32::from_be_bytes(frame[19..23].try_into().unwrap()) as usize;
-            if &frame[..4] == tag {
+            if frame[..4] == tag {
                 assert_eq!(version, 1);
                 return &rest[..len];
             }
@@ -2112,7 +2112,7 @@ mod mikey_tests {
 
     #[allow(clippy::too_many_lines)] // Compare each exposed raw field against its persisted bytes.
     fn assert_chunks(file: &[u8], panel: &LynxMikeyView) {
-        let miky = chunk(file, b"MIKY");
+        let miky = chunk(file, *b"MIKY");
         let timers = scalar(miky, 1);
         assert_eq!(timers.len(), panel.timers.len() * TIMER_LEN);
         for (row, fields) in panel.timers.iter().zip(timers.chunks_exact(TIMER_LEN)) {
@@ -2129,7 +2129,7 @@ mod mikey_tests {
         assert_eq!(scalar(miky, 5), [panel.gpio.iodir]);
         assert_eq!(scalar(miky, 6), [panel.gpio.iodat]);
 
-        let lxlc = chunk(file, b"LXLC");
+        let lxlc = chunk(file, *b"LXLC");
         let lcd = panel.lcd;
         for (id, value) in [
             (1, lcd.dispctl),
@@ -2159,7 +2159,7 @@ mod mikey_tests {
             );
         }
 
-        let lxua = chunk(file, b"LXUA");
+        let lxua = chunk(file, *b"LXUA");
         let uart = panel.uart;
         for (id, value) in [
             (1, uart.control),

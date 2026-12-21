@@ -1249,38 +1249,38 @@ impl Suzy {
         let painting = e.painting();
         let merger = row.visible != 0 && row.visible % 8 == 0 && e.phase == Phase::Decode;
         let expanded = painting && row.hsiz > 0x100;
-        let overlap;
-        let overhead;
-        if expanded {
+        let (overlap, overhead) = if expanded {
             let window = e.expansion_window();
             if window == 0 && e.phase == Phase::Decode && !merger {
                 return;
             }
-            overlap = window.min(u32::from(granted));
-            overhead = if e.literal() && e.depth() == 4 && row.visible < 8 {
-                10_u32.saturating_sub(window)
-            } else {
-                0
-            };
+            (
+                window.min(u32::from(granted)),
+                if e.literal() && e.depth() == 4 && row.visible < 8 {
+                    10_u32.saturating_sub(window)
+                } else {
+                    0
+                },
+            )
         } else if painting {
             if !e.warm() && e.phase == Phase::Decode && !merger {
                 return;
             }
-            overlap = if e.warm() {
-                u32::from(granted) * 10 / 28
-            } else {
-                0
-            };
-            overhead =
+            (
+                if e.warm() {
+                    u32::from(granted) * 10 / 28
+                } else {
+                    0
+                },
                 if !e.warm() || (!row.lcd && e.literal() && e.depth() == 1 && row.hsiz == 0x100) {
                     10
                 } else {
                     0
-                };
+                },
+            )
         } else {
-            overlap = 0;
-            overhead = if e.warm() { 0 } else { 10 };
-        }
+            (0, if e.warm() { 0 } else { 10 })
+        };
         self.sprite.lcd_debt -= u64::from(granted);
         e.stolen = granted + u8::try_from(overhead).expect("DMA handshake overhead");
         if painting {
