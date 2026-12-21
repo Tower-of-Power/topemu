@@ -10,7 +10,7 @@
 //! Flash is an asynchronous byte-wide device. The host sees one 64 KiB bank
 //! at a time. Unlock sequences distinguish commands from data. The command
 //! parser, ID mode, erase arm and selected bank are volatile. A fresh array
-//! and an erased array contain FFh. \[1]\[2]
+//! and an erased array contain `FFh`. \[1]\[2]
 //!
 //! ## Register / port map
 //!
@@ -83,8 +83,8 @@
 //!    replacement semantics for the baseline. Its program, sector erase and
 //!    chip erase all commit immediately (zero extra cycles after the last
 //!    bus write, no busy status). Real software polls the target byte for
-//!    programmed data, a sector address for FFh after erase, or offset zero
-//!    for FFh after chip erase. Hardware data polling complements DQ7 while
+//!    programmed data, a sector address for `FFh` after erase, or offset zero
+//!    for `FFh` after chip erase. Hardware data polling complements DQ7 while
 //!    busy and can toggle DQ6 on successive reads. DQ5 indicates a timeout
 //!    on relevant chips. mGBA's approximation schedules 650 master cycles
 //!    for byte program and 30,000 for sector erase, returns complemented
@@ -116,8 +116,8 @@
 //!    there, giving 0Fh on the baseline and 00h on an AND-only model.
 //! 3. Seed bank 1 offsets 0FFFh, 1000h, 1FFFh, 2000h and bank 0 offset
 //!    1000h to 00h. Select bank 1 and issue unlock/80, then unlock and
-//!    0E001000:30. Read 00h, FFh, FFh, 00h in bank 1 and 00h in bank 0.
-//!    Issue unlock/80, unlock/10 and expect FFh at all five locations.
+//!    0E001000:30. Read 00h, `FFh`, `FFh`, 00h in bank 1 and 00h in bank 0.
+//!    Issue unlock/80, unlock/10 and expect `FFh` at all five locations.
 //! 4. From Idle, a lone 30h at a sector address leaves data intact.
 //!    U1:AA, U2:00, U2:55, U1:A0, then target:69 programs 69h on the
 //!    reference parser. Unlock/B0 has no effect on a 64 KiB array.
