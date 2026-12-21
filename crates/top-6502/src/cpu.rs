@@ -17,6 +17,8 @@ pub(crate) mod sealed {
         const OPCODES: [(Op, Mode); 256];
         const CMOS: bool = false;
         const NMI: bool = true;
+        const HOLD_CHANGES_UNSTABLE_STORE: bool = true;
+        const KEEP_STATUS_PUSH_NMI: bool = true;
     }
 }
 
@@ -25,8 +27,8 @@ pub(crate) mod sealed {
 /// The NMOS profiles use the §10 rules for line sampling and interrupt
 /// acceptance during a hold. The Lynx `65SC02` profiles (`M65sc02` and
 /// `M65sc02BitOps`) allow pre-grant holds on both reads and writes and select
-/// level `IRQ` at the completed opcode fetch. Sally (#447) will supply its own
-/// hold policy through this sealed trait without changing the board API.
+/// level `IRQ` at the completed opcode fetch. SALLY accepts holds on every
+/// cycle and applies the interrupt and unstable-store rules in §1.
 pub trait Profile: sealed::Sealed {
     /// Stable profile identity stored and checked in CPU snapshots.
     const ID: u8;
@@ -92,6 +94,26 @@ profile!(Rp2a03, 3, RICOH, 0xffff, false, true, false, false);
 profile!(Rp2a07, 4, RICOH, 0xffff, false, true, false, false);
 cmos_profile!(M65sc02, 5, CMOS_65SC02);
 cmos_profile!(M65sc02BitOps, 6, CMOS_65SC02_BITOPS);
+
+/// Atari 6502C SALLY, an NMOS 6502 with whole-cycle `/HALT` support.
+pub struct Sally;
+
+impl sealed::Sealed for Sally {
+    const OPCODES: [(Op, Mode); 256] = NMOS;
+    const HOLD_CHANGES_UNSTABLE_STORE: bool = false;
+    const KEEP_STATUS_PUSH_NMI: bool = false;
+}
+
+impl Profile for Sally {
+    const ID: u8 = 7;
+    const ADDRESS_MASK: u16 = 0xffff;
+    const DECIMAL: bool = true;
+    const INTERRUPTS: bool = true;
+    const SO: bool = false;
+    const SYNC: bool = true;
+    const HOLD_WRITES: bool = true;
+    const UNSTABLE_MAGIC: u8 = 0xee;
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Pod)]
 pub struct Registers {
@@ -447,6 +469,11 @@ impl Snapshot {
 ///    scheduled edges. Call [`Cpu::complete`] at the end edge, then return to
 ///    [`Cpu::proposal`] for the next access.
 ///
+/// For SALLY, deny any proposal when `/HALT` is low at the cycle boundary.
+/// Otherwise deny for RDY only when [`Proposal::would_read_now`] is true.
+/// During `/HALT` the board releases the CPU bus pins and generates no CPU
+/// strobe. Pass the line sample to `hold` on each denied cycle.
+///
 /// [`Cpu::reset`] may be called at any time. After reset acceptance, finish
 /// any occupied cycle and advance board time until the CPU can propose the
 /// reset fetch.
@@ -782,9 +809,14 @@ impl<P: Profile> Cpu<P> {
 
     pub(crate) fn on_hold(&mut self, lines: Lines) {
         self.state.held = true;
-        if self.state.phase == Phase::IndexDummy && self.instruction().0.unstable_store() {
+        if P::HOLD_CHANGES_UNSTABLE_STORE
+            && self.state.phase == Phase::IndexDummy
+            && self.instruction().0.unstable_store()
+        {
             self.state.indexed_dummy_held = true;
         }
+        // Latch NMI edges without advancing the poll pipeline. The next
+        // completed cycle sees the pending edge and samples the live IRQ.
         self.sample_lines(lines);
     }
 
@@ -1103,6 +1135,11 @@ impl<P: Profile> Cpu<P> {
                         PushStatus
                     }
                     PushStatus => {
+                        if !P::KEEP_STATUS_PUSH_NMI && s.vector == 0xfffe {
+                            // Cycle 4 left IRQ/BRK selected. An edge first
+                            // sampled on the status push is lost (U-1902).
+                            s.nmi_pending = false;
+                        }
                         if P::CMOS {
                             r.set(D, false);
                             r.set(I, true);
@@ -1263,7 +1300,9 @@ impl<P: Profile> Stateful for Cpu<P> {
             || matches!(s.branch_poll, Entry::Brk | Entry::Reset)
             || s.branch_poll != Entry::None
                 && (P::CMOS || !matches!(s.phase, Phase::BranchDummy | Phase::BranchFix))
-            || s.indexed_dummy_held && !matches!(s.phase, Phase::IndexDummy | Phase::Store)
+            || s.indexed_dummy_held
+                && (!P::HOLD_CHANGES_UNSTABLE_STORE
+                    || !matches!(s.phase, Phase::IndexDummy | Phase::Store))
             || s.receipt.is_some_and(|receipt| {
                 !receipt.timing.valid(receipt.grant)
                     || receipt.data.is_some() && receipt.timing.effect.is_none()
