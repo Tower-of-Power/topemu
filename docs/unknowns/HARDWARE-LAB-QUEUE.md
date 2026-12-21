@@ -353,6 +353,23 @@ All items below are **blocked** until real 3DO hardware (FZ-1 Green, FZ-10 Anvil
 - [U-1076 — Control Port `HC4066` audio passthrough truth table and attenuation](U-1076-tdo-pbus-audio-passthrough.md) (**blocked**; Control Port audio; impact low — send outgoing codes `00`..`11` to `FZ-JP1X` and GoldStar pads with distinct L/R tones and measure headphone jack routing across 1..8 chained pads)
 - [U-1077 — FMV cartridge absent-slot timeout, variant IDs, and DMA thresholds](U-1077-tdo-fmv-cartridge-survey.md) (**blocked**; post-demo #903; impact low — capture `CREADY-` / `ABT_CLIOT` timing on an empty slot, then record `FMVID`, `LFSRREG` ROM reads, and CL450/AV110 DMA bursts on `FZ-FV1`, `FZ-FV10`, and GoldStar DVM)
 
+## Atari Jaguar (`jaguar`)
+
+- **Blocked** — [U-2800, Board open bus and absent DRAM](U-2800-jag-open-bus-and-absent-dram.md). Read empty board apertures after driving known bus values.
+- **Blocked** — [U-2801, Physical console ROM mirrors](U-2801-jag-console-rom-mirrors.md). Compare ROM select and address strobes across K and M boards.
+- **Blocked** — [U-2802, Reset interlock and first coprocessor bus cycle](U-2802-jag-reset-lock-and-first-bus-cycle.md). Trace first coprocessor bus activity during ordinary retail startup.
+- **Blocked** — [U-2803, Retail startup timing and handoff state](U-2803-jag-retail-boot-handoff.md). Capture ordinary startup and first game fetch with the same retail cartridge.
+- **Blocked** — [U-2805, IPL1 and interrupt acknowledge timing](U-2805-jag-ipl1-iack-pending-sources.md). Capture IPL1, IACK and INT1/INT2 with two pending sources.
+- **Blocked** — [U-2810, Grant, release and interrupt ties](U-2810-jag-grant-release-and-interrupt-ties.md). Sweep requester and CPU interrupt timing around a grant boundary.
+- **Blocked** — [U-2811, Refresh threshold and OP STOP](U-2811-jag-refresh-threshold-and-op-stop.md). Trace RAS and CAS at the refresh threshold and at OP STOP.
+- **Blocked** — [U-2812, DRAM bank and row retention](U-2812-jag-dram-bank-row-retention.md). Trace per-bank RAS and CAS during row changes and intervening traffic.
+- **Blocked** — [U-2813, Split transfer and external handshake](U-2813-jag-split-transfer-handshake.md). Capture AS, DTACK, BGACK and memory strobes across split accesses.
+- **Blocked** — [U-2814, Host-port access sizes and ordering](U-2814-jag-host-port-access-sizes.md). Compare host-port readback and coprocessor RAM for distinct access widths.
+- **Blocked** — [U-2815, Unpopulated DRAM reads and acknowledgements](U-2815-jag-unpopulated-dram-reads.md). Probe the unpopulated DRAM aperture from each bus master.
+- **Blocked** — [U-2816, External master daisy-chain timing](U-2816-jag-external-master-daisy-chain.md). Trace the external request and grant pins with a synthetic requester.
+- **Blocked** — [U-2817, OP preemption and short Jerry grants](U-2817-jag-op-preemption-and-jerry-grant-errata.md). Check OP preemption and closely spaced Jerry grants on named revisions.
+- **Blocked** — [U-2818, NTSC and PAL bus timing calibration](U-2818-jag-timing-fit-across-boards.md). Repeat the same access probes on PAL and another NTSC revision.
+
 ## Atari Jaguar Tom
 
 - **Blocked** — U-2835. Trigger OP passes while forcing page transitions and RELEASE changes. Correlate DRAM strobes, line-buffer writes, GPU IRQ3 and delayed OBF with the next HDB edge.
