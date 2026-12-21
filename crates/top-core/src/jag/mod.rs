@@ -57,8 +57,8 @@
 //! 1. **Address and width decode.** Both external views use the low 24 address
 //!    bits. The 68000 has a 16-bit big-endian bus and a longword uses two word
 //!    transfers in address order. RISC local accesses are distinct from
-//!    external accesses. MEMCON1 ROMWIDTH and MEMCON2 DWIDTHn select 8, 16, 32
-//!    or 64 bits for encodings 0, 1, 2 and 3. COLSn encodes 256, 512, 1024 or
+//!    external accesses. MEMCON1 ROMWIDTH and MEMCON2 `DWIDTHn` select 8, 16, 32
+//!    or 64 bits for encodings 0, 1, 2 and 3. `COLSn` encodes 256, 512, 1024 or
 //!    2048 DRAM columns. These are bus configuration fields. The installed
 //!    device still determines which addresses drive data. With ROMHI set,
 //!    Tom's nominal DRAM0/DRAM1 selects start at `$000000`/`$400000` and
@@ -140,7 +140,7 @@
 //!    authentication result are separate. Single-source (Virtual Jaguar)
 //!    for the reference handoff and early stop, single-source (Jaguar FAQ)
 //!    for the red-screen report, project policy for real firmware execution.
-//!   \[5\] \[7\] \[9\]
+//!    \[5\] \[7\] \[9\]
 //!
 //!    - **Series K.** The original retail image installs a RAM workspace
 //!      and a small 68000 continuation without building a complete software
@@ -205,6 +205,9 @@
 //! - U-2805 — IPL1 timing across IACK and multiple pending sources. Blocked
 //!   on hardware. Capture IPL1, FC lines and INT1/INT2 writes with two
 //!   independent pending sources.
+//! - U-2806 — Board-visible GPU bootstrap completion. The epoch-1 board
+//!   gates host access and models the fixed start address. Ordinary firmware
+//!   execution needs a verified completion input.
 //!
 //! ## References
 //!
@@ -212,7 +215,7 @@
 //! hosted by Hill Software. Pp. 7–11 (bus and memory), 16–17 (INT1/INT2),
 //! 59–62 (GPU control), 83–92 (Jerry), 113–125 (pins) and 133 (reset lock).
 //!
-//! \[2\] Atari, [Jaguar Technical Reference V10.0][v10], SgM Electrosoft
+//! \[2\] Atari, [Jaguar Technical Reference V10.0][v10], `SgM` Electrosoft
 //! transcription hosted by Device.Report, pp. 6–8 (video and system clocks).
 //!
 //! \[3\] Atari, Jaguar CD-ROM developer manual (1995), via the Atari Jaguar
@@ -254,3 +257,24 @@
 
 pub mod bus;
 pub mod ports;
+
+mod blitter;
+mod board;
+mod cart;
+mod cdunit;
+mod device;
+mod firmware;
+mod gpu;
+mod jerry;
+mod machine;
+mod op;
+mod state;
+mod tom;
+
+pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
+pub use machine::{Jag, JagBootError, JagMachine};
+pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
+pub use top_time::{JagStandard, JagTimebase};
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: MPL-2.0
+//! ADR-0035 state paths, immutable identity and atomic restore.
+
+use sha2::{Digest, Sha256};
+use top_m68000::M68000;
+use top_state::{
+    Form, MemId, Pod, Put, Scratch, StateError, Stateful,
+    file::{
+        self, CpuFile, Directory, Error, FileMachine, Identity, IdentityField, LoadReport,
+        MediaPolicy, Medium, PowerOn, Schema, Visitor,
+    },
+};
+use top_time::{Ratio, Time};
+
+use super::{
+    Jag, JagMachine, JagStandard, JagTimebase, Profile,
+    board::BoardState,
+    bus::BusState,
+    firmware::{Firmware, Image},
+    gpu,
+    machine::{EPOCH, POLICY, cpu_config},
+    ports::Ports,
+    tom::Tom,
+};
+use crate::System;
+
+const BOARD: ([u8; 4], [u8; 4]) = (*b"JAGB", [0; 4]);
+const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
+const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
+
+/// Reserved Jaguar scalar chunk tags and their zero-padded numeric paths.
+/// The expansion adapters activate their chunks only on the CD profile.
+pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
+    BOARD,
+    BUS,
+    CPU,
+    super::tom::CHUNK,
+    gpu::CHUNK,
+    super::op::CHUNK,
+    super::blitter::CHUNK,
+    super::jerry::CHUNK,
+    super::jerry::DSP_CHUNK,
+    super::ports::CHUNK,
+    super::cart::CHUNK,
+    super::cdunit::CHUNK,
+    super::cdunit::DRIVE_CHUNK,
+    super::cdunit::NVM_CHUNK,
+];
+
+/// Canonical audio continuation reservation.
+pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
+
+pub struct Parameters {
+    pub(super) profile: Profile,
+    pub(super) grid: JagTimebase,
+    seed: u64,
+    geometry: [u8; 32],
+    media: [Medium; 4],
+}
+
+impl Parameters {
+    pub(super) fn new(firmware: &Firmware, cart: Option<&Image>, seed: u64, tables: u64) -> Self {
+        let grid = JagTimebase::new(firmware.profile.region, Ratio::IDENTITY)
+            .expect("stock Jaguar timebase");
+        let medium = |image: Option<&Image>| {
+            image.map_or(
+                Medium {
+                    hash: [0; 32],
+                    len: 0,
+                },
+                |i| Medium {
+                    hash: i.medium.hash,
+                    len: i.medium.len,
+                },
+            )
+        };
+        let media = [
+            medium(Some(&firmware.console)),
+            medium(Some(&firmware.wave)),
+            medium(firmware.expansion.as_ref()),
+            medium(cart),
+        ];
+        let mut geometry = [0; 32];
+        geometry[0] = firmware.profile.board as u8;
+        geometry[1] = u8::from(firmware.profile.region == JagStandard::Pal);
+        geometry[2] = firmware.console_class as u8;
+        geometry[3] = firmware
+            .expansion
+            .as_ref()
+            .map_or(0, |_| firmware.expansion_class as u8 + 1);
+        geometry[4] = if firmware.expansion.is_some() { 2 } else { 0 }; // Butch revision
+        geometry[8..16].copy_from_slice(&grid.ticks_per_second().to_be_bytes());
+        geometry[16..24].copy_from_slice(&grid.system_period().get().to_be_bytes());
+        geometry[24..32].copy_from_slice(&tables.to_be_bytes());
+        Self {
+            profile: firmware.profile,
+            grid,
+            seed,
+            geometry,
+            media,
+        }
+    }
+
+    pub(super) fn fingerprint(&self) -> [u8; 16] {
+        let mut hash = Sha256::new();
+        hash.update(POLICY);
+        hash.update(self.seed.to_be_bytes());
+        hash.update(self.geometry);
+        for medium in &self.media {
+            hash.update(medium.hash);
+            hash.update(medium.len.to_be_bytes());
+        }
+        let mut fingerprint = [0; 16];
+        fingerprint.copy_from_slice(&hash.finalize()[..16]);
+        fingerprint
+    }
+
+    fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        f(&Identity {
+            major: 0,
+            release: EPOCH,
+            power: PowerOn {
+                seed: self.seed,
+                profile: file::FillProfile::Zeros,
+            },
+            fields: &[
+                IdentityField {
+                    name: "composition",
+                    bytes: POLICY,
+                },
+                IdentityField {
+                    name: "board, firmware and grid",
+                    bytes: &self.geometry,
+                },
+            ],
+            manifest: &self.media,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+pub struct JagScalars {
+    #[id(1)]
+    board: BoardState,
+    #[id(2)]
+    bus: BusState,
+    #[id(3)]
+    cpu: top_m68000::Scalars,
+    #[id(4)]
+    tom: Tom,
+    #[id(5)]
+    gpu: top_jrisc::Continuation,
+    #[id(6)]
+    ports: Ports,
+}
+
+impl JagMachine {
+    pub(super) fn scalars(&self) -> JagScalars {
+        let mut cpu = M68000::scalar_seed(crate::md::initial_main(), 0);
+        self.cpu.save_scalars(&mut cpu);
+        JagScalars {
+            cpu,
+            board: self.board.state,
+            bus: self.bus.state,
+            tom: self.board.tom,
+            gpu: self.board.gpu.state().continuation(),
+            ports: self.board.ports,
+        }
+    }
+}
+
+fn describe<T: Pod>(w: &mut impl Put, (tag, path): ([u8; 4], [u8; 4])) {
+    w.put(&path);
+    w.put(&tag);
+    1u16.put(w);
+    T::describe(w);
+}
+
+impl Stateful for JagMachine {
+    type Scalars = JagScalars;
+    type Config = Parameters;
+    const CHUNK: [u8; 4] = BOARD.0;
+    const VERSION: u16 = 1;
+
+    fn config(&self) -> &Parameters {
+        &self.params
+    }
+
+    fn save_scalars(&self, out: &mut JagScalars) {
+        *out = self.scalars();
+    }
+
+    fn load_scalars(&mut self, s: &JagScalars) {
+        self.board.state = s.board;
+        self.bus.state = s.bus;
+        self.cpu.load_scalars(&s.cpu);
+        self.board.tom = s.tom;
+        self.board.ports = s.ports;
+        self.board.gpu_host_busy = false;
+        let mut sram = [0; 2048];
+        for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
+            *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
+        }
+        self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
+            .expect("validated GPU continuation");
+    }
+
+    fn describe_instances<W: Put>(w: &mut W) {
+        describe::<BoardState>(w, BOARD);
+        describe::<BusState>(w, BUS);
+        describe::<top_m68000::Scalars>(w, CPU);
+        describe::<Tom>(w, super::tom::CHUNK);
+        describe::<top_jrisc::Continuation>(w, gpu::CHUNK);
+        describe::<Ports>(w, super::ports::CHUNK);
+    }
+
+    fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
+        macro_rules! hash {
+            ($id:expr, $value:expr) => {{
+                let (tag, path) = $id;
+                f(path, tag, top_state::scalar_hash(path, tag, &$value));
+            }};
+        }
+        hash!(BOARD, s.board);
+        hash!(BUS, s.bus);
+        hash!(CPU, s.cpu);
+        hash!(super::tom::CHUNK, s.tom);
+        hash!(gpu::CHUNK, s.gpu);
+        hash!(super::ports::CHUNK, s.ports);
+    }
+
+    fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
+        M68000::validate(&s.cpu, &cpu_config(config.grid))?;
+        s.gpu.validate()?;
+        if s.gpu.variant() != top_jrisc::Variant::Gpu
+            || !s.tom.valid()
+            || !matches!(s.board.ipl.level, 0 | 2)
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
+    fn validate_cut(s: &JagScalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
+        Self::validate(s, config)?;
+        let period = config.grid.system_period().get();
+        let next = cut.edge.div_ceil(period).saturating_mul(period);
+        if !config.grid.is_live(cut)
+            || s.board.next_system != next
+            || s.board
+                .reset
+                .is_some_and(|at| !(cut.edge..u64::MAX).contains(&at))
+            || s.board.ipl.since > cut.edge
+            || s.gpu.now() > cut.edge.div_ceil(period)
+            || !s.bus.valid_at(cut)
+            || !s.bus.matches_gpu(s.gpu.pending())
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        s.bus.validate_cpu(&s.cpu, cpu_config(config.grid))?;
+        Ok(())
+    }
+
+    top_state::ordered_blocks!(
+        board.dram => MemId { path: BOARD.1, key: 16 },
+        board.gpu_ram => MemId { path: gpu::CHUNK.1, key: 1 },
+    );
+}
+
+fn visit<T: Pod>(
+    v: &mut impl Visitor,
+    (tag, path): ([u8; 4], [u8; 4]),
+    value: &mut T,
+) -> Result<(), Error> {
+    v.instance(
+        path,
+        &Schema {
+            tag,
+            version: 1,
+            previous: None,
+        },
+        value,
+    )
+}
+
+impl FileMachine for JagMachine {
+    fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
+        visit(v, BOARD, &mut s.board)?;
+        visit(v, BUS, &mut s.bus)?;
+        s.cpu.visit_cpu(
+            CPU.1,
+            &Schema {
+                tag: CPU.0,
+                version: 1,
+                previous: None,
+            },
+            v,
+        )?;
+        visit(v, super::tom::CHUNK, &mut s.tom)?;
+        visit(v, gpu::CHUNK, &mut s.gpu)?;
+        visit(v, super::ports::CHUNK, &mut s.ports)
+    }
+}
+
+pub struct JagFileTools {
+    scratch: Scratch<JagMachine>,
+    directory: Directory,
+    pub bound: usize,
+}
+
+impl System<Jag> {
+    #[must_use]
+    pub fn jag_state_identity(&self) -> ([u8; 16], u32, u64) {
+        (
+            self.machine.identity_fingerprint(),
+            self.machine.behaviour_epoch(),
+            self.machine.schema_digest(),
+        )
+    }
+
+    #[must_use]
+    pub const fn jag_positional_len(&self) -> usize {
+        top_state::size_bound(&self.machine)
+    }
+
+    /// # Errors
+    /// The cut is provisional or the output is too short.
+    pub fn jag_encode(
+        &self,
+        out: &mut [u8],
+        scratch: &mut Scratch<JagMachine>,
+    ) -> Result<(), StateError> {
+        top_state::encode(&self.machine, Form::Positional, out, scratch)
+    }
+
+    /// # Errors
+    /// The input is malformed, incompatible, or has invalid continuations.
+    pub fn jag_decode(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<JagMachine>,
+    ) -> Result<(), StateError> {
+        top_state::decode(&mut self.machine, Form::Positional, bytes, scratch)?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(())
+    }
+
+    /// # Errors
+    /// The state schema or output bounds cannot be represented.
+    pub fn jag_file_tools(&self) -> Result<JagFileTools, Error> {
+        let mut scratch = self.state_scratch();
+        let (bound, count) = self
+            .machine
+            .sys
+            .params
+            .with_identity(|id| file::buffer_requirements(&self.machine, id, &mut scratch))?;
+        Ok(JagFileTools {
+            bound,
+            scratch,
+            directory: Directory::try_new(count)?,
+        })
+    }
+
+    /// # Errors
+    /// The schema, cut, or output buffer is invalid.
+    pub fn jag_save_file(&self, out: &mut [u8], tools: &mut JagFileTools) -> Result<usize, Error> {
+        self.machine
+            .sys
+            .params
+            .with_identity(|id| file::encode(&self.machine, id, out, &mut tools.scratch))
+    }
+
+    /// # Errors
+    /// The file is malformed, incompatible, or has invalid continuations.
+    pub fn jag_load_file(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut JagFileTools,
+    ) -> Result<LoadReport, Error> {
+        let src = &self.machine.sys.params;
+        let params = Parameters {
+            profile: src.profile,
+            grid: src.grid,
+            seed: src.seed,
+            geometry: src.geometry,
+            media: src.media.each_ref().map(|m| Medium {
+                hash: m.hash,
+                len: m.len,
+            }),
+        };
+        let report = params.with_identity(|id| {
+            file::decode(
+                &mut self.machine,
+                id,
+                bytes,
+                &mut tools.scratch,
+                &mut tools.directory,
+                MediaPolicy::Require,
+            )
+        })?;
+        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        Ok(report)
+    }
+}

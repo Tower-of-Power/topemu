@@ -31,3 +31,5 @@
 41524d37 1 3d4a784c380db2c9
 # HuC6280 standalone CPU and bus continuation
 36323830 1 42bdd9d423999c11
+# Jaguar RISC scalar continuation (GPU and DSP share the layout).
+4a524953 1 3fb5758432a60a16

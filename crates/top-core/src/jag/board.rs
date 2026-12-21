@@ -1,0 +1,389 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Fitted board selects and peripheral effects. ASIC addresses passed to
+//! devices are canonical even under the reset overlay or ROMHI=0.
+
+use top_bus::{CycleKind, CycleStatus, Received};
+use top_jrisc::{Cpu, Variant};
+use top_state::{MemBlock, MemClass, MemId, Pod};
+use top_time::JagStandard;
+
+use super::{
+    blitter::Blitter,
+    bus::{Arbiter, Beat, Target},
+    cart::Cart,
+    cdunit::CdUnit,
+    device::{Device, Signals},
+    firmware::{Firmware, Image},
+    gpu,
+    jerry::Jerry,
+    machine::{CPU, GPU},
+    op::ObjectProcessor,
+    ports::Ports,
+    tom::Tom,
+};
+
+pub(super) const DRAM_LEN: usize = 0x20_0000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub(super) struct BoardState {
+    #[id(1)]
+    pub overlay_done: bool,
+    #[id(2)]
+    pub unlocked: bool,
+    #[id(3)]
+    pub next_system: u64,
+    #[id(4)]
+    pub reset: Option<u64>,
+    #[id(5)]
+    pub ipl: Received,
+    #[id(6)]
+    pub dint: bool,
+}
+
+pub(super) struct Board {
+    pub state: BoardState,
+    pub dram: MemBlock,
+    pub gpu_ram: MemBlock,
+    pub console: Image,
+    pub wave: Image,
+    pub cart: Cart,
+    pub cd: Option<CdUnit>,
+    pub gpu: Cpu,
+    pub tom: Tom,
+    pub op: ObjectProcessor,
+    pub blitter: Blitter,
+    pub jerry: Jerry,
+    pub ports: Ports,
+    region: JagStandard,
+    int1: Option<(u16, u16)>,
+    int2: bool,
+    iack: bool,
+    pub gpu_host_busy: bool,
+}
+
+impl Board {
+    pub fn new(firmware: Firmware, cart: Option<Image>) -> Self {
+        Self {
+            state: BoardState::default(),
+            dram: MemBlock::new(
+                MemId {
+                    path: [0; 4],
+                    key: 16,
+                },
+                MemClass::Volatile,
+                DRAM_LEN,
+            ),
+            gpu_ram: MemBlock::new(
+                MemId {
+                    path: gpu::CHUNK.1,
+                    key: 1,
+                },
+                MemClass::Volatile,
+                0x1000,
+            ),
+            console: firmware.console,
+            wave: firmware.wave,
+            cart: Cart { image: cart },
+            cd: firmware.expansion.map(|rom| CdUnit { rom }),
+            gpu: Cpu::new(Variant::Gpu),
+            tom: Tom::default(),
+            op: ObjectProcessor,
+            blitter: Blitter,
+            jerry: Jerry,
+            ports: Ports::default(),
+            region: firmware.profile.region,
+            int1: None,
+            int2: false,
+            iack: false,
+            gpu_host_busy: false,
+        }
+    }
+
+    pub fn reset(&mut self, next_system: u64) {
+        self.state = BoardState {
+            next_system,
+            ..BoardState::default()
+        };
+        self.gpu = Cpu::new(Variant::Gpu);
+        self.gpu_ram.write(0, &[0; 0x1000]);
+        self.tom = Tom::default();
+        self.ports = Ports::default();
+    }
+
+    /// The bootstrap-complete transition is qualified by the GPU-side
+    /// startup mechanism. This cut has no retail completion decoder
+    /// (U-2806). Exercise the transition with an authored board fixture.
+    #[cfg(test)]
+    pub fn bootstrap_complete(&mut self) -> bool {
+        if self.state.unlocked || !self.gpu.running() {
+            return false;
+        }
+        self.state.unlocked = true;
+        true
+    }
+
+    fn rom0_base(&self, addr: u32, memcon1: u16) -> u32 {
+        if !self.state.overlay_done {
+            addr & 0xe0_0000
+        } else if memcon1 & 1 != 0 {
+            0xe0_0000
+        } else {
+            0
+        }
+    }
+
+    fn rom1_base(memcon1: u16) -> u32 {
+        if memcon1 & 1 != 0 {
+            0x80_0000
+        } else {
+            0x20_0000
+        }
+    }
+
+    pub fn decode(&self, addr: u32, owner: u8, kind: CycleKind, fc: u8, memcon1: u16) -> Target {
+        if kind == CycleKind::Pin {
+            return Target::Pin;
+        }
+        if kind == CycleKind::Iack || fc == 7 {
+            return if kind == CycleKind::Iack && fc == 7 && (addr >> 1) & 7 == 2 {
+                Target::Iack
+            } else {
+                Target::Fault
+            };
+        }
+        let offset = addr.wrapping_sub(self.rom0_base(addr, memcon1));
+        if offset < 0x20_0000 {
+            return match offset {
+                0x10_0000..=0x11_ffff => Target::Asic,
+                0..=0x3_ffff => Target::Console,
+                0x1f_0000..=0x1f_ffff if owner == GPU && !self.state.unlocked => Target::Console,
+                _ => Target::Hole,
+            };
+        }
+        let rom1 = addr.wrapping_sub(Self::rom1_base(memcon1));
+        if rom1 < 0x60_0000 {
+            return match rom1 {
+                0..=0x3_ffff if self.cd.is_some() => Target::Expansion,
+                0x5f_ff00..=0x5f_ffff if self.cd.is_some() => Target::Butch,
+                _ => Target::Cart,
+            };
+        }
+        let high = memcon1 & 1 != 0;
+        let bank0 = if high {
+            addr < 0x40_0000
+        } else {
+            addr >= 0xc0_0000
+        };
+        let offset = addr & 0x3f_ffff;
+        if owner == CPU || kind.is_write() {
+            if bank0 && (offset as usize) < DRAM_LEN {
+                Target::Dram0
+            } else {
+                Target::Hole
+            }
+        } else if bank0 {
+            Target::Dram0
+        } else {
+            Target::Dram1
+        }
+    }
+
+    pub fn asic_width(addr: u32, kind: CycleKind) -> u8 {
+        let canon = 0xe0_0000 | addr & 0x1f_ffff;
+        if kind.is_write()
+            && matches!(canon, 0xf0_8800..=0xf0_9d9f | 0xf0_a100..=0xf0_a11f | 0xf0_b000..=0xf0_bfff)
+        {
+            4
+        } else {
+            2
+        }
+    }
+
+    pub fn effect(
+        &mut self,
+        mut beat: Beat,
+        owner: u8,
+        kind: CycleKind,
+        at: u64,
+        arbiter: &mut Arbiter,
+    ) -> (u64, CycleStatus) {
+        let write = kind.is_write();
+        let data = match beat.target {
+            Target::Fault => return (0, CycleStatus::BusError),
+            Target::Iack => {
+                self.iack = true;
+                0x40
+            }
+            Target::Dram0 | Target::Dram1 => {
+                let index = beat.addr as usize & (DRAM_LEN - 1);
+                let len = usize::from(beat.len);
+                if write {
+                    if beat.byte_enable.leading_ones() as usize >= len {
+                        let written = self.dram.write(index, &beat.data[..len]);
+                        debug_assert!(written);
+                    } else {
+                        for i in 0..len {
+                            if beat.byte_enable & (0x80 >> i) != 0 {
+                                let written = self.dram.write(index + i, &beat.data[i..=i]);
+                                debug_assert!(written);
+                            }
+                        }
+                    }
+                    0
+                } else {
+                    pack(&self.dram.bytes()[index..index + len])
+                }
+            }
+            Target::Console if !write => {
+                let offset = beat.addr & 0x1f_ffff;
+                // Provisional console padding and GPU bootstrap socket alias.
+                let base = if offset >= 0x1f_0000 {
+                    beat.addr & 0xe0_0000 | 0x1e_0000
+                } else {
+                    beat.addr & 0xe0_0000
+                };
+                read_image(Some(&self.console), beat, base)
+            }
+            Target::Cart if !write => self.cart.read(beat, Self::rom1_base(arbiter.state.memcon1)),
+            Target::Expansion if !write => self.cd.as_ref().map_or_else(
+                || undriven(beat.len),
+                |cd| cd.read_rom(beat, Self::rom1_base(arbiter.state.memcon1)),
+            ),
+            Target::Butch => self
+                .cd
+                .as_mut()
+                .and_then(|cd| cd.mmio(beat, write, at))
+                .unwrap_or_else(|| undriven(beat.len)),
+            Target::Asic => {
+                beat.addr = 0xe0_0000 | beat.addr & 0x1f_ffff;
+                self.asic(beat, write, at, arbiter)
+                    .unwrap_or_else(|| undriven(beat.len))
+            }
+            Target::Hole => return (undriven(beat.len), CycleStatus::OpenBus),
+            _ => 0,
+        };
+        if owner != GPU && beat.target == Target::Asic && gpu::selected(beat.addr) {
+            self.gpu_host_busy = self.state.unlocked;
+        }
+        (data, CycleStatus::Ok)
+    }
+
+    fn asic(&mut self, beat: Beat, write: bool, at: u64, arbiter: &mut Arbiter) -> Option<u64> {
+        match beat.addr {
+            0xf0_0000..=0xf0_0003 => {
+                let first = beat.addr < 0xf0_0002;
+                let old = if first {
+                    arbiter.state.memcon1
+                } else {
+                    arbiter.state.memcon2
+                };
+                if !write {
+                    return Some(beat.select_word(old));
+                }
+                let (data, mask) = beat.word();
+                let next = old & !mask | data;
+                if first {
+                    arbiter.state.memcon1 = next;
+                    self.state.overlay_done = true;
+                } else {
+                    arbiter.refresh_config(next, at);
+                }
+                None
+            }
+            0xf0_00e0..=0xf0_00e1 => {
+                if write {
+                    self.int1 = Some(beat.word());
+                }
+                Some(beat.select_word(self.tom.status()))
+            }
+            0xf0_00e2..=0xf0_00e3 => {
+                self.int2 |= write;
+                None
+            }
+            a if gpu::selected(a) => {
+                let result = gpu::host(&mut self.gpu, !self.state.unlocked, beat, write);
+                if write && self.state.unlocked {
+                    self.sync_gpu_word(a & !0x8000);
+                }
+                result
+            }
+            0xf0_0010..=0xf0_0017 | 0xf0_0020..=0xf0_0023 | 0xf0_0026..=0xf0_0027 => {
+                self.op.mmio(beat, write, at)
+            }
+            0xf0_2200..=0xf0_229f => self.blitter.mmio(beat, write, at),
+            0xf0_0004..=0xf0_0059 | 0xf0_0400..=0xf0_1d9f | 0xf0_8800..=0xf0_9d9f => {
+                self.tom.mmio(beat, write, at)
+            }
+            0xf1_4000..=0xf1_4003 => {
+                self.ports
+                    .access(beat, write, self.region, self.cart.data_out())
+            }
+            0xf1_4800..=0xf1_6fff => self.cart.mmio(beat, write, at),
+            0xf1_d000..=0xf1_dfff if !write => Some(read_image(Some(&self.wave), beat, 0xf1_d000)),
+            0xf1_0000..=0xf1_ffff => self.jerry.mmio(beat, write, at),
+            _ => None,
+        }
+    }
+
+    pub fn sync_gpu_word(&mut self, addr: u32) {
+        if (0xf0_3000..=0xf0_3fff).contains(&addr) {
+            if let Some(word) = self.gpu.read_local(addr) {
+                let written = self
+                    .gpu_ram
+                    .write((addr as usize & 0x0fff) & !3, &word.to_be_bytes());
+                debug_assert!(written);
+            }
+        }
+    }
+
+    pub fn settle(&mut self, at: u64, signals: &mut Signals, bus: &mut Arbiter) {
+        let dint = self.jerry.settle(signals.jerry);
+        if dint && !self.state.dint {
+            signals.tom |= 1 << 4;
+            signals.gpu |= 1 << 1;
+        }
+        self.state.dint = dint;
+        for line in 0..5 {
+            if signals.gpu & (1 << line) != 0 {
+                self.gpu.assert_irq(line);
+            }
+        }
+        let raise = self.tom.settle(signals.tom, self.int1.take());
+        let ack = core::mem::take(&mut self.iack);
+        let level = if ack {
+            0
+        } else if raise {
+            2
+        } else {
+            self.state.ipl.level
+        };
+        if self.state.ipl.level != level {
+            self.state.ipl = Received {
+                level,
+                since: at,
+                edge_id: self.state.ipl.edge_id.wrapping_add(1),
+            };
+        }
+        bus.state.boost = !core::mem::take(&mut self.int2) && (raise || bus.state.boost);
+    }
+}
+
+fn undriven(len: u8) -> u64 {
+    u64::MAX >> (8 * (8 - u32::from(len)))
+}
+
+fn pack(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .fold(0, |value, &byte| (value << 8) | u64::from(byte))
+}
+
+pub(super) fn read_image(image: Option<&Image>, beat: Beat, base: u32) -> u64 {
+    let Some(image) = image else {
+        return undriven(beat.len);
+    };
+    let offset = beat.addr.wrapping_sub(base) as usize;
+    (0..usize::from(beat.len)).fold(0, |value, i| {
+        (value << 8) | u64::from(image.bytes.get(offset + i).copied().unwrap_or(0xff))
+    })
+}

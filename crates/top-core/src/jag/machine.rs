@@ -1,0 +1,366 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Jaguar grid scheduler. Each deadline runs the ADR-0035 phases once.
+
+use core::num::NonZeroU64;
+
+use top_bus::{
+    Limit, Master,
+    arbitration::{Deadline, DmaChannel},
+};
+use top_m68000::{Config, Inputs, M68000};
+use top_state::{MachineIdentity, StateError, Synced};
+use top_time::{ClockDef, DomainId, Ratio, Time};
+
+use super::{
+    JagTimebase, Profile,
+    board::Board,
+    bus::{Arbiter, Port, RiscPort, deadline},
+    device::{Device, Signals},
+    firmware::{Firmware, Image},
+    state::{JagScalars, Parameters},
+};
+use crate::{
+    System,
+    exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
+};
+
+pub(super) const POLICY: &[u8] = b"jag/epoch-1/tie-1";
+pub(super) const EPOCH: u32 = 1;
+
+crate::exec::register_masters!(Slot {
+    Cpu,
+    Gpu,
+    Dsp,
+    Op,
+    Blitter,
+    Refresh
+});
+pub(super) const CPU: u8 = Slot::Cpu as u8;
+pub(super) const GPU: u8 = Slot::Gpu as u8;
+pub(super) const DSP: u8 = Slot::Dsp as u8;
+pub(super) const OP: u8 = Slot::Op as u8;
+pub(super) const BLITTER: u8 = Slot::Blitter as u8;
+pub(super) const REFRESH: u8 = Slot::Refresh as u8;
+
+#[derive(Clone, Copy)]
+enum Dma {
+    Refresh,
+    Dsp,
+    Gpu,
+    Blitter,
+    Op,
+}
+
+const CHANNELS: [DmaChannel<Dma>; 5] = [
+    DmaChannel {
+        key: Dma::Refresh,
+        master: REFRESH,
+    },
+    DmaChannel {
+        key: Dma::Dsp,
+        master: super::jerry::Jerry::MASTER,
+    },
+    DmaChannel {
+        key: Dma::Gpu,
+        master: GPU,
+    },
+    DmaChannel {
+        key: Dma::Blitter,
+        master: super::blitter::Blitter::MASTER,
+    },
+    DmaChannel {
+        key: Dma::Op,
+        master: super::op::ObjectProcessor::MASTER,
+    },
+];
+
+fn describe(seed: u64) -> u64 {
+    top_state::xxh64(
+        top_state::xxh64(seed, POLICY),
+        &CHANNELS.map(|channel| channel.master),
+    )
+}
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<{ Slot::COUNT }, { Resource::Global as usize + 1 }>(describe);
+
+pub struct Jag;
+
+pub struct JagMachine {
+    pub(super) params: Parameters,
+    pub(super) board: Board,
+    pub(super) bus: Arbiter,
+    pub(super) cpu: M68000,
+}
+
+#[derive(Debug)]
+pub enum JagBootError {
+    CartridgeLength(usize),
+    State(StateError),
+}
+
+impl core::fmt::Display for JagBootError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
+            Self::State(err) => write!(f, "Jaguar state allocation: {err:?}"),
+        }
+    }
+}
+
+impl core::error::Error for JagBootError {}
+
+pub(super) fn cpu_config(grid: JagTimebase) -> Config {
+    Config {
+        master: CPU,
+        clock: ClockDef {
+            domain: DomainId::Jag,
+            period: NonZeroU64::new(grid.m68000_period()).unwrap_or(NonZeroU64::MIN),
+            phase: 0,
+            cost: Ratio::IDENTITY,
+        },
+    }
+}
+
+impl JagMachine {
+    fn next(&self, from: u64, target: u64) -> Option<u64> {
+        let board = &self.board;
+        let mut d = Deadline::new(target);
+        d.include(Some(board.state.next_system));
+        d.include(board.state.reset);
+        d.include(self.bus.effect_deadline());
+        d.include(self.bus.refresh_deadline());
+        d.include(board.tom.deadline());
+        d.include(board.op.deadline());
+        d.include(board.blitter.deadline());
+        d.include(board.jerry.deadline());
+        d.include(board.ports.deadline());
+        d.include(board.cart.deadline());
+        d.include(board.cd.as_ref().and_then(Device::deadline));
+        d.next_at(from)
+    }
+
+    fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
+        self.board.jerry.close_audio(at);
+        if self.board.state.reset == Some(at) {
+            let period = self.params.grid.m68000_period();
+            let next_cpu = at.div_ceil(period).saturating_mul(period);
+            self.board.reset(self.board.state.next_system);
+            self.bus = Arbiter::new(self.bus.period);
+            self.cpu = M68000::power_on(
+                cpu_config(self.params.grid),
+                crate::md::initial_main(),
+                next_cpu,
+            );
+        }
+        let board = &mut self.board;
+        let inputs = Inputs {
+            ipl: board.state.ipl,
+            ..Inputs::default()
+        };
+        let mut signals = Signals::default();
+        board.tom.sample(at, &mut signals);
+        board.op.sample(at, &mut signals);
+        if let Some(cd) = &mut board.cd {
+            cd.sample(at, &mut signals);
+        }
+        board.jerry.sample(at, &mut signals);
+        board.cart.sample(at, &mut signals);
+        board.ports.sample(at, &mut signals);
+
+        board.blitter.effects(at, &mut signals);
+        self.bus.effect(at, board, run);
+        board.tom.effects(at, &mut signals);
+        board.op.effects(at, &mut signals);
+        board.jerry.effects(at, &mut signals);
+        board.ports.effects(at, &mut signals);
+        board.cart.effects(at, &mut signals);
+        if let Some(cd) = &mut board.cd {
+            cd.effects(at, &mut signals);
+        }
+
+        let system_edge = board.state.next_system == at;
+        if system_edge {
+            board.state.next_system = deadline(at, 1, self.bus.period);
+            let mut port = RiscPort {
+                bus: &mut self.bus,
+                at,
+            };
+            let tick = board
+                .gpu
+                .tick(&mut port, core::mem::take(&mut board.gpu_host_busy));
+            if let Some(transfer) = tick.transfer {
+                if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
+                    board.sync_gpu_word(transfer.address);
+                    if transfer.width == top_jrisc::Width::Phrase {
+                        board.sync_gpu_word(transfer.address + 4);
+                    }
+                }
+            }
+            if board.gpu.take_cpu_irq() {
+                signals.tom |= 1 << 1;
+            }
+        }
+        board.settle(at, &mut signals, &mut self.bus);
+        if !system_edge {
+            return;
+        }
+        let until = at.saturating_add(1);
+        if self.cpu.now() <= at {
+            let mut port = Port {
+                bus: &mut self.bus,
+                at,
+            };
+            let stop = self.cpu.run(
+                &mut port,
+                &inputs,
+                Limit {
+                    until,
+                    steps: u32::MAX,
+                },
+            );
+            if stop == top_bus::Stop::Dormant {
+                let next = deadline(
+                    at - at % self.params.grid.m68000_period(),
+                    1,
+                    self.params.grid.m68000_period(),
+                );
+                if next != u64::MAX {
+                    self.cpu.skip_to(next);
+                }
+            }
+        }
+
+        self.post_and_grant(at);
+    }
+
+    fn post_and_grant(&mut self, at: u64) {
+        let board = &mut self.board;
+        for channel in CHANNELS {
+            match channel.key {
+                Dma::Refresh => self
+                    .bus
+                    .refresh(at, !board.state.unlocked || board.op.idle()),
+                Dma::Dsp => board.jerry.post(at, &mut self.bus),
+                Dma::Blitter if board.state.unlocked => board.blitter.post(at, &mut self.bus),
+                Dma::Op if board.state.unlocked => board.op.post(at, &mut self.bus),
+                _ => {}
+            }
+        }
+        let gpu_dma = board.gpu.flags() & 0x8000 != 0;
+        let hold = board
+            .op
+            .held_rank()
+            .or_else(|| super::gpu::held_rank(&board.gpu));
+        if let Some(owner) = self.bus.winner(
+            at,
+            board.blitter.bushi(),
+            [gpu_dma, board.jerry.dma_enabled()],
+            hold,
+        ) {
+            self.bus.grant(at, owner, board);
+        }
+    }
+}
+
+impl Composition for Jag {
+    type Machine = JagMachine;
+    const REFERENCE_DOMAIN: DomainId = DomainId::Jag;
+
+    fn table(_: TableKind) -> &'static ResourceTable {
+        &TABLE
+    }
+
+    fn normalize_target(machine: &JagMachine, target: Time) -> Option<Time> {
+        machine.params.grid.is_live(target).then_some(target)
+    }
+
+    fn scalar_seed(machine: &JagMachine) -> JagScalars {
+        machine.scalars()
+    }
+
+    fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
+        let mut cursor = from;
+        while let Some(at) = machine.next(cursor, run.target) {
+            machine.step(at, run);
+            cursor = at + 1;
+        }
+    }
+}
+
+impl System<Jag> {
+    /// Start the selected console and expansion from the ROM0 reset overlay.
+    ///
+    /// # Errors
+    /// The cartridge exceeds the unbanked board aperture or internal state
+    /// allocation failed.
+    pub fn jag_power_on(
+        firmware: Firmware,
+        cartridge: Option<&[u8]>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
+        if let Some(bytes) = cartridge {
+            if bytes.is_empty() || bytes.len() > 0x5f_ff00 {
+                return Err(JagBootError::CartridgeLength(bytes.len()));
+            }
+        }
+        let cartridge = cartridge.map(Image::new);
+        let params = Parameters::new(&firmware, cartridge.as_ref(), seed, TABLE.fingerprint());
+        let fingerprint = params.fingerprint();
+        let grid = params.grid;
+        let mut synced = Synced::new(
+            JagMachine {
+                params,
+                board: Board::new(firmware, cartridge),
+                bus: Arbiter::new(grid.system_period().get()),
+                cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
+            },
+            instance,
+            &MachineIdentity {
+                fingerprint,
+                behaviour_epoch: EPOCH,
+                tables: TABLE.fingerprint(),
+                continuations: &crate::md::continuation_identity(),
+                host_event_capacity: 1,
+            },
+        )
+        .map_err(JagBootError::State)?;
+        synced.set_cut(Time::jag(0));
+        Ok(Self::new(synced))
+    }
+
+    #[must_use]
+    pub fn jag_profile(&self) -> Profile {
+        self.machine.sys.params.profile
+    }
+
+    #[must_use]
+    pub fn jag_timebase(&self) -> JagTimebase {
+        self.machine.sys.params.grid
+    }
+
+    /// Schedule one reset before any other work at that reference tick.
+    /// Returns false for a foreign/past cut, or while a reset is pending.
+    pub fn jag_schedule_reset(&mut self, at: Time) -> bool {
+        if !self.jag_timebase().is_live(at)
+            || at.edge < self.cut().edge
+            || self.machine.sys.board.state.reset.is_some()
+        {
+            return false;
+        }
+        self.machine.sys.board.state.reset = Some(at.edge);
+        true
+    }
+
+    #[must_use]
+    pub fn jag_dram(&self) -> &[u8] {
+        self.machine.sys.board.dram.bytes()
+    }
+
+    /// Diagnostic marker for the first bus effect to hit Tom's VMODE.
+    #[must_use]
+    pub fn jag_video_setup_seen(&self) -> bool {
+        self.machine.sys.board.tom.video_setup_seen
+    }
+}
