@@ -46,7 +46,7 @@ pub(crate) enum Class {
     Undefined,
 }
 
-const fn classify(hi: u32, lo: u32) -> Class {
+const fn classify(hi: u32, lo: u32, gba: bool) -> Class {
     // `hi` is opcode bits 27:20, `lo` is bits 7:4.
     match hi >> 5 {
         0b000 => {
@@ -65,7 +65,7 @@ const fn classify(hi: u32, lo: u32) -> Class {
                 }
                 // Signed or halfword transfer. A store with the S bit is undefined on ARMv4T.
                 let load = hi & 1 != 0;
-                if !load && lo & 0b0110 != 0b0010 {
+                if !gba && !load && lo & 0b0110 != 0b0010 {
                     return Class::Undefined;
                 }
                 return Class::Half;
@@ -76,6 +76,8 @@ const fn classify(hi: u32, lo: u32) -> Class {
                     (0x10 | 0x14, 0) => Class::Mrs,
                     (0x12 | 0x16, 0) => Class::MsrReg,
                     (0x12, 1) => Class::Bx,
+                    (0x10 | 0x14, _) if gba && lo & 1 == 0 => Class::Mrs,
+                    (0x12 | 0x16, _) if gba && lo & 1 == 0 => Class::MsrReg,
                     _ => Class::Undefined,
                 };
             }
@@ -115,22 +117,28 @@ const fn classify(hi: u32, lo: u32) -> Class {
     }
 }
 
-const fn build_table() -> [Class; 4096] {
+const fn build_table(gba: bool) -> [Class; 4096] {
     let mut t = [Class::Undefined; 4096];
     let mut i = 0;
     while i < 4096 {
-        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32);
+        t[i] = classify((i >> 4) as u32, (i & 0xF) as u32, gba);
         i += 1;
     }
     t
 }
 
-static TABLE: [Class; 4096] = build_table();
+static TABLE: [Class; 4096] = build_table(false);
+static GBA_TABLE: [Class; 4096] = build_table(true);
 
 /// The class of an ARM opcode.
 #[must_use]
 pub(crate) fn class_of(op: u32) -> Class {
     TABLE[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
+}
+
+/// GBA's coarse ARM decoder uses the same index with the GBA-6 encodings.
+pub(crate) fn gba_class_of(op: u32) -> Class {
+    GBA_TABLE[(((op >> 16) & 0xFF0) | ((op >> 4) & 0xF)) as usize]
 }
 
 /// Shift by an immediate amount field (`LSR #0` and `ASR #0` mean 32, `ROR #0` is RRX).
@@ -156,6 +164,34 @@ pub(crate) fn shift_reg(ty: u32, v: u32, amount: u32, c: bool) -> (u32, bool) {
         1 => lsr(v, amount, c),
         2 => asr(v, amount, c),
         _ => ror(v, amount, c),
+    }
+}
+
+/// The data-processing ALU, shared by both `ARMv4T` execution paths.
+pub(crate) fn dp_result(
+    opcode: u32,
+    a: u32,
+    b: u32,
+    carry: bool,
+    shifter_carry: bool,
+    overflow: bool,
+) -> (u32, bool, bool) {
+    match opcode {
+        0x0 | 0x8 => (a & b, shifter_carry, overflow),
+        0x1 | 0x9 => (a ^ b, shifter_carry, overflow),
+        0x2 | 0xA => {
+            let (r, c, v) = add_with_carry(a, !b, true);
+            (r, c, v)
+        }
+        0x3 => add_with_carry(b, !a, true),
+        0x4 | 0xB => add_with_carry(a, b, false),
+        0x5 => add_with_carry(a, b, carry),
+        0x6 => add_with_carry(a, !b, carry),
+        0x7 => add_with_carry(b, !a, carry),
+        0xC => (a | b, shifter_carry, overflow),
+        0xD => (b, shifter_carry, overflow),
+        0xE => (a & !b, shifter_carry, overflow),
+        _ => (!b, shifter_carry, overflow),
     }
 }
 
@@ -256,23 +292,7 @@ impl Cpu {
         }
         self.advance(bus, Kind::S);
 
-        let (result, c, v) = match opcode {
-            0x0 | 0x8 => (a & b, shifter_carry, self.flag(FLAG_V)),
-            0x1 | 0x9 => (a ^ b, shifter_carry, self.flag(FLAG_V)),
-            0x2 | 0xA => {
-                let (r, c, v) = add_with_carry(a, !b, true);
-                (r, c, v)
-            }
-            0x3 => add_with_carry(b, !a, true),
-            0x4 | 0xB => add_with_carry(a, b, false),
-            0x5 => add_with_carry(a, b, carry),
-            0x6 => add_with_carry(a, !b, carry),
-            0x7 => add_with_carry(b, !a, carry),
-            0xC => (a | b, shifter_carry, self.flag(FLAG_V)),
-            0xD => (b, shifter_carry, self.flag(FLAG_V)),
-            0xE => (a & !b, shifter_carry, self.flag(FLAG_V)),
-            _ => (!b, shifter_carry, self.flag(FLAG_V)),
-        };
+        let (result, c, v) = dp_result(opcode, a, b, carry, shifter_carry, self.flag(FLAG_V));
         let test = (8..=11).contains(&opcode);
         // S with Rd = PC returns from an exception when the mode has an SPSR; otherwise the flags
         // are set as usual (note 16).
