@@ -42,9 +42,9 @@ use top_w65c816::{Cpu, CycleCompletion, CycleKind, CycleProposal, InterruptLines
 #[derive(Clone, Copy, Default)]
 pub(super) struct CpuCycle {
     pub(super) pins: CycleProposal,
-    clocks: u8,
-    speed: u8,
-    data: u8,
+    pub(super) clocks: u8,
+    pub(super) speed: u8,
+    pub(super) data: u8,
 }
 
 pod_struct!(CpuCycle {
@@ -1030,7 +1030,7 @@ impl Machine {
         }
     }
 
-    fn lines(&self) -> InterruptLines {
+    pub(super) fn lines(&self) -> InterruptLines {
         let s = &self.state;
         InterruptLines {
             nmi: s.io.nmi_pending && !s.irq_lock,
@@ -1043,13 +1043,13 @@ impl Machine {
         }
     }
 
-    fn sample_nmi(&mut self, lines: InterruptLines) {
+    pub(super) fn sample_nmi(&mut self, lines: InterruptLines) {
         if lines.nmi {
             self.state.io.nmi_pending = false;
         }
     }
 
-    fn reset(&mut self, now: u64) {
+    pub(super) fn reset(&mut self, now: u64) {
         let s = &mut self.state;
         if let Some(chip) = &mut s.misc {
             chip.reset();
@@ -1221,7 +1221,7 @@ fn set_high(word: u16, value: u8) -> u16 {
     u16::from_le_bytes([word.to_le_bytes()[0], value])
 }
 
-fn refresh_offset(board: Board, line_start: u64) -> u16 {
+pub(super) fn refresh_offset(board: Board, line_start: u64) -> u16 {
     if board.cpu() == CpuStepping::SCpuRev1 {
         530
     } else {

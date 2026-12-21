@@ -349,6 +349,7 @@ impl GsuScalars {
     ///
     /// # Panics
     /// The bus must expose all 512 instruction cache bytes.
+    #[inline]
     #[must_use]
     pub fn logical_byte(&self, bus: &impl ReadBus, pc: u32) -> u8 {
         let [lo, hi, bank, _] = pc.to_le_bytes();
@@ -461,6 +462,7 @@ impl GsuScalars {
         }
     }
 
+    #[inline]
     fn tick_buffers(&mut self, bus: &mut impl Bus) {
         if self.rom_left != 0 && self.scmr & RON != 0 {
             self.rom_left -= 1;
@@ -477,6 +479,7 @@ impl GsuScalars {
         }
     }
 
+    #[inline]
     fn fetch_available(&self, buffer_allowance: u8) -> bool {
         let delta = self.r[15].wrapping_sub(self.cbr);
         if delta < 512 && self.valid_lines & (1 << (delta >> 4)) != 0 {
@@ -489,11 +492,27 @@ impl GsuScalars {
         }
     }
 
+    /// Advance `count` master edges, returning immediately when the chip is
+    /// stopped with no pending asynchronous ROM or RAM buffer transfers.
+    ///
+    /// # Panics
+    /// Decoded scalars must pass validation before they can be stepped.
+    #[inline]
+    pub fn tick_n(&mut self, bus: &mut impl Bus, count: u64) {
+        if count == 0 || (!self.running() && self.rom_left == 0 && self.write_left == 0) {
+            return;
+        }
+        for _ in 0..count {
+            self.tick(bus);
+        }
+    }
+
     /// Advance one master edge, including asynchronous buffers even while
     /// instruction dispatch is stopped. All bus effects occur on this edge.
     ///
     /// # Panics
     /// Decoded scalars must pass validation before they can be stepped.
+    #[inline]
     pub fn tick(&mut self, bus: &mut impl Bus) {
         self.tick_buffers(bus);
         if !self.running() {
@@ -521,6 +540,10 @@ impl GsuScalars {
 
     fn fetch(&mut self, bus: &mut impl Bus) {
         if !self.fetch_available(0) {
+            return;
+        }
+        if self.phase == FETCH && self.clocks > 1 {
+            self.clocks -= 1;
             return;
         }
         if self.phase == START {

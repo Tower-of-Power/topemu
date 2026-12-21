@@ -390,6 +390,7 @@ impl Cartridge {
         matches!(self.mapper, Mapper::Sa1 { battery: true }) && self.sram.is_empty()
     }
 
+    #[inline]
     pub(super) fn read_rom(&self, address: u32, offset: usize) -> Option<u8> {
         let byte = self.rom.get(offset).copied()?;
         if self.cheats.rom_is_empty() {
@@ -401,6 +402,86 @@ impl Cartridge {
                     .unwrap_or(byte),
             )
         }
+    }
+
+    #[inline]
+    pub(super) fn cheats_empty(&self) -> bool {
+        self.cheats.rom_is_empty()
+    }
+
+    /// Fast side-effect-free ROM lookup for plain boards and non-conflicting
+    /// Super FX reads (returns `None` for SRAM, I/O, cheats, or special boards).
+    #[inline]
+    pub(super) fn read_plain_rom(&self, address: u32, gsu: Option<&GsuScalars>) -> Option<u8> {
+        if self.nec_bus.is_some() || !self.cheats.rom_is_empty() || self.rom.is_empty() {
+            return None;
+        }
+        let [lo, hi, bank, _] = address.to_le_bytes();
+        let offset = usize::from(u16::from_le_bytes([lo, hi]));
+        let bank = usize::from(bank);
+        if matches!(bank, 0x7e | 0x7f) {
+            return None;
+        }
+        if let Mapper::SuperFx { revision, .. } = self.mapper {
+            if gsu.is_some_and(GsuScalars::rom_conflict) {
+                return None;
+            }
+            return match superfx::host_select(revision, address, self.rom.len(), self.sram.len())? {
+                Select::Rom(idx) => self.rom.get(idx).copied(),
+                Select::Sram(_) => None,
+            };
+        }
+        let upper = offset >= 0x8000;
+        let full = bank & 0x40 != 0;
+        let raw = match self.mapper {
+            Mapper::LoRom {
+                lower_rom,
+                full_sram,
+            } => {
+                if bank & 0x7f >= 0x70 && (!upper || full_sram) && !self.sram.is_empty() {
+                    return None;
+                }
+                if upper || (full && lower_rom) {
+                    (bank & 0x7f) * 0x8000 + (offset & 0x7fff)
+                } else {
+                    return None;
+                }
+            }
+            Mapper::HiRom => {
+                if bank & 0x60 == 0x20
+                    && (0x6000..0x8000).contains(&offset)
+                    && !self.sram.is_empty()
+                {
+                    return None;
+                }
+                if full || upper {
+                    (bank & 0x3f) * 0x10000 + offset
+                } else {
+                    return None;
+                }
+            }
+            Mapper::ExHiRom => {
+                if (0x80..0xc0).contains(&bank)
+                    && (0x6000..0x8000).contains(&offset)
+                    && !self.sram.is_empty()
+                {
+                    return None;
+                }
+                if full || upper {
+                    (bank & 0x3f) * 0x10000 + offset + if bank < 0x80 { 0x40_0000 } else { 0 }
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let len = self.rom.len();
+        let idx = if len.is_power_of_two() {
+            raw & (len - 1)
+        } else {
+            mirror(raw, len)
+        };
+        self.rom.get(idx).copied()
     }
 
     pub(super) fn select(&self, address: u32) -> Option<Select> {

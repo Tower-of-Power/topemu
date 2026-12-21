@@ -111,6 +111,68 @@ impl Io {
         };
     }
 
+    pub(super) const fn has_light_gun(&self) -> bool {
+        matches!(
+            self.peripherals[1].kind,
+            SnesPeripheral::SuperScope | SnesPeripheral::Justifier | SnesPeripheral::DualJustifier
+        )
+    }
+
+    pub(super) fn max_idle_skip(&self, raster: Raster, now: u64) -> u16 {
+        if raster.h < 10 {
+            return 0;
+        }
+        let mut limit = u16::MAX;
+        if let Some(at) = self.irq_at {
+            let first_edge = at.saturating_sub(4);
+            if now >= first_edge {
+                return 0;
+            }
+            limit = limit.min(u16::try_from(first_edge - now).unwrap_or(u16::MAX));
+        }
+        if let Some(at) = self.joy_at {
+            if now >= at {
+                return 0;
+            }
+            limit = limit.min(u16::try_from(at - now).unwrap_or(u16::MAX));
+        }
+        let enabled = self.enable & 0x30;
+        match enabled {
+            0x00 => {
+                if self.irq_match {
+                    return 0;
+                }
+            }
+            0x20 => {
+                if self.irq_match != (self.v_counter == self.v_target) {
+                    return 0;
+                }
+            }
+            _ => {
+                if enabled == 0x30 && self.v_counter != self.v_target {
+                    if self.irq_match {
+                        return 0;
+                    }
+                } else if self.irq_match || self.h_counter == self.h_target {
+                    return 0;
+                } else if self.h_counter < self.h_target {
+                    let ticks_needed = u32::from(self.h_target - self.h_counter);
+                    let cur_ticks = u32::from(raster.h + 2) / 4;
+                    let safe_new_h = (cur_ticks + ticks_needed - 1) * 4 + 1;
+                    let max_h_skip = u16::try_from(safe_new_h.saturating_sub(u32::from(raster.h)))
+                        .unwrap_or(u16::MAX);
+                    limit = limit.min(max_h_skip);
+                }
+            }
+        }
+        limit
+    }
+
+    pub(super) fn advance_h_counter(&mut self, old_h: u16, new_h: u16) {
+        debug_assert!(old_h >= 10 && new_h >= old_h);
+        self.h_counter += ((new_h + 2) / 4) - ((old_h + 2) / 4);
+    }
+
     pub(super) fn tick_light_gun(&self, raster: &mut Raster) -> bool {
         // Calibrated targets are before the long dots; H is in master clocks.
         if self.wrio & 0x80 != 0

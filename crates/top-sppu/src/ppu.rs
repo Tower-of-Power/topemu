@@ -17,6 +17,18 @@ pub trait PixelSink {
     fn pixel_with_period(&mut self, raster: u16, master: u64, _period: u32, code: u32) {
         self.pixel(raster, master, code);
     }
+
+    /// Emit a contiguous run of canonical pixel codes sharing `period` starting
+    /// at `master` (bit-identical to emitting each code individually at
+    /// `master + i * period`).
+    fn pixel_run(&mut self, raster: u16, master: u64, period: u32, codes: &[u32]) {
+        let step = u64::from(period);
+        let mut at = master;
+        for &code in codes {
+            self.pixel_with_period(raster, at, period, code);
+            at += step;
+        }
+    }
 }
 
 impl PixelSink for () {
@@ -562,6 +574,12 @@ impl PpuCore {
         true
     }
 
+    /// Whether an autonomous external H/V beam latch is currently armed.
+    #[must_use]
+    pub const fn has_external_latch(&self) -> bool {
+        self.ext_latch.is_some()
+    }
+
     /// Whether the pending external counter latch will fire at this coordinate.
     #[must_use]
     pub fn external_latch_due(&self, raster: &Raster) -> bool {
@@ -572,14 +590,14 @@ impl PpuCore {
             })
     }
 
-    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
-    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
-    pub fn tick_clock(
+    /// Generic monomorphized counterpart to [`Self::tick_clock`], avoiding
+    /// per-pixel dynamic dispatch when the caller supplies a concrete sink.
+    pub fn tick_clock_with<S: PixelSink + ?Sized>(
         &mut self,
         raster: &mut Raster,
         ram: &PpuRam,
         now: u64,
-        sink: &mut dyn PixelSink,
+        sink: &mut S,
     ) {
         if self.external_latch_due(raster) {
             raster.latch();
@@ -593,7 +611,80 @@ impl PpuCore {
             sink.pixel_with_period(half.v, now, 2, half.code);
         }
         if let Some(dot) = raster.dot_at_start() {
-            self.tick_dot(*raster, ram, dot, now, sink);
+            self.tick_dot_with(*raster, ram, dot, now, sink);
+        }
+    }
+
+    /// Execute any autonomous PPU work due at master clock `now` for the current `raster`
+    /// coordinate (Order 2 of ADR-0028 §1: runs before any CPU/DMA/HDMA strobe at `now`).
+    pub fn tick_clock(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        now: u64,
+        sink: &mut dyn PixelSink,
+    ) {
+        self.tick_clock_with(raster, ram, now, sink);
+    }
+
+    /// Advance `self` and `raster` over `[*master, target_master)` by jumping
+    /// directly between autonomous PPU deadlines (`Play` catch-up), bit-identical
+    /// to stepping [`Self::tick_clock_with`] once per master clock.
+    #[allow(clippy::too_many_arguments)]
+    pub fn catch_up_to<S: PixelSink + ?Sized>(
+        &mut self,
+        raster: &mut Raster,
+        ram: &PpuRam,
+        pal: bool,
+        line_start: &mut u64,
+        master: &mut u64,
+        target_master: u64,
+        sink: &mut S,
+    ) {
+        while *master < target_master {
+            let now = *master;
+            if now != *line_start {
+                raster.advance(pal);
+                if raster.h == 0 {
+                    *line_start = now;
+                }
+            }
+            if raster.h == 0
+                && self.ext_latch.is_none()
+                && self.staged_half.is_none()
+                && !self.force_blank()
+                && raster.is_visible_line()
+                && !raster.is_hires_output(self.bg_mode())
+                && self.mosaic == 0
+                && self.tmw == 0
+                && self.tsw == 0
+                && self.ts == 0
+                && target_master >= *line_start + 1104
+                && self.try_render_visible_line_fast(
+                    raster,
+                    ram,
+                    *line_start,
+                    target_master >= *line_start + 1113,
+                    master,
+                    sink,
+                )
+            {
+                continue;
+            }
+            self.tick_clock_with(raster, ram, now, sink);
+            *master += 1;
+            if *master >= target_master {
+                break;
+            }
+            let deadline = self.next_line_deadline(*raster, pal);
+            let max_skip = deadline.saturating_sub(raster.h + 1);
+            let rem = target_master - *master;
+            let skip = u64::from(max_skip).min(rem);
+            if skip > 0 {
+                let delta = u16::try_from(skip).unwrap_or(max_skip);
+                raster.h += delta;
+                *master += u64::from(delta);
+            }
         }
     }
 
@@ -997,7 +1088,21 @@ impl PpuCore {
             }
         }
         if !raster.in_vblank() {
+            let obj_idle = self.obj_fetch_spr_rem == 0
+                && !self.obj_setup_pos.valid
+                && !self.obj_in_flight.valid;
             if !self.force_blank() || self.staged_pixel.is_some() {
+                if self.staged_pixel.is_none() && obj_idle {
+                    if raster.h >= 1112 {
+                        return next;
+                    }
+                    if raster.v == 0 && raster.h >= 1024 {
+                        return next;
+                    }
+                }
+                if raster.v == 0 && raster.h >= 1024 && raster.h < 1080 {
+                    return if 1080 < next { 1080 } else { next };
+                }
                 let next_dot = raster.dot() + 1;
                 let dot_clock = Raster::dot_start_clock(next_dot, raster.short_line);
                 if dot_clock > raster.h && dot_clock < next {
@@ -1088,30 +1193,15 @@ impl Ppu {
     /// Execute `[self.master, target_master)` by jumping directly between
     /// autonomous PPU deadlines (`Play` catch-up), bit-identical to [`Self::advance_exact_to`].
     pub fn advance_catch_up_to(&mut self, target_master: u64, sink: &mut dyn PixelSink) {
-        while self.master < target_master {
-            let now = self.master;
-            if now != self.line_start {
-                self.raster.advance(self.profile.pal);
-                if self.raster.h == 0 {
-                    self.line_start = now;
-                }
-            }
-            self.core.tick_clock(&mut self.raster, &self.ram, now, sink);
-            self.master += 1;
-            if self.master >= target_master {
-                break;
-            }
-            // Jump directly across idle clocks before the next deadline on this scanline.
-            let deadline = self.core.next_line_deadline(self.raster, self.profile.pal);
-            let max_skip = deadline.saturating_sub(self.raster.h + 1);
-            let rem = target_master - self.master;
-            let skip = u64::from(max_skip).min(rem);
-            if skip > 0 {
-                let delta = u16::try_from(skip).unwrap_or(max_skip);
-                self.raster.h += delta;
-                self.master += u64::from(delta);
-            }
-        }
+        self.core.catch_up_to(
+            &mut self.raster,
+            &self.ram,
+            self.profile.pal,
+            &mut self.line_start,
+            &mut self.master,
+            target_master,
+            sink,
+        );
     }
 
     /// Consume a timed PPU write strobe at `write.master`: advance through

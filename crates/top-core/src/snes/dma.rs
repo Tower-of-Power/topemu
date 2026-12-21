@@ -23,7 +23,7 @@
 
 use super::{
     board::CpuStepping,
-    fault_probe::{BoardBus, FaultEvent},
+    fault_probe::{BusAccess, FaultEvent},
     machine::{BusBeat, Machine, blocked, wram_offset},
     ppu::Raster,
     witness::BusSource,
@@ -315,6 +315,23 @@ impl Dma {
         };
     }
 
+    pub(super) const fn hdma_enabled(&self) -> bool {
+        self.hdma.enable != 0
+    }
+
+    pub(super) const fn has_pending_hdma(&self) -> bool {
+        self.hdma.pending.is_some()
+    }
+
+    pub(super) const fn idle_clocks(&self) -> u8 {
+        self.clocks.saturating_sub(1)
+    }
+
+    pub(super) fn advance_idle(&mut self, delta: u8) {
+        self.elapsed += u32::from(delta);
+        self.clocks -= delta;
+    }
+
     pub(super) fn enable_hdma(&mut self, mask: u8) {
         self.hdma.enable = mask;
     }
@@ -544,7 +561,7 @@ impl Transfer {
         }
     }
 
-    fn read(self, m: &mut Machine, now: u64, bus: &mut BoardBus<'_>) -> u8 {
+    fn read<B: BusAccess>(self, m: &mut Machine, now: u64, bus: &mut B) -> u8 {
         if self.reverse {
             if self.wram_conflict() {
                 0xff
@@ -556,7 +573,7 @@ impl Transfer {
         }
     }
 
-    fn write(self, m: &mut Machine, now: u64, bus: &mut BoardBus<'_>) -> bool {
+    fn write<B: BusAccess>(self, m: &mut Machine, now: u64, bus: &mut B) -> bool {
         let conflict = self.wram_conflict();
         if conflict {
             bus.fault(FaultEvent::WramConflict {
@@ -571,6 +588,11 @@ impl Transfer {
         }
         let address = if self.reverse { self.a } else { self.b };
         let data = m.state.dma.data;
+        let dma_channel = if B::WANTS_METADATA {
+            m.dma_channel_at_strobe(self.source)
+        } else {
+            None
+        };
         bus.write(
             m,
             BusBeat {
@@ -582,7 +604,7 @@ impl Transfer {
                 kind: None,
                 source: self.source,
                 raster_write: None,
-                dma_channel: m.dma_channel_at_strobe(self.source),
+                dma_channel,
             },
             false,
         );
@@ -599,13 +621,18 @@ impl Machine {
         self.state.dma.channel_view(usize::from(source.channel()?))
     }
 
-    fn dma_read(
+    fn dma_read<B: BusAccess>(
         &mut self,
         address: u32,
         source: BusSource,
         now: u64,
-        bus: &mut BoardBus<'_>,
+        bus: &mut B,
     ) -> u8 {
+        let dma_channel = if B::WANTS_METADATA {
+            self.dma_channel_at_strobe(source)
+        } else {
+            None
+        };
         bus.read(
             self,
             BusBeat {
@@ -617,17 +644,17 @@ impl Machine {
                 kind: None,
                 source,
                 raster_write: None,
-                dma_channel: self.dma_channel_at_strobe(source),
+                dma_channel,
             },
         )
     }
 
-    fn dma_read_a(
+    fn dma_read_a<B: BusAccess>(
         &mut self,
         address: u32,
         source: BusSource,
         now: u64,
-        bus: &mut BoardBus<'_>,
+        bus: &mut B,
     ) -> u8 {
         if blocked(address) {
             self.state.mdr
@@ -636,7 +663,7 @@ impl Machine {
         }
     }
 
-    pub(super) fn tick_dma(&mut self, now: u64, bus: &mut BoardBus<'_>) {
+    pub(super) fn tick_dma<B: BusAccess>(&mut self, now: u64, bus: &mut B) {
         let d = &mut self.state.dma;
         if d.phase == Phase::Halt {
             return;
@@ -698,7 +725,7 @@ impl Machine {
         Transfer::new(ch, bank_address(ch, 2, 4), d.index, BusSource::Mdma(number))
     }
 
-    fn tick_hdma(&mut self, now: u64, bus: &mut BoardBus<'_>) {
+    fn tick_hdma<B: BusAccess>(&mut self, now: u64, bus: &mut B) {
         let d = &mut self.state.dma;
         let Some(request) = d.hdma.active else { return };
         match d.hdma.phase {
@@ -713,7 +740,7 @@ impl Machine {
         }
     }
 
-    fn tick_hdma_data(&mut self, now: u64, bus: &mut BoardBus<'_>) {
+    fn tick_hdma_data<B: BusAccess>(&mut self, now: u64, bus: &mut B) {
         let d = &self.state.dma;
         let index = channel(d.hdma.todo);
         let number = d.hdma.todo.trailing_zeros().to_le_bytes()[0];
@@ -754,10 +781,10 @@ impl Machine {
         }
     }
 
-    fn tick_hdma_table(
+    fn tick_hdma_table<B: BusAccess>(
         &mut self,
         now: u64,
-        bus: &mut BoardBus<'_>,
+        bus: &mut B,
         request: Request,
         phase: HdmaPhase,
     ) {

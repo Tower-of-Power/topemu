@@ -28,6 +28,7 @@ mod ipl;
 mod machine;
 mod math;
 mod peripheral;
+mod play_fast;
 mod ppu;
 mod scheduler;
 mod state;

@@ -36,6 +36,11 @@ pub const SNES_VIDEO_SOURCE: SourceId = SourceId::SnesPpu;
 /// Observes committed edges and physical bus strobes. Logical CPU accesses are
 /// reported separately and never include DMA strobes.
 pub trait DebugObserver {
+    /// Whether this observer performs zero observation, tracing, or fault/event
+    /// capture in Play mode. Only `()` overrides this to `true`.
+    fn is_noop_play(&self) -> bool {
+        false
+    }
     /// Whether the observer consumes passive raster events.
     fn wants_raster_events(&self) -> bool {
         false
@@ -183,7 +188,11 @@ pub trait DebugObserver {
     }
 }
 
-impl DebugObserver for () {}
+impl DebugObserver for () {
+    fn is_noop_play(&self) -> bool {
+        true
+    }
+}
 
 #[derive(Default)]
 struct EdgePixels {
@@ -383,6 +392,23 @@ pub struct DebugRequest<'a> {
     pub st018_pcs: &'a [u32],
     pub st018_step: bool,
     pub resume: Option<Resume>,
+}
+
+impl DebugRequest<'_> {
+    pub(super) const fn is_empty(&self) -> bool {
+        self.edges.is_empty()
+            && self.pcs.is_empty()
+            && !self.step
+            && self.apu_pcs.is_empty()
+            && !self.apu_step
+            && self.nec_pcs.is_empty()
+            && !self.nec_step
+            && self.cx4_pcs.is_empty()
+            && !self.cx4_step
+            && self.st018_pcs.is_empty()
+            && !self.st018_step
+            && self.resume.is_none()
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1333,6 +1359,36 @@ impl System<Snes> {
     #[must_use]
     pub fn snes_compare_cuts(&self, left: Time, right: Time) -> Option<Ordering> {
         self.machine.sys.board.clocks().compare(left, right)
+    }
+
+    /// Run to an exact exclusive cut using the bit-exact Play fast path.
+    pub(super) fn run_snes_play_fast(
+        &mut self,
+        target: Time,
+        video: &mut super::video::DirectVideoSink<'_, '_>,
+        pcm: &mut alloc::vec::Vec<SnesSample>,
+        pcm_stereo: &mut alloc::vec::Vec<[i16; 2]>,
+    ) -> StopOutcome {
+        let from = self.cut();
+        let grid = self.machine.sys.board.clocks();
+        let Some(target) = grid.normalize(target) else {
+            return StopOutcome::InvalidTarget;
+        };
+        if !grid.compare(from, target).is_some_and(Ordering::is_le) {
+            return StopOutcome::InvalidTarget;
+        }
+        if let Err(error) = self.machine.canonical() {
+            return StopOutcome::StateError(error);
+        }
+        let cut = self
+            .machine
+            .sys
+            .run_play_fast(target, video, pcm, pcm_stereo);
+        if cut != from {
+            self.debug_admissions = self.debug_admissions.wrapping_add(1);
+        }
+        self.machine.set_cut(cut);
+        StopOutcome::Reached(cut)
     }
 
     #[allow(clippy::large_types_passed_by_value)]
