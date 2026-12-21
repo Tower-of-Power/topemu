@@ -135,10 +135,12 @@ fn clock_rows_compare_both_directions_and_reject_foreign_targets() {
         assert_eq!(grid.successor(SnesTimebase::TERMINAL), None);
     }
     let mut sys = fixture(LOROM);
-    assert_eq!(
-        sys.run_snes(Time::md(2), DebugRequest::default(), &mut ()),
-        StopOutcome::InvalidTarget
-    );
+    for foreign in [Time::md(2), Time::jag(2)] {
+        assert_eq!(
+            sys.run_snes(foreign, DebugRequest::default(), &mut ()),
+            StopOutcome::InvalidTarget
+        );
+    }
     assert_eq!(sys.cut(), Time::snes_master(0));
     let mut slot = sys.slot();
     assert!(
