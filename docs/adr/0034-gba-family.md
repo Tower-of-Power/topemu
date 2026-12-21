@@ -147,7 +147,10 @@ fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply;
 
 `AgbPpu` owns palette, VRAM and OAM, raster/MMIO state and the ordered fetch
 pipeline in `top-agb-ppu`. `VideoBeat` carries a byte address, port space, lane mask and size. `PortOp` is read or a low-width write.
-The PPU resolves the bank and alias using live display state.
+The PPU resolves live writes and debugger peeks with the current display
+mode. For a CPU or DMA read, retain the mapping from `begin_read` in the
+held transaction. Use it for every `try_read_port` attempt and the final
+`finish_read` data sample, including both grants of a split word.
 `PpuSignals` carries IRQ bits, H/VBlank, capture request and capture control
 strobes. `AgbPixelSink` receives ordered `(at, x: u16, y: u16, bgr555: u16)`
 with emission at a master-cycle edge. The board converts to reference

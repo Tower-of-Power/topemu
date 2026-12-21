@@ -1492,6 +1492,32 @@ mod tests {
     }
 
     #[test]
+    fn observation_admission_keeps_jaguar_and_foreign_grids_separate() {
+        let mut journal = journal_fn(4);
+        let jag = ObservationFact {
+            at: Time::jag(1),
+            ..fact(1, SLOT_IPL, 0)
+        };
+        for domain in (0..=u8::MAX)
+            .filter_map(top_host_api::observe::domain_from_u8)
+            .filter(|&domain| domain != jag.at.domain)
+        {
+            let foreign = ObservationFact {
+                at: Time { domain, edge: 1 },
+                ..jag
+            };
+            journal.on_user_load(Time { domain, edge: 0 });
+            assert_eq!(journal.admit(jag), Admit::Excluded);
+            journal.on_user_load(Time::jag(0));
+            assert_eq!(journal.admit(foreign), Admit::Excluded);
+        }
+        assert_eq!(journal.admit(jag), Admit::Stored);
+        journal.on_retained_return(Time::jag(2), false);
+        let packet = journal.view().latest.unwrap();
+        assert_eq!(packet.records[0].key.at(), Some(jag.at));
+    }
+
+    #[test]
     fn loss_uses_the_same_domain_as_published_records() {
         let mut journal = journal_fn(1);
         for edge in [1, 2, 3] {

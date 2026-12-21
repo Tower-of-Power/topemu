@@ -114,7 +114,9 @@ mod pairing;
 pub use pairing::{PairedDisc, open_paired_disc, read_disc_playlist};
 mod pro;
 pub use pro::import_pro_cue;
+mod session;
 mod source;
+pub use session::{SessionCatalogue, SessionDiagnostic};
 mod stream;
 pub use stream::FRAME_CACHE_BYTES;
 mod timeline;
@@ -139,8 +141,8 @@ pub use import::{
 };
 pub use model::{
     AudioCounts, CANON_SCHEMA, DECODER, DECODER_FEATURES, DECODER_OPTIONS, DiscManifest,
-    FileRecord, IndexPoint, ManifestTrack, NORMALIZER_MATH, PCM_POLICY, Provenance, SUBCODE_POLICY,
-    TRIM_POLICY, TextRecord, TrimRecord,
+    FileRecord, IndexPoint, ManifestTrack, NORMALIZER_MATH, PCM_POLICY, Provenance, SESSION_SCHEMA,
+    SUBCODE_POLICY, TRIM_POLICY, TextRecord, TrimRecord,
 };
 pub use operafs::{
     OperaAvatar, OperaDiagnostic, OperaDirectoryEntry, OperaIndex, OperaLabelProvenance,

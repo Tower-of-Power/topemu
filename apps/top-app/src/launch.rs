@@ -680,6 +680,7 @@ pub(crate) fn sms_settings(
         | Family::S32x
         | Family::NeoGeoCd
         | Family::Atari2600
+        | Family::Atari5200
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::NeoGeo
@@ -688,7 +689,8 @@ pub(crate) fn sms_settings(
         | Family::Lynx
         | Family::Snes
         | Family::Nes
-        | Family::Fds => {
+        | Family::Fds
+        | Family::GameBoyAdvance => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -981,9 +983,10 @@ pub(crate) fn stage_disc(
     }
     let explicit_sega = retry_mega_cd
         && match probe.evidence.identification {
-            DiscIdentification::Identified(DiscFamily::PceCd) => false,
+            DiscIdentification::Identified(DiscFamily::PceCd | DiscFamily::JaguarCd) => false,
             DiscIdentification::Ambiguous { candidates }
-                if candidates.contains(DiscFamily::PceCd) =>
+                if candidates.contains(DiscFamily::PceCd)
+                    || candidates.contains(DiscFamily::JaguarCd) =>
             {
                 candidates.contains(DiscFamily::Sega)
             }
@@ -1062,8 +1065,12 @@ pub(crate) fn stage_selected_disc(
     family: top_content::DiscFamily,
     trace: &crate::load_trace::Trace,
 ) -> Result<Staged, Refusal> {
-    if family != top_content::DiscFamily::PceCd
-        && let Some(choice) = &imported
+    if matches!(
+        family,
+        top_content::DiscFamily::Sega
+            | top_content::DiscFamily::NeoGeoCd
+            | top_content::DiscFamily::Tdo
+    ) && let Some(choice) = &imported
     {
         choice
             .probe
@@ -1079,6 +1086,29 @@ pub(crate) fn stage_selected_disc(
             stage_sega_disc_set(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::JaguarCd => {
+            use top_content::SessionDiagnostic;
+            let summary = match imported
+                .as_ref()
+                .map(|choice| choice.probe.evidence.session_diagnostic)
+            {
+                Some(SessionDiagnostic::MissingLayout) => {
+                    "This audio CHD may be flattened. No verified Jaguar CD session layout matches it."
+                }
+                Some(SessionDiagnostic::AmbiguousLayout) => {
+                    "Multiple Jaguar CD session layouts match this CHD."
+                }
+                Some(SessionDiagnostic::ContradictoryLayout) => {
+                    "The matching Jaguar CD session geometry is contradictory."
+                }
+                _ => "Jaguar CD launch is not available yet.",
+            };
+            Err(Refusal::new(
+                source,
+                None,
+                Problem::new(summary, "Disc launch"),
+            ))
+        }
         top_content::DiscFamily::PceCd => {
             let key = imported
                 .map(|choice| choice.probe.disc.pce_cd_sha1())

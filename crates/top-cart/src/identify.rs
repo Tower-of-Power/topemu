@@ -22,6 +22,11 @@ pub enum Foreign {
     OtherSystem(&'static str),
 }
 
+/// [`Foreign::OtherSystem`] name of a `.pce` `HuCard`, which this module
+/// recognises and no cartridge family runs yet. Archive scans do not select
+/// the extension, and `.sgx` is not recognised.
+pub const PC_ENGINE_LABEL: &str = "PC Engine";
+
 /// Ordinary identification prefix, covering the Master System check at
 /// `$7ff0` and an SMD image's first `$4200` bytes. Known headerless boards
 /// require the entire image to verify their digest.
@@ -32,7 +37,7 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd",
+    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -113,6 +118,9 @@ impl From<MdEvidenceError> for Foreign {
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
     if known_board(head, len) {
         return Ok(None);
+    }
+    if a5200_extension(name) {
+        return Err(Foreign::OtherSystem(Family::Atari5200.label()));
     }
     identify_md(name, head, len).map_err(Foreign::from)
 }
@@ -209,6 +217,14 @@ fn identify_md(
     if at(4, &[0x24, 0xff, 0xae, 0x51, 0x69, 0x9a]) {
         return Err(foreign(Foreign::OtherSystem("Game Boy Advance")));
     }
+    // HuCards have no header, so the name is the only evidence. Every positive
+    // signature above outranks it, as do the ones checked here.
+    if name.has_extension("pce")
+        && ![0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
+        && !a2600::catalogue_match(head, len)
+    {
+        return Err(foreign(Foreign::OtherSystem(PC_ENGINE_LABEL)));
+    }
     if let Some(family) = sg_family(name) {
         return Err(MdEvidenceError::Headerless(family));
     }
@@ -273,6 +289,9 @@ pub enum Family {
     Nes,
     /// Famicom Disk System (ADR-0029 §1.3).
     Fds,
+    /// Native Game Boy Advance software.
+    GameBoyAdvance,
+    Atari5200,
 }
 
 impl From<sms::System> for Family {
@@ -308,6 +327,7 @@ impl Family {
             Self::Sc3000 => "SC-3000",
             Self::NeoGeoCd => "Neo Geo CD",
             Self::Atari2600 => "Atari 2600",
+            Self::Atari5200 => "Atari 5200",
             Self::NeoGeoPocket => "Neo Geo Pocket",
             Self::NeoGeoPocketColor => "Neo Geo Pocket Color",
             Self::NeoGeo => "Neo Geo",
@@ -317,7 +337,12 @@ impl Family {
             Self::Snes => "Super Nintendo",
             Self::Nes => "NES / Famicom",
             Self::Fds => "Famicom Disk System",
+            Self::GameBoyAdvance => "Game Boy Advance",
         }
+    }
+
+    const fn is_atari(self) -> bool {
+        matches!(self, Self::Atari2600 | Self::Atari5200)
     }
 
     /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
@@ -536,11 +561,13 @@ impl FamilyCandidates {
                             Family::Sg1000
                                 | Family::Sc3000
                                 | Family::Atari2600
+                                | Family::Atari5200
                                 | Family::NeoGeoPocket
                                 | Family::NeoGeoPocketColor
                                 | Family::NeoGeo
                                 | Family::GameBoy
                                 | Family::GameBoyColor
+                                | Family::GameBoyAdvance
                                 | Family::Lynx
                                 | Family::Snes
                                 | Family::Nes
@@ -1110,7 +1137,7 @@ impl FamilyCandidates {
             return Ok(resolution(family, FamilyProvenance::Explicit));
         }
         if self.known_md_board {
-            let atari_extension = self.extension.filter(|&family| family == Family::Atari2600);
+            let atari_extension = self.extension.filter(|family| family.is_atari());
             if let Some(other) = atari_extension.or(self.declaration)
                 && other != Family::MegaDrive
             {
@@ -1178,11 +1205,17 @@ impl FamilyCandidates {
     }
 }
 
+fn a5200_extension(name: FileName<'_>) -> bool {
+    name.has_extension("a52") || name.has_extension("car")
+}
+
 fn extension_family(name: FileName<'_>) -> Option<Family> {
     sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
             if ext.eq_ignore_ascii_case("a26") {
                 Some(Family::Atari2600)
+            } else if a5200_extension(name) {
+                Some(Family::Atari5200)
             } else if ext.eq_ignore_ascii_case("32x") {
                 Some(Family::S32x)
             } else if ext.eq_ignore_ascii_case("sms") {
@@ -1555,6 +1588,41 @@ fn has_68000_vectors(head: &[u8], len: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pce_name_is_recognised_without_taking_other_systems_files() {
+        use super::{FamilyChoice, FamilyError, FileName, Foreign, HEAD, identify_family};
+        let resolve = |extension, image: &[u8], choice| {
+            let name = FileName {
+                base: None,
+                extension: Some(extension),
+            };
+            identify_family(name, image, image.len() as u64, None)
+                .and_then(|found| found.resolve(choice))
+        };
+        let pce = Err(FamilyError::Foreign(Foreign::OtherSystem("PC Engine")));
+        // Valid 68000 vectors would otherwise make this a Mega Drive image.
+        let mut image = alloc::vec![0; HEAD];
+        image[..4].copy_from_slice(&0x00ff_fe00_u32.to_be_bytes());
+        image[4..8].copy_from_slice(&0x0200_u32.to_be_bytes());
+        for extension in ["pce", "PCE"] {
+            assert_eq!(resolve(extension, &image, FamilyChoice::Auto), pce);
+        }
+        for extension in ["bin", "sgx"] {
+            assert_ne!(resolve(extension, &image, FamilyChoice::Auto), pce);
+        }
+        let mut md = image.clone();
+        md[0x100..0x104].copy_from_slice(b"SEGA");
+        assert_ne!(resolve("pce", &md, FamilyChoice::Auto), pce);
+        let mut sms = image.clone();
+        sms[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+        assert_ne!(resolve("pce", &sms, FamilyChoice::Auto), pce);
+        image[..4].copy_from_slice(b"NES\x1a");
+        assert_eq!(
+            resolve("pce", &image, FamilyChoice::Auto).map(|found| found.family),
+            Ok(super::Family::Nes)
+        );
+    }
+
     fn pocket_image(mode: u8) -> alloc::vec::Vec<u8> {
         let mut image = alloc::vec![0xff; 0x8_0000];
         image[..64].fill(0);

@@ -9,3 +9,6 @@ description = "NEC PC-FX HuC6272 KING graphics and transfer controller"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

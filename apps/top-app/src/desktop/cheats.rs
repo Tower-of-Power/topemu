@@ -39,7 +39,9 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::NeoGeoPocket
         | Family::NeoGeoPocketColor
         | Family::Nes
-        | Family::Fds => None,
+        | Family::Fds
+        | Family::Atari5200
+        | Family::GameBoyAdvance => None,
     }
 }
 
