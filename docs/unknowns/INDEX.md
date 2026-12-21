@@ -69,6 +69,8 @@ U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1
 
 U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
 
+U-1820 through U-1827 were filed from the [Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21.
+
 U-1828 through U-1835 were filed from the [S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581).
 
 U-1848 through U-1853 were filed from the [HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21.
@@ -1015,6 +1017,14 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1816](U-1816-maria-reset-and-line-buffers.md) | a7800 | MARIA reset and Line RAM phase | Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking? | medium — Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels. |
 | [U-1817](U-1817-maria-dma-low-bus-and-terminator.md) | a7800 | MARIA low-address DMA and DL terminators | Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header? | low — Mapper and I/O side effects can expose extra reads in pathological display lists. |
 | [U-1818](U-1818-maria-palette-calibration.md) | a7800 | MARIA palette calibration | What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units? | low — Presentation colours vary even with an identical digital raster. |
+| [U-1820](U-1820-a7800-bios-window.md) | a7800 | BIOS overlay | Does the overlay cover `$8000` or `$C000` upward, and what reads below the NTSC ROM? | low — no BIOS start-up dependence seen |
+| [U-1821](U-1821-a7800-unassigned-addresses.md) | a7800 | address decode | What answers in unassigned ranges, and does RAM mirror at `$2800`? | medium — expansion and cartridge RAM |
+| [U-1822](U-1822-a7800-open-bus.md) | a7800 | data bus | What do undriven bits and unpopulated addresses read? | low — accidental reads |
+| [U-1823](U-1823-a7800-tia-window-writes.md) | a7800 | INPTCTRL / TIA | Which TIA-window writes reach the TIA in 7800 mode, and does `WSYNC` stall? | medium — audio and timing before the lock |
+| [U-1824](U-1824-a7800-maria-off-and-frame-cut.md) | a7800 | frame timing | Does MARIA time frames while disabled, and how is the interval at the 2600 lock cut? | medium — determinism contract, ADR #612 |
+| [U-1825](U-1825-a7800-halt-gate-and-dma-view.md) | a7800 | HALT / DMA | Corner cases of the `HALT` gate, DMA reads of I/O and the MARIA-enable clock stall | low — start-up corners |
+| [U-1826](U-1826-a7800-revisions-and-side-port.md) | a7800 | board revisions | Do revisions differ in 2600 mode, and what is the side-port pinout? | low — single titles |
+| [U-1827](U-1827-a7800-bios-on-hardware.md) | a7800 | BIOS behaviour | Do consoles match the emulated BIOS timing, hand-off state and rejection rules? | medium — start-up beam phase |
 | [U-1828](U-1828-a7800-small-cart-ram-decode.md) | a7800 | Small cartridge RAM decode | Which other PCB revisions mirror or partially decode their 8 KiB SRAM, and does the 2 KiB Rescue on Fractalus circuit decode beyond $4fff? | medium |
 | [U-1829](U-1829-a7800-cart-power-on-and-hotspots.md) | a7800 | Bank latch power-on state and write decode | What state do the period cartridge latches assume before the first hotspot write, and what are the exact Absolute and Activision hotspot response boundaries on the hardware? | medium |
 | [U-1830](U-1830-a7800-bankset-halt-phase.md) | a7800 | BankSet bus handoff at HALT and Φ2 | Does every BankSet hardware revision select the MARIA view on the second falling Φ2 edge after HALT, and which read sees the transition on handoff and release? | medium |
