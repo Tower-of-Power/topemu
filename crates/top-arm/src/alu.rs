@@ -76,3 +76,62 @@ pub(crate) fn multiply_cycles(rs: u32, signed: bool) -> u32 {
         4
     }
 }
+
+/// Carry path of the GBA Booth multiplier (GBA-3 and hardware research G4).
+/// Compute the carry-save pair only: the architectural product can use the
+/// host multiply. The low two bits finalized by each compressor feed the
+/// eventual shifter while the other bits feed back into the array.
+pub(crate) fn gba_multiply_carry(
+    rm: u32,
+    rs: u32,
+    accumulator: u64,
+    signed: bool,
+    long: bool,
+    iterations: u32,
+) -> bool {
+    const LOW_33: u64 = (1 << 33) - 1;
+
+    if !long && iterations == 4 {
+        return rs >> 30 == 2;
+    }
+
+    let multiplicand = if signed {
+        i64::from(rm as i32)
+    } else {
+        i64::from(rm)
+    };
+    let stream = (if signed {
+        i64::from(rs as i32)
+    } else {
+        i64::from(rs)
+    }) << 1;
+    let mut sum = accumulator & LOW_33;
+    let mut upper = accumulator >> 33;
+    let mut carry = 0;
+    let mut finished = 0;
+    for digit in 0..(iterations * 4) {
+        let chunk = ((stream >> (2 * digit)) & 7) as u8;
+        let coefficient =
+            i64::from((chunk >> 1) & 1) + i64::from(chunk & 1) - i64::from(chunk >> 2) * 2;
+        let product = (multiplicand * coefficient) as u64;
+        // A negative Booth digit supplies an inverted addend and inserts its
+        // correction bit where the carry rail shifts a zero into bit 0.
+        let subtract = coefficient < 0;
+        let row = product.wrapping_sub(u64::from(subtract));
+        let x = row & LOW_33;
+        let partial = sum ^ x ^ carry;
+        let majority = (sum & x) | ((sum | x) & carry);
+        let shifted = (majority << 1) | u64::from(subtract);
+        finished |= (shifted & 3) << (2 * digit);
+
+        // Sign correction on the two highest slice bits. The accumulator
+        // feeds two more high bits into the top of the array at each step.
+        let sign_column = (upper & 1) + (1 ^ ((shifted >> 34) & 1)) + (1 ^ ((row >> 33) & 1));
+        sum = (partial >> 2) | (sign_column << 31);
+        carry = (shifted >> 2) | ((1 ^ ((upper >> 1) & 1)) << 32);
+        upper >>= 2;
+    }
+    let carry_path = finished | (carry << (8 * iterations));
+    let shifter_bit = if iterations == 4 { 63 } else { 31 };
+    (carry_path >> shifter_bit) & 1 != 0
+}
