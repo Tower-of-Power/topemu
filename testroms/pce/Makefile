@@ -9,8 +9,9 @@ PIN := 555282497c3ecf8b313d87d5973093af19c35bd5
 REPO := $(realpath ../..)
 
 .DELETE_ON_ERROR:
-.PHONY: all check check-tools
+.PHONY: all check check-tools oracle
 all: $(OUT)/mailbox.pce $(OUT)/mailbox.pce.dbg $(OUT)/cd-boot.bin $(OUT)/cd-boot.bin.dbg
+oracle: $(OUT)/mailbox.pce $(OUT)/cpu-oracle.pce $(OUT)/irq-oracle.pce
 
 check: all
 	"$(PYTHON)" verify.py "$(OUT)"
@@ -29,8 +30,8 @@ $(OUT): | check-tools
 $(OUT)/%.o: %.s mailbox.inc | check-tools $(OUT)
 	"$(CA65)" -t pce --cpu huc6280 -g -o "$@" "$<"
 
-$(OUT)/mailbox.pce $(OUT)/mailbox.pce.dbg &: $(OUT)/mailbox.o hucard.cfg | check-tools
-	"$(LD65)" -C hucard.cfg --dbgfile "$(OUT)/mailbox.pce.dbg" -o "$(OUT)/mailbox.pce" "$<"
+$(OUT)/%.pce $(OUT)/%.pce.dbg &: $(OUT)/%.o hucard.cfg | check-tools
+	"$(LD65)" -C hucard.cfg --dbgfile "$(OUT)/$*.pce.dbg" -o "$(OUT)/$*.pce" "$<"
 
 $(OUT)/cd-boot.bin $(OUT)/cd-boot.bin.dbg &: $(OUT)/cd-boot.o cd.cfg | check-tools
 	"$(LD65)" -C cd.cfg --dbgfile "$(OUT)/cd-boot.bin.dbg" -o "$(OUT)/cd-boot.bin" "$<"

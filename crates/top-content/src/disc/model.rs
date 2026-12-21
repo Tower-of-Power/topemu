@@ -118,6 +118,191 @@
 //! compressed import additionally checks packet boundaries, every 64 validated
 //! MPEG frames and the sector-placement stride. No GUI is required for qualification.
 //!
+//! ## Session-aware media (S-JAG-MEDIA, #566)
+//!
+//! Used by the host importers, the shared disc-family resolver and the core
+//! media provider. There is no register map here. The Jaguar CD unit consumes
+//! this timeline. Its mechanism, serial routing and firmware belong to
+//! [S-JAG-CD #562](https://github.com/Tower-of-Power/topemu/issues/562).
+//! At baseline [J1], the CUE parser rejects session directives, the CHD
+//! reader uses `CHTR`/`CHT2` and skips `CHSE`, and both `DiscManifest` and
+//! `CdMedia` expose a track list with one exclusive lead-out.
+//!
+//! 1. **Timeline (project policy, [J1], [J2]).** Use one checked absolute
+//!    address space at 75 frames/s, with `absolute = signed LBA + 150`. Apply
+//!    the bias once at the import boundary. Keep negative source LBAs within
+//!    that representable range (the World Tour Racing disc page starts at
+//!    -1). Represent 1–99 nonempty closed sessions and at most 99 tracks total,
+//!    with consecutive one-based session and track numbers in disc order.
+//!    Atari's mastering example has three sessions (official, [J2], whose
+//!    numbering starts at zero). Each session owns a contiguous track range,
+//!    a start at its first track extent, and an exclusive program-area end
+//!    (its lead-out address). The final session's lead-out is the disc's
+//!    exclusive end. The interval from each earlier lead-out to the next
+//!    session's track extent is an inter-session gap with no track or index.
+//!    This interval can include lead-out and lead-in. A known first-track
+//!    pregap belongs to the new track and is counted once, outside that gap.
+//!
+//!    Use half-open, ordered, nonoverlapping extents. A track has its own
+//!    INDEX 01 start, index extents with increasing numbers and addresses,
+//!    and separate pregap, program and postgap extents. Within program, each
+//!    index ends at the next index or program end. A stored INDEX 00 ends at
+//!    INDEX 01 and keeps its file offset, even with an earlier virtual gap.
+//!    Bound indices to 00–99, absolute lead-out below 450,000 frames for
+//!    this profile, and keep the importers' source and allocation limits.
+//!    Check address arithmetic, file/hunk ranges and counts before exposing
+//!    the media. Reject empty programs, conflicting or missing boundaries,
+//!    out-of-range extents and overflow.
+//!
+//! 2. **Read contract (project policy, [J1], [J2], [J3]).** Query session
+//!    and track/index extents without reading sectors. Independently expose
+//!    stored, synthesized and unavailable regions. A stored audio-typed
+//!    sector can carry Jaguar data (official, [J2]). Its raw view returns
+//!    2,352 exact main-channel bytes in the equivalent raw BIN layout,
+//!    undoing only a declared reversible container packing transform (the
+//!    CHD audio pair swap in [J1]). Apply Jaguar word order at the consumer
+//!    boundary. Keep the existing PCM view for playback. Resampling, PCM
+//!    conversion, de-emphasis and padding of partial PCM frames cannot
+//!    supply exact Jaguar raw bytes. Preserve stored INDEX 00 bytes and
+//!    keep subcode and its provenance separate from the main channel.
+//!    The media layer supplies the inter-session gap and declared virtual
+//!    audio gaps as synthesized zero main bytes with explicit provenance.
+//!    There is no inferred track position Q in the inter-session gap.
+//!    Mark missing physical data as unavailable as evidence, including
+//!    where zeros are supplied for normalized reads. Reads outside the
+//!    admitted timeline or source failures report a fault.
+//!
+//! 3. **Input markers (project policy, [J1], [J4], [J5]).** A CUE
+//!    `REM SESSION n` opens a session at the next TRACK, including when a
+//!    FILE intervenes. Session 1 may be implicit. INDEX offsets stay
+//!    FILE-relative. A CHD `CHSE` payload `SESSION:n` has the same effect
+//!    on the next `CHT2`/`CHTR` in original metadata-chain order. CHSE
+//!    ordinals alone cannot locate a track boundary (format source [J4],
+//!    independently checked against the reader in [J5]). Reject malformed,
+//!    repeated, skipped, empty or trailing session declarations. Keep
+//!    `CHT2` storage rules ([J1], [J4]): `V` in PGTYPE indicates a stored
+//!    pregap included in FRAMES. Virtual pregap and POSTGAP occupy timeline
+//!    time. Four-frame alignment padding is container storage only.
+//!
+//!    These markers give membership. Use checked absolute extents supplied
+//!    by the input format or a bound layout record to place the sessions.
+//!    If the layout describes a combined transition and first-track
+//!    pregap, split it at the explicit first-track extent before mapping
+//!    INDEX 01. If only membership is known, report unresolved session
+//!    geometry. A large PREGAP or a fixed 11,400-frame insertion cannot
+//!    establish the boundary. The reference uses the latter heuristic
+//!    (single-source, [J5]). TopEmu requires explicit geometry for exact
+//!    media identity, including for CHSE-tagged CHDs with no gap addresses.
+//!    Keep legacy unmarked media readable through the existing single-session
+//!    paths. For an explicitly requested Jaguar game whose CHD is suspected
+//!    flattened, surface the missing-layout diagnostic when restoration fails.
+//!
+//! 4. **Flattened CHD restoration (project policy, [J3]).** TopEmu ships
+//!    a versioned, reviewed metadata-only layout catalogue in its own schema.
+//!    A row identifies the pressing and contains track order, raw byte counts
+//!    and ordered track SHA-1 values (pinned Redump DAT revision), membership
+//!    and file-relative indices (identified Redump CUE revision or digest),
+//!    and signed absolute session bounds, per-session lead-out and the
+//!    placement of the first track/pregap (Redump disc page ID, URL, capture
+//!    date and confidence). Record conflicts and separately noted missing
+//!    regions. Require reviewed redistribution provenance under
+//!    `docs/process/CLEAN-ROOM.md`; where a field cannot be shipped, allow a
+//!    locally generated record with the same validation requirements.
+//!    Keep all media and verbatim source files out of the catalogue.
+//!
+//!    Use track count and lengths to shortlist. Compute every track hash
+//!    over the decoded Redump equivalent BIN bytes, in track order and file
+//!    byte order, including any stored pregap assigned to that BIN. Exclude
+//!    hunk/alignment padding, subcode and synthesized sectors. Validate the
+//!    complete ordered (length, hash) tuple and require exactly one matching
+//!    row with complete, internally coherent, unambiguous geometry. Apply
+//!    this check also to catalogue-assisted CUE and tagged CHD layouts.
+//!    A name, CHD header hash or track-length match alone is insufficient.
+//!    Report missing, ambiguous or contradictory evidence and withhold the
+//!    restored timeline. Malformed explicit session metadata remains an
+//!    import error even with a catalogue hit.
+//!
+//!    P0 checked CHD headers and metadata only (single-source audit, [J3]).
+//!    All 24 inspected CHDs have only `CHT2` and no `CHSE`. Candidate
+//!    assignments rely on names and layout lengths. Track hashes from the
+//!    DAT were never compared to disc contents. File-relative CUE indices
+//!    and the DAT cannot establish absolute addresses. For example, the
+//!    Battle Morph disc page gives session 1 through LBA 4123 inclusive
+//!    (lead-out 4124) and session 2 from 15524. The 11,400-frame difference
+//!    is to the published session-2 start. Derive a separate gap extent
+//!    only after locating any first-track pregap. Frog Feast and Robinson's
+//!    Requiem have conflicting session-2 timing (U-2868); even a verified
+//!    track match leaves these catalogue rows unresolved.
+//!
+//! 5. **Identity and LLE qualification (project policy, [J1], [J3], [J5]).**
+//!    Scan and open use the same validated resolver, absolute timeline and
+//!    canonical fingerprint. Cache verified results only against verified
+//!    source content plus layout/interpretation version. Session boundaries,
+//!    intermediate lead-outs, index and gap extents, availability where
+//!    guest-visible, raw bytes and guest-visible subcode bind the new
+//!    fingerprint. Preserve the existing single-session `disc-canon-v1`
+//!    contract. Use an append-only identity version for the new semantics.
+//!    Container, catalogue and hash-match provenance is diagnostic.
+//!
+//!    Restoring geometry and qualifying an unmodified BIOS boot are separate
+//!    acceptance checks. The audit reports separate 150-sector pregap dumps
+//!    for Baldies, Highlander, Hover Strike, Iron Soldier 2 and Primal Rage.
+//!    Their exact placement is unconfirmed. Both World Tour Racing pressings
+//!    have separate lead-in notes. BrainDead 13 has an unverified first-track
+//!    pregap. The 24 CHDs omit stored first-track pregaps for both sessions.
+//!    Absence of extra notes for the Battle Morph (USA) and Myst (USA)
+//!    pressings selected for the demo
+//!    does not establish silence. The reference warns of possible BIOS
+//!    failures with missing pregaps (single-source, [J5]). Do not reconstruct
+//!    missing bytes from a marker or a hash. Qualify those exact pressings
+//!    from [J3] with the unmodified firmware. If required bytes are absent,
+//!    qualify an input that actually supplies them, such as a verified CDI
+//!    or another pregap-preserving format. A CDI extension alone proves
+//!    neither completeness nor correct track offsets.
+//!
+//! ### Session-media known unknowns
+//!
+//! - U-2868 (unknown, [J3]) — Frog Feast and Robinson's Requiem have a
+//!   1,125-frame discrepancy between the published ranges and transition
+//!   notes. Settle with a full TOC and INDEX 00/01 sub-Q capture from each
+//!   exact pressing.
+//! - U-2869 (unknown, [J3], [J5]) — Which omitted pregap/lead-in bytes the
+//!   exact pressings need for LLE. Settle with complete captures that place
+//!   the separately reported regions and compare unmodified BIOS boots and
+//!   read traces against the verified restored dumps on the same pressings.
+//! - U-2870 (unknown, [J4], [J5]) — Which writer variants, if any, encode
+//!   reconstructible session gap geometry in CHD track fields. Settle with
+//!   known-layout multi-session authoring fixtures and source/CHD readback
+//!   comparisons for each writer revision. Until then require an explicit
+//!   address source when CHSE supplies membership alone.
+//!
+//! ### Session-media references
+//!
+//! - [J1] TopEmu baseline `4690edb6`, `disc/cue.rs:779–789,831–835`,
+//!   `disc/chd.rs:405–439,463–504,788–802`, `disc/model.rs:299–307`
+//!   (all under `crates/top-content/src/`), and
+//!   `crates/top-core/src/mcd/cdd.rs:418–438`.
+//! - [J2] Atari Corp., Jaguar CD-ROM developer manual (1995 scanned edition,
+//!   no revision shown in the public transcription), §§1 and 6.
+//!   [Atari Jaguar Developer Reference, Disc & Data Format](https://asterick.github.io/jag-docs/cdrom/data-format.html).
+//! - [J3] [P0 Jaguar CD media audit, 2026-12-21](https://github.com/Tower-of-Power/topemu/issues/533#issuecomment-7927308833).
+//!   Redump DAT 2026-10-23, cues and disc pages consulted 2026-12-21.
+//!   [Battle Morph](https://redump.info/disc/64385),
+//!   [Frog Feast](https://redump.info/disc/80847),
+//!   [Robinson's Requiem](https://redump.info/disc/80810),
+//!   [World Tour Racing](https://redump.info/disc/101389).
+//! - [J4] [MAME chdman #15886](https://github.com/mamedev/mame/pull/15886),
+//!   `b93961fd52fef099b77747c1f56176eca348d1dd`,
+//!   `src/lib/util/chd.cpp:40`, `src/lib/util/cdrom.cpp:265–302,981–998,1085–1129,2423–2455`.
+//! - [J5] Virtual Jaguar libretro v3.16.0, `128e158ea460cdf0ff76b1341b7ff12f1bc6c78e`,
+//!   [`src/cd/cdintf.c:355–423,587–609,638–675,990–1020`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/cd/cdintf.c).
+//!
+//! [J1]: https://github.com/Tower-of-Power/topemu/tree/4690edb6/crates/top-content/src/disc
+//! [J2]: https://asterick.github.io/jag-docs/cdrom/data-format.html
+//! [J3]: https://github.com/Tower-of-Power/topemu/issues/533#issuecomment-7927308833
+//! [J4]: https://github.com/mamedev/mame/pull/15886
+//! [J5]: https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/cd/cdintf.c
+//!
 //! # Known unknowns
 //!
 //! - U-0213 — gate publication timing (sync slot, IRQ6) for the synthesized symbols (`crate::mcd::cdd`).
