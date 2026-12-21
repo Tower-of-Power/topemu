@@ -55,7 +55,7 @@ fn standard_pads_shift_msb_first_and_latch_at_load() {
         assert_eq!(u64::from(link.bits_shifted()), bit % 32);
     }
     let next = LOAD_CLOCKS + 32 * BIT_CLOCKS;
-    assert_eq!(link.exchange_word(next, 1, 0x6000_0000, true), 0x8000_8084);
+    assert_eq!(link.exchange_word(next, 1, 0x8000_0002, true), 0x8000_8084);
     for bit in 1..=32 {
         link.advance(next + bit * BIT_CLOCKS, 1);
     }
@@ -292,6 +292,268 @@ fn guest_mmio_arms_channel_eight_and_writes_physical_ram_under_rom_shadow() {
     assert_eq!(system.tdo_madam().peek_word(0x570), DST + 8);
     assert_eq!(system.tdo_madam().peek_word(0x578), SRC + 8);
     assert_eq!(system.tdo_peek_word(INT1) & 1, 1);
+}
+
+// The guest clears the previous completion, then programs a 200-byte
+// descriptor on raster line 6 of each field.
+const FIELD_DMA: &[(u32, u32)] = &[
+    (0x00, 0xE59F_003C), // ldr r0, =MADAM
+    (0x04, 0xE59F_203C), // ldr r2, =CLIO
+    (0x08, 0xE592_3034), // wait: ldr r3, [r2, #0x34]
+    (0x0C, 0xE3C3_3B02), // bic r3, r3, #0x800
+    (0x10, 0xE353_0006), // cmp r3, #6
+    (0x14, 0x1AFF_FFFB), // bne wait
+    (0x18, 0xE3A0_1001), // mov r1, #1
+    (0x1C, 0xE582_1064), // str r1, [r2, #0x64]
+    (0x20, 0xE3A0_1C01), // mov r1, #DST
+    (0x24, 0xE580_1570), // str r1, [r0, #0x570]
+    (0x28, 0xE3A0_1C02), // mov r1, #SRC
+    (0x2C, 0xE580_1578), // str r1, [r0, #0x578]
+    (0x30, 0xE3A0_10C4), // mov r1, #0xc4
+    (0x34, 0xE580_1574), // str r1, [r0, #0x574]
+    (0x38, 0xE3A0_1902), // mov r1, #0x8000
+    (0x3C, 0xE580_1008), // str r1, [r0, #8]
+    (0x40, 0xEA00_0001), // b leave
+    (0x44, 0x0330_0000),
+    (0x48, 0x0340_0000),
+    (0x4C, 0xE592_3034), // leave: ldr r3, [r2, #0x34]
+    (0x50, 0xE3C3_3B02), // bic r3, r3, #0x800
+    (0x54, 0xE353_0006), // cmp r3, #6
+    (0x58, 0x0AFF_FFFB), // beq leave
+    (0x5C, 0xEAFF_FFE9), // b wait
+];
+
+#[test]
+fn full_live_arm_frames_complete_and_latch_fresh_pad_each_field() {
+    const WORD_CLOCKS: u64 = 6_400;
+    let mut system = boot_synthetic(TdoProfile::Fz1Usa, FIELD_DMA);
+    let clock = u64::from(system.tdo_timebase().dspp());
+    let line = u64::from(system.tdo_timebase().line());
+
+    for (buttons, pad_word) in [(0, 0x8000_FFFF), (0x0D0F, 0x81FC_FFFF), (0, 0x8000_FFFF)] {
+        let start = system.cut().edge;
+        let field_end = system.next_tdo_field_cut().edge;
+        assert!(system.tdo_set_pad(0, Some(buttons)));
+        // Find Beat 0 by its Load edge. The guest arms on line 6.
+        run_to(&mut system, start + 7 * line);
+        let load = system.tdo_pbus().next_edge().unwrap();
+        assert!(system.tdo_pbus().load_pending());
+        assert_eq!(dram_word(&system, DST), u32::MAX);
+        assert!(system.tdo_pbus().frame_open());
+        let first = load - 12_500 * clock;
+        let mut wire_end = load + WORD_CLOCKS * clock;
+        let mut bus_wait = 0;
+        for word in 1..50 {
+            run_to(&mut system, wire_end);
+            // The serial register empties first. A live ARM fetch can hold
+            // RAM before the next two-B-tick PBUS grant takes effect.
+            let effect = (0..64)
+                .find_map(|step| {
+                    run_to(&mut system, wire_end + step * clock);
+                    system.tdo_madam().state().pbus_effect()
+                })
+                .expect("next PBUS grant");
+            assert!(effect >= wire_end + 2 * clock);
+            bus_wait += effect - wire_end;
+            // Both cuts exclude this beat. Beat 0 already used four bytes.
+            for cut in [effect - 1, effect] {
+                run_to(&mut system, cut);
+                assert_eq!(system.tdo_madam().pbus_len(), (49 - word) * 4);
+                assert_ne!(system.tdo_madam().mctl() & mctl::PBUS_DMA, 0);
+                assert!(system.tdo_pbus().frame_open());
+                assert_eq!(system.tdo_peek_word(INT1) & 1, 0);
+            }
+            run_to(&mut system, effect + 1);
+            let complete = word == 49;
+            assert_eq!(
+                system.tdo_madam().pbus_len(),
+                if complete {
+                    COLD_PBUS_LEN
+                } else {
+                    (48 - word) * 4
+                }
+            );
+            assert_eq!(
+                dram_word(&system, DST + word * 4),
+                if word == 1 { pad_word } else { u32::MAX }
+            );
+            assert!(!system.tdo_pbus().load_pending());
+            assert_eq!(system.tdo_madam().mctl() & mctl::PBUS_DMA == 0, complete);
+            assert_eq!(system.tdo_pbus().frame_open(), !complete);
+            assert_eq!(system.tdo_peek_word(INT1) & 1, u32::from(complete));
+            wire_end = effect + WORD_CLOCKS * clock;
+        }
+        let complete = wire_end - WORD_CLOCKS * clock;
+        assert_eq!(complete - first - bus_wait, 326_100 * clock); // 13.044 ms
+        assert_eq!(wire_end - first - bus_wait, 332_500 * clock); // 13.300 ms
+        run_to(&mut system, wire_end - 1);
+        run_to(&mut system, wire_end);
+        assert_eq!(system.tdo_pbus().bits_shifted(), 31);
+        assert_eq!(system.tdo_pbus().next_edge(), Some(wire_end));
+        run_to(&mut system, wire_end + 1);
+        assert_eq!(system.tdo_pbus().next_edge(), None);
+        assert!(wire_end < field_end);
+        run_to(&mut system, field_end);
+    }
+}
+
+#[test]
+fn rearm_after_completion_waits_for_the_last_outgoing_bit() {
+    let mut system = boot_synthetic(
+        TdoProfile::Fz1Usa,
+        &[
+            (0x00, 0xE59F_0030), // ldr r0, =MADAM
+            (0x04, 0xE59F_2030), // ldr r2, =CLIO
+            (0x08, 0xE592_3060), // wait: ldr r3, [r2, #0x60]
+            (0x0C, 0xE313_0001), // tst r3, #1
+            (0x10, 0x0AFF_FFFC), // beq wait
+            (0x14, 0xE3A0_1C01), // mov r1, #DST
+            (0x18, 0xE580_1570), // str r1, [r0, #0x570]
+            (0x1C, 0xE3A0_1C02), // mov r1, #SRC
+            (0x20, 0xE580_1578), // str r1, [r0, #0x578]
+            (0x24, 0xE3A0_1004), // mov r1, #4
+            (0x28, 0xE580_1574), // str r1, [r0, #0x574]
+            (0x2C, 0xE3A0_1902), // mov r1, #0x8000
+            (0x30, 0xE580_1008), // str r1, [r0, #8]
+            (0x34, 0xEAFF_FFFE), // b .
+            (0x38, 0x0330_0000),
+            (0x3C, 0x0340_0000),
+        ],
+    );
+    assert!(system.tdo_set_pad(0, Some(1 << 5)));
+    assert!(system.tdo_set_pad(7, Some(1 << 11)));
+    // Seed the first descriptor. The guest observes its IRQ and re-arms.
+    arm_dma(&mut system, 4);
+    let clock = u64::from(system.tdo_timebase().dspp());
+    let first_wire_end = (2 + LOAD_CLOCKS + 32 * BIT_CLOCKS) * clock;
+    let strobe = (0..32 * BIT_CLOCKS)
+        .find_map(|step| {
+            let cut = first_wire_end + step * clock + 1;
+            run_to(&mut system, cut);
+            let board = &system.machine.sys.bus.board;
+            (board.in_flight_active
+                && board.in_flight_addr == 0x0330_0008
+                && board.in_flight_data == mctl::PBUS_DMA
+                && board.in_flight_effect > cut)
+                .then_some(board.in_flight_effect)
+        })
+        .expect("guest PLAYXEN write following PBUS completion");
+    assert!(system.tdo_set_pad(0, Some(0x0D0F)));
+    assert!(system.tdo_set_pad(7, None));
+
+    let bits_left = 31 - u64::from(system.tdo_pbus().bits_shifted());
+    let tail = system.tdo_pbus().next_edge().unwrap() + bits_left * BIT_CLOCKS * clock;
+    assert!(strobe + 1 < tail - 1);
+    for cut in [strobe - 1, strobe, strobe + 1] {
+        run_to(&mut system, cut);
+        assert_eq!(system.tdo_peek_word(INT1) & 1, 1);
+        assert_eq!(system.tdo_madam().pbus_len(), 4);
+        assert_eq!(system.tdo_madam().peek_word(0x578), SRC);
+        assert_eq!(system.tdo_madam().state().pbus_requested(), cut > strobe);
+        assert_eq!(system.tdo_madam().state().pbus_effect(), None);
+        assert!(!system.tdo_pbus().frame_open());
+        assert!(!system.tdo_pbus().load_pending());
+    }
+    for cut in [tail - 1, tail, tail + 1] {
+        run_to(&mut system, cut);
+        assert!(!system.tdo_pbus().frame_open());
+        assert!(!system.tdo_pbus().load_pending());
+        assert_eq!(system.tdo_madam().peek_word(0x570), DST);
+        assert_eq!(
+            system.tdo_pbus().peek_latched_packet(0).unwrap().2[..2],
+            [0x90, 0]
+        );
+        assert_eq!(system.tdo_pbus().next_edge(), (cut <= tail).then_some(tail));
+    }
+    run_to(&mut system, tail + 64 * clock);
+    assert!(system.tdo_pbus().load_pending());
+    let load = system.tdo_pbus().next_edge().unwrap();
+    for cut in [load - 1, load, load + 1] {
+        run_to(&mut system, cut);
+        let expected = if cut > load { [0x81, 0xFC] } else { [0x90, 0] };
+        assert_eq!(
+            system.tdo_pbus().peek_latched_packet(0).unwrap().2[..2],
+            expected
+        );
+    }
+    run_to(&mut system, load + (6_400 + 64) * clock);
+    assert_eq!(dram_word(&system, DST + 4), 0x81FC_FFFF);
+}
+
+#[test]
+fn live_arm_descriptor_rewrite_or_cancel_while_wire_is_active() {
+    for (offset, register, value, cancelled) in [
+        (0x574, 0xE580_2574, 3, false),
+        (0x574, 0xE580_2574, u32::MAX, true),
+        (0x008, 0xE580_2008, 0, true),
+    ] {
+        let mut system = boot_synthetic(
+            TdoProfile::Fz1Usa,
+            &[
+                (0x00, 0xE59F_0028), // ldr r0, =MADAM
+                (0x04, 0xE59F_2028), // ldr r2, =value
+                (0x08, 0xE3A0_1008), // mov r1, #8
+                (0x0C, 0xE580_1574), // str r1, [r0, #0x574]
+                (0x10, 0xE3A0_1902), // mov r1, #0x8000
+                (0x14, 0xE580_1008), // str r1, [r0, #8]
+                (0x18, 0xE3A0_1C01), // mov r1, #DST
+                (0x1C, 0xE281_1003), // add r1, r1, #3
+                (0x20, 0xE580_1570), // str r1, [r0, #0x570]
+                (0x24, 0xE580_1578), // str r1, [r0, #0x578]
+                (0x28, register),    // str r2, [r0, #offset]
+                (0x2C, 0xEAFF_FFFE), // b .
+                (0x30, 0x0330_0000),
+                (0x34, value),
+            ],
+        );
+        let clock = u64::from(system.tdo_timebase().dspp());
+        let strobe = (0..2000)
+            .find_map(|step| {
+                let cut = step * clock + 1;
+                run_to(&mut system, cut);
+                let board = &system.machine.sys.bus.board;
+                (board.in_flight_active
+                    && board.in_flight_addr == 0x0330_0000 + offset
+                    && board.in_flight_data == value
+                    && board.in_flight_effect > cut)
+                    .then_some(board.in_flight_effect)
+            })
+            .expect("live ARM rewrite");
+        let load = system.tdo_pbus().next_edge().unwrap();
+        for cut in [strobe - 1, strobe, strobe + 1] {
+            run_to(&mut system, cut);
+            assert_eq!(system.tdo_pbus().next_edge(), Some(load));
+            assert_eq!(system.tdo_pbus().frame_open(), cut <= strobe || !cancelled);
+            assert_eq!(
+                system.tdo_madam().state().pbus_requested(),
+                cut <= strobe || !cancelled
+            );
+            assert_eq!(system.tdo_madam().peek_word(0x570), DST);
+            assert_eq!(system.tdo_madam().peek_word(0x578), DST);
+            assert_eq!(system.tdo_madam().state().pbus_effect(), None);
+        }
+        if cancelled {
+            // Re-arm before the wire idles. The active word must finish first.
+            arm_dma(&mut system, 4);
+        }
+        let tail = load + 6_400 * clock;
+        for cut in [tail - 1, tail, tail + 1] {
+            run_to(&mut system, cut);
+            assert!(!system.tdo_pbus().load_pending());
+            assert_eq!(dram_word(&system, DST), 0);
+            assert_eq!(system.tdo_peek_word(INT1) & 1, 0);
+        }
+        run_to(&mut system, tail + 64 * clock);
+        if cancelled {
+            assert!(system.tdo_pbus().load_pending());
+            assert_eq!(dram_word(&system, DST), u32::MAX);
+            assert_eq!(system.tdo_peek_word(INT1) & 1, 0);
+        } else {
+            assert!(!system.tdo_pbus().load_pending());
+            assert_eq!(dram_word(&system, DST), 0x8000_FFFF);
+            assert_eq!(system.tdo_peek_word(INT1) & 1, 1);
+        }
+    }
 }
 
 #[test]

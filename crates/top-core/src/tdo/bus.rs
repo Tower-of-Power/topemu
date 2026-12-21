@@ -1082,7 +1082,9 @@ impl TdoBus {
         } else {
             self.madam.write_word(offset, data);
         }
-        if !self.madam.state().pbus_requested() {
+        // PLAYXEN and signed PBUS_LEN writes can cancel the descriptor.
+        // Let the active wire word finish before a subsequent frame loads.
+        if matches!(offset, 0x0008 | 0x0574) && !self.madam.state().pbus_requested() {
             self.pbus.close_frame();
         }
         self.update_video_setup_latch();

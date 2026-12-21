@@ -552,6 +552,26 @@ fn pbus_channel_eight_masks_alignment_and_only_advances_at_commits() {
 }
 
 #[test]
+fn either_channel_eight_cancel_discards_a_held_grant() {
+    for (offset, value) in [(8, 0), (0x574, u32::MAX)] {
+        let mut madam = Madam::power_on(MadamRevision::Green);
+        madam.write_word(0x574, 4);
+        madam.write_word(8, mctl::PBUS_DMA);
+        assert!(madam.grant_pbus(6));
+        madam.write_word(offset, value);
+        assert!(!madam.state().pbus_requested());
+        assert_eq!(madam.state().pbus_effect(), None);
+        assert_eq!(madam.commit_pbus(6), None);
+        assert_eq!(madam.peek_word(0x570), 0);
+        assert_eq!(madam.peek_word(0x578), 0);
+        madam.write_word(0x574, 4);
+        madam.write_word(8, mctl::PBUS_DMA);
+        assert!(madam.grant_pbus(10));
+        assert!(madam.commit_pbus(10).is_some());
+    }
+}
+
+#[test]
 fn audio_dma_stack_reloads_clears_next_and_enforces_inter_burst_gap() {
     use crate::{AUDIO_DMA_IDLE, AUDIO_INTER_BURST_B_TICKS, AudioDmaDirection, EO_CRC_BASE};
 

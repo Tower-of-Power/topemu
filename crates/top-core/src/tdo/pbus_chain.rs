@@ -7,13 +7,13 @@
 //! 2. A MADAM beat unloads the old word and starts shifting the next one.
 //!    The initial beat uses the baseline pull-up sludge word. Completion can
 //!    precede the last bit.
-//! 3. Each outgoing word clocks LSB first. The last bits reach the nearest
+//! 3. Each outgoing word clocks MSB first. The last bits reach the nearest
 //!    pod and the preceding bits reach downstream pods, using each pod's
 //!    own output width.
 //!
-//! Timing uses the approximate FZ-1 load and fast clock intervals on the fixed
-//! 25 MHz grid. Exact clock behavior remains U-1070. Changes to host topology
-//! take effect together at `Load` (U-1071 tracks physical hot-plug behavior).
+//! The Stage 2 schedule uses a 500 µs Load and 8 µs per bit on the 25 MHz
+//! grid. Silicon timing and illegal rewrites remain under U-1070. Host
+//! topology changes take effect at `Load` (physical hot-plug is U-1071).
 //! The analog headphone path is U-1076.
 //!
 //! References: `pbus.rs:116–223,301–539`, ADR-0026 D4–D6.
@@ -40,8 +40,8 @@ pub const PBUS_SLOTS: usize = 8;
 const WORD_BITS: u8 = 32;
 const MAX_IN_BITS: u16 = 576; // Eight 72-bit flightsticks.
 const OUT_WORDS: usize = PBUS_SLOTS * MAX_OUT_BITS / 32;
-const LOAD_CLOCKS: u64 = 25_000;
-const BIT_CLOCKS: u64 = 318;
+const LOAD_CLOCKS: u64 = 12_500;
+const BIT_CLOCKS: u64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[repr(u8)]
@@ -259,7 +259,7 @@ impl TdoPbusState {
     pub(super) fn exchange_word(&mut self, at: u64, clock: u64, send: u32, complete: bool) -> u32 {
         let first = !self.frame_open;
         let receive = if first { u32::MAX } else { self.shift_word };
-        self.shift_word = send.reverse_bits();
+        self.shift_word = send;
         self.frame_open = !complete;
         self.phase = if first { Phase::Load } else { Phase::Shift };
         self.next_edge =

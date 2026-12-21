@@ -40,7 +40,7 @@ Capture `PBCLK`, `PBDO`, `PBDI`, `HSYNC`, and `VSYNC` on a logic analyzer on an 
 
 Blocked until real 3DO hardware is available (D13).
 
-## Settled Stage 2 contract (implementation choice)
+## Implemented Stage 2 contract (behavior epoch 15)
 
 1. **25 MHz pacing (`crates/top-core/src/tdo/pbus.rs` §§1–2, `crates/top-madam/src/lib.rs` note 13):**
    - `LOAD_CLOCKS = 12_500` B-ticks (`500.0 us`, 8-line high `Load` pulse; latches around line 13–14 when armed at VBlank line 5–6, arming light guns before active video).
@@ -48,3 +48,11 @@ Blocked until real 3DO hardware is available (D13).
    - A full 200-byte (`PBUS_LEN = 0xC4`, 50-word) transfer commits Beat 49 (`PLAYXEN = 0`, `PBUS_LEN = 0xFFFF_FFFC`, `frame_open = false`, CLIO `INT1[0]` asserted) at `13.044 ms` and finishes shifting the 50th outgoing word at `13.300 ms` (~47 scan lines margin in a `16.652 ms` NTSC field; 60-word spec max finishes at `15.860 ms`; 1-pad 20-byte short frame fires `INT1[0]` at `1.524 ms`).
 2. **Bit shift order:** Both incoming (`PBDI`) and outgoing (`PBDO`) 32-bit words shift **MSB-first (bit 31 first, bit 0 last)** so `PackControlBits` outgoing data (starting at bit 0 of the final active word) shifts out last and latches into Pod 1.
 3. **Descriptor rewrites and `PLAYXEN`:** Clearing `MCTL[15]` or writing a negative `PBUS_LEN` cancels pending grants and closes `frame_open` for a fresh `Load`. Active-frame writes (`PLAYXEN == 1`, `PBUS_LEN >= 0`, `frame_open == true`) update aligned registers without forcing a mid-frame `Load`; re-arming during the 4-scanline tail waits for the trailing word to finish before issuing a fresh `Load`.
+
+The live ARM regression arms on line 6 for three consecutive fields and
+checks the 50 DMA commits and the final wire edge. It measures the serial
+budget separately from the grant time. Every field finishes before wrap,
+and the second receive word follows the neutral, held and released pad
+inputs at successive Load edges. Tests also cover cancellation, descriptor
+rewrites, the outgoing tail, and commands across mixed pod widths. The
+logic-analyzer questions above remain open.
