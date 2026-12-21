@@ -447,6 +447,14 @@ impl Core {
         if !self.initialized || self.loaded.is_some() {
             return false;
         }
+        if super::nes::FILTERED {
+            let Some(game) = game else {
+                return false;
+            };
+            // SAFETY: game and any nested pointers are borrowed for this call.
+            let content = unsafe { Content::read(game, None) };
+            return self.load_nes(&content);
+        }
         let explicit = options::variable(self.environment, SYSTEM).as_deref() == Some("ngcd");
         let neogeo_explicit =
             options::variable(self.environment, super::neogeo::SYSTEM).as_deref() == Some("neogeo");

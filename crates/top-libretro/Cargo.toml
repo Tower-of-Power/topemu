@@ -11,6 +11,8 @@ rust-version.workspace = true
 crate-type = ["cdylib", "staticlib"]
 
 [features]
+# Selects the NES / Famicom / FDS ABI surface for tower_nes_libretro.
+tower-nes = []
 # Injects the populated synthetic DAC profile used only in the L1 gate.
 loopback = []
 

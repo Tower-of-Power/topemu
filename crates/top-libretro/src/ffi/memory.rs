@@ -24,7 +24,7 @@ use std::{
 };
 
 use top_core::{MdMemoryRegion, PAGE};
-use top_host_api::{AddressSpace, CoreSession as _};
+use top_host_api::{AddressSpace, CoreSession as _, MemoryMap as _};
 use top_libretro_abi as abi;
 
 use super::{Environment, Session};
@@ -201,6 +201,13 @@ impl Mirrors {
     #[allow(clippy::too_many_lines)] // Mirrors each session family's RAM layout into owned buffers.
     pub fn new(session: &mut Session) -> Self {
         match session {
+            Session::Nes(nes) => Self {
+                work: Mirror::new(nes.session.view(0).unwrap_or_default()),
+                sdram: None,
+                save: Mirror::new(&[]),
+                backup: None,
+                xband_game_save: None,
+            },
             Session::NeoGeo(session) => {
                 let mut work = Mirror::zeroed(super::neogeo::WORK_RAM_LEN);
                 let _ = work.fill_from(|dst| session.read_achievement_memory(0, dst).is_some());
@@ -330,7 +337,11 @@ impl Mirrors {
         let mut descriptors = Vec::new();
         let cart_ram = match session {
             Session::Sms(session) => session.volatile_cart_ram(),
-            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) | Session::NeoGeo(_) => None,
+            Session::Md(_)
+            | Session::Mars(_)
+            | Session::Ngcd(_)
+            | Session::NeoGeo(_)
+            | Session::Nes(_) => None,
         };
         let work_len = self.work.len - cart_ram.map_or(0, |(_, _, bytes)| bytes.len());
         let work_desc = |offset, start, select, disconnect, len, flags| abi::MemoryDescriptor {
@@ -345,6 +356,9 @@ impl Mirrors {
         };
         if work_len != 0 {
             descriptors.push(match session {
+                Session::Nes(_) => {
+                    work_desc(0, 0, 0xe000, 0x1800, work_len, abi::RETRO_MEMDESC_CONST)
+                }
                 // Per U-0082, rcheevos ignores RETRO_MEMDESC_BIGENDIAN; MD 68000
                 // Work RAM is already 16-bit word-swapped (`offset ^ 1`) in `self.work`.
                 Session::Md(session) if !session.is_pbc() => {
@@ -410,7 +424,11 @@ impl Mirrors {
         let save_start = match session {
             Session::Sms(_) => SMS_SAVE_RAM_START,
             Session::Md(session) if session.is_pbc() => SMS_SAVE_RAM_START,
-            Session::Md(_) | Session::Mars(_) | Session::Ngcd(_) | Session::NeoGeo(_) => 0,
+            Session::Md(_)
+            | Session::Mars(_)
+            | Session::Ngcd(_)
+            | Session::NeoGeo(_)
+            | Session::Nes(_) => 0,
         };
         let batteries = [
             (c"SRAM", Some(&self.save), save_start, 0),
@@ -461,6 +479,7 @@ impl Mirrors {
         // A refusal leaves the machine as it was; export shows the host
         // the machine's bytes again.
         match session {
+            Session::Nes(_) => {}
             Session::Ngcd(session) => session.import_libretro_card(self.ngcd_card()),
             Session::NeoGeo(session) => {
                 if session.has_card_slot()
@@ -521,6 +540,7 @@ impl Mirrors {
 
     pub fn export(&mut self, session: &mut Session) {
         match session {
+            Session::Nes(nes) => self.work.set(nes.session.view(0).unwrap_or_default()),
             Session::NeoGeo(session) => {
                 if self.work.len != 0 {
                     let _ = self

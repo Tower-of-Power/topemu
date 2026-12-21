@@ -63,6 +63,22 @@ impl States {
 }
 
 impl NesSession {
+    /// Exact size of this machine's fixed-layout Positional image.
+    #[must_use]
+    pub const fn positional_len(&self) -> usize {
+        self.system.nes_positional_len()
+    }
+
+    /// Fixed frontend buffer size for either File or Positional snapshots.
+    ///
+    /// # Errors
+    /// Returns an error if portable file tools cannot be created.
+    pub fn host_state_size(&mut self) -> Result<usize, StateError> {
+        let positional = self.positional_len();
+        let file = self.states.file(&self.system)?.size_bound();
+        Ok(positional.max(file))
+    }
+
     #[must_use]
     pub const fn peer_identity(&self) -> NesPeerIdentity {
         let (fingerprint, behaviour_epoch, schema) = self.system.nes_state_identity();
