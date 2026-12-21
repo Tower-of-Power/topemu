@@ -57,8 +57,8 @@
 //!    `$5000`. Accesses at `$4FF6–$4FF9` select bank 0–3 in the first
 //!    window, and `$5FF6–$5FF9` select bank 0–3 in the second. Real reads
 //!    and writes switch banks, independent of write data. Both groups
-//!    start at local bank 0 on cold reset. The fixed 8 KiB also appears at
-//!    `$A000`. The range `$6000–$7FFF` is undriven. A hotspot read returns
+//!    start at local bank 0 on cold reset. The fixed 8 KiB is mirrored over
+//!    `$8000–$BFFF`. The range `$6000–$7FFF` is undriven. A hotspot read returns
 //!    the byte from the old bank, and the next access observes the new one.
 //!    Atari800 returns the post-switch byte and MAME returns `$FF`.
 //!    Altirra's type 159 window mapping accounts for the moved fixed 8 KiB,
@@ -87,8 +87,8 @@
 //! 4. **Transport and precedence.** The resolver receives one selected,
 //!    uncompressed input member in the Atari 5200 family. A recognizable
 //!    CART envelope begins with ASCII `CART`, has 16 bytes of header, and
-//!    presents the remaining bytes as payload. Charge the SHA-1 to that
-//!    payload, or to the whole raw input. Preserve Bounty Bob file order
+//!    presents the remaining bytes as payload. Compute the SHA-1 over that
+//!    payload or over the whole raw input. Preserve Bounty Bob file order
 //!    during hashing, and keep each dump order's hash and type distinct.
 //!    A raw image receives no byte-swapping, mirroring, padding or truncation.
 //!    Select a size-compatible explicit type override first, then a size-

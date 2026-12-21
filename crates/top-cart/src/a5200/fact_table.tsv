@@ -6,6 +6,8 @@
 #     lines of SHA-1, decimal payload byte count and archive title separated by tabs.
 #     The 2 KiB BIOS item belongs to the board specification. Two Xevious names
 #     identify the same payload. This leaves 184 unique cartridge rows.
+#     This snapshot has one Bounty Bob dump in type 159 order, zero in type 7
+#     order, and zero payloads of SuperCart sizes.
 # M:<line> — exact complete payload match to MAME hash/a5200.xml (CC0),
 #     revision 83e7f7b5b91124bb5ce351468b944e8415277726.
 #     The line identifies the matched digest. The surrounding slot and our

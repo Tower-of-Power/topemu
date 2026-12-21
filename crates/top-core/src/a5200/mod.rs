@@ -64,8 +64,8 @@
 //!
 //! ## Behaviour and quirks
 //!
-//! 1. **Decode and bus hold.** The primary hardware manual documents the full
-//!    GTIA and POKEY apertures above, as Atari800 and MAME implement them.
+//! 1. **Decode and bus hold.** The Altirra Hardware Reference Manual documents
+//!    the full GTIA and POKEY apertures above, as Atari800 and MAME implement them.
 //!    Altirra 4.40's simulator selects only `$C000–$C3FF` and
 //!    `$E800–$EBFF`. Use the documented apertures for the board and preserve
 //!    the smaller aliases as an explicit reference divergence. Undriven
@@ -78,7 +78,7 @@
 //!    for full apertures, single-source Altirra for bus hold
 //!    \[2\]\[3\]\[4\]\[6\], U-1945.)
 //! 2. **Selected lower BIOS window.** Stock code and vectors live at
-//!    `$F800–$FFFF`, with the font at `$F800–$FBFF`. The primary manual
+//!    `$F800–$FFFF`, with the font at `$F800–$FBFF`. The Altirra Hardware Reference Manual
 //!    describes `$F000–$F7FF` as selected and unused. Altirra mirrors the
 //!    loaded 2 KiB into it. MAME supplies `$FF` there and Atari800 leaves
 //!    zero-filled storage. Use the Altirra mirror as the current
@@ -136,8 +136,8 @@
 //!    Each controller's axes remain individually wired. On the two-port
 //!    board only jacks 1 and 2 can provide controller input. POT4–7 have
 //!    no controller attached and TRIG2–3 are idle in the current model.
-//!    Use bit 0 to select between the two wired keypads and top triggers.
-//!    The period board update calls bit 1 unused, and Atari's v1.1 diagnostic
+//!    Use bit 0 clear for jack 1 and set for jack 2, ignoring bit 1. The
+//!    period board update calls bit 1 unused, and Atari's v1.1 diagnostic
 //!    procedure allows duplicate keypad readings in other port columns.
 //!    MAME forces pot callbacks 4–7 to zero on two-port, while Altirra
 //!    supports one four-jack input map
@@ -166,7 +166,7 @@
 //!    reserving the timeout endpoint. CONSOL bit 2 high feeds the pots.
 //!    With supply off or the controller disconnected, the input cannot
 //!    charge to threshold in the current model. A full POKEY conversion
-//!    reports timeout 228 (`$E4`) in slow mode, 229 in fast mode. POKEY must
+//!    reports timeout 228 (`$E4`) in slow mode and 229 in fast mode \[11\]. POKEY must
 //!    advance each capacitor to the emulated tick of a changed axis or
 //!    supply, retain the accumulated charge, then use the new slope. The
 //!    crossing latches the counter and clears the corresponding ALLPOT bit.
