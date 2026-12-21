@@ -737,3 +737,35 @@ fn barcode_and_sonar_peripheral_movie_tags_and_replay_preserve_payloads() {
     assert!(bc.barcode_boy_attached());
     assert_eq!(bc.system().gb_barcode_boy().pending_swipes(), 1);
 }
+
+#[test]
+fn claim_eligibility_requires_official_boot_and_stock_inputs() {
+    assert_eq!(
+        check_claim_eligibility(BootClass::Official, false, false, false),
+        Ok(())
+    );
+    for class in [
+        BootClass::DeterministicHandover,
+        BootClass::Open,
+        BootClass::TestStub,
+    ] {
+        assert_eq!(
+            check_claim_eligibility(class, false, false, false),
+            Err(DebugError::IntegrityOption(
+                "Game Boy integrity claims require an official boot ROM."
+            ))
+        );
+    }
+    for (cheats, run_ahead, rtc_start) in [
+        (true, false, false),
+        (false, true, false),
+        (false, false, true),
+    ] {
+        assert_eq!(
+            check_claim_eligibility(BootClass::Official, cheats, run_ahead, rtc_start),
+            Err(DebugError::IntegrityOption(
+                "Game Boy claim requires stock launch inputs."
+            ))
+        );
+    }
+}

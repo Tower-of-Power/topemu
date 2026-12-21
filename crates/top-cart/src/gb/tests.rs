@@ -462,3 +462,75 @@ fn pocket_sonar_classification_and_resolution_precedence() {
     assert_eq!(profile.provenance, Provenance::ExplicitOverride);
     assert_eq!(profile.rom_bytes, HEAD);
 }
+
+#[test]
+fn tama5_save_accepts_canonical_and_ares_split_rtc_and_rejects_bad_inputs() {
+    let epoch = 1_800_000_000u64;
+    let mut default = [0u8; 64];
+    default[7] = 1;
+    default[9] = 1;
+    default[0x1a] = 1;
+    default[0x23] = 0x0c; // free RAM page sentinel preserved on split import
+
+    // 15-byte ares 24-hour import: 2026-12-21 17:45:39, leap=2, test=0x0a.
+    let mut ares_24h = [0u8; 15];
+    ares_24h[..7].copy_from_slice(&[0x26, 0x12, 0x21, 0x17, 0x45, 0x39, 0xac]);
+    ares_24h[7..].copy_from_slice(&epoch.to_le_bytes());
+    let imported = decode_tama5_rtc(&ares_24h, Some(epoch + 90), default);
+    assert_eq!(imported.warning, None);
+    assert_eq!(imported.anchor, Some(epoch + 90));
+    assert_eq!(imported.elapsed_seconds, 90);
+    assert_eq!(
+        imported.registers[..15],
+        [9, 3, 5, 4, 7, 1, 0, 1, 2, 2, 1, 6, 2, 8, 0x0a]
+    );
+    assert_eq!(imported.registers[0x1a], 1);
+    assert_eq!(imported.registers[0x1b], 2);
+    assert_eq!(imported.registers[0x23], 0x0c);
+
+    // 15-byte ares 12-hour PM import with clock regression.
+    let mut ares_12h = [0u8; 15];
+    ares_12h[..7].copy_from_slice(&[0x25, 0x07, 0x04, 0x11, 0x08, 0x05, 0x03]);
+    ares_12h[7..].copy_from_slice(&epoch.to_le_bytes());
+    let regressed = decode_tama5_rtc(&ares_12h, Some(epoch - 30), default);
+    assert_eq!(regressed.warning, Some(RtcWarning::ClockRegression));
+    assert_eq!(regressed.elapsed_seconds, 0);
+    assert_eq!(regressed.registers[4], 1);
+    assert_eq!(regressed.registers[5], 3); // tens=1 | PM(bit 1)
+    assert_eq!(regressed.registers[0x1a], 0);
+    assert_eq!(regressed.registers[0x1b], 1);
+
+    // Canonical 40-byte round-trip (host_epoch=None, Some, and halted timer).
+    let canonical = encode_tama5_rtc(&imported.registers, epoch);
+    let no_host = decode_tama5_rtc(&canonical, None, default);
+    assert_eq!(no_host.warning, None);
+    assert_eq!(no_host.registers, imported.registers);
+    assert_eq!(no_host.elapsed_seconds, 0);
+    assert_eq!(no_host.anchor, Some(epoch));
+    let with_host = decode_tama5_rtc(&canonical, Some(epoch + 45), default);
+    assert_eq!(with_host.elapsed_seconds, 45);
+    let mut halted_regs = imported.registers;
+    halted_regs[13] &= !8;
+    let halted = decode_tama5_rtc(
+        &encode_tama5_rtc(&halted_regs, epoch),
+        Some(epoch + 45),
+        default,
+    );
+    assert_eq!(halted.elapsed_seconds, 0);
+
+    // Reject bad BCD, out-of-range month/hour, and pre-floor epoch.
+    let mut bad_bcd = ares_24h;
+    bad_bcd[4] = 0x1a;
+    let mut bad_month = ares_24h;
+    bad_month[1] = 0x13;
+    let mut bad_hour = ares_24h;
+    bad_hour[3] = 0x24;
+    let mut bad_epoch = ares_24h;
+    bad_epoch[7..].copy_from_slice(&1u64.to_le_bytes());
+    for bad in [bad_bcd, bad_month, bad_hour, bad_epoch] {
+        let rejected = decode_tama5_rtc(&bad, Some(epoch), default);
+        assert_eq!(rejected.warning, Some(RtcWarning::MalformedRtcFooter));
+        assert_eq!(rejected.registers, default);
+        assert_eq!(rejected.elapsed_seconds, 0);
+    }
+}

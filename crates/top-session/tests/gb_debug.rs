@@ -772,3 +772,22 @@ fn mutation_and_freeze_are_separately_gated_and_reasserted() {
     assert!(!session.debugger_attached());
     assert!(!session.armed());
 }
+
+#[test]
+fn enter_integrity_claim_checks_boot_class_for_hardcore_ranked_and_verify() {
+    for claim in [
+        top_session::IntegrityClaim::Hardcore,
+        top_session::IntegrityClaim::Ranked,
+        top_session::IntegrityClaim::Verify,
+    ] {
+        let mut session = boot_dmg(&[0x18, 0xfe]);
+        assert!(matches!(
+            session.enter_integrity_claim(claim),
+            Err(DebugError::IntegrityOption(
+                "Game Boy integrity claims require an official boot ROM."
+            ))
+        ));
+        assert!(!session.integrity_mode());
+        assert_eq!(session.active_integrity_claim(), None);
+    }
+}

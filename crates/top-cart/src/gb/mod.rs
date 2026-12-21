@@ -276,7 +276,18 @@
 //!      export is **72 bytes**: 32-byte TAMA6 internal RAM + **40-byte TAMA5
 //!      RTC suffix** (four 8-byte packed `TC8521AM` pages + `u64` LE Unix
 //!      timestamp, interoperable with mGBA `GBMBCTAMA5SaveBuffer` \[5]).
-//!      Import also accepts ares's split 32-byte `.ram` + 15-byte `.rtc` \[6].
+//!      Import also accepts ares's split 32-byte `.ram` + 15-byte `.rtc` \[6]
+//!      (`single-source (ares)`, `ares/gb/cartridge/board/tama.cpp:20-60`):
+//!      bytes `0..=5` hold BCD `year` (`00..99`), `month` (`01..12`), `day`
+//!      (`01..31`), `hour` (`00..23` in 24-hour mode or `00..12` in 12-hour
+//!      mode), `minute` (`00..59`), and `second` (`00..59`) with tens in the
+//!      high nibble and ones in the low nibble; byte `6` packs meridian
+//!      (`bit 0`: `0` = AM, `1` = PM), leap-year counter (`bits 2..=1`:
+//!      `0..3`), hour mode (`bit 3`: `0` = 12-hour, `1` = 24-hour), and the
+//!      test nibble (`bits 7..=4`); bytes `7..15` hold the `u64` little-endian
+//!      Unix epoch timestamp. Imported split clocks enable the `TC8521AM` timer
+//!      flag (`page0[$D].3 = 1`) and retain caller-supplied default nibbles for
+//!      alarm and free-RAM pages.
 //!    - **MBC6 durable save:** `TopEmu` versioned container storing 32 KiB SRAM +
 //!      1 MiB Flash + 256-byte hidden region + 1-byte non-volatile sector-0
 //!      protect flag. Import accepts mGBA's `32 KiB + 1 MiB` concatenated file
