@@ -71,7 +71,12 @@ impl MasterCycle {
         if origin.0 == GbaTimebase::HORIZON {
             return None;
         }
-        match cut.0.checked_sub(origin.0) {
+        let edge = if cut.0 == GbaTimebase::HORIZON {
+            GbaTimebase::HORIZON - 1
+        } else {
+            cut.0
+        };
+        match edge.checked_sub(origin.0) {
             Some(delta) => Some(Self(delta / GbaTimebase::MASTER_CYCLE)),
             None => None,
         }
@@ -143,6 +148,7 @@ impl GbaTimebase {
                 && clock.phase < clock.period.get(),
             "timestamp or clock outside the GBA grid"
         );
+        // The terminal cut has no clock phase. Alignment returns the horizon.
         align_local(clock, at.edge, strict)
     }
 }
@@ -197,6 +203,10 @@ mod tests {
         assert_eq!(MasterCycle(u64::MAX).to_cut(origin), None);
         assert_eq!(MasterCycle(1).to_cut(GbaCut::new(u64::MAX - 375)), None);
         assert_eq!(MasterCycle(1).to_cut(GbaCut::new(u64::MAX - 374)), None);
+        assert_eq!(
+            MasterCycle::from_cut_floor(GbaCut::new(u64::MAX), GbaCut::new(u64::MAX - 375)),
+            Some(MasterCycle(0))
+        );
     }
 
     #[test]

@@ -21,8 +21,9 @@ pub use identity::{
     GbaInputEvent, KeyMask, MediaId, SaveHardware, SeatId, SensorSample, Sha256, U12,
 };
 pub use ports::{
-    ByteOp, CartAccess, CartSignals, DmaFraming, DmaRequest, FifoRequests, PakBeat, PakInitiator,
-    PakSequence, PakWindow, RomOp, RumbleTransition, SioDrive, SioPins, SioSignals, TimerId,
+    ByteOp, CartAccess, CartSignals, DmaChannel, DmaFraming, DmaRequest, FifoRequests, PakBeat,
+    PakInitiator, PakSequence, PakWindow, RomOp, RumbleTransition, SioDrive, SioPins, SioSignals,
+    TimerId,
 };
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 

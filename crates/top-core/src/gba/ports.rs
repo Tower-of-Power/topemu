@@ -36,11 +36,20 @@ pub enum PakWindow {
     Ws2,
 }
 
+/// Hardware DMA channel in arbitration priority order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum DmaChannel {
+    Dma0 = 0,
+    Dma1 = 1,
+    Dma2 = 2,
+    Dma3 = 3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PakInitiator {
     Arm,
-    /// Hardware DMA channel number (0–3).
-    Dma(u8),
+    Dma(DmaChannel),
     Prefetch,
 }
 
@@ -109,6 +118,10 @@ pub struct CartSignals {
 
 /// Pin levels resolved for one seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The four serial pins are independent"
+)]
 pub struct SioPins {
     pub sc: bool,
     pub sd: bool,
