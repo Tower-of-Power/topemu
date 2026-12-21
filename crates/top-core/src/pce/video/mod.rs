@@ -105,8 +105,7 @@ impl Video {
     pub const fn peek(&self, port: Port) -> PortRead {
         match self {
             Self::Blank(_) => match port {
-                Port::Vdc(0..=3) | Port::St(0 | 2 | 3) => PortRead::driven(0),
-                Port::Vce(4) => PortRead::driven(0),
+                Port::Vdc(0..=3) | Port::St(0 | 2 | 3) | Port::Vce(4) => PortRead::driven(0),
                 Port::Vce(5) => PortRead::driven(0xfe),
                 _ => PortRead::OPEN,
             },

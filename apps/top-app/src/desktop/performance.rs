@@ -118,7 +118,16 @@ impl System {
             Tlcs900 | NgpMcu | K2geRender | T6w28 | NgpMix => matches!(self, Self::Pocket),
             SnesCpu | SnesPpu | SnesSmp | SnesDsp => matches!(self, Self::Snes),
             NesVideo => matches!(self, Self::Nes),
-            Ui | Panel | ShMaster | ShSlave => false,
+            Ui
+            | Panel
+            | ShMaster
+            | ShSlave
+            | Stage::PceBoard
+            | Stage::PceCpu
+            | Stage::PceVideo
+            | Stage::PceSound
+            | Stage::PceInput
+            | Stage::PceExpansion => false,
         }
     }
 
