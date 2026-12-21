@@ -124,7 +124,7 @@ CHIP_CRATES = {
     # Atari 2600 chips (M-A26): foundation deps only.
     "top-6502", "top-tia", "top-riot",
     # Atari 7800 and 5200 chips (M-A78 and M-A52), including shared POKEY.
-    "top-maria", "top-antic", "top-gtia", "top-pokey",
+    "top-maria", "top-antic", "top-gtia", "top-pokey", "top-ym2151",
     # Shared ARM7TDMI (ARMv4T) core, first used by the Atari 2600 Harmony/Melody
     # cartridges (M-A26), shared with M-GBA and M-3DO: foundation deps only.
     "top-arm",
@@ -155,6 +155,8 @@ CHIP_CRATES = {
     "top-huc6270",
     # NEC PC-FX CPU (M-PCFX): foundation deps only.
     "top-v810",
+    # Atari Jaguar chips (M-JAG): foundation deps only.
+    "top-jerry",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
