@@ -8,6 +8,8 @@ use super::bus::{Arbiter, Beat};
 pub(super) struct Signals {
     pub tom: u8,
     pub gpu: u8,
+    /// Asserted by the GPU-side bootstrap completion source, once qualified.
+    pub gpu_bootstrap_complete: bool,
     pub jerry: u8,
 }
 

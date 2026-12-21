@@ -117,18 +117,6 @@ impl Board {
         }
     }
 
-    /// The bootstrap-complete transition is qualified by the GPU-side
-    /// startup mechanism. This cut has no retail completion decoder
-    /// (U-2806). Exercise the transition with an authored board fixture.
-    #[cfg(test)]
-    pub fn bootstrap_complete(&mut self) -> bool {
-        if self.state.unlocked || !self.gpu.running() {
-            return false;
-        }
-        self.state.unlocked = true;
-        true
-    }
-
     fn rom0_base(&self, addr: u32, memcon1: u16) -> u32 {
         if !self.state.overlay_done {
             addr & 0xe0_0000
@@ -344,6 +332,9 @@ impl Board {
     }
 
     pub fn settle(&mut self, at: u64, signals: &mut Signals, bus: &mut Arbiter) {
+        // GO and MEMCON1 cannot clear the interlock. U-2806 tracks the
+        // missing retail producer for this separate startup signal.
+        self.state.unlocked |= signals.gpu_bootstrap_complete && self.gpu.running();
         let dint = self.jerry.settle(signals.jerry);
         if dint && !self.state.dint {
             signals.tom |= 1 << 4;

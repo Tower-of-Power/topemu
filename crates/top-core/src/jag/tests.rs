@@ -332,13 +332,18 @@ fn gpu_interlock_independent_of_memcon_and_go() {
         mmio(&mut board, &mut bus, 0xf0_3000, 0, CycleKind::Read, 0),
         0xffff
     );
-    assert!(!board.bootstrap_complete());
+    let mut complete = Signals {
+        gpu_bootstrap_complete: true,
+        ..Signals::default()
+    };
+    board.settle(0, &mut complete, &mut bus);
+    assert!(!board.state.unlocked);
     mmio(&mut board, &mut bus, 0xf0_2116, 1, CycleKind::Write, 1);
     assert_eq!(board.gpu.pc(), 0xff_0008);
     assert!(board.gpu.running());
     assert!(!board.state.unlocked);
-    assert!(board.bootstrap_complete());
-    assert!(!board.bootstrap_complete());
+    board.settle(2, &mut complete, &mut bus);
+    assert!(board.state.unlocked);
     assert_eq!(
         mmio(&mut board, &mut bus, 0xf0_3000, 0, CycleKind::Read, 2),
         0
