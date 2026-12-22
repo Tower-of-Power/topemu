@@ -21,3 +21,8 @@ Capture a hostless CD boot and a multi-file debugger upload, then compare bus ac
 ## Current implementation choice
 
 None yet. The specification defines the documented behavior.
+
+Phase G uses the specified repeating latch for the hostless BIOS path and
+applies validated HuEXE uploads at cold cut zero, with the final image's
+entry and r3 set to `0xE00`. Confirm the latch and cold handoff with the
+media probe before extending the modeled ABI.

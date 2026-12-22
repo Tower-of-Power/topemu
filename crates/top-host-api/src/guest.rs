@@ -93,6 +93,9 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     if d.kind.is_tdo() {
         return tdo_notice(d);
     }
+    if d.kind == Kind::PcfxFatalException {
+        return pcfx_notice(d);
+    }
     let at = d.address;
     let (title, body) = match d.kind {
         Kind::X32RvWindowFetch => match writer_pc(d).filter(|&pc| in_high_window(pc)) {
@@ -172,6 +175,20 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         _ => return a2600_notice(d, &|address| format!("${address:04X}")),
     };
     GuestNotice { title, body }
+}
+
+fn pcfx_notice(d: &GuestDiagnostic) -> GuestNotice {
+    let code = match d.detail {
+        GuestDetail::PcfxFatal { code } => code,
+        _ => 0,
+    };
+    GuestNotice {
+        title: "V810 fatal exception",
+        body: format!(
+            "A synchronous exception (code ${code:04X}) at ${:08X} occurred while PSW.NP was set.              The V810 enters fatal HALT until reset. Inspect the faulting instruction and the              nested exception handler.",
+            d.address,
+        ),
+    }
 }
 
 #[allow(clippy::too_many_lines)] // Flat table covering all eight Atari Lynx guest diagnostics.
@@ -829,6 +846,7 @@ fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
         GuestAccess::Fetch => "fetch",
         GuestAccess::Read => "read",
         GuestAccess::Write => "write",
+        GuestAccess::Exception => "exception",
     };
     let mut body = format!("{} {verb} at {address}.", d.cpu.name());
     if let GuestDetail::TdoCcb { ccb } = d.detail {
@@ -844,6 +862,16 @@ fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind == GuestDiagnosticKind::PcfxFatalException {
+        let notice = pcfx_notice(d);
+        return format!(
+            "I am developing a PC-FX game. TopEmu reported {} at V810 address {}              (reference tick {}). {} See the NEC V810 Architecture Manual, Exceptions.              Please help me identify the exception and fix its cause.",
+            notice.title,
+            context.at(d.cpu, d.address),
+            d.at,
+            notice.body,
+        );
+    }
     if d.kind.is_nes() {
         return nes::prompt(d, context);
     }

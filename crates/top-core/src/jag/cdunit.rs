@@ -119,6 +119,7 @@ impl CdUnit {
         rom: Image,
         discs: Arc<[CdMedia]>,
         grid: JagTimebase,
+        speed: super::CdSpeed,
         memory_track: Option<MemoryTrack>,
         eeprom_seed: Option<&[u8; 128]>,
     ) -> Self {
@@ -130,7 +131,7 @@ impl CdUnit {
         Self {
             rom,
             chip: Butch::default(),
-            drive: Drive::new(discs, grid),
+            drive: Drive::new(discs, grid, speed),
             nvm,
         }
     }

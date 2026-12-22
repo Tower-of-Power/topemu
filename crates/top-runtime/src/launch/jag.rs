@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Direct Jaguar launch and generation-checked durable stores.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, Console, Expansion, Firmware, JagStandard,
-    MemoryTrack, Profile, Role,
+    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
+    Firmware, JagOptions, JagStandard, MemoryTrack, Profile, Role,
 };
 use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
@@ -18,6 +18,7 @@ use crate::{
 #[derive(Clone)]
 pub struct JagLaunch {
     pub firmware: Firmware,
+    pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
@@ -38,13 +39,14 @@ impl JagLaunch {
     }
 
     fn open(self) -> io::Result<JagRuntime> {
-        let mut session = JagSession::boot_cartridge(
+        let mut session = JagSession::boot_with_options(
             self.firmware,
             self.cartridge,
+            Arc::from([]),
             0,
             NonZeroU64::MIN,
-            &self.label,
-            &self.pad_label,
+            (&self.label, &self.pad_label),
+            self.machine_options,
         )
         .map_err(io::Error::other)?;
         let mut stores = Vec::new();
@@ -133,6 +135,15 @@ impl RuntimeSession for JagRuntime {
 
     fn ticks_per_second(&self) -> NonZeroU64 {
         self.session.ticks_per_second()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.session
+                .enter_integrity_claim(top_session::IntegrityClaim::Hardcore)
+        } else {
+            Ok(())
+        }
     }
 
     fn diagnostic_epoch(&self) -> Option<u32> {
@@ -255,6 +266,7 @@ mod tests {
         JagLaunch {
             firmware: Firmware::synthetic_cd(&console, &[])
                 .with_memory_track(MemoryTrack::Am29f010),
+            machine_options: JagOptions::default(),
             cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
             save_paths: [
                 "cart.srm",

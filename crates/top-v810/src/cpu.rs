@@ -225,6 +225,31 @@ impl Cpu {
         Ok(())
     }
 
+    /// Counts occupied entries and valid four-byte sub-blocks, including when
+    /// cache lookup is disabled.
+    #[must_use]
+    pub fn icache_occupancy(&self) -> (u16, u16) {
+        self.s.cache.occupancy()
+    }
+
+    /// Valid sub-blocks the next advance will displace by completing a refill.
+    /// Explicit clears, restores and resets have no demand evictions.
+    #[must_use]
+    pub fn pending_icache_eviction(&self) -> u8 {
+        let Some(transfer) = self.s.transfer else {
+            return 0;
+        };
+        if self.s.reset_pending
+            || transfer.clocks != 0
+            || transfer.delivered.is_none()
+            || (transfer.split && !transfer.high)
+            || !matches!(transfer.use_, Use::FillFirst | Use::FillTail)
+        {
+            return 0;
+        }
+        self.s.cache.replaced_subblocks(transfer.address)
+    }
+
     /// Advance to the next visible phase at the current board edge. After
     /// a grant, the board may suspend until effect. Request retries cost no
     /// CPU clocks and do not consume additional request sequences.

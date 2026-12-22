@@ -19,6 +19,8 @@ use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ra
 
 mod debug;
 mod host;
+mod integrity;
+pub mod link;
 mod movie;
 mod netplay;
 pub mod saves;
@@ -26,6 +28,7 @@ mod state;
 
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
+pub use integrity::{GbaClaimError, GbaClaimEvidence};
 pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
 pub use netplay::{
     GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
@@ -137,6 +140,8 @@ pub struct GbaSession {
     retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
+    qualification: integrity::Qualification,
+    verification: Option<integrity::Verification>,
     info: top_host_api::CoreInfo,
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
@@ -162,54 +167,7 @@ impl GbaSession {
         pak: Option<GbaGamePak>,
         cold: GbaCartInputs,
     ) -> Result<Self, GbaConfigError> {
-        let (rom, content, wiring) = pak.map_or_else(
-            || {
-                (
-                    Box::default(),
-                    GbaContent::NoPak,
-                    CartWiring {
-                        save: cart::SaveHardware::None,
-                        mirroring: false,
-                        gpio: None,
-                        video_pak: false,
-                    },
-                )
-            },
-            |pak| {
-                (
-                    pak.rom,
-                    GbaContent::Cartridge(pak.media),
-                    CartWiring::from(&pak.profile),
-                )
-            },
-        );
-        let cartridge = GbaCartConfig {
-            mirroring: wiring.mirroring,
-            gpio: wiring.gpio,
-            video_pak: wiring.video_pak,
-            save: cold.save,
-            rtc: cold.rtc,
-        };
-        Self::from_config(GbaConfig {
-            identity: GbaIdentity {
-                console,
-                boot: firmware.boot,
-                content,
-                wiring_sha256: GbaConfig::wiring_digest(wiring.save, &cartridge),
-                save_hardware: wiring.save,
-                extensions_sha256: [0; 32],
-                clock_rev: 1,
-                tie_rev: 1,
-                frame_cut_rev: 1,
-                audio_rev: 1,
-                behavior_epoch: GBA_BEHAVIOR_EPOCH,
-                schema_sha256: top_core::gba::layout_identity(),
-            },
-            instance,
-            bios: firmware.bytes,
-            rom,
-            cartridge,
-        })
+        Self::from_config(launch_config(console, instance, firmware, pak, cold))
     }
 
     /// Construct a session from an already assembled native configuration.
@@ -221,6 +179,7 @@ impl GbaSession {
         if !rtc.is_valid() {
             return Err(GbaConfigError::Cartridge(cart::CartError::InvalidRtcSeed));
         }
+        let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
             save: (!system.gba_backup_bytes().is_empty()).then(|| system.gba_backup_bytes().into()),
@@ -246,6 +205,8 @@ impl GbaSession {
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
+            qualification,
+            verification: None,
             info: top_host_api::CoreInfo {
                 name: "TopEmu Game Boy Advance".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -300,9 +261,10 @@ impl GbaSession {
     /// verification and scan admission.
     ///
     /// # Errors
-    /// Refuses invalid input or a session currently replaying a movie.
+    /// Refuses invalid input, a session currently replaying a movie, and
+    /// cable, sensor or card input under an integrity claim.
     pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
-        if self.replay.is_some() {
+        if self.replay.is_some() || (self.gate.forced && !integrity::claim_input(input.input)) {
             return Err(InputError::UnsupportedInput);
         }
         self.system.queue_input(input)?;
@@ -520,10 +482,7 @@ impl Picture {
                     let x = x.saturating_add(offset);
                     if y < HEIGHT && x < WIDTH {
                         let index = y * WIDTH + x;
-                        let [a, b, ..] = code.0.to_le_bytes();
-                        let bgr = u16::from_le_bytes([a, b]);
-                        let rgb = (bgr & 0x001f) << 10 | bgr & 0x03e0 | (bgr >> 10) & 0x001f;
-                        self.pixels[index * 2..index * 2 + 2].copy_from_slice(&rgb.to_ne_bytes());
+                        self.pixels[index * 2..index * 2 + 2].copy_from_slice(&rgb1555(*code));
                     }
                 }
             }
@@ -548,6 +507,70 @@ impl Picture {
             }),
         });
     }
+}
+
+fn launch_config(
+    console: GbaConsole,
+    instance: NonZeroU64,
+    firmware: GbaFirmware,
+    pak: Option<GbaGamePak>,
+    cold: GbaCartInputs,
+) -> GbaConfig {
+    let (rom, content, wiring) = pak.map_or_else(
+        || {
+            (
+                Box::default(),
+                GbaContent::NoPak,
+                CartWiring {
+                    save: cart::SaveHardware::None,
+                    mirroring: false,
+                    gpio: None,
+                    video_pak: false,
+                },
+            )
+        },
+        |pak| {
+            (
+                pak.rom,
+                GbaContent::Cartridge(pak.media),
+                CartWiring::from(&pak.profile),
+            )
+        },
+    );
+    let cartridge = GbaCartConfig {
+        mirroring: wiring.mirroring,
+        gpio: wiring.gpio,
+        video_pak: wiring.video_pak,
+        save: cold.save,
+        rtc: cold.rtc,
+    };
+    GbaConfig {
+        identity: GbaIdentity {
+            console,
+            boot: firmware.boot,
+            content,
+            wiring_sha256: GbaConfig::wiring_digest(wiring.save, &cartridge),
+            save_hardware: wiring.save,
+            extensions_sha256: [0; 32],
+            clock_rev: 1,
+            tie_rev: 1,
+            frame_cut_rev: 1,
+            audio_rev: 1,
+            behavior_epoch: GBA_BEHAVIOR_EPOCH,
+            schema_sha256: top_core::gba::layout_identity(),
+        },
+        instance,
+        bios: firmware.bytes,
+        rom,
+        cartridge,
+    }
+}
+
+fn rgb1555(code: av::PixelCode) -> [u8; 2] {
+    let [a, b, ..] = code.0.to_le_bytes();
+    let bgr = u16::from_le_bytes([a, b]);
+    let rgb = (bgr & 0x001f) << 10 | bgr & 0x03e0 | (bgr >> 10) & 0x001f;
+    rgb.to_ne_bytes()
 }
 
 #[cfg(test)]
