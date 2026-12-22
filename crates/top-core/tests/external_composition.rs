@@ -559,7 +559,7 @@ fn match_retained_receipts_at_the_equal_cut_without_publishing() {
     let report = run.finish();
     assert!(report.frontier_at_target);
     pass.commit(time(4));
-    assert!(receipts.accept(report.receipts, time(4)));
+    assert!(receipts.accept(&report.receipts, time(4)));
 
     assert_eq!(receipts.announcements().next().unwrap().at(), time(5));
     assert!(receipts.match_through(&mut inspect, time(4)).is_empty());

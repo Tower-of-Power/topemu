@@ -135,7 +135,7 @@ impl ResourceTable {
     }
 
     /// Declare a Fast table with one toucher mask per resource and one
-    /// influencer mask per master slot. Validate it with [Self::closed]
+    /// influencer mask per master slot. Validate it with [`Self::closed`]
     /// against the composition's registered master count.
     #[must_use]
     pub const fn declared(
@@ -161,7 +161,7 @@ impl ResourceTable {
     }
 
     /// Enable global scheduling. Non-audit tables must satisfy the exact
-    /// mask requirements checked by [Self::closed].
+    /// mask requirements checked by [`Self::closed`].
     #[must_use]
     pub const fn with_global_schedule(mut self) -> Self {
         self.global = true;
@@ -1600,7 +1600,7 @@ impl Receipts {
     /// Accept an update from the pass whose machine prefix was retained.
     /// The cut must be in the update's reference domain. Returns whether the
     /// update was accepted. Boundaries at or before the cut have been consumed.
-    pub fn accept(&mut self, update: ReceiptUpdate, cut: Time) -> bool {
+    pub fn accept(&mut self, update: &ReceiptUpdate, cut: Time) -> bool {
         if update.domain != cut.domain {
             return false;
         }
