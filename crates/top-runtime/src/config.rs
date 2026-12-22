@@ -152,6 +152,11 @@ impl LibretroConfig {
 pub struct Config {
     #[serde(default = "current_version")]
     pub version: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::launch::a7800::HscChoice::is_default"
+    )]
+    pub a7800_hsc: crate::launch::a7800::HscChoice,
     #[serde(default, skip_serializing_if = "crate::MasterVolume::is_default")]
     pub master_volume: crate::MasterVolume,
     #[serde(default, skip_serializing_if = "AudioBufferTarget::is_default")]
@@ -276,6 +281,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             version: current_version(),
+            a7800_hsc: crate::launch::a7800::HscChoice::default(),
             master_volume: crate::MasterVolume::default(),
             audio_buffer_target: AudioBufferTarget::default(),
             save_diagnostic_logs: false,

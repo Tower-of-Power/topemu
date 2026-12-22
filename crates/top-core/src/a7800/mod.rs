@@ -16,6 +16,7 @@ pub const MARIA_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::Maria;
 mod audio;
 mod decode;
 mod ports;
+mod session;
 mod slots;
 mod state;
 mod video;
@@ -42,6 +43,7 @@ use decode::Decode;
 use state::Parameters;
 
 pub use cart::{CartridgeInspect, cartridge_battery_key};
+pub use expansion::HscMedia;
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait};
 pub use state::{A7800FileTools, a7800_file_layouts};
@@ -53,7 +55,7 @@ pub use video::{FrameBoundary, FrameEnd};
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
 pub const BEHAVIOUR_EPOCH: u32 = 2;
 pub const TIE_REVISION: u16 = 2;
-pub const POSITIONAL_REVISION: u16 = 5;
+pub const POSITIONAL_REVISION: u16 = 6;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
 const POLICY: &[u8] =
@@ -163,6 +165,10 @@ pub enum PowerOnError {
         expected: Option<usize>,
         actual: usize,
     },
+    HscRomMissing,
+    HscRomWrong,
+    HscRomAmbiguous,
+    HscSramSize(usize),
     State(StateError),
 }
 
@@ -186,6 +192,14 @@ impl fmt::Display for PowerOnError {
                 f,
                 "cartridge battery image has {actual} bytes, expected {expected:?}"
             ),
+            Self::HscRomMissing => f.write_str("HSC firmware missing: requires a7800-hsc-rom"),
+            Self::HscRomWrong => {
+                f.write_str("no candidate matches the a7800-hsc-rom length and SHA-1")
+            }
+            Self::HscRomAmbiguous => f.write_str("multiple candidates match a7800-hsc-rom"),
+            Self::HscSramSize(actual) => {
+                write!(f, "HSC SRAM image has {actual} bytes, expected 2048")
+            }
             Self::State(error) => write!(f, "Atari 7800 state setup failed: {error:?}"),
         }
     }
@@ -346,9 +360,68 @@ impl System<A7800> {
         instance: NonZeroU64,
         battery: Option<&[u8]>,
     ) -> Result<Self, PowerOnError> {
+        Self::power_on_expanded(
+            config,
+            payload,
+            bios,
+            instance,
+            battery,
+            HscMedia::default(),
+        )
+    }
+
+    /// Power on with firmware and working SRAM for a fitted High Score Cartridge.
+    ///
+    /// # Errors
+    /// Refuses invalid or missing firmware, invalid cartridge and save geometry,
+    /// and invalid state geometry.
+    pub fn a7800_power_on_with_hsc(
+        config: Config,
+        payload: &[u8],
+        bios_candidates: &[&[u8]],
+        instance: NonZeroU64,
+        battery: Option<&[u8]>,
+        hsc: HscMedia<'_>,
+    ) -> Result<Self, PowerOnError> {
+        Self::power_on_expanded(
+            config,
+            payload,
+            Bios::resolve(config.timing(), bios_candidates)?,
+            instance,
+            battery,
+            hsc,
+        )
+    }
+
+    fn power_on_expanded(
+        config: Config,
+        payload: &[u8],
+        bios: Bios,
+        instance: NonZeroU64,
+        battery: Option<&[u8]>,
+        media: HscMedia<'_>,
+    ) -> Result<Self, PowerOnError> {
+        use top_cart::a7800::Expansion;
+
+        let hsc = if config.cartridge.expansion == Expansion::HighScore {
+            Some(expansion::HighScore::new(media, true)?)
+        } else {
+            None
+        };
+        Self::assemble(config, payload, bios, instance, battery, hsc)
+    }
+
+    fn assemble(
+        config: Config,
+        payload: &[u8],
+        bios: Bios,
+        instance: NonZeroU64,
+        battery: Option<&[u8]>,
+        hsc: Option<expansion::HighScore>,
+    ) -> Result<Self, PowerOnError> {
         let power = config.power();
         let cart = cart::Slot::new(config.cartridge, payload, power, battery)?;
-        let parameters = Parameters::new(config, &bios, payload, cart.battery());
+        let parameters = Parameters::new(config, &bios, payload, cart.battery(), hsc.as_ref());
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
             behaviour_epoch: BEHAVIOUR_EPOCH,
@@ -396,6 +469,7 @@ impl System<A7800> {
                 A7800TimingProfile::Pal => top_bus::av::VideoStandard::Pal,
             },
             cart,
+            hsc,
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
             #[cfg(test)]
@@ -461,6 +535,16 @@ impl System<A7800> {
 
     /// Battery RAM working bytes at the current cut. The session writer
     /// consumes these only at confirmed, retained frame ends.
+    #[must_use]
+    pub fn a7800_hsc_sram(&self) -> Option<&[u8]> {
+        self.machine
+            .sys
+            .bus
+            .hsc
+            .as_ref()
+            .map(|hsc| hsc.sram.bytes())
+    }
+
     #[must_use]
     pub fn a7800_cartridge_battery(&self) -> Option<&[u8]> {
         self.machine.sys.bus.cart.battery()

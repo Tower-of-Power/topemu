@@ -138,8 +138,11 @@ impl Bus {
                 .riot
                 .peek(decode.address, self.ports.swcha(), self.ports.switches),
             Target::Cart => self
-                .sound
-                .read(decode.address)
+                .hsc
+                .as_ref()
+                .filter(|_| self.control.maria())
+                .and_then(|hsc| hsc.read(decode.address))
+                .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
             Target::Open => self.residue,
@@ -237,7 +240,14 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                if !self.bus.sound.write(decoded.address, data) {
+                if !(control.maria()
+                    && self
+                        .bus
+                        .hsc
+                        .as_mut()
+                        .is_some_and(|hsc| hsc.write(decoded.address, data)))
+                    && !self.bus.sound.write(decoded.address, data)
+                {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]
