@@ -40,8 +40,8 @@ use top_core::{
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
     DebugError, FreezeEntry, LastWriter, ListingLine, Location, MutationOrigin, Probe, Register,
-    RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit, StopDetail,
-    TranscriptView,
+    RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit,
+    StopDetail, TranscriptView,
 };
 
 use super::{A7800Session, RuleCapture, Step, mutation, symbols};
