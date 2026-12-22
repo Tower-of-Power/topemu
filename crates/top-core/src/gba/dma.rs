@@ -58,7 +58,15 @@
 //! 3. **Endpoint timing (single-source, NanoBoyAdvance).** Each channel run
 //!    segment starts with a fresh cartridge burst. The first Game Pak beat
 //!    of either endpoint is N (source before destination); subsequent beats
-//!    are S except that the board forces N at a 128 KiB ROM boundary. Internal
+//!    are S. The cartridge counts forward on its own, whatever the address
+//!    control: a source read is N again when the previous unit's source was
+//!    the last unit of a 128 KiB ROM block, so a decrementing run pays for
+//!    leaving the end of a block and not for entering its start. A write
+//!    followed by a read shares one burst, and the read continues after the
+//!    written halfword. This follows the hardware expectations of the
+//!    `128kb-boundary` and `burst-into-tears` tests, which NanoBoyAdvance
+//!    fails; the address captured by an N in a decrementing or fixed burst is
+//!    open (U-2617). \[6\]\[7\] Destination writes keep the board's rule. Internal
 //!    source/destination accesses have identical N/S costs. A word on ROM costs
 //!    N+S or S+S, low half first, and EWRAM and video 16-bit ports use two
 //!    halfword beats as specified by the board. Cartridge access evicts code
@@ -150,6 +158,14 @@
 //!    `src/nba/src/bus/io.cc:44–59,645–671`.
 //! 4. \[NBA\], `src/nba/src/hw/ppu/ppu.cc:103–205,236–247`.
 //! 5. \[NBA\], `src/nba/src/hw/apu/apu.cc:49–95`.
+//! 6. [hw-test](https://github.com/nba-emu/hw-test)
+//!    `40355cb46285d623be12f961d8d3ce8d6becbe24`,
+//!    `bus/128kb-boundary/source/main.c:18–56,61–101`,
+//!    `dma/burst-into-tears/source/main.c:9–41`.
+//! 7. [Mesen2](https://github.com/SourMesen/Mesen2)
+//!    `b9fa69ddc6d0a331fb103fdb5eef6904305703c2`,
+//!    `Core/GBA/GbaDmaController.cpp:174–201,221–251`,
+//!    `Core/GBA/GbaWaitStates.h:65–72`.
 //!
 //! \[NBA\] [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)
 //! revision `55b5cf0ae3d929582ac5bfd486558173502b8354`.
@@ -159,7 +175,7 @@ use top_bus::Size;
 use top_state::Pod;
 use top_time::gba::MasterCycle;
 
-use super::board::merge_bytes;
+use super::board::{Region, merge_bytes};
 use super::ports::{DmaFraming, DmaRequest};
 
 #[derive(Clone, Copy, Default, Pod)]
@@ -220,6 +236,19 @@ impl Channel {
         } else {
             Size::Word
         }
+    }
+
+    /// The unit before this one read the last Game Pak unit of a 128 KiB
+    /// block, so this source read is N.
+    pub(super) fn follows_block_end(self, wram: u32) -> bool {
+        let size = self.size() as u32;
+        let previous = match self.control >> 7 & 3 {
+            1 => self.source.wrapping_add(size),
+            2 => self.source,
+            _ => self.source.wrapping_sub(size),
+        };
+        previous & 0x1_ffff & !(size - 1) == 0x2_0000 - size
+            && matches!(Region::at(previous, wram), Region::Rom(_))
     }
 
     pub(super) const fn framing(self) -> DmaFraming {
@@ -435,5 +464,41 @@ impl Dma {
                     && !(ch.ready.is_some() && ch.runnable)
                     && (ch.ready.is_none() && !ch.runnable || ch.enabled() && ch.remaining > 0)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Channel;
+
+    /// Clocks of the four word reads in the `DMA DEC` rows of hw-test's
+    /// `128kb-boundary`: 8 N, 6 S on the Game Pak and 1 on OAM.
+    #[test]
+    fn a_decrementing_source_is_n_after_the_last_word_of_a_block() {
+        for (first, clocks) in [
+            (0x0800_0008, 21),
+            (0x0800_0408, 26),
+            (0x0802_0000, 28),
+            (0x0802_0008, 26),
+            (0x0804_0000, 28),
+            (0x0804_0008, 26),
+        ] {
+            let mut channel = Channel {
+                control: 0x8480,
+                source: first,
+                ..Channel::default()
+            };
+            let mut sum = 0;
+            for unit in 0..4 {
+                let n = unit == 0 || channel.follows_block_end(0x0d00_0020);
+                sum += match channel.source >> 24 {
+                    7 => 1,
+                    _ if n => 8,
+                    _ => 6,
+                };
+                channel.source -= 4;
+            }
+            assert_eq!(sum, clocks, "{first:08x}");
+        }
     }
 }

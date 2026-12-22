@@ -37,7 +37,7 @@ fn machine(
     System::new_gba(fixture_config(code(words), boot, bios)).unwrap()
 }
 
-fn direct(words: &[u32]) -> System<Gba> {
+pub(super) fn direct(words: &[u32]) -> System<Gba> {
     machine(words, GbaFirmwareSource::Open, GbaEntry::DirectCart, None)
 }
 

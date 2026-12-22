@@ -864,7 +864,7 @@ pub(super) fn read_mmio_lanes(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Region {
+pub(super) enum Region {
     Bios,
     Open,
     Ewram,
@@ -876,7 +876,7 @@ enum Region {
 }
 
 impl Region {
-    fn at(addr: u32, wram: u32) -> Self {
+    pub(super) fn at(addr: u32, wram: u32) -> Self {
         let page = addr >> 24;
         let decoded = if wram & 1 != 0 && page < 4 {
             page ^ 2
@@ -1036,9 +1036,11 @@ impl Board {
         };
         let addr = aligned(req.addr, req.size);
         let seq = dma.map_or_else(|| req.fc & 1 != 0, |(_, seq)| seq);
+        // The caller already classified a DMA source (dma.rs, quirk 3).
+        let dma_read = dma.is_some() && !req.kind.is_write();
         let mut n = !seq
             || matches!(region, Region::Rom(_))
-                && (addr & 0x1fffe == 0 || dma.is_none() && self.last_dma);
+                && (addr & 0x1fffe == 0 && !dma_read || dma.is_none() && self.last_dma);
         let mut count = if req.size == Size::Long && region.split() {
             2
         } else {
@@ -2491,7 +2493,7 @@ impl Machine {
             .power
             .halt_at
             .is_some_and(|deadline| deadline <= at)
-            && self.cpu.at_boundary()
+            && self.cpu_can_halt()
         {
             self.firmware.power.halt_at = None;
             self.firmware.power.halted = true;
@@ -2506,13 +2508,18 @@ impl Machine {
             self.firmware.power.halted = false;
             self.firmware.power.halt_wake_at = None;
             let woke = self.cpu.wake_at(at);
-            debug_assert!(woke);
+            debug_assert!(woke || self.board.posted.is_some());
         }
         if !(self.firmware.power.halted
-            || self.firmware.power.halt_at.is_some() && self.cpu.at_boundary())
+            || self.firmware.power.halt_at.is_some() && self.cpu_can_halt())
         {
             self.arm_step(at, None, arm_committed, trace);
         }
+    }
+
+    /// Between instructions, or waiting for a bus that DMA owns.
+    fn cpu_can_halt(&self) -> bool {
+        self.cpu.at_boundary() || self.board.posted.is_some()
     }
 
     fn start_dma(
@@ -2524,6 +2531,9 @@ impl Machine {
         data: Option<u32>,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) {
+        let sequential = self.dma.pak_sequential
+            && (data.is_some()
+                || !self.dma.channels[usize::from(ch)].follows_block_end(self.board.wram));
         let req = arm_cycle_req(
             DMA[usize::from(ch)],
             self.dma.seq,
@@ -2537,7 +2547,7 @@ impl Machine {
             data.unwrap_or_default(),
             Time::gba(at),
             ArmMeta {
-                cycle: if self.dma.pak_sequential {
+                cycle: if sequential {
                     ArmCycleKind::Sequential
                 } else {
                     ArmCycleKind::NonSequential
@@ -2550,7 +2560,7 @@ impl Machine {
             req,
             self.board.context,
             at,
-            Some((ch, self.dma.pak_sequential)),
+            Some((ch, sequential)),
             self.identity.console,
             self.devices.ppu.begin_read().mode(),
         );
@@ -2711,7 +2721,7 @@ impl Machine {
             && power
                 .halt_wake_at
                 .is_none_or(|at| power.halted && at == next)
-            && (!power.halted || cpu.at_boundary())
+            && (!power.halted || cpu.at_boundary() || b.posted.is_some())
             && b.posted.is_none_or(|posted| {
                 posted.req.master == ARM.master && valid_request(posted.req, next)
             })

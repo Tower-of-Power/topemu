@@ -26,6 +26,7 @@ use super::{
 };
 
 mod boot;
+mod dma;
 mod log_ports;
 pub(super) mod quiet;
 

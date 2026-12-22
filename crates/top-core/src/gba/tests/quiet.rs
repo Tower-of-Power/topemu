@@ -130,12 +130,12 @@ pub(in crate::gba) fn program(seed: u32, io: &[u32]) -> Vec<u16> {
             _ => words.push(0xe1a0_4335),
         }
     }
-    let back = top as u32;
-    let here = words.len() as u32;
+    let back = u32::try_from(top).unwrap();
+    let here = u32::try_from(words.len()).unwrap();
     words.push(0xea00_0000 | back.wrapping_sub(here + 2) & 0x00ff_ffff);
     words
         .iter()
-        .flat_map(|word| [*word as u16, (word >> 16) as u16])
+        .flat_map(|word| [(word & 0xffff) as u16, (word >> 16) as u16])
         .collect()
 }
 

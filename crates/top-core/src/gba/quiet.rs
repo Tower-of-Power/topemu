@@ -509,12 +509,11 @@ impl MemoryPort<'_> {
                 if end >= self.end {
                     return None;
                 }
-                let data = match self.board.prefetch.take(addr) {
-                    Some(data) => data,
-                    None => {
-                        self.prefetch_to(end);
-                        self.board.prefetch.take(addr).unwrap_or_default()
-                    }
+                let data = if let Some(data) = self.board.prefetch.take(addr) {
+                    data
+                } else {
+                    self.prefetch_to(end);
+                    self.board.prefetch.take(addr).unwrap_or_default()
                 };
                 (clocks, data)
             }
