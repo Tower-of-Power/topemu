@@ -1635,6 +1635,17 @@ fn gba_shared_tags_are_append_only() {
 }
 
 #[test]
+fn gba_video_pak_identity() {
+    use top_core::gba::gba_video_pak_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_video_pak_layout();
+    assert_eq!((tag, version), (*b"GBAX", 1));
+    assert_eq!(layout, 0x9116_bfab_9a1c_f8ef);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;

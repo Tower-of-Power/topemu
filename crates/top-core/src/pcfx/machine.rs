@@ -485,7 +485,7 @@ impl PcfxMachine {
             self.devices(run, at, drive, sink);
             self.interrupts(run, at, 7);
             if self.clock.host[0].is_some_and(|event| event.at == at) {
-                self.host_effects(at);
+                self.host_effects(run, at);
                 self.interrupts(run, at, 8);
             }
             if self.clock.cpu_at == at {
@@ -693,7 +693,7 @@ impl PcfxMachine {
         self.clock.host[HOST_SLOTS - 1] = None;
     }
 
-    fn host_effects(&mut self, at: u64) {
+    fn host_effects<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         use super::PcfxHostEvent;
         while let Some(mut event) = self.clock.host[0].filter(|event| event.at == at) {
             match event.decode() {
@@ -722,6 +722,9 @@ impl PcfxMachine {
                             self.defer_host_effects(at);
                             return;
                         }
+                        if X::OBSERVED {
+                            debug::storage_write(run, self, beat, None, at);
+                        }
                         event.high_half(space);
                         self.clock.host[0] = Some(event);
                         beat.address = address.wrapping_add(2);
@@ -730,6 +733,9 @@ impl PcfxMachine {
                     if self.bus.access(beat, at).is_none() {
                         self.defer_host_effects(at);
                         return;
+                    }
+                    if X::OBSERVED {
+                        debug::storage_write(run, self, beat, None, at);
                     }
                 }
                 _ => unreachable!(),
@@ -781,7 +787,7 @@ impl PcfxMachine {
                 self.clock.locked = false;
             }
             if X::OBSERVED {
-                debug::applied(run, receipt, open);
+                debug::applied(run, self, receipt, open);
             }
             self.interrupts(run, at, 8);
         }
@@ -828,7 +834,7 @@ impl PcfxMachine {
                 }
                 Event::Request(beat) => {
                     if X::OBSERVED {
-                        debug::issue(run, beat, at);
+                        debug::issue(run, self, beat, at);
                     }
                     let receipt = {
                         let hooks = run.exec.hooks();
@@ -845,14 +851,14 @@ impl PcfxMachine {
                 }
                 Event::Instruction(pc) => {
                     if X::OBSERVED {
-                        debug::instruction(run, pc, at, self.clock.handler);
+                        debug::instruction(run, self, pc, at, self.clock.handler);
                     }
                     self.clock.handler = None;
                 }
                 Event::Retired(retirement) => {
                     run.exec.hooks().work(Stage::PcfxCpu, 1);
                     if X::OBSERVED {
-                        debug::retired(run, retirement, at);
+                        debug::retired(run, retirement, self.cpu.registers()[3], at);
                     }
                 }
                 Event::Exception(exception) => {

@@ -343,3 +343,5 @@ fn fixture_firmware_earns_no_integrity_claim() {
     ));
     assert!(!session.integrity_mode());
 }
+
+mod debugger;
