@@ -3,14 +3,11 @@
 
 use crate::{
     HuC6273,
-    contract::{Drawing, SwapTrigger},
-    regs::{FSY, HBL, HSY, RHIT, VBL, VSY},
+    pixel::SwapTrigger,
+    regs::{FSY, HBL, HSY, VBL, VSY},
 };
 
-const ASWP: u16 = 1 << 8;
-const VOD: u16 = 1 << 12;
-
-impl<B: Drawing> HuC6273<B> {
+impl HuC6273 {
     /// Drive the active-low external sync inputs. Pass true for a low pin.
     /// Hold the last level between transitions.
     pub fn set_sync(&mut self, hsync_low: bool, vsync_low: bool) {
@@ -57,15 +54,14 @@ impl<B: Drawing> HuC6273<B> {
     }
 
     fn frame_blank(&mut self) {
-        let display = self.drawing.active_display().0;
-        let programmed = (display & 63) as u8;
-        let period = if programmed == 0 { 64 } else { programmed };
+        let display = self.pixel.active_display();
+        let period = display.frame_divisor();
         let t = &mut self.front.timing;
         t.frame_blank_count += 1;
-        if t.frame_blank_count >= period {
+        if u16::from(t.frame_blank_count) >= period {
             t.frame_blank_count = 0;
             self.raise(FSY);
-            if display & ASWP != 0 {
+            if display.auto_swap() {
                 self.try_swap(SwapTrigger::FrameSync);
             }
         }
@@ -90,16 +86,15 @@ impl<B: Drawing> HuC6273<B> {
             self.try_swap(SwapTrigger::Hblank);
         }
         let t = &self.front.timing;
-        let delay = if t.wide { 7 } else { 6 };
+        let delay = if self.pixel.active_size().0 == 320 {
+            7
+        } else {
+            6
+        };
         if t.vblank || !(start + delay..end + delay).contains(&dot) {
             return 0;
         }
         let line = t.raster.saturating_sub(t.v_latched & 127);
-        let sample = self.drawing.scan_out(line, dot - start - delay);
-        if self.drawing.active_display().0 & VOD != 0 {
-            0
-        } else {
-            sample
-        }
+        self.pixel.scan_out(line, dot - start - delay)
     }
 }

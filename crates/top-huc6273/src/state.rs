@@ -1,24 +1,41 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical scalar state for the host interface and transformation engine.
+//! Canonical Aurora scalar state. Texture, display and Z use volatile blocks.
 
 use top_state::{file::Schema, pod_struct};
 
-use crate::{command::Parser, fifo::Fifo, regs::Registers, transform::Transform};
+use crate::{
+    command::Parser, fifo::Fifo, pixel::PixelState, regs::Registers, sprite::SpriteState,
+    transform::Transform,
+};
 
-/// Aurora front-end scalar chunk. Drawing state and memory are stored separately.
+/// Aurora scalar chunk. Texture, display and Z RAM are volatile memory blocks.
 pub const CHUNK: [u8; 4] = *b"AURA";
-/// Initial front-end state format.
+/// Initial Aurora state format.
 pub const VERSION: u16 = 1;
-/// Canonical file schema for Aurora's host/TE state.
-pub const SCHEMA: Schema<FrontState> = Schema {
+/// Canonical file schema for the complete Aurora scalar continuation.
+pub const SCHEMA: Schema<AuroraState> = Schema {
     tag: CHUNK,
     version: VERSION,
     previous: None,
 };
 
+/// Scalar continuation of the host, transformation, pixel and sprite engines.
+#[derive(Clone, Copy, Default)]
+pub struct AuroraState {
+    pub(crate) front: FrontState,
+    pub(crate) pixel: PixelState,
+    pub(crate) sprite: SpriteState,
+}
+
+pod_struct!(AuroraState {
+    1 => front: FrontState,
+    2 => pixel: PixelState,
+    3 => sprite: SpriteState,
+});
+
 /// Scalar continuation of the Aurora host interface, TE and device timeline.
 #[derive(Clone, Copy, Default)]
-pub struct FrontState {
+pub(crate) struct FrontState {
     pub(crate) regs: Registers,
     pub(crate) fifo: Fifo,
     pub(crate) parser: Parser,
@@ -66,6 +83,10 @@ pod_struct!(MacroDma {
 });
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Live engine, interrupt and video signals latch independently"
+)]
 pub(crate) struct Timing {
     pub recovery: u8,
     pub hold_latched: bool,
@@ -92,7 +113,6 @@ pub(crate) struct Timing {
     pub h_latched: u16,
     pub v_latched: u16,
     pub frame_blank_count: u8,
-    pub wide: bool,
 }
 
 impl Default for Timing {
@@ -123,7 +143,6 @@ impl Default for Timing {
             h_latched: Registers::HBL_RESET,
             v_latched: Registers::VBL_RESET,
             frame_blank_count: 0,
-            wide: false,
         }
     }
 }
@@ -154,5 +173,4 @@ pod_struct!(Timing {
     23 => v_latched: u16,
     24 => frame_blank_count: u8 => 0..65,
     25 => clear_pending: bool,
-    26 => wide: bool,
 });

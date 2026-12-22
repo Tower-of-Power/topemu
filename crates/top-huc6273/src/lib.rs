@@ -716,21 +716,30 @@
 extern crate std;
 
 mod command;
-mod contract;
 mod fifo;
 mod geometry;
 mod light;
+pub mod pixel;
 mod regs;
+pub mod sprite;
 mod state;
 mod timing;
 mod transform;
 mod video;
 
-pub use contract::{
-    ColorSource, DisplayControl, Drawing, ImageOp, SUBPIXEL_BITS, Source, SpriteFlags, SwapTrigger,
-    Vertex, Work,
+pub use pixel::{
+    ColorSource, DisplayControl, ImageOp, PixelEngine, PixelState, SUBPIXEL_BITS, Source,
+    SwapTrigger, TextureMemory, Vertex, Work,
 };
-pub use state::{CHUNK, FrontState, SCHEMA, VERSION};
+pub use sprite::{SpriteEngine, SpriteFlags, SpriteState};
+pub use state::{AuroraState, CHUNK, SCHEMA, VERSION};
+
+use state::FrontState;
+use top_state::{MemBlock, StateError};
+
+fn signed(word: u16) -> i16 {
+    i16::from_ne_bytes(word.to_ne_bytes())
+}
 
 /// Number of populated texture banks. Each bank holds 65,536 texels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -780,62 +789,72 @@ impl Straps {
     const fn address_mask(self) -> u32 {
         self.texel_count() - 1
     }
-
-    /// Bit mask of one physical texel.
-    #[must_use]
-    pub const fn texel_mask(self) -> u16 {
-        if self.wide_texels { 0x0fff } else { 0x01ff }
-    }
 }
 
-/// Aurora command processor, host interface and machine-cycle timeline.
-///
-/// The drawing engines supply the shared texture and pixel storage. Pass the
-/// same board straps when restoring their state and the front-end continuation.
-pub struct HuC6273<B> {
+/// Aurora command processor, texture store, and drawing engines.
+pub struct HuC6273 {
     front: FrontState,
-    drawing: B,
+    texture: TextureMemory,
+    pixel: PixelEngine,
+    sprite: SpriteEngine,
     straps: Straps,
 }
 
-impl<B: Drawing> HuC6273<B> {
-    /// Create a chip with power-on host and transformation state.
+impl HuC6273 {
+    /// Create a chip with power-on state and the selected board straps.
     #[must_use]
-    pub fn new(mut drawing: B, straps: Straps) -> Self {
-        drawing.reset();
+    pub fn new(straps: Straps) -> Self {
+        let banks = match straps.banks {
+            TextureBanks::Eight => 8,
+            TextureBanks::Sixteen => 16,
+            TextureBanks::ThirtyTwo => 32,
+        };
+        let texel_bits = if straps.wide_texels { 12 } else { 9 };
         Self {
             front: FrontState::default(),
-            drawing,
+            texture: TextureMemory::new(banks, texel_bits),
+            pixel: PixelEngine::new(),
+            sprite: SpriteEngine::new(),
             straps,
         }
     }
 
-    /// Snapshot scalar front-end state, including work in progress.
+    /// Take a scalar snapshot of all engines and their in-progress work.
     #[must_use]
-    pub fn front_state(&self) -> FrontState {
-        self.front
+    pub fn state(&self) -> AuroraState {
+        AuroraState {
+            front: self.front,
+            pixel: *self.pixel.state(),
+            sprite: *self.sprite.state(),
+        }
     }
 
-    /// Restore the scalar front-end continuation.
-    /// Restore its companion drawing state at the same machine time.
+    /// Restore a scalar snapshot. Restore the four volatile memory blocks
+    /// at the same machine time, into a chip with the same board straps.
     ///
     /// # Errors
-    /// Rejects inconsistent parser state from an invalid save image.
-    pub fn restore_front(&mut self, state: FrontState) -> Result<(), top_state::StateError> {
-        state.validate()?;
-        self.front = state;
+    /// Rejects inconsistent engine state.
+    pub fn load_state(&mut self, state: &AuroraState) -> Result<(), StateError> {
+        state.front.validate()?;
+        state.pixel.validate()?;
+        state.sprite.validate()?;
+        self.pixel.load_state(state.pixel)?;
+        self.sprite.load_state(state.sprite)?;
+        self.front = state.front;
         Ok(())
     }
 
-    /// Access drawing state for a coordinated snapshot.
+    /// Texture RAM, display buffer 0, display buffer 1 and Z in state-ID order.
     #[must_use]
-    pub fn drawing(&self) -> &B {
-        &self.drawing
+    pub fn memory(&self) -> [&MemBlock; 4] {
+        let [zero, one, depth] = self.pixel.memory();
+        [self.texture.memory(), zero, one, depth]
     }
 
-    /// Access drawing state for a coordinated restore.
-    pub fn drawing_mut(&mut self) -> &mut B {
-        &mut self.drawing
+    /// The chip's four volatile blocks for the state visitor.
+    pub fn memory_mut(&mut self) -> [&mut MemBlock; 4] {
+        let [zero, one, depth] = self.pixel.memory_mut();
+        [self.texture.memory_mut(), zero, one, depth]
     }
 
     /// Current level sent to the board interrupt controller.
@@ -853,3 +872,6 @@ impl<B: Drawing> HuC6273<B> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod drawing_tests;

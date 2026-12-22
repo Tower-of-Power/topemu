@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Fixed-point TE window clipping, facing and coincident-vertex rules (quirk 12).
 
-use crate::contract::{SUBPIXEL_BITS, Vertex};
+use crate::pixel::{SUBPIXEL_BITS, Vertex};
 
 const FRACTION: u32 = 16;
 pub(crate) const UNIT: i64 = 1 << FRACTION;
@@ -19,6 +19,11 @@ pub(crate) struct Projected {
 }
 
 impl From<Projected> for Vertex {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "Projection bounds fit the window fields and clipping interpolates bounded depth, intensity and UV"
+    )]
     fn from(p: Projected) -> Self {
         Self {
             x: (p.x >> (FRACTION - SUBPIXEL_BITS)) as i32,

@@ -5,9 +5,10 @@ use top_state::pod_struct;
 
 use crate::{
     command::{ModelVertex, Primitive},
-    contract::{ColorSource, Source},
     geometry::{Projected, UNIT},
     light,
+    pixel::{ColorSource, Source},
+    signed,
 };
 
 const OBJECT: [u8; 16] = [2, 4, 12, 14, 16, 20, 22, 30, 32, 34, 38, 40, 48, 50, 52, 54];
@@ -83,7 +84,7 @@ impl Transform {
             15 => {
                 if let [address, value] = data {
                     if *address < u16::from(CONTROL) {
-                        self.store(*address as u8, *value);
+                        self.store(address.to_le_bytes()[0], *value);
                     }
                 }
                 return;
@@ -157,9 +158,9 @@ impl Transform {
         let mut bounds = self.get(SOURCE_MATRIX);
         for position in data.chunks_exact(3) {
             for (axis, row) in object.chunks_exact(4).take(3).enumerate() {
-                let value = mac(&row[..3], position, 15).wrapping_add(row[3]) as i16;
-                bounds[axis] = (bounds[axis] as i16).max(value) as u16;
-                bounds[axis + 3] = (bounds[axis + 3] as i16).min(value) as u16;
+                let value = signed(mac(&row[..3], position, 15).wrapping_add(row[3]));
+                bounds[axis] = unsigned(signed(bounds[axis]).max(value));
+                bounds[axis + 3] = unsigned(signed(bounds[axis + 3]).min(value));
             }
         }
         self.write(11, &bounds[..6]);
@@ -231,8 +232,8 @@ impl Transform {
             _ => final_vertex.color,
         };
         let object = self.get(OBJECT);
-        let viewport = self.get(VIEWPORT).map(|v| i64::from(v as i16));
-        let uv = self.get(UV).map(|v| v as u8);
+        let viewport = self.get(VIEWPORT).map(|value| i64::from(signed(value)));
+        let uv = self.get(UV).map(|value| value.to_le_bytes()[0]);
         let mut projected = [Projected::default(); N];
         for ((target, vertex), normal) in projected.iter_mut().zip(vertices).zip(normals) {
             let [x, y, z] = self.project_position(vertex.position, object, viewport)?;
@@ -242,15 +243,16 @@ impl Transform {
                 vertex.color
             };
             let intensity = self.shade(normal, material >> 6);
-            let [u, v] = core::array::from_fn(|i| i64::from(vertex.uv[i].wrapping_add(uv[i])));
+            let texels =
+                core::array::from_fn::<_, 2, _>(|i| i64::from(vertex.uv[i].wrapping_add(uv[i])));
             *target = Projected {
                 x,
                 y,
                 z,
                 intensity: i64::from(intensity) * UNIT,
                 color,
-                u: u * UNIT,
-                v: v * UNIT,
+                u: texels[0] * UNIT,
+                v: texels[1] * UNIT,
             };
         }
         Some(projected)
@@ -267,8 +269,8 @@ impl Transform {
         let [x, y, z, w] = core::array::from_fn(|row| {
             let offset = row * 4;
             i64::from(matrix[offset..offset + 3].iter().zip(position).fold(
-                i32::from(matrix[offset + 3] as i16) << 15,
-                |acc, (&m, p)| acc.wrapping_add(i32::from(m as i16) * i32::from(p)),
+                i32::from(signed(matrix[offset + 3])) << 15,
+                |acc, (&m, p)| acc.wrapping_add(i32::from(signed(m)) * i32::from(p)),
             ))
         });
         if w <= 0 {
@@ -306,8 +308,8 @@ impl Transform {
 
     fn transform_normal(&self, normal: [i16; 3]) -> [i16; 3] {
         let matrix = self.get(NORMAL);
-        let normal = normal.map(|value| value as u16);
-        core::array::from_fn(|i| mac(&matrix[i * 3..][..3], &normal, 15) as i16)
+        let normal = normal.map(unsigned);
+        core::array::from_fn(|i| signed(mac(&matrix[i * 3..][..3], &normal, 15)))
     }
 
     fn shade(&self, normal: Option<[i16; 3]>, material: u16) -> u16 {
@@ -315,7 +317,7 @@ impl Transform {
         if let Some(normal) = normal.filter(|_| control & (ICM | LTEN) == ICM | LTEN) {
             light::intensity(
                 normal,
-                [self.get(LIGHT_ONE), self.get(LIGHT_TWO)].map(|v| v.map(|c| c as i16)),
+                [self.get(LIGHT_ONE), self.get(LIGHT_TWO)].map(|v| v.map(signed)),
                 self.get(COEFFICIENT),
                 material,
                 control & NNF != 0,
@@ -329,9 +331,14 @@ impl Transform {
 
 fn mac(lhs: &[u16], rhs: &[u16], shift: u32) -> u16 {
     let acc = lhs.iter().zip(rhs).fold(0_i32, |acc, (&x, &y)| {
-        acc.wrapping_add(i32::from(x as i16) * i32::from(y as i16))
+        acc.wrapping_add(i32::from(signed(x)) * i32::from(signed(y)))
     });
-    (acc >> shift) as u16
+    let [low, high, ..] = (acc >> shift).to_le_bytes();
+    u16::from_le_bytes([low, high])
+}
+
+fn unsigned(value: i16) -> u16 {
+    u16::from_ne_bytes(value.to_ne_bytes())
 }
 
 fn wrap_signed(value: i64, bits: u32) -> i64 {

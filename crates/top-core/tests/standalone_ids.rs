@@ -2042,15 +2042,22 @@ fn pce_save_accessory_layouts() {
 }
 
 #[test]
-fn aurora_front_end_chunk_identity() {
-    use top_huc6273::{CHUNK, FrontState, SCHEMA, VERSION};
+fn aurora_chunk_identity() {
+    use top_huc6273::{AuroraState, CHUNK, HuC6273, SCHEMA, Straps, VERSION};
     use top_state::file;
 
-    let digest = file::layout::<FrontState>();
+    let digest = file::layout::<AuroraState>();
     assert_eq!(
         (CHUNK, VERSION, digest),
-        (*b"AURA", 1, 0xaec5_0052_7dc8_4763)
+        (*b"AURA", 1, 0xff8a_7126_1c4f_0e15)
     );
     assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
     file::assert_locked_layout(CHUNK, VERSION, digest);
+
+    let chip = HuC6273::new(Straps::default());
+    let memories = chip.memory().map(|block| {
+        let id = block.id();
+        (id.path, id.key)
+    });
+    assert_eq!(memories, [(CHUNK, 1), (CHUNK, 2), (CHUNK, 3), (CHUNK, 4)]);
 }

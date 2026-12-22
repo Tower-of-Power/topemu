@@ -40,7 +40,7 @@ pub(crate) fn intensity(
             }
         }
     }
-    ((i64::from(material) * total) >> 15).clamp(0, 63) as u16
+    u16::try_from(((i64::from(material) * total) >> 15).clamp(0, 63)).unwrap_or_default()
 }
 
 fn dot(a: [i64; 3], b: [i64; 3]) -> i64 {

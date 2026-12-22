@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-use std::{collections::BTreeMap, vec::Vec};
+use std::vec::Vec;
 
 use top_state::{Pod, Put};
 
 use crate::{
-    ColorSource, DisplayControl, Drawing, FrontState, HuC6273, ImageOp, Source, SpriteFlags,
-    Straps, SwapTrigger, TextureBanks, Vertex, Work,
+    AuroraState, ColorSource, HuC6273, Straps, TextureBanks, Vertex,
     command::{Packet, Parser, Primitive},
     geometry::{Projected, UNIT, clip_line, coincident_line, front_facing},
     light,
@@ -15,154 +14,11 @@ use crate::{
     transform::Transform,
 };
 
-#[derive(Default)]
-struct Probe {
-    texture: BTreeMap<u32, u16>,
-    pe: [u16; 13],
-    overlay: [u16; 4],
-    clip: [u16; 4],
-    collision: [u16; 2],
-    list: (u32, u16),
-    sprite: u8,
-    displayed: DisplayControl,
-    last_sample: Option<(u16, u16)>,
-    clear_color: Option<u16>,
-    pixel: u16,
-    lines: usize,
+fn chip() -> HuC6273 {
+    HuC6273::new(Straps::default())
 }
 
-impl Drawing for Probe {
-    fn texture_read(&self, texel: u32) -> u16 {
-        self.texture.get(&texel).copied().unwrap_or(0)
-    }
-
-    fn texture_write(&mut self, texel: u32, value: u16) {
-        self.texture.insert(texel, value);
-    }
-
-    fn control_write(&mut self, option: u8, words: &[u16]) {
-        self.pe[usize::from(option)] = words[0] & if option == 3 { !0x80 } else { 0xffff };
-    }
-
-    fn control_read(&self, option: u8) -> u16 {
-        self.pe[usize::from(option)]
-    }
-
-    fn overlay_write(&mut self, entry: u8, color: u16) {
-        self.overlay[usize::from(entry)] = color;
-    }
-
-    fn overlay_read(&self, entry: u8) -> u16 {
-        self.overlay[usize::from(entry)]
-    }
-
-    fn triangle(&mut self, _: &[Vertex; 3], _: Source) -> Work {
-        Work { cycles: 4 }
-    }
-
-    fn line(&mut self, _: &[Vertex; 2], _: Source) -> Work {
-        self.lines += 1;
-        Work { cycles: 4 }
-    }
-
-    fn image(&mut self, op: ImageOp, body: &[u16], result: &mut u16) -> Work {
-        match op {
-            ImageOp::Fill => self.pixel = body[4],
-            ImageOp::Read => *result = self.pixel,
-            _ => {}
-        }
-        Work { cycles: 4 }
-    }
-
-    fn swap(&mut self, control: DisplayControl, trigger: SwapTrigger) -> bool {
-        let vertical = self.pe[5] & 8 != 0;
-        let pending = self.pe[5] & 1 != 0;
-        let do_swap = match trigger {
-            SwapTrigger::Hblank => pending && !vertical,
-            SwapTrigger::Vsync => pending && vertical,
-            SwapTrigger::FrameSync => self.displayed.0 & 0x100 != 0,
-        };
-        if do_swap {
-            self.displayed = control;
-            if trigger != SwapTrigger::FrameSync {
-                self.pe[5] &= !1;
-            }
-        }
-        do_swap
-    }
-
-    fn active_display(&self) -> DisplayControl {
-        self.displayed
-    }
-
-    fn clear_back(&mut self) -> Work {
-        self.clear_color = Some(self.pe[6]);
-        Work { cycles: 8 }
-    }
-
-    fn sprite_start(&mut self, table: u32, count: u16) {
-        self.list = (table, count);
-        self.sprite = 1;
-    }
-
-    fn sprite_step(&mut self, _: SpriteFlags) -> Work {
-        self.sprite = (self.sprite + 1) % 7;
-        Work { cycles: 1 }
-    }
-
-    fn sprite_phase(&self) -> u8 {
-        self.sprite
-    }
-
-    fn sprite_active_drawing(&self) -> bool {
-        matches!(self.sprite, 4 | 5)
-    }
-
-    fn sprite_busy(&self) -> bool {
-        self.sprite != 0
-    }
-
-    fn clip_read(&self, edge: u8) -> u16 {
-        self.clip[usize::from(edge)]
-    }
-
-    fn clip_write(&mut self, edge: u8, value: u16) {
-        self.clip[usize::from(edge)] = value & if edge & 1 == 0 { 0x1ff } else { 0xff };
-    }
-
-    fn collision_read(&self, word: u8) -> u16 {
-        self.collision[usize::from(word)]
-    }
-
-    fn collision_write(&mut self, word: u8, value: u16) {
-        self.collision[usize::from(word)] = value;
-    }
-
-    fn restart(&mut self) {
-        self.sprite = 0;
-    }
-
-    fn reset(&mut self) {
-        *self = Self {
-            texture: core::mem::take(&mut self.texture),
-            clip: [0, 255, 0, 255],
-            ..Self::default()
-        };
-        self.pe[3] = 0x200;
-        self.pe[5] = 0x00c;
-    }
-
-    fn scan_out(&mut self, line: u16, x: u16) -> u16 {
-        self.last_sample = Some((line, x));
-        self.pixel
-    }
-}
-
-fn chip() -> HuC6273<Probe> {
-    HuC6273::new(Probe::default(), Straps::default())
-}
-
-fn send(chip: &mut HuC6273<Probe>, op: u8, option: u8, words: &[u16]) {
+fn send(chip: &mut HuC6273, op: u8, option: u8, words: &[u16]) {
     let length = u16::try_from(words.len() + 1).unwrap();
     let header = (u16::from(op) << 12) | (u16::from(option) << 8) | length;
     for word in [header]
@@ -175,7 +31,7 @@ fn send(chip: &mut HuC6273<Probe>, op: u8, option: u8, words: &[u16]) {
     }
 }
 
-fn packed(chip: &mut HuC6273<Probe>, bank: u16, addr: u16, words: &[u16]) {
+fn packed(chip: &mut HuC6273, bank: u16, addr: u16, words: &[u16]) {
     chip.write16(6, bank);
     for (index, &word) in words.iter().enumerate() {
         chip.write16(
@@ -235,19 +91,28 @@ fn reset_map_fifo_word_order_and_read_only_registers() {
 fn sprite_diagnostics_and_control_fields() {
     let mut chip = chip();
     assert_eq!(chip.read16(0x2a) & 0x31, 0x31);
-    chip.write16(0x18, 0x02fe);
-    chip.write16(0x1a, 0xdc34);
-    assert_eq!(chip.drawing().list, (31 * 65536 + 0x6dc * 32, 0x234));
+    let table = 0x6dc * 32;
+    packed(&mut chip, 31, table, &[0x2000, 0, 1, 1, 0, 0]);
+    chip.write16(0x18, 0x00fe);
+    chip.write16(0x1a, 0xdc01);
     assert_eq!(chip.read16(0x2a) & 0xf00, 0x100);
     assert_ne!(chip.read16(0x28) & 0x20, 0);
+    chip.advance(2);
+    assert_eq!(chip.read16(0x2a) & 0xf00, 0x300);
     chip.advance(3);
-    assert_eq!(chip.read16(0x2a) & 0xf00, 0xc00);
+    assert_ne!(chip.read16(0x2a) & 0x800, 0);
+    chip.advance(30);
+    assert_eq!(chip.read16(0x28) & 0x20, 0);
+    assert_ne!(chip.read16(0x10) & SPDONE, 0);
+    chip.write16(0x0e, SPDONE);
+    chip.write16(0x18, 0);
+    chip.write16(0x1a, 0);
+    chip.advance(2048);
+    assert_ne!(chip.read16(0x28) & 0x20, 0);
+    assert_eq!(chip.read16(0x10) & SPDONE, 0);
     chip.advance(4);
     assert_eq!(chip.read16(0x28) & 0x20, 0);
     assert_ne!(chip.read16(0x10) & SPDONE, 0);
-    chip.write16(0x18, 0);
-    chip.write16(0x1a, 0);
-    assert_eq!(chip.drawing().list, (0, 2048));
 }
 
 // Quirk 3.
@@ -329,14 +194,11 @@ fn shared_texture_apertures_and_straps() {
     chip.write16(6, 16);
     assert_eq!(chip.read16(0x10000), 0xa54c);
 
-    let mut wide = HuC6273::new(
-        Probe::default(),
-        Straps {
-            wide_texels: true,
-            banks: TextureBanks::ThirtyTwo,
-            revision: 3,
-        },
-    );
+    let mut wide = HuC6273::new(Straps {
+        wide_texels: true,
+        banks: TextureBanks::ThirtyTwo,
+        revision: 3,
+    });
     wide.write16(0x20000, 0xffff);
     assert_eq!(wide.read16(0x2e), 0x0603);
     assert_eq!(wide.read16(0x20000), 0x0fff);
@@ -564,6 +426,11 @@ fn sync_latches_raster_edges_and_delayed_video_window() {
     chip.write16(0x14, (9 << 7) | 2);
     chip.write16(0x16, (3 << 7) | 1);
     chip.write16(0x3c, 1);
+    chip.write16(0x2c, 0);
+    send(&mut chip, 9, 3, &[0x0600]);
+    send(&mut chip, 10, 0, &[0, 0, 0, 0, 0x123, 0]);
+    chip.advance(4);
+    send(&mut chip, 9, 5, &[0x0d]);
     chip.set_sync(true, true);
     assert_eq!(chip.read16(0x10) & (VSY | HSY | RHIT), VSY | HSY);
     assert_ne!(chip.read16(0x28) & 0x200, 0);
@@ -573,10 +440,8 @@ fn sync_latches_raster_edges_and_delayed_video_window() {
     assert_eq!(chip.read16(0x10) & RHIT, 0);
     chip.advance(1);
     assert_ne!(chip.read16(0x10) & RHIT, 0);
-    chip.scan_out(7);
-    assert_eq!(chip.drawing().last_sample, None);
-    chip.scan_out(8);
-    assert_eq!(chip.drawing().last_sample, Some((0, 0)));
+    assert_eq!(chip.scan_out(7), 0);
+    assert_eq!(chip.scan_out(8), 0x123);
     chip.scan_out(9);
     assert_ne!(chip.read16(0x10) & HBL, 0);
     chip.set_sync(false, false);
@@ -605,10 +470,12 @@ fn swap_fence_clear_order_and_auto_stop() {
     chip.scan_out(4);
     assert_eq!(chip.read16(0x28) & 0x840, 0x840);
     chip.advance(1);
-    assert_eq!(chip.drawing().clear_color, Some(0x246));
     assert_eq!(chip.read16(0x10) & PESYNC, 0);
-    chip.advance(15);
+    chip.advance(134_010);
     assert_ne!(chip.read16(0x10) & PESYNC, 0);
+    send(&mut chip, 7, 0, &[0, 0]);
+    chip.advance(4);
+    assert_eq!(chip.read16(0x12), 0x246);
     for _ in 0..2 {
         chip.set_sync(false, false);
         chip.set_sync(true, false);
@@ -661,16 +528,15 @@ fn transform_pixel_and_sync_stages_have_distinct_busy_intervals() {
     send(&mut chip, 4, 8, &[0, 0, 0, 0x2000, 0, 0]);
     assert_eq!(chip.read16(0x28) & 0x98, 0x10);
     chip.advance(429);
-    assert_eq!(chip.drawing().lines, 0);
+    assert_eq!(chip.read16(0x28) & 0x98, 0x10);
     chip.advance(1);
-    assert_eq!(chip.drawing().lines, 1);
     assert_eq!(chip.read16(0x28) & 0x98, 0x88);
     chip.write16(0, 0x9302);
     chip.write16(0, 0x0280);
     chip.write16(0, 0xbeef);
     chip.advance(3);
     assert_eq!(chip.read16(0x10) & PESYNC, 0);
-    chip.advance(1);
+    chip.advance(1024);
     assert_ne!(chip.read16(0x10) & PESYNC, 0);
     assert_eq!(chip.read16(0x28) & 0x98, 0);
 }
@@ -691,19 +557,19 @@ fn state_round_trip_during_a_macro_and_partial_packet() {
     a.write16(0x0a, 12);
     a.advance(2);
     let mut bytes = Bytes::default();
-    a.front_state().put_file(&mut bytes);
-    let mut restored = FrontState::default();
+    a.state().put_file(&mut bytes);
+    let mut restored = AuroraState::default();
     let mut input = bytes.0.as_slice();
     restored.get_file(&mut input).unwrap();
     assert!(input.is_empty());
     let mut b = chip();
-    b.drawing_mut().texture = a.drawing().texture.clone();
-    b.restore_front(restored).unwrap();
+    packed(&mut b, 0, 0, &[0x8602, 0x0201, 0xbeef, 0xc002, 255, 0xbeef]);
+    b.load_state(&restored).unwrap();
     a.advance(32);
     b.advance(32);
-    let snapshot = |chip: &HuC6273<Probe>| {
+    let snapshot = |chip: &HuC6273| {
         let mut bytes = Bytes::default();
-        chip.front_state().put_file(&mut bytes);
+        chip.state().put_file(&mut bytes);
         bytes.0
     };
     assert_eq!(a.read16(0x12), 0x0201);

@@ -3,7 +3,7 @@
 
 use top_state::pod_struct;
 
-use crate::{HuC6273, contract::Drawing};
+use crate::HuC6273;
 
 pub(crate) const RHIT: u16 = 1 << 15;
 pub(crate) const HBL: u16 = 1 << 14;
@@ -109,7 +109,7 @@ pod_struct!(Registers {
     16 => memory_test: u16,
 });
 
-impl<B: Drawing> HuC6273<B> {
+impl HuC6273 {
     /// Read one aligned 16-bit host register or texture-aperture halfword.
     /// The offset is relative to the 1 MiB Aurora decode window.
     #[must_use]
@@ -137,8 +137,8 @@ impl<B: Drawing> HuC6273<B> {
             0x16 => regs.vblank,
             0x18 => regs.sprite_hi,
             0x1a => regs.sprite_lo,
-            0x1c | 0x1e => self.drawing.collision_read(((offset - 0x1c) / 2) as u8),
-            0x20..=0x26 => self.drawing.clip_read(((offset - 0x20) / 2) as u8),
+            0x1c | 0x1e => self.sprite.collision_read(((offset & 2) >> 1) as u8),
+            0x20..=0x26 => self.sprite.clip_read(((offset & 6) >> 1) as u8),
             0x28 => self.status(),
             0x2a => self.diagnostics(),
             0x2c => regs.display,
@@ -147,8 +147,12 @@ impl<B: Drawing> HuC6273<B> {
             0x3c => regs.raster_compare,
             0x42 => regs.memory_test,
             0x60..=0x7e => self.front.te.result[((offset - 0x60) / 2) as usize],
-            0x10000..=0x1fffe => self.packed_read(self.direct_address(offset - 0x10000)),
-            0x20000..=0x3fffe => self.texture_read(self.direct_address((offset - 0x20000) / 2)),
+            0x10000..=0x1fffe => self
+                .texture
+                .read_packed(self.direct_address(offset - 0x10000)),
+            0x20000..=0x3fffe => self
+                .texture
+                .read(self.direct_address((offset - 0x20000) / 2)),
             _ => 0,
         }
     }
@@ -195,9 +199,9 @@ impl<B: Drawing> HuC6273<B> {
                 self.start_sprites();
             }
             0x1c | 0x1e => self
-                .drawing
-                .collision_write(((offset - 0x1c) / 2) as u8, value),
-            0x20..=0x26 => self.drawing.clip_write(((offset - 0x20) / 2) as u8, value),
+                .sprite
+                .collision_write(((offset & 2) >> 1) as u8, value),
+            0x20..=0x26 => self.sprite.clip_write(((offset & 6) >> 1) as u8, value),
             0x28 => regs.mode = value & (SEL | GSTD | FGST | NTRM),
             0x2c => regs.display = value & !0x0040,
             0x2e if value & 2 != 0 => self.hard_reset(),
@@ -216,12 +220,11 @@ impl<B: Drawing> HuC6273<B> {
             0x42 => regs.memory_test = value,
             0x10000..=0x1fffe => {
                 let address = self.direct_address(offset - 0x10000);
-                let [lo, hi] = value.to_le_bytes();
-                self.texture_write(address, u16::from(lo));
-                self.texture_write(address + 1, u16::from(hi));
+                self.texture.write_packed(address, value);
             }
             0x20000..=0x3fffe => {
-                self.texture_write(self.direct_address((offset - 0x20000) / 2), value)
+                self.texture
+                    .write(self.direct_address((offset - 0x20000) / 2), value);
             }
             _ => {}
         }
@@ -273,25 +276,5 @@ impl<B: Drawing> HuC6273<B> {
 
     fn direct_address(&self, offset: u32) -> u32 {
         u32::from(self.front.regs.bank) * 65536 + offset
-    }
-
-    pub(crate) fn texture_read(&self, texel: u32) -> u16 {
-        self.drawing
-            .texture_read(texel & self.straps.address_mask())
-            & self.straps.texel_mask()
-    }
-
-    fn texture_write(&mut self, texel: u32, value: u16) {
-        self.drawing.texture_write(
-            texel & self.straps.address_mask(),
-            value & self.straps.texel_mask(),
-        );
-    }
-
-    pub(crate) fn packed_read(&self, address: u32) -> u16 {
-        u16::from_le_bytes([
-            self.texture_read(address) as u8,
-            self.texture_read(address + 1) as u8,
-        ])
     }
 }

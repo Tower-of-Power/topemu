@@ -3,6 +3,8 @@
 
 use top_state::pod_struct;
 
+use crate::signed;
+
 pub(crate) const MAX_BODY: usize = 254;
 const END: u16 = 0xbeef;
 
@@ -13,6 +15,10 @@ const READY: u8 = 3;
 const OPTIONAL_END: u8 = 4;
 
 #[derive(Clone, Copy)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Packet framing and strip continuation have independent latches"
+)]
 pub(crate) struct Parser {
     header: u16,
     body: [u16; MAX_BODY],
@@ -98,15 +104,15 @@ impl Parser {
         }
         let option = ((self.header >> 8) & 15) as u8;
         let primitive = Primitive::layout(op, option);
-        let width = primitive.vertex_words;
-        let initial = primitive.initial;
+        let width = usize::from(primitive.vertex_words);
+        let initial = usize::from(primitive.initial);
         let color_words = usize::from(option == 2);
         if primitive.triangles() {
             self.body.copy_within(width..initial, 0);
         }
         let start = initial + color_words;
         self.body.copy_within(start..start + width, initial - width);
-        self.received = initial as u8;
+        self.received = primitive.initial;
         self.shared_prefix = true;
         self.strip_odd ^= primitive.triangles();
     }
@@ -169,7 +175,7 @@ impl Parser {
         self.strip_odd = false;
         let op = (word >> 12) as u8;
         let option = ((word >> 8) & 15) as u8;
-        let length = word as u8;
+        let length = word.to_le_bytes()[0];
         let Some(shape) = shape(op, option) else {
             self.phase = HEADER;
             return true;
@@ -183,7 +189,7 @@ impl Parser {
             Shape::Nop if ntrm => {}
             Shape::Primitive if length == 0 => {
                 self.streaming = true;
-                self.target = Primitive::layout(op, option).group_words() as u8;
+                self.target = Primitive::layout(op, option).group_words();
             }
             Shape::Fixed(words) if length == words + 1 || (ntrm && length > words) => {
                 self.target = words;
@@ -244,9 +250,9 @@ pub(crate) struct Primitive {
     pub count: usize,
     pub option: u8,
     op: u8,
-    initial: usize,
-    final_words: usize,
-    vertex_words: usize,
+    initial: u8,
+    final_words: u8,
+    vertex_words: u8,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -260,7 +266,7 @@ pub(crate) struct ModelVertex {
 impl Primitive {
     pub fn decode(packet: Packet<'_>) -> Option<Self> {
         let mut layout = Self::layout(packet.op, packet.option);
-        let group = layout.group_words();
+        let group = usize::from(layout.group_words());
         let words = packet.body.len();
         if words < group {
             return None;
@@ -268,7 +274,7 @@ impl Primitive {
         let step = if layout.op & 1 == 0 {
             group
         } else {
-            layout.final_words
+            usize::from(layout.final_words)
         };
         let remaining = words - group;
         layout.count = 1 + remaining / step;
@@ -301,7 +307,7 @@ impl Primitive {
         }
     }
 
-    fn group_words(self) -> usize {
+    fn group_words(self) -> u8 {
         self.initial + self.final_words
     }
 
@@ -324,19 +330,22 @@ impl Primitive {
     }
 
     pub fn vertex(self, body: &[u16], facet: usize, vertex: usize, color: u16) -> ModelVertex {
-        let completing = vertex == self.initial / self.vertex_words;
+        let width = usize::from(self.vertex_words);
+        let initial = usize::from(self.initial);
+        let final_words = usize::from(self.final_words);
+        let shared = initial / width;
+        let completing = vertex == shared;
         let start = if self.op & 1 == 0 {
-            facet * (self.initial + self.final_words) + vertex * self.vertex_words
+            facet * (initial + final_words) + vertex * width
         } else {
             let stream_index = facet + vertex;
-            let shared = self.initial / self.vertex_words;
             if stream_index < shared {
-                stream_index * self.vertex_words
+                stream_index * width
             } else {
-                self.initial + (stream_index - shared) * self.final_words
+                initial + (stream_index - shared) * final_words
             }
         };
-        let has_final_layout = completing || (self.op & 1 != 0 && start >= self.initial);
+        let has_final_layout = completing || (self.op & 1 != 0 && start >= initial);
         let mut words = body[start..].iter().copied();
         let mut result = ModelVertex {
             color,
@@ -345,15 +354,18 @@ impl Primitive {
         match self.option {
             0 | 1 => result.color = words.next().unwrap_or_default() & 0x0fff,
             2 if has_final_layout => result.color = words.next().unwrap_or_default() & 0x0fff,
-            4..=6 => result.uv = core::array::from_fn(|_| words.next().unwrap_or_default() as u8),
+            4..=6 => {
+                result.uv =
+                    core::array::from_fn(|_| words.next().unwrap_or_default().to_le_bytes()[0]);
+            }
             _ => {}
         }
-        result.position = core::array::from_fn(|_| words.next().unwrap_or_default() as i16);
+        result.position = core::array::from_fn(|_| signed(words.next().unwrap_or_default()));
         if matches!(self.option, 1 | 5 | 9)
             || (has_final_layout && matches!(self.option, 2 | 6 | 10))
         {
             result.normal = Some(core::array::from_fn(|_| {
-                words.next().unwrap_or_default() as i16
+                signed(words.next().unwrap_or_default())
             }));
         }
         result
