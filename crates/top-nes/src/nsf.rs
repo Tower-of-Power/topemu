@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone deterministic Nintendo Sound Format (`NSF` / `NSF2` / `NSFe`)
-//! player board for `top-core::nes` (`M-NES` C13, `#860`).
+//! player board for NES-family audio (`M-NES` C13, `#860`).
 //!
 //! # Overview
 //!
