@@ -91,8 +91,8 @@
 //! | Phoenix | 39 / 8 KiB | H. Any CCTL R/W drops RD5 until cold start. Read is undriven. | Fixed, enabled | consensus \[3] \[6] \[9] |
 //! | Blizzard | 46 / 4 KiB, 40 / 16 KiB | 46 mirrors a 4 KiB ROM twice in H. 40 spans L+H. Any CCTL R/W disables until cold start. Read is undriven. | Fixed, enabled | consensus \[3] \[6] \[9] |
 //! | Blizzard 32 | 60 / 32 KiB | H, 8 KiB banks. CCTL writes advance 0→1→2→3→off, off is absorbing. A CCTL read disables immediately and is undriven in Altirra. | 0 | single-source (Altirra read action) \[3] \[6] \[9]. See U-3352. |
-//! | MaxFlash | 41 / 128 KiB | H, CCTL R/W at `$D500–$D50F` selects an 8 KiB bank, `$D510–$D51F` disables. Those reads return `$FF`. | 0 | consensus \[1] \[3] \[7] \[9] |
-//! | MaxFlash | 42, 75 / 1 MiB each | H, CCTL R/W at `$D500–$D57F` selects an 8 KiB bank using A6:A0, `$D580–$D5FF` disables. Reads return `$FF`. | 127 for 42, 0 for 75 | consensus \[1] \[3] \[7] |
+//! | Atarimax MaxFlash | 41 / 128 KiB | H, CCTL R/W at `$D500–$D50F` selects an 8 KiB bank, `$D510–$D51F` disables. Those reads return `$FF`. | 0 | consensus \[1] \[3] \[7] \[9] |
+//! | Atarimax MaxFlash | 42, 75 / 1 MiB each | H, CCTL R/W at `$D500–$D57F` selects an 8 KiB bank using A6:A0, `$D580–$D5FF` disables. Reads return `$FF`. | 127 for 42, 0 for 75 | consensus \[1] \[3] \[7] |
 //! | SIC! | 54 / 128 KiB, 55 / 256 KiB, 56 / 512 KiB | 16 KiB bank split L+H. CCTL `$D500–$D51F` mirrors a latch with full byte readback. D4:D0 selects the bank modulo N, D5 enables L, D6 disables H, D7 arms flash writes in tier 2. Other addresses do not change the latch. | L off, H upper half of bank 0, latch `$00` | consensus \[1] \[3] \[6] \[9] |
 //!
 //! 4. **OSS (all four forms).** The two 4 KiB windows at `$A000–$AFFF`
@@ -250,7 +250,7 @@
 //! 1. Avery Lee, [Altirra Hardware Reference Manual, 2026-01-02](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf),
 //!    §§1.1 and 2.8 (bus and RD5), 185–187 (slot, reset, DMA, MaxFlash),
 //!    191 (SIC!), 207–208 (Corina and R-Time 8).
-//! 2. [Altirra 4.40 source release](https://virtualdub.org/altirra.html),
+//! 2. [Altirra 4.40 source release](https://virtualdub.org/downloads/Altirra-4.40-src.7z),
 //!    `src/ATIO/source/cartridgetypes.cpp:26–140,270–389` (IDs and sizes).
 //! 3. Altirra 4.40, `src/Altirra/source/cartridge.cpp:255–656,939–979`
 //!    (initial maps), `:1086–1139,1335–1380` (flash routing),
