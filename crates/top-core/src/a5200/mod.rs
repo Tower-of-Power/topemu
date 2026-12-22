@@ -276,11 +276,11 @@
 /// Atari 5200 standalone machine tag (ADR-0036 §7).
 pub const MACHINE_TAG: [u8; 4] = *b"A520";
 /// Behaviour identity epoch.
-pub const BEHAVIOUR_EPOCH: u16 = 2;
+pub const BEHAVIOUR_EPOCH: u16 = 3;
 /// Revision of same-slot ordering.
 pub const TIE_REVISION: u16 = 1;
 /// Positional snapshot schema revision.
-pub const POSITIONAL_REVISION: u16 = 2;
+pub const POSITIONAL_REVISION: u16 = 3;
 /// The local NTSC clock grid reuses the MD time domain.
 pub const DOMAIN: top_time::DomainId = top_time::DomainId::Md;
 pub const TICKS_PER_SECOND: u64 = 161_079_525;
@@ -294,8 +294,10 @@ pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;
 mod board;
 mod controller;
 mod gtia;
+mod output;
 mod run;
 mod state;
+mod video;
 
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
