@@ -197,17 +197,20 @@ fn move_word(cpu: &mut Vec<u16>, value: u16, address: u32) {
     ]);
 }
 
+/// The high and low words of a longword, in 68000 order.
+fn words(value: u32) -> [u16; 2] {
+    let bytes = value.to_be_bytes();
+    [
+        u16::from_be_bytes([bytes[0], bytes[1]]),
+        u16::from_be_bytes([bytes[2], bytes[3]]),
+    ]
+}
+
 /// 68000 `MOVE.L #value,address`.
 fn move_long(cpu: &mut Vec<u16>, value: u32, address: u32) {
-    let [a, b, c, d] = value.to_be_bytes();
-    let [e, f, g, h] = address.to_be_bytes();
-    cpu.extend([
-        0x23fc,
-        u16::from_be_bytes([a, b]),
-        u16::from_be_bytes([c, d]),
-        u16::from_be_bytes([e, f]),
-        u16::from_be_bytes([g, h]),
-    ]);
+    cpu.push(0x23fc);
+    cpu.extend(words(value));
+    cpu.extend(words(address));
 }
 
 /// `addq.w #1,address`.
@@ -229,6 +232,13 @@ fn branch(cpu: &mut Vec<u16>, opcode: u16, target: usize) {
     cpu.push(opcode | u16::from(bytes.to_be_bytes()[0]));
 }
 
+/// The high and low longwords of an object phrase.
+fn halves(value: u64) -> (u32, u32) {
+    let low = u32::try_from(value & u64::from(u32::MAX)).expect("masked");
+    let high = u32::try_from(value >> 32).expect("shifted");
+    (high, low)
+}
+
 /// Show a 320 by 240 bitmap. The Object Processor consumes the header as it
 /// draws, so the 68000 restores it whenever it has changed.
 fn object_list(cpu: &mut Vec<u16>) {
@@ -237,13 +247,6 @@ fn object_list(cpu: &mut Vec<u16>) {
         u64::from(BITMAP / 8) << 43 | u64::from((LIST + 16) / 8) << 24 | 240 << 14 | 38 << 3;
     // 16 bits per pixel, pitch 1, 80 phrases wide.
     let attributes: u64 = 4 << 12 | 1 << 15 | 80 << 18 | 80 << 28;
-    let halves = |value: u64| {
-        let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
-        (
-            u32::from_be_bytes([a, b, c, d]),
-            u32::from_be_bytes([e, f, g, h]),
-        )
-    };
     let (high, low) = halves(header);
     for (at, value) in [(LIST, header), (LIST + 8, attributes), (LIST + 16, 4)] {
         let (high, low) = halves(value);
