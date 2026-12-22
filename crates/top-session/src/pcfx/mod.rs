@@ -126,6 +126,8 @@ impl core::error::Error for PcfxBackupBootError {}
 pub struct PcfxSession {
     system: System<Pcfx>,
     debug: Option<Box<debug::PcfxDebug>>,
+    /// Sidecar names and source lines, for the debugger only.
+    symbols: Option<Box<top_probe::symbols::v810::V810Symbols>>,
     backups: PcfxBackups,
     instance: NonZeroU64,
     discs: Box<[CdMedia]>,
@@ -243,6 +245,7 @@ impl PcfxSession {
         Self {
             backups: PcfxBackups::new(&system),
             debug: None,
+            symbols: None,
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
             options: vec![fxbmp_option()],

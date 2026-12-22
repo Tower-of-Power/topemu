@@ -411,9 +411,9 @@ fn documents_root(
     product_directory(&documents, LEGACY_DOCUMENTS_NAME)
 }
 
-/// Resolve headless battery storage through the same folder locator as desktop.
+/// Resolve headless paths through the same folder locator as desktop.
 /// `TOP_DATA_DIR` supplies an isolated locator root for unattended runs.
-pub(crate) fn headless_saves(config: Option<&Config>) -> io::Result<PathBuf> {
+pub(crate) fn headless_folders() -> io::Result<Folders> {
     let base = match std::env::var_os("TOP_DATA_DIR") {
         Some(base) => PathBuf::from(base),
         None => documents_root(
@@ -422,8 +422,11 @@ pub(crate) fn headless_saves(config: Option<&Config>) -> io::Result<PathBuf> {
             top_platform_sdl::documents_folder(),
         )?,
     };
-    let folders = Folders::load(base.clone(), base)?;
-    Ok(folders.path(DataFolder::Saves, config.unwrap_or(&Config::default())))
+    Folders::load(base.clone(), base)
+}
+
+pub(crate) fn headless_saves(config: Option<&Config>) -> io::Result<PathBuf> {
+    Ok(headless_folders()?.path(DataFolder::Saves, config.unwrap_or(&Config::default())))
 }
 
 pub(crate) fn startup(legacy: PathBuf) -> io::Result<(Folders, ConfigFile, Vec<String>)> {

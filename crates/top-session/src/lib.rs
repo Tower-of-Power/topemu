@@ -4,6 +4,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+pub mod a7800;
+pub use a7800::A7800Session;
 mod a2600;
 mod a2600_input;
 mod a5200;
@@ -30,7 +32,7 @@ pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{
     a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, snes_symbols,
-    symbols::Symbols,
+    symbols::Symbols, symbols::v810 as v810_symbols,
 };
 mod board_choice;
 mod debug;
@@ -82,7 +84,7 @@ pub mod gb_pair;
 pub mod gb_quad;
 pub mod gba;
 pub use gb::GbSession;
-pub use gba::GbaSession;
+pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;

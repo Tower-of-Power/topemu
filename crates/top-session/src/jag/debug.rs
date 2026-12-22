@@ -1,30 +1,34 @@
 // SPDX-License-Identifier: MPL-2.0
 use alloc::{
+    boxed::Box,
     string::{String, ToString},
     vec::Vec,
 };
 
-use top_core::jag::debug::{Disassembly, Variant, decode, disassemble};
+use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, LastWriter,
-    ListingLine, Location, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger,
-    SourceId, StepUnit, Time,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagLoadView,
+    LastWriter, ListingLine, Location, Probe, ProfilerView, Register, Rule, RuleAction, RuleId,
+    RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
 use top_probe::listing;
 
 use super::{
     JagSession,
+    metrics::{Load, Profile},
     stops::{Step, Writes, covers},
 };
 use crate::{M68K, M68K_SPACE, debug::m68k_registers};
 
 pub(super) const DRAM: AddressSpace = AddressSpace(u32::from_be_bytes(*b"DRAM"));
 pub const GPU: SourceId = SourceId(u32::from_be_bytes(*b"JGPU"));
+pub const DSP: SourceId = SourceId(top_core::jag::debug::DSP as u32 + 32);
+pub const DSP_SPACE: AddressSpace = AddressSpace(u32::from_be_bytes(*b"JDSP"));
 pub const GPU_SPACE: AddressSpace = AddressSpace(u32::from_be_bytes(*b"JGPU"));
 pub(super) const MAX_ADDRESS: u32 = 0xff_ffff;
 const ADDRESS_LEN: u64 = 0x100_0000;
 
-const CPUS: [DebugCpu; 2] = [
+const CPUS: [DebugCpu; 3] = [
     DebugCpu {
         source: M68K,
         name: "68000",
@@ -39,16 +43,39 @@ const CPUS: [DebugCpu; 2] = [
         space: GPU_SPACE,
         ram_start: 0xf0_3000,
     },
+    DebugCpu {
+        source: DSP,
+        name: "DSP",
+        address_digits: 6,
+        space: DSP_SPACE,
+        ram_start: Variant::Dsp.sram_base(),
+    },
 ];
 
-fn source_space(master: SourceId) -> Result<AddressSpace, DebugError> {
+pub(super) fn source_space(master: SourceId) -> Result<AddressSpace, DebugError> {
     CPUS.iter()
         .find(|cpu| cpu.source == master)
         .map(|cpu| cpu.space)
         .ok_or(DebugError::InvalidTarget)
 }
 
+fn space_variant(space: AddressSpace) -> Option<Variant> {
+    match space {
+        GPU_SPACE => Some(Variant::Gpu),
+        DSP_SPACE => Some(Variant::Dsp),
+        _ => None,
+    }
+}
+
 impl JagSession {
+    fn risc(&self, source: SourceId) -> Option<&RiscCpu> {
+        match source {
+            GPU => Some(self.system.jag_debug_gpu()),
+            DSP => Some(self.system.jag_debug_dsp()),
+            _ => None,
+        }
+    }
+
     pub(super) fn instruction(
         &self,
         master: SourceId,
@@ -58,8 +85,7 @@ impl JagSession {
         if pc > MAX_ADDRESS || pc & 1 != 0 {
             return Err(DebugError::InvalidTarget);
         }
-        let gpu = master == GPU;
-        let risc = self.system.jag_debug_gpu();
+        let risc = self.risc(master);
         let mut words = [0; 5];
         let mut bytes = Vec::new();
         let mut len = 2;
@@ -69,14 +95,10 @@ impl JagSession {
             }
             let address = (pc + 2 * u32::try_from(index).unwrap_or_default()) & MAX_ADDRESS;
             let mut pair = [0; 2];
-            if let Some(banked) = gpu.then(|| risc.debug_prefetch_word(address)).flatten() {
+            if let Some(banked) = risc.and_then(|cpu| cpu.debug_prefetch_word(address)) {
                 pair = banked.to_be_bytes();
             } else {
-                let address = if gpu {
-                    risc.debug_fetch_address(address)
-                } else {
-                    address
-                };
+                let address = risc.map_or(address, |cpu| cpu.debug_fetch_address(address));
                 if self.peek(space, u64::from(address), &mut pair).is_err() {
                     break;
                 }
@@ -84,8 +106,8 @@ impl JagSession {
             bytes.extend_from_slice(&pair);
             *word = u16::from_be_bytes(pair);
             if index == 0 {
-                len = if gpu {
-                    2 * decode(Variant::Gpu, *word).words
+                len = if let Some(cpu) = risc {
+                    2 * decode(cpu.variant(), *word).words
                 } else {
                     listing::m68k_bytes(*word)
                 }
@@ -95,9 +117,8 @@ impl JagSession {
         let complete = bytes.len() == len;
         let text = if !complete {
             None
-        } else if gpu {
-            self.decode_gpu(pc, &words[..len / 2])
-                .map(|line| line.to_string())
+        } else if let Some(cpu) = risc {
+            decode_risc(cpu, pc, &words[..len / 2]).map(|line| line.to_string())
         } else {
             listing::decode(listing::Cpu::M68k, pc, &bytes).map(|row| row.instruction)
         };
@@ -111,17 +132,16 @@ impl JagSession {
             text,
         ))
     }
+}
 
-    fn decode_gpu(&self, pc: u32, words: &[u16]) -> Option<Disassembly> {
-        let cpu = self.system.jag_debug_gpu();
-        // Other listing rows can show operand roles but have no live stalls.
-        let scoreboard = if pc == cpu.pc() {
-            cpu.debug_scoreboard()
-        } else {
-            [0; 2]
-        };
-        disassemble(cpu.variant(), pc, words, cpu.active_bank(), scoreboard)
-    }
+fn decode_risc(cpu: &RiscCpu, pc: u32, words: &[u16]) -> Option<Disassembly> {
+    // Other listing rows can show operand roles but have no live stalls.
+    let scoreboard = if pc == cpu.pc() {
+        cpu.debug_scoreboard()
+    } else {
+        [0; 2]
+    };
+    disassemble(cpu.variant(), pc, words, cpu.active_bank(), scoreboard)
 }
 
 impl Probe for JagSession {
@@ -141,7 +161,7 @@ impl Probe for JagSession {
         &[
             (M68K, "68000"),
             (GPU, "GPU"),
-            (super::stops::DSP, "DSP"),
+            (DSP, "DSP"),
             (super::stops::OP, "OP"),
             (super::stops::BLITTER, "BLIT"),
         ]
@@ -152,7 +172,7 @@ impl Probe for JagSession {
     }
 
     fn steps_branch_delay_slot(&self, master: SourceId) -> bool {
-        master == GPU
+        self.risc(master).is_some()
     }
 
     fn ram_write_watch(&self, master: SourceId) -> Option<(core::ops::RangeInclusive<u64>, u8)> {
@@ -162,13 +182,18 @@ impl Probe for JagSession {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(M68K_SPACE, "68000"), (GPU_SPACE, "GPU"), (DRAM, "DRAM")]
+        &[
+            (M68K_SPACE, "68000"),
+            (GPU_SPACE, "GPU"),
+            (DSP_SPACE, "DSP"),
+            (DRAM, "DRAM"),
+        ]
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
         match space {
             DRAM => Some(self.system.jag_dram().len() as u64),
-            M68K_SPACE | GPU_SPACE => Some(ADDRESS_LEN),
+            M68K_SPACE | GPU_SPACE | DSP_SPACE => Some(ADDRESS_LEN),
             _ => None,
         }
     }
@@ -195,7 +220,7 @@ impl Probe for JagSession {
             out.copy_from_slice(bytes);
             return Ok(());
         }
-        if !matches!(space, M68K_SPACE | GPU_SPACE) {
+        if !matches!(space, M68K_SPACE | GPU_SPACE | DSP_SPACE) {
             return Err(DebugError::Unsupported);
         }
         let end = address
@@ -206,7 +231,7 @@ impl Probe for JagSession {
             .map(|address| {
                 let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
                 self.system
-                    .jag_debug_byte(space == GPU_SPACE, address)
+                    .jag_debug_space_byte(space_variant(space), address)
                     .ok_or(DebugError::Unavailable)
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -260,10 +285,10 @@ impl Probe for JagSession {
     fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
         let in_irq = match unit {
             StepUnit::Instruction { master: M68K } => self.system.jag_debug_m68k_in_irq(),
-            StepUnit::Instruction { master: GPU }
-            | StepUnit::BranchAndDelaySlot { master: GPU } => {
-                self.system.jag_debug_gpu().debug_irq_pending()
-            }
+            StepUnit::Instruction { master } | StepUnit::BranchAndDelaySlot { master } => self
+                .risc(master)
+                .ok_or(DebugError::Unsupported)?
+                .debug_irq_pending(),
             _ => return Err(DebugError::Unsupported),
         };
         let id = self.debug.id();
@@ -277,8 +302,10 @@ impl Probe for JagSession {
                 let (registers, pc) = self.system.jag_debug_m68k();
                 Ok(m68k_registers(registers, pc))
             }
-            GPU => Ok(gpu_registers(self.system.jag_debug_gpu())),
-            _ => Err(DebugError::InvalidTarget),
+            _ => self
+                .risc(source)
+                .map(risc_registers)
+                .ok_or(DebugError::InvalidTarget),
         }
     }
 
@@ -289,8 +316,7 @@ impl Probe for JagSession {
                 .jag_debug_m68k()
                 .1
                 .ok_or(DebugError::Unavailable)?,
-            GPU => self.system.jag_debug_gpu().pc(),
-            _ => return Err(DebugError::InvalidTarget),
+            _ => self.risc(master).ok_or(DebugError::InvalidTarget)?.pc(),
         };
         self.instruction(master, pc).map(|(location, _)| location)
     }
@@ -321,17 +347,69 @@ impl Probe for JagSession {
     }
 
     fn disassemble(&self, master: SourceId, pc: u32, bytes: &[u8]) -> Option<String> {
-        if master != GPU {
-            return None;
-        }
+        let cpu = self.risc(master)?;
         let mut words = [0; 3];
         let mut len = 0;
         for (word, pair) in words.iter_mut().zip(bytes.chunks_exact(2)) {
             *word = u16::from_be_bytes([pair[0], pair[1]]);
             len += 1;
         }
-        self.decode_gpu(pc, &words[..len])
-            .map(|line| line.to_string())
+        decode_risc(cpu, pc, &words[..len]).map(|line| line.to_string())
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(self.debug.profile.is_some())
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debug.profile.is_some() {
+            self.debug.profile_epoch = self.debug.profile_epoch.wrapping_add(1);
+            self.debug.profile = enabled.then(|| {
+                Box::new(Profile::new(
+                    self.debug.profile_epoch,
+                    self.cut(),
+                    self.system.jag_timebase().system_period().get(),
+                ))
+            });
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
+        Ok(self
+            .debug
+            .profile
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .view())
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        let cut = self.cut();
+        let profile = self.debug.profile.as_mut().ok_or(DebugError::Unavailable)?;
+        self.debug.profile_epoch = self.debug.profile_epoch.wrapping_add(1);
+        profile.restart(self.debug.profile_epoch, cut);
+        Ok(())
+    }
+
+    fn jag_load_enabled(&self) -> Option<bool> {
+        Some(self.debug.load.is_some())
+    }
+
+    fn set_jag_load(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debug.load.is_some() {
+            self.debug.load =
+                enabled.then(|| Box::new(Load::new(self.cut(), self.system.jag_debug_bus_hold())));
+        }
+        Ok(())
+    }
+
+    fn jag_load_view(&self) -> Result<JagLoadView, DebugError> {
+        self.debug
+            .load
+            .as_ref()
+            .and_then(|load| load.last)
+            .ok_or(DebugError::Unavailable)
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
@@ -355,9 +433,9 @@ impl Probe for JagSession {
             .filter(|address| *address <= MAX_ADDRESS)?;
         let offset = match space {
             DRAM if u64::from(address) < self.memory_len(DRAM)? => address,
-            M68K_SPACE | GPU_SPACE => self
+            M68K_SPACE | GPU_SPACE | DSP_SPACE => self
                 .system
-                .jag_debug_dram_offset(space == GPU_SPACE, address)?,
+                .jag_debug_space_dram_offset(space_variant(space), address)?,
             _ => return None,
         };
         Some((DRAM, u64::from(offset)))
@@ -398,7 +476,7 @@ fn validate_pc(pc: u32) -> Result<(), DebugError> {
     }
 }
 
-fn gpu_registers(cpu: &top_core::jag::debug::RiscCpu) -> Vec<Register> {
+fn risc_registers(cpu: &RiscCpu) -> Vec<Register> {
     const BANKS: [[&str; 32]; 2] = [
         [
             "B0:R0", "B0:R1", "B0:R2", "B0:R3", "B0:R4", "B0:R5", "B0:R6", "B0:R7", "B0:R8",
@@ -456,6 +534,13 @@ fn gpu_registers(cpu: &top_core::jag::debug::RiscCpu) -> Vec<Register> {
             bits: 32
         },
     ];
+    if cpu.variant() == Variant::Dsp {
+        regs.push(Register {
+            name: "DIVCTRL",
+            value: u64::from(cpu.debug_divide_fixed()),
+            bits: 1,
+        });
+    }
     if let Some(remaining) = cpu.debug_divide_remaining() {
         regs.push(Register {
             name: "DIV",
