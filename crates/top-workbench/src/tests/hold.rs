@@ -93,6 +93,59 @@ fn a_hold_without_a_turn_changes_nothing() {
 }
 
 #[test]
+fn the_seat_that_was_due_stays_due_unless_a_turn_was_taken() {
+    let mut bench = three();
+    assert_eq!(order(&mut bench, 2), [0, 1]);
+    let (due, at) = bench.next_turn().unwrap();
+    assert_eq!(due, C);
+    let before = instants(&bench);
+    // Everyone else is ahead of C, and C is not moved to them.
+    bench.apply(hold(C)).unwrap();
+    assert!(bench.next_turn().unwrap().1 > at);
+    bench.apply(release(C)).unwrap();
+    assert_eq!(bench.next_turn(), Some((C, at)));
+    assert_eq!(instants(&bench), before);
+
+    bench.apply(hold(C)).unwrap();
+    order(&mut bench, 1);
+    let (_, now) = bench.next_turn().unwrap();
+    bench.apply(release(C)).unwrap();
+    assert!(instants(&bench)[2] >= now);
+
+    // The same for a seat released because the last running one was removed.
+    let mut bench = three();
+    order(&mut bench, 2);
+    let before = instants(&bench);
+    bench.apply(hold(C)).unwrap();
+    bench.apply(BenchEvent::Remove { seat: A }).unwrap();
+    bench.apply(BenchEvent::Remove { seat: B }).unwrap();
+    assert!(!bench.is_held(C));
+    assert_eq!(instants(&bench), before[2..]);
+}
+
+#[test]
+fn a_held_machine_can_still_be_loaded_and_reset_in_its_place() {
+    let mut donor = three();
+    order(&mut donor, 40);
+    let image = donor.seat_mut(B).unwrap().checkpoint().unwrap();
+    let mut bench = three();
+    order(&mut bench, 5);
+    bench.apply(hold(B)).unwrap();
+    let place = instants(&bench);
+    bench.apply(BenchEvent::Import { seat: B, image }).unwrap();
+    assert_eq!(bench.seat(B).unwrap().state, donor.seat(B).unwrap().state);
+    assert_eq!(instants(&bench), place);
+    bench
+        .apply(BenchEvent::Reset {
+            seat: B,
+            kind: ResetKind::PowerOn,
+        })
+        .unwrap();
+    assert_eq!(instants(&bench), place);
+    assert!(bench.is_held(B));
+}
+
+#[test]
 fn a_component_is_held_whole_and_never_the_last_one() {
     let mut bench = three();
     let mut refuse = |event: BenchEvent, error| {
