@@ -29,7 +29,7 @@ use crate::{
 };
 
 pub(super) const POLICY: &[u8] = b"jag/epoch-10/tie-1";
-pub const EPOCH: u32 = 10;
+pub const EPOCH: u32 = 11;
 
 crate::exec::register_masters!(Slot {
     Cpu,

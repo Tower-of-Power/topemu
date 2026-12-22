@@ -4,6 +4,16 @@
 //! One sector interval bounds the provisional spin-up and seek, and one
 //! emulated millisecond separates DSA transactions (U-2861). Media changes
 //! fence pending drive, DSA and FIFO work at the host cut (U-2863).
+//!
+//! Data mode delivers the complete BIN stream, preserving sync words, headers,
+//! payload and the last serial bit across sector boundaries. The guest BIOS
+//! locates the sync and boot header and owns every subsequent boot decision
+//! (Butch notes 7 and 9). Stored INDEX 00 data is read at its absolute address.
+//! Declared virtual gaps use the media provider's normalized bytes. An
+//! unavailable physical pregap fails the read in either mode, even when the
+//! normalized view has placeholder bytes (ADR-0035, U-2869). A failed read
+//! ends the stream after clocking out the preceding pair's last bit if needed
+//! (provisional error handling, U-2862/U-2867).
 
 use alloc::sync::Arc;
 use top_butch::Butch;
@@ -427,14 +437,22 @@ impl Drive {
             self.state.tail = self.state.words[1] & 1 != 0;
             if self.state.frame < self.state.end {
                 if self.state.pair == 0 {
-                    self.state.sector_mode = self.state.mode;
-                    if !self.stage(chip) {
-                        self.stop();
+                    if self.stage(chip) {
+                        self.state.sector_mode = self.state.mode;
+                    } else {
                         chip.media_error();
-                        return None;
+                        if self.state.frame == self.state.seek_frame {
+                            self.stop();
+                            return None;
+                        }
+                        // Keep the terminal edge used at normal lead-out so
+                        // Jerry can finish the last word of the good sector.
+                        self.state.end = self.state.frame;
                     }
                 }
-                self.publish_pair(chip);
+                if self.state.frame < self.state.end {
+                    self.publish_pair(chip);
+                }
             }
         }
         let bit = phase / 2;
@@ -498,17 +516,27 @@ impl Drive {
             return false;
         };
         let mut frame = Frame::default();
-        if self.state.sector_mode & 8 != 0 {
+        if self.state.mode & 8 != 0 {
             if !matches!(
                 media.read_raw(self.state.frame, &mut frame),
                 Ok(CdRawStatus::Stored | CdRawStatus::Synthesized)
             ) {
                 return false;
             }
-        } else if media.read_normalized(self.state.frame, &mut frame).is_err()
-            || frame.kind != SectorKind::Audio
-        {
-            return false;
+        } else {
+            let at = self.state.frame;
+            let missing_pregap = media
+                .layout()
+                .and_then(|layout| layout.track_at(at))
+                .is_some_and(|(_, track)| {
+                    at < track.index_one && track.raw_status(at) == Some(CdRawStatus::Unavailable)
+                });
+            if missing_pregap
+                || media.read_normalized(at, &mut frame).is_err()
+                || frame.kind != SectorKind::Audio
+            {
+                return false;
+            }
         }
 
         let written = self.sector.write(0, &frame.raw);
