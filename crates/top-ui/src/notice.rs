@@ -319,6 +319,8 @@ pub fn choose_card_order(
     )
 }
 
+// The answer both public callers give; see `choose_nes_board`.
+#[allow(clippy::option_option)]
 fn choose(
     ui: &Ui,
     id: Id,
