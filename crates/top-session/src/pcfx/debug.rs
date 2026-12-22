@@ -447,6 +447,55 @@ fn cpu(master: SourceId) -> Result<(), DebugError> {
 }
 
 impl Probe for PcfxSession {
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        self.admit_debug().is_ok()
+    }
+
+    fn pcfx_audio_view(&self) -> Result<top_host_api::PcfxAudioView, DebugError> {
+        self.admit_debug()?;
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(crate::debug::pcfx_audio_cd::audio(
+            system,
+            self.debug_capture().and_then(Capture::audio_cd_counters),
+        ))
+    }
+
+    fn pcfx_cd_view(&self) -> Result<top_host_api::PcfxCdView, DebugError> {
+        self.admit_debug()?;
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(crate::debug::pcfx_audio_cd::cd(
+            system,
+            self.debug_capture().and_then(Capture::audio_cd_counters),
+        ))
+    }
+
+    fn set_pcfx_psg_mute(&mut self, muted: [bool; 6]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let mut mix = self.system.pcfx_audio_mix();
+        mix.psg = muted
+            .into_iter()
+            .enumerate()
+            .fold(0, |mask, (i, muted)| mask | (u8::from(!muted) << i));
+        self.system.set_pcfx_audio_mix(mix);
+        Ok(())
+    }
+
+    fn set_pcfx_audio_cd_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.capture_mut()?.set_audio_cd_tracking(true);
+        } else {
+            if let Some(debug) = self.debug.as_deref_mut() {
+                debug.exec.obs.capture.set_audio_cd_tracking(false);
+            }
+            let mut mix = self.system.pcfx_audio_mix();
+            if mix.psg != top_core::pcfx::soundbox::AudioMix::ALL.psg {
+                mix.psg = top_core::pcfx::soundbox::AudioMix::ALL.psg;
+                self.system.set_pcfx_audio_mix(mix);
+            }
+        }
+        Ok(())
+    }
+
     fn pcfx_video_supported(&self) -> bool {
         self.pcfx_debug_system().is_some()
     }

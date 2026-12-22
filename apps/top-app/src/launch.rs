@@ -2549,6 +2549,14 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// PC Engine sidecar names and import diagnostics.
+    pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
+        match &self.launch {
+            Launch::Pce(start) => Some((&start.symbols, &start.symbol_diagnostics)),
+            _ => None,
+        }
+    }
+
     /// Pocket sidecar names, and why a file beside the image was not loaded.
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
