@@ -18,7 +18,7 @@ the external control lines idle.
   describes a recent forced-low state for CA2's rising-edge input case and
   specifies a driven low-to-high sequence for CB2. It gives no cycle limit.
   Single-source (Altirra manual).
-- [Altirra 4.40](https://virtualdub.org/altirra.html),
+- [Altirra 4.40](https://virtualdub.org/downloads/Altirra-4.40-src.7z),
   `src/Altirra/source/pia.cpp:629–735`, retains the history until a qualifying
   control write consumes or discards it. Elapsed time alone has no effect.
   Single-source (Altirra implementation).

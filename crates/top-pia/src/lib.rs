@@ -6,8 +6,7 @@
 //! The PIA connects an 8-bit processor bus to two independent 8-bit peripheral
 //! ports. Each port has a direction bit for each data pin, a C1 control input,
 //! a programmable C2 pin and its own active-low interrupt output. The host
-//! supplies Φ2 for bus transfers and timed strobes. The chip does not divide
-//! Φ2 for a one-cycle strobe. Official \[1].
+//! supplies Φ2 for bus transfers and timed strobes. Official \[1].
 //!
 //! ## Register / port map
 //!
@@ -37,8 +36,9 @@
 //!    the output latch, PA reads `P & (!D | O)` and PB reads
 //!    `(P & !D) | (O & D)`. Thus an external low can pull PA output-high
 //!    readback low. PB output readback comes directly from ORB. On reset the
-//!    control registers (including flags), DDRs and output latches are zero,
-//!    and both IRQs are inactive. Official \[1], corroborated by \[2]\[3].
+//!    control registers (including flags), DDRs and PA/PB output latches are
+//!    zero. C2 pins return to input mode, and both IRQs are inactive.
+//!    Official \[1], corroborated by \[2]\[3].
 //!
 //! 2. **Interrupts and acknowledgement.** C1 uses CR bit 1 to select a
 //!    falling edge (0) or rising edge (1). C2 input uses CR bit 4 for the
@@ -53,7 +53,9 @@
 //!    Official \[1], corroborated by \[2]\[3]. The CB2 external input is
 //!    specified by the datasheet. Altirra exposes external CA2 edges and
 //!    models CB2's mode-change interrupt, with no external CB2 edge entry
-//!    point in that driver \[3].
+//!    point in that driver \[3]. Atari800 clears CRB bit 7 as well when
+//!    selecting handshake mode. The compatibility contract preserves
+//!    CRB bit 7 \[3]\[4].
 //!
 //! 3. **C2 modes (CR bits 5:3).** In input mode the PIA releases C2. A
 //!    pull-up or external driver sets the observed pin level. In strobe
@@ -209,7 +211,7 @@
 //! 2. Avery Lee, *Altirra Hardware Reference Manual*, 2026-01-02 edition,
 //!    §2.5, pp. 34–36.
 //!    <https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf>
-//! 3. Avery Lee, [Altirra 4.40 source release](https://virtualdub.org/altirra.html),
+//! 3. Avery Lee, [Altirra 4.40 source release](https://virtualdub.org/downloads/Altirra-4.40-src.7z),
 //!    `src/Altirra/source/pia.cpp:151–165,404–508,510–627,629–744,876–919,946–990`
 //!    and `src/Altirra/h/pia.h:46–53,89–109`.
 //! 4. Atari800, [`c85992c782f0ba04133e437e7d676b9f409c9936`](https://github.com/atari800/atari800/blob/c85992c782f0ba04133e437e7d676b9f409c9936/src/pia.c#L159-L373),
