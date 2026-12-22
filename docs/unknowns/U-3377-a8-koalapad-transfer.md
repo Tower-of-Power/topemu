@@ -18,4 +18,5 @@ See the numbered references in the controller specification.
 
 **How it could be settled** — Record POT completion, voltage and contact levels at a grid of known positions and on release, with different tablet and motherboard revisions.
 
-**Current implementation choice** — Use the Altirra axis and contact mapping, restoring the stored position on touching again.
+**Current implementation choice** — Use Altirra’s axis and contact mapping. On renewed contact, an axis
+keeps its pen-up drive until its calibrated count changes.

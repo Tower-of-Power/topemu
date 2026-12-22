@@ -177,19 +177,24 @@
 //!   downward for their mapped positive axes. The Altirra compatibility
 //!   profile uses a linear calibrated count `round(228 × u)`, where
 //!   `u` is the normalized reference axis clamped to 0..1, with ties
-//!   rounded upward. Pen-up requests the minimum drive on both POT
-//!   inputs (slow readback 1); retain the last axis positions to resume
-//!   on contact. Treat the drive as a function of contact and position:
-//!   Altirra's change suppression can leave the old drive when touching
-//!   again at unchanged coordinates. The physical transfer, pen-up
-//!   voltage and revision differences are tracked by U-3377.
+//!   rounded upward. The reference adds half a count before truncating,
+//!   so a normalized axis input of 1/8 gives 29.
+//!   Pen-up requests the minimum drive on both POT inputs (slow
+//!   readback 1). The reference retains the last raw coordinates.
+//!   An update compares the requested count to the calibrated count
+//!   of the previous raw coordinate on that axis, and publishes only
+//!   when they differ. Consequently touching again at the same
+//!   coordinates leaves the pen-up POT drive in place until the
+//!   calibrated count changes on that axis. The physical transfer,
+//!   pen-up voltage and revision differences are tracked by U-3377.
 //!   (Single-source for Altirra calibration and no-touch drive.)
-//!   [7][9][12][13]
+//!   \[7]\[9]\[12]\[13]
 //!
 //! - **Vectors.** Once touched, normalized X/Y at (0,1), (½,½),
 //!   and (1,0) give nominal slow readback (1,228), (114,114), and
-//!   (228,1). At center, lifting gives (1,1); touching again gives
-//!   (114,114) on a fresh scan. Pressing left, right, and both
+//!   (228,1). At center, lifting and touching again at the same point both give
+//!   (1,1). Move to (¼,¾) while touching to get (57,171) on a fresh
+//!   scan. Pressing left, right, and both
 //!   gives `B`, `7`, and `3` on PIA. TRIG stays high.
 //!
 //! ### 6. Atari XG-1 light gun
@@ -263,7 +268,7 @@
 //! 1. Avery Lee, [Altirra Hardware Reference Manual, 2026-01-02](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf), §§7.1–7.5, 7.7.
 //! 2. TopEmu ADR-0039 §3 and board controller note, `crates/top-core/src/a8/mod.rs`.
 //! 3. Atari, [CX22 Trakball Service Manual, Rev. 01](https://atari8bit.net/db/?b=y&d=cd&f=service-manual-cx22-trakball&g=Games), introduction and circuit theory.
-//! 4. Martin Korth, [Atari 2600 specifications](https://github.com/theloni-monk/Electron-Atari/blob/main/SPEC.md#controllers-trackball), Trak-Ball schematic and variants.
+//! 4. Martin Korth, [Atari 2600 specifications](https://problemkaputt.de/2k6spec.htm), Trak-Ball schematic and variants.
 //! 5. Jindroush, [Joystick ports](https://www.atarimax.com/jindroush.atari.org/atjoy.html), light gun, Trackball CX-22, ST Mouse and Amiga Mouse.
 //! 6. [Atari CX80](https://wiki.retrotechcollection.com/Atari_CX80), operating modes and native pinout.
 //! 7. [Altirra 4.40 source release](https://virtualdub.org/downloads/Altirra-4.40-src.7z), `src/Altirra/source/inputcontroller.cpp:46–150,184–195,213–533,707–804,1324–1350,1376–1585,1619–1696`.
