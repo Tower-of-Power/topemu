@@ -543,7 +543,7 @@ impl<'a> Hooks for PceInspectHooks<'a> {
     fn scope(self, stage: Stage) -> Self::Guard {
         match self.0 {
             Some(PceInspectProfile::Full(hooks)) => (Some(hooks.scope(stage)), None),
-            Some(PceInspectProfile::Sampled(state)) => (None, Some(state.hooks().scope(stage))),
+            Some(PceInspectProfile::Sampled(sampler)) => (None, Some(sampler.hooks().scope(stage))),
             None => (None, None),
         }
     }
@@ -551,7 +551,7 @@ impl<'a> Hooks for PceInspectHooks<'a> {
     fn work(self, stage: Stage, count: u64) {
         match self.0 {
             Some(PceInspectProfile::Full(hooks)) => hooks.work(stage, count),
-            Some(PceInspectProfile::Sampled(state)) => state.hooks().work(stage, count),
+            Some(PceInspectProfile::Sampled(sampler)) => sampler.hooks().work(stage, count),
             None => {}
         }
     }
