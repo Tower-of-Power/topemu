@@ -508,9 +508,9 @@ fn discriminate(levels: u32, valid: u32, previous: bool) -> bool {
         for (j, age) in (0..WINDOW).rev().enumerate() {
             if valid & (1 << age) != 0 {
                 let (c, s) = bin[j % bin.len()];
-                let sign = if levels & (1 << age) != 0 { 1 } else { -1 };
-                cos += sign * c;
-                sin += sign * s;
+                let polarity = if levels & (1 << age) != 0 { 1 } else { -1 };
+                cos += polarity * c;
+                sin += polarity * s;
             }
         }
         cos * cos + sin * sin

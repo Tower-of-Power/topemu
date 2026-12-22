@@ -223,9 +223,9 @@ impl Tape {
         let Some(block) = &mut self.block else {
             return false;
         };
-        let (at, mask) = bit(position);
+        let (at, space) = bit(position);
         let old = block.bytes()[at];
-        let value = if mark { old & !mask } else { old | mask };
+        let value = if mark { old & !space } else { old | space };
         if !block.set(at, value) {
             return false;
         }
