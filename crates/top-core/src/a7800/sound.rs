@@ -384,10 +384,7 @@ impl ConnectorSound {
         self.refresh_audio();
     }
 
-    pub(super) fn validate(
-        states: &[Option<PokeyState>; 2],
-        fit: Fit,
-    ) -> Result<Option<u64>, StateError> {
+    pub(super) fn validate(states: &[Option<PokeyState>; 2], fit: Fit) -> Result<(), StateError> {
         if states.each_ref().map(Option::is_some) != fitted(fit) {
             return Err(StateError::InvalidScalar);
         }
@@ -401,7 +398,7 @@ impl ConnectorSound {
                 return Err(StateError::InvalidScalar);
             }
         }
-        Ok(clock)
+        Ok(())
     }
 }
 
