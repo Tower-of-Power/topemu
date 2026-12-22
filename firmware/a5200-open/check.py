@@ -47,8 +47,8 @@ def check(image: bytes) -> None:
 
     expect(0xFD32, "E8", "C019156 clear entry")
     expect(0xFD42, "A9 F8", "standalone prepare and screen entry")
-    expect(0xFD32 + 0x20, "A9 3C", "patchable highest clear page")
-    expect(0xFD32 + 0x28, "A2 0C", "patchable page count minus one")
+    expect(0xFD32 + 0x20, "A9 3C 85 12 A9 00 85 11 A2 0C A8",
+           "patchable page bounds, zero fill value and zero starting offset")
     expect(0xFD32 + 0x35, "D8", "instruction boundary for the RTS patch")
     expect(0xFD42 + 0x123, "BD", "patchable caption source operand")
     caption = word(0xFD42 + 0x124)

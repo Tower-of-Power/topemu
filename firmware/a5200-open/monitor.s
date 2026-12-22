@@ -226,7 +226,7 @@ prepare_screen:
     lda #0
     sta CLEAR_PTR
     ldx #$0C                  ; clear_prepare + $29
-    tay
+    tay                       ; A is still zero, both the fill value and initial Y
 @clear_page:
     sta (CLEAR_PTR),y
     iny
