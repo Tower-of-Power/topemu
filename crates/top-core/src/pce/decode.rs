@@ -126,15 +126,7 @@ impl Devices {
 
     pub fn peek(&self, physical: u32, io: IoView) -> PortRead {
         match self.decode(physical) {
-            Target::Card(address) => {
-                let (value, offset) = self.card.peek(address);
-                let storage = StorageByte {
-                    id: super::mapper::ROM,
-                    offset: u32::try_from(offset).unwrap_or_default(),
-                    lane: 0,
-                };
-                PortRead::stored(value, storage)
-            }
+            Target::Card(address) => self.card.peek(address),
             Target::Wram(offset) => PortRead::stored(self.wram.bytes()[offset], wram_byte(offset)),
             Target::Video(port) => self.video.peek(port),
             Target::Psg(_) => self.sound.peek(io.latch),
@@ -151,7 +143,7 @@ impl Devices {
     pub fn read(&mut self, physical: u32, at: u64) -> PortRead {
         match self.decode(physical) {
             Target::Video(port) => self.video.read(port, at),
-            Target::Expansion => self.expansion.read(physical),
+            Target::Expansion => self.expansion.read(physical, at),
             _ => self.peek(physical, IoView::default()),
         }
     }
@@ -175,7 +167,13 @@ impl Devices {
                 pins: self.input.write(data),
                 storage: None,
             },
-            Target::Expansion => self.expansion.write(physical, data),
+            Target::Expansion => {
+                let effect = self.expansion.write(physical, data, at);
+                if self.expansion.present() && physical == super::expansion::FADER_PORT {
+                    self.sound.write_fader(at, data);
+                }
+                effect
+            }
             _ => PortWrite::IGNORED,
         }
     }

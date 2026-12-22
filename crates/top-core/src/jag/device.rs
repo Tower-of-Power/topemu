@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Hooks shared by the independent peripheral board adapters.
 
+use top_time::Time;
+
 use super::bus::{Arbiter, Beat};
 
 /// Edges staged before INT1 clear and enable writes are resolved.
@@ -11,6 +13,8 @@ pub(super) struct Signals {
     /// Asserted by the GPU-side bootstrap completion source, once qualified.
     pub gpu_bootstrap_complete: bool,
     pub jerry: u8,
+    /// External I²S levels published by the expansion before Jerry samples.
+    pub jerry_serial: Option<top_jerry::SerialInput>,
 }
 
 /// Adapters consume canonical ASIC offsets at their effect edge. Dormant
@@ -21,6 +25,11 @@ pub(super) trait Device {
     fn host_cut(&mut self, _at: u64) {}
 
     fn mmio(&mut self, _beat: Beat, _write: bool, _at: u64) -> Option<u64> {
+        None
+    }
+    // The Jaguar session uses this hook to plan its capture cuts.
+    #[allow(dead_code, reason = "field capture consumer lands in #595")]
+    fn field_timing(&self, _cut: Time) -> Option<(Time, u64)> {
         None
     }
     fn deadline(&self) -> Option<u64> {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Exclusive field cuts and native video/silent PCM delivery.
+//! Exclusive field cuts and native video and PCM delivery.
 
 use top_bus::av::{
     Aperture, FieldInfo, FieldPrefix, FieldWriter, FrameSink, Parity, VideoStandard,
@@ -85,7 +85,7 @@ impl System<Pcfx> {
 
     #[must_use]
     pub const fn pcfx_pcm_index(&self) -> u64 {
-        self.machine.sys.pcm - 1
+        self.machine.sys.mixer.index()
     }
 
     #[must_use]
@@ -162,7 +162,10 @@ impl System<Pcfx> {
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(exec, target, &TABLE);
         run.from = from.edge;
-        self.machine.sys.run_av(&mut run, sink, field);
+        if let Err((cut, fault)) = self.machine.sys.run_av(&mut run, sink, field) {
+            self.machine.set_cut(cut);
+            return fault.outcome(cut);
+        }
         let cut = Time::pcfx(run.stop_at);
         self.machine.set_cut(cut);
         RunOutcome::Reached(cut)

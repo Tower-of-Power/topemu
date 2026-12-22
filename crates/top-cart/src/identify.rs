@@ -3,7 +3,7 @@
 
 use sha1::{Digest, Sha1};
 
-use crate::{Image, ImageError, a2600, lynx, ngp, sms};
+use crate::{Image, ImageError, a2600, a7800, lynx, ngp, sms};
 
 /// A file this build recognises and does not run, named by its contents
 /// (or, for a disc's text files, its extension).
@@ -116,6 +116,13 @@ impl From<MdEvidenceError> for Foreign {
 /// # Errors
 /// Returns the identified reason when the file is not a Mega Drive cartridge.
 pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8; 0x200]>, Foreign> {
+    let hints = a7800::hints(head, len);
+    if matches!(hints.role, Some(a7800::MediaRole::Firmware(_))) {
+        return Err(Foreign::Firmware);
+    }
+    if hints.header || hints.role.is_some() || name.has_extension("a78") {
+        return Err(Foreign::OtherSystem(Family::Atari7800.label()));
+    }
     if known_board(head, len) {
         return Ok(None);
     }
@@ -469,6 +476,8 @@ pub struct FamilyCandidates {
     /// A recognised fwNES (`FDS\x1a`) or Quick Disk (`\x01*NINTENDO-HVC*`) header (ADR-0029 §6.2).
     fds_header: bool,
     atari: AtariEvidence,
+    a7800: Option<FamilyProvenance>,
+    a7800_footer: bool,
     md_error: Option<MdEvidenceError>,
 }
 
@@ -521,6 +530,11 @@ impl FamilyCandidates {
             if self.has_lynx_header() {
                 return Err(FamilyError::Foreign(Foreign::OtherSystem(
                     Family::Lynx.label(),
+                )));
+            }
+            if self.a7800.is_some() {
+                return Err(FamilyError::Foreign(Foreign::OtherSystem(
+                    Family::Atari7800.label(),
                 )));
             }
             if self.atari == AtariEvidence::Catalogue {
@@ -674,27 +688,84 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
-        // The A78 suffix reserves the route even for malformed envelopes.
-        // Payload, raw BIN evidence and firmware classification belong to #664.
-        let a7800 = match choice {
-            FamilyChoice::Explicit(Family::Atari7800) => Some(FamilyProvenance::Explicit),
-            _ if self.extension == Some(Family::Atari7800) => Some(FamilyProvenance::Extension),
-            FamilyChoice::Auto if self.declaration == Some(Family::Atari7800) => {
-                Some(FamilyProvenance::Declaration)
-            }
-            _ => None,
+        // A78 reserves the route even for malformed envelopes.
+        let named = self.extension == Some(Family::Atari7800);
+        let explicit = choice == FamilyChoice::Explicit(Family::Atari7800);
+        let legacy = self.resolve_other(choice);
+        let competing = self.strong_7800_competitor();
+        if choice == FamilyChoice::Auto
+            && !named
+            && self.a7800.is_some()
+            && let Some(second) = competing
+        {
+            return Err(FamilyError::Ambiguous {
+                first: Family::Atari7800,
+                second,
+            });
+        }
+        let provenance = if explicit {
+            Some(FamilyProvenance::Explicit)
+        } else if named {
+            self.a7800.or(Some(FamilyProvenance::Extension))
+        } else if choice == FamilyChoice::Auto {
+            self.a7800.or_else(|| {
+                (self.declaration == Some(Family::Atari7800))
+                    .then_some(FamilyProvenance::Declaration)
+            })
+        } else {
+            None
         };
-        if let Some(provenance) = a7800 {
+        if let Some(provenance) = provenance {
             return Ok(FamilyResolution {
                 family: Family::Atari7800,
                 provenance,
-                conflicting_hints: [self.extension, self.declaration]
-                    .into_iter()
-                    .flatten()
-                    .any(|hint| hint != Family::Atari7800)
+                conflicting_hints: competing.is_some()
+                    || [self.extension, self.declaration]
+                        .into_iter()
+                        .flatten()
+                        .any(|hint| hint != Family::Atari7800)
                     || matches!(choice, FamilyChoice::Explicit(family) if family != Family::Atari7800),
             });
         }
+        if choice == FamilyChoice::Auto
+            && self.a7800_footer
+            && legacy == Err(FamilyError::Foreign(Foreign::NotCartridge))
+        {
+            return Err(FamilyError::AmbiguousAtari);
+        }
+        legacy.map(|mut resolution| {
+            resolution.conflicting_hints |= self.a7800.is_some();
+            resolution
+        })
+    }
+
+    fn strong_7800_competitor(self) -> Option<Family> {
+        [
+            (self.md_header || self.known_md_board).then_some(Family::MegaDrive),
+            (self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x)))
+                .then_some(Family::S32x),
+            (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600),
+            self.sega_header
+                .and_then(sms::Header::system)
+                .map(Family::from),
+            self.gb_header,
+            self.ngp.map(|h| {
+                if h.color {
+                    Family::NeoGeoPocketColor
+                } else {
+                    Family::NeoGeoPocket
+                }
+            }),
+            self.nes_header.then_some(Family::Nes),
+            self.fds_header.then_some(Family::Fds),
+            self.has_lynx_header().then_some(Family::Lynx),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+
+    fn resolve_other(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
@@ -1299,6 +1370,10 @@ pub fn identify_family(
     len: u64,
     declared: Option<DeclaredSystem>,
 ) -> Result<FamilyCandidates, FamilyError> {
+    let a7800 = a7800::hints(head, len);
+    if matches!(a7800.role, Some(a7800::MediaRole::Firmware(_))) {
+        return Err(FamilyError::Foreign(Foreign::Firmware));
+    }
     let declaration = declared.map(|DeclaredSystem::Supported(family)| family);
     if name.has_extension("o") && !lynx::has_bll_signature(head, len) {
         return Err(FamilyError::Foreign(Foreign::NotCartridge));
@@ -1372,6 +1447,12 @@ pub fn identify_family(
         } else {
             AtariEvidence::None
         },
+        a7800: if a7800.role.is_some() {
+            Some(FamilyProvenance::Catalogue)
+        } else {
+            a7800.header.then_some(FamilyProvenance::Header)
+        },
+        a7800_footer: a7800.footer && (name.extension.is_none() || name.has_extension("bin")),
         md_error: if known_md_board { None } else { legacy.err() },
     })
 }

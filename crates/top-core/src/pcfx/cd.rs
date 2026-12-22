@@ -1,12 +1,55 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PC-FX CD target slot, owned separately from the KING SCSI host.
-//! No CPU register or separate IRQ. #703 mounts the target here and routes
-//! its cause levels through KING. See ADR-0037 §§4, 8.
-//!
-//! CORE1 has no attached chip in this slot.
+//! PC-FX CD target and mounted disc index. The target has no CPU port or IRQ
+//! of its own. KING owns the initiator and observes its bus and subcode.
 
-use super::devices::Device;
+use alloc::boxed::Box;
 
-pub(super) struct Drive;
+use crate::{CdMedia, MediaFault};
+use top_huc6272::{
+    bus::ScsiBus,
+    scsi::{CdDrive, DriveOutput},
+};
 
-impl Device for Drive {}
+pub(super) struct Drive {
+    pub chip: CdDrive,
+    pub discs: Box<[CdMedia]>,
+    pub mounted: Option<u8>,
+}
+
+impl Drive {
+    pub fn new(discs: Box<[CdMedia]>) -> Self {
+        let mounted = (!discs.is_empty()).then_some(0);
+        Self {
+            chip: CdDrive::power_on(),
+            discs,
+            mounted,
+        }
+    }
+
+    pub fn selection_changes(&self, disc: Option<u8>) -> bool {
+        self.mounted != disc || self.chip.state().tray_open() != disc.is_none()
+    }
+
+    pub fn select(&mut self, disc: Option<u8>) -> bool {
+        if self.selection_changes(disc) {
+            self.mounted = disc;
+            self.chip.media_changed(disc.is_none());
+            return true;
+        }
+        false
+    }
+
+    pub fn bus(&mut self) -> impl ScsiBus + '_ {
+        let disc = self
+            .mounted
+            .and_then(|index| self.discs.get(usize::from(index)));
+        self.chip.bus(disc)
+    }
+
+    pub fn clock(&mut self) -> Result<DriveOutput, MediaFault> {
+        let disc = self
+            .mounted
+            .and_then(|index| self.discs.get(usize::from(index)));
+        self.chip.clock(disc)
+    }
+}

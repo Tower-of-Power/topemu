@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! PSG dispatch and the power-on anchored 48 kHz mixer timeline (ADR-0033 §5).
 
+use top_audio::pce::{PceMixState, PceMixer};
 use top_bus::av::{FrameSink, PcmBatch};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
@@ -39,60 +40,104 @@ impl MixState {
 
 pub(super) enum Sound {
     Silent(MixState),
+    Cd(PceMixer),
 }
 
 impl Sound {
-    pub const fn save(&self) -> MixState {
+    pub fn save(&self) -> MixState {
         match self {
             Self::Silent(state) => *state,
+            Self::Cd(_) => MixState::default(),
         }
     }
 
     pub const fn peek(&self, latch: u8) -> PortRead {
         match self {
-            Self::Silent(_) => PortRead::driven(latch),
+            Self::Silent(_) | Self::Cd(_) => PortRead::driven(latch),
         }
     }
 
     pub fn write(&mut self, _register: u8, _data: u8, _at: u64) -> PortWrite {
         match self {
-            Self::Silent(_) => PortWrite::IGNORED,
+            Self::Silent(_) | Self::Cd(_) => PortWrite::IGNORED,
         }
     }
 
-    pub fn reset(&mut self, _at: u64) {
-        match self {
-            Self::Silent(_) => {}
+    pub fn reset(&mut self, at: u64) {
+        if let Self::Cd(mixer) = self {
+            mixer.reset(at, |_, _| {}).expect("mixer at current edge");
         }
     }
 
     pub fn next_edge(&self) -> u64 {
-        (self.save().next_index + 1) * Grid::PCM
+        match self {
+            Self::Silent(s) => (s.next_index + 1) * Grid::PCM,
+            Self::Cd(mixer) => mixer.next_deadline(),
+        }
     }
 
     pub fn close_output(&mut self, at: u64, sink: &mut dyn FrameSink) -> bool {
         let due = self.next_edge() == at;
-        let Self::Silent(state) = self;
-        if due {
-            sink.pcm(PcmBatch {
-                first: state.next_index,
-                rate: 48_000,
-                frames: &[[0, 0]],
-            });
-            state.next_index += 1;
+        match self {
+            Self::Silent(state) => {
+                if due {
+                    sink.pcm(PcmBatch {
+                        first: state.next_index,
+                        rate: 48_000,
+                        frames: &[[0, 0]],
+                    });
+                    state.next_index += 1;
+                }
+                state.last_edge = at;
+            }
+            Self::Cd(mixer) if due => {
+                mixer
+                    .advance(at, |first, frame| {
+                        sink.pcm(PcmBatch {
+                            first,
+                            rate: 48_000,
+                            frames: &[frame],
+                        });
+                    })
+                    .expect("ordered PCE mixer edges");
+            }
+            Self::Cd(_) => {}
         }
-        state.last_edge = at;
         due
     }
 
     pub fn service_sources(&mut self, _at: u64) {
         match self {
-            Self::Silent(_) => {}
+            Self::Silent(_) | Self::Cd(_) => {}
         }
     }
 
     pub fn advance_cut(&mut self, cut: u64) {
-        let Self::Silent(state) = self;
-        state.last_edge = cut;
+        if let Self::Silent(state) = self {
+            state.last_edge = cut;
+        }
+    }
+
+    pub fn set_cdda(&mut self, at: u64, sample: [i16; 2]) {
+        if let Self::Cd(mixer) = self {
+            mixer
+                .set_cdda(at, sample, |_, _| {})
+                .expect("output closed before CD-DA update");
+        }
+    }
+
+    pub fn write_fader(&mut self, at: u64, value: u8) {
+        if let Self::Cd(mixer) = self {
+            mixer
+                .write_fader(at, value, |_, _| {})
+                .expect("output closed before fader write");
+        }
+    }
+
+    pub fn cd_mix(&self) -> PceMixState {
+        match self {
+            Self::Silent(_) => PceMixState::default(),
+            Self::Cd(mixer) => mixer.state(),
+        }
     }
 }
