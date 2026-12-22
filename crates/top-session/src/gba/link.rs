@@ -29,9 +29,9 @@ mod state;
 
 pub use movie::{GbaLinkMovie, GbaLinkMovieEvent, GbaLinkMovieManifest};
 pub use netplay::{
-    GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay, GbaLinkNetplayError,
-    GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave, GbaLinkPeerIdentity,
-    GbaLinkResync,
+    GBA_LINK_NETPLAY_VERSION, GbaLinkConfirmedSlice, GbaLinkFrontier, GbaLinkNetplay,
+    GbaLinkNetplayError, GbaLinkNetplayInput, GbaLinkNetplayMode, GbaLinkNetplaySave,
+    GbaLinkPeerIdentity, GbaLinkResync,
 };
 pub use output::{GbaLinkPicture, GbaLinkSeatOutput, GbaLinkSliceOutput};
 pub use state::GbaLinkCheckpoint;

@@ -171,7 +171,10 @@ fn input_order_and_seat_are_checked_and_ties_preserve_list_order() {
 
     player.advance(&[keys(0, 1), keys(0, 2)], true).unwrap();
     assert_eq!(
-        player.session.system.gba_link_peek(SeatId(0), KEYS, Size::Word),
+        player
+            .session
+            .system
+            .gba_link_peek(SeatId(0), KEYS, Size::Word),
         Some(0x03fd)
     );
 }
