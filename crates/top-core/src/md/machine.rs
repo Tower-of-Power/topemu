@@ -645,6 +645,10 @@ const _: () = {
 };
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per machine configuration; a box would only add an indirection"
+)]
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
