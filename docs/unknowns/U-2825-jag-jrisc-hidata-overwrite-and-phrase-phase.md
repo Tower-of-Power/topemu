@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "GPU HIDATA clobber and phrase timing"
 question: "What does every non-phrase external read place in HIDATA, and at which edge does STOREP capture it?"
 impact: medium

@@ -238,6 +238,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::Atari7800), false) => System::Atari7800,
         (Some(Family::Atari5200), false) => System::Atari5200,
+        (Some(Family::Atari8Bit), false) => System::Atari8Bit,
         (Some(Family::Jaguar), false) => System::Jaguar,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,

@@ -186,7 +186,8 @@ fn dsp_watch_writer_profile_and_load_leave_pcm_identical() {
     assert!(dsp.total.ticks > 0);
     let load = observed.jag_load_view().unwrap();
     assert!(load.dsp.busy > 0 && load.m68k.busy > 0);
-    assert!(load.dsp.transfers >= 2);
+    // The serial store is local. The DRAM store crosses the main bus.
+    assert!(load.dsp.transfers >= 1);
     assert!(
         load.m68k.busy
             + load.gpu.busy

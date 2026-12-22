@@ -3124,6 +3124,7 @@ dependencies = [
  "top-bus",
  "top-cart",
  "top-cortexm",
+ "top-io",
  "top-state",
  "top-tia",
 ]
@@ -3335,6 +3336,7 @@ dependencies = [
  "top-6502",
  "top-a2600",
  "top-a7800",
+ "top-a8",
  "top-agb-ppu",
  "top-antic",
  "top-apu",

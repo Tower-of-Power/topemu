@@ -2,7 +2,8 @@
 system: a5200
 component: 5200 cartridge evidence by dump
 question: "Which ambiguous 16 KiB and 40 KiB payloads map to which PCB or dump order, and which revisions have independently established controller options, overlays and board/BIOS compatibility?"
-impact: unrated
+impact: medium
+impact_note: "ambiguous 16 KiB dumps need a manual choice"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1954 — 5200 cartridge evidence by dump

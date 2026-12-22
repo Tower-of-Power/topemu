@@ -78,7 +78,7 @@ fn native_mode4_field_and_file_resume_with_retained_h40() {
         assert_eq!(hash(&mut resumed), hash(&mut session));
         assert!(
             crate::settings::fired_video_hack_titles(session.fired_video_hacks())
-                .any(|(id, _)| id == "HACK-0013")
+                .all(|(id, _)| id != "HACK-0013")
         );
     }
 }

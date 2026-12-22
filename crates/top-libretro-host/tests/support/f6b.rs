@@ -1063,7 +1063,7 @@ fn extension_and_messages() {
     assert_eq!(list.lines().count(), 12, "{list}");
     assert!(
         list.lines()
-            .any(|line| line == "HACK-0013\ton\tNative Mode 4 timing"),
+            .any(|line| line == "HACK-0013\toff\tNative Mode 4 timing"),
         "{list}"
     );
     assert!(!list.contains("HACK-0012"), "{list}");

@@ -9,7 +9,10 @@ use top_antic::{Antic, Timing};
 use top_cart::a5200::{Cartridge, CartridgeError, Scheme};
 use top_gtia::Gtia;
 use top_pokey::Pokey;
-use top_state::{MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
+use top_state::{
+    MemBlock, MemClass, MemId, StateError, Synced,
+    file::{FillProfile, PowerOn},
+};
 use top_time::Time;
 
 use super::controller::Device;
@@ -23,6 +26,22 @@ pub(super) const DRAM: MemId = MemId {
     key: 1,
 };
 const DRAM_LEN: usize = 0x4000;
+
+/// Cold DRAM contents.
+///
+/// Uncharged cells read as ones on one side of each sense amplifier and as
+/// zeros on the other, so the array starts in address stripes, not in noise.
+/// Four bytes of ones then four of zeros is the 5200 wiring pattern of
+/// Altirra 4.40 (U-1951). The monitor clears only page zero and `$3000-$3CFF`,
+/// so software sees the rest: uniform noise can hang a game that never did
+/// on the console.
+const fn cold_dram(power: PowerOn, offset: usize) -> u8 {
+    match power.profile {
+        FillProfile::Ones => 0xff,
+        FillProfile::Seeded if offset & 4 == 0 => 0xff,
+        FillProfile::Zeros | FillProfile::Seeded => 0,
+    }
+}
 pub(super) const BIOS_LEN: usize = 0x0800;
 const STOCK_BIOS: [[u8; 20]; 2] = [
     [
@@ -154,8 +173,9 @@ pub(super) const fn select(address: u16) -> Select {
 }
 
 impl Machine {
-    pub(super) fn bus_read(&mut self, address: u16) -> Option<u8> {
-        match select(address) {
+    #[inline]
+    pub(super) fn read_selected(&mut self, selected: Select, address: u16) -> Option<u8> {
+        match selected {
             Select::Cart => self.cart.read(address),
             selected => self.peek_selected(selected, address),
         }
@@ -165,6 +185,7 @@ impl Machine {
         self.peek_selected(select(address), address)
     }
 
+    #[inline]
     fn peek_selected(&self, selected: Select, address: u16) -> Option<u8> {
         let [lo, _] = address.to_le_bytes();
         match selected {
@@ -181,9 +202,14 @@ impl Machine {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn bus_write(&mut self, address: u16, value: u8) {
+        self.write_selected(select(address), address, value);
+    }
+
+    pub(super) fn write_selected(&mut self, selected: Select, address: u16, value: u8) {
         let [lo, _] = address.to_le_bytes();
-        match select(address) {
+        match selected {
             Select::Dram => {
                 let written = self.dram.set(usize::from(address), value);
                 debug_assert!(written);
@@ -244,7 +270,7 @@ impl System<A5200> {
         let power = config.power;
         let mut dram = MemBlock::new(DRAM, MemClass::Volatile, DRAM_LEN);
         for offset in 0..DRAM_LEN {
-            let byte = power.byte(DRAM.path, 0, u16::from(DRAM.key), offset as u64);
+            let byte = cold_dram(power, offset);
             let written = dram.set(offset, byte);
             debug_assert!(written);
         }
@@ -390,6 +416,7 @@ impl System<A5200> {
     }
 
     /// A side-effect-free inspect read using the CPU bus retain latch.
+    /// The execution pass settles all pending chip clocks before returning.
     #[must_use]
     pub fn a5200_peek(&self, address: u16) -> u8 {
         let machine = &self.machine.sys;

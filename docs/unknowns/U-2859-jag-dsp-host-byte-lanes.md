@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry DSP host byte writes"
 question: "How do individual byte lanes affect the DSP host halfword latch and SRAM or control word?"
 impact: low

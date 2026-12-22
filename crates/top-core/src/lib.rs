@@ -93,6 +93,7 @@ pub use md::{
     Refresh, RenderError, SvpClockMultiplier, VideoHackFirings, VideoHacks, VideoObservations,
     application_rank, cartridge_ticks_per_ms,
 };
+pub use top_a8::MACHINE_TAG as A8_MACHINE_TAG;
 pub use top_bus::{
     AdapterObservation, Apply, AudioStem, BusIrqEvent, BusWaitCategory, Class as ApplyClass,
     CycleBacking, CycleFact, CycleKind, CycleRole, CycleStatus, DreqChannel, Event, Flow,

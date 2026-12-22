@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Bus errata"
 question: "Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata?"
 impact: medium

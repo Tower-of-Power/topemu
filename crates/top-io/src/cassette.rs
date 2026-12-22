@@ -8,6 +8,9 @@
 use core::num::NonZeroU32;
 use top_state::{MemBlock, Pod};
 
+mod wav;
+pub use wav::{ComparatorLevels, WavError, comparator_levels};
+
 /// Timing of one sample in a packed, least-significant-bit-first image.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CassetteRate {

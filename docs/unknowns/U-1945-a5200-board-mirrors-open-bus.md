@@ -2,7 +2,8 @@
 system: a5200
 component: 5200 board decode and undriven bus
 question: "Which mirrors are visible on each 5200 revision? What drives the BIOS-selected lower 2 KiB and what does a CPU read see when no device drives the bus, especially after ANTIC DMA?"
-impact: unrated
+impact: medium
+impact_note: "register mirrors work; undriven reads are a guess"
 filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
 ---
 # U-1945 — 5200 board decode and undriven bus

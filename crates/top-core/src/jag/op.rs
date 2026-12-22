@@ -62,6 +62,14 @@ impl ObjectProcessor {
         self.engine.idle()
     }
 
+    pub fn can_skip_clocks(&self, raster: &Raster, at: u64) -> bool {
+        let pass = raster.pass();
+        self.idle()
+            && self.posted_at.is_none()
+            && pass.is_none_or(|pass| pass.start < at)
+            && (self.engine.pass().is_none() || self.engine.pass() == pass)
+    }
+
     /// The rank ceiling during a pass gap with RELEASE clear.
     pub fn held_rank(&self) -> Option<u8> {
         self.engine.holds_bus().then_some(6)

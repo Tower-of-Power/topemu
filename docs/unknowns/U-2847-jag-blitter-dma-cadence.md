@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "DMA cadence and Object Processor preemption"
 question: "What are the first/last cycle costs, implicit reads and BUSHI grant effects per transfer mode?"
 impact: high

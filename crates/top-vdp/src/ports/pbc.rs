@@ -61,7 +61,7 @@
 //! - Sprite and background fetches keep updating the picture latches while R1.D6 is clear. The die model stops them.
 //! - V, the line event and the frame flag keep their earlier phase. The capture thread measures the V increment and the line event 25 dots after /HSYNC falls (d=318). This model has them at d=256 and d=313.
 //!
-//! These rules replaced `HACK-0012`. The native word port keeps its own rotation (HACK-0013).
+//! These rules replaced `HACK-0012`. The native word port has its own schedule in `crates/top-vdp/src/mode4.rs`.
 //!
 //! \[8] [Genesis Mode 4 VRAM timing thread](https://www.smspower.org/forums/16485-GenesisMode4VRAMTiming), Mask of Destiny's 100 MHz capture `mode4_analysis.zip`, about two active lines of one unidentified console, and `TmEE`'s SMS2 observations.
 //! \[9] [Nuked-MD](https://github.com/nukeykt/Nuked-MD) commit `594ca2a4`, die-derived netlist read statically, not simulated: `vdp.c:1801-1861` and `1928-2038` (slot decode), `1888` and `2142-2169` (sync), `1904`, `5454`, `5526`, `5654` (pixel delay), `1192` and `1706-1712` (FIFO).
@@ -479,8 +479,16 @@ impl Ports {
 
     pub(super) fn mode4_output_line(&self) -> u16 {
         let s = &self.raster.state;
-        if (V_STEP..LINE_ORIGIN).contains(&s.h) {
-            previous_v(self.raster.config.region, s.v)
+        let region = self.raster.config.region;
+        if self.pbc.is_none() {
+            // Native V steps nine dots after the raster line begins.
+            if (mode4::NATIVE_LINE_ORIGIN..mode4::NATIVE_V_STEP).contains(&s.h) {
+                next_v(region, s.v)
+            } else {
+                s.v
+            }
+        } else if (V_STEP..LINE_ORIGIN).contains(&s.h) {
+            previous_v(region, s.v)
         } else {
             s.v
         }
@@ -493,8 +501,7 @@ impl Ports {
         }
     }
 
-    /// The two bus profiles share the fetches. They differ in slot phase, blank
-    /// refreshes and what an external slot does.
+    /// The converter's slot phase. Native play shares the fetches.
     fn mode4_slot(&mut self) -> Option<(u16, u16, u16, bool)> {
         let s = &self.raster.state;
         let dot = mode4::pbc_dot(s.h);
@@ -506,12 +513,7 @@ impl Ports {
             picture.start_line();
             self.store_fetch_picture(&picture);
         }
-        let pbc = self.pbc.is_some();
-        let slot = if pbc {
-            mode4::pbc_slot(dot)?
-        } else {
-            mode4::native_slot(dot)?
-        };
+        let slot = mode4::pbc_slot(dot)?;
         // V increments before the final visible pixels. The borrowed service
         // schedule wraps at d=0, so its tail still belongs to the previous row.
         let line = if dot >= mode4::pbc_dot(V_STEP) {
@@ -519,33 +521,54 @@ impl Ports {
         } else {
             v
         };
-        let schedule_line = if pbc && dot >= mode4::PBC_SCHEDULE_DOT {
+        let schedule_line = if dot >= mode4::PBC_SCHEDULE_DOT {
             v
         } else {
             line
         };
         let scheduled = (schedule_line < HEIGHT || schedule_line == 511) && display;
-        self.mode4_fetch_slot(v, slot);
+        self.mode4_fetch_slot(v, slot, v < HEIGHT);
         let external = if scheduled {
             mode4::pbc_external(slot)
         } else {
-            !(pbc && mode4::pbc_blank_refresh(slot))
+            !mode4::pbc_blank_refresh(slot)
         };
         Some((line, dot, slot, external))
     }
 
     pub(super) fn native_mode4_slot(&mut self, read: impl FnOnce(u32) -> Option<u16>) {
-        if self.raster.state.h == 0x1ed {
+        use crate::Access;
+        let s = &self.raster.state;
+        let (h, v) = (s.h, s.v);
+        let display = s.reg[1] & 0x40 != 0;
+        if h == 0 {
+            self.mode4_picture.start_line();
+        } else if h == 0x1ed {
             self.mode4_latch_scroll();
         }
-        if let Some((_, _, _, external)) = self.mode4_slot() {
-            if external {
-                self.service_bus_slot(crate::Access::External, read);
+        let Some(slot) = mode4::native_slot(h) else {
+            return;
+        };
+        let line = if (mode4::NATIVE_V_STEP..mode4::NATIVE_SCHEDULE_SWITCH).contains(&h) {
+            previous_v(self.raster.config.region, v)
+        } else {
+            v
+        };
+        let active = line < HEIGHT || line == 511;
+        self.mode4_fetch_slot(v, slot, active);
+        let access = if active && display {
+            if mode4::pbc_external(slot) {
+                Access::External
             } else {
-                // A fetch ages the FIFO, but cannot commit a native word.
-                self.destination_slot(crate::Access::PatternA);
+                // Any fetch only ages the FIFO and lets the source side run.
+                Access::PatternA
             }
-        }
+        } else if mode4::pbc_blank_refresh(slot) {
+            Access::Refresh
+        } else {
+            Access::External
+        };
+        self.service_bus_slot(access, read);
     }
 
     fn mode4_latch_scroll(&mut self) {
@@ -571,11 +594,11 @@ impl Ports {
         }
     }
 
-    fn mode4_fetch_slot(&mut self, v: u16, slot: u16) {
+    fn mode4_fetch_slot(&mut self, v: u16, slot: u16, sprites: bool) {
         let regs = self.mode4_registers();
         let mut picture;
         match slot {
-            0..=11 | 17..=28 if v < HEIGHT => {
+            0..=11 | 17..=28 if sprites => {
                 let (run, offset) = if slot < 12 {
                     (Mode4Run::Sprites0To3, slot)
                 } else {

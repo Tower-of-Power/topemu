@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Cartridge ROM1"
 question: "Which addresses mirror fitted ROMs, and what drives the tail of trimmed images?"
 impact: medium
