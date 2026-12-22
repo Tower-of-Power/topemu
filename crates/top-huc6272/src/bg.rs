@@ -54,6 +54,16 @@ impl Affine {
     }
 }
 
+/// A programmed KRAM fetch evaluated by the background sequencer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BgFetch {
+    pub dot: i16,
+    pub slot: u8,
+    pub instruction: u16,
+    pub address: Option<KramAddress>,
+    pub bank_matches: bool,
+}
+
 /// Line-latched and immediate BG parameters plus the current fetched pixels.
 pub struct LayerView<'a> {
     pub mode: u8,
@@ -273,7 +283,11 @@ impl King {
         self.state.fetch.fill(Fetch::EMPTY);
     }
 
-    pub(crate) fn fetch_dot(&mut self, clock: u16) -> u8 {
+    pub(crate) fn fetch_dot(
+        &mut self,
+        clock: u16,
+        observe: &mut Option<&mut dyn FnMut(BgFetch)>,
+    ) -> u8 {
         if clock < FETCH_START || !self.visible_raster() || self.state.regs[0x15] == 0 {
             return 0;
         }
@@ -288,11 +302,22 @@ impl King {
                 continue;
             };
             let bank = if index < 8 { KramBank::A } else { KramBank::B };
-            let Some((address, destination, mode)) = self.describe_fetch(slot, dot) else {
+            let fetch = self.describe_fetch(slot, dot);
+            let bank_matches = fetch.is_some_and(|(address, ..)| bank == address.bank());
+            if let Some(emit) = observe.as_mut() {
+                emit(BgFetch {
+                    dot,
+                    slot: index.to_le_bytes()[0],
+                    instruction: self.state.program[index],
+                    address: fetch.map(|(address, ..)| address),
+                    bank_matches,
+                });
+            }
+            let Some((address, destination, mode)) = fetch else {
                 continue;
             };
             occupied |= address.bank_bit();
-            if bank == address.bank() {
+            if bank_matches {
                 let word = self.peek_kram(address);
                 self.accept_fetch(slot.layer, mode, destination, word);
             }

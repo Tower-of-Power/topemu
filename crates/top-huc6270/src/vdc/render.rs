@@ -107,6 +107,84 @@ impl Default for Background {
     }
 }
 
+pub(super) fn bat_columns(mwr: u8) -> u16 {
+    [32, 64, 128, 128][usize::from((mwr >> 4) & 3)]
+}
+
+pub(super) fn bg_pen(first: u16, second: u16, shift: usize) -> u8 {
+    let [p0, p1] = first.to_le_bytes();
+    let [p2, p3] = second.to_le_bytes();
+    ((p0 >> shift) & 1)
+        | (((p1 >> shift) & 1) << 1)
+        | (((p2 >> shift) & 1) << 2)
+        | (((p3 >> shift) & 1) << 3)
+}
+
+pub(super) struct SpritePattern {
+    base_cell: u16,
+    pub(super) height: u16,
+    pub(super) columns: u16,
+    pub(super) hflip: bool,
+    vflip: bool,
+}
+
+impl SpritePattern {
+    pub(super) fn new(pattern: u16, attributes: u16) -> Self {
+        let height = [16, 32, 64, 64][usize::from((attributes >> 12) & 3)];
+        let wide = attributes & 0x100 != 0;
+        let height_mask = match height {
+            16 => 0,
+            32 => 2,
+            _ => 6,
+        };
+        Self {
+            base_cell: ((pattern & 0x07ff) >> 1) & !(u16::from(wide) | height_mask),
+            height,
+            columns: 1 + u16::from(wide),
+            hflip: attributes & 0x800 != 0,
+            vflip: attributes & 0x8000 != 0,
+        }
+    }
+
+    pub(super) fn address(&self, row: u16, column: u16) -> u16 {
+        let row = if self.vflip {
+            self.height - 1 - row
+        } else {
+            row
+        };
+        let column = if self.hflip {
+            self.columns - 1 - column
+        } else {
+            column
+        };
+        (self.base_cell + 2 * (row >> 4) + column) * 64 + (row & 15)
+    }
+}
+
+pub(super) fn sprite_planes(
+    address: u16,
+    mode: u16,
+    upper_pair: bool,
+    mut read: impl FnMut(u16) -> u16,
+) -> [u16; 4] {
+    if mode == 1 {
+        let pair = if upper_pair { 32 } else { 0 };
+        [read(address + pair), read(address + pair + 16), 0, 0]
+    } else {
+        [
+            read(address),
+            read(address + 16),
+            read(address + 32),
+            read(address + 48),
+        ]
+    }
+}
+
+pub(super) fn sprite_pen(planes: [u16; 4], shift: usize) -> u16 {
+    let [p0, p1, p2, p3] = planes.map(|plane| (plane >> shift) & 1);
+    p0 | (p1 << 1) | (p2 << 2) | (p3 << 3)
+}
+
 impl Background {
     fn valid(&self, now: u64) -> bool {
         self.slot < 8
@@ -133,7 +211,7 @@ impl Background {
     }
 
     fn start(&mut self, tick: RasterTick, end: u64, bx: u16, by: u16, mwr: u8) {
-        let columns = [32, 64, 128, 128][usize::from((mwr >> 4) & 3)];
+        let columns = bat_columns(mwr);
         let row_mask = if mwr & 0x40 == 0 { 31 } else { 63 };
         self.next = tick.master + u64::from(tick.divider);
         self.end = end;
@@ -322,14 +400,8 @@ impl Vdc {
         let base = usize::from(bg.groups) * 8;
         let palette = (bg.word >> 8).to_le_bytes()[0] & 0xf0;
         if let Some(pixels) = bg.pixels.get_mut(base..base + 8) {
-            let [p0, p1] = first.to_le_bytes();
-            let [p2, p3] = second.to_le_bytes();
             for (shift, pixel) in pixels.iter_mut().rev().enumerate() {
-                let color = ((p0 >> shift) & 1)
-                    | (((p1 >> shift) & 1) << 1)
-                    | (((p2 >> shift) & 1) << 2)
-                    | (((p3 >> shift) & 1) << 3);
-                *pixel = palette | color;
+                *pixel = palette | bg_pen(first, second, shift);
             }
             bg.groups += 1;
         }
@@ -366,35 +438,20 @@ impl Vdc {
                 - 32;
         let pattern = self.satb.get(start + 2).unwrap_or_default() & 0x07ff;
         let attribute = self.satb.get(start + 3).unwrap_or_default();
-        let height = [16, 32, 64, 64][usize::from((attribute >> 12) & 3)];
+        let sprite = SpritePattern::new(pattern, attribute);
         let row = self.s.render.search_row - y;
-        if !(0..height).contains(&row) {
+        let Ok(row) = u16::try_from(row) else { return };
+        if row >= sprite.height {
             return;
         }
-        let wide = attribute & 0x100 != 0;
-        let flipped = attribute & 0x800 != 0;
-        let row = if attribute & 0x8000 == 0 {
-            row
-        } else {
-            height - 1 - row
-        };
-        let row = u16::from_le_bytes(row.to_le_bytes());
-        let height_mask = match height {
-            16 => 0,
-            32 => 2,
-            _ => 6,
-        };
-        let base_cell = (pattern >> 1) & !(u16::from(wide) | height_mask);
-        let row_cell = base_cell + 2 * (row >> 4);
         let attributes = (attribute.to_le_bytes()[0] & 0x8f)
-            | (u8::from(flipped) << 4)
+            | (u8::from(sprite.hflip) << 4)
             | (u8::from(entry == 0) << 5)
             | (((pattern & 1).to_le_bytes()[0]) << 6);
-        for column in 0..=u16::from(wide) {
-            let logical_column = if wide && flipped { 1 - column } else { column };
+        for column in 0..sprite.columns {
             let cell = Cell {
                 x: x + 16 * i16::from_le_bytes(column.to_le_bytes()),
-                address: (row_cell + logical_column) * 64 + (row & 15),
+                address: sprite.address(row, column),
                 attributes,
             };
             if !self.s.render.next_cells.push(cell) {
@@ -412,22 +469,12 @@ impl Vdc {
                 break;
             }
             let cell = self.s.render.fetch_cells.cells[usize::from(i)];
-            let planes = if (mwr >> 2) & 3 == 1 {
-                let pair = if cell.attributes & 0x40 == 0 { 0 } else { 32 };
-                [
-                    self.fetch_vram(cell.address + pair, BusOwner::Display),
-                    self.fetch_vram(cell.address + pair + 16, BusOwner::Display),
-                    0,
-                    0,
-                ]
-            } else {
-                [
-                    self.fetch_vram(cell.address, BusOwner::Display),
-                    self.fetch_vram(cell.address + 16, BusOwner::Display),
-                    self.fetch_vram(cell.address + 32, BusOwner::Display),
-                    self.fetch_vram(cell.address + 48, BusOwner::Display),
-                ]
-            };
+            let planes = sprite_planes(
+                cell.address,
+                u16::from((mwr >> 2) & 3),
+                cell.attributes & 0x40 != 0,
+                |address| self.fetch_vram(address, BusOwner::Display),
+            );
             self.decode_sprite(cell, planes);
         }
     }
@@ -450,8 +497,7 @@ impl Vdc {
             } else {
                 screen
             };
-            let [p0, p1, p2, p3] = planes.map(|plane| (plane >> shift) & 1);
-            let color = p0 | (p1 << 1) | (p2 << 2) | (p3 << 3);
+            let color = sprite_pen(planes, usize::from(shift));
             if color == 0 {
                 continue;
             }

@@ -8,6 +8,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod guest_faults;
+mod huc6270;
 mod inspection;
 mod lynx_audio;
 mod lynx_events;
@@ -15,6 +16,8 @@ mod neo_bus;
 mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
+mod pcfx_events;
+mod pcfx_video;
 mod profile;
 mod render;
 mod search;
@@ -66,6 +69,8 @@ pub(super) enum Panel {
     NeoBus,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
+    PcfxVideo,
+    PcfxEvents,
     /// The SNES line × dot event viewer.
     SnesEvents,
     /// The Neo Geo family LSPC viewer.
@@ -107,6 +112,7 @@ pub(super) struct Request {
     snes_spc_download: bool,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    pcfx_video: top_host_api::PcfxVideoRequest,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -146,6 +152,11 @@ pub(super) enum Data {
     NeoEvents {
         on: bool,
         view: Option<Box<NeoEventsView>>,
+    },
+    PcfxVideo(Option<Box<top_host_api::PcfxVideoView>>),
+    PcfxEvents {
+        on: bool,
+        view: Option<Box<top_host_api::PcfxEventsView>>,
     },
     SnesEvents {
         on: bool,
@@ -264,6 +275,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
+    }
+    if probe.pcfx_video_supported() {
+        panels.push(Panel::PcfxVideo);
+    }
+    if probe.pcfx_events_tracking().is_some() {
+        panels.push(Panel::PcfxEvents);
     }
     if probe.neo_events_tracking().is_some() {
         panels.push(Panel::NeoEvents);
@@ -425,6 +442,16 @@ impl Request {
                     .flatten();
                 Data::NeoBus { on, view }
             }
+            Panel::PcfxVideo => {
+                Data::PcfxVideo(probe.pcfx_video_view(self.pcfx_video).ok().map(Box::new))
+            }
+            Panel::PcfxEvents => {
+                let on = probe.pcfx_events_tracking()?;
+                let view = on
+                    .then(|| probe.pcfx_events_view().ok().map(Box::new))
+                    .flatten();
+                Data::PcfxEvents { on, view }
+            }
             Panel::NeoEvents => {
                 let on = probe.neo_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -541,6 +568,8 @@ pub(super) struct Tools {
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
     neo_events: neo_events::NeoEvents,
+    pcfx_events: pcfx_events::Events,
+    pcfx_video: pcfx_video::Video,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -575,6 +604,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Lspc, None),
             (Panel::GbPpu, None),
             (Panel::SnesPpu, None),
+            (Panel::PcfxVideo, None),
             (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
@@ -676,6 +706,7 @@ impl Tools {
             lynx_events_selected: (self.panel == Panel::LynxEvents)
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
+            pcfx_video: self.pcfx_video.request(),
         }
     }
 
@@ -703,6 +734,8 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::NeoEvents, "Events"),
+                (Panel::PcfxVideo, "debug-fx-video"),
+                (Panel::PcfxEvents, "debug-fx-events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
                 (Panel::Ym2610, "YM2610"),
@@ -726,7 +759,13 @@ impl Tools {
                 (Panel::Gdb, "GDB"),
             ] {
                 if self.panels.contains(&panel) {
-                    ui.selectable_value(&mut self.panel, panel, name);
+                    if matches!(panel, Panel::PcfxVideo | Panel::PcfxEvents) {
+                        ui.push_id(name, |ui| {
+                            ui.selectable_value(&mut self.panel, panel, top_i18n::t!(name));
+                        });
+                    } else {
+                        ui.selectable_value(&mut self.panel, panel, name);
+                    }
                 }
             }
         });
@@ -749,7 +788,8 @@ impl Tools {
             .beam
             .take_jump()
             .or_else(|| self.gb_events.take_jump())
-            .or_else(|| self.lynx_events.take_jump())?;
+            .or_else(|| self.lynx_events.take_jump())
+            .or_else(|| self.pcfx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some((source, pc))
     }
@@ -907,6 +947,12 @@ impl Tools {
                 cmd
             }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
+            (Panel::PcfxVideo, Data::PcfxVideo(view)) => {
+                return self.pcfx_video.show(ui, view.as_deref());
+            }
+            (Panel::PcfxEvents, Data::PcfxEvents { on, view }) => {
+                self.pcfx_events.show(ui, *on, view.as_deref())
+            }
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
             }

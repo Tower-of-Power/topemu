@@ -44,6 +44,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 pub mod pce_observe;
+pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
@@ -1606,6 +1607,12 @@ pub trait Observer {
     fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
         Flow::Continue
     }
+    /// Enables the passive PC-FX field-event stream.
+    fn wants_pcfx_events(&self) -> bool {
+        false
+    }
+    /// Observed passes rewind this stream along with the rest of the observer.
+    fn pcfx_event(&mut self, _: pcfx_events::PcfxEvent) {}
     fn wants_pcfx_probe_context(&self) -> bool {
         false
     }

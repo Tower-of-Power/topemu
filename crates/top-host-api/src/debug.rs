@@ -16,6 +16,7 @@ mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod huc6270;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -28,6 +29,7 @@ mod neo_events;
 mod neo_faults;
 mod neo_system;
 mod ngp;
+mod pcfx;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -45,6 +47,7 @@ pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use huc6270::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -57,6 +60,7 @@ pub use neo_events::*;
 pub use neo_faults::*;
 pub use neo_system::*;
 pub use ngp::*;
+pub use pcfx::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1849,6 +1853,48 @@ pub trait Probe {
 
     fn field_info(&self) -> Option<crate::FieldInfo> {
         self.field().map(|field| field.info)
+    }
+
+    /// Whether this probe provides the passive PC-FX video pages.
+    fn pcfx_video_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture the requested PC-FX video page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the view is unavailable.
+    fn pcfx_video_view(&self, _: PcfxVideoRequest) -> Result<PcfxVideoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The armed state, if the PC-FX event collector is available.
+    fn pcfx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the passive event collector.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn set_pcfx_events(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the retained events and start a fresh history.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn clear_pcfx_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the retained fields at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn pcfx_events_view(&self) -> Result<PcfxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// # Errors

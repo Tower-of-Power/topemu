@@ -34,6 +34,7 @@ use crate::{
 use super::{PcfxSession, present};
 
 mod memory;
+mod video;
 
 pub const PCFX_V810: SourceId = SourceId(PCFX_CPU_MASTER as u32);
 pub const PCFX_DRAM: AddressSpace = AddressSpace(0);
@@ -106,7 +107,8 @@ impl PcfxDebug {
     }
 
     fn collecting(&self) -> bool {
-        self.exec.obs.stopping()
+        self.exec.obs.events.is_some()
+            || self.exec.obs.stopping()
             || self.writers.is_some()
             || self.exec.obs.active_rules().next().is_some()
     }
@@ -164,6 +166,9 @@ impl PcfxSession {
             debug.exec.invalidate_history();
             debug.slots = None;
             debug.exec.obs.reset_timeline();
+            if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
+                *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
+            }
             debug.pending_hits.clear();
             debug.search = None;
             debug.epoch = debug.epoch.wrapping_add(1);
@@ -277,6 +282,9 @@ impl PcfxSession {
                 top_core::RunOutcome::Reached(cut) => top_core::RunOutcome::Reached(cut),
                 outcome => {
                     self.capture.prefix = Some(output.video.prefix());
+                    if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
+                        capture.finish(self.system.cut(), self.system.pcfx_event_field());
+                    }
                     return self.debugger_unexpected(outcome, from, target);
                 }
             }
@@ -286,6 +294,9 @@ impl PcfxSession {
         let Some(debug) = self.debug.as_deref_mut() else {
             return Ok(None);
         };
+        if let Some(capture) = debug.exec.obs.events.as_deref_mut() {
+            capture.finish(cut, self.system.pcfx_event_field());
+        }
         debug.advance_writers(cut);
         if from != cut {
             debug.pending_hits.clear();
@@ -401,6 +412,66 @@ fn cpu(master: SourceId) -> Result<(), DebugError> {
 }
 
 impl Probe for PcfxSession {
+    fn pcfx_video_supported(&self) -> bool {
+        self.pcfx_debug_system().is_some()
+    }
+
+    fn pcfx_video_view(
+        &self,
+        request: top_host_api::PcfxVideoRequest,
+    ) -> Result<top_host_api::PcfxVideoView, DebugError> {
+        let system = self.pcfx_debug_system().ok_or(DebugError::Refused)?;
+        Ok(video::capture(system, request))
+    }
+
+    fn pcfx_events_tracking(&self) -> Option<bool> {
+        self.admit_debug().is_ok().then(|| {
+            self.debug
+                .as_deref()
+                .is_some_and(|debug| debug.exec.obs.events.is_some())
+        })
+    }
+
+    fn set_pcfx_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if enabled {
+            self.debug_mut()
+                .exec
+                .obs
+                .events
+                .get_or_insert_with(|| Box::new(crate::debug::pcfx_events::Capture::new(cut.edge)));
+        } else if let Some(debug) = self.debug.as_deref_mut() {
+            debug.exec.obs.events = None;
+            debug.epoch = debug.epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn clear_pcfx_events(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let cut = self.cut();
+        if let Some(debug) = self.debug.as_deref_mut()
+            && let Some(capture) = debug.exec.obs.events.as_deref_mut()
+        {
+            *capture = crate::debug::pcfx_events::Capture::new(cut.edge);
+            debug.epoch = debug.epoch.wrapping_add(1);
+        }
+        Ok(())
+    }
+
+    fn pcfx_events_view(&self) -> Result<top_host_api::PcfxEventsView, DebugError> {
+        self.admit_debug()?;
+        let debug = self.debug.as_deref().ok_or(DebugError::Unsupported)?;
+        debug
+            .exec
+            .obs
+            .events
+            .as_deref()
+            .map(|capture| capture.view(self.cut(), debug.epoch))
+            .ok_or(DebugError::Unsupported)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

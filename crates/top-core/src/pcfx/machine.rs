@@ -5,8 +5,14 @@ use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use sha1::{Digest, Sha1};
-use top_bus::av::{FrameSink, PcmBatch};
-use top_huc6272::{SCSI_PUMP_CLOCKS, SoundChannel, scsi::DriveOutput};
+use top_bus::{
+    av::{FrameSink, PcmBatch},
+    pcfx_events::{PcfxEventKind, PcfxSector},
+};
+use top_huc6272::{
+    SCSI_PUMP_CLOCKS, SoundChannel,
+    scsi::{DriveOutput, SectorRead},
+};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError, Synced};
 use top_time::{DomainId, PcfxTimebase, Time};
 use top_v810::{Beat, Bus, BusResult, Cpu, Event, ExceptionKind, Lock, Width, WordBus};
@@ -19,6 +25,7 @@ use super::{
     cd::Drive,
     debug,
     devices::{ConsolePart, Device},
+    events,
     host::{self, HOST_SLOTS},
     huc6261::{Huc6261, LineEvent},
     input::KPort,
@@ -469,16 +476,7 @@ impl PcfxMachine {
             }
             // Read media before publishing this edge. Bus and PCM effects
             // are visible only when the drive stage runs.
-            let drive = if at == self.clock.king_at {
-                Some(
-                    self.bus
-                        .drive
-                        .clock()
-                        .map_err(|fault| (Time::pcfx(at), RunFault::Media(fault)))?,
-                )
-            } else {
-                None
-            };
+            let drive = self.clock_drive(run, at)?;
             if !tray_change {
                 self.admit(at);
             }
@@ -493,6 +491,49 @@ impl PcfxMachine {
             }
             self.set_levels();
             run.through = Some(at);
+        }
+    }
+
+    fn clock_drive<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+    ) -> Result<Option<DriveOutput>, (Time, RunFault)> {
+        if at != self.clock.king_at {
+            return Ok(None);
+        }
+        let fault = |fault| (Time::pcfx(at), RunFault::Media(fault));
+        if X::OBSERVED
+            && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+        {
+            // At most a command sector and an audio sector in one drive clock.
+            let mut reads = [None; 2];
+            let mut next = reads.iter_mut();
+            let output = self
+                .bus
+                .drive
+                .clock(Some(&mut |read| {
+                    if let Some(slot) = next.next() {
+                        *slot = Some(read);
+                    }
+                }))
+                .map_err(fault)?;
+            for read in reads.into_iter().flatten() {
+                let (kind, lba) = match read {
+                    SectorRead::Data(lba) => (PcfxSector::Data, lba),
+                    SectorRead::Header(lba) => (PcfxSector::Header, lba),
+                    SectorRead::Audio(lba) => (PcfxSector::Audio, lba),
+                };
+                events::emit(
+                    obs,
+                    at,
+                    self.bus.event_beam_before_video(at),
+                    PcfxEventKind::Sector { kind, lba },
+                );
+            }
+            Ok(Some(output))
+        } else {
+            self.bus.drive.clock(None).map(Some).map_err(fault)
         }
     }
 
@@ -528,7 +569,19 @@ impl PcfxMachine {
         }
         if at % Q == 0 {
             let _scope = hooks.scope(Stage::PcfxVideo);
-            let line = self.bus.video_edge(at, sink);
+            let line = if X::OBSERVED
+                && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+            {
+                self.bus.video_edge(
+                    at,
+                    sink,
+                    Some(&mut |beam, kind| {
+                        events::emit(obs, at, beam, kind);
+                    }),
+                )
+            } else {
+                self.bus.video_edge(at, sink, None)
+            };
             hooks.work(Stage::PcfxVideo, 1);
             if X::OBSERVED
                 && let Some(line) = line
@@ -585,6 +638,12 @@ impl PcfxMachine {
 
     fn king_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: DriveOutput) {
         self.clock.king_at += Q;
+        let beam = (X::OBSERVED
+            && run
+                .exec
+                .observer()
+                .is_some_and(|obs| obs.wants_pcfx_events()))
+        .then(|| self.bus.event_beam(at));
         let bus = &mut self.bus;
         let mut target = bus.drive.bus();
         bus.king.settle_scsi(&mut target);
@@ -610,13 +669,13 @@ impl PcfxMachine {
         }
         bus.king.board_clock(bus.video.position(at), &mut |event| {
             if X::OBSERVED {
-                debug::dma(run, at, event);
+                events::dma(run, at, beam, event);
             }
         });
         if let Some(event) = bus.king.service_scsi_dma(&mut target)
             && X::OBSERVED
         {
-            debug::dma(run, at, event);
+            events::dma(run, at, beam, event);
         }
     }
 
@@ -625,6 +684,19 @@ impl PcfxMachine {
         let pins = self.bus.gates.irq.pins(lines);
         let before = self.cpu.interrupts();
         self.cpu.set_interrupts(pins);
+        if X::OBSERVED
+            && let Some(obs) = run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+        {
+            events::emit(
+                obs,
+                at,
+                self.bus.event_beam(at),
+                PcfxEventKind::Irq {
+                    lines,
+                    level: pins.irq,
+                },
+            );
+        }
         if before != pins {
             if X::OBSERVED {
                 debug::signal(run, at, CPU, debug::IRQ_LINES, order, u32::from(lines));
@@ -718,11 +790,14 @@ impl PcfxMachine {
                     if split {
                         beat.width = Width::Half;
                         beat.write = Some(data & 0xffff);
-                        if self.bus.access(beat, at).is_none() {
+                        let Some((_, open)) = self.bus.access(beat, at) else {
                             self.defer_host_effects(at);
                             return;
-                        }
+                        };
                         if X::OBSERVED {
+                            if !open {
+                                events::write(run, &self.bus, beat, None, at);
+                            }
                             debug::storage_write(run, self, beat, None, at);
                         }
                         event.high_half(space);
@@ -730,11 +805,14 @@ impl PcfxMachine {
                         beat.address = address.wrapping_add(2);
                         beat.write = Some(data >> 16);
                     }
-                    if self.bus.access(beat, at).is_none() {
+                    let Some((_, open)) = self.bus.access(beat, at) else {
                         self.defer_host_effects(at);
                         return;
-                    }
+                    };
                     if X::OBSERVED {
+                        if !open {
+                            events::write(run, &self.bus, beat, None, at);
+                        }
                         debug::storage_write(run, self, beat, None, at);
                     }
                 }
@@ -768,7 +846,11 @@ impl PcfxMachine {
             let grant = receipt.grant();
             let result = {
                 let _scope = run.exec.hooks().scope(Stage::BusDecode);
-                self.bus.apply(&mut receipt, at)
+                self.bus.apply(&mut receipt, at, |bus, beat| {
+                    if X::OBSERVED {
+                        events::write(run, bus, beat, Some(beat.instruction_pc), at);
+                    }
+                })
             };
             let Some((result, open)) = result else {
                 receipt.effect = at + Q;
@@ -867,11 +949,33 @@ impl PcfxMachine {
                         self.clock.receipt = None;
                         self.clock.locked = false;
                         self.bus.reset(at);
+                        if X::OBSERVED
+                            && let Some(obs) =
+                                run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+                        {
+                            events::emit(obs, at, self.bus.event_beam(at), PcfxEventKind::Reset);
+                        }
                         self.interrupts(run, at, 8);
                     }
                     self.clock.handler = exception.handler;
                     if X::OBSERVED {
                         debug::exception(run, exception, at);
+                        if matches!(
+                            exception.kind,
+                            ExceptionKind::Interrupt | ExceptionKind::Nmi
+                        ) && let Some(obs) =
+                            run.exec.observer().filter(|obs| obs.wants_pcfx_events())
+                        {
+                            events::emit(
+                                obs,
+                                at,
+                                self.bus.event_beam(at),
+                                PcfxEventKind::IrqAccepted {
+                                    code: exception.code,
+                                    pc: exception.return_pc,
+                                },
+                            );
+                        }
                     }
                 }
                 Event::StringProgress => {

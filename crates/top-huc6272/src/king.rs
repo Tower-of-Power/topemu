@@ -296,11 +296,23 @@ impl King {
 
     /// Latches and evaluates this line as a single console video stage.
     pub fn board_latch_line(&mut self) {
+        self.board_latch_line_observed(None);
+    }
+
+    /// The line-latch batch can report its individual programmed fetches.
+    pub fn board_latch_line_observed(
+        &mut self,
+        mut observe: Option<&mut dyn FnMut(crate::BgFetch)>,
+    ) {
         self.latch_line();
+        self.fetch_line(&mut observe);
+    }
+
+    fn fetch_line(&mut self, observe: &mut Option<&mut dyn FnMut(crate::BgFetch)>) {
         for clock in
             (ACTIVE_START % CLOCKS_PER_DOT..CLOCKS_PER_LINE).step_by(usize::from(CLOCKS_PER_DOT))
         {
-            self.fetch_dot(clock);
+            self.fetch_dot(clock, observe);
         }
     }
 
@@ -356,7 +368,7 @@ impl King {
                 let occupied = if (ACTIVE_END..ACTIVE_END + 5 * CLOCKS_PER_DOT).contains(&clock) {
                     0b11
                 } else {
-                    self.fetch_dot(clock)
+                    self.fetch_dot(clock, &mut None)
                 };
                 self.grant(occupied, &mut |event| observe(elapsed, event));
             }
@@ -645,6 +657,26 @@ impl King {
         let step = i32::from_ne_bytes((pointer << 4).to_ne_bytes()) >> 22;
         self.state.regs[index] =
             (pointer & !OFFSET_MASK) | cpu_address(pointer).advance(step).offset();
+    }
+
+    /// Re-evaluate the active picture with this cut's KRAM, program and line latches.
+    /// Each row uses fresh fetch latches, leaving the live sequencer untouched.
+    pub fn debug_layer_preview(&self, layer: usize, mut emit: impl FnMut(crate::BgPixel)) {
+        if layer >= 4 {
+            return;
+        }
+        let mut preview = Self::power_on();
+        preview.state = self.state;
+        let _ = preview.kram.write(0, self.kram.bytes());
+        for raster in FIRST_ACTIVE_RASTER..=LAST_ACTIVE_RASTER {
+            preview.state.raster = raster;
+            preview.clear_line();
+            preview.fetch_line(&mut None);
+            let view = preview.layer(layer);
+            for x in 0..LINE_PIXELS {
+                emit(view.pixel(x));
+            }
+        }
     }
 
     #[must_use]

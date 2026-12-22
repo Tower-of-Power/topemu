@@ -2,6 +2,7 @@
 //! Rewindable PC-FX rules and capture, shared by every observed V810 run.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
@@ -397,6 +398,7 @@ pub(crate) enum WriteEffect {
 
 #[derive(Default)]
 pub(crate) struct PcfxObserver {
+    pub events: Option<Box<super::pcfx_events::Capture>>,
     pub rules: BTreeMap<RuleId, InstalledRule>,
     pub tracking_writes: bool,
     pub writes: Vec<WriteEffect>,
@@ -544,6 +546,16 @@ impl Observer for PcfxObserver {
         }
     }
 
+    fn wants_pcfx_events(&self) -> bool {
+        self.events.is_some()
+    }
+
+    fn pcfx_event(&mut self, event: top_host_api::PcfxEvent) {
+        if let Some(capture) = self.events.as_deref_mut() {
+            capture.record(event);
+        }
+    }
+
     fn wants_pcfx_probe_context(&self) -> bool {
         !self.rules.is_empty()
     }
@@ -651,14 +663,23 @@ impl Observer for PcfxObserver {
 }
 
 impl Rewind for PcfxObserver {
-    type Mark = (Runtime, usize);
+    type Mark = (Runtime, usize, Option<super::pcfx_events::Mark>);
 
     fn mark(&mut self) -> Self::Mark {
-        (self.runtime.clone(), self.writes.len())
+        (
+            self.runtime.clone(),
+            self.writes.len(),
+            self.events
+                .as_deref()
+                .map(super::pcfx_events::Capture::mark),
+        )
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.runtime.clone_from(&mark.0);
         self.writes.truncate(mark.1);
+        if let (Some(capture), Some(mark)) = (self.events.as_deref_mut(), mark.2) {
+            capture.rewind(mark);
+        }
     }
 }

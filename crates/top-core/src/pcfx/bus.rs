@@ -172,6 +172,29 @@ impl BoardBus {
         Target::Data(chip, port)
     }
 
+    pub(super) fn event_port(&self, beat: Beat) -> Option<(top_bus::pcfx_events::PcfxChip, u16)> {
+        use top_bus::pcfx_events::PcfxChip;
+        let (chip, port) = match self.decode(beat.space, beat.address, beat.width, true) {
+            Target::Chip(chip, port) | Target::Data(chip, port) => (
+                match chip {
+                    Chip::Sound => PcfxChip::SoundBox,
+                    Chip::Rainbow => PcfxChip::Rainbow,
+                    Chip::Encoder => PcfxChip::Encoder,
+                    Chip::VdcA => PcfxChip::VdcA,
+                    Chip::VdcB => PcfxChip::VdcB,
+                    Chip::King => PcfxChip::King,
+                },
+                port,
+            ),
+            Target::KPort(port) => (PcfxChip::Input, port),
+            Target::ExpReset(port) | Target::Sys(port) => (PcfxChip::System, port),
+            Target::Irq(port) => (PcfxChip::Irq, port),
+            Target::Timer(port) => (PcfxChip::Timer, port),
+            _ => return None,
+        };
+        Some((chip, u16::try_from(port).ok()?))
+    }
+
     fn wait(&self, beat: Beat, page: u32) -> u8 {
         let write = beat.write.is_some();
         let target = self.decode(beat.space, beat.address, beat.width, write);
@@ -418,11 +441,20 @@ impl BoardBus {
 
     /// Native B-window writes apply the data port twice. Keep the high
     /// half pending if the posted low half still owns the chip port.
-    pub fn apply(&mut self, receipt: &mut Receipt, at: u64) -> Option<(BusResult, bool)> {
+    pub fn apply(
+        &mut self,
+        receipt: &mut Receipt,
+        at: u64,
+        mut observe: impl FnMut(&Self, Beat),
+    ) -> Option<(BusResult, bool)> {
         let beat = receipt.beat;
         let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
         if !Self::data_word(beat, target) {
-            return self.access(beat, at);
+            let result = self.access(beat, at)?;
+            if !result.1 && beat.write.is_some() {
+                observe(self, beat);
+            }
+            return Some(result);
         }
         let mut half = beat;
         half.width = Width::Half;
@@ -430,10 +462,12 @@ impl BoardBus {
         if !receipt.high {
             half.write = Some(word & 0xffff);
             self.access(half, at)?;
+            observe(self, half);
             receipt.high = true;
         }
         half.write = Some(word >> 16);
         let result = self.access(half, at)?;
+        observe(self, half);
         receipt.high = false;
         Some(result)
     }
