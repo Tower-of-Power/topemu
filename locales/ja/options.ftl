@@ -612,6 +612,13 @@ option-pce-encoding-cpu = 標準
 # Context: PC Engine card file order choice. Room: ~28 characters.
 option-pce-encoding-reversed = 反転
 
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = 天の声2（セーブユニット）
+    .help = HuCARDゲームのセーブを保存する周辺機器を接続します。変更するとゲームを最初から起動し直します。
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = メモリーベース128
+    .help = 一部のゲームが使う増設セーブメモリーを、本体とコントローラーの間に接続します。変更するとゲームを最初から起動し直します。
+
 # Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
 option-pce-viewport = 表示範囲
     .help = 標準の切り出し、または PCエンジンの全画面を表示します。

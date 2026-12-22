@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Starting a PC Engine or TurboGrafx-16 `HuCard` (ADR-0033, #542).
 //!
-//! The console model with its region strap (`pce.model`) and the bit order of
-//! the file (`pce.encoding`) are power-on identity: they apply when the game
-//! starts. The display area, the GT screen and run-ahead apply at once.
+//! The console model with its region strap (`pce.model`), the bit order of the
+//! file (`pce.encoding`) and the save devices (`pce.tennokoe2`,
+//! `pce.memory_base`) are power-on identity: they apply when the game starts.
+//! The display area, the GT screen and run-ahead apply at once.
 //!
 //! With the console on Auto, a known card's region decides, and otherwise a
 //! `(USA)` or `(U)` tag in the file name picks the TurboGrafx-16 and anything
@@ -11,20 +12,24 @@
 //! refuses to run on the Japanese console.
 //!
 //! The media identity for the library, cheats and patches is the SHA-1 of the
-//! headerless CPU-order image. `HuCards` have no save memory of their own; the
-//! saves of the CD unit and the backup cards are #563.
+//! headerless CPU-order image.
+//!
+//! Save memory belongs to the hardware, not to the game (#563): the files of
+//! the Tennokoe 2, the Tennokoe Bank card and the Memory Base 128 sit in the
+//! saves folder and are shared by every card that runs on them. Both devices
+//! are off by default, as on a console bought alone.
 
-use std::io;
+use std::{io, num::NonZeroU64, path::PathBuf};
 
 use top_content::{
     FamilyResolution, Source,
     pce::{Encoding, HuCardError, Mapper, Options as HuCardOptions},
 };
-use top_core::pce::{PceBase, PceRegion};
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
-    Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceLaunchOptions, PceLiveOptions,
-    PceViewport, PreparedPce, Runtime, RuntimeOptions, config::Config,
+    Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase,
+    PceLaunchOptions, PceLiveOptions, PceRegion, PceViewport, PreparedPce, Runtime, RuntimeOptions,
+    config::Config,
 };
 use top_ui::settings::DataFolder;
 
@@ -38,10 +43,16 @@ use crate::{
 pub(crate) const PCE_MODEL_KEY: &str = "pce.model";
 /// The bit order of the file, asked only when it does not say.
 pub(crate) const PCE_ENCODING_KEY: &str = "pce.encoding";
+/// The Tennokoe 2 backup unit, a power-on choice.
+pub(crate) const PCE_TENNOKOE2_KEY: &str = "pce.tennokoe2";
+/// The Memory Base 128 on the controller port, a power-on choice.
+pub(crate) const PCE_MEMORY_BASE_KEY: &str = "pce.memory_base";
 
 /// A prepared `HuCard` ready to start on the core thread.
 pub(crate) struct PceStart {
     prepared: PreparedPce,
+    accessories: PceAccessories,
+    save_dir: PathBuf,
 }
 
 impl PceStart {
@@ -59,7 +70,13 @@ impl PceStart {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
-        Runtime::spawn_pce(clock, self.prepared.clone(), options)
+        let prepared = self.prepared.clone();
+        let accessories = self.accessories;
+        Runtime::spawn_pce_with_saves(clock, self.save_dir.clone(), options, move || {
+            prepared
+                .boot_with_accessories(accessories, NonZeroU64::MIN)
+                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
+        })
     }
 }
 
@@ -98,6 +115,14 @@ fn chosen_region(config: &Config, key: &str) -> Option<PceRegion> {
         Some("japan") => Some(PceRegion::Japan),
         Some("us") => Some(PceRegion::UnitedStates),
         _ => None,
+    }
+}
+
+/// The save devices the player plugged in.
+fn accessories(config: &Config, key: &str) -> PceAccessories {
+    PceAccessories {
+        tennokoe2: option(config, key, PCE_TENNOKOE2_KEY) == Some("on"),
+        memory_base: option(config, key, PCE_MEMORY_BASE_KEY) == Some("on"),
     }
 }
 
@@ -172,13 +197,25 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
                 ("reversed", "Flipped"),
             ],
         ),
+        choice(
+            PCE_TENNOKOE2_KEY,
+            "Tennokoe 2 save unit",
+            "Plug in the add-on that keeps the saves of HuCard games. A new choice starts the game again.",
+            &[("off", "Off"), ("on", "On")],
+        ),
+        choice(
+            PCE_MEMORY_BASE_KEY,
+            "Memory Base 128",
+            "Plug the extra save memory that some games use between the console and the controller. A new choice starts the game again.",
+            &[("off", "Off"), ("on", "On")],
+        ),
     ];
     rows.extend(top_runtime::pce_option_schema());
     (categories, rows)
 }
 
-/// The state slots of a `HuCard`. It has no save memory of its own (#563), so
-/// the save path is named but never written.
+/// The state slots of a `HuCard`. Save memory is shared by the hardware and
+/// named by the session (#563), so this per-game save path is never written.
 pub(crate) fn save_files(folders: &Folders, config: &Config, key: &str) -> GameFiles {
     let saves = folders.path(DataFolder::Saves, config);
     let states = folders.path(DataFolder::States, config);
@@ -273,6 +310,8 @@ pub(crate) fn stage(
         }
     };
     let files = save_files(folders, config, &key);
+    let accessories = accessories(config, &key);
+    let save_dir = folders.path(DataFolder::Saves, config);
     let board = board_status(&prepared, resolution);
     Ok(Staged {
         trace: crate::load_trace::Trace::start(),
@@ -287,7 +326,11 @@ pub(crate) fn stage(
         svp_cartridge_boot: false,
         family: top_content::Family::PcEngine,
         disc_targets: Vec::new(),
-        launch: Launch::Pce(Box::new(PceStart { prepared })),
+        launch: Launch::Pce(Box::new(PceStart {
+            prepared,
+            accessories,
+            save_dir,
+        })),
         save_enabled: false,
         bytes,
     })
@@ -317,6 +360,17 @@ mod tests {
             card_options(&config, "game").encoding,
             Some(Encoding::BitReversed)
         );
+        assert_eq!(accessories(&config, "game"), PceAccessories::default());
+        config
+            .options
+            .insert(PCE_MEMORY_BASE_KEY.into(), "on".into());
+        assert_eq!(
+            accessories(&config, "game"),
+            PceAccessories {
+                tennokoe2: false,
+                memory_base: true,
+            }
+        );
         config.options.insert(PCE_LCD_KEY.into(), "on".into());
         config.options.insert(PCE_RUN_AHEAD_KEY.into(), "3".into());
         let live = live_options(&config, "game");
@@ -324,7 +378,13 @@ mod tests {
         assert_eq!(live.run_ahead, None);
         let (_, rows) = options();
         for row in &rows {
-            let power_on = [PCE_MODEL_KEY, PCE_ENCODING_KEY].contains(&row.key.as_str());
+            let power_on = [
+                PCE_MODEL_KEY,
+                PCE_ENCODING_KEY,
+                PCE_TENNOKOE2_KEY,
+                PCE_MEMORY_BASE_KEY,
+            ]
+            .contains(&row.key.as_str());
             assert_eq!(row.takes_effect_on_load, power_on, "{}", row.key);
         }
     }

@@ -620,6 +620,13 @@ option-pce-encoding-cpu = Standard
 # Context: PC Engine card file order choice. Room: ~28 characters.
 option-pce-encoding-reversed = Flipped
 
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Tennokoe 2 save unit
+    .help = Plug in the add-on that keeps the saves of HuCard games. A new choice starts the game again.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Plug the extra save memory that some games use between the console and the controller. A new choice starts the game again.
+
 # Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
 option-pce-viewport = Display Area
     .help = Show the standard crop or the entire PC Engine raster.
