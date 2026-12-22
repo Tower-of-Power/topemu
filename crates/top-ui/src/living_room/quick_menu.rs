@@ -112,6 +112,8 @@ pub enum QuickAction {
     States,
     Rewind,
     Reset,
+    /// The Atari 5200 on-screen keypad, listed only for that console.
+    Keypad,
     Controllers,
     Display,
     Settings,
@@ -122,13 +124,14 @@ pub enum QuickAction {
 
 impl QuickAction {
     /// Every action, in the order the menu lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Resume,
         Self::SaveState,
         Self::LoadState,
         Self::States,
         Self::Rewind,
         Self::Reset,
+        Self::Keypad,
         Self::Controllers,
         Self::Display,
         Self::Settings,
@@ -147,6 +150,7 @@ impl QuickAction {
             Self::States => "living-room-quick-states",
             Self::Rewind => "living-room-quick-rewind",
             Self::Reset => "living-room-quick-reset",
+            Self::Keypad => "living-room-quick-keypad",
             Self::Controllers => "living-room-quick-controllers",
             Self::Display => "living-room-quick-display",
             Self::Settings => "living-room-quick-settings",
@@ -170,11 +174,12 @@ impl QuickAction {
             Self::States => 3,
             Self::Rewind => 4,
             Self::Reset => 5,
-            Self::Controllers => 6,
-            Self::Display => 7,
-            Self::Settings => 8,
-            Self::BackHome => 9,
-            Self::QuitGame => 10,
+            Self::Keypad => 6,
+            Self::Controllers => 7,
+            Self::Display => 8,
+            Self::Settings => 9,
+            Self::BackHome => 10,
+            Self::QuitGame => 11,
         }
     }
 }
@@ -719,6 +724,12 @@ impl LivingRoom {
                 self.close_quick_menu();
             }
             QuickAction::Rewind => out.commands.push(ShellCommand::RewindField),
+            // The game plays on under the keypad.
+            QuickAction::Keypad => {
+                out.commands
+                    .extend([ShellCommand::CloseQuickMenu, ShellCommand::OpenKeypadForPad]);
+                self.close_quick_menu();
+            }
             QuickAction::States => {
                 let target = Target {
                     shelf: ShelfKey::States,
@@ -1382,7 +1393,7 @@ mod tests {
             assert_eq!(action.index(), position, "{action:?}");
         }
         assert_eq!(QuickAction::ALL[0], QuickAction::Resume);
-        assert_eq!(QuickAction::ALL[10], QuickAction::QuitGame);
+        assert_eq!(QuickAction::ALL[11], QuickAction::QuitGame);
     }
 
     #[test]

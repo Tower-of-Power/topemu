@@ -361,6 +361,13 @@ pub enum Finish {
 /// `charge` counts clocks: a core advances by the clocks it returns times
 /// its `ClockDef::period`.
 pub trait Bus {
+    /// Enable richer ARM7TDMI observations on the shared GBA debug path.
+    fn wants_arm_debug(&self) -> bool {
+        false
+    }
+
+    fn arm_debug(&mut self, _at: u64, _event: arm::ArmDebugEvent) {}
+
     /// Request committed ARM software-interrupt observations.
     fn wants_arm_swi(&self) -> bool {
         false
@@ -1508,6 +1515,11 @@ pub trait Observer {
     const ENABLED: bool;
     /// Subscribe to PC Engine architectural context for CPU probes.
     const PCE_DEBUG: bool = false;
+
+    /// Request backing storage on PC Engine instruction-start samples.
+    fn wants_pce_instruction_storage(&self) -> bool {
+        false
+    }
 
     /// Called immediately before the corresponding generic probe. The borrowed
     /// reader exposes driven storage at that phase without issuing a bus cycle.

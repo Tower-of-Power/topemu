@@ -25,6 +25,8 @@ pub enum WorkspaceCommand {
     ClearSnesEvents,
     A2600Events(bool),
     ClearA2600Events,
+    A5200Faults(bool),
+    ClearA5200Faults,
     A2600Faults(bool),
     ClearA2600Faults,
     GbFaults(bool),
@@ -73,8 +75,11 @@ pub enum WorkspaceCommand {
     LynxAudioMix(super::LynxAudioMix),
     /// Set host-only PC Engine PSG mute.
     PcePsgMute([bool; 6]),
+    /// Select which `SoundBox` PSG voices are muted in host playback.
+    PcfxPsgMute([bool; 6]),
     /// Capture PC Engine CD bus phases and data sectors.
     PceCdTrace(bool),
+    PcePrintAddress(Option<super::PceCodeAddress>),
     PceTiming(bool),
     ClearPceTiming,
     PceFaults(bool),
@@ -98,6 +103,12 @@ pub enum WorkspaceCommand {
     /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
     NgpIterations(bool),
     /// Pocket BIOS system-call log.
+    GbaSwi(bool),
+    ClearGbaSwi,
+    GbaExceptionStops {
+        irq: bool,
+        exception: bool,
+    },
     NgpBios(bool),
     ClearNgpBios,
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
@@ -145,6 +156,10 @@ impl WorkspaceCommand {
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Dispatch stays in one match with one arm per workspace command"
+    )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
@@ -169,6 +184,11 @@ impl WorkspaceCommand {
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
+            Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
+            Self::ClearGbaSwi => probe.clear_gba_swi_log(),
+            Self::GbaExceptionStops { irq, exception } => {
+                probe.set_gba_exception_stops(irq, exception)
+            }
             Self::NgpBios(on) => probe.set_ngp_bios_log(on),
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
@@ -195,6 +215,8 @@ impl WorkspaceCommand {
             Self::LynxEvents(on) => probe.set_lynx_events(on),
             Self::A5200Video(on) => probe.set_a5200_video_tracking(on),
             Self::ClearLynxEvents => probe.clear_lynx_events(),
+            Self::A5200Faults(on) => probe.set_a5200_faults(on),
+            Self::ClearA5200Faults => probe.clear_a5200_faults(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
             Self::GbFaults(on) => probe.set_gb_faults(on),
@@ -232,7 +254,9 @@ impl WorkspaceCommand {
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
             Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::PcePsgMute(muted) => probe.set_pce_psg_mute(muted),
+            Self::PcfxPsgMute(muted) => probe.set_pcfx_psg_mute(muted),
             Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
+            Self::PcePrintAddress(address) => probe.set_pce_print_address(address),
             Self::PceTiming(enabled) => probe.set_pce_timing(enabled),
             Self::ClearPceTiming => probe.clear_pce_timing(),
             Self::PceFaults(enabled) => probe.set_pce_faults(enabled),

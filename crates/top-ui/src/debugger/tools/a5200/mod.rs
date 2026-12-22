@@ -3,5 +3,7 @@
 //! another machine with the same chip shows them too.
 pub(super) mod display_list;
 pub(super) mod dma;
+pub(super) mod faults;
 pub(super) mod gtia;
+pub(super) mod memory;
 pub(super) mod pokey;

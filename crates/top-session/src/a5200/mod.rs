@@ -29,7 +29,9 @@ use present::Picture;
 mod debug;
 mod display_list;
 mod dma;
+mod faults;
 mod gtia;
+mod memory;
 mod movie;
 mod observe;
 mod palette;
@@ -42,7 +44,10 @@ mod tests;
 
 pub use movie::{A5200_FRAME_CUT, A5200Identity, A5200Movie, A5200Seed};
 pub use observe::A5200SharedObserver;
-pub use present::{A5200Artifact, A5200Aspect, A5200Crop, A5200Palette, A5200Presentation};
+pub use present::{
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_PALETTE_KEY, A5200Artifact,
+    A5200Aspect, A5200Crop, A5200Palette, A5200Presentation,
+};
 pub use state::A5200Checkpoint;
 
 pub type A5200Session = NativeSession<A5200>;
@@ -96,6 +101,7 @@ pub struct A5200Staging {
     rewind_capacity: usize,
     inspect: Option<A5200Inspect>,
     debug_serial: u64,
+    memory: memory::Memory,
     provenance: Provenance,
     catalogued: bool,
     firmware: FirmwareRole,
@@ -167,6 +173,7 @@ impl SessionSystem for System<A5200> {
             rewind_capacity: 0,
             inspect: None,
             debug_serial: 1,
+            memory: memory::Memory::default(),
             provenance,
             catalogued,
             firmware,
@@ -393,6 +400,7 @@ impl A5200Session {
         self.staging.rewind.clear();
         self.staging.rewind_capacity = 0;
         self.staging.ranked_peer = peer;
+        self.staging.memory.clear_freezes();
         self.integrity_gate.enter(claim);
         Ok(())
     }
@@ -447,7 +455,9 @@ impl A5200Session {
     }
 
     pub fn detach_inspect(&mut self) {
-        self.staging.inspect = None;
+        if let Some(mut inspect) = self.staging.inspect.take() {
+            self.staging.memory.detach(&mut inspect.obs.memory);
+        }
     }
 
     #[must_use]
@@ -464,6 +474,7 @@ impl A5200Session {
         if depth.is_some()
             && (self.integrity_gate.forced
                 || self.staging.inspect.is_some()
+                || !self.frozen_dram().is_empty()
                 || self.staging.playback.is_some())
         {
             return Err(DebugError::Refused);
@@ -539,7 +550,7 @@ impl A5200Session {
         if target == cut {
             return Ok(());
         }
-        self.play_interval(field, target)
+        self.play_interval(field, target, true)
     }
 
     fn apply_ram(system: &mut System<A5200>, patches: &top_cheats::Patches) {
@@ -552,7 +563,12 @@ impl A5200Session {
         }
     }
 
-    fn play_interval(&mut self, field: A5200Field, target: Time) -> Result<(), StopReason> {
+    fn play_interval(
+        &mut self,
+        field: A5200Field,
+        target: Time,
+        retain: bool,
+    ) -> Result<(), StopReason> {
         let previous = self.staging.partial.map(|(_, prefix)| prefix);
         if previous.is_none() {
             self.capture.view = None;
@@ -560,11 +576,26 @@ impl A5200Session {
             self.digests = None;
             if let Some(inspect) = &mut self.staging.inspect {
                 inspect.obs.clear_field();
+                if !self.cheats.ram_writes().is_empty()
+                    && let Some(faults) = &mut inspect.obs.faults
+                {
+                    faults.forget_ram();
+                }
             }
             Self::apply_ram(&mut self.system, &self.cheats);
+            if retain {
+                self.apply_dram_freezes();
+            }
             self.capture.pcm.first = pcm_index(field.start);
             self.capture.pcm.frames.clear();
             self.capture.pcm.complete = true;
+        }
+        let from = self.cut();
+        let staged = &mut *self.staging;
+        if let Some(inspect) = &mut staged.inspect
+            && inspect.obs.memory.enabled()
+        {
+            staged.memory.begin(&mut inspect.obs.memory, from);
         }
         let mut writer = av::FieldWriter::new(
             &mut self.capture.lines,
@@ -595,6 +626,19 @@ impl A5200Session {
         self.staging.partial = Some((field, writer.prefix()));
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.obs.finish_audio(self.system.cut().edge);
+        }
+        let cut = self.cut();
+        let staged = &mut *self.staging;
+        if let Some(inspect) = &mut staged.inspect
+            && inspect.obs.memory.enabled()
+        {
+            let kept = retain
+                && (cut != from
+                    || result.is_ok()
+                    || result
+                        .as_ref()
+                        .is_err_and(|reason| !reason.stops.is_empty()));
+            staged.memory.end(&mut inspect.obs.memory, cut, kept);
         }
         let mut reason = result.err();
         if let Some((step, at)) = timing
@@ -744,6 +788,16 @@ impl CoreSession for A5200Session {
     }
 
     fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        // Picture settings never reach the machine, so they apply during
+        // replay and under a claim too.
+        if let HostEventKind::Option { key, value } = &ev.kind {
+            let mut presentation = self.settings.0.clone();
+            if !presentation.set_option(key, value) {
+                return Err(EventError::Unsupported);
+            }
+            self.set_presentation(presentation);
+            return Ok(());
+        }
         if self.staging.playback.is_some() {
             return Err(EventError::Refused);
         }
@@ -809,10 +863,11 @@ impl CoreSession for A5200Session {
         {
             return RunOutcome::Stopped(stopped(from, field.target));
         }
-        if let Err(reason) = self.replay_interval(field) {
+        let retain = ctl.phase != ExecutionPhase::Speculative;
+        if let Err(reason) = self.replay_interval(field, retain) {
             return RunOutcome::Stopped(reason);
         }
-        let mut stop = self.play_interval(field, field.target).err();
+        let mut stop = self.play_interval(field, field.target, retain).err();
         if self.cut() != field.target {
             return RunOutcome::Stopped(stop.unwrap_or_else(|| stopped(self.cut(), field.target)));
         }

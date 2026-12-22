@@ -226,7 +226,8 @@ pub trait RuntimeSession {
     }
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
-    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
+    /// session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()
@@ -506,6 +507,11 @@ pub trait RuntimeSession {
 
     /// Raw regional internal backup RAM, when this composition has a CD unit.
     fn export_cd_bram(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// Raw PC-FX external backup card, when one is fitted.
+    fn export_pcfx_card(&self) -> Option<&[u8]> {
         None
     }
 
@@ -1739,6 +1745,105 @@ impl RuntimeSession for top_session::GbSession {
     fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
         top_session::GbSession::set_integrity_mode(self, enabled);
         Ok(())
+    }
+}
+
+/// Rewind points the memory budget holds, besides the present one.
+fn a5200_rewind_limit(session: &top_session::A5200Session) -> usize {
+    (crate::PlaybackConfig::REWIND_BYTES / session.machine().a5200_positional_len().max(1))
+        .saturating_sub(1)
+}
+
+impl RuntimeSession for top_session::A5200Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    fn cut(&self) -> Time {
+        top_session::A5200Session::cut(self)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        top_session::A5200Session::ticks_per_second()
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(self.av_info().height)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn set_cheats(&mut self, patches: top_cheats::Patches) -> top_cheats::Support {
+        if self.set_patches(patches).is_ok() {
+            top_cheats::Support::FULL
+        } else {
+            top_cheats::Support::NONE
+        }
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        if enabled {
+            self.enter_integrity_claim(top_session::IntegrityClaim::Hardcore, None)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
+}
+
+impl RuntimeRewind for top_session::A5200Session {
+    fn integrity_mode(&self) -> bool {
+        self.active_integrity_claim().is_some()
+    }
+
+    fn configure_rewind(&mut self, _: usize, fields: usize) -> bool {
+        let fields = fields.min(a5200_rewind_limit(self));
+        fields != 0 && top_session::A5200Session::configure_rewind(self, fields).is_ok()
+    }
+
+    fn disable_rewind(&mut self) {
+        // Turning rewind off is never refused.
+        let _ = top_session::A5200Session::configure_rewind(self, 0);
+    }
+
+    fn rewind_available(&self) -> usize {
+        top_session::A5200Session::rewind_available(self)
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        let (cuts, bytes) = top_session::A5200Session::rewind_storage(self);
+        (cuts, bytes, cuts > a5200_rewind_limit(self))
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        // The session keeps its own ring.
+        Ok(None)
+    }
+
+    fn accept_rewind(&mut self, _: top_session::RewindResult) -> bool {
+        false
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        top_session::A5200Session::rewind(self, fields)
     }
 }
 

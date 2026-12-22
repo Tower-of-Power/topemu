@@ -594,3 +594,34 @@ mod tests {
         }
     }
 }
+
+/// CPU context captured at an ARM7TDMI debugger observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ArmDebugContext {
+    pub pc: u32,
+    pub cpsr: u32,
+    pub sp: u32,
+    pub args: [u32; 4],
+}
+
+/// Architectural flow observed by the GBA debugger. The observer never modifies
+/// guest registers or substitutes for the firmware.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArmDebugEvent {
+    Instruction {
+        context: ArmDebugContext,
+        opcode: u32,
+    },
+    Retired(ArmDebugContext),
+    Call {
+        caller: ArmDebugContext,
+        target: u32,
+        return_pc: u32,
+    },
+    Exception {
+        caller: ArmDebugContext,
+        vector: u32,
+        return_pc: u32,
+        swi: Option<u8>,
+    },
+}

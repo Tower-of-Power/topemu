@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = O slot { $slot } será salvo quando o jogo continuar.
+shell-notice-a5200-open-bios = A BIOS original está indisponível. Usando a BIOS aberta integrada do Atari 5200.
 
 ## Quick menu and background session (UX-A4).
 
@@ -260,10 +261,20 @@ shell-menu-power = Ligar/desligar
 shell-menu-mega-cd-pairing = Pareamento do Mega CD
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = Disco complementar
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = Importar RAM de backup…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Exportar RAM de backup…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = Importar Tennokoe Bank…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = Exportar Tennokoe Bank…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = Importar Memory Base 128…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = Exportar Memory Base 128…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Ferramentas de desenvolvedor
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -988,6 +999,24 @@ shell-chip-hosted-core-version-description = Executando no núcleo libretro { $n
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = CD do KING
+shell-pcfx-data-out = Saída de dados
+shell-pcfx-message-out = Saída de mensagens
+shell-pcfx-scanning = Em busca
+shell-pcfx-adpcm-timing = Contagem regressiva do nibble / próximo pulso base (meios ciclos)
+shell-pcfx-adpcm-words = Palavras ADPCM lidas
+shell-pcfx-adpcm-word-nibble = Palavra no buffer / próximo nibble
+shell-pcfx-adpcm-step = Incremento pendente / pulsos base restantes
+shell-pcfx-next-audio = Próximo setor de áudio (LBA / MSF)
+shell-pcfx-next-read = Próximo setor de dados (LBA / MSF / ciclos restantes)
+shell-pcfx-cd-sample = Índice da amostra de CD-DA
+shell-pcfx-cdb = Bytes do comando SCSI
+shell-pcfx-king-registers = Registradores SCSI do KING
+shell-pcfx-cdda-pairs = Pares de CD-DA / pares diferentes de zero
+shell-pcfx-scsi-status = Status / informações de erro SCSI
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = O mudo afeta apenas a reprodução.
@@ -1159,6 +1188,29 @@ shell-pokey-key-down = Uma tecla está pressionada
 # Context: Status flag set. Room: one line.
 shell-pokey-serial-busy = Entrada serial ocupada
 
+
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Avançar uma linha
+shell-debugger-pce-step-source-help = Executar até a próxima linha do código-fonte, entrando nas chamadas
+shell-debugger-pce-console = Console de depuração do PC Engine
+shell-debugger-pce-break-hint = arquivo:linha, rótulo ou banco:deslocamento
+shell-debugger-pce-symbols = Símbolos
+shell-debugger-pce-symbol-search = Nome, endereço ou arquivo
+shell-debugger-pce-symbol-empty = Nenhum símbolo correspondente.
+shell-debugger-pce-symbol-listing = Ir para a listagem
+shell-debugger-pce-symbol-break = Definir ponto de interrupção
+shell-debugger-pce-symbol-memory = Abrir na memória
+shell-debugger-pce-copy = Copiar tudo
+shell-debugger-pce-clear = Limpar
+shell-debugger-pce-dropped = { $count } linhas descartadas
+shell-debugger-pce-waiting = Aguardando a saída de depuração do PC Engine.
+shell-debugger-pce-print-address = Endereço de escrita
+shell-debugger-pce-print-enable = Ativar regra de saída
+shell-debugger-pce-print-disable = Desativar
+shell-debugger-pce-print-active = Exibindo escritas em { $address }
+shell-debugger-pce-print-invalid = Digite um endereço hexadecimal da CPU ou banco:deslocamento.
+shell-debugger-pce-console-line = [{ $edge } ciclos do PCE] { $text }
 ## PC Engine bus and IRQ timing.
 
 shell-pce-timing = Barramento / IRQ
@@ -1330,3 +1382,112 @@ debug-a5200-entry = Entrada de interrupção
 debug-a5200-screen = Tela
 debug-a5200-budget-description = Ciclos da CPU / ciclos registrados. As linhas de DLI também contam no orçamento da tela.
 debug-a5200-no-events = Nenhuma escrita em registrador ou interrupção registrada.
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = Buffer de vídeo { $buffer }
+debug-fxga-depth = Buffer Z
+debug-fxga-texture = RAM de texturas
+debug-fxga-bank = Banco de texturas
+debug-fxga-beam = Linha Aurora { $line } · Ponto { $dot }
+debug-fxga-front = Buffer em exibição: { $buffer }
+debug-fxga-depth-preview = O tom de cinza mostra o byte alto de cada valor Z.
+debug-fxga-texture-preview = O tom de cinza mostra os texels brutos de { $bits } bits.
+debug-fxga-results = Resultados da transformação
+debug-fxga-fifo = FIFO: { $used } / 32 palavras
+debug-fxga-packet = Pacote { $header } · Palavras de dados { $received } / { $target }
+debug-fxga-recent = Comandos recentes
+debug-fxga-no-commands = Nenhum comando foi concluído durante a captura.
+debug-fxga-capture-commands = Inicie a captura de eventos para registrar os comandos concluídos.
+debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
+debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Falhas do jogo
+debug-a5200-fault-start = Ativar detectores
+debug-a5200-fault-stop = Parar detectores
+debug-a5200-fault-clear = Limpar resultados
+debug-a5200-fault-cold = Ative ao ligar o console para ver leituras de RAM antes da primeira escrita.
+debug-a5200-fault-empty = Nenhum resultado ainda.
+debug-a5200-observation = Observação
+debug-a5200-fault = Possível falha do programa
+debug-a5200-copy-prompt = Copiar prompt
+debug-a5200-fault-list = O ANTIC chegou ao fim de uma página de 1 KiB da lista de exibição e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-screen = O ANTIC chegou ao fim de uma página de 4 KiB de dados da tela e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-base = O valor escrito em PMBASE ou CHBASE ativa bits que o ANTIC ignora com esse alinhamento.
+debug-a5200-fault-dli = Uma interrupção da lista de exibição chegou enquanto a anterior ainda estava em andamento. Verifique se a rotina retorna antes da próxima interrupção.
+debug-a5200-fault-vbi = A rotina de intervalo vertical ainda estava em execução quando começou o intervalo seguinte. Verifique quanto trabalho ela faz antes de retornar.
+debug-a5200-fault-vector = A rotina de interrupção leu um byte do seu vetor na RAM antes que ele fosse escrito. Escreva os dois bytes antes de habilitar a interrupção.
+debug-a5200-fault-irq = A mesma fonte de interrupção do POKEY permaneceu pendente por três entradas. Verifique onde a rotina confirma essa interrupção.
+debug-a5200-fault-pot = O jogo leu um registrador POT durante a medição. Se precisar do valor final, espere o bit desse canal em ALLPOT passar para zero.
+debug-a5200-fault-ram = A CPU leu um byte da RAM antes que ele fosse escrito. Verifique onde o programa o inicializa.
+debug-a5200-fault-stack = Mais de 256 bytes da pilha ainda estavam em uso, e uma escrita sobrescreveu um deles. Procure operações de pilha sem par ou chamadas que não retornam.
+debug-a5200-fault-jam = O SALLY buscou uma instrução JAM e parou de executar. Verifique a instrução e como o programa chegou a ela.
+debug-a5200-fault-hotspot = Uma escrita atingiu um seletor de banco do cartucho por um endereço indexado a partir de fora da faixa do seletor ou por uma escrita auxiliar. Verifique o endereço e se a troca era intencional.
+debug-a5200-fault-facts = Endereço { $address } · Quadro { $frame } · Linha { $line } · Ciclo { $slot }
+debug-a5200-fault-value = Valor { $value }
+debug-a5200-fault-pc = Instrução da CPU { $pc }
+debug-a5200-prompt-observation = Ajude-me a verificar se esse comportamento do Atari 5200 é intencional e explique o que o console faz.
+debug-a5200-prompt-fault = Ajude-me a rastrear a causa desse resultado no Atari 5200 e sugira uma mudança se for necessário.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Teclado numérico
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Calibrar joystick…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Teclado numérico
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pausa
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Porta { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Sua imagem para o teclado deste jogo
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Calibrar joystick…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Escolher imagem…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Remover imagem
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Mova com o direcional. O botão de baixo aperta a tecla e fecha. O da direita só fecha.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = Não é possível mostrar esta imagem. Escolha um arquivo PNG.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Não é possível salvar este nome de arquivo. Renomeie o arquivo e escolha de novo.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Calibrar joystick, porta { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Solte o analógico e escolha Avançar.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Gire o analógico até o fim algumas vezes e escolha Salvar.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = Botão de baixo: Avançar ou Salvar. Botão da direita: Cancelar.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Avançar
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Salvar
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Recomeçar
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Usar o padrão
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Posição do analógico
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = Escritas do GTIA
+debug-a5200-antic-shadow = Escritas do ANTIC
+debug-a5200-pokey-shadow = Escritas do POKEY
+debug-a5200-profile-banks = Totais por banco do cartucho
+debug-a5200-unbanked = Sem banco
+debug-a5200-profile-interrupts = Rotinas de interrupção
+debug-a5200-bank-cost = { $name } · { $instructions } instruções · { $ticks } ciclos do relógio mestre
+debug-a5200-handler-cost = { $source } em { $address } · { $entries } entradas · { $ticks } ciclos mestre, com sub-rotinas

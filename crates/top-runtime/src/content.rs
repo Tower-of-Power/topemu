@@ -411,9 +411,9 @@ fn identify(path: &Path) -> io::Result<(FileHash, Option<Territories>)> {
 fn is_media(path: &Path) -> bool {
     const EXTENSIONS: &[&str] = &[
         "md", "gen", "bin", "smd", "sms", "gg", "sg", "sg1000", "sc", "sc3000", "32x", "a26",
-        "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc", "smc", "swc",
-        "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip", "7z", "wav",
-        "flac", "ogg", "mp3", "m3u", "pce", "sgx",
+        "a52", "car", "lnx", "lyx", "o", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "sfc",
+        "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "neo", "iso", "cue", "chd", "zip",
+        "7z", "wav", "flac", "ogg", "mp3", "m3u", "pce", "sgx",
     ];
     path.extension()
         .and_then(|ext| ext.to_str())

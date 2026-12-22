@@ -76,6 +76,8 @@ pub enum PceCdPhase {
     DataIn,
     Status,
     MessageIn,
+    DataOut,
+    MessageOut,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +86,7 @@ pub enum PceCdPlayback {
     Inactive,
     Paused,
     Stopped,
+    Scanning,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

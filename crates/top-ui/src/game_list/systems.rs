@@ -43,7 +43,10 @@ pub enum System {
     Snes,
     Tdo,
     PcEngine,
+    PcEngineCd,
     SuperGrafx,
+    PcFx,
+    Atari5200,
 }
 
 pub struct SystemInfo {
@@ -71,12 +74,15 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 25] = [
+    pub const ROWS: [Self; 28] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari5200,
         Self::Lynx,
         Self::PcEngine,
+        Self::PcEngineCd,
+        Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,
@@ -112,12 +118,26 @@ impl System {
                 Color32::from_rgb(214, 159, 73),
                 "3DO",
             ),
+            Self::PcFx => info(
+                "nec.pcfx",
+                "NEC - PC-FX",
+                "PC-FX",
+                Color32::from_rgb(112, 176, 186),
+                "PCFX",
+            ),
             Self::Atari2600 => info(
                 "atari.2600",
                 "Atari - 2600",
                 "Atari 2600",
                 Color32::from_rgb(204, 139, 94),
                 "2600",
+            ),
+            Self::Atari5200 => info(
+                "atari.5200",
+                "Atari - 5200",
+                "Atari 5200",
+                Color32::from_rgb(192, 122, 110),
+                "5200",
             ),
             Self::Lynx => info(
                 "atari.lynx",
@@ -132,6 +152,13 @@ impl System {
                 "PC Engine",
                 Color32::from_rgb(222, 112, 72),
                 "PCE",
+            ),
+            Self::PcEngineCd => info(
+                "nec.pcecd",
+                "NEC - PC Engine CD / TurboGrafx-CD",
+                "PC Engine CD",
+                Color32::from_rgb(208, 148, 62),
+                "PCCD",
             ),
             Self::SuperGrafx => info(
                 "nec.sgx",
@@ -240,11 +267,14 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 23] = [
+    pub const CATALOG: [Self; 26] = [
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari5200,
         Self::Lynx,
         Self::PcEngine,
+        Self::PcEngineCd,
+        Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,

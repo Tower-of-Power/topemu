@@ -4588,13 +4588,19 @@ fn quick_menu_lists_its_items_and_follows_keys_and_pads() {
             "Load state",
             "Rewind",
             "Reset",
+            "Keypad",
             "Controls",
             "Settings",
             "Back to library"
         ]
     );
+    // Keypad is listed only for a console that has one.
     for item in QuickMenuItem::ALL {
-        shown.node(Role::MenuItem, &item.label());
+        if item == QuickMenuItem::Keypad {
+            assert!(shown.find(Role::MenuItem, &item.label()).is_none());
+        } else {
+            shown.node(Role::MenuItem, &item.label());
+        }
     }
     assert_eq!(
         shown.node(Role::MenuItem, "Resume").1.is_selected(),

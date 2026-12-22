@@ -2,8 +2,13 @@
 //! Host controls are sampled together at the start of a field.
 use std::collections::{BTreeMap, BTreeSet};
 
+mod a5200;
 mod atari;
 mod profiles;
+pub use a5200::{
+    A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
+    a5200_stick_source,
+};
 pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};
 
@@ -103,10 +108,15 @@ pub enum Layout {
     Nes,
     /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run.
     PcEngine,
+    /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
+    /// PC-FX mouse.
+    PcFx,
+    /// Atari 5200: stick directions, two fire buttons, Start and Pause.
+    Atari5200,
 }
 
 impl Layout {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 15] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -120,6 +130,8 @@ impl Layout {
         Self::Libretro,
         Self::Nes,
         Self::PcEngine,
+        Self::PcFx,
+        Self::Atari5200,
     ];
 
     #[must_use]
@@ -146,6 +158,8 @@ impl Layout {
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
             Self::Nes => ("nes_bindings", "game_nes_bindings"),
             Self::PcEngine => ("pce_bindings", "game_pce_bindings"),
+            Self::PcFx => ("pcfx_bindings", "game_pcfx_bindings"),
+            Self::Atari5200 => ("a52_bindings", "game_a52_bindings"),
         }
     }
 
@@ -157,7 +171,9 @@ impl Layout {
         if self == Self::Libretro {
             return default_libretro_bindings();
         }
-        if self == Self::Snes {
+        // Twelve buttons on two ports: I on A, II on B, III on Y, IV on X,
+        // V on L, VI on R and Run on Start. The MODE switches start unbound.
+        if matches!(self, Self::Snes | Self::PcFx) {
             return default_snes_bindings();
         }
         if self == Self::Nes {
@@ -171,6 +187,9 @@ impl Layout {
         }
         if self == Self::Atari2600 {
             return default_a26_bindings();
+        }
+        if self == Self::Atari5200 {
+            return default_a52_bindings();
         }
         if self == Self::NeoGeoPocket {
             return default_ngp_bindings();
@@ -456,6 +475,35 @@ pub(crate) fn default_a26_bindings() -> Vec<Binding> {
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
+    bindings
+}
+
+/// Atari 5200 rows: the stick directions, the lower fire button on `B`, the
+/// upper one on `A`, and the keypad's Start and Pause on `Start` and `Select`.
+pub(crate) fn default_a52_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+        for button in [Button::Start, Button::Select] {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+        }
+    }
+    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
+    bindings.push(Binding::new(Control::Key(0x13), Port::One, Button::Select));
     bindings
 }
 
@@ -859,6 +907,16 @@ pub trait InputProvider: Send {
     fn trackball(&mut self) -> TrackballInput {
         TrackballInput::default()
     }
+    /// The analog sticks of the first four controller slots, sampled with the
+    /// buttons. A host without sticks reports them centred.
+    fn sticks(&mut self) -> Sticks {
+        Sticks::default()
+    }
+    /// The sticks even while the UI has the controllers: what a calibration
+    /// screen measures.
+    fn raw_sticks(&mut self) -> Sticks {
+        self.sticks()
+    }
     fn set_trackball(&self, _input: Option<TrackballInput>) {}
     /// Discard buffered gun edges when the emulated timeline changes.
     fn clear_gun_pulses(&self) {}
@@ -909,6 +967,7 @@ pub struct Input {
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
+    a5200: a5200::State,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -946,6 +1005,7 @@ impl Input {
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
+            a5200: a5200::State::default(),
         }
     }
 
@@ -1032,6 +1092,7 @@ impl Input {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
         self.atari.loaded();
+        self.a5200.loaded();
         self.last_field = None;
     }
 
@@ -1102,6 +1163,9 @@ impl Input {
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
         }
+        if self.layout == Layout::Atari5200 {
+            return self.latch_a5200(field, cut, push);
+        }
         // Hosted cores take live pad levels at the next run.
         let at = (self.layout != Layout::Libretro).then_some(cut);
         let pad = |port: usize, buttons| HostEvent {
@@ -1131,7 +1195,18 @@ impl Input {
                 self.profiles.active_pads(&self.bindings, profiles),
             )
         });
-        let masks = |pressed: &BTreeSet<Control>, capture| pad_masks(bindings, pressed, capture);
+        // The PC-FX MODE switches sit above the twelve pad buttons, so they
+        // bind per device rather than through the shared rows.
+        let extra = (self.layout == Layout::PcFx).then_some(&self.profiles);
+        let masks = |pressed: &BTreeSet<Control>, capture| {
+            let mut masks = pad_masks(bindings, pressed, capture);
+            if let Some(extra) = extra {
+                for (port, mask) in masks.iter_mut().enumerate() {
+                    *mask = extra.buttons(port, profiles[port], *mask, pressed, capture);
+                }
+            }
+            masks
+        };
         if self.board == InputBoard::Sc {
             let capture = self.provider.poll_with_sc_capture(field, &mut |change| {
                 apply_change(&mut self.pressed, change);
@@ -1345,6 +1420,27 @@ impl Input {
             })?;
             // Until a second pointer exists the chained Justifier is offscreen.
             // The one-gun session refuses secondary samples; do not send one.
+        }
+        if self.layout == Layout::PcFx && profiles.contains(&Some(Profile::PcfxMouse)) {
+            let mouse = self.provider.mouse();
+            for (port, profile) in [0, 1].into_iter().zip(profiles) {
+                if profile == Some(Profile::PcfxMouse) {
+                    push(HostEvent {
+                        at: Some(cut),
+                        kind: HostEventKind::Mouse {
+                            port,
+                            dx: i32::from(mouse.delta[0]),
+                            dy: -i32::from(mouse.delta[1]),
+                            buttons: self.profiles.pointer(
+                                port as usize,
+                                profile,
+                                mouse.buttons,
+                                &self.pressed,
+                            ),
+                        },
+                    })?;
+                }
+            }
         }
         if self.layout == Layout::MasterSystem {
             let input = self.provider.gun().unwrap_or_default();
