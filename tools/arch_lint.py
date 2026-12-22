@@ -9,6 +9,9 @@ Register families, chips and machines at the end of their Cargo.toml under
 [package.metadata.top-arch], with layer = "family", "chip" or "machine".
 The optional deps list names allowed workspace edges beyond the foundation.
 Families may list only foundation crates, chips, top-audio or top-sio.
+A family whose console physically contains another family's hardware names that
+family crate in contains = [...]: other family crates only, without cycles.
+Entries become allowed workspace edges like deps. Only families have this key.
 A family can narrow its default foundation edges with foundation = [...].
 Machines may also list top-core and family crates.
 Other crates are registered in ALLOWED_WORKSPACE_DEPS.
@@ -749,6 +752,25 @@ class ArchitectureRules:
     allowed_workspace_deps: dict[str, set[str]]
 
 
+def check_containment_cycles(contains: dict[str, set[str]], errors: list[str]) -> None:
+    """Report cycles in the family containment graph, naming the crates of each."""
+    done: set[str] = set()
+
+    def visit(name: str, trail: list[str]) -> None:
+        if name in trail:
+            cycle = trail[trail.index(name):] + [name]
+            errors.append(f"top-arch contains cycle: {' -> '.join(cycle)}")
+            return
+        if name in done:
+            return
+        for dep in sorted(contains[name]):
+            visit(dep, trail + [name])
+        done.add(name)
+
+    for name in sorted(contains):
+        visit(name, [])
+
+
 def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
     """Resolve declarations from the same package manifests the lint checks."""
     packages = {}
@@ -758,6 +780,7 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             packages[name] = (path.relative_to(root), package)
 
     declarations = {}
+    contains: dict[str, set[str]] = {}
     for name, (path, package) in packages.items():
         metadata = package.get("metadata") or {}
         if "top-arch" not in metadata:
@@ -774,7 +797,7 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         if layer not in ("chip", "family", "machine"):
             errors.append(f"{label} has unknown layer {layer!r}; expected 'chip', 'family' or 'machine'")
             continue
-        keys = {"layer", "deps", "foundation"} if layer == "family" else {"layer", "deps"}
+        keys = {"layer", "deps", "foundation", "contains"} if layer == "family" else {"layer", "deps"}
         for key in sorted(declaration.keys() - keys):
             errors.append(f"{label} has unknown key '{key}' for layer '{layer}'")
         deps = declaration.get("deps", [])
@@ -788,6 +811,12 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
         for dep in sorted(set(foundation) - FOUNDATION):
             errors.append(f"{label} foundation edge '{dep}' must name a foundation crate")
         declarations[name] = (layer, set(deps), set(foundation) & FOUNDATION)
+        if layer == "family":
+            contained = declaration.get("contains", [])
+            if not isinstance(contained, list) or not all(isinstance(dep, str) for dep in contained):
+                errors.append(f"{label} contains must be a list of family crate names")
+                contained = []
+            contains[name] = set(contained)
 
     chips = RESERVED_CHIPS | {name for name, (layer, _, _) in declarations.items() if layer == "chip"}
     families = {name for name, (layer, _, _) in declarations.items() if layer == "family"}
@@ -811,9 +840,26 @@ def architecture_rules(root: Path, errors: list[str]) -> ArchitectureRules:
             if dep not in packages:
                 errors.append(f"{path}: crate '{name}' top-arch deps edge '{dep}' is not a workspace crate")
             elif dep not in permitted:
+                hint = ""
+                if layer == "family" and dep in families - {name}:
+                    hint = ("; a console that physically contains another family's hardware "
+                            "declares it under `contains`")
                 errors.append(f"{path}: {layer} crate '{name}' top-arch deps edge '{dep}' "
-                              f"is forbidden; {layer} declarations may name only {rule}")
+                              f"is forbidden; {layer} declarations may name only {rule}{hint}")
         allowed[name] = foundation | (deps & permitted & packages.keys())
+    for name, contained in contains.items():
+        path = packages[name][0]
+        for dep in sorted(contained):
+            if dep not in packages:
+                errors.append(f"{path}: crate '{name}' top-arch contains edge '{dep}' is not a workspace crate")
+            elif dep == name:
+                errors.append(f"{path}: family crate '{name}' top-arch contains itself")
+            elif dep not in families:
+                errors.append(f"{path}: family crate '{name}' top-arch contains edge '{dep}' "
+                              "is forbidden; contains may name only other family crates")
+        contains[name] = contained & families - {name}
+        allowed[name] |= contains[name]
+    check_containment_cycles(contains, errors)
     return ArchitectureRules(chips, BASE_CORE_LAYER | chips | families | machines, allowed)
 
 
