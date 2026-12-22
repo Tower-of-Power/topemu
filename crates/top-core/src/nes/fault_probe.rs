@@ -73,10 +73,7 @@ use top_bus::guest::{
     GuestAccess, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Rule, GuestLatch,
 };
 
-use super::{
-    Nes, NesBoard, NesConsoleProfile, NesMachine,
-    machine::{RicohCpu, WRAM_LEN},
-};
+use super::{Nes, NesBoard, NesConsoleProfile, NesMachine, RicohCpu, machine::WRAM_LEN};
 use crate::System;
 
 const INITIAL_RESET_M2: u64 = 7;

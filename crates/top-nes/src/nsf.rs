@@ -15,7 +15,7 @@
 //! - `crates/top-music/src/nsf.rs` (`S-NES-NSF`, Stage 1 clean-room spec).
 //! - `crates/top-apu/src/resampler.rs` (canonical 48 kHz box integrator + 90 Hz HPF).
 //! - `crates/top-nes/src/vrc7_audio.rs` (exact rational 3.579545 MHz resonator step ratio).
-//! - `crates/top-core/src/nes/sunsoft5b.rs` (sibling `Sunsoft 5B` PSG unit).
+//! - `crates/top-nes/src/sunsoft5b.rs` (sibling `Sunsoft 5B` PSG unit).
 
 #![deny(clippy::float_arithmetic)]
 

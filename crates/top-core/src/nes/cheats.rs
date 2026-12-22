@@ -27,7 +27,6 @@
 use alloc::vec::Vec;
 use sha1::{Digest as _, Sha1};
 use top_cart::nes::{
-    board::CpuReadResult,
     container::{self, Container},
     mmc3::Mmc3Revision,
 };
@@ -35,25 +34,6 @@ use top_state::MemId;
 
 use super::{Nes, NesBoard, machine::NesMachine};
 use crate::System;
-
-/// Intercept a cartridge CPU read on the NES Game Genie bus pass-through.
-///
-/// Active only on `/ROMSEL` (`$8000..=$FFFF`) when the cartridge drives the
-/// data bus. FDS adapter RAM and open-bus reads pass straight through.
-#[inline]
-pub(super) fn intercept_cpu_read(
-    rom_start: u16,
-    cheats: &top_cheats::Patches,
-    addr: u16,
-    read: CpuReadResult,
-    open_bus: u8,
-) -> u8 {
-    let visible = read.resolve(open_bus);
-    if cheats.rom_is_empty() || addr < rom_start || matches!(read, CpuReadResult::OpenBus) {
-        return visible;
-    }
-    cheats.rom_byte(u32::from(addr), visible).unwrap_or(visible)
-}
 
 /// Whether the mounted cartridge has banked or switchable `$6000..=$7FFF`
 /// memory where raw linear RAM cheat writes could corrupt the wrong bank
@@ -272,7 +252,9 @@ mod tests {
     use alloc::{vec, vec::Vec};
     use core::num::NonZeroU64;
 
+    use top_cart::nes::board::CpuReadResult;
     use top_cheats::{Kind, Patch, Patches, System as CheatSystem, decode};
+    use top_nes::game_genie::intercept_cpu_read;
     use top_time::Time;
 
     use super::*;

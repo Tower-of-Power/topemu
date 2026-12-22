@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod cpu;
+pub mod game_genie;
 pub mod joy;
 pub mod nsf;
 pub mod profile;

@@ -1649,7 +1649,7 @@ impl NesCpuBus<'_> {
                 } else {
                     0x8000
                 };
-                super::cheats::intercept_cpu_read(
+                top_nes::game_genie::intercept_cpu_read(
                     rom_start,
                     self.cheats,
                     addr,

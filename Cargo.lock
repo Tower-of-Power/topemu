@@ -3736,6 +3736,7 @@ dependencies = [
  "top-ay",
  "top-bus",
  "top-cart",
+ "top-cheats",
  "top-io",
  "top-state",
  "top-time",
