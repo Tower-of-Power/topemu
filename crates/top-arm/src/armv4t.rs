@@ -590,7 +590,8 @@
 //! coprocessor the ARM coprocessor classes, and the defined ARM undefined
 //! space such as register-offset single-transfer class with bit 4 set,
 //! trap to UND. Thumb 0xDE00–0xDEFF branches as AL and 0xDF00–0xDFFF
-//! is SWI. In other reserved Thumb classes the `NanoBoyAdvance` fallback
+//! is SWI. BX ignores bit 7 (0x4780–0x47FF): it branches normally and does
+//! not write LR; mGBA alone treats that range as illegal. In other reserved Thumb classes the `NanoBoyAdvance` fallback
 //! consumes the leading fetch and shifts the pipeline, without a trap,
 //! further cycles, or PC increment. Keep this explicit as a provisional
 //! reference behaviour: the ARM data sheet describes a Thumb UND trap

@@ -3,6 +3,26 @@
 //!
 //! The submodule headers are the hardware specification. The board owns bus
 //! arbitration, the reference grid and the attachment points in `devices`.
+//!
+//! ## Physical units
+//!
+//! | Unit | Where | Connector |
+//! |------|-------|-----------|
+//! | Console board: CPU, RAM, DMA, timers, IRQ, keypad, power | `board`, `quiet`, `dma`, `timers`, `irq`, `power`, `prefetch`; `top_arm::gba` | owns the slots below |
+//! | Picture chip and LCD timing | `top-agb-ppu` | video port and DMA requests |
+//! | Sound: PSG, FIFOs, PWM | `sound`; `top-gb-apu` | timer overflows, FIFO requests |
+//! | BIOS mask ROM | `firmware`, `openbios` | board bus |
+//! | Game Pak with its mapper and backup chip | `cart`, `cart::{backup, flash, eeprom}` | `ports::{RomOp, ByteOp, PakBeat, CartSignals}` |
+//! | Game Pak GPIO devices: clock, sensors, rumble | `cart::{gpio, rtc, sensors}` | the pak's GPIO pins |
+//! | GBA Video pak | `cart::video_pak` | Game Pak slot |
+//! | e-Reader and its cards | `cart::ereader` | Game Pak slot, card input |
+//! | Serial port | `sio` | `ports::{SioPins, SioDrive}` |
+//! | Link cable | `link` | one `SioPins` end per console |
+//!
+//! `cart`, `sio`, `dma`, `timers`, `irq`, `sound` and `firmware` need nothing
+//! from the execution kernel. Kernel contact is in this file, `link` (the two
+//! compositions), `board` (the master list) and the `impl System` blocks of
+//! `frame`, `state`, `link::state`, `debug` and `cheats`.
 
 pub mod board;
 pub mod cart;
@@ -102,6 +122,9 @@ impl Composition for Gba {
 
     fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
         loop {
+            if !X::OBSERVED {
+                m.run_quiet(exec.target, &mut ());
+            }
             let at = m.next();
             exec.check_frontier(at.min(exec.target));
             if at >= exec.target {

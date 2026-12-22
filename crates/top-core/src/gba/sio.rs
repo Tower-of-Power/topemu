@@ -80,10 +80,11 @@
 //!    | 64 | 262,144 bps | 32 | 512 | 2048 |
 //!    | 8 | 2,097,152 bps | 4 | 64 | 256 |
 //!
-//!    Start the first falling edge at half a period after the accepted
-//!    start write in the edge model; the suite measures the completion
-//!    interval plus harness overhead, and the precise first edge is
-//!    U-2677. Suite timer values in table order (8 slow, 8 fast, 32 slow,
+//!    Start the first falling edge half a period and six cycles after the
+//!    accepted start write; the suite measures the completion interval plus
+//!    harness overhead, and its four rows agree on the six cycles at every
+//!    rate and width. Where in the exchange they fall is U-2677. SD reads low
+//!    (suite). Suite timer values in table order (8 slow, 8 fast, 32 slow,
 //!    32 fast) are 0279, 00B9, 0879, 0179 hex. NBA uses the same four
 //!    completion intervals for its unlinked model; that model schedules
 //!    a completion without an external peer even when external clock is
@@ -135,8 +136,9 @@
 //!    cable order. Clamp the final edge to the selected table deadline
 //!    when integer rounding would exceed it. The table gives
 //!    round completion, not measured boundaries within a round. A detached
-//!    unit has no parent cable assertion and should not start a multiplayer
-//!    round (suite times out without a cable). NBA has only the generic
+//!    unit has no parent cable assertion and does not start a multiplayer
+//!    round (suite times out without a cable); its start bit then stays set
+//!    and SD reads ready (suite). NBA has only the generic
 //!    Normal completion timer at these writes; mGBA can schedule a solo
 //!    completion and drives idle SC high, which published observations
 //!    suggest may float electrically. Present idle SC high to software.
@@ -264,6 +266,8 @@ const START: u16 = 0x0080;
 const IRQ: u16 = 0x4000;
 const CONTROL: u16 = 0x7f0f;
 const RCNT: u16 = 0xc1ff;
+/// From an accepted Normal start to the shift clock's first half period.
+const START_DELAY: u64 = 6;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -342,7 +346,8 @@ impl Sio {
     const fn control_mask(control: u16) -> u16 {
         match control & 0x3000 {
             0x2000 => 0x7f03,
-            0x3000 => CONTROL,
+            // Bit 7 is the UART's data length.
+            0x3000 => CONTROL | START,
             _ => 0x7f0b,
         }
     }
@@ -372,7 +377,7 @@ impl Sio {
         };
         if self.internal() {
             self.half_period = if self.control & 2 == 0 { 32 } else { 4 };
-            self.next = Some(at.0 + u64::from(self.half_period));
+            self.next = Some(at.0 + START_DELAY + u64::from(self.half_period));
         }
     }
 
@@ -383,6 +388,11 @@ impl Sio {
         self.clock_low = !self.clock_low;
         self.next = Some(at.0 + u64::from(self.half_period));
         true
+    }
+
+    /// The next edge of the internal shift clock.
+    pub(super) fn next_clock(&self) -> u64 {
+        self.next.unwrap_or(u64::MAX)
     }
 
     pub(super) fn drive(&self) -> SioDrive {
@@ -397,11 +407,13 @@ impl Sio {
                 } else {
                     self.output_bit
                 };
+                // SD is low outside Multiplayer, UART and GPIO.
                 (
-                    8 | u8::from(self.internal()),
+                    8 | 2 | u8::from(self.internal()),
                     u8::from(so) << 3 | u8::from(!self.clock_low),
                 )
             }
+            Mode::Deferred if self.rcnt >> 14 == 3 => (3, 0),
             Mode::Multi | Mode::Deferred => (0, 0),
         };
         SioDrive {
@@ -474,7 +486,8 @@ impl Sio {
     }
 
     pub(super) fn take_multi_start(&mut self) -> Option<u8> {
-        core::mem::take(&mut self.multi_start).then_some(self.control.to_le_bytes()[0] & 3)
+        (self.mode() == Mode::Multi && core::mem::take(&mut self.multi_start))
+            .then_some(self.control.to_le_bytes()[0] & 3)
     }
 
     pub(super) fn multi_begin(&mut self) {
@@ -501,24 +514,35 @@ impl Sio {
 
     pub(super) fn read(&self, offset: u16) -> Option<u8> {
         let word = match offset & !1 {
-            0x120..=0x126 if self.control & 0x3000 == 0x2000 => {
-                self.words[usize::from((offset - 0x120) / 2)]
-            }
-            0x120 if self.control & 0x3000 == 0x1000 => low_halfword(self.data32),
-            0x122 if self.control & 0x3000 == 0x1000 => low_halfword(self.data32 >> 16),
+            0x120..=0x126 => match (self.control & 0x3000, offset & 6) {
+                (0x2000, _) => self.words[usize::from((offset - 0x120) / 2)],
+                (0x1000, 0) => low_halfword(self.data32),
+                (0x1000, 2) => low_halfword(self.data32 >> 16),
+                _ => 0,
+            },
             0x128 => {
                 let si = u16::from(self.pins_low & 4 == 0) << 2;
                 match self.control & 0x3000 {
                     0x2000 => {
-                        self.control & !0xf | si | u16::from(self.multi_status) | self.control & 3
+                        self.control & !0xf
+                            | si
+                            | u16::from(self.multi_status)
+                            | self.control & 3
+                            | (u16::from(self.multi_start) * START)
                     }
-                    0x3000 => self.control,
-                    _ => self.control & !4 | si | (u16::from(self.remaining != 0) * START),
+                    // The receiver is empty.
+                    0x3000 => self.control | 0x20,
+                    _ => {
+                        let busy = self.remaining != 0 || self.multi_start;
+                        self.control & !4 | si | (u16::from(busy) * START)
+                    }
                 }
             }
+            0x12a if self.control & 0x3000 == 0x3000 => 0,
             0x12a => self.send,
             0x134 => self.rcnt & !15 | u16::from(self.pins_low ^ 15),
-            0x136 | 0x142 | 0x15a => 0,
+            // JOY Bus registers read as idle until #648.
+            0x136 | 0x140 | 0x142 | 0x150..=0x15a => 0,
             _ => return None,
         };
         Some(word.to_le_bytes()[usize::from(offset & 1)])
@@ -552,7 +576,7 @@ impl Sio {
             0x128 => {
                 let mode = self.mode();
                 let internal = self.internal();
-                let busy = self.remaining != 0 || self.multi_busy();
+                let busy = self.remaining != 0 || self.multi_busy() || self.multi_start;
                 let next = merge(self.control | (u16::from(busy) * START));
                 self.control = next & Self::control_mask(next);
                 if self.mode() != mode || (mode.width() != 0 && self.internal() != internal) {
@@ -563,7 +587,14 @@ impl Sio {
                     Mode::Normal8 | Mode::Normal32 if self.remaining == 0 && offset == 0x128 => {
                         self.arm(at);
                     }
+                    // Without a cable the start stays pending and reads busy,
+                    // and the pulled-up SD reads ready. The link takes both.
                     Mode::Multi if !self.multi_busy() && offset == 0x128 => {
+                        self.multi_start = next & START != 0;
+                        self.multi_status |= 8;
+                    }
+                    // A pin override keeps the bit without a transfer.
+                    Mode::Gpio | Mode::Deferred if self.control & 0x2000 == 0 => {
                         self.multi_start = next & START != 0;
                     }
                     _ => {}
@@ -593,12 +624,66 @@ impl Sio {
             && (!self.clock_low || timed)
             && if let Some(next) = self.next {
                 matches!(self.half_period, 4 | 32)
-                    && (tick..tick.saturating_add(u64::from(self.half_period))).contains(&next)
+                    && (tick..tick.saturating_add(START_DELAY + u64::from(self.half_period)))
+                        .contains(&next)
             } else {
                 self.half_period == 0
             }
-            && !self.multi_start
+            && (!self.multi_start
+                || !self.multi_busy()
+                    && !matches!(self.mode(), Mode::Normal8 | Mode::Normal32)
+                    && self.control & 0x3000 != 0x3000)
             && self.multi_status.trailing_zeros() >= 3
             && (!self.multi_busy() || self.mode() == Mode::Multi)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MasterCycle, Mmio, MmioReply, Sio, Size};
+
+    fn write(sio: &mut Sio, offset: u16, value: u32) {
+        let size = Size::Word;
+        let op = Mmio::Write {
+            offset,
+            size,
+            value,
+        };
+        assert_eq!(sio.mmio(MasterCycle(0), op), MmioReply::default());
+        sio.resolve_detached(false);
+        assert!(sio.valid(1));
+    }
+
+    /// The register read suite of mgba-emu's test ROM, measured without a
+    /// cable. JOYCNT waits for #648.
+    #[test]
+    fn detached_registers_read_as_measured() {
+        const OFFSETS: [u16; 8] = [0x120, 0x122, 0x124, 0x126, 0x128, 0x12a, 0x134, 0x15a];
+        for (control, rcnt, expected) in [
+            (0x2000, 0, [0, 0, 0, 0, 0x6f8f, 0xffff, 0x01ff, 0]),
+            (0x0000, 0, [0, 0, 0, 0, 0x4f8f, 0xffff, 0x01f5, 0]),
+            (0x1000, 0, [0xffff, 0xffff, 0, 0, 0x5f8f, 0xffff, 0x01f5, 0]),
+            (0x3000, 0, [0, 0, 0, 0, 0x7faf, 0, 0x01ff, 0]),
+            (0, 0x8000, [0, 0, 0, 0, 0x4f8f, 0xffff, 0x81ff, 0]),
+            (0, 0xc000, [0, 0, 0, 0, 0x4f8f, 0xffff, 0xc1fc, 0]),
+        ] {
+            for (offset, expected) in OFFSETS.into_iter().zip(expected) {
+                let mut sio = Sio::default();
+                write(&mut sio, 0x134, rcnt);
+                write(&mut sio, 0x128, control);
+                let value = match offset {
+                    0x128 => control | 0xcfff,
+                    0x134 => rcnt | 0x3fff,
+                    _ => 0xffff,
+                };
+                write(&mut sio, offset, value);
+                let read = [offset, offset + 1].map(|lane| sio.read(lane).unwrap());
+                assert_eq!(
+                    u16::from_le_bytes(read),
+                    expected,
+                    "{control:04x} {rcnt:04x} {offset:03x}"
+                );
+            }
+        }
     }
 }

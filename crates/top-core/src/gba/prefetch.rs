@@ -28,8 +28,19 @@ pub(super) struct Prefetch {
     pub(super) force_n: bool,
 }
 
+/// One cartridge halfword of the entry at `addr`.
+#[derive(Clone, Copy)]
+pub(super) struct PrefetchRead {
+    pub(super) addr: u32,
+    pub(super) size: Size,
+    /// Halfword within the entry.
+    pub(super) index: u8,
+    /// Clocks since the read began.
+    pub(super) clocks: u8,
+}
+
 impl Prefetch {
-    fn capacity(self) -> u8 {
+    const fn capacity(self) -> u8 {
         if self.width == 4 { 4 } else { 8 }
     }
 
@@ -83,7 +94,27 @@ impl Prefetch {
         Some(result)
     }
 
-    pub(super) fn step(&mut self, enabled: bool, mut read: impl FnMut(u32, u8, u8, u8) -> u16) {
+    /// Clocks on which [`Self::step`] only counts down, before one that
+    /// reads the cartridge.
+    pub(super) const fn countdown(self) -> u64 {
+        let clocks = if self.width == 0 || self.remaining == 0 && self.count >= self.capacity() {
+            return u64::MAX;
+        } else if self.width == 4 && self.remaining > self.duty / 2 {
+            self.remaining - self.duty / 2
+        } else {
+            self.remaining
+        };
+        clocks.saturating_sub(1) as u64
+    }
+
+    /// Run `clocks` steps, at most [`Self::countdown`].
+    pub(super) fn skip(&mut self, clocks: u64) {
+        if self.remaining != 0 {
+            self.remaining -= u8::try_from(clocks).unwrap_or(self.remaining);
+        }
+    }
+
+    pub(super) fn step(&mut self, enabled: bool, mut read: impl FnMut(PrefetchRead) -> u16) {
         if self.width == 0 {
             return;
         }
@@ -98,22 +129,35 @@ impl Prefetch {
         }
         self.remaining -= 1;
         if self.width == 4 && self.remaining == self.duty / 2 {
-            self.low = read(self.fill, 4, 0, self.duty - self.duty / 2);
+            self.low = read(self.halfword(0, self.duty - self.duty / 2));
         }
         if self.remaining == 0 {
             let value = if self.width == 4 {
-                u32::from(self.low) | (u32::from(read(self.fill, 4, 1, self.duty / 2)) << 16)
+                u32::from(self.low) | (u32::from(read(self.halfword(1, self.duty / 2))) << 16)
             } else {
-                u32::from(read(self.fill, 2, 0, self.duty))
+                u32::from(read(self.halfword(0, self.duty)))
             };
             self.push(value, enabled);
         }
     }
 
-    fn read_opcode(&self, read: &mut impl FnMut(u32, u8, u8, u8) -> u16) -> u32 {
-        let low = u32::from(read(self.fill, self.width, 0, 0));
+    const fn halfword(&self, index: u8, clocks: u8) -> PrefetchRead {
+        PrefetchRead {
+            addr: self.fill,
+            size: if self.width == 4 {
+                Size::Long
+            } else {
+                Size::Word
+            },
+            index,
+            clocks,
+        }
+    }
+
+    fn read_opcode(&self, read: &mut impl FnMut(PrefetchRead) -> u16) -> u32 {
+        let low = u32::from(read(self.halfword(0, 0)));
         if self.width == 4 {
-            low | (u32::from(read(self.fill, 4, 1, 0)) << 16)
+            low | (u32::from(read(self.halfword(1, 0))) << 16)
         } else {
             low
         }

@@ -2,7 +2,7 @@
 system: gba
 component: "Original e-Reader board and calibration variants"
 question: "Which Flash IDs, ROM alias masks and factory calibration variants shipped on AGB-010 versus AGB-014, and which synthetic calibration settings work across the firmware revisions?"
-impact: unrated
+impact: medium
 filed_from: "e-Reader spec (#475)"
 ---
 # U-2668 — Original e-Reader board and calibration variants

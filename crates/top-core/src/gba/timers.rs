@@ -241,6 +241,17 @@ impl Timers {
         }
     }
 
+    /// The next cycle at which [`Self::step`] changes anything. Cascades
+    /// only move together with the overflow that feeds them.
+    pub(super) fn next_event(&self) -> u64 {
+        self.channels
+            .iter()
+            .flat_map(|timer| [timer.overflow(), timer.pending.map(|write| write.at)])
+            .flatten()
+            .min()
+            .unwrap_or(u64::MAX)
+    }
+
     pub(super) fn read(&self, at: u64, offset: u16) -> u8 {
         let timer = self.channels[usize::from((offset - 0x100) / 4)];
         let value = u32::from(timer.sample(at)) | (u32::from(timer.control) << 16);

@@ -2,7 +2,7 @@
 system: gba
 component: "FIFO capacity and refill threshold"
 question: "Does a fourth queued word still inhibit a request when its first byte is being played? What clears when software fills every writable slot?"
-impact: unrated
+impact: medium
 filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2645 — FIFO capacity and refill threshold
