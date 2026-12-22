@@ -14,6 +14,7 @@ pub mod console;
 pub mod controller;
 pub mod drive;
 pub mod early_board;
+pub mod expansion;
 pub mod keyboard;
 pub mod mmu;
 pub mod pia_wiring;

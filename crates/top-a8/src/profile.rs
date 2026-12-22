@@ -10,6 +10,8 @@ use core::{fmt, str::FromStr};
 
 use top_cart::a8::SlotConstraint;
 
+use crate::expansion::{BankScheme, Expansion, STOCK_130XE};
+
 /// Physical motherboard, independent of TV standard and firmware.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Model {
@@ -151,12 +153,12 @@ pub enum OpenBus {
     Split800,
 }
 
-/// Fitted memory geometry. Expansion schemes add variants here and their
-/// PORTB select, enable and ROM-conflict rules in the MMU.
+/// Fitted memory geometry. [`crate::expansion`] holds the decode tables.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RamLayout {
     Linear(u16),
     Stock130Xe,
+    Expanded(Expansion),
 }
 
 /// Resolved board wiring and installed memory, fixed for the power cycle.
@@ -214,6 +216,46 @@ impl BoardProfile {
         Ok(Self { model, video, ram })
     }
 
+    /// Fit a RAM upgrade in place of the stock population.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the 400, 800 and 600XL, which lack the MMU or the 64 KiB of
+    /// base RAM, with the refused total size.
+    pub const fn expanded(self, expansion: Expansion) -> Result<Self, LaunchError> {
+        if matches!(
+            self.model,
+            Model::Atari400 | Model::Atari800 | Model::Atari600Xl
+        ) {
+            return Err(LaunchError::InvalidRamProfile {
+                model: self.model,
+                kib: expansion.ram_kib(),
+            });
+        }
+        Ok(Self {
+            ram: RamLayout::Expanded(expansion),
+            ..self
+        })
+    }
+
+    /// The fitted upgrade. Two schemes share a size, so boot identity needs
+    /// this value as well as [`Self::ram_kib`].
+    #[must_use]
+    pub const fn expansion(self) -> Option<Expansion> {
+        match self.ram {
+            RamLayout::Expanded(expansion) => Some(expansion),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn bank_scheme(self) -> Option<&'static BankScheme> {
+        match self.ram {
+            RamLayout::Linear(_) => None,
+            RamLayout::Stock130Xe => Some(&STOCK_130XE),
+            RamLayout::Expanded(expansion) => Some(expansion.scheme()),
+        }
+    }
+
     #[must_use]
     pub const fn model(self) -> Model {
         self.model
@@ -229,6 +271,7 @@ impl BoardProfile {
         match self.ram {
             RamLayout::Linear(kib) => kib,
             RamLayout::Stock130Xe => 128,
+            RamLayout::Expanded(expansion) => expansion.ram_kib(),
         }
     }
 
@@ -236,7 +279,7 @@ impl BoardProfile {
     pub(crate) const fn base_ram_bytes(self) -> usize {
         match self.ram {
             RamLayout::Linear(kib) => kib as usize * 1024,
-            RamLayout::Stock130Xe => 64 * 1024,
+            RamLayout::Stock130Xe | RamLayout::Expanded(_) => 64 * 1024,
         }
     }
 
