@@ -1051,6 +1051,7 @@ jag-saves-memory-track = Memory Track (todos os discos)
 jag-saves-cartridge = EEPROM do cartucho
 # Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
 jag-saves-none = Este cartucho não tem memória de save.
+# Context: Jaguar save manager for a disc game without the Memory Track save cartridge. Room: two lines.
 jag-saves-no-memory-track = Nenhum Memory Track está instalado. Escolha a imagem do cartucho em Configurações → BIOS e confira a opção Memory Track.
 # Context: Jaguar save manager opened without a game. Room: two lines.
 jag-saves-choose-game = Abra as configurações de um jogo para gerenciar o save do cartucho.

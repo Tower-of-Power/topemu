@@ -1670,9 +1670,13 @@ debug-a5200-budget-description = CPU cycles / observed cycles. DLI lines are als
 # Context: Atari 5200 ANTIC DMA debugger: empty state of the event list. Room: one line.
 debug-a5200-no-events = No register writes or interrupts captured.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = Profiler
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = Start capture
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = Stop capture
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = Clear history
 # Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks

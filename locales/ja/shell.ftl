@@ -2838,9 +2838,13 @@ shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = プロファイラー
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = 記録を開始
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = 記録を停止
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = 履歴を消去
 # Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } 命令 · 基準ティック { $ticks }
