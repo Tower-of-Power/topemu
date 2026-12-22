@@ -625,6 +625,9 @@ impl JagMachine {
         debug: &mut D,
     ) -> bool {
         let board = &mut self.board;
+        if PLAY {
+            play::blit::launch(board, &mut self.bus, at);
+        }
         for channel in CHANNELS {
             match channel.key {
                 Dma::Refresh => self.bus.refresh(at, board.op.idle()),

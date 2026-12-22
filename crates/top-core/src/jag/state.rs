@@ -521,7 +521,7 @@ impl Stateful for JagMachine {
             || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
             || !s.op.valid_at(&s.bus, &s.tom.raster, cut.edge, period)
             || !blitter::Blitter::from_state(&s.blitter)
-                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period))
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, play_lead != 0))
         {
             return Err(StateError::InvalidScalar);
         }

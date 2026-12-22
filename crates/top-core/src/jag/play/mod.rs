@@ -6,15 +6,19 @@
 //! core clock. We finish pending Exact transfers before switching a core
 //! to inline memory, and single-step stays on the exact RISC pipeline.
 //!
-//! This first milestone leaves display, OP, blitter and refresh on their
-//! existing phases. Immediate CPU transfers share the physical bus decode
-//! and row history, without arbitrating against those phases. The unboosted
-//! 68000 waits for the blitter. At tied system edges the device phases run
+//! Display, OP and refresh use their existing phases. Immediate CPU
+//! transfers share the physical bus decode and row history. A DRAM blit
+//! applies its writes at launch. IDLE and the GPU interrupt wait until
+//! its charged end. The unboosted 68000 waits for the blitter. Collision
+//! control, large commands and non-DRAM slots use the slot schedule. If a
+//! command leaves DRAM, any DRAM prefix already completed inline stays
+//! visible. At tied system edges the device phases run
 //! first, then DSP, GPU and 68000, with IRQs applied between actors.
 //! Interpreted instruction groups (including branch and delay slot) apply
 //! their memory effects at their first issue edge. Host collisions only
 //! delay an instruction when an Exact transaction is still draining.
 
+pub(super) mod blit;
 mod bus;
 
 use alloc::boxed::Box;

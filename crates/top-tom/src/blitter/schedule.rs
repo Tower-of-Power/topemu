@@ -635,6 +635,15 @@ impl Blitter {
     /// Update the enabled bytes of one big-endian MMIO word. Only a
     /// fully strobed low `B_CMD` word can start an operation.
     pub fn write_word(&mut self, offset: u32, data: u16, mask: u16) {
+        self.write::<true>(offset, data, mask);
+    }
+
+    /// Keep programming strobes while Play holds IDLE low after a burst.
+    pub fn write_while_busy(&mut self, offset: u32, data: u16, mask: u16) {
+        self.write::<false>(offset, data, mask);
+    }
+
+    fn write<const LAUNCH: bool>(&mut self, offset: u32, data: u16, mask: u16) {
         let shift = 8 * (2 - (offset & 2));
         let index = (offset / 4) as usize;
         self.programmed
@@ -643,7 +652,7 @@ impl Blitter {
             self.stop_control(u32::from(data & mask) << shift);
             return;
         }
-        if offset != 0x3a || mask != 0xffff || self.active.is_some() {
+        if !LAUNCH || offset != 0x3a || mask != 0xffff || self.active.is_some() {
             return;
         }
         let command = self.programmed.0[B_CMD];
