@@ -172,7 +172,7 @@ impl Devices {
             Target::Video(port) => self.video.write(port, data, at),
             Target::Psg(register) => self.sound.write(register, data, at),
             Target::Input => PortWrite {
-                pins: self.input.write(data),
+                pins: self.input.write(data, at),
                 storage: None,
             },
             Target::Expansion => self.expansion.write(physical, data),

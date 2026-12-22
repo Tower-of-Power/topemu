@@ -54,6 +54,7 @@ impl Machine {
     fn deadline(&self, cut: u64, limit: u64) -> Option<u64> {
         let mut next = Deadline::new(limit);
         next.include(self.board.next_host());
+        next.include(self.devices.input.port().and_then(super::input::port::PortState::next_host));
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
@@ -123,32 +124,50 @@ impl Machine {
         }
     }
 
+    /// Admit every input due at `at` from the board and port queues, in
+    /// acceptance order.
     fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
-        while let Some(event) = self.board.take_host(at) {
-            let buttons = {
+        loop {
+            let board = self.board.due(at);
+            let port = self.devices.input.port().and_then(|port| port.due(at));
+            let from_port = match (board, port) {
+                (None, None) => break,
+                (Some(board), Some(port)) => port < board,
+                (board, _) => board.is_none(),
+            };
+            let admitted = {
                 let hooks = run.exec.hooks();
                 let _guard = hooks.scope(Stage::PceInput);
                 hooks.work(Stage::PceInput, 1);
-                match event.input() {
-                    PceHostInput::Pad(pressed) => {
-                        self.devices.input.press(pressed);
-                        Some(pressed.0)
-                    }
-                    PceHostInput::Reset => {
-                        self.board.pending_reset = true;
-                        None
-                    }
+                if from_port {
+                    self.devices.input.port_mut().map(|port| {
+                        let event = port.admit();
+                        PceFact::Device {
+                            ordinal: event.ordinal,
+                            slot: event.slot,
+                            code: event.code,
+                            data: event.data,
+                            motion: [event.dx, event.dy],
+                        }
+                    })
+                } else {
+                    self.board.take_host(at).map(|event| {
+                        let buttons = if let PceHostInput::Pad(pressed) = event.input() {
+                            self.devices.input.press(pressed);
+                            Some(pressed.0.to_le_bytes()[0])
+                        } else {
+                            self.board.pending_reset = true;
+                            None
+                        };
+                        PceFact::Host {
+                            ordinal: event.ordinal,
+                            buttons,
+                        }
+                    })
                 }
             };
-            fact(
-                run,
-                at,
-                CPU,
-                PceFact::Host {
-                    ordinal: event.ordinal,
-                    buttons,
-                },
-            );
+            let Some(admitted) = admitted else { break };
+            fact(run, at, CPU, admitted);
         }
     }
 

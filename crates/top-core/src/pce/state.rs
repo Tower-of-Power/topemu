@@ -4,7 +4,7 @@
 use sha2::{Digest, Sha256};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_state::{
-    Form, MachineIdentity, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MachineIdentity, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -13,9 +13,10 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
+    PceController,
     board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE, WRAM},
     debug::cpu_timing,
-    input::{self, Input, PadState, PceButtons},
+    input::{self, PadState, PceButtons, port::PortState},
     mapper::{self, CardState},
     profile::PceProfile,
     sound::{self, MixState, Sound},
@@ -26,6 +27,8 @@ use crate::System;
 const ROOT: [u8; 4] = *b"PCEB";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const VERSION: u16 = 1;
+/// `PCIO` for every topology but the CORE1 pad.
+const PORT_VERSION: u16 = 2;
 const EPOCH: u32 = 1;
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
@@ -57,6 +60,9 @@ impl Parameters {
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
         digest.update(self.profile.identity());
+        if !self.profile.controller.is_digital() {
+            digest.update(self.profile.controller.slots().map(|device| device as u8));
+        }
         digest.update(self.profile.boot_seed.to_be_bytes());
         digest.update(medium.hash);
         digest.update(medium.len.to_be_bytes());
@@ -134,16 +140,13 @@ pub(super) struct StampedInput {
 }
 
 impl StampedInput {
-    pub fn new(tick: u64, ordinal: u64, input: PceHostInput) -> Self {
-        let (reset, buttons) = match input {
-            PceHostInput::Pad(pressed) => (false, pressed.0),
-            PceHostInput::Reset => (true, 0),
-        };
+    /// A CORE1 pad level, or a reset when `pad` is absent.
+    pub fn new(tick: u64, ordinal: u64, pad: Option<PceButtons>) -> Self {
         Self {
             tick,
             ordinal,
-            reset,
-            buttons,
+            reset: pad.is_none(),
+            buttons: pad.map_or(0, |pressed| pressed.0.to_le_bytes()[0]),
         }
     }
 
@@ -151,7 +154,7 @@ impl StampedInput {
         if self.reset {
             PceHostInput::Reset
         } else {
-            PceHostInput::Pad(PceButtons(self.buttons))
+            PceHostInput::Pad(PceButtons(u16::from_le_bytes([self.buttons, 0])))
         }
     }
 }
@@ -209,6 +212,11 @@ impl BoardState {
         (self.queue_len != 0).then_some(self.queue[0].tick)
     }
 
+    /// The ordinal of the event due at `at`, if any.
+    pub fn due(&self, at: u64) -> Option<u64> {
+        (self.next_host() == Some(at)).then_some(self.queue[0].ordinal)
+    }
+
     pub fn take_host(&mut self, at: u64) -> Option<StampedInput> {
         if self.next_host() != Some(at) {
             return None;
@@ -257,28 +265,50 @@ pub struct PceScalars {
     board: BoardState,
     #[id(6)]
     video: Raster,
+    #[id(7)]
+    port: PortState,
 }
 
+// Instance-path order. The socket's chunk is `PCIO` v1 for the CORE1 pad and
+// v2 for a port topology. Exactly one of the two is present.
 macro_rules! instances {
-    ($visit:ident) => {
+    ($visit:ident, $digital:expr) => {
         $visit!(card, CardState, mapper::PATH, mapper::CHUNK, VERSION);
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
-        $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
+        if $digital {
+            $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
+        } else {
+            $visit!(port, PortState, input::PATH, input::CHUNK, PORT_VERSION);
+        }
         $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
     };
 }
 
+fn describe<W: Put>(w: &mut W, digital: bool) {
+    macro_rules! describe {
+        ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            w.put(&$path);
+            w.put(&$tag);
+            $version.put(w);
+            <$ty>::describe(w);
+        };
+    }
+    instances!(describe, digital);
+}
+
 impl Machine {
     pub(super) fn scalars(&self) -> PceScalars {
+        let (input, port) = self.devices.input.save();
         PceScalars {
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
-            input: self.devices.input.save(),
+            input,
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
+            port,
         }
     }
 }
@@ -299,7 +329,7 @@ impl Stateful for Machine {
 
     fn load_scalars(&mut self, s: &PceScalars) {
         self.cpu.load_scalars(&s.cpu);
-        self.devices.input = Input::Pad(s.input);
+        self.devices.input.load(s.input, &s.port);
         self.devices.sound = Sound::Silent(s.mix);
         self.devices.video = Video::Blank(s.video);
         self.board = s.board;
@@ -307,8 +337,15 @@ impl Stateful for Machine {
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         Cpu::validate(&s.cpu, &())?;
+        let controller = config.profile.controller;
+        let socket = if controller.is_digital() {
+            s.input.pins <= 3 && s.port == PortState::default()
+        } else {
+            // Ticks and ordinals are bounded against the cut in `validate_cut`.
+            s.input == PadState::default() && s.port.topology == controller.code()
+        };
         if s.card.linear != config.profile.linear as u8
-            || s.input.pins > 3
+            || !socket
             || s.board.irq != 0
             || s.board.irq_since != 0
         {
@@ -327,6 +364,7 @@ impl Stateful for Machine {
             || !s.video.valid(edge)
             || !s.mix.valid(edge)
             || !board.valid_queue(edge)
+            || !s.valid_port(config.profile.controller, edge)
             || !s.valid_cpu_cut(edge)
         {
             return Err(StateError::InvalidScalar);
@@ -337,20 +375,49 @@ impl Stateful for Machine {
     top_state::ordered_blocks!(devices.wram => WRAM);
 
     fn describe_instances<W: Put>(w: &mut W) {
-        macro_rules! describe {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                w.put(&$path);
-                w.put(&$tag);
-                $version.put(w);
-                <$ty>::describe(w);
-            };
-        }
-        instances!(describe);
+        describe(w, true);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(b"PCEP");
-        Self::describe_instances(w);
+        describe(w, self.params.profile.controller.is_digital());
+    }
+
+    fn positional_scalar_len(&self) -> usize {
+        PceScalars::WIRE_LEN
+            - if self.params.profile.controller.is_digital() {
+                PortState::WIRE_LEN
+            } else {
+                PadState::WIRE_LEN
+            }
+    }
+
+    fn put_positional<W: Put>(&self, s: &PceScalars, w: &mut W) {
+        s.card.put(w);
+        s.cpu.put(w);
+        if self.params.profile.controller.is_digital() {
+            s.input.put(w);
+        } else {
+            s.port.put(w);
+        }
+        s.mix.put(w);
+        s.board.put(w);
+        s.video.put(w);
+    }
+
+    fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
+        s.card.get(r)?;
+        s.cpu.get(r)?;
+        if self.params.profile.controller.is_digital() {
+            s.input.get(r)?;
+            s.port = PortState::default();
+        } else {
+            s.input = PadState::default();
+            s.port.get(r)?;
+        }
+        s.mix.get(r)?;
+        s.board.get(r)?;
+        s.video.get(r)
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &PceScalars, mut f: F) {
@@ -359,11 +426,28 @@ impl Stateful for Machine {
                 f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
             };
         }
-        instances!(hash);
+        instances!(hash, s.port.topology == 0);
     }
 }
 
 impl PceScalars {
+    /// The port against its topology and the board's shared queue bounds.
+    fn valid_port(&self, controller: PceController, cut: u64) -> bool {
+        if controller.is_digital() {
+            return true;
+        }
+        let board = &self.board;
+        let queued = &board.queue[..board.queued()];
+        self.port.valid(controller, cut, board.ordinal)
+            && (cut != 0 || self.port.pristine(controller))
+            && board.queued() + self.port.queued() <= usize::from(QUEUE)
+            && self.port.events().iter().all(|event| {
+                Machine::live_cut(event.tick)
+                    && Machine::live_cut(event.tick + 1)
+                    && queued.iter().all(|other| other.ordinal != event.ordinal)
+            })
+    }
+
     fn valid_cpu_cut(&self, cut: u64) -> bool {
         let board = &self.board;
         if cut == 0 {
@@ -372,8 +456,7 @@ impl PceScalars {
                 && board.seq == 0
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
-                && self.input.pins == 0
-                && self.input.pressed == 0;
+                && self.input == PadState::default();
         }
         let mut cpu = Cpu::default();
         cpu.load_scalars(&self.cpu);
@@ -430,7 +513,7 @@ impl FileMachine for Machine {
                 )?;
             };
         }
-        instances!(visit);
+        instances!(visit, s.port.topology == 0);
         Ok(())
     }
 }

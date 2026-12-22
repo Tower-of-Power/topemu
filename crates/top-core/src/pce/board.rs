@@ -387,6 +387,8 @@
 //! - U-1649 tracks Memory Base 128 serial tail timing.
 //! - U-1650 tracks board revisions and cold-state behavior.
 //! - U-1651 tracks expansion signature, BRAM gate and firmware differences.
+//! - U-1653 tracks the CLR edges a device behind a `TurboTap` receives.
+//! - U-1654 tracks the Avenue pads' turbo switches and switch defaults.
 //!
 //! ## References and provenance
 //!
@@ -463,7 +465,7 @@ use top_time::{PceTimeError, PceTimebase as Grid, Time};
 
 use super::{
     expansion::Expansion,
-    input::{Input, PadState, PceButtons},
+    input::{Input, PceButtons, PceDeviceInput, port::PortEvent},
     mapper::{self, SlotCard},
     profile::PceProfile,
     sound::{MixState, Sound},
@@ -518,11 +520,19 @@ pub enum PceError {
     Past,
     QueueFull,
     OrdinalExhausted,
+    /// The installed topology has no device in that slot that takes the input.
+    Device,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceHostInput {
+    /// Buttons of the pad in the socket, or in the tap's first socket.
     Pad(PceButtons),
+    /// A change to the device in a tap slot. A single socket is slot 0.
+    Device {
+        slot: u8,
+        input: PceDeviceInput,
+    },
     Reset,
 }
 
@@ -587,7 +597,7 @@ impl System<Pce> {
                 japanese: profile.japanese(),
                 wram: MemBlock::new(WRAM, MemClass::Volatile, mapper::PAGE),
                 card,
-                input: Input::Pad(PadState::default()),
+                input: Input::new(profile.controller),
                 expansion: Expansion::Absent,
                 video: Video::Blank(Raster::default()),
                 sound: Sound::Silent(MixState::default()),
@@ -601,8 +611,9 @@ impl System<Pce> {
     /// Enqueue a host input on the PCE grid. An omitted time means the cut.
     ///
     /// # Errors
-    /// Rejects a foreign, past or out-of-range time, a full queue or an
-    /// exhausted acceptance ordinal before changing the board.
+    /// Rejects a foreign, past or out-of-range time, an input the installed
+    /// controller does not take, a full queue or an exhausted acceptance
+    /// ordinal before changing the board.
     pub fn pce_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<u64, PceError> {
         let cut = self.cut();
         let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
@@ -612,17 +623,46 @@ impl System<Pce> {
         if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
             return Err(PceError::Time(PceTimeError::Horizon));
         }
-        let board = &mut self.machine.sys.board;
+        // The CORE1 pad and every reset use the board queue. Port topologies
+        // keep their device events with the port.
+        let controller = self.machine.sys.params.profile.controller;
+        let (slot, device) = match input {
+            PceHostInput::Reset => (0, None),
+            PceHostInput::Pad(pressed) => (0, Some(PceDeviceInput::Buttons(pressed))),
+            PceHostInput::Device { slot, input } => (slot, Some(input)),
+        };
+        if let Some(device) = device {
+            let fitted = controller.slots().get(usize::from(slot)).copied();
+            let digital_only =
+                controller.is_digital() && !matches!(device, PceDeviceInput::Buttons(_));
+            if digital_only || !fitted.is_some_and(|fitted| fitted.accepts(device)) {
+                return Err(PceError::Device);
+            }
+        }
+        let sys = &mut self.machine.sys;
+        let board = &mut sys.board;
         let ordinal = board.ordinal;
         let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        let port = sys.devices.input.port_mut();
         let len = board.queued();
-        if len == usize::from(QUEUE) {
+        if len + port.as_ref().map_or(0, |port| port.queued()) >= usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
-        let index = board.queue[..len].partition_point(|event| event.tick <= tick);
-        board.queue.copy_within(index..len, index + 1);
-        board.queue[index] = StampedInput::new(tick, ordinal, input);
-        board.queue_len += 1;
+        match (port, device) {
+            (Some(port), Some(device)) => {
+                port.push(PortEvent::new(tick, ordinal, slot, device));
+            }
+            (_, device) => {
+                let pad = match device {
+                    Some(PceDeviceInput::Buttons(pressed)) => Some(pressed),
+                    _ => None,
+                };
+                let index = board.queue[..len].partition_point(|event| event.tick <= tick);
+                board.queue.copy_within(index..len, index + 1);
+                board.queue[index] = StampedInput::new(tick, ordinal, pad);
+                board.queue_len += 1;
+            }
+        }
         board.ordinal = next;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(ordinal)

@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod atari;
+pub mod pce;
 mod profiles;
 pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};

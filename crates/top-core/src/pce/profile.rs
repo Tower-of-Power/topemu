@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
 
+use super::PceController;
+
 /// Base parts admitted to the synthetic profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
@@ -36,14 +38,15 @@ pub enum PceLinear {
     Flat512K = 1,
 }
 
-/// A synthetic HuCard fixture with a single VDC/VCE, one digital pad and no
-/// expansion or firmware. Input bytes are already normalized to CPU order.
+/// A synthetic HuCard fixture with a single VDC/VCE, a controller topology and
+/// no expansion or firmware. Input bytes are already normalized to CPU order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,
     pub region: PceRegion,
     pub revision: PceRevision,
     pub linear: PceLinear,
+    pub controller: PceController,
     pub boot_seed: u64,
 }
 
@@ -60,7 +63,7 @@ impl PceProfile {
             self.revision as u8,
             self.revision as u8,
             self.linear as u8,
-            1,
+            self.controller.code(),
             0,
             0,
             0,

@@ -26,7 +26,10 @@ mod video;
 pub use board::{Machine, Pce, PceError, PceHostInput};
 pub use debug::{PceCpuView, PcePeek, PceSpaceInfo};
 pub use decode::PceSpace;
-pub use input::PceButtons;
+pub use input::view::{PceControllerView, PceMouseView, PceSlotView};
+pub use input::{
+    PceButtons, PceController, PceDevice, PceDeviceInput, PcePad3Switch, PcePad6Mode, PceTurbo,
+};
 pub use profile::{PceBase, PceLinear, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use video::PCE_BLANK;
