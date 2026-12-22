@@ -121,6 +121,10 @@ impl PcfxRuntimeSession {
 }
 
 impl RuntimeSession for PcfxRuntimeSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(&mut self.session)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
     }
