@@ -21,7 +21,7 @@
 //! | Game Pak prefetch buffer | `top_gba::prefetch` | Game Pak bus | no |
 //! | Picture chip and LCD timing | `top-agb-ppu` | video port and DMA requests | no |
 //! | Sound: PSG, FIFOs, PWM | `top_gba::sound`; `top-gb-apu` | timer overflows, `ports::FifoRequests` | no |
-//! | BIOS mask ROM | `top_gba::{firmware, openbios}` | board bus | no |
+//! | BIOS mask ROM, with the embedded open image | `top_gba::firmware` | board bus | no |
 //! | Serial port | `top_gba::sio` | `ports::{SioPins, SioDrive}` | no |
 //! | Link cable | `top_gba::link_cable` | one `SioPins` end per console | no |
 //! | Game Pak with its mapper and backup chip | `top_cart::gba::cart`, `cart::{backup, flash, eeprom}` | `ports::{RomOp, ByteOp, PakBeat, CartSignals}` | no |
