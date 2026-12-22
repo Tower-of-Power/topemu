@@ -15,6 +15,7 @@ mod frame;
 pub mod identity;
 pub mod irq;
 pub mod link;
+pub mod multiboot;
 mod openbios;
 pub mod ports;
 mod power;
@@ -32,6 +33,11 @@ pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
     GbaInputEvent, KeyMask, MediaId, SaveHardware, SeatId, SensorSample, Sha256, U12,
+};
+pub use multiboot::{
+    GBA_MULTIBOOT_ENTRY, GBA_MULTIBOOT_HEADER_LEN, GBA_MULTIBOOT_IMAGE_MAX,
+    GBA_MULTIBOOT_IMAGE_MIN, GBA_MULTIBOOT_STATUS, GbaMultibootError, GbaMultibootImage,
+    GbaMultibootState, GbaMultibootStatus, GbaMultibootTransfer,
 };
 pub use ports::{
     ByteOp, CartAccess, CartSignals, DmaChannel, DmaFraming, DmaRequest, FifoRequests, PakBeat,
@@ -68,7 +74,8 @@ pub use debug::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
-    gba_file_layouts, gba_sensor_layout, gba_video_pak_layout, layout_identity,
+    gba_file_layouts, gba_multiboot_layout, gba_sensor_layout, gba_video_pak_layout,
+    layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<

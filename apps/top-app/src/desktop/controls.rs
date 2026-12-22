@@ -1466,10 +1466,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
 
     fn base_bindings(&self) -> Vec<input::Binding> {
         let game = self.game.as_ref().map(|game| game.key.as_str());
-        library::launch_bindings(
-            self.binding_layer(self.live_layout(), game),
-            self.game.as_ref().is_some_and(|game| game.linked),
-        )
+        let mut bindings = self.binding_layer(self.live_layout(), game);
+        // A Game Boy game on a GBA keeps its own controls and takes `L` and
+        // `R`, which switch the picture, from the GBA ones.
+        if self.game.as_ref().is_some_and(|game| game.gb_on_gba) {
+            bindings.extend(
+                self.binding_layer(Layout::GameBoyAdvance, game)
+                    .into_iter()
+                    .filter(|binding| {
+                        matches!(binding.button, input::Button::L | input::Button::R)
+                    }),
+            );
+        }
+        library::launch_bindings(bindings, self.game.as_ref().is_some_and(|game| game.linked))
     }
 
     pub(super) fn live_layout(&self) -> Layout {

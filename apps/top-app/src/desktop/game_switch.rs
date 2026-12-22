@@ -432,6 +432,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
                 .map(|(profiles, _)| super::a5200::A5200Running {
@@ -537,7 +538,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&md.symbols.diagnostics);
         } else {
             self.debugger.clear_symbols();
-            if let Some(messages) = staged.a2600_symbol_diagnostics() {
+            if let Some(messages) = staged
+                .a2600_symbol_diagnostics()
+                .or_else(|| staged.a5200_symbol_diagnostics())
+            {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }

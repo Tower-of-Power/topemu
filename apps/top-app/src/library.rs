@@ -586,9 +586,15 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     Some(game)
 }
 
-/// Badge a GBA Video pak. The hash catalog alone tells one apart, so only a
-/// file of the pak size is read and hashed (`top_cart::gba`).
+/// Badge a GBA multiboot image or Video pak. The hash catalog alone tells a
+/// pak apart, so only a file of the pak size is read and hashed
+/// (`top_cart::gba`).
 fn refine_gba_entry(game: &mut Listed, size: u64) {
+    let kind = top_content::gba::ImageKind::of(game.source.game_path());
+    if let Some(badge) = kind.badge() {
+        game.details.console_badge = Some(badge.into());
+        return;
+    }
     if size != top_content::gba::VIDEO_PAK_BYTES as u64 {
         return;
     }
