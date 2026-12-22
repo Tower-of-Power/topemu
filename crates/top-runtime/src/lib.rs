@@ -581,7 +581,7 @@ impl Runtime {
     }
 
     /// Start a resolved PC Engine session with locked, shared physical save files.
-    /// Use the same directory for HuCard and CD launches on the same hardware.
+    /// Use the same directory for `HuCard` and CD launches on the same hardware.
     ///
     /// # Errors
     /// Reports session construction, invalid save images and host I/O errors.

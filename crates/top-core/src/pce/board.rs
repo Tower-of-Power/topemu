@@ -628,7 +628,7 @@ impl System<Pce> {
         Self::new_pce_with_accessories(profile, rom, PceAccessories::default(), instance)
     }
 
-    /// Build a HuCard console with optional backup and controller-port storage.
+    /// Build a `HuCard` console with optional backup and controller-port storage.
     ///
     /// # Errors
     /// Rejects incompatible ROMs and invalid state layouts.

@@ -83,7 +83,7 @@ impl PceSession {
         Self::boot_with_accessories(profile, rom, PceAccessories::default(), instance)
     }
 
-    /// Boot a HuCard with the supplied physical accessories.
+    /// Boot a `HuCard` with the supplied physical accessories.
     ///
     /// # Errors
     /// Rejects incompatible media or an invalid machine layout.

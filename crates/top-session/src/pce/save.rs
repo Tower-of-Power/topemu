@@ -107,14 +107,14 @@ impl PceSession {
         Ok(())
     }
 
-    /// Primary mirror for a frontend SAVE_RAM export. The private working
+    /// Primary mirror for a frontend `SAVE_RAM` export. The private working
     /// image is available separately through [Self::export_save].
     #[must_use]
     pub fn primary_save(&self, store: PceSaveStore) -> Option<&[u8]> {
         Some(&self.saves[store as usize].as_ref()?.image.confirmed)
     }
 
-    /// Import the host-managed SAVE_RAM mirror before retained guest execution.
+    /// Import the host-managed `SAVE_RAM` mirror before retained guest execution.
     /// For hosts that own durable storage. Detached sessions ignore updates.
     ///
     /// # Errors
