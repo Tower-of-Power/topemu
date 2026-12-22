@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# U-3329 — Edge of the ACK byte that the ACK delay refers to
+
+**Question** — Is the delay from COMMAND negation to ACK (588 us on the 810, 279 us on the 1050) measured to the start of the ACK byte or to its end?
+
+**Why it matters** — The two readings differ by one byte time, 949 to 983 cycles, which moves every later phase of the command.
+
+**What the references say** — References are numbered in the [SIO specification](../../crates/top-sio/src/lib.rs). Altirra 4.40 describes the figure as running to the end of the ACK byte (`diskprofile.cpp`, comment above `mCyclesToACKSent`) but starts transmitting the byte when the delay expires (`disk.cpp:816-820`, `siomanager.cpp:1079-1082`). Single-source.
+
+**How it could be settled** — Capture COMMAND and DATA IN on a real 810 and 1050.
+
+**Current implementation choice** — The ACK start bit begins when the delay expires, as the reference behaves.
