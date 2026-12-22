@@ -1245,6 +1245,35 @@ debug-fxga-capture-commands = Inicie a captura de eventos para registrar os coma
 debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
 debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
 
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Falhas do jogo
+debug-a5200-fault-start = Ativar detectores
+debug-a5200-fault-stop = Parar detectores
+debug-a5200-fault-clear = Limpar resultados
+debug-a5200-fault-cold = Ative ao ligar o console para ver leituras de RAM antes da primeira escrita.
+debug-a5200-fault-empty = Nenhum resultado ainda.
+debug-a5200-observation = Observação
+debug-a5200-fault = Possível falha do programa
+debug-a5200-copy-prompt = Copiar prompt
+debug-a5200-fault-list = O ANTIC chegou ao fim de uma página de 1 KiB da lista de exibição e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-screen = O ANTIC chegou ao fim de uma página de 4 KiB de dados da tela e leu o próximo byte no início da mesma página. Isso pode ser intencional.
+debug-a5200-fault-base = O valor escrito em PMBASE ou CHBASE ativa bits que o ANTIC ignora com esse alinhamento.
+debug-a5200-fault-dli = Uma interrupção da lista de exibição chegou enquanto a anterior ainda estava em andamento. Verifique se a rotina retorna antes da próxima interrupção.
+debug-a5200-fault-vbi = A rotina de intervalo vertical ainda estava em execução quando começou o intervalo seguinte. Verifique quanto trabalho ela faz antes de retornar.
+debug-a5200-fault-vector = A rotina de interrupção leu um byte do seu vetor na RAM antes que ele fosse escrito. Escreva os dois bytes antes de habilitar a interrupção.
+debug-a5200-fault-irq = A mesma fonte de interrupção do POKEY permaneceu pendente por três entradas. Verifique onde a rotina confirma essa interrupção.
+debug-a5200-fault-pot = O jogo leu um registrador POT durante a medição. Se precisar do valor final, espere o bit desse canal em ALLPOT passar para zero.
+debug-a5200-fault-ram = A CPU leu um byte da RAM antes que ele fosse escrito. Verifique onde o programa o inicializa.
+debug-a5200-fault-stack = Mais de 256 bytes da pilha ainda estavam em uso, e uma escrita sobrescreveu um deles. Procure operações de pilha sem par ou chamadas que não retornam.
+debug-a5200-fault-jam = O SALLY buscou uma instrução JAM e parou de executar. Verifique a instrução e como o programa chegou a ela.
+debug-a5200-fault-hotspot = Uma escrita atingiu um seletor de banco do cartucho por um endereço indexado a partir de fora da faixa do seletor ou por uma escrita auxiliar. Verifique o endereço e se a troca era intencional.
+debug-a5200-fault-facts = Endereço { $address } · Quadro { $frame } · Linha { $line } · Ciclo { $slot }
+debug-a5200-fault-value = Valor { $value }
+debug-a5200-fault-pc = Instrução da CPU { $pc }
+debug-a5200-prompt-observation = Ajude-me a verificar se esse comportamento do Atari 5200 é intencional e explique o que o console faz.
+debug-a5200-prompt-fault = Ajude-me a rastrear a causa desse resultado no Atari 5200 e sugira uma mudança se for necessário.
+
 # Atari 7800 guest observations
 debug-a7800-guest = Falhas do programa
 debug-a7800-guest-again = Relatar novamente

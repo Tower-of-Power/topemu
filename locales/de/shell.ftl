@@ -1245,6 +1245,35 @@ debug-fxga-capture-commands = Starte die Ereignisaufzeichnung, um abgeschlossene
 debug-fxga-state = Aurora-Puffer { $buffer } · IRQ-Ursachen { $causes }
 debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
 
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = Programmfehler
+debug-a5200-fault-start = Prüfungen starten
+debug-a5200-fault-stop = Prüfungen stoppen
+debug-a5200-fault-clear = Meldungen löschen
+debug-a5200-fault-cold = Starte beim Einschalten, um RAM-Lesezugriffe vor dem ersten Schreiben zu erfassen.
+debug-a5200-fault-empty = Noch keine Meldungen.
+debug-a5200-observation = Beobachtung
+debug-a5200-fault = Möglicher Programmfehler
+debug-a5200-copy-prompt = Prompt kopieren
+debug-a5200-fault-list = ANTIC erreichte das Ende einer 1-KiB-Seite der Anzeigeliste und las das nächste Byte am Anfang derselben Seite. Das kann beabsichtigt sein.
+debug-a5200-fault-screen = ANTIC erreichte das Ende einer 4-KiB-Seite der Bilddaten und las das nächste Byte am Anfang derselben Seite. Das kann beabsichtigt sein.
+debug-a5200-fault-base = Der in PMBASE oder CHBASE geschriebene Wert setzt Bits, die ANTIC bei dieser Ausrichtung ignoriert.
+debug-a5200-fault-dli = Ein Anzeigelisten-Interrupt trat ein, während der vorherige noch bearbeitet wurde. Prüfe, ob die Routine vor dem nächsten Interrupt zurückkehrt.
+debug-a5200-fault-vbi = Die Routine für die vertikale Austastlücke lief beim Beginn der nächsten Austastlücke noch. Prüfe, wie viel Arbeit sie vor der Rückkehr erledigt.
+debug-a5200-fault-vector = Die Interrupt-Routine las ein Byte ihres RAM-Vektors, bevor es geschrieben wurde. Schreibe beide Bytes, bevor du den Interrupt freigibst.
+debug-a5200-fault-irq = Dieselbe POKEY-Interruptquelle blieb beim dreimaligen Aufruf der Routine aktiv. Prüfe, wo die Routine diesen Interrupt quittiert.
+debug-a5200-fault-pot = Das Spiel las ein POT-Register während der Messung. Warte auf eine Null im zugehörigen ALLPOT-Bit, wenn du den endgültigen Wert brauchst.
+debug-a5200-fault-ram = Die CPU las ein RAM-Byte, bevor es geschrieben wurde. Prüfe, wo das Programm dieses Byte initialisiert.
+debug-a5200-fault-stack = Mehr als 256 Stapelbytes waren noch belegt. Ein Schreibzugriff auf den Stapel überschrieb ein belegtes Byte. Prüfe die Stapeloperationen und Aufrufe ohne Rückkehr.
+debug-a5200-fault-jam = SALLY holte einen JAM-Befehl und stellte die Ausführung ein. Prüfe den Befehl und wie er erreicht wurde.
+debug-a5200-fault-hotspot = Ein Schreibzugriff traf einen Bankwahlschalter des Moduls. Er kam durch eine indizierte Adresse von außerhalb des Schalterbereichs oder durch einen zusätzlichen Schreibzyklus zustande. Prüfe die Adresse und ob die Umschaltung beabsichtigt war.
+debug-a5200-fault-facts = Adresse { $address } · Bild { $frame } · Zeile { $line } · Takt { $slot }
+debug-a5200-fault-value = Wert { $value }
+debug-a5200-fault-pc = CPU-Befehl { $pc }
+debug-a5200-prompt-observation = Hilf mir zu prüfen, ob dieses Verhalten beim Atari 5200 beabsichtigt ist, und erkläre, was die Konsole dabei tut.
+debug-a5200-prompt-fault = Hilf mir, die Ursache für diese Meldung beim Atari 5200 zu finden, und schlage bei Bedarf eine Änderung vor.
+
 # Atari 7800 guest observations
 debug-a7800-guest = Gastfehler
 debug-a7800-guest-again = Erneut melden

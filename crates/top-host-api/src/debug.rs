@@ -2498,6 +2498,29 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether Atari 5200 guest detectors are supported and enabled.
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Unsupported on other families or refused by the current session.
+    fn set_a5200_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Unavailable while the detectors are off, or unsupported.
+    fn a5200_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::a5200_faults_view`].
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the Game Boy / Game Boy Color 456 × 154
     /// event viewer and per-line PPU mode timeline (`#828`), and whether
     /// capture is enabled.
