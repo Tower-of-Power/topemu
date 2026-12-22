@@ -131,9 +131,6 @@ fn open_intro_boots_valid_synthetic_header() {
     assert_eq!(sys.gba_cpu().execute_address, 0x0800_0000);
     assert_eq!(peek(&sys, 0x0400_0300, Size::Byte), 1);
     let word = peek(&sys, 0, Size::Long);
-    let GbaContent::Cartridge(_) = sys.gba_identity().content else {
-        unreachable!()
-    };
     assert_eq!(peek(&sys, 2, Size::Word), word >> 16);
     assert_eq!(peek(&sys, 0, Size::Long), word);
 }
@@ -187,11 +184,10 @@ fn intrwait(source: GbaFirmwareSource, stock: Option<&[u8]>, vblank: bool) {
         assert_eq!(sys.gba_cpu().architecture.r[8], 0);
         assert_eq!(peek(&sys, 0x0300_7ff8, Size::Word) & 1, 0);
     }
-    sys.run_to(cut(200_100), &mut ()).unwrap();
+    sys.run_to(cut(if vblank { 200_100 } else { 2000 }), &mut ())
+        .unwrap();
     assert_eq!(sys.gba_cpu().architecture.r[8], MARK_VALUE);
-    if vblank {
-        assert_eq!(peek(&sys, 0x0300_7ff8, Size::Word), 8);
-    }
+    assert_eq!(peek(&sys, 0x0300_7ff8, Size::Word), 8);
 }
 
 #[test]

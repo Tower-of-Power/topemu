@@ -1133,6 +1133,7 @@ impl Machine {
 
     fn apply_boot_preset(&mut self) {
         if self.firmware.post {
+            self.iwram.fill(0x7e00, 0x200, 0);
             self.devices.ppu.mmio(
                 MasterCycle(self.board.tick),
                 Mmio::Write {
@@ -1201,7 +1202,7 @@ impl Machine {
         }
         if edge != self.firmware.power.next(at) {
             let cart_irq = self.cart_edge(edge);
-            if self.firmware.power.stopped {
+            if self.firmware.power.waiting() {
                 let sources = self.board.irq.take_key_compare() | cart_irq | sio_irq;
                 self.firmware
                     .power
@@ -1217,7 +1218,11 @@ impl Machine {
         // new device requests. Expose the resulting pin only in phase four.
         let mut irq = self.board.irq;
         irq.step(at);
-        let mut raises = sio_irq | self.firmware.power.take_wake();
+        let wake = self.firmware.power.take_wake();
+        if wake != 0 {
+            self.cpu.wake_at(at);
+        }
+        let mut raises = sio_irq | wake;
         if self.devices.ppu.next_deadline() == Some(cycle) {
             let field = self.devices.ppu.next_field_edge() == cycle;
             let signals = self

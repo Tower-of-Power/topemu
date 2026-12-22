@@ -53,11 +53,19 @@ impl Power {
 
     pub(super) fn wake(&mut self, edge: u64, tick: u64, enabled: u16, sources: u16) {
         let qualified = enabled & sources & WAKE_MASK;
-        if !self.stopped || qualified == 0 {
+        if qualified == 0 {
             return;
         }
-        self.resume(edge, tick);
-        self.wake = qualified;
+        if self.stopped {
+            self.resume(edge, tick);
+        }
+        if self.restart_after.is_some() {
+            self.wake |= qualified;
+        }
+    }
+
+    pub(super) const fn waiting(self) -> bool {
+        self.stopped || self.restart_after.is_some()
     }
 
     pub(super) fn resume(&mut self, edge: u64, tick: u64) {
