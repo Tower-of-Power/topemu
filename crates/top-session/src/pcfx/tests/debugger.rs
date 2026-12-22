@@ -4,7 +4,8 @@ use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchSignedness, MemorySearchWidth, Probe, RegisterPoke, Rule, RuleAction, RuleOptions,
-    RuleSelector, RuleTrigger, SourceView, StepUnit, StopDetail, StopReason, WriterOrigin,
+    RuleSelector, RuleTrigger, SourceId, SourceView, StepUnit, StopDetail, StopReason,
+    WriterOrigin,
 };
 use top_probe::symbols::v810::V810Symbols;
 
