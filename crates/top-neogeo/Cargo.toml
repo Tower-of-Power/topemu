@@ -17,3 +17,7 @@ top-lspc = { path = "../top-lspc" }
 top-opnb = { path = "../top-opnb" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "family"
+deps = ["top-cart", "top-lspc", "top-opnb"]

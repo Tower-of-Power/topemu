@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Master System, Game Gear, SG-1000 and SC-3000 family hardware (ADR-0015).
 //!
+//! The board profiles and boot presets live in [`board`]. [`bios`] owns the
+//! firmware overlay, [`io`] owns port and peripheral state, and [`audio`]
+//! integrates the PSG, FM and optional Enhanced PSG.
+//!
 //! [`link`] owns the connected Game Gear EXT cable, crossed-pin wiring,
 //! 8N1 UART TX/RX framing, `/NMI` latches, and link option types (SMS system
 //! §5.3). `System<Sms>`, `System<GgPair>`, pair scheduling, two-machine state,
@@ -13,6 +17,14 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
+pub mod audio;
+pub mod bios;
+pub mod board;
+pub mod enhanced_psg;
+mod enhanced_psg_sine;
+pub mod io;
 pub mod link;
 
 /// NTSC Master System and Game Gear reference ticks per second (ADR-0015):
