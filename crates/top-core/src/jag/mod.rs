@@ -285,6 +285,7 @@ pub use top_tom::colour as present;
 mod tests;
 
 pub use top_tom::blitter::Unsupported as JagBlitterUnsupported;
+pub use top_tom::op::Unsupported as JagOpUnsupported;
 
 impl crate::System<Jag> {
     /// Live `B_CMD` status at the current cut.

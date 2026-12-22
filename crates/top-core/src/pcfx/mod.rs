@@ -22,9 +22,10 @@ pub mod soundbox;
 mod state;
 mod timer;
 mod vdc;
+mod video;
 
 pub use backup::PcfxSaveStore;
-pub use debug::{PcfxTrace, PcfxTraceItem};
+pub use debug::{PcfxTrace, PcfxTraceItem, PcfxVdc, PcfxVdcSpace};
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
 pub use input::PcfxPortDevice;

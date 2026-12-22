@@ -61,7 +61,7 @@ U-1724 through U-1735 were filed from the [KING specification](../../crates/top-
 
 U-1700 through U-1711 were filed from the [V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643).
 
-U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722..U-1723 stay free for board implementation questions.
+U-1712 through U-1720 were filed from the [PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21; U-1721 covers the disc boot record (#703); U-1722 covers the VDC port and DMA service phase (#682); U-1723 remains free for board implementation questions.
 
 U-1752 through U-1759 were filed from the [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21.
 
@@ -1000,6 +1000,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1719](U-1719-pcfx-reset-scope.md) | pcfx | reset | What does a reset clear? | low |
 | [U-1720](U-1720-pcfx-fx-scsi-expansion-boot.md) | pcfx | expansion boot | What is the FX-SCSI adapter ROM and how does the firmware use it? | low |
 | [U-1721](U-1721-pcfx-boot-record-selection.md) | pcfx | disc boot record | How does the console BIOS pick the boot track and which record values does it refuse? | medium |
+| [U-1722](U-1722-pcfx-vdc-port-quantum.md) | pcfx | VDC ports and DMA | Which dots admit a CPU or DMA memory beat, including across a dot-clock change? | medium — VRAM visibility and completion IRQ timing. |
 | [U-1724](U-1724-pcfx-register-readback.md) | pcfx | KING register readback | Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset? | medium — Firmware and probes can branch on readback before setting every control. |
 | [U-1725](U-1725-pcfx-irq-acknowledge.md) | pcfx | KING IRQ acknowledgement | Which low and high status strobes clear subcode and raster, and which flags are visible when DMA END and phase mismatch coincide? | medium — The shared IRQ can retrigger indefinitely or lose the next transfer event. |
 | [U-1726](U-1726-pcfx-kbus-timing.md) | pcfx | KING K-BUS timing | What is the exact request-to-grant, visibility and CPU WAIT timing for each KRAM client? | high — Read-after-write, mixed graphics and streaming transfers can encounter different memory contents within one raster. |
@@ -1398,8 +1399,8 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2817](U-2817-jag-op-preemption-and-jerry-grant-errata.md) | jaguar | Bus errata | Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata? | medium — revision-specific failures under mixed-priority traffic. |
 | [U-2818](U-2818-jag-timing-fit-across-boards.md) | jaguar | Timing comparison | How closely do the fitted 68000 and contention costs agree across PAL and additional NTSC boards? | medium — portable timing validation across retail revisions. |
 | [U-2819](U-2819-jag-asic-effect-cost.md) | jaguar | Bus timing | How long do internal Tom and Jerry register beats take after select? | medium — ASIC effect and CPU wait placement. |
-| U-2835 | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
-| U-2836 | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
+| [U-2835](U-2835-jag-op-bus-and-pass-deadline.md) | jaguar | OP timing | Where are bus grants, the pass deadline and GPU release sampled? | high — trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges. |
+| [U-2836](U-2836-jag-op-malformed-lists.md) | jaguar | OP malformed lists | How do invalid type/depth, null or cyclic links, and misaligned headers behave? | medium — observe the last fetched phrase, writes and IRQ on synthetic malformed lists. |
 | U-2837 | jaguar | OP scaling | Which FIRSTPIX and remainder phases apply at clipping, zero scale and scaled RGB24? | medium — compare striped source pixels, line-buffer results and header writeback. |
 | [U-2838](U-2838-jag-tom-line-buffer-edges.md) | jaguar | Tom line buffers | When do buffer aliases, 32-bit writes and BGEN clear take effect around HDB? | medium — write tagged words around each swap and capture fixed aliases and scanout. |
 | [U-2839](U-2839-jag-tom-raster-edges.md) | jaguar | Tom raster | What are the exact edge rules for VDE, VI, HDB2 and odd fields? | high — correlate field/halfline counters, IRQs, RGB and sync on NTSC and PAL. |
