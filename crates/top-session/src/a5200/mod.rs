@@ -354,6 +354,8 @@ impl A5200Session {
         peer: Option<A5200Identity>,
     ) -> Result<(), DebugError> {
         self.integrity_gate.check_entry(self.cut().edge)?;
+        // The resolver records disagreeing header hints for diagnostics.
+        // A verified, concrete payload hash supplies the mapper authority.
         if self.integrity_gate.forced
             || self.staging.firmware != FirmwareRole::Stock
             || self.staging.inspect.is_some()

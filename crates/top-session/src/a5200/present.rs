@@ -98,12 +98,8 @@ impl Picture {
         let mut hash = Xxh64::new(0);
         if self.info.is_some() {
             for word in self.pixels.chunks_exact(4) {
-                let [a, b, c, d] = [word[0], word[1], word[2], word[3]];
-                hash.put(if cfg!(target_endian = "big") {
-                    &[a, b, c, d]
-                } else {
-                    &[d, c, b, a]
-                });
+                let pixel = u32::from_ne_bytes([word[0], word[1], word[2], word[3]]);
+                hash.put(&pixel.to_be_bytes());
             }
         }
         crate::SurfaceDigest {

@@ -175,6 +175,8 @@ impl MovieTrackball {
         })
     }
 
+    /// Build a host report with fire released. Native movie replay takes
+    /// fire levels from the paired [`MovieInput`] record.
     #[must_use]
     pub const fn host_event(self) -> HostEvent {
         HostEvent {
