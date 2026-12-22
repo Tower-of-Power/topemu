@@ -1674,9 +1674,9 @@ fn atari_5200_baseline_registration() {
     use top_core::a5200;
 
     assert_eq!(a5200::MACHINE_TAG, *b"A520");
-    assert_eq!(a5200::BEHAVIOUR_EPOCH, 1);
+    assert_eq!(a5200::BEHAVIOUR_EPOCH, 2);
     assert_eq!(a5200::TIE_REVISION, 1);
-    assert_eq!(a5200::POSITIONAL_REVISION, 1);
+    assert_eq!(a5200::POSITIONAL_REVISION, 2);
     assert_eq!(a5200::DOMAIN, top_time::DomainId::Md);
     assert_eq!(a5200::TICKS_PER_SECOND, 161_079_525);
     assert_eq!(a5200::COLOUR_TICKS, 45);
@@ -1707,7 +1707,7 @@ fn atari_5200_core1_file_layout() {
     let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
     let chunks = file_chunks(&bytes[..len]);
     for (tag, version, layout) in [
-        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"A5BD", 2, 0x9045_e9bb_b576_99a9),
         (*b"6502", 1, 0x0d08_9419_8535_c90f),
         (*b"ANTC", 1, 0xf112_b374_a108_93fc),
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),

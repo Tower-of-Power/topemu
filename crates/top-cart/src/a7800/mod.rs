@@ -132,8 +132,8 @@
 //!
 //! - U-1832 — no standard legacy or v4 inline battery-backed RAM encoding found.
 //! - U-1834 — provenance and physical wiring for the raw monitor image.
-//! - U-1835 — weak-footer collision rate and
-//!   [catalogue coverage (#1617)](https://github.com/Tower-of-Power/topemu/issues/1617).
+//! - U-1835 — weak-footer collision rate, and the board evidence still missing
+//!   behind some catalogue rows.
 //!
 //! ## References
 //!
