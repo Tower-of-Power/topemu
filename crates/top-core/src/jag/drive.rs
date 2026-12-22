@@ -35,7 +35,7 @@
 
 use alloc::sync::Arc;
 use top_butch::Butch;
-use top_jerry::SerialInput;
+use top_jerry::{SerialInput, SerialRun};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::JagTimebase;
 
@@ -236,10 +236,37 @@ impl Drive {
     }
 
     pub fn deadline(&self) -> Option<u64> {
-        [self.state.ready_at, self.state.seek_at, self.state.next]
+        self.deadline_with_serial(self.serial_deadline())
+    }
+
+    pub const fn serial_deadline(&self) -> Option<u64> {
+        self.state.next
+    }
+
+    pub fn deadline_with_serial(&self, serial: Option<u64>) -> Option<u64> {
+        [self.state.ready_at, self.state.seek_at, serial]
             .into_iter()
             .flatten()
             .min()
+    }
+
+    /// The word body before the next strobe. The lead bit and trailing
+    /// rising edge at a strobe are handled by the ordinary SSI sampler.
+    pub fn serial_run(&self) -> Option<(u64, u64, SerialRun)> {
+        let next = self.state.next?;
+        let phase = self.state.phase;
+        let (first, end, side) = match phase {
+            2..=31 => (2, 32, 0),
+            34..=63 => (34, 64, 1),
+            _ => return None,
+        };
+        let run = SerialRun::new(
+            self.state.words[side],
+            side == 0,
+            phase - first,
+            end - phase,
+        )?;
+        Some((next, self.half_period(), run))
     }
 
     pub(super) fn media(&self) -> Option<&CdMedia> {
@@ -527,17 +554,23 @@ impl Drive {
         if self.state.frame == self.state.end && phase == 1 {
             self.stop();
         } else {
-            self.state.phase = (phase + 1) % HALF_EDGES;
-            self.state.next = Some(at.saturating_add(self.half_period()));
-            if self.state.phase == 0 {
-                self.state.pair += 1;
-                if self.state.pair == PAIRS {
-                    self.state.frame += 1;
-                    self.state.pair = 0;
-                }
-            }
+            self.advance_serial(at, 1);
         }
         Some(pins)
+    }
+
+    /// Advance within a word body from the given first half-edge.
+    pub fn advance_serial(&mut self, first: u64, edges: u8) {
+        self.state.phase = (self.state.phase + edges) % HALF_EDGES;
+        self.state.next =
+            Some(first.saturating_add(u64::from(edges).saturating_mul(self.half_period())));
+        if self.state.phase == 0 {
+            self.state.pair += 1;
+            if self.state.pair == PAIRS {
+                self.state.frame += 1;
+                self.state.pair = 0;
+            }
+        }
     }
 
     fn publish_pair(&mut self, chip: &mut Butch) {

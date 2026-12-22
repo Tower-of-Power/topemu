@@ -106,6 +106,55 @@ impl Device for CdUnit {
 }
 
 impl CdUnit {
+    pub fn play_deadline(&self, jerry: &top_jerry::Jerry) -> Option<u64> {
+        if self.play_drives_master(jerry) {
+            return self.deadline();
+        }
+        let serial = self
+            .drive
+            .serial_run()
+            .filter(|&(_, _, run)| {
+                !self.chip.irq_pending()
+                    && (!self.chip.route_serial() || jerry.can_advance_serial_run(run))
+            })
+            .map_or_else(
+                || self.drive.serial_deadline(),
+                |(at, period, run)| {
+                    Some(at.saturating_add(u64::from(run.edges()).saturating_mul(period)))
+                },
+            );
+        self.chip
+            .deadline()
+            .into_iter()
+            .chain(self.drive.deadline_with_serial(serial))
+            .chain(self.nvm.deadline())
+            .min()
+    }
+
+    /// A mixed clock configuration can sample the CD's live data pin
+    /// inside the word, so that case retains both edge schedules.
+    pub fn play_drives_master(&self, jerry: &top_jerry::Jerry) -> bool {
+        self.chip.route_serial() && self.drive.serial_deadline().is_some() && jerry.serial_master()
+    }
+
+    /// Leave any tied input for the ordinary sample phase.
+    pub fn advance_play_serial(&mut self, jerry: &mut top_jerry::Jerry, until: u64) {
+        if !self.play_drives_master(jerry)
+            && !self.chip.irq_pending()
+            && let Some((at, period, run)) = self.drive.serial_run()
+        {
+            let edges = until
+                .saturating_sub(at)
+                .div_ceil(period)
+                .min(u64::from(run.edges()));
+            if let Some(prefix) = run.prefix(edges.to_le_bytes()[0])
+                && (!self.chip.route_serial() || jerry.advance_serial_run(prefix))
+            {
+                self.drive.advance_serial(at, prefix.edges());
+            }
+        }
+    }
+
     pub fn sample_observed(&mut self, at: u64, signals: &mut Signals, debug: &mut impl Capture) {
         self.nvm.advance(at);
         let turn = self.drive.turn();

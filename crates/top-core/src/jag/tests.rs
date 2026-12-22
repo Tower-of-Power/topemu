@@ -55,6 +55,63 @@ fn system(seed: u64) -> System<Jag> {
 }
 
 #[test]
+fn play_turns_are_guest_anchored_across_cuts_and_file_restore() {
+    let make = || {
+        System::jag_power_on_with_options(
+            firmware(Profile::default()),
+            None,
+            alloc::sync::Arc::from([]),
+            0,
+            NonZeroU64::MIN,
+            super::JagOptions {
+                execution: super::ExecutionProfile::Play,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let mut exact = system(0);
+    let period = exact.jag_timebase().system_period().get();
+    run(&mut exact, &mut Play, 79 * period + 1);
+    let file = |sys: &System<Jag>| {
+        let mut tools = sys.jag_file_tools().unwrap();
+        let mut bytes = vec![0; tools.bound];
+        let len = sys.jag_save_file(&mut bytes, &mut tools).unwrap();
+        bytes.truncate(len);
+        bytes
+    };
+    let old = file(&exact);
+    let load = |sys: &mut System<Jag>, bytes: &[u8]| {
+        let mut tools = sys.jag_file_tools().unwrap();
+        sys.jag_load_file(bytes, &mut tools).unwrap();
+    };
+    let advance = |sys: &mut System<Jag>, clocks: u64| {
+        let mut slot = sys.slot();
+        let requested = Time::jag(clocks * period + 7);
+        let turn = sys.jag_turn_cut(requested).unwrap();
+        assert_eq!(turn.edge % (64 * period), 0);
+        assert!(turn.edge >= requested.edge && turn.edge - requested.edge < 64 * period);
+        assert!(matches!(sys.run_until(&mut Play, requested, &mut slot),
+            RunOutcome::Reached(cut) if cut == turn));
+    };
+
+    let mut direct = make();
+    load(&mut direct, &old);
+    advance(&mut direct, 2047);
+    assert_eq!(direct.jag_dram()[MAILBOX..MAILBOX + 2], RESULT);
+
+    let mut split = make();
+    load(&mut split, &old);
+    for clocks in [95, 155, 267, 1111] {
+        advance(&mut split, clocks);
+    }
+    let mut restored = make();
+    load(&mut restored, &file(&split));
+    advance(&mut restored, 2047);
+    assert_eq!(file(&restored), file(&direct));
+}
+
+#[test]
 fn explicit_stock_keeps_jaguar_state_and_execution_identity() {
     let mut implicit = system(7);
     let mut explicit = System::jag_power_on_with_options(
