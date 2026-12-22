@@ -849,6 +849,7 @@ mod cpu;
 mod decode;
 mod execute;
 mod float;
+mod leap;
 pub mod psw;
 mod state;
 mod string;
@@ -861,4 +862,5 @@ pub use decode::{
     BEHAVIOUR_REV, BRANCH_NAMES, Class, Flags, Form, Format, Implicit, Instruction, Op, Path,
     condition, decode, instruction_len,
 };
+pub use leap::{Leap, Memory};
 pub use state::{Continuation, Phase, Snapshot};

@@ -88,24 +88,30 @@ impl MdOptions {
                 .with(HackId::XbandOffline, false)
                 .with(HackId::SvpClockMultiplier, false)
                 .with(HackId::NativeMode4Timing, false)
+                .with(HackId::PbcMode4SlotPhase, false)
         } else {
             VideoHacks::PBC_DEFAULT
         }
     }
 
     pub(super) fn custom_hacks(self, pbc: bool) -> Option<VideoHacks> {
+        // HACK-0006 is retired and was on by default. Ignore its switch and
+        // encode it as on: Files with other custom toggles keep their fingerprint.
         if pbc {
-            let video = self.pbc_vdp_hacks();
-            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then_some(video);
+            let video = self.pbc_vdp_hacks().with(HackId::OddSatWrite, false);
+            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT)
+                .then(|| video.with(HackId::OddSatWrite, true));
         }
-        let video = self.vdp_hacks();
+        let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
         // Encode the new default-on bit as a deviation. Existing Files with
         // other custom toggles keep their v3 configuration fingerprint.
         (!self.strict_video && video != VideoHacks::DEFAULT).then(|| {
-            video.with(
-                HackId::NativeMode4Timing,
-                !video.used(HackId::NativeMode4Timing),
-            )
+            video
+                .with(
+                    HackId::NativeMode4Timing,
+                    !video.used(HackId::NativeMode4Timing),
+                )
+                .with(HackId::OddSatWrite, true)
         })
     }
 }
@@ -645,6 +651,10 @@ const _: () = {
 };
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per machine configuration; a box would only add an indirection"
+)]
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
@@ -1026,6 +1036,10 @@ impl MdMachine {
             .map_or(profile, |config| {
                 xxh64(profile, &[config.clock_multiplier as u8])
             });
+        // HACK-0010 boot model: replays from the older direct entry differ.
+        let profile = svp_config
+            .filter(|config| config.cartridge_boot)
+            .map_or(profile, |_| xxh64(profile, b"svp-documented-boot/1"));
         identity[8..].copy_from_slice(&xxh64(profile, irom).to_le_bytes());
         let mut file =
             file::Configuration::new(board, cart_board, options, image.bytes(), &tmss_rom, irom);
@@ -1889,7 +1903,9 @@ impl Stateful for MdMachine {
         } else {
             config.options.vdp_hacks()
         }
-        .with(HackId::SvpCartridgeBoot, cartridge_boot);
+        .with(HackId::SvpCartridgeBoot, cartridge_boot)
+        // Retired, but older saves can carry its fired bit.
+        .with(HackId::OddSatWrite, true);
         if s.timing.hacks & !hacks.legacy_bits() != 0 {
             return Err(StateError::InvalidScalar);
         }
@@ -2630,9 +2646,9 @@ impl System<Md> {
     /// savestate; a command-only P2 state may still be inspected without it.
     /// PCM playback deadlines (end/loop/fade) are device deadlines in
     /// emulated reference ticks, independent of the host mix grid; the
-    /// source is projected onto the mixer as expansion PCM under the
-    /// HACK-0020 gain/hold policy, with no native FM/PSG timing change
-    /// (`crates/top-cart/src/megasd.rs`, behaviour note 10).
+    /// source is projected onto the mixer as expansion PCM with no native
+    /// FM/PSG timing change (`crates/top-cart/src/megasd.rs`, behaviour
+    /// notes 8 and 10).
     ///
     /// # Errors
     /// Refuses a pack fingerprint mismatch, missing canonical identity, invalid
@@ -3106,6 +3122,42 @@ impl MdMachine {
             self.chips.cd_mix_mode == chips::CdMixMode::Combined
                 || self.chips.pwm_events.is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod custom_hack_tests {
+    use super::*;
+
+    /// The custom mask is part of the File fingerprint, so it keeps the value
+    /// it had while HACK-0006 was on by default.
+    #[test]
+    fn retired_sat_hypothesis_does_not_move_the_fingerprint() {
+        let custom = |hacks, pbc| {
+            MdOptions {
+                video_hacks: Some(hacks),
+                ..MdOptions::default()
+            }
+            .custom_hacks(pbc)
+        };
+        for on in [false, true] {
+            let md = MdOptions::DEFAULT_HACKS.with(HackId::OddSatWrite, on);
+            let pbc = VideoHacks::PBC_DEFAULT.with(HackId::OddSatWrite, on);
+            assert_eq!(custom(md, false), None);
+            assert_eq!(custom(pbc, true), None);
+            let old = VideoHacks::STRICT
+                .with(HackId::OddSatWrite, true)
+                .with(HackId::DebugForcing, true)
+                .with(HackId::DebugUnresolved, true);
+            assert_eq!(
+                custom(md.with(HackId::DisplayTransition, false), false),
+                Some(old)
+            );
+            assert_eq!(
+                custom(pbc.with(HackId::DisplayTransition, false), true),
+                Some(old.with(HackId::PbcMode4SlotPhase, true))
+            );
+        }
     }
 }
 

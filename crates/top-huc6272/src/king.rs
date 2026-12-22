@@ -309,10 +309,14 @@ impl King {
     }
 
     fn fetch_line(&mut self, observe: &mut Option<&mut impl FnMut(crate::BgFetch)>) {
+        if !self.visible_raster() || self.state.regs[0x15] == 0 {
+            return;
+        }
+        let layers = self.line_layers();
         for clock in
             (ACTIVE_START % CLOCKS_PER_DOT..CLOCKS_PER_LINE).step_by(usize::from(CLOCKS_PER_DOT))
         {
-            self.fetch_dot(clock, observe);
+            self.fetch_dot(clock, &layers, observe);
         }
     }
 
@@ -368,7 +372,8 @@ impl King {
                 let occupied = if (ACTIVE_END..ACTIVE_END + 5 * CLOCKS_PER_DOT).contains(&clock) {
                     0b11
                 } else {
-                    self.fetch_dot(clock, &mut None::<&mut fn(crate::BgFetch)>)
+                    let layers = self.line_layers();
+                    self.fetch_dot(clock, &layers, &mut None::<&mut fn(crate::BgFetch)>)
                 };
                 self.grant(occupied, &mut |event| observe(elapsed, event));
             }

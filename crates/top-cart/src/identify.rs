@@ -2099,6 +2099,7 @@ mod tests {
         assert_ne!(resolve("pce", &md, FamilyChoice::Auto), pce);
         let mut sms = image.clone();
         sms[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
+        sms[0x1fff] = 0x4c;
         assert_ne!(resolve("pce", &sms, FamilyChoice::Auto), pce);
         assert_eq!(
             resolve("pce", &md, FamilyChoice::Auto),

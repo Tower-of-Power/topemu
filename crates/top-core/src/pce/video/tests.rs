@@ -37,8 +37,7 @@ struct Pixels(Vec<(Span, PixelCode)>);
 
 impl FrameSink for Pixels {
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
-        assert_eq!(codes.len(), 1);
-        self.0.push((span, codes[0]));
+        self.0.extend(crate::pce::tests::dots(span, codes));
     }
 }
 
@@ -262,6 +261,8 @@ fn supergrafx_irq_stays_asserted_after_only_one_status_read() {
 #[test]
 fn supergrafx_window_write_changes_following_spans() {
     let mut sys = supergrafx(&[0x80, 0xfe]);
+    // Power-on reset runs at the first edge and clears the board.
+    sys.run_pce(&mut Play, Time::pce(1), &mut ());
     let devices = &mut sys.machine.sys.devices;
     for (offset, data) in [
         (0x403, 1),
@@ -280,13 +281,17 @@ fn supergrafx_window_write_changes_following_spans() {
     sys.run_pce(&mut Play, Time::pce(4 * Grid::DOT[0]), &mut pixels);
     let tag = SourceId::PceVce.pixel_tag();
     let codes: Vec<_> = pixels.0.iter().map(|(_, code)| code.0).collect();
-    assert_eq!(codes, [tag | 0x37, tag | 0x400, tag | 0x37, tag | 0x400]);
+    // The first edge already emitted dot 0. Dot 1 is outside the 1-dot window;
+    // the new width covers dot 2 and ends before dot 3.
+    assert_eq!(codes, [tag | 0x400, tag | 0x37, tag | 0x400]);
 }
 
 #[test]
 fn supergrafx_wram_and_video_restore_at_a_midline_cut() {
     let mut sys = supergrafx(&[0x80, 0xfe]);
     let mut restored = supergrafx(&[0x80, 0xfe]);
+    // Power-on reset runs at the first edge and clears the board.
+    sys.run_pce(&mut Play, Time::pce(1), &mut ());
     let devices = &mut sys.machine.sys.devices;
     for page in 0..4 {
         devices.write(0x1f_0000 + page * 0x2000, page.to_le_bytes()[0] + 1, 0);

@@ -485,18 +485,28 @@ fn emit(forms: &[Form<'_>], tables: &Tables, digests: &[u64], revision: u16) -> 
     for f in forms {
         writeln!(out, "    {} = {},", f.name, f.id).unwrap();
     }
-    out.push_str("}\nimpl Op {\n    /// Static metadata for this instruction form.\n    #[must_use]\n    #[rustfmt::skip]\n    pub const fn form(self) -> Form {\n        match self {\n");
-    for f in forms {
-        writeln!(out, "            Self::{} => Form {{ op: self, mnemonic: {:?}, format: Format::{}, clocks: {}, flags: Flags::{}, path: Path::{}, class: Class::{}, implicit: Implicit::{} }},",
+    out.push_str("}\nimpl Op {\n    /// Static metadata for this instruction form.\n    #[must_use]\n    pub const fn form(self) -> Form {\n        FORMS[self as usize]\n    }\n    /// Digest of the stable continuation path and its action revisions.\n    #[must_use]\n    pub const fn continuation_digest(self) -> u64 {\n        DIGESTS[self as usize]\n    }\n}\n");
+    // Indexed by form id. No `Op` names a gap, so any row can fill it.
+    let count = forms.iter().map(|f| usize::from(f.id)).max().unwrap_or(0) + 1;
+    let rows: Vec<_> = (0..count)
+        .map(|id| forms.iter().position(|f| usize::from(f.id) == id))
+        .collect();
+    writeln!(out, "#[rustfmt::skip]\nconst FORMS: &[Form; {count}] = &[").unwrap();
+    for row in &rows {
+        let f = &forms[row.unwrap_or(0)];
+        writeln!(out, "    Form {{ op: Op::{}, mnemonic: {:?}, format: Format::{}, clocks: {}, flags: Flags::{}, path: Path::{}, class: Class::{}, implicit: Implicit::{} }},",
             f.name, f.mnemonic, f.format, f.clocks, f.flags, f.path, f.class, f.implicit).unwrap();
     }
-    out.push_str("        }\n    }\n    /// Digest of the stable continuation path and its action revisions.\n    #[must_use]\n    pub const fn continuation_digest(self) -> u64 {\n        match self {\n");
-    for (f, digest) in forms.iter().zip(digests) {
-        let hex = format!("{digest:016x}");
+    writeln!(
+        out,
+        "];\n#[rustfmt::skip]\nconst DIGESTS: &[u64; {count}] = &["
+    )
+    .unwrap();
+    for row in &rows {
+        let hex = format!("{:016x}", row.map_or(0, |row| digests[row]));
         writeln!(
             out,
-            "            Self::{} => 0x{}_{}_{}_{},",
-            f.name,
+            "    0x{}_{}_{}_{},",
             &hex[..4],
             &hex[4..8],
             &hex[8..12],
@@ -504,7 +514,7 @@ fn emit(forms: &[Form<'_>], tables: &Tables, digests: &[u64], revision: u16) -> 
         )
         .unwrap();
     }
-    out.push_str("        }\n    }\n}\nconst PRIMARY: [Selector; 64] = [\n");
+    out.push_str("];\nconst PRIMARY: [Selector; 64] = [\n");
     for selector in tables.primary {
         match selector {
             Selector::Form(index) => {

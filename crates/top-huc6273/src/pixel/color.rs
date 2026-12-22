@@ -79,12 +79,12 @@ impl PixelEngine {
         (stored & !I) | (intensity << 6)
     }
 
+    /// `light` holds the vertex intensity and lit multiplier of a texel.
     pub(super) fn primitive_color(
         &self,
         color: u16,
-        light: u16,
+        light: Option<[u16; 2]>,
         index: bool,
-        textured: bool,
         stored: u16,
         depth: u16,
     ) -> u16 {
@@ -100,14 +100,19 @@ impl PixelEngine {
         }
         let mut intensity = (color & I) >> 6;
         let mut chroma = color & C;
-        if textured && flags & TEXTURE_LIGHT != 0 {
+        if let Some([vertex, response]) = light.filter(|_| flags & TEXTURE_LIGHT != 0) {
             intensity = if flags & REPLACE_TEXTURE_LIGHT != 0 {
-                light
+                vertex
+            } else if response != 0 {
+                let lit = (u32::from(intensity) * u32::from(response)) >> 15;
+                u16::try_from(lit.min(63)).unwrap_or_default()
             } else {
-                (intensity * light) / 63
+                (intensity * vertex) / 63
             };
         }
-        let dither = if flags & DISABLE_DITHER == 0 {
+        // Drawing leaves ones in the dither bits, so an unfogged primitive must
+        // not read them.
+        let dither = if flags & (FOG | DISABLE_DITHER) == FOG {
             i32::from(stored >> 13)
         } else {
             0

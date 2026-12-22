@@ -11,7 +11,7 @@ impact_note: "SECAM scheduling; rounding silently respeeds every timed effect"
 - Status — Decided by [ADR-0020](../adr/0020-atari-2600-family.md) on 2026-12-17
 - System — `a2600`
 - Impact — high
-- Source keys and contract — Atari 2600 I/O specification (`crates/top-core/src/a2600/io.rs`), M-A26 epic #317
+- Source keys and contract — Atari 2600 I/O specification (`crates/top-a2600/src/io.rs`), M-A26 epic #317
 
 ## Question
 

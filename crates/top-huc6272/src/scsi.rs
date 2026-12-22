@@ -194,6 +194,47 @@ pod_struct!(DriveState {
 });
 
 impl DriveState {
+    /// Bus free, tray closed, nothing queued.
+    fn idle() -> Self {
+        Self {
+            phase: ScsiPhase::BusFree as u8,
+            req: false,
+            host_ack: false,
+            db: 0,
+            rst: false,
+            awaiting_ack_low: false,
+            selected: false,
+            cdb: [0; 12],
+            cdb_pos: 0,
+            status: 0,
+            sense: [0; 3],
+            tray_open: false,
+            changed: false,
+            fifo_read: 0,
+            fifo_len: 0,
+            read_lba: 0,
+            read_left: 0,
+            read_timer: 0,
+            header_pending: false,
+            mode: modes::Mode::default(),
+            q_last: [0; 12],
+            q_by_adr: [[0; 12]; 16],
+            audio_state: 0,
+            audio_mode: 0,
+            audio_reverse: false,
+            audio_start: 0,
+            audio_next: 0,
+            audio_end: 0,
+            scan_end: 0,
+            sample_index: 0,
+            sample_acc: 0,
+            audio_data: false,
+            filter_in: [0; 2],
+            filter_out: [0; 2],
+            mute_pending: false,
+        }
+    }
+
     /// # Errors
     /// Rejects inconsistent phase, FIFO and mode state.
     pub fn validate(self) -> Result<(), StateError> {
@@ -257,10 +298,7 @@ impl CdDrive {
     #[must_use]
     pub fn power_on() -> Self {
         Self {
-            state: DriveState {
-                phase: ScsiPhase::BusFree as u8,
-                ..DriveState::default()
-            },
+            state: DriveState::idle(),
             buffer: MemBlock::new(BUFFER_ID, MemClass::Volatile, BUFFER),
         }
     }
@@ -337,10 +375,9 @@ impl CdDrive {
     /// Guest reset keeps the physical tray position and media-change latch.
     pub fn reset(&mut self) {
         self.state = DriveState {
-            phase: ScsiPhase::BusFree as u8,
             tray_open: self.state.tray_open,
             changed: self.state.changed,
-            ..DriveState::default()
+            ..DriveState::idle()
         };
         let _ = self.buffer.fill(0, BUFFER, 0);
     }
@@ -396,6 +433,46 @@ impl CdDrive {
         // Resume an idle bus phase, but leave an outstanding handshake alone.
         self.offer();
         Ok(output)
+    }
+
+    /// Clocks that would only count down the sector and sample timers.
+    ///
+    /// No bus offer can be due here. [`CdDrive::clock`] ends with one, and
+    /// every initiator change, including KING dropping its own ACK, settles the
+    /// bus on the same clock through [`ScsiBus::drive`], which ends with one too.
+    #[must_use]
+    pub fn quiet_clocks(&self) -> u32 {
+        let s = &self.state;
+        let read = if self.phase() == ScsiPhase::MessageOut {
+            u32::MAX
+        } else if s.header_pending {
+            0
+        } else if s.read_left == 0 {
+            u32::MAX
+        } else if s.read_timer > 1 {
+            s.read_timer - 1
+        } else if s.fifo_len as usize > FIFO - RAW {
+            u32::MAX
+        } else {
+            0
+        };
+        let audio = match self.sample_step() {
+            Some(step) => (SAMPLE_PERIOD - 1 - s.sample_acc) / step.max(1),
+            None if s.mute_pending => 0,
+            None => u32::MAX,
+        };
+        read.min(audio)
+    }
+
+    /// Pass `clocks` clocks, at most [`CdDrive::quiet_clocks`].
+    pub fn coast(&mut self, clocks: u32) {
+        let reading = self.phase() != ScsiPhase::MessageOut && self.state.read_left != 0;
+        if reading && self.state.read_timer > 1 {
+            self.state.read_timer -= clocks;
+        }
+        if let Some(step) = self.sample_step() {
+            self.state.sample_acc += clocks * step;
+        }
     }
 
     const fn phase(&self) -> ScsiPhase {

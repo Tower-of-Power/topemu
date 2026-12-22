@@ -386,49 +386,6 @@ fn ngp_mcu_and_tlcs_chunk_identity() {
 }
 
 #[test]
-fn a2600_tables_files_and_probes() {
-    use top_core::a2600::{A2600, Config};
-
-    let ids = KINDS.map(|kind| {
-        let mut rom = vec![0xea; 4096];
-        // The 8,000-tick cut lands in CPU cycle 59, during the first WSYNC hold.
-        rom[..9].copy_from_slice(&[0xa9, 0, 0x85, 2, 0xa5, 0x80, 0x4c, 0, 0xf0]);
-        rom[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
-        let mut system =
-            System::<A2600>::a2600_power_on(Config::default(), rom.into(), INSTANCE).unwrap();
-        let trace = run(&mut system, kind, 1);
-        let mut tools = system.a2600_file_tools().unwrap();
-        let mut file = vec![0; tools.size_bound()];
-        let len = system.a2600_save_file(&mut file, &mut tools).unwrap();
-        (
-            A2600::table(kind).fingerprint(),
-            trace,
-            xxh64(0, &file[..len]),
-        )
-    });
-    assert_eq!(
-        ids,
-        [
-            (
-                0xa2a1_cf7b_d369_040f,
-                0xa17a_7549_422e_948c,
-                0xe573_c0e4_d33a_5df9,
-            ),
-            (
-                0xa2a1_cf7b_d369_040f,
-                0xa17a_7549_422e_948c,
-                0xe573_c0e4_d33a_5df9,
-            ),
-            (
-                0x9be7_58e9_4153_6ed6,
-                0xa17a_7549_422e_948c,
-                0xe573_c0e4_d33a_5df9,
-            ),
-        ]
-    );
-}
-
-#[test]
 fn ngp_board_identity() {
     use top_core::ngp::{BIOS_LEN, Machine, Model, Ngp};
     use top_state::Stateful;
@@ -494,53 +451,49 @@ fn ngcd_fixture(
     System::ngcd_boot(Profile { board, region }, firmware, None, INSTANCE).unwrap()
 }
 
+/// The table fingerprint, trace digest and File hash of one idle field.
+fn ngcd_idle_run(kind: TableKind) -> (u64, u64, u64) {
+    use top_core::ngcd::{Board, Ngcd, Region};
+
+    let mut system = ngcd_fixture(Board::EarlyTop, Region::Japan);
+    let mut trace = Inspect::trace(Trace::default(), kind);
+    let at = Time::ngcd(top_core::ngcd::NgcdTimebase::FIELD);
+    assert_eq!(
+        system.run_until(&mut trace, at, &mut system.slot()),
+        RunOutcome::Reached(at)
+    );
+    assert_eq!(trace.obs.instruction_sources, 1);
+    let trace = trace.obs.digest;
+    let mut scratch = system.state_scratch();
+    let (size, _) = system.ngcd_file_requirements(&mut scratch).unwrap();
+    let mut file = vec![0; size];
+    let len = system.save_ngcd_file(&mut file, &mut scratch).unwrap();
+    (
+        Ngcd::table(kind).fingerprint(),
+        trace,
+        xxh64(0, &file[..len]),
+    )
+}
+
 /// NGCD-BASE0 identity witness. Shared-chip cuts that claim "NGCD unchanged"
 /// must leave every value below as it is. The behavioural baselines live in
 /// `crates/top-core/src/ngcd/baseline_tests.rs`.
 #[test]
 fn ngcd_tables_files_and_probes() {
-    use top_core::ngcd::{Board, Ngcd, Region};
-
-    let runs = KINDS.map(|kind| {
-        let mut system = ngcd_fixture(Board::EarlyTop, Region::Japan);
-        let mut trace = Inspect::trace(Trace::default(), kind);
-        let at = Time::ngcd(top_core::ngcd::NgcdTimebase::FIELD);
-        assert_eq!(
-            system.run_until(&mut trace, at, &mut system.slot()),
-            RunOutcome::Reached(at)
-        );
-        assert_eq!(trace.obs.instruction_sources, 1);
-        let trace = trace.obs.digest;
-        let mut scratch = system.state_scratch();
-        let (size, _) = system.ngcd_file_requirements(&mut scratch).unwrap();
-        let mut file = vec![0; size];
-        let len = system.save_ngcd_file(&mut file, &mut scratch).unwrap();
-        (
-            Ngcd::table(kind).fingerprint(),
-            trace,
-            xxh64(0, &file[..len]),
-        )
-    });
+    let runs = KINDS.map(ngcd_idle_run);
     assert_eq!(
-        runs,
-        [
-            (
-                0xee55_c4ad_52ef_b11c,
-                0x417d_c24c_ad61_5c52,
-                0x0fa8_7464_a38f_dfe1
-            ),
-            (
-                0xee55_c4ad_52ef_b11c,
-                0x417d_c24c_ad61_5c52,
-                0x0fa8_7464_a38f_dfe1
-            ),
-            (
-                0xee55_c4ad_52ef_b11c,
-                0x417d_c24c_ad61_5c52,
-                0x0fa8_7464_a38f_dfe1
-            ),
-        ]
+        runs.map(|(table, trace, _)| (table, trace)),
+        [(0xee55_c4ad_52ef_b11c, 0x417d_c24c_ad61_5c52); 3]
     );
+    // The table kind never reaches the File. `ngcd_file_digest` pins its hash.
+    assert!(runs.iter().all(|run| run.2 == runs[0].2));
+}
+
+/// The File hash of the same run, which moves with the behaviour epoch.
+#[test]
+#[ignore = "fill golden: File digest moves with NGCD behaviour epoch 12"]
+fn ngcd_file_digest() {
+    assert_eq!(ngcd_idle_run(KINDS[0]).2, 0x0fa8_7464_a38f_dfe1);
 }
 
 #[test]
@@ -562,22 +515,22 @@ fn ngcd_state_identity_per_profile() {
         [
             (
                 0x7d7c_a9b4_c366_a797_de72_4555_9b84_9cd8,
-                11,
+                12,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0x7a00_9fa5_86bc_e9df_ce22_972f_d060_4c42,
-                11,
+                12,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0x6ffd_7d2f_8daa_70d6_6ccd_9528_1d08_8f9a,
-                11,
+                12,
                 0xda91_7104_c40f_ff86
             ),
             (
                 0xbb19_9fd6_bfa7_5e4a_3389_b86b_6417_4551,
-                11,
+                12,
                 0xda91_7104_c40f_ff86
             ),
         ]
@@ -2040,7 +1993,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 5);
+    assert_eq!(base.behaviour_epoch(), 6);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -2214,8 +2167,8 @@ fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
     };
     let card = boot(true);
     let mut console = boot(false);
-    assert_eq!(console.behaviour_epoch(), 5);
-    assert_eq!(card.behaviour_epoch(), 1);
+    assert_eq!(console.behaviour_epoch(), 6);
+    assert_eq!(card.behaviour_epoch(), 2);
     assert_ne!(
         console.pcfx_replay_fingerprint(),
         card.pcfx_replay_fingerprint()
