@@ -488,6 +488,13 @@ fn a_source_line_binds_to_code_and_stops_there() {
     let mut session = named();
     let id = rule(&mut session, source_line(12));
     assert_eq!(rule(&mut session, source_line(14)), id);
+    assert_eq!(
+        session.set_rule(Rule {
+            source: SourceId(PCFX_V810.0 + 1),
+            selector: source_line(12),
+        }),
+        Err(DebugError::InvalidTarget)
+    );
     let rules = session.rules();
     let [(_, installed)] = rules.as_slice() else {
         panic!("one rule")

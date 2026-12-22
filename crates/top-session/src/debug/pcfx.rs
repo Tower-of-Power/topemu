@@ -197,19 +197,16 @@ impl InstalledRule {
         })
     }
 
-    /// A `file:line` breakpoint the session has already bound to `pcs`.
-    pub(crate) fn lines(rule: Rule, pcs: Vec<u32>) -> Result<Self, DebugError> {
-        if rule.source != PCFX_V810 {
-            return Err(DebugError::InvalidTarget);
-        }
-        Ok(Self {
+    /// A `file:line` V810 breakpoint the session has already bound to `pcs`.
+    pub(crate) fn lines(rule: Rule, pcs: Vec<u32>) -> Self {
+        Self {
             rule,
             trigger: Trigger::Lines(pcs),
             condition: None,
             action: RuleAction::Stop,
             every: 1,
             once: false,
-        })
+        }
     }
 
     pub(crate) const fn once(&self) -> bool {

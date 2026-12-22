@@ -202,6 +202,7 @@ impl PcfxSession {
     fn install(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
         let installed = if matches!(rule.selector, RuleSelector::SourceLine { .. }) {
+            cpu(rule.source)?;
             let mut rule = rule;
             let pcs = self.bind_source_line(&mut rule)?;
             let debug = self.debug_mut();
@@ -212,7 +213,7 @@ impl PcfxSession {
                     Err(DebugError::InvalidTarget)
                 };
             }
-            InstalledRule::lines(rule, pcs)?
+            InstalledRule::lines(rule, pcs)
         } else {
             InstalledRule::compile(rule)?
         };
