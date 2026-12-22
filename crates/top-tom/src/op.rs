@@ -591,7 +591,7 @@ impl ObjectProcessor {
                     self.skip(kind, None);
                 } else if self.vc < y || phrase & HEIGHT_MASK == 0 {
                     self.next(self.link(phrase));
-                } else if self.cursor & 15 != 0 {
+                } else if self.cursor.trailing_zeros() < 4 {
                     self.skip(kind, None);
                 } else {
                     self.phase = Phase::Attributes;
@@ -631,13 +631,13 @@ impl ObjectProcessor {
 
     #[must_use]
     pub fn valid(&self) -> bool {
-        let bitmap = self.cursor & 15 == 0
-            && self.header & 7 == 0
+        let bitmap = self.cursor.trailing_zeros() >= 4
+            && self.header.trailing_zeros() >= 3
             && self.header & HEIGHT_MASK != 0
             && self.vc >= ((self.header >> 3) & 0x7ff) as u16;
         self.olp <= ADDRESS_MASK
             && self.cursor <= ADDRESS_MASK
-            && self.cursor & 7 == 0
+            && self.cursor.trailing_zeros() >= 3
             && self.vc <= 0x7ff
             && self.remaining <= OBJECT_LIMIT
             && (self.phase != Phase::Header || self.remaining != 0)
