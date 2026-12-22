@@ -22,7 +22,6 @@ use top_host_api::{
 
 use crate::{
     Capture, FrameDigests, IntegrityClaim, NativeSession, SessionSystem, Surface,
-    state::positional_error,
     system::{SAMPLE_RATE, stopped},
 };
 use present::Picture;

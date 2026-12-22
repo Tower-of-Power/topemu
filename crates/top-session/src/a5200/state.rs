@@ -7,7 +7,7 @@ use top_core::{
     a5200::{A5200Field, Machine},
     av,
 };
-use top_host_api::{StateContext, StateError, Time};
+use top_host_api::{StateContext, StateError};
 
 use super::A5200Session;
 use crate::{
