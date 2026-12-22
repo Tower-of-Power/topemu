@@ -94,6 +94,7 @@ library-soundtrack-source-cd = CD 音声
 library-soundtrack-missing = ゲームファイルが見つかりません。
 # Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
 library-soundtrack-looking = 音声トラックを探しています…
+# Context: Soundtrack tab, for a disc without audio tracks. Room: one line.
 library-soundtrack-no-cd-audio = このディスクにはCDオーディオトラックがありません。
 # Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
 library-soundtrack-position = 再生位置
