@@ -943,7 +943,7 @@ impl<O: Observer> Exec for FastInspect<'_, O> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ResumeSet {
     events: Vec<ResumeKey>,
 }

@@ -491,7 +491,12 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         (System::Atari5200, Kind::Rom) => decode_a5200_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::Atari5200 | System::NeoGeo | System::NeoGeoPocket | System::Lynx | System::Tdo,
+            System::Atari2600
+            | System::Atari5200
+            | System::NeoGeo
+            | System::NeoGeoPocket
+            | System::Lynx
+            | System::Tdo,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -695,11 +700,14 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                 ..
             },
         ) if address < 4 << 19 => Ok(()),
-        (System::Atari5200, Patch::RomByte { address, compare: None, .. })
-            if address >> 16 < 16 && (0x4000..=0xbfff).contains(&(address & 0xffff)) =>
-        {
-            Ok(())
-        }
+        (
+            System::Atari5200,
+            Patch::RomByte {
+                address,
+                compare: None,
+                ..
+            },
+        ) if address >> 16 < 16 && (0x4000..=0xbfff).contains(&(address & 0xffff)) => Ok(()),
         (System::Atari2600, Patch::RamWord { .. }) => {
             Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }

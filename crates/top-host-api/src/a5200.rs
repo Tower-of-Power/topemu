@@ -141,12 +141,30 @@ impl MovieTrackball {
         let [t0, t1, t2, t3, t4, t5, t6, t7] = self.tick.to_le_bytes();
         let [x0, x1] = self.delta[0].to_le_bytes();
         let [y0, y1] = self.delta[1].to_le_bytes();
-        [t0, t1, t2, t3, t4, t5, t6, t7, 2, self.port, x0, x1, y0, y1, 0]
+        [
+            t0, t1, t2, t3, t4, t5, t6, t7, 2, self.port, x0, x1, y0, y1, 0,
+        ]
     }
 
     #[must_use]
     pub const fn decode(bytes: [u8; 15]) -> Option<Self> {
-        let [t0, t1, t2, t3, t4, t5, t6, t7, tag, port, x0, x1, y0, y1, flags] = bytes;
+        let [
+            t0,
+            t1,
+            t2,
+            t3,
+            t4,
+            t5,
+            t6,
+            t7,
+            tag,
+            port,
+            x0,
+            x1,
+            y0,
+            y1,
+            flags,
+        ] = bytes;
         if tag != 2 || port > 3 || flags != 0 {
             return None;
         }
@@ -163,7 +181,10 @@ impl MovieTrackball {
             at: Some(Time::md(self.tick)),
             kind: HostEventKind::Trackball {
                 port: self.port as u32,
-                input: crate::TrackballInput { delta: self.delta, buttons: 0 },
+                input: crate::TrackballInput {
+                    delta: self.delta,
+                    buttons: 0,
+                },
             },
         }
     }
