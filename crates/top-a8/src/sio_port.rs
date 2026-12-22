@@ -18,45 +18,51 @@ use core::fmt;
 
 use top_sio::bus::{DataDrive, HostLines, data_in};
 
-use crate::drive::Drive;
+use crate::{drive::Drive, recorder::Recorder};
 
-/// A unit on the bus. The program recorder (#1827) and the printer (#1836)
-/// add their variants here.
+/// A physical unit on the SIO connector.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SioUnit {
     Drive(Drive),
+    Recorder(Recorder),
 }
 
 impl SioUnit {
-    /// The device id a command frame names, which also orders the units.
+    /// The command address for a drive, or zero as a topology key for
+    /// the passive recorder. This key also orders the units.
     #[must_use]
     pub const fn address(&self) -> u8 {
         match self {
             Self::Drive(drive) => 0x30 + drive.unit(),
+            Self::Recorder(_) => 0,
         }
     }
 
     fn deadline(&self) -> Option<u64> {
         match self {
             Self::Drive(drive) => drive.deadline(),
+            Self::Recorder(recorder) => recorder.deadline(),
         }
     }
 
     fn output(&self) -> DataDrive {
         match self {
             Self::Drive(drive) => drive.output(),
+            Self::Recorder(recorder) => recorder.output(),
         }
     }
 
     fn transmit(&mut self, now: u64) {
         match self {
             Self::Drive(drive) => drive.transmit(now),
+            Self::Recorder(recorder) => recorder.transmit(now),
         }
     }
 
     fn receive(&mut self, now: u64, lines: HostLines) {
         match self {
             Self::Drive(drive) => drive.receive(now, lines),
+            Self::Recorder(recorder) => recorder.receive(now, lines),
         }
     }
 }
@@ -96,7 +102,7 @@ impl SioPort {
             SioUnit::Drive(drive) if !(1..=4).contains(&drive.unit()) => {
                 return Err(AttachError::UnsupportedDevice(address));
             }
-            SioUnit::Drive(_) => {}
+            SioUnit::Drive(_) | SioUnit::Recorder(_) => {}
         }
         match self.units.binary_search_by_key(&address, SioUnit::address) {
             Ok(_) => Err(AttachError::DuplicateDeviceAddress(address)),
@@ -117,6 +123,16 @@ impl SioPort {
     pub fn drive_mut(&mut self, number: u8) -> Option<&mut Drive> {
         self.units.iter_mut().find_map(|unit| match unit {
             SioUnit::Drive(drive) => (drive.unit() == number).then_some(drive),
+            SioUnit::Recorder(_) => None,
+        })
+    }
+
+    /// The passive program recorder, if attached.
+    #[must_use]
+    pub fn recorder_mut(&mut self) -> Option<&mut Recorder> {
+        self.units.iter_mut().find_map(|unit| match unit {
+            SioUnit::Recorder(recorder) => Some(recorder),
+            SioUnit::Drive(_) => None,
         })
     }
 

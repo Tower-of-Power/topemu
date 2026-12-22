@@ -148,6 +148,7 @@
 //! | `BadChunkId` | CAS id byte outside `0x20..=0x7F` |
 //! | `BadBaudRate` | CAS `baud` of 0 |
 //! | `BadChunkLength` | CAS `fsk `/`pwml` odd, `pwms` not 2, `pwmc` not a multiple of 3 |
+//! | `UnsupportedPwm` | CAS `pwms`, `pwmc`, `pwml` or `pwmd` before #1836 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
 //! | `NotAtariExecutable` | XEX that is a `SpartaDOS` X relocatable or an MS-DOS/Windows program |
 //! | `NoSegments` | XEX without one loadable segment (ours) |
@@ -376,9 +377,9 @@
 //!     §C.1 p. 486.
 //! 11. Atari800 `src/binload.c:57-220`.
 
-// The ATX parser (#1826), the CAS tape (#1827) and the XEX virtual disk
-// (#1828) are added as submodules here. Until then their kinds are detected
-// and reported as [`MediaError::Pending`].
+pub mod cas;
+
+pub use cas::TapeImage;
 
 use alloc::{vec, vec::Vec};
 use core::fmt;
@@ -421,6 +422,8 @@ pub enum MediaError {
     BadBaudRate,
     BadChunkLength,
     BadPwmParameter,
+    /// A CAS turbo block that requires PWM support (#1836).
+    UnsupportedPwm([u8; 4]),
     NotAtariExecutable,
     NoSegments,
     /// A supported kind whose parser is not implemented yet.
