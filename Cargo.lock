@@ -3761,6 +3761,9 @@ dependencies = [
 [[package]]
 name = "top-pia"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-platform-sdl"
