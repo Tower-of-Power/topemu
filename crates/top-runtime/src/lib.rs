@@ -693,6 +693,30 @@ impl Runtime {
         )
     }
 
+    /// Start a Game Boy Advance with separate backup and cartridge clock
+    /// files. The factory receives both before the session is published.
+    ///
+    /// # Errors
+    /// Reports save I/O, audio configuration or session construction errors.
+    pub fn spawn_gba(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        rtc_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<launch::gba::GbaDesktop>
+        + Send
+        + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let auxiliary = rtc_path.map(|path| (path, driver::AuxiliarySave::GbaRtc));
+        Self::spawn_with_auxiliary(
+            clock,
+            save_path.map(driver::SavePath::Regular),
+            auxiliary,
+            options,
+            create,
+        )
+    }
+
     /// Start a Lynx with independent per-profile EEPROM and NVRAM files.
     /// The factory imports both files before the runtime publishes the session.
     ///

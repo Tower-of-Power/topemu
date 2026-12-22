@@ -35,7 +35,9 @@ use crate::{
 pub(crate) mod a2600;
 pub(crate) mod a5200;
 pub(crate) mod a7800;
+pub(crate) mod a7800_symbols;
 pub(crate) mod gb;
+pub(crate) mod gba;
 pub(crate) mod jag;
 pub(crate) mod libretro;
 pub(crate) mod lynx;
@@ -344,6 +346,7 @@ enum Launch {
     A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
     Gb(Box<gb::GbStart>),
+    Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
     Jag(Box<top_runtime::launch::jag::JagLaunch>),
     Ngp(Box<ngp::NgpStart>),
@@ -1616,6 +1619,9 @@ fn stage_bytes_with_key(
     if resolution.family.is_game_boy() {
         return gb::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::GameBoyAdvance {
+        return gba::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family == Family::Snes {
         return snes::stage(config, folders, source, key, bytes, resolution);
     }
@@ -2255,6 +2261,7 @@ impl Staged {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
             }
+            Launch::Gba(gba) => info.firmware.push(gba.diagnostic_firmware()),
             Launch::Lynx(lynx) => {
                 info.region = Some(lynx.model_label().into());
                 info.firmware.push(lynx.diagnostic_firmware());
@@ -2536,9 +2543,11 @@ impl Staged {
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
+            // The GBA memory map is not wired to RA yet.
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
+            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
@@ -2690,6 +2699,7 @@ impl Staged {
             | Launch::A2600(_)
             | Launch::A7800(_)
             | Launch::Gb(_)
+            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::A5200(_)
@@ -2722,6 +2732,7 @@ impl Staged {
             | Launch::A2600(_)
             | Launch::A7800(_)
             | Launch::Gb(_)
+            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::A5200(_)
@@ -2817,6 +2828,17 @@ impl Staged {
             }
             return gb
                 .spawn(clock, options, save_path, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
+        }
+        if let Launch::Gba(gba) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "A Game Boy Advance cartridge cannot start with a companion disc.",
+                )));
+            }
+            return gba
+                .spawn(clock, options, bytes)
                 .map(GameRuntime::new)
                 .map_err(|error| self.refusal(&error));
         }

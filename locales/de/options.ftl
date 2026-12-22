@@ -1122,3 +1122,82 @@ option-a5200-aspect = Seitenverhältnis
 option-a5200-aspect-television = Fernseher
 # Context: Aspect choice. Room: ~24 characters.
 option-a5200-aspect-square = Quadratische Pixel
+
+## Game Boy Advance settings.
+
+# Context: Game Boy Advance General tab, which BIOS to run. Room: ~24 characters.
+option-gba-bios = BIOS
+    .help = Automatisch nutzt Ihren BIOS-Dump, wenn unter Einstellungen → BIOS einer vorhanden ist, sonst das eingebaute offene BIOS.
+# Context: Game Boy Advance BIOS choice. Room: ~24 characters.
+option-gba-bios-auto = Automatisch
+# Context: Game Boy Advance BIOS choice: the dump of the original BIOS. Room: ~24 characters.
+option-gba-bios-stock = Original-BIOS
+# Context: Game Boy Advance BIOS choice: the built-in replacement. Room: ~24 characters.
+option-gba-bios-open = Offenes BIOS
+# Context: Game Boy Advance General tab, how a game starts. Room: ~24 characters.
+option-gba-boot = Startablauf
+    .help = Intro spielt vor dem Spiel den BIOS-Start ab. Direkt startet beim Modul.
+# Context: Game Boy Advance boot path choice: play the startup animation. Room: ~24 characters.
+option-gba-boot-intro = Intro
+# Context: Game Boy Advance boot path choice: skip to the cartridge. Room: ~24 characters.
+option-gba-boot-direct = Direkt
+# Context: Game Boy Advance General tab, the kind of save memory on the cartridge. Room: ~24 characters.
+option-gba-save-type = Speichertyp
+    .help = Nur ändern, wenn ein Spiel seinen Spielstand nicht behält. Das Spiel muss dafür neu starten.
+# Context: Game Boy Advance save type choice: use the detected type. Room: ~28 characters.
+option-gba-save-type-auto = Automatisch (erkannt)
+# Context: Game Boy Advance save type choice: no save memory. Room: ~28 characters.
+option-gba-save-type-none = Kein Speicher
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-sram = SRAM 32 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash64 = Flash 64 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash128 = Flash 128 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom512 = EEPROM 512 B
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom8k = EEPROM 8 KiB
+# Context: Game Boy Advance General tab, whether the cartridge has a real-time clock chip. Room: ~24 characters.
+option-gba-clock = Modul-Uhr
+    .help = Für ein Spiel mit Echtzeituhr einschalten, das Automatisch nicht erkennt.
+# Context: Game Boy Advance cartridge clock choice. Room: ~24 characters.
+option-gba-clock-auto = Automatisch
+# Context: Game Boy Advance cartridge clock choice: the cartridge has a clock. Room: ~24 characters.
+option-gba-clock-on = Vorhanden
+# Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
+option-gba-clock-off = Nicht vorhanden
+# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
+option-gba-rtc = Startzeit der Uhr
+    .help = Systemzeit führt die gespeicherte Uhr um die vergangene Zeit weiter. Fest startet jedes Mal am selben Datum und speichert nichts.
+# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
+option-gba-rtc-host = Systemzeit
+# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
+option-gba-rtc-fixed = Fest (2000-01-01)
+# Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
+option-gba-screen = Bildschirmmodell
+    .help = Das Display, das das Bild nachbildet. Vorerst zeigt jedes Modell ungefilterte Farben: gemessene Displayprofile gibt es noch nicht.
+# Context: Game Boy Advance screen model choice: the original handheld. Room: ~32 characters.
+option-gba-screen-agb = Game Boy Advance (AGB)
+# Context: Game Boy Advance screen model choice: GBA SP with front light. Room: ~32 characters.
+option-gba-screen-ags001 = GBA SP (AGS-001)
+# Context: Game Boy Advance screen model choice: GBA SP with backlight. Room: ~32 characters.
+option-gba-screen-ags101 = GBA SP (AGS-101)
+# Context: Game Boy Advance screen model choice: Game Boy Micro. Room: ~32 characters.
+option-gba-screen-oxy = Game Boy Micro (OXY)
+# Context: Game Boy Advance screen model choice: the GameCube adapter. Room: ~32 characters.
+option-gba-screen-gbp = Game Boy Player
+# Context: Game Boy Advance Video tab, LCD frame blending. Room: ~24 characters.
+option-gba-blend = Bildüberblendung
+    .help = Mischt jedes Bild mit dem vorigen, wie das träge LCD. Spiele, die absichtlich flackern, brauchen das.
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-off = Aus
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-quarter = 25%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-half = 50%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-three-quarters = 75%
+# Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-gba = LCD-Darstellung
+    .help = Eine Vorgabe über dem Spielbild, nie über Menüs. Benötigt OpenGL; sonst wird das Bild direkt gezeichnet. Bildschirmmodell und Bildüberblendung sind eigene Optionen auf dieser Seite.

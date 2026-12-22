@@ -249,7 +249,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Lynx), false) => System::Lynx,
         (Some(Family::PcEngine), false) => System::PcEngine,
         (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (None | Some(Family::GameBoyAdvance), false) => System::Unidentified,
+        (Some(Family::GameBoyAdvance), false) => System::Gba,
+        (None, false) => System::Unidentified,
     }
 }
 

@@ -985,3 +985,8 @@ settings-cartridge-help-a5200 = 「自動」はファイルについて分かっ
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
 settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = Game Boy Advance BIOS

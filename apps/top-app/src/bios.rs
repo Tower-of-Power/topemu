@@ -678,6 +678,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
             .any(|slot| key == slot.key()),
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Gba => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
@@ -740,6 +741,10 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
+        ),
+        Slot::GbaBios => (
+            "Game Boy Advance BIOS",
+            "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",
         ),
         Slot::SnesIpl => (
             "SNES stock S-SMP IPL ROM",
@@ -882,6 +887,8 @@ fn page_with_sms_rows(
             if inspected.is_none() {
                 if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
+                } else if slot == Slot::GbaBios && dump.is_none() {
+                    row.status = "Built-in open BIOS (default) · Stock BIOS absent".into();
                 } else if slot == Slot::SnesIpl && dump.is_none() {
                     row.status = "Built-in open IPL (default) · Stock IPL absent".into();
                 } else if slot == Slot::SgbBios && dump.is_none() {

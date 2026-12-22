@@ -11,7 +11,9 @@ use top_core::{
     },
     av::{self, FrameSink, PixelCode},
 };
-use top_host_api::{FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail};
+use top_host_api::{
+    A7800AudioMix, FieldInfo, FrameRef, Line, PixelFormat, Ratio, SourceId, StopDetail,
+};
 use top_time::A7800Timebase;
 
 use crate::FrameDigests;
@@ -106,6 +108,7 @@ pub(super) struct Capture {
     pub(super) pcm: Vec<[i16; 2]>,
     pub(super) incomplete: bool,
     sealed: Option<Sealed>,
+    listening: Listening,
 }
 
 impl Capture {
@@ -120,6 +123,7 @@ impl Capture {
             pcm: Vec::with_capacity(MAX_PCM),
             incomplete: false,
             sealed: None,
+            listening: Listening::default(),
         }
     }
 
@@ -129,6 +133,7 @@ impl Capture {
         self.projected.clear();
         self.first = 0;
         self.pcm.clear();
+        self.listening.pcm.clear();
         self.incomplete = false;
     }
 
@@ -146,10 +151,11 @@ impl Capture {
         system: &mut System<A7800>,
         cut: Time,
         pixels: bool,
+        guest: bool,
         observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
     ) -> Result<Time, RunError> {
         self.with_output(pixels, |output| {
-            system.a7800_run_observed(cut, Some(output), observe)
+            system.a7800_run_observed_with_guest(cut, Some(output), guest, observe)
         })
     }
 
@@ -175,11 +181,51 @@ impl Capture {
             writer,
             first: &mut self.first,
             pcm: &mut self.pcm,
+            listening: &mut self.listening,
             pixels,
         };
         let result = run(&mut output);
         self.prefix = Some(output.writer.prefix());
         result
+    }
+
+    pub(super) const fn audio_mix(&self) -> Option<A7800AudioMix> {
+        self.listening.mix
+    }
+
+    pub(super) fn configure_listening(&mut self, mix: Option<A7800AudioMix>, mask: Option<u16>) {
+        self.listening.mix = mix;
+        if self.listening.mask == mask {
+            return;
+        }
+        self.listening.mask = mask;
+        self.reset_listening_cut();
+        if mask.is_some() {
+            self.listening.pcm.extend_from_slice(&self.pcm);
+        } else {
+            self.listening.pcm = Vec::new();
+        }
+    }
+
+    pub(super) fn restore_prefix(&mut self, checkpoint: &Self) {
+        let mix = self.listening.mix;
+        let mask = self.listening.mask;
+        self.clone_from(checkpoint);
+        self.listening = Listening::default();
+        self.configure_listening(mix, mask);
+    }
+
+    pub(super) fn reset_listening_cut(&mut self) {
+        self.listening.interval = ListeningInterval::default();
+        self.listening.pcm.clear();
+    }
+
+    pub(super) fn listening_frames(&self) -> &[[i16; 2]] {
+        if self.listening.mask.is_some() {
+            &self.listening.pcm
+        } else {
+            &self.pcm
+        }
     }
 
     pub(super) const fn sealed(&self) -> bool {
@@ -248,24 +294,49 @@ impl Capture {
     }
 }
 
+/// Output-side integration and its retained PCM. Neither enters a board slot.
+#[derive(Clone, Default)]
+struct Listening {
+    mix: Option<A7800AudioMix>,
+    mask: Option<u16>,
+    interval: ListeningInterval,
+    pcm: Vec<[i16; 2]>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct ListeningInterval {
+    ticks: u64,
+    area: i64,
+    sample: Option<[i16; 2]>,
+}
+
 struct Output<'a> {
     writer: av::FieldWriter<'a>,
     first: &'a mut u64,
     pcm: &'a mut Vec<[i16; 2]>,
+    listening: &'a mut Listening,
     pixels: bool,
 }
 
 impl Retain for Output<'_> {
-    type Mark = (av::FieldPrefix, u64, usize);
+    type Mark = (av::FieldPrefix, u64, usize, ListeningInterval, usize);
 
     fn mark(&self) -> Self::Mark {
-        (self.writer.prefix(), *self.first, self.pcm.len())
+        (
+            self.writer.prefix(),
+            *self.first,
+            self.pcm.len(),
+            self.listening.interval,
+            self.listening.pcm.len(),
+        )
     }
 
-    fn resume(&mut self, (prefix, first, len): Self::Mark) {
+    fn resume(&mut self, (prefix, first, len, interval, listening_len): Self::Mark) {
         self.writer.resume(prefix);
         *self.first = first;
         self.pcm.truncate(len);
+        self.listening.interval = interval;
+        self.listening.pcm.truncate(listening_len);
     }
 }
 
@@ -285,6 +356,35 @@ impl FrameSink for Output<'_> {
         }
         debug_assert_eq!(batch.first, *self.first + self.pcm.len() as u64);
         self.pcm.extend_from_slice(batch.frames);
+        if self.listening.mask.is_some() {
+            let sample = self.listening.interval.sample.take();
+            self.listening.pcm.extend(
+                batch
+                    .frames
+                    .iter()
+                    .map(|&canonical| sample.unwrap_or(canonical)),
+            );
+        }
+    }
+
+    fn a7800_listening_mask(&self) -> Option<u16> {
+        self.listening.mask
+    }
+
+    fn a7800_listening_interval(&mut self, ticks: u64, level: i32) {
+        self.listening.interval.ticks += ticks;
+        self.listening.interval.area +=
+            i64::from(level) * i64::try_from(ticks).expect("PCM interval width");
+    }
+
+    fn a7800_listening_sample(&mut self, ticks: u64) {
+        let interval = core::mem::take(&mut self.listening.interval);
+        if ticks != 0 && interval.ticks == ticks {
+            let width = i64::try_from(ticks).expect("PCM interval width");
+            let sample = i16::try_from((interval.area / (2 * width)).clamp(-32_768, 32_767))
+                .expect("clamped PCM sample");
+            self.listening.interval.sample = Some([sample; 2]);
+        }
     }
 }
 
@@ -354,7 +454,7 @@ impl Picture {
 
 // Use the repository's regional Atari presentation palettes as endpoints
 // and interpolate the 7800's 16 luminance steps within each hue.
-fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
+pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
     let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;

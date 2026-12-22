@@ -289,3 +289,14 @@ error-a5200-cart-wrong-choice = このゲームに選んだカートリッジの
 error-a5200-cart-size = このファイルは { $bytes } バイトで、Atari 5200 のカートリッジの大きさではありません。
 # Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
 error-a5200-cart-ambiguous = このファイルは 2 種類のカートリッジに当てはまります。ゲームの設定でカートリッジの種類を選んでください。
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } が見つかりませんでした。設定 → BIOS で 16 KiB のダンプを選ぶか、BIOS を自動またはオープン BIOS にしてください。
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $found } バイトですが、{ $expected } バイトが必要です。設定 → BIOS で正しいイメージを選択してください。
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }

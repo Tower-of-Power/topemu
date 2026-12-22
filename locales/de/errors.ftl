@@ -289,3 +289,14 @@ error-a5200-cart-wrong-choice = Der für dieses Spiel gewählte Modultyp passt n
 error-a5200-cart-size = Diese Datei ist { $bytes } Byte groß. Das ist keine Größe eines Atari 5200-Moduls.
 # Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
 error-a5200-cart-ambiguous = Diese Datei passt zu zwei Modultypen. Wähle den Modultyp in den Einstellungen des Spiels.
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } wurde nicht gefunden. Wählen Sie Ihren 16-KiB-Dump unter Einstellungen → BIOS oder stellen Sie BIOS auf Automatisch oder Offenes BIOS.
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = Die für { $slot } gewählte Datei hat { $found } Bytes, aber { $expected } Bytes sind erforderlich. Wählen Sie das passende Abbild unter Einstellungen → BIOS.
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = Die für { $slot } gewählte Datei stimmt mit keinem bekannten SHA-1-Digest überein. Wählen Sie ein verifiziertes Abbild unter Einstellungen → BIOS.
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } konnte { $slot } nicht lesen. Prüfen Sie die Datei unter Einstellungen → BIOS. { $detail }

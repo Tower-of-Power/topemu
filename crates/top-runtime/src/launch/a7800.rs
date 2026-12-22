@@ -14,7 +14,9 @@ use top_core::{
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
     A7800Session,
-    a7800::{Presentation, battery_filename, eeprom_filename, hsc_filename},
+    a7800::{
+        Presentation, battery_filename, debug::symbols::A7800Symbols, eeprom_filename, hsc_filename,
+    },
 };
 
 pub use top_core::a7800::PowerOnError;
@@ -702,6 +704,19 @@ impl Prepared {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
+        self.spawn_with_symbols(clock, options, A7800Symbols::default())
+    }
+
+    /// Spawn with symbol and source sidecars supplied by the host.
+    ///
+    /// # Errors
+    /// Reports save I/O, core startup and session launch errors.
+    pub fn spawn_with_symbols(
+        self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        symbols: A7800Symbols,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
         Runtime::spawn_with_auxiliaries(
             clock,
             self.save_path.clone().map(SavePath::A7800Battery),
@@ -715,15 +730,20 @@ impl Prepared {
             ],
             options,
             move |initial, [scores, eeprom]| {
-                boot(&self, initial, scores, eeprom).map_err(|error| match error {
-                    PreflightError::Save { error, .. } => error,
-                    PreflightError::Content(text) => {
-                        io::Error::new(io::ErrorKind::InvalidData, text)
-                    }
-                    PreflightError::Launch(error) => {
-                        io::Error::new(io::ErrorKind::InvalidData, error)
-                    }
-                })
+                let mut session =
+                    boot(&self, initial, scores, eeprom).map_err(|error| match error {
+                        PreflightError::Save { error, .. } => error,
+                        PreflightError::Content(text) => {
+                            io::Error::new(io::ErrorKind::InvalidData, text)
+                        }
+                        PreflightError::Launch(error) => {
+                            io::Error::new(io::ErrorKind::InvalidData, error)
+                        }
+                    })?;
+                if !symbols.is_empty() {
+                    session.set_symbols(symbols);
+                }
+                Ok(session)
             },
         )
     }
