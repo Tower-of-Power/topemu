@@ -20,9 +20,8 @@ const DECAY_UNIT: u32 = 2 * 114 * 90;
 /// Native RS select for any mirror in the PIA page.
 #[must_use]
 pub const fn register(address: u16) -> u8 {
-    let a0 = address & 1;
-    let a1 = address & 2;
-    ((a0 << 1) | (a1 >> 1)) as u8
+    let [low, _] = address.to_le_bytes();
+    ((low & 1) << 1) | ((low & 2) >> 1)
 }
 
 /// Pins that have dedicated pull-ups at the memory mapper.
