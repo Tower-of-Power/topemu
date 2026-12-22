@@ -51,6 +51,7 @@ pub struct Tick {
 
 pub struct Cpu {
     st: State,
+    irq_cleared: u8,
 }
 
 impl Cpu {
@@ -101,6 +102,7 @@ impl Cpu {
                 gateway: None,
                 seq: 0,
             },
+            irq_cleared: 0,
         }
     }
 
@@ -111,7 +113,10 @@ impl Cpu {
     /// Rejects invalid register, SRAM, queue and arithmetic continuation fields.
     pub fn from_state(st: &State) -> Result<Self, top_state::StateError> {
         st.validate()?;
-        Ok(Self { st: *st })
+        Ok(Self {
+            st: *st,
+            irq_cleared: 0,
+        })
     }
 
     #[must_use]
@@ -188,6 +193,13 @@ impl Cpu {
     /// Consume the CPUINT command for routing through Tom or Jerry.
     pub fn take_cpu_irq(&mut self) -> bool {
         core::mem::take(&mut self.st.cpu_irq)
+    }
+
+    /// Consume the FLAGS W1C strobes observed since the last board settle.
+    /// A scheduler that stages IRQ inputs until after the effects phase
+    /// uses these bits to give a tied clear precedence.
+    pub fn take_irq_clears(&mut self) -> u8 {
+        core::mem::take(&mut self.irq_cleared)
     }
 
     const fn selected_bank(&self) -> u8 {

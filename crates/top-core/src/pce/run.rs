@@ -18,6 +18,7 @@ use super::{
     Pce, PceHostInput,
     board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, VIDEO_DMA},
     cpu_bus::{self, CpuBus, Effect},
+    expansion::Expansion,
     state::PceScalars,
 };
 use crate::{
@@ -60,6 +61,7 @@ impl Machine {
                 .port()
                 .and_then(super::input::port::PortState::next_host),
         );
+        next.include(self.devices.expansion.next_tray().map(|e| e.at));
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
@@ -94,7 +96,7 @@ impl Machine {
 
     fn service<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut dyn FrameSink) {
         let master_due = self.board.next_master == at;
-        self.admit_inputs(run, at);
+        let tray_changed = self.admit_inputs(run, at);
         let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
         if reset {
             if let Some(pins) = self.devices.reset(at) {
@@ -113,6 +115,8 @@ impl Machine {
             }
             if reset {
                 self.devices.sound.reset(at);
+            } else if tray_changed {
+                self.devices.sound.set_cdda(at, [0; 2]);
             }
         }
         self.service_video(run, at, sink);
@@ -129,17 +133,30 @@ impl Machine {
         }
     }
 
-    /// Admit every input due at `at` from the board and port queues, in
-    /// acceptance order.
-    fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
+    /// Admit every input due at `at` from the board, port and tray queues, in
+    /// acceptance order. Returns whether the tray moved.
+    fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) -> bool {
+        let mut tray_changed = false;
         loop {
-            let board = self.board.due(at);
+            let board = self.board.next_host_ordinal(at);
             let port = self.devices.input.port().and_then(|port| port.due(at));
             let from_port = match (board, port) {
-                (None, None) => break,
                 (Some(board), Some(port)) => port < board,
-                (board, _) => board.is_none(),
+                (board, port) => board.is_none() && port.is_some(),
             };
+            let host_ordinal = if from_port { port } else { board };
+            if let Expansion::Cd(cd) = &mut self.devices.expansion
+                && cd.next_tray().is_some_and(|e| {
+                    e.at == at && host_ordinal.is_none_or(|ordinal| e.ordinal < ordinal)
+                })
+            {
+                tray_changed |= cd.apply_tray();
+                run.exec.hooks().work(Stage::PceExpansion, 1);
+                continue;
+            }
+            if host_ordinal.is_none() {
+                break;
+            }
             let admitted = {
                 let hooks = run.exec.hooks();
                 let _guard = hooks.scope(Stage::PceInput);
@@ -174,6 +191,7 @@ impl Machine {
             let Some(admitted) = admitted else { break };
             fact(run, at, CPU, admitted);
         }
+        tray_changed
     }
 
     fn service_video<X: Exec>(
@@ -206,8 +224,8 @@ impl Machine {
         if wire_due || dma_due {
             let hooks = run.exec.hooks();
             let _guard = hooks.scope(Stage::PceExpansion);
-            if wire_due {
-                self.devices.expansion.service(at);
+            if wire_due && let Some(sample) = self.devices.expansion.service(at) {
+                self.devices.sound.set_cdda(at, sample);
             }
             if dma_due {
                 self.devices.expansion.service_dma(CD_DMA, at);

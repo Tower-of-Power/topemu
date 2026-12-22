@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari Jaguar **Jerry**: DSP host window, timers, interrupt controller,
 //! synchronous (I²S) and asynchronous serial ports, joystick and GPIO
-//! decodes, and the wave ROM. This crate holds the specification only.
+//! decodes, and the wave ROM aperture. The board attaches the DSP and the
+//! immutable ROM.
 //!
 //! # Used in
 //!
@@ -99,6 +100,7 @@
 //!    6-clock setting (JERRY bug 2) \[1] p.141 (official). Whether a wrong
 //!    setting returns bad data in the model is the bus spec's decision; the
 //!    reference always returns valid data (single-source (Virtual Jaguar)).
+//!    This cut ignores host byte writes to DSP control and RAM (U-2859).
 //! 3. `D_CTRL` carries the host handshake: bit 0 starts the DSP; writing bit
 //!    1 makes the DSP raise Jerry source 1 (`DSP`); writing bit 2 raises DSP
 //!    interrupt 0 (`CPU`). Bits 1 and 2 are strobes and read back as 0
@@ -197,7 +199,9 @@
 //!     pp.90-91). `LTXD`/`RTXD` are holding registers copied to the shifter
 //!     once per half frame: `RTXD` after the rising strobe edge, `LTXD`
 //!     after the falling edge; `LRXD`/`RRXD` update on the rising and
-//!     falling edge respectively (official \[1] p.92). A second write before
+//!     falling edge respectively (official \[1] p.92). The shifter publishes
+//!     the completed receive word after sampling its trailing bit on the
+//!     following rising bit clock (phase choice, U-2851). A second write before
 //!     the copy replaces the first; with no write the last value is sent
 //!     again (single-source (Virtual Jaguar) \[5] `src/jerry/dac.c:251`).
 //!     A 16-bit write to either half of the long word reaches the register
@@ -234,7 +238,9 @@
 //!
 //! 23. Jerry emits, for each serial frame, the pair held for that frame with
 //!     the frame's exact start time, mapped to speakers by note 17, as signed
-//!     16-bit values. It does this in master and slave mode. The pair is held
+//!     16-bit values. This frame-start projection takes both holding registers
+//!     at the rising strobe. The pin shifter still copies each half separately.
+//!     It does this in master and slave mode. The pair is held
 //!     until the next frame; with no frame clock the last pair holds. Silence
 //!     is the value at power-on. `top-audio` projects this piecewise-constant
 //!     signal onto the 48,000 Hz grid anchored at power-on: each output frame
@@ -340,6 +346,8 @@
 //! - U-2855: origin of `NTRI`, `NOISE` and the chirp outlier; ROM revisions.
 //! - U-2856: timer zero values, restart and readback phase.
 //! - U-2857: UART transmit-interrupt condition and the start-bit bug phase.
+//! - U-2858: Idle UART launch timing and baud stores during transmission.
+//! - U-2859: DSP host byte writes to the halfword latch and SRAM.
 //!
 //! # References
 //!
@@ -367,3 +375,12 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+mod peripheral;
+mod serial;
+
+pub use peripheral::{ChipSelect, DspIrqs, Jerry, Sample, chip_select};
+pub use serial::{SerialInput, SerialOutput};
+
+#[cfg(test)]
+mod tests;

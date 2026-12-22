@@ -4,8 +4,7 @@
 //! The region strap is its own input. Dump bit order is settled by the image
 //! loader and never reaches the profile.
 
-use super::mapper;
-use super::PceController;
+use super::{PceController, mapper};
 
 /// Base parts admitted to the synthetic profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,8 +36,8 @@ pub enum PceRevision {
 /// (`top_cart::pce::Prepared::mapper`).
 pub use top_cart::pce::Mapper as PceMapper;
 
-/// A synthetic HuCard fixture with a single VDC/VCE, a controller topology and
-/// no expansion or firmware. Input bytes are already normalized to CPU order.
+/// Base settings for a board with one VDC/VCE and a controller topology. A CD
+/// composition supplies its expansion and normalized firmware separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
     pub base: PceBase,

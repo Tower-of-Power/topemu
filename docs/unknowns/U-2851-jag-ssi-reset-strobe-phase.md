@@ -23,4 +23,6 @@ A console ROM that reads `SSTAT` around the serial interrupt with `RISING` and `
 
 ## Current implementation choice
 
-`SCLK` 8, `SMODE` 0, strobe high in the first half of a frame.
+`SCLK` resets to 8, `SMODE` to 0, and the strobe is high in the first half
+of a frame. The receive latch publishes on the rising bit clock that
+samples the trailing bit across each word-select transition.

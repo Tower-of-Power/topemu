@@ -724,6 +724,10 @@ fn sonar_mode_ping_falling_rule_stream_hold_last_and_peek() {
 }
 
 #[test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The synthetic program and its checks share one ordered sonar timeline"
+)]
 fn sonar_profile_queue_tie_break_snapshot_immutability_empty_clear_and_reset() {
     // Program enables sonar mode, pings, reads 2 bytes, waits ~10,000 ticks, reads 2 more
     // bytes of the SAME ping (testing mid-ping snapshot immutability), pings again to pick up

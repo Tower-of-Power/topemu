@@ -3,6 +3,7 @@
 //! devices are canonical even under the reset overlay or ROMHI=0.
 
 use top_bus::{CycleKind, CycleStatus, Received};
+use top_jerry::{ChipSelect, chip_select};
 use top_jrisc::{Cpu, Variant};
 use top_state::{MemBlock, MemClass, MemId, Pod};
 use top_time::JagStandard;
@@ -88,8 +89,8 @@ impl Board {
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::default(),
             op: ObjectProcessor,
-            blitter: Blitter,
-            jerry: Jerry,
+            blitter: Blitter::default(),
+            jerry: Jerry::new(),
             ports: Ports::default(),
             region: firmware.profile.region,
             int1: None,
@@ -99,7 +100,7 @@ impl Board {
         }
     }
 
-    pub fn reset(&mut self, next_system: u64) {
+    pub fn reset(&mut self, at: u64, next_system: u64) {
         self.state = BoardState {
             next_system,
             ..BoardState::default()
@@ -112,7 +113,7 @@ impl Board {
         self.cart.reset();
         self.op.reset();
         self.blitter.reset();
-        self.jerry.reset();
+        self.jerry.reset(at);
         if let Some(cd) = &mut self.cd {
             cd.reset();
         }
@@ -254,7 +255,7 @@ impl Board {
                 .unwrap_or_else(|| undriven(beat.len)),
             Target::Asic => {
                 beat.addr = 0xe0_0000 | beat.addr & 0x1f_ffff;
-                self.asic(beat, write, at, arbiter)
+                self.asic(beat, owner, write, at, arbiter)
                     .unwrap_or_else(|| undriven(beat.len))
             }
             Target::Hole => return (undriven(beat.len), CycleStatus::OpenBus),
@@ -266,7 +267,14 @@ impl Board {
         (data, CycleStatus::Ok)
     }
 
-    fn asic(&mut self, beat: Beat, write: bool, at: u64, arbiter: &mut Arbiter) -> Option<u64> {
+    fn asic(
+        &mut self,
+        beat: Beat,
+        owner: u8,
+        write: bool,
+        at: u64,
+        arbiter: &mut Arbiter,
+    ) -> Option<u64> {
         match beat.addr {
             0xf0_0000..=0xf0_0003 => {
                 let first = beat.addr < 0xf0_0002;
@@ -308,17 +316,23 @@ impl Board {
             0xf0_0010..=0xf0_0017 | 0xf0_0020..=0xf0_0023 | 0xf0_0026..=0xf0_0027 => {
                 self.op.mmio(beat, write, at)
             }
-            0xf0_2200..=0xf0_229f => self.blitter.mmio(beat, write, at),
+            0xf0_2200..=0xf0_229f => self.blitter.access(beat, write, self.state.unlocked),
             0xf0_0004..=0xf0_0059 | 0xf0_0400..=0xf0_1d9f | 0xf0_8800..=0xf0_9d9f => {
                 self.tom.mmio(beat, write, at)
             }
-            0xf1_4000..=0xf1_4003 => {
-                self.ports
-                    .access(beat, write, self.region, self.cart.data_out())
-            }
-            0xf1_4800..=0xf1_6fff => self.cart.mmio(beat, write, at),
             0xf1_d000..=0xf1_dfff if !write => Some(read_image(Some(&self.wave), beat, 0xf1_d000)),
-            0xf1_0000..=0xf1_ffff => self.jerry.mmio(beat, write, at),
+            0xf1_0000..=0xf1_ffff => {
+                let [_, _, hi, lo] = beat.addr.to_be_bytes();
+                match chip_select(u16::from_be_bytes([hi, lo])) {
+                    Some(ChipSelect::Joystick | ChipSelect::Buttons) => {
+                        self.ports
+                            .access(beat, write, self.region, self.cart.data_out())
+                    }
+                    Some(ChipSelect::Gpio(0..=2)) => self.cart.mmio(beat, write, at),
+                    Some(ChipSelect::Gpio(_)) => None,
+                    None => self.jerry.mmio(beat, owner, write, at, arbiter.period),
+                }
+            }
             _ => None,
         }
     }
