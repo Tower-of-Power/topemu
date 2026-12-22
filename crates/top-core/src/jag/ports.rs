@@ -127,6 +127,8 @@
 //!     and remainder empty, unarmed). The row latch is console state and does not change. The set of
 //!     connected devices and each device's dynamic state are part of the savestate, so loading a state
 //!     restores them. A load is not an insertion edge.
+//!     Because the arm flag of note 8 is shared, any edge disarms it, so an encoder on the other port
+//!     waits for the next write too.
 //! 13. **Out of scope.** The bank-switching analogue, driving and 6D controllers, the light gun and the
 //!     early-board paddle ADC are not part of this slice. Their ports of call are C2 C3 = 0 1
 //!     (bank switching) and Tom's light-pen latch \[2\].
@@ -277,10 +279,6 @@ impl Controller {
 
     const fn is_rotary(self) -> bool {
         matches!(self, Self::Rotary | Self::RotaryId)
-    }
-
-    const fn has_encoder(self) -> bool {
-        self.is_mouse() || self.is_rotary()
     }
 }
 
@@ -503,16 +501,14 @@ impl Ports {
         let index = usize::from(port);
         if self.jacks[index].controller() != controller {
             self.jacks[index] = Port::new(controller);
-            if !self.jacks[1 - index].controller().has_encoder() {
-                self.armed = false;
-            }
+            self.armed = false;
         }
         true
     }
 
     /// Plug or unplug the pad of one tap socket. False without a tap.
     pub fn attach_socket(&mut self, port: u8, socket: u8, connected: bool) -> bool {
-        let Some(port) = self.port_mut(port) else {
+        let Some(port) = self.jacks.as_mut_slice().get_mut(usize::from(port)) else {
             return false;
         };
         if port.controller() != Controller::TeamTap || socket >= 4 {
@@ -522,6 +518,7 @@ impl Ports {
             port.sockets ^= 1 << socket;
             port.rows[usize::from(socket)] = [0; 4];
             port.pro[usize::from(socket)] = 0;
+            self.armed = false;
         }
         true
     }
@@ -1030,6 +1027,14 @@ mod tests {
         ports.set_pad(0, 0, held);
         assert_eq!(ports.pad(0, 0), Pad::default());
         assert!(!ports.attach_socket(0, 0, true));
+        // An edge on one port disarms the encoder on the other.
+        assert!(ports.attach(1, Controller::Rotary));
+        write(&mut ports, 0x81ef);
+        assert!(ports.attach(0, Controller::TeamTap));
+        assert!(!ports.armed);
+        write(&mut ports, 0x81ef);
+        assert!(ports.attach_socket(0, 1, false));
+        assert!(!ports.armed);
         assert!(ports.valid());
     }
 }
