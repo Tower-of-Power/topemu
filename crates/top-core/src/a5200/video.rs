@@ -25,8 +25,8 @@ struct Clock {
     code: u32,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
-pub(super) struct Video {
+#[derive(Clone, Copy, Pod)]
+pub(super) struct GtiaVideoState {
     // A zero code means GTIA still owns the unresolved colour context.
     #[id(1)]
     pending: Option<Clock>,
@@ -44,7 +44,9 @@ fn pack(c: ColourClock) -> u32 {
         }
 }
 
-impl Video {
+impl GtiaVideoState {
+    pub(super) const POWER_ON: Self = Self { pending: None };
+
     pub(super) fn clock(
         &mut self,
         at: u64,

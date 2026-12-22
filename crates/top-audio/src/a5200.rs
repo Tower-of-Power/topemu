@@ -21,7 +21,7 @@ const HIGH: i32 = SPEAKER_GAIN;
 const RANGE: i32 = HIGH - LOW;
 
 /// Coupling history, held level and open PCM box.
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
 pub struct Mixer {
     #[id(1)]
     dc: i64,
@@ -38,6 +38,15 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    pub const POWER_ON: Self = Self {
+        dc: 0,
+        held: 0,
+        at: 0,
+        index: 0,
+        area: 0,
+        speaker: false,
+    };
+
     /// Apply the separate board source driven by a CONSOL write.
     pub const fn set_speaker(&mut self, enabled: bool) {
         self.speaker = enabled;
@@ -110,7 +119,7 @@ mod tests {
     fn rational_projection_keeps_the_fractional_tail_of_a_native_edge() {
         let mut mixer = Mixer {
             held: 20_000,
-            ..Mixer::default()
+            ..Mixer::POWER_ON
         };
         let mut frames = Vec::new();
         // One tick before floor(HZ / RATE), leave a negative step.

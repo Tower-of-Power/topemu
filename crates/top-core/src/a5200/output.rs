@@ -98,7 +98,7 @@ impl Machine {
     pub(super) fn audio_edge(&mut self, at: u64, output: &mut Output<'_>) {
         self.audio
             .clock(at, self.pokey.audio().mixed, |index, pcm| {
-                output.pcm(index, pcm)
+                output.pcm(index, pcm);
             });
     }
 

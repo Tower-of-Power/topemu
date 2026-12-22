@@ -310,7 +310,10 @@ fn a5200_consol_bit3_stays_out_of_pokey() {
             let mut pins = Vec::new();
             for (slot, enabled) in [(first, true), (first + 160 * SLOT_TICKS, false)] {
                 capture(&mut sys, &mut Play, slot, &mut output);
-                arm_store(&mut sys, 0xc01f, if speaker && enabled { 8 } else { 0 });
+                // Isolated audio also exercises the first write of the
+                // chip's unchanged power-on latch value.
+                let on = if tone { 8 } else { 15 };
+                arm_store(&mut sys, 0xc01f, if speaker && enabled { on } else { 0 });
                 let edge = slot + COLOUR_TICKS;
                 if split {
                     capture(&mut sys, &mut Play, edge, &mut output);

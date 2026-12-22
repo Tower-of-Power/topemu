@@ -19,7 +19,7 @@ use top_time::Time;
 use super::board::{DRAM, NTSC_SYNC};
 use super::gtia::NTSC_GTIA;
 use super::run::{TABLE, previous};
-use super::video::Video;
+use super::video::GtiaVideoState;
 use super::{
     A5200, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, DOMAIN, Error, FirmwareRole, Input, MACHINE_TAG,
     Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
@@ -312,7 +312,7 @@ struct BoardScalars {
 #[derive(Clone, Copy, Pod)]
 struct AvScalars {
     #[id(1)]
-    video: Video,
+    video: GtiaVideoState,
     #[id(2)]
     audio: Mixer,
 }

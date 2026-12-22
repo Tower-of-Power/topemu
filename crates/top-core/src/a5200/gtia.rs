@@ -17,7 +17,7 @@ impl Machine {
         // A write of the cold latch value also drives the separate audio
         // source, which powers on low.
         if address & 0x1f == 0x1f {
-            let latch = change.unwrap_or_else(|| self.gtia.console_output());
+            let latch = change.unwrap_or(self.gtia.console_output());
             self.audio.set_speaker(latch & 8 != 0);
         }
         if let Some(latch) = change {
