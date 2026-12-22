@@ -65,6 +65,10 @@ struct Beam {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, top_state::Pod)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "field parity, interlace, digest completeness and cut alignment are independent flags"
+)]
 struct Field {
     #[id(1)]
     index: u64,
@@ -397,7 +401,11 @@ impl Raster {
         let v = self.beam.vc & VP_MASK;
         let second = h & HC_HALF != 0;
         let phase = self.field.unwrap_or_else(|| self.open_field(at, v, second));
-        let raster = (v + u16::from(phase.prefix != 0)) / 2;
+        let raster = if phase.prefix == 0 {
+            v / 2
+        } else {
+            v.div_ceil(2)
+        };
 
         let hdb = h == self.reg(0x38) || h == self.reg(0x3a);
         let hde = h == self.reg(0x3c);
