@@ -196,6 +196,7 @@ impl Machine {
         }
         let mut tia = cursor
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
+        let mut xm_edge = self.bus.xm.as_ref().map_or(u64::MAX, |xm| xm.next_edge(hz));
         while cursor < target {
             if self.bus.control.fallback() {
                 self.integrate_audio(cursor);
@@ -210,7 +211,7 @@ impl Machine {
             let audio = self.mixer.next(hz);
             let cpu = self.board.slot.map_or(0, |slot| slot.next(cursor));
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let at = dot.min(tia).min(audio).min(cpu).min(input);
+            let at = dot.min(tia).min(audio).min(cpu).min(input).min(xm_edge);
             if at >= target {
                 break;
             }
@@ -231,6 +232,12 @@ impl Machine {
                         frames: &[sample],
                     });
                 }
+            }
+            if at == xm_edge
+                && let Some(xm) = self.bus.xm.as_mut()
+            {
+                xm.clock();
+                xm_edge = xm.next_edge(hz);
             }
             self.apply_inputs(at);
             // The sensor reaches the TIA before a VBLANK write or a read on

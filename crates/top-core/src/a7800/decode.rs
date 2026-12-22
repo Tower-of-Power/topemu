@@ -141,7 +141,10 @@ impl Bus {
                 .hsc
                 .as_ref()
                 .filter(|_| self.control.maria())
-                .and_then(|hsc| hsc.read(decode.address))
+                .and_then(|hsc| match &self.xm {
+                    Some(xm) => xm.read(hsc, decode.address, master),
+                    None => hsc.read(decode.address),
+                })
                 .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
@@ -245,7 +248,10 @@ impl Machine {
                         .bus
                         .hsc
                         .as_mut()
-                        .is_some_and(|hsc| hsc.write(decoded.address, data)))
+                        .is_some_and(|hsc| match &mut self.bus.xm {
+                            Some(xm) => xm.write(hsc, decoded.address, data),
+                            None => hsc.write(decoded.address, data),
+                        }))
                     && !self.bus.sound.write(decoded.address, data)
                 {
                     self.bus.cart.write(decoded.address, data);

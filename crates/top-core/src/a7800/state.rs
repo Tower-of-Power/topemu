@@ -23,7 +23,7 @@ use super::{
     board::{Bios, Tia, maria_region},
     cart::{self, CART_PATH},
     decode::{Control, Decode},
-    expansion::{HSC_PATH, HighScore},
+    expansion::{HSC_PATH, HighScore, XM_PATH, Xm, XmState},
     ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
@@ -46,6 +46,12 @@ const POKEY_SCHEMA: Schema<PokeyState> = Schema {
 
 const HSC_SCHEMA: Schema<u8> = Schema {
     tag: *b"A7EX",
+    version: 1,
+    previous: None,
+};
+
+const XM_SCHEMA: Schema<XmState> = Schema {
+    tag: *b"A7XM",
     version: 1,
     previous: None,
 };
@@ -269,6 +275,8 @@ pub struct Scalars {
     pokeys: [Option<PokeyState>; 2],
     #[id(10)]
     hsc: u8,
+    #[id(11)]
+    xm: Option<XmState>,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -342,7 +350,7 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 11] {
     let [board, cpu, maria, tia, riot, io, audio, cart] = instances!(layouts);
     [
         board,
@@ -359,6 +367,7 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
             file::layout::<PokeyState>(),
         ),
         (HSC_SCHEMA.tag, HSC_SCHEMA.version, file::layout::<u8>()),
+        (XM_SCHEMA.tag, XM_SCHEMA.version, file::layout::<XmState>()),
     ]
 }
 
@@ -379,6 +388,7 @@ impl Machine {
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
             hsc: u8::from(self.bus.hsc.is_some()),
+            xm: self.bus.xm.as_deref().map(Xm::snapshot),
         }
     }
 }
@@ -409,11 +419,25 @@ impl Stateful for Machine {
         self.mixer = s.mixer;
         self.bus.sound.restore(&s.pokeys);
         self.bus.cart.restore_latches(s.cart_latches);
+        if let (Some(xm), Some(state)) = (&mut self.bus.xm, &s.xm) {
+            xm.restore(state);
+        }
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
         Cpu::<Sally>::validate(&s.cpu, &())?;
         ConnectorSound::validate(&s.pokeys, parameters.config.cartridge.pokey)?;
+        if s.xm.is_some()
+            != matches!(
+                parameters.config.cartridge.expansion,
+                top_cart::a7800::Expansion::Xm
+            )
+        {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(xm) = &s.xm {
+            xm.validate()?;
+        }
         let control = s.board.control;
         let mut maria = s.maria;
         maria.set_board_enabled(control.dma_allowed());
@@ -453,7 +477,8 @@ impl Stateful for Machine {
                 cut.edge,
                 consumed_through,
                 s.tia.audio.level(),
-                s.pokeys.iter().flatten().count() as u64,
+                u8::from(s.pokeys[0].is_some()) + u8::from(s.pokeys[1].is_some()),
+                s.xm.is_some(),
             )
             || u64::from(s.tia.audio.phase())
                 != consumed_through.div_ceil(A7800Timebase::TIA_COLOUR)
@@ -472,6 +497,9 @@ impl Stateful for Machine {
             || !s.valid_dma(cut.edge)
             || !s.valid_slot(cut.edge, partial)
             || !s.valid_pokey_clock(consumed_through)
+            || s.xm.as_ref().is_some_and(|xm| {
+                !xm.valid_clock(parameters.timebase.ticks_per_second(), consumed_through)
+            })
         {
             return Err(StateError::InvalidScalar);
         }
@@ -488,6 +516,9 @@ impl Stateful for Machine {
         if let Some(hsc) = self.bus.hsc.as_ref() {
             f(&hsc.sram);
         }
+        if let Some(xm) = &self.bus.xm {
+            f(&xm.ram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -499,6 +530,9 @@ impl Stateful for Machine {
         }
         if let Some(hsc) = self.bus.hsc.as_mut() {
             f(&mut hsc.sram);
+        }
+        if let Some(xm) = &mut self.bus.xm {
+            f(&mut xm.ram);
         }
     }
 
@@ -527,6 +561,10 @@ impl Stateful for Machine {
         w.put(&HSC_SCHEMA.tag);
         HSC_SCHEMA.version.put(w);
         u8::describe(w);
+        w.put(&XM_PATH);
+        w.put(&XM_SCHEMA.tag);
+        XM_SCHEMA.version.put(w);
+        <Option<XmState>>::describe(w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -545,6 +583,13 @@ impl Stateful for Machine {
                 HSC_PATH,
                 HSC_SCHEMA.tag,
                 top_state::scalar_hash(HSC_PATH, HSC_SCHEMA.tag, &s.hsc),
+            );
+        }
+        if let Some(xm) = &s.xm {
+            f(
+                XM_PATH,
+                XM_SCHEMA.tag,
+                top_state::scalar_hash(XM_PATH, XM_SCHEMA.tag, xm),
             );
         }
     }
@@ -745,6 +790,9 @@ impl FileMachine for Machine {
         }
         if s.hsc != 0 {
             v.instance(HSC_PATH, &HSC_SCHEMA, &mut s.hsc)?;
+        }
+        if let Some(xm) = &mut s.xm {
+            v.instance(XM_PATH, &XM_SCHEMA, xm)?;
         }
         Ok(())
     }

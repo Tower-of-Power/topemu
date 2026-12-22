@@ -526,6 +526,7 @@ pub(super) struct Bus {
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
     pub(super) hsc: Option<super::expansion::HighScore>,
+    pub(super) xm: Option<Box<super::expansion::Xm>>,
     pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
     #[cfg(test)]

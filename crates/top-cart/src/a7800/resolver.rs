@@ -436,6 +436,11 @@ fn select(
         _ => board,
     };
     if let Some(expansion) = expansion_override {
+        if board.expansion == Expansion::Xm && expansion != Expansion::Xm {
+            // The YM2151 hint belonged to the displaced expansion.
+            board.ym2151 = false;
+            board.irq.ym2151 = false;
+        }
         board.expansion = expansion;
     }
     Ok((board, conflicts))
@@ -487,11 +492,15 @@ fn merge_facts(
         Conflict::Irq,
         &mut conflicts,
     );
-    // A clear HSC capability bit supplies no positive evidence against a
-    // catalogue HSC hint. Keep other expansion conflicts visible.
+    // A clear capability bit is not evidence against a catalogue expansion.
+    // The HSC hint is also compatible with the HSC embedded in an XM.
     let expansion = merge(
         config.map(|c| c.expansion).filter(|&value| {
-            value != Expansion::None || facts.expansion != Some(Expansion::HighScore)
+            !matches!(
+                (value, facts.expansion),
+                (Expansion::None, Some(Expansion::HighScore | Expansion::Xm))
+                    | (Expansion::HighScore, Some(Expansion::Xm))
+            )
         }),
         facts.expansion,
         defaults.expansion,
@@ -802,7 +811,7 @@ mod tests {
             assert_eq!(raw.window, Window::ExRom);
             assert_eq!(raw.pokey, Pokey::At4000);
             assert_eq!(raw.region, region);
-            assert_eq!(raw.expansion, Expansion::None);
+            assert_eq!(raw.expansion, Expansion::Xm);
             let size = u32::try_from(size).unwrap();
             assert!(raw.pokey_4000_write_only(size as usize));
 

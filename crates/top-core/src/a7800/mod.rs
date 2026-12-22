@@ -26,6 +26,7 @@ mod io_tests;
 #[cfg(test)]
 mod tests;
 
+use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
@@ -55,7 +56,7 @@ pub use video::{FrameBoundary, FrameEnd};
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
 pub const BEHAVIOUR_EPOCH: u32 = 2;
 pub const TIE_REVISION: u16 = 2;
-pub const POSITIONAL_REVISION: u16 = 6;
+pub const POSITIONAL_REVISION: u16 = 7;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
 const POLICY: &[u8] =
@@ -370,7 +371,7 @@ impl System<A7800> {
         )
     }
 
-    /// Power on with firmware and working SRAM for a fitted High Score Cartridge.
+    /// Power on with firmware and working High Score SRAM for HSC or XM.
     ///
     /// # Errors
     /// Refuses invalid or missing firmware, invalid cartridge and save geometry,
@@ -403,10 +404,10 @@ impl System<A7800> {
     ) -> Result<Self, PowerOnError> {
         use top_cart::a7800::Expansion;
 
-        let hsc = if config.cartridge.expansion == Expansion::HighScore {
-            Some(expansion::HighScore::new(media, true)?)
-        } else {
-            None
+        let hsc = match config.cartridge.expansion {
+            Expansion::None => None,
+            Expansion::HighScore => Some(expansion::HighScore::new(media, true)?),
+            Expansion::Xm => Some(expansion::HighScore::new(media, false)?),
         };
         Self::assemble(config, payload, bios, instance, battery, hsc)
     }
@@ -470,6 +471,8 @@ impl System<A7800> {
             },
             cart,
             hsc,
+            xm: (config.cartridge.expansion == top_cart::a7800::Expansion::Xm)
+                .then(|| Box::new(expansion::Xm::new())),
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
             #[cfg(test)]

@@ -451,7 +451,7 @@ impl CartridgeInspect for Slot {
 }
 
 pub(super) const fn scheme(config: BoardConfig) -> Option<Scheme> {
-    if config.ym2151 {
+    if config.ym2151 && !matches!(config.expansion, top_cart::a7800::Expansion::Xm) {
         return None;
     }
     Some(match config.mapper {

@@ -97,7 +97,36 @@ fn resolve_firmware(
     slot.read(&image.path)
 }
 
-/// Cold launch selection for the stand-alone High Score Cartridge.
+/// Resolve HSC firmware for the selected expansion. XM can boot without it.
+///
+/// # Errors
+/// Returns firmware validation or I/O errors, including a missing explicit file.
+pub fn resolve_expansion_hsc_rom(
+    expansion: Expansion,
+    explicit: Option<&Path>,
+    folder: Option<&Path>,
+) -> io::Result<Option<Vec<u8>>> {
+    if expansion == Expansion::None {
+        return Ok(None);
+    }
+    match resolve_hsc_rom(explicit, folder) {
+        Ok(rom) => Ok(Some(rom)),
+        Err(error)
+            if expansion == Expansion::Xm
+                && explicit.is_none()
+                && error.kind() == io::ErrorKind::NotFound
+                && error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<PowerOnError>())
+                    .is_some_and(|cause| matches!(cause, PowerOnError::HscRomMissing)) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Cold launch selection for the cartridge-slot expansion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum HscChoice {
@@ -105,6 +134,7 @@ pub enum HscChoice {
     Auto,
     On,
     Off,
+    Xm,
 }
 
 impl HscChoice {
@@ -119,6 +149,7 @@ impl HscChoice {
             Self::Auto => None,
             Self::On => Some(Expansion::HighScore),
             Self::Off => Some(Expansion::None),
+            Self::Xm => Some(Expansion::Xm),
         }
     }
 }
@@ -180,14 +211,18 @@ impl Prepared {
             cartridge_battery_key(*resolved.board(), resolved.image.payload)
                 .map(|key| folder.join(battery_filename(key)))
         });
-        let (hsc_rom, hsc_path) = if resolved.board().expansion == Expansion::HighScore {
-            let rom = resolve_hsc_rom(explicit_bios(Slot::A7800HscRom).as_deref(), firmware)?;
+        let expansion = resolved.board().expansion;
+        let (hsc_rom, hsc_path) = if expansion == Expansion::None {
+            (None, None)
+        } else {
             (
-                Some(rom),
+                resolve_expansion_hsc_rom(
+                    expansion,
+                    explicit_bios(Slot::A7800HscRom).as_deref(),
+                    firmware,
+                )?,
                 saves.map(|folder| folder.join(hsc_filename(region))),
             )
-        } else {
-            (None, None)
         };
         Ok(Self {
             image,

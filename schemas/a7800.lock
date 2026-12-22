@@ -19,3 +19,5 @@
 4137494f 2 ccc8ef361b22086e
 # Atari 7800 High Score Cartridge presence marker (u8) and separate SRAM block.
 41374558 1 ff8ff8576d40a21b
+# Atari 7800 XM control, crystal edge count, chip state and held FM frame.
+4137584d 1 542f5489a8d8a7f2

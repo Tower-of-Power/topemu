@@ -219,9 +219,14 @@ fn file_restore_inside_a_raster_publishes_the_available_native_suffix() {
 
 #[test]
 fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
-    let mut session = fixture(|config| {
-        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
-    });
+    use top_core::cartridge::a7800::Expansion;
+
+    for expansion in [Expansion::HighScore, Expansion::Xm] {
+        assert_hsc_retained_write(fixture(|config| config.cartridge.expansion = expansion));
+    }
+}
+
+fn assert_hsc_retained_write(mut session: A7800Session) {
     let mut initial = session.checkpoint().unwrap();
     let outcome = session.run_frame(
         RunControl {

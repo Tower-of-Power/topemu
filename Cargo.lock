@@ -3385,6 +3385,7 @@ dependencies = [
  "top-v810",
  "top-vdp",
  "top-w65c816",
+ "top-ym2151",
  "top-ym2413",
  "top-z80",
 ]
