@@ -16,6 +16,7 @@ use super::{
     av::AvCapture,
     board::Board,
     bus::{Arbiter, Port, RiscPort, deadline},
+    debug::{Capture, DebugAccess, DebugEvent},
     device::{Device, Signals},
     firmware::{Firmware, Image},
     ports::Pad,
@@ -37,11 +38,11 @@ crate::exec::register_masters!(Slot {
     Blitter,
     Refresh
 });
-pub(super) const CPU: u8 = Slot::Cpu as u8;
-pub(super) const GPU: u8 = Slot::Gpu as u8;
-pub(super) const DSP: u8 = Slot::Dsp as u8;
-pub(super) const OP: u8 = Slot::Op as u8;
-pub(super) const BLITTER: u8 = Slot::Blitter as u8;
+pub const CPU: u8 = Slot::Cpu as u8;
+pub const GPU: u8 = Slot::Gpu as u8;
+pub const DSP: u8 = Slot::Dsp as u8;
+pub const OP: u8 = Slot::Op as u8;
+pub const BLITTER: u8 = Slot::Blitter as u8;
 pub(super) const REFRESH: u8 = Slot::Refresh as u8;
 
 #[derive(Clone, Copy)]
@@ -126,7 +127,7 @@ pub(super) fn cpu_config(grid: JagTimebase) -> Config {
 }
 
 impl JagMachine {
-    fn next(&self, from: u64, target: u64) -> Option<u64> {
+    pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
         let mut d = Deadline::new(target);
         d.include(Some(board.state.next_system));
@@ -145,11 +146,19 @@ impl JagMachine {
         d.next_at(from)
     }
 
-    fn step<X: Exec>(&mut self, at: u64, run: &mut Execution<'_, X>) {
+    pub(super) fn step<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+    ) {
         self.board
             .jerry
             .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
         if self.board.state.reset == Some(at) {
+            if D::ENABLED {
+                debug.push(DebugEvent::Reset);
+            }
             let period = self.params.grid.m68000_period();
             let next_cpu = at.div_ceil(period).saturating_mul(period);
             self.board.reset(at, self.board.state.next_system);
@@ -185,7 +194,7 @@ impl JagMachine {
         board.ports.sample(at, &mut signals);
 
         board.blitter.effects(at, &mut signals);
-        self.bus.effect(at, board, run);
+        self.bus.effect_observed(at, board, run, debug);
         board.blitter.finish_bus(&mut self.bus, &mut signals);
         board.tom.effects(at, &mut signals);
         board.op.effects(at, &mut signals);
@@ -202,9 +211,14 @@ impl JagMachine {
                 bus: &mut self.bus,
                 at,
             };
-            let tick = board
-                .gpu
-                .tick(&mut port, core::mem::take(&mut board.gpu_host_busy));
+            let busy = core::mem::take(&mut board.gpu_host_busy);
+            let tick = if D::ENABLED {
+                let (tick, trace) = board.gpu.tick_debug(&mut port, busy);
+                Self::observe_gpu(debug, tick, trace);
+                tick
+            } else {
+                board.gpu.tick(&mut port, busy)
+            };
             if let Some(transfer) = tick.transfer {
                 if transfer.seq.is_none() && transfer.kind == top_jrisc::Kind::Write {
                     board.sync_gpu_word(transfer.address);
@@ -227,6 +241,12 @@ impl JagMachine {
             let mut port = Port {
                 bus: &mut self.bus,
                 at,
+                debug,
+                pc: if D::ENABLED {
+                    self.cpu.debug_instruction_pc()
+                } else {
+                    None
+                },
             };
             let stop = self.cpu.run(
                 &mut port,
@@ -249,6 +269,75 @@ impl JagMachine {
         }
 
         self.post_and_grant(at);
+    }
+
+    fn observe_gpu(debug: &mut impl Capture, tick: top_jrisc::Tick, trace: top_jrisc::DebugTick) {
+        let variant = top_jrisc::Variant::Gpu;
+        if let Some(source) = tick.interrupt {
+            debug.push(DebugEvent::RiscIrq { variant, source });
+        }
+        if let Some(pc) = trace.handler {
+            debug.push(DebugEvent::RiscHandler { variant, pc });
+        }
+        if let Some(transfer) = tick
+            .transfer
+            .filter(|transfer| transfer.kind != top_jrisc::Kind::Fetch)
+        {
+            if transfer.seq.is_none() {
+                let width = transfer.width as u8;
+                debug.push(DebugEvent::Access(DebugAccess {
+                    master: GPU,
+                    address: transfer.address,
+                    width,
+                    lanes: u8::MAX << (8 - width),
+                    kind: super::bus::risc_kind(transfer.kind),
+                    data: transfer.data,
+                    status: top_bus::CycleStatus::Ok,
+                    sequence: None,
+                    pc: trace.transfer_pc,
+                }));
+            }
+            if transfer.kind == top_jrisc::Kind::Write
+                && let Some(pc) = trace.transfer_pc
+            {
+                debug.push(DebugEvent::RiscRetire {
+                    variant,
+                    pc,
+                    branch: false,
+                });
+            }
+        }
+        if let Some(commit) = tick.commit {
+            debug.push(DebugEvent::RiscRetire {
+                variant,
+                pc: commit.pc,
+                branch: false,
+            });
+        }
+        if let Some((pc, word)) = trace.start {
+            debug.push(DebugEvent::RiscStart { variant, pc, word });
+            if let Some((logical, address, kind, width)) = trace.operand {
+                debug.push(DebugEvent::RiscOperand {
+                    variant,
+                    pc,
+                    logical,
+                    address,
+                    kind: super::bus::risc_kind(kind),
+                    width: width as u8,
+                });
+            }
+            if trace.immediate_retirement {
+                let branch = matches!(
+                    top_jrisc::decode(variant, word).op,
+                    top_jrisc::Op::Jump | top_jrisc::Op::Jr
+                );
+                debug.push(DebugEvent::RiscRetire {
+                    variant,
+                    pc,
+                    branch,
+                });
+            }
+        }
     }
 
     fn post_and_grant(&mut self, at: u64) {
@@ -300,7 +389,7 @@ impl Composition for Jag {
         machine.av.begin_pass();
         let mut cursor = from;
         while let Some(at) = machine.next(cursor, run.target) {
-            machine.step(at, run);
+            machine.step(at, run, &mut ());
             cursor = at + 1;
         }
         machine.board.jerry.audio.advance(run.target);

@@ -1016,6 +1016,13 @@ impl Debugger {
             if button.clicked() {
                 cmd = Some(step(self.cpu));
             }
+            if probe.steps_branch_delay_slot(master)
+                && ui
+                    .add_enabled(stopped, Button::new(t!("shell-debugger-step-delay-slot")))
+                    .clicked()
+            {
+                cmd = Some(Command::Step(StepUnit::BranchAndDelaySlot { master }));
+            }
             if navigation {
                 cmd = cmd.take().or(self.navigation_buttons(ui, master, pressed));
             }

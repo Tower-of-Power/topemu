@@ -256,6 +256,7 @@
 //! [plan]: https://plans.paulo.dev/p/m-jag-atari-jaguar-e-jaguar-cd-2da3dea0
 
 pub mod bus;
+pub mod debug;
 pub mod ports;
 
 mod av;

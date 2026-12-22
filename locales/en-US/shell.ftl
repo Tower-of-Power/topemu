@@ -220,6 +220,7 @@ shell-palette-developer-tools-off = Hide developer tools
 
 # Context: Label before the three layout preset buttons at the top of the debugger workspace, and the accessible name of the group. Room: ~12 characters.
 shell-debugger-layout = Layout
+shell-debugger-step-delay-slot = Step branch and delay slot
 # Context: Debugger layout preset button: the CPU workspace (registers, memory, listing, breakpoints). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
 shell-debugger-preset-debug = Debug
 # Context: Debugger layout preset button: the graphics viewers (raster, sprite chip, video hardware). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.

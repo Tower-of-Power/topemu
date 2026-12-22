@@ -23,6 +23,9 @@ mod input;
 mod presentation;
 mod saves;
 mod state;
+mod stops;
+
+pub use debug::{GPU, GPU_SPACE};
 
 const INPUT_LIMIT: usize = 1024;
 type InputQueue = VecDeque<(Time, Input)>;
@@ -60,6 +63,7 @@ pub struct JagSession {
     saves: [Option<saves::Journal>; 3],
     info: CoreInfo,
     pad: PortDevice,
+    debug: stops::Debug,
 }
 
 impl JagSession {
@@ -87,6 +91,7 @@ impl JagSession {
             pause: PauseHandle::default(),
             private: false,
             saves,
+            debug: stops::Debug::default(),
             info: CoreInfo {
                 name: label.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -198,7 +203,7 @@ impl JagSession {
             cut: self.cut(),
             stops: Vec::new(),
             device_errors: Vec::new(),
-            step_pending: false,
+            step_pending: self.debug.step_pending(),
             field_target: target,
             field_finalized: false,
         })
@@ -235,15 +240,42 @@ impl JagSession {
                 end = end.min(next.edge);
             }
             let end = Time::jag(end);
-            let result = self.system.jag_run_until_av(
-                &mut Play,
-                end,
-                &mut self.recovery,
-                &mut self.video,
-                &mut audio,
-            );
-            if !matches!(result, top_core::RunOutcome::Reached(cut) if cut == end) {
-                return self.stopped(target);
+            let (end, mut stops) = if self.debug.active() {
+                let pending_input = self.events.front().is_some_and(|(next, _)| *next == end);
+                self.debug.begin(end, pending_input);
+                let Ok(cut) = self.system.jag_run_debug_until_av(
+                    end,
+                    &mut self.recovery,
+                    &mut self.debug,
+                    &mut self.video,
+                    &mut audio,
+                ) else {
+                    return self.stopped(target);
+                };
+                (cut, self.debug.finish(cut))
+            } else {
+                self.debug.idle();
+                let result = self.system.jag_run_until_av(
+                    &mut Play,
+                    end,
+                    &mut self.recovery,
+                    &mut self.video,
+                    &mut audio,
+                );
+                if !matches!(result, top_core::RunOutcome::Reached(cut) if cut == end) {
+                    return self.stopped(target);
+                }
+                (end, Vec::new())
+            };
+            for stop in &mut stops {
+                stop.location = match stop.detail {
+                    top_host_api::StopDetail::Instruction { pc }
+                    | top_host_api::StopDetail::HandlerEntry { pc, .. } => self
+                        .instruction(stop.source, pc)
+                        .ok()
+                        .map(|(location, _)| location),
+                    _ => self.location(stop.source).ok(),
+                };
             }
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge == field.cap {
@@ -254,7 +286,19 @@ impl JagSession {
                     self.finish_saves(ctl.phase);
                 }
                 self.field = None;
-                return RunOutcome::FrameDone;
+                if stops.is_empty() {
+                    return RunOutcome::FrameDone;
+                }
+            }
+            if !stops.is_empty() {
+                return RunOutcome::Stopped(StopReason {
+                    cut: end,
+                    stops,
+                    device_errors: Vec::new(),
+                    step_pending: self.debug.step_pending(),
+                    field_target: target,
+                    field_finalized: complete,
+                });
             }
         }
     }
@@ -324,6 +368,7 @@ impl CoreSession for JagSession {
             .events
             .partition_point(|(previous, _)| previous.edge <= at.edge);
         self.events.insert(insert, (at, input));
+        self.debug.invalidate_resume();
         Ok(())
     }
 
@@ -333,7 +378,10 @@ impl CoreSession for JagSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         let result = self.advance(ctl, out.audio);
-        out.video = if ctl.video && result == RunOutcome::FrameDone {
+        out.video = if ctl.video
+            && (result == RunOutcome::FrameDone
+                || matches!(&result, RunOutcome::Stopped(reason) if reason.field_finalized))
+        {
             self.video
                 .frame()
                 .map_or(VideoOut::None, VideoOut::Software)

@@ -726,6 +726,16 @@
 //! **Verification method based on the published pipeline and reference
 //! timing model.** [1](#references) [2](#references) [7](#references)
 //!
+//! The debugger counts ordinary results at writeback, stores at completion
+//! and instructions with no deferred result at issue. A branch is one
+//! retirement. The branch-and-slot command waits for the sequential slot's
+//! retirement, including an untaken branch. The first exclusive stop cut
+//! wins. Ordinary breakpoints and watches take precedence over a step
+//! completion at the same cut. An interrupt that intervenes before the
+//! requested retirement selects handler entry as the stepping boundary.
+//! This is debugger policy under ADR-0013; it does not change CTRL.STEP.
+//!
+//!
 //! ### 17. Reset and MMIO readback comparison
 //!
 //! VJ resets to local SRAM base, stopped, active bank 0, with cleared
@@ -805,9 +815,11 @@ mod alu;
 mod bus;
 mod cpu;
 mod decode;
+mod disasm;
 mod state;
 
 pub use bus::{Bus, Kind, Request, Width};
-pub use cpu::{Commit, Cpu, Issue, Tick, Transfer};
+pub use cpu::{Commit, Cpu, DebugTick, Issue, Tick, Transfer};
 pub use decode::{Decoded, Op, decode};
+pub use disasm::{Disassembly, disassemble};
 pub use state::{Continuation, State, Variant};
