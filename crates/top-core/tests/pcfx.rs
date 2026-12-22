@@ -498,6 +498,14 @@ fn scsi_sector_deadline_and_half_dma_beat_restore() {
 
 #[test]
 fn cdda_reaches_soundbox_and_eject_mutes() {
+    #[derive(Default)]
+    struct Capture(Vec<[i16; 2]>);
+    impl AudioSink for Capture {
+        fn push(&mut self, batch: PcmBatch<'_>) {
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
     let mut core = boot_mixed_disc();
     io_write(&mut core, 0, 0x12a, 63);
     io_write(&mut core, 0, 0x12c, 63);
@@ -507,13 +515,6 @@ fn cdda_reaches_soundbox_and_eject_mutes() {
     run_clock(&mut core, command + 488);
     assert_eq!(core.pcfx_soundbox().line, [0x1234, -0x1234]);
 
-    #[derive(Default)]
-    struct Capture(Vec<[i16; 2]>);
-    impl AudioSink for Capture {
-        fn push(&mut self, batch: PcmBatch<'_>) {
-            self.0.extend_from_slice(batch.frames);
-        }
-    }
     let mut audio = Capture::default();
     let end = Time::pcfx((command + 1000) * Q + 1);
     let mut sink = AvSink {

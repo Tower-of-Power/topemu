@@ -252,7 +252,12 @@ impl King {
         }
     }
 
-    fn grant_client(&mut self, client: usize, request: Request, observe: &mut dyn FnMut(DmaEvent)) {
+    fn grant_client(
+        &mut self,
+        client: usize,
+        request: Request,
+        observe: &mut (impl FnMut(DmaEvent) + ?Sized),
+    ) {
         let address = KramAddress(request.word);
         self.state.requests[client] = None;
         if let Some(word) = request.data {
@@ -302,7 +307,7 @@ impl King {
     /// Services the console's queued CPU and SCSI KRAM ports on a dot edge.
     /// The board supplies its encoder position and calls this after timed
     /// target work and before the CPU effect.
-    pub fn board_clock(&mut self, position: u16, observe: &mut dyn FnMut(DmaEvent)) {
+    pub fn board_clock(&mut self, position: u16, observe: &mut impl FnMut(DmaEvent)) {
         self.state.clock = position;
         if position % CLOCKS_PER_DOT == 0 {
             self.grant(0, observe);
