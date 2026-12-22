@@ -50,10 +50,10 @@ use egui::Ui;
 use top_host_api::{
     A2600Debug, A2600EventsView, A2600FaultsView, A2600RenderFrame, A2600RenderOptions,
     AddressSpace, BusIrqView, CdlFlags, CdlSummary, DebugCpu, DebugError, DmaFifoView, FreezeEntry,
-    GbApuView, GbEventsView, GbMapperDebug, GuestFaultsView, LspcView, LynxEventsView,
-    MdAudioDebug, NeoBusView, NeoEventsView, NeoSystemDebug, Probe, SnesEventsView, SourceId,
-    TraceLogView, TranscriptView, VdpRasterView, WorkspaceCommand as Action, Ym2610Debug,
-    Ym2610VgmCapture,
+    GbApuView, GbEventsView, GbMapperDebug, GtiaRenderFrame, GtiaRenderOptions, GtiaView,
+    GuestFaultsView, LspcView, LynxEventsView, MdAudioDebug, NeoBusView, NeoEventsView,
+    NeoSystemDebug, PokeyView, Probe, SnesEventsView, SourceId, TraceLogView, TranscriptView,
+    VdpRasterView, WorkspaceCommand as Action, Ym2610Debug, Ym2610VgmCapture,
 };
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +102,10 @@ pub(super) enum Panel {
     /// The Neo Geo family YM2610 audio panel, sound-command player and VGM capture.
     Ym2610,
     GbApu,
+    /// GTIA registers, collisions and debug render.
+    Gtia,
+    /// POKEY channels, interrupts and ports.
+    Pokey,
     LynxAudio,
     PceAudio,
     PceCd,
@@ -250,6 +254,12 @@ pub(super) enum Data {
         vgm: Option<Box<Ym2610VgmCapture>>,
     },
     GbApu(Option<Box<GbApuView>>),
+    Gtia {
+        view: Option<Box<GtiaView>>,
+        options: GtiaRenderOptions,
+        frame: Option<Box<GtiaRenderFrame>>,
+    },
+    Pokey(Option<Box<PokeyView>>),
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
@@ -452,6 +462,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
+    }
+    if probe.gtia_supported() {
+        panels.push(Panel::Gtia);
+    }
+    if probe.pokey_supported() {
+        panels.push(Panel::Pokey);
     }
     if probe.a7800().is_some() {
         panels.push(Panel::A7800DisplayList);
@@ -705,6 +721,12 @@ impl Request {
             Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
+            Panel::Gtia => Data::Gtia {
+                view: probe.gtia_view().ok().map(Box::new),
+                options: probe.gtia_render()?,
+                frame: probe.gtia_render_frame().ok().map(Box::new),
+            },
+            Panel::Pokey => Data::Pokey(probe.pokey_view().ok().map(Box::new)),
             Panel::Ym2610 => {
                 let view = probe.ym2610_view().ok().map(Box::new);
                 let vgm = self
@@ -846,6 +868,7 @@ pub(super) struct Tools {
     a7800_graphics: a7800_graphics::Viewer,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
+    gtia: a5200::gtia::Page,
     hot_pcs: bool,
     hardware_page: ngp::Page,
     gb_ppu: gb_ppu::Viewer,
@@ -884,6 +907,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
+            (Panel::Gtia, None),
             (Panel::Objects, None),
             (Panel::Dma, None),
             (Panel::A7800Graphics, None),
@@ -892,6 +916,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Audio, None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
+            (Panel::Pokey, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
             (Panel::Hardware, Some(ngp::Page::Sound)),
@@ -1054,6 +1079,8 @@ impl Tools {
                 (Panel::Bios, "BIOS calls"),
                 (Panel::GbaBios, "BIOS calls / exceptions"),
                 (Panel::GbMapper, "Mapper"),
+                (Panel::Gtia, "GTIA"),
+                (Panel::Pokey, "POKEY"),
                 (Panel::Gdb, "GDB"),
             ] {
                 if self.panels.contains(&panel) {
@@ -1395,6 +1422,17 @@ impl Tools {
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::A7800Audio, Data::A7800Audio(view)) => a7800_audio::show(ui, view),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
+            (
+                Panel::Gtia,
+                Data::Gtia {
+                    view,
+                    options,
+                    frame,
+                },
+            ) => self
+                .gtia
+                .show(ui, view.as_deref(), *options, frame.as_deref()),
+            (Panel::Pokey, Data::Pokey(view)) => a5200::pokey::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
                 let Some(view) = view else {
                     ui.label("YM2610 is unavailable at this cut.");

@@ -22,6 +22,7 @@ mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
 mod gba;
+mod gtia;
 mod huc6270;
 mod jag_load;
 mod lspc;
@@ -44,6 +45,7 @@ mod pce_video;
 mod pcfx;
 mod pcfx_audio_cd;
 mod pcfx_aurora;
+mod pokey;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -67,6 +69,7 @@ pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
 pub use gba::*;
+pub use gtia::*;
 pub use huc6270::*;
 pub use jag_load::*;
 pub use lspc::*;
@@ -89,6 +92,7 @@ pub use pce_video::*;
 pub use pcfx::*;
 pub use pcfx_audio_cd::*;
 pub use pcfx_aurora::*;
+pub use pokey::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1870,6 +1874,61 @@ pub trait Probe {
     /// # Errors
     /// Unsupported without the CD interface.
     fn set_pce_cd_trace(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe offers the GTIA inspector and debug render.
+    fn gtia_supported(&self) -> bool {
+        false
+    }
+
+    /// Read GTIA registers and collision latches.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a GTIA and `Refused` under integrity.
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The debug render options, where the probe has a render.
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        None
+    }
+
+    /// Turn the debug render on or off and choose its layers.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a GTIA and `Refused` under integrity.
+    fn set_gtia_render(&mut self, _options: GtiaRenderOptions) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The debug frame.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` while the render is off or no clock was seen.
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe offers the POKEY inspector.
+    fn pokey_supported(&self) -> bool {
+        false
+    }
+
+    /// Read POKEY registers, timers, ports and the presentation mix.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a POKEY and `Refused` under integrity.
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Choose the channels heard in host playback.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` without a POKEY and `Refused` under integrity.
+    fn set_pokey_mix(&mut self, _mix: PokeyMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
