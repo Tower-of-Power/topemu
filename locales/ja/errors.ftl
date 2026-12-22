@@ -373,8 +373,11 @@ jaguar-disc-ambiguous = このディスクイメージのセッション構成�
 jaguar-disc-contradictory = このディスクイメージのセッション構成はトラックと矛盾しています。検証済みのダンプを使ってください。
 # Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
 jaguar-disc-flattened-hint = Jaguar CD のゲームの場合は、イメージからセッション構成が失われています(フラット化された CHD)。CUE/BIN ダンプを使ってください。
+# Context: System name in launch messages, saved games and the library. A product name.
 jaguar-console = Jaguar
+# Context: System name for a Jaguar with the CD unit. A product name.
 jaguar-cd-console = Jaguar CD
+# Context: Name of the console's own controller in the controller settings.
 jaguar-standard-pad = Jaguar コントローラー
 jaguar-port-empty = 未接続
 jaguar-team-tap = Team Tap
@@ -383,21 +386,37 @@ jaguar-rotary-identified = ロータリーコントローラー(識別可能)
 jaguar-mouse-st = Atari ST マウス
 jaguar-mouse-amiga = Amiga マウス
 jaguar-mouse-amiga-st-adapter = ST アダプター経由の Amiga マウス
+# Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
 jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+# Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = { $path } から { $role } を読み込めませんでした。{ $error }
+# Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
 jaguar-firmware-pairing = { $profile } では、本体ファームウェア { $console } と拡張の選択 { $expansion } を組み合わせられません。
+# Context: First sentence of the two firmware errors below. $role is the ROM's purpose, $image its name, $length its size.
 jaguar-firmware-expected = { $profile } には { $role }({ $image }、{ $length } バイト)が必要です
+# Context: Launch error when a required ROM was not chosen. $expected is the sentence above.
 jaguar-firmware-missing = { $expected }。イメージが指定されていません。
+# Context: Launch error when a ROM file is not the expected one. $expected is the sentence above, $hash a SHA-1.
 jaguar-firmware-mismatch = { $expected }。指定されたイメージは { $length } バイト、SHA-1 は { $hash } です。
+# Context: Launch error for every other reason. $error is a technical text in English.
 jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
+# Context: Launch error when the CD unit's EEPROM file has the wrong size.
 jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
+# Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるには「CD データ速度」を「ゲーム制御」にしてください。
+# Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
+# Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
 jaguar-state-save-mismatch = スロット { $slot } には、元のセッション開始時の EEPROM と Memory Track のイメージが必要です。
+# Context: Message when a saved state cannot be read. $slot is the slot number.
 jaguar-state-invalid = スロット { $slot } を読み込めませんでした。Jaguar のステートが無効か破損しています。
+# Context: Reason why a verified run cannot start: the CD data speed option is changed.
 jaguar-claim-cd-speed = 整合性の証明には、CD データ速度がゲーム制御である必要があります。
+# Context: Reason why a verified run cannot start: the console clock option is changed.
 jaguar-claim-clock-scale = 整合性の証明には、Jaguar 本体の標準クロックが必要です。
+# Context: Reason why a verified run cannot start: the idle-loop skip option is on.
 jaguar-claim-idle-loop = 整合性の証明には、Jaguar のアイドルループスキップがオフである必要があります。
+# Context: Reason why a verified run cannot start with this firmware and game.
 jaguar-claim-unqualified = この Jaguar のファームウェアとディスクまたはカートリッジの組み合わせは、整合性の証明についてまだ検証されていません。
 
 ## Atari Jaguar, strings from earlier issues of the epic.
