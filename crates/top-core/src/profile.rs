@@ -56,6 +56,10 @@ pub enum Stage {
     PceSound,
     PceInput,
     PceExpansion,
+    PcfxCpu,
+    PcfxVideo,
+    PcfxKing,
+    PcfxAudio,
     Sally,
     MariaDma,
     A7800Raster,
@@ -64,7 +68,7 @@ pub enum Stage {
 }
 
 impl Stage {
-    pub const ALL: [Self; 56] = [
+    pub const ALL: [Self; 60] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -116,6 +120,10 @@ impl Stage {
         Self::PceSound,
         Self::PceInput,
         Self::PceExpansion,
+        Self::PcfxCpu,
+        Self::PcfxVideo,
+        Self::PcfxKing,
+        Self::PcfxAudio,
         Self::Sally,
         Self::MariaDma,
         Self::A7800Raster,
@@ -177,6 +185,10 @@ impl Stage {
             Self::PceSound => "PC Engine sound",
             Self::PceInput => "PC Engine input",
             Self::PceExpansion => "PC Engine expansion",
+            Self::PcfxCpu => "V810",
+            Self::PcfxVideo => "PC-FX video timing",
+            Self::PcfxKing => "KING / drive",
+            Self::PcfxAudio => "PC-FX audio",
             Self::Sally => "Sally",
             Self::MariaDma => "MARIA DMA",
             Self::A7800Raster => "Atari 7800 raster",
@@ -196,17 +208,21 @@ impl Stage {
             | Self::Tlcs900
             | Self::SnesCpu
             | Self::SnesSmp
+            | Self::PcfxCpu
             | Self::Sally => "instructions",
             Self::Video | Self::SnesPpu | Self::PceVideo | Self::A7800Raster => "dots",
             Self::MariaDma => "DMA reads",
-            Self::Vdp => "device edges",
+            Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
             Self::PceCpu => "master clocks",
             Self::PceBoard | Self::PceExpansion => "service edges",
-            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::A7800Audio => {
-                "PCM frames"
-            }
+            Self::Mix
+            | Self::NgcdMix
+            | Self::NgpMix
+            | Self::PceSound
+            | Self::PcfxAudio
+            | Self::A7800Audio => "PCM frames",
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu | Self::A7800Io => "device updates",

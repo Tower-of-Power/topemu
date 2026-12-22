@@ -2,6 +2,7 @@
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod jag;
 pub mod md_raster;
+pub mod pcfx;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 /// Native DAC sample (ADR-0030). Bits 24–30 hold the tag when present.
 /// Use the field or line source to select the format. Legacy SMS, GG and
@@ -51,7 +52,7 @@ impl PixelCode {
     /// to validate RGB input first.
     #[must_use]
     pub const fn is_blank(self, source: SourceId) -> bool {
-        let mask = if source.uses_rgb888() {
+        let mask = if source.uses_rgb888() || matches!(source, SourceId::PcfxMixer) {
             Self::RGB_BLANK
         } else {
             Self::SOURCE_BLANK
@@ -262,8 +263,10 @@ pub enum SourceId {
     GbaSound = 19,
     /// Atari 5200 GTIA packed colour-clock pairs (ADR-0036 §4).
     A5200Gtia = 20,
+    /// PC-FX encoder-input YUV stream (ADR-0037).
+    PcfxMixer = 21,
     /// Atari 7800 MARIA paletted raster (ADR-0038).
-    Maria = 21,
+    Maria = 22,
 }
 
 const _: () = assert!(SourceId::Maria as u8 <= 0x7f);
@@ -301,6 +304,7 @@ impl SourceId {
             | Self::GbaLcd
             | Self::GbaSound
             | Self::A5200Gtia
+            | Self::PcfxMixer
             | Self::Maria => false,
         }
     }
@@ -871,7 +875,7 @@ mod tests {
 
     #[test]
     fn native_video_source_ids_are_stable_in_recordings() {
-        const SOURCES: [SourceId; 22] = [
+        const SOURCES: [SourceId; 23] = [
             SourceId::MegaDrive,
             SourceId::MasterSystem,
             SourceId::GameGear,
@@ -893,6 +897,7 @@ mod tests {
             SourceId::GbaLcd,
             SourceId::GbaSound,
             SourceId::A5200Gtia,
+            SourceId::PcfxMixer,
             SourceId::Maria,
         ];
         const {
@@ -905,7 +910,7 @@ mod tests {
         assert_eq!(
             SOURCES.map(|source| source as u8),
             [
-                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21
+                0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22
             ]
         );
     }

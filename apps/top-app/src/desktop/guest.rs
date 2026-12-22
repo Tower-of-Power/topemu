@@ -105,6 +105,7 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
         | GuestCpu::MadamCel
         | GuestCpu::Dspp
         | GuestCpu::Sally
+        | GuestCpu::V810
         | GuestCpu::MariaDma => return None,
         GuestCpu::Z80 => top_session::SymbolCpu::Z80,
     };

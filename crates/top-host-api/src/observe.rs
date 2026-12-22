@@ -578,10 +578,11 @@ mod domain_tests {
             DomainId::Pce,
             DomainId::Gba,
             DomainId::Jag,
+            DomainId::Pcfx,
+            DomainId::A7800,
         ]
         .into_iter()
         .enumerate()
-        .chain([(17, DomainId::A7800)])
         {
             let time = Time { domain, edge: 142 };
             let encoded = domain_tag(time.domain);
@@ -592,7 +593,7 @@ mod domain_tests {
             };
             assert_eq!(restored, time);
         }
-        for tag in core::iter::once(16).chain(18..=255) {
+        for tag in 18..=255 {
             assert_eq!(domain_from_u8(tag), None);
         }
     }

@@ -1480,7 +1480,7 @@ impl Machine {
                 if write.is_some() {
                     0
                 } else {
-                    u32::from(access.data) * 0x0101_0101 & mask(size)
+                    (u32::from(access.data) * 0x0101_0101) & mask(size)
                 }
             }
         }
