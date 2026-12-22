@@ -486,7 +486,7 @@ impl PcfxSession {
                 match &mut change {
                     MutationChange::Memory { before, after, .. } => core::mem::swap(before, after),
                     MutationChange::Register { before, after, .. } => {
-                        core::mem::swap(before, after)
+                        core::mem::swap(before, after);
                     }
                 }
                 change
