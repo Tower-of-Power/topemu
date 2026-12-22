@@ -89,6 +89,7 @@ pub enum HackId {
     NativeMode4Timing = 13,
     GgRxErrorClear = 14,
     GgLinkModel = 15,
+    /// Replaced by the TI slot model. The ID stays reserved.
     TiVdpAccessPhase = 16,
     ScBusRead = 17,
     X32PreEnableComm = 18,
