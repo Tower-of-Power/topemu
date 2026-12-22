@@ -84,7 +84,7 @@ impl GbaSensorHost {
             .map(|v| if v.abs() < STICK_DEADZONE { 0.0 } else { v });
         let manual = motion
             .pointer
-            .or_else(|| (stick != [0.0; 2]).then_some(stick));
+            .or_else(|| stick.iter().any(|&v| v != 0.0).then_some(stick));
         let [x, y] = manual.unwrap_or_else(|| {
             motion
                 .accel
