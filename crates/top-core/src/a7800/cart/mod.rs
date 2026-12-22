@@ -76,8 +76,11 @@
 //!    the latch starts on payload bank 0 before the first hotspot write,
 //!    and the last of the nine payload banks is fixed at `$c000`. Ordinary
 //!    RAM, EXRAM/A8, EXRAM/M2, EXRAM/X2 or a POKEY at `$4000` are alternative
-//!    low-window configurations, with write-only audio over ROM possible
-//!    where separately established. A7800's `VersaBoard` and MegaCart+ use
+//!    low-window configurations. The two Donkey Kong XM demo profiles
+//!    claim both EXROM and POKEY at `$4000` in their measured headers.
+//!    Model that overlap with EXROM driving reads and POKEY receiving writes
+//!    (catalogue profile, physical decode unverified). \[15\]
+//!    A7800's `VersaBoard` and MegaCart+ use
 //!    data bit 5 for EXRAM/X2 (two 16 KiB pages at `$4000–$7fff`)
 //!    and data bits 0–3 or 0–4 for the 256 or 512 KiB ROM selection,
 //!    respectively. Both page and ROM selection reset to zero.
@@ -261,6 +264,9 @@
 //!     sheet 1, U2 population table and A13 to pin 26. Hitachi
 //!     [HM6264 data book entry](https://bitsavers.trailing-edge.com/components/hitachi/_dataBooks/1987_M11_Hitachi_IC_Memories_Data_Book.pdf#page=178),
 //!     pin assignment and operating mode table.
+//! 15. Local measurements recorded in `top-cart/src/a7800/facts-v1.tsv`,
+//!     rows for payloads `65b723b470d287af51e9888813149c43fb11ac26` and
+//!     `7825c1946e3c7492fa9bbfae33029cd68c0d1135`.
 //!
 //! These notes were authored on the research side of the clean-room process.
 //! The pinned references are evidence for the prose specification.
@@ -268,7 +274,7 @@
 use alloc::vec;
 
 use sha2::{Digest, Sha256};
-use top_a7800::{BusMaster, LowRom, RamDecode, Rom, Scheme};
+use top_a7800::{BankSet, BusMaster, Latches, LowRom, RamDecode, Rom, Scheme};
 use top_cart::a7800::{BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window};
 use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
@@ -294,8 +300,7 @@ pub fn cartridge_battery_key(config: BoardConfig, payload: &[u8]) -> Option<[u8;
     let Window::Ram(ram @ Ram { battery: true, .. }) = config.window else {
         return None;
     };
-    scheme(config, payload.len())?;
-    decode(ram)?;
+    scheme(config)?;
     config.validate(payload.len()).ok()?;
 
     let mut hash = Sha256::new();
@@ -320,13 +325,9 @@ impl Slot {
         power: PowerOn,
         saved: Option<&[u8]>,
     ) -> Result<Self, PowerOnError> {
-        let scheme =
-            scheme(config, payload.len()).ok_or(PowerOnError::UnsupportedScheme(config))?;
+        let scheme = scheme(config).ok_or(PowerOnError::UnsupportedScheme(config))?;
         let ram = match config.window {
-            Window::Ram(ram) => Some((
-                decode(ram).ok_or(PowerOnError::UnsupportedScheme(config))?,
-                ram.battery,
-            )),
+            Window::Ram(ram) => Some((decode(ram), ram.battery)),
             _ => None,
         };
         // Validate physical geometry and overlapping address selects even
@@ -386,13 +387,15 @@ impl Slot {
     pub(super) fn read(&self, master: BusMaster, address: u16) -> Option<u8> {
         self.ram
             .as_ref()
-            .and_then(|(decode, block)| block.get(decode.offset(master, address)?))
+            .and_then(|(decode, block)| {
+                block.get(self.rom.ram_read_offset(*decode, master, address)?)
+            })
             .or_else(|| self.rom.read(master, address))
     }
 
     pub(super) fn write(&mut self, address: u16, data: u8) {
         if let Some((decode, block)) = &mut self.ram {
-            if let Some(offset) = decode.offset(BusMaster::Sally, address) {
+            if let Some(offset) = self.rom.ram_write_offset(*decode, address) {
                 assert!(block.set(offset, data));
             }
         }
@@ -413,8 +416,12 @@ impl Slot {
             .map(MemBlock::bytes)
     }
 
-    pub(super) fn restore_bank(&mut self, bank: u8) {
-        assert!(self.rom.restore_bank(bank));
+    pub(super) const fn latches(&self) -> Latches {
+        self.rom.latches()
+    }
+
+    pub(super) fn restore_latches(&mut self, latches: Latches) {
+        assert!(self.rom.restore_latches(latches));
     }
 
     pub(super) fn irq_low(&self, asserted: Irq) -> bool {
@@ -443,35 +450,45 @@ impl CartridgeInspect for Slot {
     }
 }
 
-pub(super) const fn scheme(config: BoardConfig, len: usize) -> Option<Scheme> {
-    if config.bankset || config.ym2151 {
+pub(super) const fn scheme(config: BoardConfig) -> Option<Scheme> {
+    if config.ym2151 {
         return None;
     }
     Some(match config.mapper {
+        Mapper::Linear if config.bankset => Scheme::BankSet(BankSet::Linear),
         Mapper::Linear => Scheme::Flat,
-        Mapper::SuperGame if len == 0x2_0000 || len == 0x2_4000 => {
-            Scheme::SuperGame(match config.window {
+        Mapper::SuperGame => {
+            let low = match config.window {
                 Window::ExRom => LowRom::Extra,
                 Window::ExFix => LowRom::Penultimate,
+                Window::Ram(Ram {
+                    decode: ResolvedDecode::LatchSelected,
+                    ..
+                }) => LowRom::LatchSelectedRam,
                 _ => LowRom::Unclaimed,
-            })
+            };
+            if config.bankset {
+                Scheme::BankSet(BankSet::SuperGame(low))
+            } else {
+                Scheme::SuperGame(low)
+            }
         }
         Mapper::Absolute => Scheme::Absolute,
         Mapper::Activision => Scheme::Activision,
-        Mapper::SuperGame | Mapper::Souper => return None,
+        Mapper::Souper => Scheme::Souper,
     })
 }
 
-pub(super) const fn decode(ram: Ram) -> Option<RamDecode> {
-    Some(match ram.decode {
+const fn decode(ram: Ram) -> RamDecode {
+    match ram.decode {
         ResolvedDecode::Full => RamDecode::Full,
         ResolvedDecode::HighHalf => RamDecode::HighHalf,
         ResolvedDecode::MirrorA8 => RamDecode::MirrorA8,
         ResolvedDecode::MirrorA8Low4K => RamDecode::MirrorA8Low4K,
-        ResolvedDecode::MasterSelected
-        | ResolvedDecode::LatchSelected
-        | ResolvedDecode::SouperPaged => return None,
-    })
+        ResolvedDecode::MasterSelected => RamDecode::MasterSelected,
+        ResolvedDecode::LatchSelected => RamDecode::LatchSelected,
+        ResolvedDecode::SouperPaged => RamDecode::SouperPaged,
+    }
 }
 
 impl super::Machine {
