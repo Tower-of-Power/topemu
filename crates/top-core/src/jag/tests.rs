@@ -2943,6 +2943,8 @@ mod cd {
             let frame = edge / 64;
             let signal = sample(&mut sys, at);
             let pins = signal.jerry_serial.unwrap();
+            let cd = sys.machine.sys.board.cd.as_ref().unwrap();
+            assert_eq!(cd.serial_data(at + half - 1), Some(pins.data));
             assert_eq!(pins.clock, phase % 2 == 1);
             assert_eq!(pins.word_select, phase < 32);
             let received = jerry.sample(at, system, Some(pins));

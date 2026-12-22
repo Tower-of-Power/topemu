@@ -35,8 +35,9 @@
 //! The next real pair starts on a frame boundary. The last loaded pair
 //! finishes on its original clock, including the right word's last bit
 //! after word select changes. Idle clocks leave the FIFO, subcode and
-//! sector status alone. The scheduler evaluates this waveform only when
-//! the serial route feeds slave Jerry. Clock switching and the exact
+//! sector status alone. The scheduler visits every edge only when the
+//! serial route feeds slave Jerry. Internally clocked Jerry reads the
+//! current CD data level at its own edges. Clock switching and the exact
 //! hardware phase of these transitions remain open under U-2867.
 //!
 //! [1] `docs/adr/0035-atari-jaguar-family.md:99–147,336–341`.
@@ -274,7 +275,7 @@ impl Drive {
             self.state.ready_at,
             self.state.seek_at,
             self.state.next,
-            listening.then(|| self.serial_edge(from).0),
+            listening.then(|| self.serial_edge(from)),
         ]
         .into_iter()
         .flatten()
@@ -489,17 +490,7 @@ impl Drive {
         if self.state.next == Some(at) {
             self.advance_pair(at, chip, debug);
         }
-        if listening {
-            let (edge, phase, data) = self.serial_edge(at);
-            if edge == at {
-                return Some(SerialInput {
-                    clock: phase & 1 != 0,
-                    word_select: phase < 32,
-                    data,
-                });
-            }
-        }
-        None
+        (listening && self.serial_edge(at) == at).then(|| self.serial_pins(at))
     }
 
     pub fn serial_half_period(&self, at: u64) -> u64 {
@@ -525,28 +516,48 @@ impl Drive {
         align(self.idle_at(), from, self.grid.serial_pair_period(false))
     }
 
-    fn serial_edge(&self, from: u64) -> (u64, u64, bool) {
+    fn serial_edge(&self, from: u64) -> u64 {
         let idle_at = self.idle_at();
         let idle_half = self.grid.external_half_period(false);
-        let mut idle_from = from;
         if self.state.phase != 0 {
             let half = self.half_period();
             let at = align(self.state.serial_at, from, half);
             if at <= idle_at.saturating_add(half) {
-                let phase = (at - self.state.serial_at) / half % HALF_EDGES;
-                let data = match phase / 2 {
-                    0 if at >= idle_at => self.state.words[1] & 1 != 0,
-                    0 => self.state.tail,
-                    bit @ 1..=16 => self.state.words[0] & (1 << (16 - bit)) != 0,
-                    bit => self.state.words[1] & (1 << (32 - bit)) != 0,
-                };
-                return (at, phase, data);
+                return at;
             }
             // The last real word owns the first bit time of the new frame.
-            idle_from = from.max(idle_at.saturating_add(2 * idle_half));
+            return align(
+                idle_at,
+                from.max(idle_at.saturating_add(2 * idle_half)),
+                idle_half,
+            );
         }
-        let at = align(idle_at, idle_from, idle_half);
-        (at, (at - idle_at) / idle_half % HALF_EDGES, false)
+        align(idle_at, from, idle_half)
+    }
+
+    /// The CD's pin levels at an arbitrary clock, including between its edges.
+    pub fn serial_pins(&self, at: u64) -> SerialInput {
+        let idle_at = self.idle_at();
+        let idle_half = self.grid.external_half_period(false);
+        let (phase, data) = if self.state.phase != 0 && at < idle_at.saturating_add(2 * idle_half) {
+            let edge =
+                (at.saturating_sub(self.state.serial_at) / self.half_period()).min(HALF_EDGES + 1);
+            let phase = edge % HALF_EDGES;
+            let data = match phase / 2 {
+                0 if edge >= HALF_EDGES => self.state.words[1] & 1 != 0,
+                0 => self.state.tail,
+                bit @ 1..=16 => self.state.words[0] & (1 << (16 - bit)) != 0,
+                bit => self.state.words[1] & (1 << (32 - bit)) != 0,
+            };
+            (phase, data)
+        } else {
+            ((at.saturating_sub(idle_at) / idle_half) % HALF_EDGES, false)
+        };
+        SerialInput {
+            clock: phase & 1 != 0,
+            word_select: phase < 32,
+            data,
+        }
     }
 
     fn advance_pair(&mut self, at: u64, chip: &mut Butch, debug: &mut impl Capture) {

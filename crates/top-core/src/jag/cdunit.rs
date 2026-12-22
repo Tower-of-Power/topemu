@@ -98,15 +98,22 @@ impl Device for CdUnit {
 }
 
 impl CdUnit {
-    fn serial_listening(&self, slave: bool) -> bool {
-        slave && self.chip.route_serial() && !self.chip.mechanism_reset()
+    fn serial_routed(&self) -> bool {
+        self.chip.route_serial() && !self.chip.mechanism_reset()
+    }
+
+    /// Jerry can read CD data while using its own bit clock. In this case
+    /// take the current pin levels at Jerry's edge without scheduling CD edges.
+    pub fn serial_data(&self, at: u64) -> Option<bool> {
+        self.serial_routed()
+            .then(|| self.drive.serial_pins(at).data)
     }
 
     pub fn deadline(&self, from: u64, slave: bool) -> Option<u64> {
         self.chip
             .deadline()
             .into_iter()
-            .chain(self.drive.deadline(from, self.serial_listening(slave)))
+            .chain(self.drive.deadline(from, slave && self.serial_routed()))
             .chain(self.nvm.deadline())
             .min()
     }
@@ -120,7 +127,7 @@ impl CdUnit {
     ) {
         self.nvm.advance(at);
         let turn = self.drive.turn();
-        let listening = self.serial_listening(slave);
+        let listening = slave && self.serial_routed();
         signals.jerry_serial = self.drive.sample(at, &mut self.chip, listening, debug);
         if let Some(command) = self.chip.take_command(at) {
             if debug.cd_enabled() {

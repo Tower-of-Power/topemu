@@ -391,6 +391,10 @@ impl JagMachine {
                     &mut signals,
                     debug,
                 );
+                board
+                    .jerry
+                    .chip
+                    .sample_internal_serial_data(at, || cd.serial_data(at));
             }
             signals.jerry |= board
                 .jerry

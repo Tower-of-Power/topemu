@@ -193,6 +193,12 @@ impl Jerry {
         self.serial.internal()
     }
 
+    /// Read the external data pin at an internally clocked serial edge.
+    /// Call before sampling the edge. External clock and word select stay latched.
+    pub fn sample_internal_serial_data(&mut self, at: u64, read: impl FnOnce() -> Option<bool>) {
+        self.serial.sample_internal_data(at, read);
+    }
+
     #[must_use]
     pub fn serial_output(self) -> SerialOutput {
         self.serial.output()
