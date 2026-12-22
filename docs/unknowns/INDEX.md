@@ -1590,6 +1590,10 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2830](U-2830-jag-jrisc-mmio-reset-and-stop-state.md) | jaguar | Reset, MMIO and stopped-core state | Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core? | medium — The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback. |
 | [U-2831](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md) | jaguar | Reserved decode and illegal sequences | What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement? | low — Opcode conformance, debuggers and machine-generated code should report consistent behavior. |
 | [U-2832](U-2832-jag-guest-fault-evidence.md) | jaguar | Guest-fault evidence | Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode? | low — avoids ambiguous developer warnings. |
+| [U-3300](U-3300-a8-external-halt.md) | a8 | External HALT | Do early 6502B CPU cards differ from SALLY at DMA or refresh boundaries? | medium — affects bus timing |
+| [U-3301](U-3301-a8-xe-data-pullups.md) | a8 | XE data bus | Which 65XE and 800XE board revisions fit data-bus pull-ups? | medium — affects undriven reads |
+| [U-3302](U-3302-a8-rnmi-sampling.md) | a8 | Reset NMI | How does ANTIC qualify the physical 400/800 reset button around vertical blank? | medium — affects warm-start timing |
+| [U-3303](U-3303-a8-portb-float-decay.md) | a8 | PORTB inputs | How do pull-up population and decay vary across boards and RAM expansion kits? | low — affects unused pin readback |
 
 ## Atari 8-bit cartridges
 
