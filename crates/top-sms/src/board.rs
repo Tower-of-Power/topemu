@@ -212,9 +212,14 @@ impl SmsBoard {
 
     #[must_use]
     pub const fn irq_receiver(self) -> Receiver {
+        // The CPU period is already nonzero before widening to u64.
+        let period = match NonZeroU64::new(self.cpu_period()) {
+            Some(period) => period,
+            None => IRQ_RECEIVER.clock.period,
+        };
         Receiver {
             clock: ClockDef {
-                period: NonZeroU64::new(self.cpu_period()).unwrap(),
+                period,
                 ..IRQ_RECEIVER.clock
             },
             ..IRQ_RECEIVER

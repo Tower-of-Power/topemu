@@ -1086,6 +1086,8 @@ impl From<HostChangeV1> for HostChangeV2 {
 }
 
 impl HostChange {
+    /// # Panics
+    /// Debug colour edits require board-specific packing before admission.
     #[must_use]
     pub fn new(at: u64, input: SmsInput) -> Self {
         if let SmsInput::Peripheral { port, input } = input {
