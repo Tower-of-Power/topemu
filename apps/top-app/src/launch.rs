@@ -45,6 +45,7 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
+pub(crate) mod pcecd;
 pub(crate) mod pcfx;
 mod pcfx_symbols;
 pub(crate) mod snes;
@@ -1162,20 +1163,7 @@ pub(crate) fn stage_selected_disc(
                 Problem::new(summary, "Disc launch"),
             ))
         }
-        top_content::DiscFamily::PceCd => {
-            let key = imported
-                .map(|choice| choice.probe.disc.pce_cd_sha1())
-                .transpose()
-                .map_err(|error| {
-                    Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
-                })?
-                .map(|hash| format!("pcecd-{:x}", sha1::digest::Output::<sha1::Sha1>::from(hash)));
-            Err(Refusal::new(
-                source,
-                key,
-                Problem::new("PC Engine CD is not supported yet.", "Disc launch"),
-            ))
-        }
+        top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
     }
 }
@@ -1213,7 +1201,7 @@ fn stage_sega_disc_set(
         if !explicit && !probe.evidence.allows_sega_tray() {
             if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
                 return Err(refuse(io::Error::other(format!(
-                    "{}: PC Engine CD is not supported yet.",
+                    "{} is a PC Engine CD. Open it separately to play it.",
                     path.display(),
                 ))));
             }
@@ -2242,7 +2230,12 @@ impl Staged {
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
-            Launch::Pce(pce) => info.region = Some(pce.console().into()),
+            Launch::Pce(pce) => {
+                if let Some(disc) = pce.disc_diagnostics() {
+                    return disc;
+                }
+                info.region = Some(pce.console().into());
+            }
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2384,8 +2377,12 @@ impl Staged {
         self.discovery = Some(Discovery { mdplus, cd });
     }
 
-    /// SHA-1 of the primary cartridge bytes the session starts with.
+    /// SHA-1 of the primary cartridge bytes the session starts with, or the
+    /// catalogue identity of a PC Engine disc.
     pub fn rom_sha1(&self) -> String {
+        if let Some(sha1) = self.pce_disc_sha1() {
+            return sha1.into();
+        }
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
@@ -2399,6 +2396,21 @@ impl Staged {
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)
+    }
+
+    pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {
+        match &self.launch {
+            Launch::Pce(pce) => pce.disc_sha1(),
+            _ => None,
+        }
+    }
+
+    /// The saves folder and installed memories of a PC Engine start.
+    pub(crate) fn pce_saves(&self) -> Option<(std::path::PathBuf, [Option<String>; 3])> {
+        match &self.launch {
+            Launch::Pce(pce) => Some(pce.saves()),
+            _ => None,
+        }
     }
 
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {

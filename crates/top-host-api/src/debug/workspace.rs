@@ -71,6 +71,8 @@ pub enum WorkspaceCommand {
     LynxAudioMix(super::LynxAudioMix),
     /// Set host-only PC Engine PSG mute.
     PcePsgMute([bool; 6]),
+    /// Select which `SoundBox` PSG voices are muted in host playback.
+    PcfxPsgMute([bool; 6]),
     /// Capture PC Engine CD bus phases and data sectors.
     PceCdTrace(bool),
     PcePrintAddress(Option<super::PceCodeAddress>),
@@ -144,6 +146,10 @@ impl WorkspaceCommand {
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Dispatch stays in one match with one arm per workspace command"
+    )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
@@ -231,6 +237,7 @@ impl WorkspaceCommand {
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
             Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::PcePsgMute(muted) => probe.set_pce_psg_mute(muted),
+            Self::PcfxPsgMute(muted) => probe.set_pcfx_psg_mute(muted),
             Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
             Self::PcePrintAddress(address) => probe.set_pce_print_address(address),
             Self::PceTiming(enabled) => probe.set_pce_timing(enabled),

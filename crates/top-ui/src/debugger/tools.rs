@@ -21,6 +21,7 @@ mod ngp;
 mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
+mod pcfx_audio_cd;
 mod pcfx_aurora;
 mod pcfx_events;
 mod pcfx_timing;
@@ -77,6 +78,8 @@ pub(super) enum Panel {
     A5200Dma,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
+    PcfxAudio,
+    PcfxCd,
     PcfxTiming,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
@@ -173,6 +176,8 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    PcfxAudio(Box<top_host_api::PcfxAudioView>),
+    PcfxCd(Box<top_host_api::PcfxCdView>),
     PcfxTiming {
         on: bool,
         view: Option<Box<top_host_api::pcfx_timing::PcfxTimingView>>,
@@ -332,6 +337,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
     }
+    if probe.pcfx_audio_cd_supported() {
+        panels.extend([Panel::PcfxAudio, Panel::PcfxCd]);
+    }
     if probe.pcfx_video_supported() {
         panels.push(Panel::PcfxVideo);
     }
@@ -394,6 +402,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 impl Request {
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
+    }
+
+    pub(super) const fn pcfx_audio_cd_open(&self) -> bool {
+        matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
     }
 
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
@@ -519,6 +531,8 @@ impl Request {
             }
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
+            Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
             Panel::PcfxTiming => Data::PcfxTiming {
                 on: probe.pcfx_timing_tracking()?,
                 view: probe.pcfx_timing_view().ok().map(Box::new),
@@ -738,6 +752,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
@@ -898,48 +913,18 @@ impl Tools {
                 (Panel::Faults, "debug-guest-faults"),
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
+                (Panel::PcfxAudio, "shell-pcfx-audio"),
+                (Panel::PcfxCd, "shell-pcfx-cd"),
+                (Panel::PcfxVideo, "debug-fx-video"),
+                (Panel::PcfxEvents, "debug-fx-events"),
+                (Panel::PceAudio, "shell-pce-audio"),
+                (Panel::PceFaults, "shell-pce-faults"),
+                (Panel::PceTiming, "shell-pce-timing"),
+                (Panel::PceCd, "shell-pce-cd"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
                 }
-            }
-            if self.panels.contains(&Panel::PcfxVideo) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PcfxVideo,
-                    top_i18n::t!("debug-fx-video"),
-                );
-            }
-            if self.panels.contains(&Panel::PcfxEvents) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PcfxEvents,
-                    top_i18n::t!("debug-fx-events"),
-                );
-            }
-            if self.panels.contains(&Panel::PceAudio) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceAudio,
-                    top_i18n::t!("shell-pce-audio"),
-                );
-            }
-            if self.panels.contains(&Panel::PceFaults) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceFaults,
-                    top_i18n::t!("shell-pce-faults"),
-                );
-            }
-            if self.panels.contains(&Panel::PceTiming) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceTiming,
-                    top_i18n::t!("shell-pce-timing"),
-                );
-            }
-            if self.panels.contains(&Panel::PceCd) {
-                ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
             }
         });
         if self.panel != before {
@@ -1134,6 +1119,11 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
+            (Panel::PcfxCd, Data::PcfxCd(view)) => {
+                pcfx_audio_cd::cd(ui, view);
+                None
             }
             (Panel::PcfxTiming, Data::PcfxTiming { on, view }) => {
                 let command = tracking(ui, *on, Action::PcfxTiming, Action::ClearPcfxTiming);

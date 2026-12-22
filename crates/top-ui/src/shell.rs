@@ -72,7 +72,7 @@ use slots::SlotPicker;
 pub use slots::{SLOT_COUNT, SavedSlot, SlotNumber, SlotThumbnail};
 pub use status::{
     AudioBand, AudioState, BoardReading, BoardSource, DiscKind, DiscReading, HostedCoreReading,
-    NeoGeoBoardReading, ShellStatus, SpeedBand, SpeedReading,
+    NeoGeoBoardReading, PceSave, ShellStatus, SpeedBand, SpeedReading,
 };
 use top_i18n::t;
 
@@ -348,6 +348,8 @@ pub enum ShellCommand {
     CdDisc(u32),
     ImportCdBram,
     ExportCdBram,
+    ImportPceSave(PceSave),
+    ExportPceSave(PceSave),
     ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
@@ -2256,6 +2258,11 @@ impl Shell {
                             out,
                         );
                     }
+                    for (save, present) in PceSave::ALL.into_iter().zip(model.status.pce_saves) {
+                        if present {
+                            pce_save_items(ui, save, out);
+                        }
+                    }
                     if model
                         .status
                         .cd
@@ -3181,6 +3188,26 @@ fn menu_item(
         out.push(command);
         ui.close();
     }
+}
+
+/// Game → import and export one save memory of a PC Engine.
+fn pce_save_items(ui: &mut Ui, save: PceSave, out: &mut Vec<ShellCommand>) {
+    let (import, export) = match save {
+        PceSave::BackupRam => (
+            t!("shell-menu-import-backup-ram"),
+            t!("shell-menu-export-backup-ram"),
+        ),
+        PceSave::TennokoeBank => (
+            t!("shell-menu-import-tennokoe-bank"),
+            t!("shell-menu-export-tennokoe-bank"),
+        ),
+        PceSave::MemoryBase => (
+            t!("shell-menu-import-memory-base"),
+            t!("shell-menu-export-memory-base"),
+        ),
+    };
+    menu_item(ui, &import, true, ShellCommand::ImportPceSave(save), out);
+    menu_item(ui, &export, true, ShellCommand::ExportPceSave(save), out);
 }
 
 /// The BIOS-only boots, in Game → Start console without a game. The

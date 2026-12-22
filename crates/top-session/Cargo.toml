@@ -15,6 +15,7 @@ x32-structural = ["x32-bench", "top-core/x32-bench"]
 packet-allocation-count = []
 
 [dependencies]
+sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-probe = { path = "../top-probe" }
 top-cheats = { path = "../top-cheats" }

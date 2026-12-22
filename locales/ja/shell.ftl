@@ -259,10 +259,18 @@ shell-menu-power = 電源
 shell-menu-mega-cd-pairing = Mega CD の組み合わせ
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = 組み合わせるディスク
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = バックアップ RAM を読み込む…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = バックアップ RAM を書き出す…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = 天の声バンクを読み込む…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = 天の声バンクを書き出す…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = メモリーベース128を読み込む…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = メモリーベース128を書き出す…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -986,6 +994,24 @@ shell-chip-hosted-core-description = ホストされた libretro コア { $name 
 shell-chip-hosted-core-version-description = ホストされた libretro コア { $name } { $version } で実行中。
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING CD
+shell-pcfx-data-out = データ出力
+shell-pcfx-message-out = メッセージ出力
+shell-pcfx-scanning = スキャン中
+shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+shell-pcfx-adpcm-words = 読み出したADPCMワード数
+shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+shell-pcfx-cd-sample = CD-DAサンプル番号
+shell-pcfx-cdb = SCSIコマンドバイト
+shell-pcfx-king-registers = KINGのSCSIレジスター
+shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+shell-pcfx-scsi-status = SCSIステータス / センス情報
 
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²

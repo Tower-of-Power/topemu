@@ -36,7 +36,7 @@ mod tests;
 mod video;
 
 pub use movie::{PceMovie, PceMovieEntry};
-pub use save::{PceSaveDetach, PceSaveDetachReason};
+pub use save::{PceSaveDetach, PceSaveDetachReason, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
 pub use top_host_api::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};

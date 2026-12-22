@@ -260,10 +260,18 @@ shell-menu-power = Encender
 shell-menu-mega-cd-pairing = Asociación con Mega CD
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = Disco complementario
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = Importar RAM de respaldo…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Exportar RAM de respaldo…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = Importar Tennokoe Bank…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = Exportar Tennokoe Bank…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = Importar Memory Base 128…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = Exportar Memory Base 128…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -989,6 +997,24 @@ shell-chip-hosted-core-description = Ejecutando con el núcleo libretro { $name 
 shell-chip-hosted-core-version-description = Ejecutando con el núcleo libretro { $name } { $version }.
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = CD de KING
+shell-pcfx-data-out = Salida de datos
+shell-pcfx-message-out = Salida de mensajes
+shell-pcfx-scanning = En búsqueda
+shell-pcfx-adpcm-timing = Cuenta atrás de nibble / siguiente pulso base (medios ciclos)
+shell-pcfx-adpcm-words = Palabras ADPCM leídas
+shell-pcfx-adpcm-word-nibble = Palabra en búfer / siguiente nibble
+shell-pcfx-adpcm-step = Incremento pendiente / pulsos base restantes
+shell-pcfx-next-audio = Siguiente sector de audio (LBA / MSF)
+shell-pcfx-next-read = Siguiente sector de datos (LBA / MSF / ciclos restantes)
+shell-pcfx-cd-sample = Índice de muestra de CD-DA
+shell-pcfx-cdb = Bytes del comando SCSI
+shell-pcfx-king-registers = Registros SCSI de KING
+shell-pcfx-cdda-pairs = Pares CD-DA / pares distintos de cero
+shell-pcfx-scsi-status = Estado / información de error SCSI
 
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
