@@ -49,14 +49,17 @@ source, not an AST analysis; each names the ADR rule it approximates:
   * Island state is owned. Reject interior mutability, atomics, mutable
     statics, thread-local storage and unsafe escape hatches (ADR-0012).
   * No hook call (`.probe(..)` or a `ProbeEvent` construction) outside an
-    `OBSERVED` / `ENABLED` guard.
+    `OBSERVED` / `ENABLED` / `STEPPED` guard. A function whose signature
+    names `ProbeEvent` converts or forwards one and is exempt.
   * In chip crates: no wildcard arm in an action `match`, and no
     assignment to `upc` outside the engine.
-  * `Inspect` instantiated outside test crates only with `Mux`.
+  * `Inspect` instantiated outside test crates only with `Mux` or a
+    family's single observer (INSPECT_OBSERVERS).
 
 State and selector rules (ADR-0007 sections 9 and 12.2):
-  * Resolve scalar types through workspace declarations and reject Default
-    on the bound state graph, plus struct updates in power_on.
+  * Resolve scalar types through workspace declarations and reject a
+    derived Default on the structs of the bound state graph, plus struct
+    updates in power_on. DERIVED_POWER_ON lists the known debt (#1919).
   * Exhaustive selector dispatches and classified Act arms. Reject
     comparison traits, selector comparisons, aliases and raw dispatch.
     Generated selector definitions are indexed, and their bodies and
@@ -166,6 +169,8 @@ CHIP_CRATES = {
     "top-jerry",
     # PC-FX chips (M-PCFX): foundation deps only.
     "top-huc6271",
+    # Neo Geo Pocket K1GE/K2GE graphics (M-NGP): foundation deps only.
+    "top-k2ge",
 }
 
 # Crates at or below top-core: no_std, no unsafe, no std-only dependencies.
@@ -288,7 +293,8 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     # Pure-logic session/media layer (ADR-0001 layer 2).
     "top-media": FOUNDATION | {"top-core"},
     # V810 listings share the CPU decoder before the PC-FX board exists.
-    "top-probe": FOUNDATION | {"top-core", "top-v810"},
+    # CDL and symbol exports share the host API's no_std address types.
+    "top-probe": FOUNDATION | {"top-core", "top-v810", "top-host-api"},
     "top-session": FOUNDATION | {"top-core", "top-media", "top-probe", "top-host-api"},
     "top-libretro-abi": set(),
     "top-libretro-host": {"top-libretro-abi", "top-host-api"},
@@ -374,12 +380,203 @@ FORBIDDEN_TRANSITIVE: list[tuple[str, str, str]] = [
 
 # `dyn` trait objects allowed in CORE_LAYER crates, with the reason each
 # is on the list (ADR-0004 section 8). Everything else is banned there.
+# Entries marked #1919 run on a hot path and are to be removed.
 DYN_ALLOWLIST: dict[str, str] = {
     "LineSink": "Target::change / Device::advance, once per line transition",
     "AudioSink": "audio sink, called a few times per frame",
     "EffectSink": "effect sink, called a few times per frame",
     "FrameSink": "frame sink, called a few times per frame",
     "VideoSink": "frame sink, called a few times per frame",
+    "FrameSource": "disc frame provider, once per CD or LaserDisc frame",
+    "SectorEvidenceSource": "disc protection evidence, read per sector",
+    "Msu1Source": "MSU-1 pack files, one call per PCM frame or data-port byte",
+    "GbaLinkOutput": "per-seat frame and audio sink of a linked session",
+    "GbaProbeSink": "stop rules of an observed run; a plain run has none",
+    "A7800Probe": "captured page view, built for a debugger event",
+    "CartridgeInspect": "cartridge view for the debugger, outside the bus path",
+    "DebugObserver": "SNES run observer, bypassed by the Play fast path (#1919)",
+    "PixelSink": "SNES reference pixel path (#1919)",
+}
+
+# Trait objects allowed in one file only: callbacks, and trait names too
+# common to allow everywhere.
+DYN_SITES: dict[str, dict[str, str]] = {
+    "crates/top-bus/src/a7800.rs": {"Any": "typed debugger page, opened by the session"},
+    "crates/top-bus/src/lib.rs": {"Fn": "side-effect-free peeks given to an observer"},
+    "crates/top-core/src/a7800/mod.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-core/src/a7800/slots.rs": {"FnMut": "board events of an observed run"},
+    "crates/top-core/src/diagnostics.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/exec.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/gba/board.rs": {"FnMut": "optional event trace, absent in Play"},
+    "crates/top-core/src/iso9660.rs": {"FnMut": "2,048-byte block reads at identification"},
+    "crates/top-core/src/mcd/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/md/chips.rs": {"FnMut": "raster and FIFO events of an observed run"},
+    "crates/top-core/src/md/machine.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/md/scheduler.rs": {"FnMut": "bus and interrupt events of an observed run"},
+    "crates/top-core/src/ngcd/drive.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/pcfx/bus.rs": {"Device": "one call per I/O device access (#1919)"},
+    "crates/top-core/src/snes/apu.rs": {
+        "Aram": "echo writes, only while an observer asks for them",
+        "FnMut": "echo writes, only while an observer asks for them",
+    },
+    "crates/top-core/src/snes/fault_probe.rs": {"FnMut": "bus beats of a fault-probed run"},
+    "crates/top-core/src/snes/scheduler.rs": {
+        "FnMut": "echo writes, only while an observer asks for them",
+    },
+    "crates/top-core/src/x32/mod.rs": {"FnMut": "diagnostic drain, once per host poll"},
+    "crates/top-core/src/x32/pro.rs": {
+        "Fn": "board factory, once per cartridge mount",
+        "M92Host": "M92 board behind a cartridge window",
+    },
+    "crates/top-core/src/x32/pro/m92.rs": {"Host": "M92 board behind a cartridge window"},
+    "crates/top-huc6272/src/king.rs": {"FnMut": "KRAM grant observer (#1919)"},
+    "crates/top-lspc/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
+    "crates/top-neogeo/src/fetch.rs": {"Fn": "VRAM reader of the fix-bank rule (#1919)"},
+    "crates/top-vdp/src/ports/render.rs": {"FnMut": "raster events of an observed run"},
+}
+
+# `Inspect` observers shipped beside `Mux`, one per family debugger, and the
+# files that may name them (ADR-0004 section 8, ADR-0013).
+INSPECT_OBSERVERS: dict[str, set[str]] = {
+    "Breakpoints": {"crates/top-session/src/mars_debug.rs"},
+    "MuxSms": {"crates/top-session/src/debug/sms.rs"},
+    "SharedObserver": {"crates/top-session/src/debug.rs"},
+    "A2600SharedObserver": {"crates/top-session/src/debug/a2600.rs"},
+    "A5200SharedObserver": {"crates/top-session/src/a5200/mod.rs"},
+    "NesSharedObserver": {
+        "crates/top-session/src/nes/debug.rs", "crates/top-session/src/debug/nes.rs",
+    },
+    "NeoObserver": {"crates/top-session/src/debug/neo.rs"},
+    "NgpObserver": {"crates/top-session/src/debug/ngp.rs"},
+    "PcfxObserver": {"crates/top-session/src/debug/pcfx.rs"},
+    "Watch": {"crates/top-session/src/pce/debug.rs"},
+}
+
+# Cells an island may own (ADR-0012): never machine state, never shared.
+# `Cell` and `RefCell` are Send but not Sync, so the Send assertion on each
+# island still holds and rustc refuses a second island's reference.
+ISLAND_LOCAL_CELLS: dict[str, tuple[str, str]] = {
+    "crates/top-core/src/profile.rs": ("Cell", "profiling counters, outside the machine image"),
+    "crates/top-core/src/structural.rs": ("RefCell", "structural counters of a measurement run"),
+    "crates/top-core/src/x32/input.rs": ("Cell", "derived input calendar, dropped on load"),
+    "crates/top-core/src/x32/video.rs": ("Cell", "derived raster calendars, dropped on load"),
+    "crates/top-sh7604/src/calendar.rs": ("Cell", "derived deadlines keyed by generation"),
+}
+
+# Bound state structs that still derive Default (ADR-0007 section 9, #1919).
+# Only shrink this list: state each power-on value and delete the entry.
+DERIVED_POWER_ON: dict[str, set[str]] = {
+    "crates/top-agb-ppu/src/compose.rs": {"Color", "Mix"},
+    "crates/top-agb-ppu/src/obj.rs": {"ObjEngine"},
+    "crates/top-agb-ppu/src/state.rs": {"AgbPpuState"},
+    "crates/top-arm/src/gba/mod.rs": {"Continuation"},
+    "crates/top-audio/src/pce.rs": {"PceMixState"},
+    "crates/top-audio/src/pcm.rs": {"StereoBox"},
+    "crates/top-audio/src/snes.rs": {"SnesMixer"},
+    "crates/top-cart/src/a5200/cart.rs": {"CartState"},
+    "crates/top-cart/src/microwire.rs": {"Continuation"},
+    "crates/top-cart/src/neogeo/mod.rs": {"PWindows"},
+    "crates/top-cart/src/ngp/flash.rs": {"ChipState", "Flash"},
+    "crates/top-core/src/a7800/audio.rs": {"Mixer"},
+    "crates/top-core/src/a7800/decode.rs": {"Control"},
+    "crates/top-core/src/a7800/gun.rs": {"Gun"},
+    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
+    "crates/top-core/src/a7800/slots.rs": {"BoardState"},
+    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-core/src/gb/pair.rs": {"Drives"},
+    "crates/top-core/src/gba/board.rs": {"Context"},
+    "crates/top-core/src/gba/cart/eeprom.rs": {"Eeprom"},
+    "crates/top-core/src/gba/cart/flash.rs": {"Flash"},
+    "crates/top-core/src/gba/cart/gpio.rs": {"Gpio"},
+    "crates/top-core/src/gba/cart/rtc.rs": {"Rtc"},
+    "crates/top-core/src/gba/cheats.rs": {"Cheats"},
+    "crates/top-core/src/gba/dma.rs": {"Channel", "Dma"},
+    "crates/top-core/src/gba/firmware.rs": {"Firmware"},
+    "crates/top-core/src/gba/irq.rs": {"Irq", "Registers"},
+    "crates/top-core/src/gba/power.rs": {"Power"},
+    "crates/top-core/src/gba/prefetch.rs": {"Prefetch"},
+    "crates/top-core/src/gba/sio.rs": {"Sio"},
+    "crates/top-core/src/gba/sound.rs": {"DirectFifo"},
+    "crates/top-core/src/gba/timers.rs": {"Timer", "Timers"},
+    "crates/top-core/src/jag/board.rs": {"BoardState"},
+    "crates/top-core/src/jag/op.rs": {"ObjectProcessor"},
+    "crates/top-core/src/jag/ports.rs": {"Ports"},
+    "crates/top-core/src/ngcd/board.rs": {"Sound"},
+    "crates/top-core/src/ngp/mcu/adc.rs": {"Adc"},
+    "crates/top-core/src/ngp/mcu/interrupt.rs": {"Interrupts"},
+    "crates/top-core/src/ngp/mcu/serial.rs": {"Serial"},
+    "crates/top-core/src/ngp/mcu/timers.rs": {"Pair", "Timers"},
+    "crates/top-core/src/pce/cd/adpcm.rs": {"AdpcmView"},
+    "crates/top-core/src/pce/cd/board.rs": {"SuperState"},
+    "crates/top-core/src/pce/input/mod.rs": {"PadState"},
+    "crates/top-core/src/pce/input/port.rs": {"PortEvent", "SlotState"},
+    "crates/top-core/src/pce/mapper/arcade.rs": {"PceArcadePort", "PceArcadeView"},
+    "crates/top-core/src/pce/mapper/mod.rs": {"CardState"},
+    "crates/top-core/src/pce/sound.rs": {"SoundState"},
+    "crates/top-core/src/pce/state.rs": {"StampedInput"},
+    "crates/top-core/src/pce/video/mod.rs": {"Raster"},
+    "crates/top-core/src/pcfx/bus.rs": {"Gates"},
+    "crates/top-core/src/pcfx/input.rs": {"KPort", "Port"},
+    "crates/top-core/src/pcfx/machine.rs": {"ClockState"},
+    "crates/top-core/src/pcfx/soundbox.rs": {"Channel", "GainFilter"},
+    "crates/top-core/src/pcfx/soundbox/mixer.rs": {"Mixer"},
+    "crates/top-core/src/pcfx/timer.rs": {"Timer"},
+    "crates/top-core/src/sms/io.rs": {"GgIo", "HostChangeState", "PeripheralState"},
+    "crates/top-core/src/snes/apu.rs": {"ApuPhase"},
+    "crates/top-core/src/snes/dma.rs": {"Hdma"},
+    "crates/top-core/src/snes/peripheral.rs": {"Peripheral", "SnesGunInput", "SnesMouseInput"},
+    "crates/top-core/src/snes/ppu.rs": {"Raster"},
+    "crates/top-core/src/x32/cooperative.rs": {"Devices", "State"},
+    "crates/top-core/src/x32/peer.rs": {"Turns"},
+    "crates/top-core/src/x32/turn.rs": {"Turns"},
+    "crates/top-core/src/x32/video.rs": {"IrqRaster", "RasterPhase"},
+    "crates/top-huc6271/src/decoder.rs": {"Registers"},
+    "crates/top-huc6272/src/scsi.rs": {"DriveState"},
+    "crates/top-huc6272/src/state.rs": {"Bat"},
+    "crates/top-huc6280/src/cpu.rs": {"Block", "Snapshot"},
+    "crates/top-hucpsg/src/chip.rs": {"ChannelState"},
+    "crates/top-jerry/src/peripheral.rs": {"Uart"},
+    "crates/top-jerry/src/serial.rs": {"SerialInput"},
+    "crates/top-k2ge/src/chip.rs": {"Sprite"},
+    "crates/top-maria/src/chip.rs": {"Zone"},
+    "crates/top-neogeo/src/irq.rs": {"Interrupts"},
+    "crates/top-neogeo/src/link.rs": {"Link"},
+    "crates/top-neogeo/src/peripherals.rs": {"Peripherals"},
+    "crates/top-neogeo/src/protection.rs": {
+        "Kof98Overlay", "MslugxSerial", "ProCt0", "ProtectionState",
+    },
+    "crates/top-neogeo/src/slots.rs": {"SlotDisplays"},
+    "crates/top-ngcd/src/irq.rs": {"Irq"},
+    "crates/top-pokey/src/audio.rs": {"Audio", "Noise"},
+    "crates/top-pokey/src/input.rs": {"Keyboard", "Pots"},
+    "crates/top-pokey/src/lib.rs": {"PokeyState"},
+    "crates/top-pokey/src/serial.rs": {"Serial"},
+    "crates/top-pokey/src/timer.rs": {"Timers"},
+    "crates/top-sdsp/src/dsp.rs": {"Pipeline", "SampleStems"},
+    "crates/top-sdsp/src/echo.rs": {"Echo"},
+    "crates/top-sdsp/src/voice.rs": {"Envelope"},
+    "crates/top-sh7604/src/isa.rs": {"Operand"},
+    "crates/top-sh7604/src/play.rs": {"PlayState"},
+    "crates/top-spc700/src/cpu.rs": {"Registers"},
+    "crates/top-spc700/src/smp.rs": {"Timer"},
+    "crates/top-sppu/src/ppu.rs": {
+        "BgTileSlot", "MosaicBgSample", "ObjEvalSample", "ObjFetchJob", "ObjSetupPos",
+    },
+    "crates/top-sppu/src/raster.rs": {"Raster"},
+    "crates/top-tom/src/op.rs": {"ObjectProcessor", "Row"},
+    "crates/top-tom/src/raster.rs": {"Beam"},
+    "crates/top-v810/src/cache.rs": {"Entry"},
+    "crates/top-v810/src/cpu.rs": {"InterruptLines"},
+    "crates/top-v810/src/state.rs": {"Frame"},
+    "crates/top-v810/src/string.rs": {"Cursor", "StringWork"},
+    "crates/top-vdp/src/sms/legacy.rs": {"Cell", "Picture", "Sprite", "SpriteLine"},
+    "crates/top-vdp/src/sms/mod.rs": {"Scalars"},
+    "crates/top-vdp/src/sms/raster.rs": {"Raster"},
+    "crates/top-vdp/src/sms/render.rs": {
+        "MdMode4Picture", "PatternFetch", "Picture", "SatEntry", "SatScan", "Sprite",
+        "SpriteLine", "Tile",
+    },
+    "crates/top-w65c816/src/lib.rs": {"InterruptLines"},
 }
 
 # Checked-in generator lock files at the repository root (ADR-0003
@@ -398,8 +595,9 @@ MEM_PTR_RE = re.compile(r"\*mut\s+u8\b|\bas_mut_ptr\b")
 # using it in a match pattern) is not a call.
 HOOK_CALL_RE = re.compile(r"\.probe\s*\(|\btap\.(?:fetch|native|state)\s*\(|\bProbeEvent::\w+")
 # Bus::ACCESS_PROBES defaults to Self::OBSERVED (top-bus) and is the guard
-# the chip engines use at their probe sites (ADR-0004 section 9).
-HOOK_GUARD_PATH = r"(?:[A-Za-z_]\w*\s*::\s*)+(?:OBSERVED|ENABLED|ACCESS_PROBES)"
+# the chip engines use at their probe sites (ADR-0004 section 9). STEPPED is
+# false under Play too, and a composition also stops on it at a boundary.
+HOOK_GUARD_PATH = r"(?:[A-Za-z_]\w*\s*::\s*)+(?:OBSERVED|ENABLED|ACCESS_PROBES|STEPPED)"
 POSITIVE_GUARD_RE = re.compile(rf"(?:::\s*)?{HOOK_GUARD_PATH}")
 NEGATED_GUARD_RE = re.compile(rf"!\s*{HOOK_GUARD_PATH}")
 UPC_ASSIGN_RE = re.compile(r"(?:\bupc|\.upc)\s*(?:<<|>>|[+\-*/%])?=(?!=)")
@@ -536,9 +734,9 @@ def crate_dirs(root: Path) -> dict[str, Path]:
 # followed by anything but a closed character literal is a lifetime.
 NONCODE_RE = re.compile(
     r"""(?P<comment>//[^\n]*|/\*.*?(?:\*/|\Z))"""
-    r"""|r(?P<hashes>#*)".*?(?:"(?P=hashes)|\Z)"""
-    r"""|"(?:\\.|[^"\\])*(?:"|\Z)"""
-    r"""|'(?:\\(?:u\{[^}']*\}|x[0-9A-Fa-f]{2}|.)|[^\\'\n])'""",
+    r"""|(?:(?<!\w)[bc])?r(?P<hashes>#*)".*?(?:"(?P=hashes)|\Z)"""
+    r"""|(?:(?<!\w)[bc])?"(?:\\.|[^"\\])*(?:"|\Z)"""
+    r"""|(?:(?<!\w)b)?'(?:\\(?:u\{[^}']*\}|x[0-9A-Fa-f]{2}|.)|[^\\'\n])'""",
     re.S,
 )
 NOT_NEWLINE_RE = re.compile(r"[^\n]")
@@ -1079,6 +1277,8 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
         for path in production_rs_files(crate_dir):
             rel = path.relative_to(root)
             lines = production_code(path).splitlines()
+            sites = DYN_SITES.get(rel.as_posix(), {})
+            named = set()
             for lineno, line in enumerate(lines, start=1):
                 if FLOAT_RE.search(line):
                     errors.append(
@@ -1087,7 +1287,8 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
                     )
                 for match in DYN_RE.finditer(line):
                     trait = match.group(1).split("::")[-1]
-                    if trait not in DYN_ALLOWLIST:
+                    named.add(trait)
+                    if trait not in DYN_ALLOWLIST and trait not in sites:
                         errors.append(
                             f"{rel}:{lineno}: 'dyn {trait}' is not on the "
                             "core-layer allowlist in tools/arch_lint.py "
@@ -1099,6 +1300,8 @@ def check_core_source_rules(root: Path, errors: list[str]) -> None:
                         f"core-layer crate '{package}'; a MemBlock never "
                         "lends out its storage (ADR-0003 sections 2.5, 17)"
                     )
+            for trait in sorted(sites.keys() - named):
+                errors.append(f"{rel}: DYN_SITES entry '{trait}' is unused; remove it")
 
 
 def _body_unconditionally_returns(rust: RustText, brace: int, end: int) -> bool:
@@ -1145,7 +1348,9 @@ def _requires_positive_hook_guard(rust: RustText, start: int, end: int) -> bool:
                 return guarded
             continue
         if operator == "||":
-            return False
+            # Either side may open the block, so each needs its own guard.
+            return (_requires_positive_hook_guard(rust, start, i)
+                    and _requires_positive_hook_guard(rust, i + 1, end))
         if operator == "&&":
             guarded = guarded or _requires_positive_hook_guard(rust, term, i)
             term = i + 1
@@ -1234,6 +1439,19 @@ def check_hook_guards(root: Path, errors: list[str]) -> None:
                         guarded_spans.append((rust.limits[body_end], rust.offsets[outer_end]))
                 elif _requires_positive_hook_guard(rust, i + 1, brace):
                     guarded_spans.append((rust.offsets[brace], rust.limits[body_end]))
+
+            # A function that receives or returns a ProbeEvent converts or
+            # forwards one. The guard belongs where the event is first built
+            # and where it reaches a hook.
+            for i, word in enumerate(words):
+                if word != "fn":
+                    continue
+                brace = rust.find(i + 1, len(words), {"{", ";"})
+                if brace not in rust.ends:
+                    continue
+                signature = words[i + 1:brace]
+                if "ProbeEvent" in signature:
+                    guarded_spans.append((rust.offsets[brace], rust.limits[rust.ends[brace]]))
 
             reported_lines: set[int] = set()
             for match in HOOK_CALL_RE.finditer(code):
@@ -1589,8 +1807,8 @@ def production_code(path: Path) -> str:
 # Names in a definition/use are read with paths intact. Import trees and
 # aliases keep resolution crate-scoped even when two crates share a name.
 TYPE_DECL = re.compile(
-    r"\b(?P<kind>struct|enum|type)\s+(?P<name>\w+)"
-    r"\s*(?:<[^{};=]*>)?\s*(?P<start>[({=;])"
+    r"\b(?P<kind>struct|enum|type)\s+(?P<name>\$?\w+)"
+    r"\s*(?:<(?P<generics>[^{};]*?)>)?\s*(?P<start>[({=;])"
 )
 IDENT_PATH = r"[A-Za-z_]\w*(?:\s*::\s*[A-Za-z_]\w*)*"
 TRAIT_IMPL = re.compile(
@@ -1639,12 +1857,21 @@ class RustFile:
         self.path = path
         rel = path.relative_to(crate / "src")
         self.generated = rel.as_posix() in GENERATED_SELECTORS.get(package, ())
+        self.module = tuple(rel.with_suffix("").parts)
+        if self.module[-1] in {"lib", "main", "mod"}:
+            self.module = self.module[:-1]
         self.source = production_source(path.read_text(encoding="utf-8"))
-        self.code = strip_noncode(self.source)
+        # Literals stay as `0`, so that a literal pattern is not an empty one.
+        self.code = strip_noncode(self.source, keep_literal_tokens=True)
         self.rust = RustText(self.code)
-        self.imports = dict((name, path) for path, name in imports(self.rust) if name != "*")
+        used = list(imports(self.rust))
+        self.imports = dict((name, path) for path, name in used if name != "*")
+        self.globs = [path[:-1] for path, name in used if name == "*"]
         self.types = {}
         self.impls = list(TRAIT_IMPL.finditer(self.code))
+        self.macros = [(self.rust.words[i + 2], self.rust.offsets[i], self.rust.offsets[self.rust.ends[i + 3]])
+                       for i, word in enumerate(self.rust.words)
+                       if word == "macro_rules" and i + 3 in self.rust.ends]
         for decl in TYPE_DECL.finditer(self.code):
             # Associated types are contracts, not workspace type aliases.
             if decl["name"] == "Scalars" and decl["kind"] == "type":
@@ -1668,7 +1895,33 @@ class RustFile:
                        for trait in re.findall(r"\b\w+\b", group)}
             markers = list(MARK.finditer(self.source, start, pos))
             mark = markers[-1][1] if markers else None
-            self.types[decl["name"]] = (decl, derives, mark)
+            names = [decl["name"]]
+            if names[0].startswith("$"):
+                # `struct $name` takes its name from the first argument.
+                macro = self.macro_of(pos)
+                names = [name for start, end in self.invocations(macro)
+                         if (name := self.first_argument(start, end))] if macro else []
+            for name in names:
+                self.types[name] = (decl, derives, mark)
+
+    def macro_of(self, offset):
+        """The macro_rules definition an offset lies in, if any."""
+        return next((name for name, start, end in self.macros if start < offset < end), None)
+
+    def invocations(self, macro):
+        words = self.rust.words
+        for i, word in enumerate(words):
+            if (word == macro and words[i + 1:i + 2] == ["!"] and i + 2 in self.rust.ends
+                    and self.macro_of(self.rust.offsets[i]) != macro):
+                yield i + 3, self.rust.ends[i + 2]
+
+    def first_argument(self, start, end):
+        words = self.rust.words
+        if words[start] == "pub":
+            start += 1
+            if words[start] == "(":
+                start = self.rust.ends[start] + 1
+        return words[start] if start < end and re.fullmatch(r"[A-Za-z_]\w*", words[start]) else None
 
     def report(self, errors, root, offset, message):
         line = self.code.count("\n", 0, offset) + 1
@@ -1746,6 +1999,11 @@ def check_island_ownership(root: Path, errors: list[str], target_dir: Path | Non
                 and VDP_SPAN_MODULE in lib.read_text(encoding="utf-8")):
             for statement in VDP_SPAN_COUNTER:
                 code = code.replace("\n" + statement + "\n", "\n\n", 1)
+        if rel.as_posix() in ISLAND_LOCAL_CELLS:
+            allowed = ISLAND_LOCAL_CELLS[rel.as_posix()][0]
+            code, count = re.subn(rf"\bcell\s*::\s*{allowed}\b", lambda m: blank(m[0]), code)
+            if not count:
+                errors.append(f"{rel}: ISLAND_LOCAL_CELLS entry is unused; remove it")
         lines = {(code.count("\n", 0, offset) + 1, rule)
                  for offset, rule in island_escapes(code)}
         for line, rule in sorted(lines):
@@ -1770,6 +2028,38 @@ def type_parts(text, separator=","):
         yield rust.text(start, len(rust.words))
 
 
+MACRO_REPETITION = re.compile(r"\$\s*\(")
+
+
+def without_repetitions(body):
+    """Drop `$( … ) sep op` groups of a macro body."""
+    while match := MACRO_REPETITION.search(body):
+        rust = RustText(body[match.end() - 1:])
+        end = rust.limits[rust.ends[0]] + match.end() - 1
+        tail = re.match(r"\s*[^\s\w]?\s*[+*?]\s*,?", body[end:])
+        body = body[:match.start()] + body[end + (tail.end() if tail else 0):]
+    return body
+
+
+def annotated_types(rust, start, end):
+    """The `T` of every `name: T` entry in a macro invocation."""
+    i = start
+    while i < end:
+        if rust.words[i] != ":":
+            i = rust.ends.get(i, i) + 1
+            continue
+        depth, stop = 0, i + 1
+        while stop < end:
+            word = rust.words[stop]
+            if word in {"<", ">"}:
+                depth += 1 if word == "<" else -1
+            elif depth == 0 and word in {",", ";", "=>"}:
+                break
+            stop = rust.ends.get(stop, stop) + 1
+        yield rust.text(i + 1, stop)
+        i = stop
+
+
 def field_types(file, decl):
     rust = file.rust
     start = bisect_left(rust.offsets, decl.end() - 1)
@@ -1778,6 +2068,21 @@ def field_types(file, decl):
         return
     end = rust.ends.get(start, start)
     body = rust.text(start + 1, end)
+    macro = file.macro_of(decl.start())
+    if macro is not None:
+        # The macro's own fields, then the ones its invocations supply.
+        body = without_repetitions(body)
+        for first, last in file.invocations(macro):
+            yield from annotated_types(rust, first, last)
+            if decl["name"].startswith("$"):
+                yield from (argument for argument in list(type_parts(rust.text(first, last)))[1:]
+                            if ":" not in RustText(argument).words)
+    for field in declared_types(decl, body, brace):
+        if macro is None or "$" not in field:
+            yield field
+
+
+def declared_types(decl, body, brace):
     if decl["kind"] == "enum":
         for variant in type_parts(body):
             fields = re.search(r"\b\w+\s*([({])(.*)[)}]\s*$", variant, re.S)
@@ -1790,52 +2095,110 @@ def field_types(file, decl):
 def fields_of(body, named):
     for field in type_parts(body):
         field = re.sub(r"^(?:\s*#\[[^\]]*\])*\s*(?:pub(?:\([^)]*\))?\s+)?", "", field)
-        yield re.sub(r"^\w+\s*:\s*", "", field) if named else field
+        if field.strip():
+            yield re.sub(r"^\w+\s*:\s*", "", field) if named else field
+
+
+def parameter_names(generics):
+    """Type and const parameters in a `<…>` list."""
+    names = set()
+    for part in type_parts(generics or ""):
+        if name := re.match(r"\s*(?:const\s+)?([A-Za-z_]\w*)", part):
+            names.add(name[1])
+    return names
+
+
+class TypeIndex:
+    """Find a type's declaration from the module that names it."""
+
+    def __init__(self, files):
+        self.crates = {file.package.replace("-", "_"): file.package for file in files}
+        self.modules = {}
+        self.names = {}
+        for file in files:
+            self.modules.setdefault((file.package, file.module), []).append(file)
+            for name in file.types:
+                self.names.setdefault((file.package, name), []).append(file)
+
+    def resolve(self, file, parts, depth=0):
+        if depth > 8:
+            return None
+        head, rest = parts[0], parts[1:]
+        if not rest and head in file.types:
+            return file, head
+        imported = file.imports.get(head)
+        if imported not in {None, (head,), parts}:
+            return self.resolve(file, imported + rest, depth + 1)
+        package, module = file.package, file.module
+        if head == "crate":
+            module, parts = (), rest
+        elif head in {"self", "super"}:
+            while parts and parts[0] in {"self", "super"}:
+                module = module[:-1] if parts[0] == "super" else module
+                parts = parts[1:]
+        elif rest and head in self.crates and (package, module + (head,)) not in self.modules:
+            package, module, parts = self.crates[head], (), rest
+        if not parts:
+            return None
+        return self.lookup(package, module + parts[:-1], parts[-1], file, depth)
+
+    def lookup(self, package, module, name, origin, depth):
+        files = self.modules.get((package, module), [])
+        if not files and module:
+            # A module written inline in its parent's file.
+            files = [file for file in self.modules.get((package, module[:-1]), [])
+                     if name in file.types]
+        for file in files:
+            if name in file.types:
+                return file, name
+        for file in files:
+            if name in file.imports and (file is not origin or depth == 0):
+                if found := self.resolve(file, file.imports[name], depth + 1):
+                    return found
+        for file in files:
+            for glob in file.globs:
+                if found := self.resolve(file, glob + (name,), depth + 1):
+                    return found
+        # A re-export or a cfg-dependent module: only an unambiguous name will do.
+        candidates = self.names.get((package, name), [])
+        return (candidates[0], name) if len(candidates) == 1 else None
 
 
 def check_scalar_defaults(root, errors, files=None):
     files = files if files is not None else rust_files(root, CORE_LAYER)
-    index = {}
-    for file in files:
-        for name in file.types:
-            index.setdefault((file.package, name), []).append(file)
-    crates = {file.package.replace("-", "_"): file.package for file in files}
+    index = TypeIndex(files)
     seen = set()
     aliases = set()
+    known = set()
 
-    def bind(context, text, report, offset, bound=True):
+    def unresolved(report, offset, text):
+        report.report(errors, root, offset, f"unresolved scalar field type {text!r} (C6)")
+
+    def bind(context, text, report, offset, bound=True, generics=frozenset()):
         text = text.strip()
         if text.startswith("[") and text.endswith("]"):
-            bind(context, next(type_parts(text[1:-1], ";"), ""), report, offset, bound)
+            bind(context, next(type_parts(text[1:-1], ";"), ""), report, offset, bound, generics)
             return
         if text.startswith("(") and text.endswith(")"):
             for field in type_parts(text[1:-1]):
-                bind(context, field, report, offset, bound)
+                bind(context, field, report, offset, bound, generics)
             return
         parsed = re.fullmatch(rf"({IDENT_PATH})(?:\s*<(.*)>)?", text, re.S)
         if not parsed:
-            report.report(errors, root, offset, f"unresolved scalar field type {text!r} (C6)")
+            unresolved(report, offset, text)
             return
-        path = imported_name(context, parsed[1])
-        name = path[-1]
-        package = crates.get(path[0], context.package)
-        candidates = index.get((package, name), [])
-        if len(path) > 1:
-            module = path[-2]
-            exact = [file for file in candidates if module == file.path.stem
-                     or (file.path.stem == "mod" and module == file.path.parent.name)]
-            if exact:
-                candidates = exact
-        elif context in candidates:
-            candidates = [context]
-        if name in PRIMITIVE_TYPES or (name == "Option" and not candidates):
+        if text in generics:
+            return  # bound where the type is instantiated
+        found = index.resolve(context, path_parts(parsed[1]))
+        name = imported_name(context, parsed[1])[-1]
+        if found is None and (name in PRIMITIVE_TYPES or name == "Option"):
             if name == "Option" and parsed[2]:
-                bind(context, parsed[2], report, offset, False)
+                bind(context, parsed[2], report, offset, False, generics)
             return
-        if len(candidates) != 1:
-            report.report(errors, root, offset, f"unresolved scalar field type {text!r} (C6)")
+        if found is None:
+            unresolved(report, offset, text)
             return
-        file = candidates[0]
+        file, name = found
         decl, derives, _ = file.types[name]
         key = (file.path, name)
         if decl["kind"] == "type":
@@ -1846,27 +2209,29 @@ def check_scalar_defaults(root, errors, files=None):
             rust = file.rust
             start = bisect_left(rust.offsets, decl.end())
             end = rust.find(start, len(rust.words), {";"})
-            bind(file, rust.text(start, end), report, offset, bound)
+            bind(file, rust.text(start, end), report, offset, bound, parameter_names(decl["generics"]))
             aliases.remove(key)
             return
-        if package in FOUNDATION:
+        if file.package in FOUNDATION:
             # A contract leaf and its instantiated parameters are exempt.
             return
+        for argument in type_parts(parsed[2] or ""):
+            if not re.fullmatch(r"\s*(?:[0-9{].*|[A-Z][A-Z0-9_]+)", argument, re.S):
+                bind(context, argument, report, offset, bound, generics)
         if not bound or key in seen:
             return
         seen.add(key)
-        if "Default" in derives:
-            file.report(errors, root, decl.start(), f"bound scalar type {name} derives Default (C6)")
-        for other in files:
-            if other.package != package:
-                continue
-            for impl in other.impls:
-                if (imported_name(other, impl["trait"])[-1] == "Default"
-                        and imported_name(other, impl["target"])[-1] == name):
-                    other.report(errors, root, impl.start(),
-                                 f"bound scalar type {name} implements Default (C6)")
+        # A derive gives a struct's fields values nobody wrote down. A written
+        # `impl Default` and an enum's `#[default]` variant state theirs.
+        if "Default" in derives and decl["kind"] == "struct":
+            listed = file.path.relative_to(root).as_posix()
+            if name in DERIVED_POWER_ON.get(listed, ()):
+                known.add((listed, name))
+            else:
+                file.report(errors, root, decl.start(),
+                            f"bound scalar type {name} derives Default (C6)")
         for child in field_types(file, decl):
-            bind(file, child, file, decl.start())
+            bind(file, child, file, decl.start(), True, parameter_names(decl["generics"]))
 
     for file in files:
         for impl in file.impls:
@@ -1880,7 +2245,10 @@ def check_scalar_defaults(root, errors, files=None):
                 for i in rust.top(start + 1, end):
                     if rust.words[i:i + 3] == ["type", "Scalars", "="]:
                         stop = rust.find(i + 3, end, {";"})
-                        bind(file, rust.text(i + 3, stop), file, brace)
+                        scalars = rust.text(i + 3, stop)
+                        header = re.match(r"impl\s*<([^{};]*)>", file.code[impl.start():brace])
+                        bind(file, impl["target"] if scalars == "Self" else scalars, file, brace,
+                             True, parameter_names(header[1] if header else ""))
         rust = file.rust
         for i, word in enumerate(rust.words):
             if word != "power_on" or rust.words[i - 1] != "fn":
@@ -1891,6 +2259,12 @@ def check_scalar_defaults(root, errors, files=None):
                         and rust.words[j + 1] not in {"}", ",", "=>", "="}):
                     file.report(errors, root, rust.offsets[j],
                                 "struct update base in power_on (C6)")
+
+    for file in files:
+        path = file.path.relative_to(root).as_posix()
+        for name in sorted(DERIVED_POWER_ON.get(path, ())):
+            if (path, name) not in known:
+                errors.append(f"{path}: DERIVED_POWER_ON entry '{name}' is unused; remove it")
 
 
 def variants_in(file, decl):
@@ -2011,9 +2385,10 @@ def check_selectors(file, root, errors, selectors, enums, constants, selector_fi
             missing = selectors[ty] - covered
             if missing:
                 report(i, f"selector {ty} dispatch omits {', '.join(sorted(missing))}")
-        if act:
+        if "Act" in selected:
             for _, _, arrow, stop, _ in pats:
-                if any(word[:1].isdigit() or word in constants for word in words[arrow + 1:stop]):
+                if any(file.source[rust.offsets[k]].isdigit() or words[k] in constants
+                       for k in range(arrow + 1, stop)):
                     report(arrow, "numeric literal or constant in an Act arm")
                 unknown = {ty for ty in words[arrow + 1:stop]
                            if ty in enums and ty not in selectors and enums[ty][3] != "data"}
@@ -2116,28 +2491,14 @@ def check_inspect_mux(root: Path, errors: list[str]) -> None:
                         continue  # a generic parameter, not an instantiation
                     if "struct Inspect" in line:
                         continue  # the definition site, not an instantiation
-                    if observer == "Breakpoints" and rel == Path("crates/top-session/src/mars_debug.rs"):
-                        continue  # The bounded SH-2 debugger stop/replay observer.
-                    if observer == "MuxSms" and rel == Path("crates/top-session/src/debug/sms.rs"):
-                        continue  # The bounded SMS debugger observer (ADR-0013).
-                    if observer == "A2600SharedObserver" and rel == Path(
-                        "crates/top-session/src/debug/a2600.rs"
-                    ):
-                        continue  # The bounded Atari 2600 debugger observer (ADR-0013, ADR-0020).
-                    if observer == "A5200SharedObserver" and rel == Path(
-                        "crates/top-session/src/a5200/mod.rs"
-                    ):
-                        continue  # The single Atari 5200 Inspect mux (ADR-0036 section 8).
-                    if observer == "NesSharedObserver" and rel in {
-                        Path("crates/top-session/src/nes/debug.rs"),
-                        Path("crates/top-session/src/debug/nes.rs"),
-                    }:
-                        continue  # The bounded NES debugger observer (ADR-0013, ADR-0029 §8).
+                    if rel.as_posix() in INSPECT_OBSERVERS.get(observer, ()):
+                        continue
                     if observer != "Mux":
                         errors.append(
                             f"{rel}:{lineno}: 'Inspect<{observer}>' outside "
                             "a test crate; shipped code instantiates "
-                            "Inspect only with Mux (ADR-0004 section 8)"
+                            "Inspect only with Mux or a family's one observer "
+                            "in INSPECT_OBSERVERS (ADR-0004 section 8)"
                         )
 
 
