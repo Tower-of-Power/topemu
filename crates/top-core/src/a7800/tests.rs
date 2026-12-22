@@ -28,7 +28,7 @@ fn config(region: A7800TimingProfile) -> Config {
 }
 
 // Authored reset programs, with the reset vector pointing into the test BIOS.
-fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
+pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
     let len = BiosRole::for_region(region).len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
@@ -270,8 +270,14 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
             0,
             4000,
             None,
-            Some(&mut |s| {
-                strobes.push((s.at, s.proposal.pin_address, s.proposal.direction, s.data));
+            Some(&mut |event| {
+                if let super::BoardEvent::CpuStrobe {
+                    at, proposal, data, ..
+                } = event
+                {
+                    strobes.push((at, proposal.pin_address, proposal.direction, data));
+                }
+                core::ops::ControlFlow::Continue(())
             }),
         )
         .unwrap();
