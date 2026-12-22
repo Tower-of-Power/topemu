@@ -18,7 +18,7 @@
 
 use std::ffi::{c_int, c_void};
 
-use top_host_api::{StateContext, StateError, StateSink, StateSource};
+use top_host_api::{CoreSession as _, StateContext, StateError, StateSink, StateSource};
 use top_libretro_abi as abi;
 use top_state::{POSITIONAL_MAGIC, file};
 
@@ -79,6 +79,11 @@ pub unsafe fn serialize(
         size,
         used: 0,
     };
+    // PC-FX has no netplay form; its File image is the portable one.
+    let context = match (&session, context) {
+        (Session::Pcfx(_), StateContext::Netplay) => StateContext::File,
+        _ => context,
+    };
     let saved = session
         .as_core_mut()
         .save_state(context, &mut buffer)
@@ -121,6 +126,11 @@ pub fn unserialize(
     bytes: &[u8],
     mirrors: &super::memory::Mirrors,
 ) -> Result<(), StateError> {
+    // PC-FX wraps the board image in its own envelope, with its own magic.
+    if let Session::Pcfx(pcfx) = session {
+        let (decoder, image) = pcfx.session.host_image(bytes).ok_or(StateError::Invalid)?;
+        return pcfx.session.load_state(decoder, StateSource::Bytes(image));
+    }
     let positional_len = match session {
         // A shorter envelope can still identify a foreign profile.
         Session::Md(session) if session.is_pbc() => session.positional_len().min(bytes.len()),
@@ -129,6 +139,7 @@ pub fn unserialize(
         Session::Ngcd(session) => session.positional_len(),
         Session::NeoGeo(session) => session.positional_len(),
         Session::Nes(nes) => nes.session.positional_len(),
+        Session::Pcfx(pcfx) => pcfx.session.positional_len(),
         // The other Enhanced PSG configuration has a different length.
         // Pass a short envelope to the SMS decoder for its option diagnostic.
         Session::Sms(session) => session.positional_len().min(bytes.len()),
