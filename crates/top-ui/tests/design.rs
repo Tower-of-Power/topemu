@@ -5840,3 +5840,80 @@ fn jag_timing_page_names_beam_and_interrupts() {
     state.node(Role::Label, "INT1 pending: Video, PIT");
     state.dump("jag-timing");
 }
+
+#[test]
+fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
+    // GOLDEN: design-jag-bus-timeline.png via TOP_UI_DUMP.
+    use top_host_api::{JagBusEntry, JagBusField, JagBusLoad, JagBusView};
+
+    let view = JagBusView {
+        field: Some(std::sync::Arc::new(JagBusField {
+            start: 100,
+            end: 140,
+            masters: vec![
+                (
+                    "68000",
+                    JagBusLoad {
+                        busy: 20,
+                        transfers: 1,
+                        wait: 0,
+                    },
+                ),
+                (
+                    "GPU",
+                    JagBusLoad {
+                        busy: 15,
+                        transfers: 1,
+                        wait: 25,
+                    },
+                ),
+                (
+                    "Refresh",
+                    JagBusLoad {
+                        busy: 5,
+                        transfers: 1,
+                        wait: 0,
+                    },
+                ),
+            ],
+            entries: vec![
+                JagBusEntry::Page {
+                    at: 100,
+                    bank: 0,
+                    row: 2,
+                    address: 0x1000,
+                },
+                JagBusEntry::Span {
+                    start: 100,
+                    end: 120,
+                    owner: Some(0),
+                    waiting: 2,
+                },
+                JagBusEntry::Span {
+                    start: 120,
+                    end: 125,
+                    owner: Some(2),
+                    waiting: 2,
+                },
+            ],
+            truncated: true,
+        })),
+        ..JagBusView::default()
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = viewers.show_bus(ui, &view);
+    });
+    let state = gallery.see().page([], |ui| {
+        let _ = viewers.show_bus(ui, &view);
+    });
+    state.node(Role::Label, "Bus arbitration");
+    state.node(Role::Label, "DRAM bank 0 · Open row 2");
+    state.node(Role::Label, "120–125");
+    state.node(
+        Role::Label,
+        "Timeline cut at the recording limit. Occupancy covers the entire field.",
+    );
+    state.dump("jag-bus-timeline");
+}

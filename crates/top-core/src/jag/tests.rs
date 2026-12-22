@@ -2556,3 +2556,55 @@ mod cd {
         assert_eq!(position(&restored), position(&exact));
     }
 }
+
+#[test]
+fn arbiter_reports_waiters_and_dram_row_changes() {
+    use super::debug::Capture;
+
+    #[derive(Default)]
+    struct BusEvents(Vec<DebugEvent>);
+
+    impl Capture for BusEvents {
+        const ENABLED: bool = true;
+        fn bus_timeline_enabled(&self) -> bool {
+            true
+        }
+        fn push(&mut self, event: DebugEvent) {
+            self.0.push(event);
+        }
+    }
+
+    let (mut board, mut bus) = effects();
+    let mut debug = BusEvents::default();
+    let mut play = Play;
+    let mut exec = Execution::new_reference(&mut play, Time::jag(100), Jag::table(TableKind::Fast));
+    bus.post(request(OP, 0));
+    bus.post(request(GPU, 0));
+    bus.post(Request {
+        addr: 0x800,
+        ..request(DSP, 10)
+    });
+    bus.grant_observed(0, OP, &board, &mut debug);
+    assert_eq!(bus.debug_waiting(0), 1 << GPU);
+    bus.effect(5, &mut board, &mut exec);
+    bus.grant_observed(5, GPU, &board, &mut debug);
+    assert_eq!(bus.debug_waiting(5), 0);
+    bus.effect(7, &mut board, &mut exec);
+    assert_eq!(bus.debug_waiting(10), 1 << DSP);
+    bus.grant_observed(10, DSP, &board, &mut debug);
+    assert_eq!(
+        debug.0,
+        [
+            DebugEvent::BusPage {
+                bank: 0,
+                row: 0,
+                address: 0
+            },
+            DebugEvent::BusPage {
+                bank: 0,
+                row: 1,
+                address: 0x800
+            },
+        ]
+    );
+}

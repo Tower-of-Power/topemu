@@ -233,6 +233,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let jag_bus_timeline = request.as_ref().is_some_and(ViewRequest::jag_bus_timeline);
+        if !status.rewinding && jag_bus_timeline != game.jag_bus_timeline_capture {
+            let action = top_host_api::WorkspaceCommand::JagBusTimeline(jag_bus_timeline);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.jag_bus_timeline_capture = jag_bus_timeline,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {

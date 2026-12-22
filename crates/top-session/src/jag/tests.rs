@@ -198,3 +198,27 @@ fn a_movie_with_live_device_changes_replays_identically() {
     assert_eq!(replay.device(1), live.device(1));
     assert_eq!(state(&mut replay), state(&mut live));
 }
+
+#[test]
+fn bus_timeline_subscription_shares_writers_without_leaving_capture_armed() {
+    let mut session = boot(JagOptions::default());
+    let identity = session.replay_identity();
+    assert!(session.jag_bus_timeline_supported());
+    assert!(!session.debug.active());
+
+    session.set_jag_bus_timeline(true).unwrap();
+    assert!(session.debug.active());
+    assert!(session.jag_bus_timeline(Some(0)).unwrap().writer.is_some());
+    assert_eq!(session.last_writer_tracking(), Some(false));
+    session.set_jag_bus_timeline(false).unwrap();
+    assert!(!session.debug.active());
+
+    session.set_last_writer_tracking(true).unwrap();
+    session.set_jag_bus_timeline(true).unwrap();
+    session.set_jag_bus_timeline(false).unwrap();
+    assert_eq!(session.last_writer_tracking(), Some(true));
+    assert!(session.debug.active());
+    session.set_last_writer_tracking(false).unwrap();
+    assert!(!session.debug.active());
+    assert_eq!(session.replay_identity(), identity);
+}
