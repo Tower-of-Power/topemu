@@ -117,9 +117,9 @@ impl DriveState {
         self.seek_at.is_some()
     }
 
-    pub fn valid_at(&self, media: &[CdMedia], grid: JagTimebase, cut: u64) -> bool {
+    pub fn valid_at(&self, media: &[CdMedia], grid: JagTimebase, cut: u64, held: bool) -> bool {
         let disc = self.disc.and_then(|index| media.get(usize::from(index)));
-        let present = disc.is_some() && !self.open;
+        let present = disc.is_some() && !self.open && !held;
         let period = grid.sector_period(false);
         let deadlines = [self.ready_at, self.seek_at, self.next];
         self.disc.is_none() == disc.is_none()

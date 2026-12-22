@@ -158,15 +158,18 @@ fn disc_medium(disc: &CdMedia) -> Medium {
     let mut hash = Sha256::new();
     hash.update(b"jag-disc");
     hash.update(disc.media_digest());
+    hash.update([u8::from(disc.fingerprint().is_some())]);
     if let Some(fingerprint) = disc.fingerprint() {
         hash.update(fingerprint);
     }
+    hash.update([u8::try_from(disc.tracks().len()).unwrap_or_default()]);
     for track in disc.tracks() {
         hash.update(track.start.to_be_bytes());
         hash.update(track.index_one.to_be_bytes());
         hash.update([u8::from(track.data)]);
     }
     if let Some(layout) = disc.layout() {
+        hash.update([u8::try_from(layout.sessions().len()).unwrap_or_default()]);
         for session in layout.sessions() {
             hash.update([session.first_track, session.last_track]);
             hash.update(session.start.to_be_bytes());
@@ -188,6 +191,8 @@ fn disc_medium(disc: &CdMedia) -> Medium {
                 hash.update(index.absolute.to_be_bytes());
             }
         }
+    } else {
+        hash.update([0]);
     }
     Medium {
         hash: hash.finalize().into(),
@@ -396,8 +401,12 @@ impl Stateful for JagMachine {
         Self::validate(s, config)?;
         if let Some(cd) = &s.cd {
             let turn = config.grid.ticks_per_second() / 1000;
-            if !cd.drive.valid_at(&config.discs, config.grid, cut.edge)
-                || !cd.chip.valid_at(cut.edge, turn, cd.drive.seeking())
+            if !cd.drive.valid_at(
+                &config.discs,
+                config.grid,
+                cut.edge,
+                cd.chip.mechanism_reset(),
+            ) || !cd.chip.valid_at(cut.edge, turn, cd.drive.seeking())
             {
                 return Err(StateError::InvalidScalar);
             }

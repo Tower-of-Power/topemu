@@ -1012,7 +1012,7 @@ mod cd {
                 data: false,
             })
             .collect();
-        let extents = sessions
+        let extents: Vec<_> = sessions
             .iter()
             .map(|session| CdTrackExtent {
                 start: session.start,
@@ -1126,6 +1126,7 @@ mod cd {
         u16::try_from(value & 0xffff).unwrap()
     }
 
+    // The DSA reply dialect follows the single-source baseline in Butch notes 2–3.
     #[test]
     fn cd_transport_two_sessions_and_tray_generation() {
         let mut sys = expansion(true);
