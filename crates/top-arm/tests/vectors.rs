@@ -585,12 +585,13 @@ mod gba {
         let mut wanted = case.clone();
         if enters_invalid_mode(case) {
             // GBA-6: an invalid mode selects a cleared bank. The generator of
-            // these vectors kept the old one (U-2603). A case that starts in
-            // an invalid mode has loaded R13 and R14 of that bank.
-            wanted.fin.r[8..15].fill(0);
-            if top_arm::Mode::from_bits(case.initial.cpsr).is_none() {
-                wanted.fin.r[13..15].copy_from_slice(&case.initial.r[13..15]);
+            // these vectors kept the old one (U-2603). The vector layout holds
+            // the user R13 and R14, which the switch must preserve.
+            let visible = &cpu.snapshot().architecture.r[8..15];
+            if visible.iter().any(|&value| value != 0) {
+                return Err(format!("invalid bank is not cleared: {visible:08x?}"));
             }
+            wanted.fin.r[8..13].fill(0);
         }
         check_case(&wanted, &actual, &bus.log, &expected, false)
     }
