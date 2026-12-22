@@ -794,3 +794,39 @@ fn muting_presents_silence_without_changing_state() {
     assert!(silent.0.iter().all(|&pair| pair == [0, 0]));
     assert_eq!(state(&mut core), state(&mut muted));
 }
+
+#[test]
+fn debugger_rollback_preserves_the_presentation_mix() {
+    let mut baseline = boot_sounding();
+    let mut split = boot_sounding();
+    let mix = AudioMix {
+        psg: 0,
+        adpcm: 0,
+        line: false,
+    };
+    baseline.set_pcfx_audio_mix(mix);
+    split.set_pcfx_audio_mix(mix);
+    let mut expected = Pcm::default();
+    let mut actual = Pcm::default();
+    run_pcm(&mut baseline, 12_000, &mut expected);
+    run_pcm(&mut split, 3_000, &mut actual);
+
+    let mut recovery = split.slot();
+    let mut endpoint = split.slot();
+    let mut inspect = Inspect::trace(StopAtVideo(6_000 * Q), TableKind::Exact);
+    inspect.stopping = true;
+    let end = Time::pcfx(12_000 * Q + 1);
+    assert!(matches!(
+        split.run_pcfx_stoppable_with_output(
+            &mut inspect,
+            end,
+            &mut recovery,
+            &mut endpoint,
+            &mut actual
+        ),
+        RunOutcome::Stopped { .. }
+    ));
+    run_pcm(&mut split, 12_000, &mut actual);
+    assert!(expected.0.iter().all(|&pair| pair == [0, 0]));
+    assert_eq!(actual.0, expected.0);
+}

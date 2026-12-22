@@ -684,6 +684,18 @@ impl System<Pcfx> {
         self.run_pcfx_observed(inspect, field.target, recovery, endpoint, sink, true)
     }
 
+    /// Internal rollback keeps the exact presentation integrator. A user load
+    /// starts it from the saved canonical mixer instead.
+    fn pcfx_load_debug_cut(
+        &mut self,
+        slot: &mut Slot<PcfxMachine>,
+        monitor: Option<(super::soundbox::AudioMix, super::soundbox::mixer::Mixer)>,
+    ) -> Result<(), top_state::StateError> {
+        top_state::load(&mut self.machine, slot)?;
+        self.machine.sys.monitor = monitor;
+        Ok(())
+    }
+
     #[allow(clippy::too_many_lines)] // Discovery, retained replay and tie probing are one transaction.
     fn run_pcfx_observed<O, R>(
         &mut self,
@@ -730,6 +742,7 @@ impl System<Pcfx> {
         }
         let mark = RunMark::take(inspect);
         let output = sink.mark();
+        let recovery_monitor = self.machine.sys.monitor;
         self.machine.begin_provisional();
         let mut run = Execution::new_reference(inspect, target, &TABLE);
         run.pass = Pass::Armed;
@@ -746,7 +759,7 @@ impl System<Pcfx> {
         if run.through.is_some_and(|at| at >= cut.edge) {
             mark.restore(run.exec);
             sink.rewind(output);
-            if let Err(error) = top_state::load(&mut self.machine, recovery) {
+            if let Err(error) = self.pcfx_load_debug_cut(recovery, recovery_monitor) {
                 return RunOutcome::StateError(error);
             }
             self.machine.begin_provisional();
@@ -768,12 +781,14 @@ impl System<Pcfx> {
             if let Err(error) = self.save(endpoint) {
                 mark.restore(inspect);
                 sink.rewind(output);
-                let error = top_state::load(&mut self.machine, recovery)
+                let error = self
+                    .pcfx_load_debug_cut(recovery, recovery_monitor)
                     .err()
                     .unwrap_or(error);
                 return RunOutcome::StateError(error);
             }
             let retained = RunMark::take(inspect);
+            let endpoint_monitor = self.machine.sys.monitor;
             self.machine.begin_provisional();
             let mut test = Execution::new_reference(inspect, Time::pcfx(cut.edge + 1), &TABLE);
             test.pass = Pass::Ties;
@@ -782,10 +797,11 @@ impl System<Pcfx> {
             let _ = self.machine.sys.run_av(&mut test, &mut (), false);
             take_ties(&mut test.requests, cut.edge, &mut ties);
             retained.restore(test.exec);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+            if let Err(error) = self.pcfx_load_debug_cut(endpoint, endpoint_monitor) {
                 mark.restore(test.exec);
                 sink.rewind(output);
-                let error = top_state::load(&mut self.machine, recovery)
+                let error = self
+                    .pcfx_load_debug_cut(recovery, recovery_monitor)
                     .err()
                     .unwrap_or(error);
                 return RunOutcome::StateError(error);
