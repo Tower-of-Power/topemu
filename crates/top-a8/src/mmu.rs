@@ -171,9 +171,9 @@ impl Mmu {
         // ROM suppression comes from either master's window, before any
         // overlay is chosen.
         let window = self.profile.bank_scheme().map(|s| s.resolve(portb));
-        let basic_selected = xl && portb & 2 == 0 && !window.is_some_and(|w| w.basic_suppressed);
-        let self_test_selected =
-            xl && os && portb & 0x80 == 0 && !window.is_some_and(|w| w.self_test_suppressed);
+        let off = window.map(|w| w.suppressed).unwrap_or_default();
+        let basic_selected = xl && portb & 2 == 0 && !off.basic;
+        let self_test_selected = xl && os && portb & 0x80 == 0 && !off.self_test;
         let game_selected = self.profile.has_game_rom() && !basic_selected && portb & 0x40 == 0;
         match address {
             0xd000..=0xd0ff => Region::Io(Io::Gtia((address & 0x1f) as u8)),

@@ -135,8 +135,14 @@ pub(crate) struct Window {
     pub bank: u8,
     pub cpu: bool,
     pub antic: bool,
-    pub basic_suppressed: bool,
-    pub self_test_suppressed: bool,
+    pub suppressed: Suppressed,
+}
+
+/// ROM overlays the extended window turns off for both masters.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Suppressed {
+    pub basic: bool,
+    pub self_test: bool,
 }
 
 impl BankScheme {
@@ -156,8 +162,10 @@ impl BankScheme {
             bank,
             cpu,
             antic,
-            basic_suppressed: extended && self.suppresses_basic,
-            self_test_suppressed: extended && self.suppresses_self_test,
+            suppressed: Suppressed {
+                basic: extended && self.suppresses_basic,
+                self_test: extended && self.suppresses_self_test,
+            },
         }
     }
 
