@@ -28,6 +28,7 @@ pub mod dma_budget;
 pub mod graphics;
 pub mod guest;
 pub mod memory;
+pub mod mutation;
 pub mod symbols;
 
 pub use collect::Capture;
@@ -165,6 +166,7 @@ pub(super) struct Debugger {
     pub(super) observer: A7800SharedObserver,
     workspace: Option<Box<DebugWorkspace>>,
     next_id: RuleId,
+    mutation: mutation::Journal,
 }
 
 impl Debugger {
@@ -183,12 +185,18 @@ impl Debugger {
 
     pub(super) fn clear_history(&mut self, cut: Time) {
         self.clear_field(cut);
+        self.mutation.restored();
         self.invalidate_resume();
         self.observer.step = None;
     }
 
+    pub(super) fn clear_freezes(&mut self) {
+        self.mutation.freezes.clear();
+    }
+
     pub(super) fn power_cycled(&mut self) {
         self.workspace = None;
+        self.mutation = mutation::Journal::default();
     }
 
     pub(super) fn invalidate_resume(&mut self) {
@@ -273,9 +281,7 @@ impl A7800Session {
     }
 
     pub(super) fn debug_active(&self) -> bool {
-        self.debugger
-            .as_ref()
-            .is_some_and(|debugger| debugger.active())
+        self.has_debug_freezes() || self.debugger.as_ref().is_some_and(Debugger::active)
     }
 
     pub(super) fn debugger(&mut self) -> &mut Debugger {

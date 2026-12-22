@@ -17,6 +17,7 @@ mod audio;
 mod debug;
 mod decode;
 mod eeprom;
+mod mutation;
 mod ports;
 mod session;
 mod slots;
@@ -51,6 +52,10 @@ pub use debug::{
 pub use decode::Target as BoardTarget;
 pub use eeprom::EEPROM_LEN;
 pub use expansion::HscMedia;
+pub use mutation::{
+    A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError, A7800RegisterChange,
+    DebugRegister,
+};
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait, DmaTarget};
 pub use state::{A7800FileTools, a7800_file_layouts};

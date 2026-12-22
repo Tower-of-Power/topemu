@@ -39,13 +39,13 @@ use top_core::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
-    DebugError, LastWriter, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, SourceId,
-    StepUnit, StopDetail,
+    DebugError, FreezeEntry, LastWriter, MutationOrigin, Probe, Register, RegisterPoke, Rule,
+    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, TranscriptView,
 };
 
-use super::{A7800Session, RuleCapture, Step};
+use super::{A7800Session, RuleCapture, Step, mutation};
 
-const SALLY: SourceId = SourceId(0);
+pub(super) const SALLY: SourceId = SourceId(0);
 const BUS: AddressSpace = AddressSpace(0);
 const CPUS: &[DebugCpu] = &[DebugCpu {
     source: SALLY,
@@ -181,11 +181,23 @@ impl Probe for A7800Session {
     }
 
     fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
-        &[(BUS, "CPU bus")]
+        &[
+            (BUS, "CPU bus"),
+            mutation::SPACES[0],
+            mutation::SPACES[1],
+            mutation::SPACES[2],
+            mutation::SPACES[3],
+        ]
     }
 
     fn memory_len(&self, space: AddressSpace) -> Option<u64> {
-        (space == BUS).then_some(0x10000)
+        if space == BUS {
+            Some(0x10000)
+        } else {
+            self.system
+                .a7800_memory(mutation::physical(space).ok()?)
+                .map(|bytes| bytes.len() as u64)
+        }
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {
@@ -283,8 +295,12 @@ impl Probe for A7800Session {
 
     fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
         self.admit_debug()?;
+        if space != BUS {
+            out.copy_from_slice(self.debug_ram(space, address, out.len())?);
+            return Ok(());
+        }
         let len = out.len() as u64;
-        if space != BUS || address.checked_add(len).is_none_or(|end| end > 0x10000) {
+        if address.checked_add(len).is_none_or(|end| end > 0x10000) {
             return Err(DebugError::InvalidTarget);
         }
         for (byte, at) in out.iter_mut().zip(address..address + len) {
@@ -313,6 +329,97 @@ impl Probe for A7800Session {
         .into_iter()
         .map(|(name, bits, value)| Register { name, bits, value })
         .collect())
+    }
+
+    fn editable_spaces(&self) -> Vec<AddressSpace> {
+        mutation::SPACES
+            .iter()
+            .filter_map(|&(space, _)| self.memory_len(space).map(|_| space))
+            .collect()
+    }
+
+    fn edit_memory(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> Result<(), DebugError> {
+        self.edit_debug_ram(space, address, bytes, MutationOrigin::UserEdit)
+    }
+
+    fn write(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        lanes: u8,
+        value: u64,
+        at: Time,
+    ) -> Result<(), DebugError> {
+        if lanes != 1 {
+            return Err(DebugError::InvalidTarget);
+        }
+        let byte = u8::try_from(value).map_err(|_| DebugError::InvalidTarget)?;
+        self.write_bytes(space, address, &[byte], at)
+    }
+
+    fn write_bytes(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+        at: Time,
+    ) -> Result<(), DebugError> {
+        let cut = self.cut();
+        if at.domain != cut.domain || at.edge > cut.edge {
+            return Err(DebugError::InvalidTarget);
+        }
+        if at.edge < cut.edge {
+            return Err(DebugError::Refused);
+        }
+        self.edit_debug_ram(space, address, bytes, MutationOrigin::GdbWrite)
+    }
+
+    fn poke_registers(&mut self, pokes: &[RegisterPoke]) -> Result<(), DebugError> {
+        self.poke_debug_registers(pokes)
+    }
+
+    fn undo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_debug(true)
+    }
+
+    fn redo_mutation(&mut self) -> Result<(), DebugError> {
+        self.undo_redo_debug(false)
+    }
+
+    fn mutation_transcript(&self) -> Option<TranscriptView> {
+        self.debug_transcript()
+    }
+
+    fn add_freeze(
+        &mut self,
+        space: AddressSpace,
+        address: u64,
+        len: u64,
+    ) -> Result<u64, DebugError> {
+        self.freeze_debug_ram(space, address, len)
+    }
+
+    fn remove_freeze(&mut self, id: u64) -> Result<(), DebugError> {
+        self.unfreeze_debug_ram(id)
+    }
+
+    fn freezes(&self) -> Vec<FreezeEntry> {
+        self.debugger
+            .as_ref()
+            .map_or_else(Vec::new, |debugger| debugger.mutation.freezes.clone())
+    }
+
+    fn clear_freezes(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if let Some(debugger) = &mut self.debugger {
+            debugger.clear_freezes();
+        }
+        Ok(())
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {

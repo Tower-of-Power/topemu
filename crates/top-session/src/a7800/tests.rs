@@ -494,3 +494,102 @@ fn tier_b_movies_replay_the_same_queued_input_edges() {
         assert_eq!(original.state_hash(), replay.state_hash());
     }
 }
+
+#[test]
+fn debugger_physical_edit_undo_redo_and_freeze_are_journaled() {
+    use super::debug::mutation::{BASE_RAM, RIOT_RAM};
+    use top_host_api::{DebugError, MutationOrigin};
+
+    let mut session = fixture(|_| {});
+    let mut original = [0; 2];
+    session.peek(BASE_RAM, 0, &mut original).unwrap();
+    let edited = original.map(|byte| !byte);
+    session.edit_memory(BASE_RAM, 0, &edited).unwrap();
+    session.edit_memory(BASE_RAM, 0, &edited).unwrap();
+    assert_eq!(session.outside_writes(), 1);
+    assert_eq!(
+        session.edit_memory(RIOT_RAM, 127, &[1, 2]),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.outside_writes(), 1);
+
+    session.undo_mutation().unwrap();
+    let mut bytes = [0; 2];
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, original);
+    session.redo_mutation().unwrap();
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, edited);
+
+    session.add_freeze(BASE_RAM, 0, 2).unwrap();
+    session.edit_memory(BASE_RAM, 0, &original).unwrap();
+    run(&mut session);
+    session.peek(BASE_RAM, 0, &mut bytes).unwrap();
+    assert_eq!(bytes, edited);
+    let transcript = session.mutation_transcript().unwrap();
+    assert_eq!(transcript.entries.len(), 5);
+    assert_eq!(
+        transcript.entries.last().unwrap().origin,
+        MutationOrigin::Freeze
+    );
+    assert!(
+        !transcript.can_undo,
+        "the freeze was applied at the preceding cut"
+    );
+}
+
+#[test]
+fn debugger_edit_keeps_high_score_bytes_private() {
+    use super::debug::mutation::HSC_SRAM;
+
+    let mut session = fixture(|config| {
+        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
+    });
+    session.edit_memory(HSC_SRAM, 1, &[0x23]).unwrap();
+    run(&mut session);
+    let mut byte = [0];
+    session.peek(HSC_SRAM, 1, &mut byte).unwrap();
+    assert_eq!(byte, [0x23]);
+    assert!(session.hsc_write().is_none());
+}
+
+#[test]
+fn debugger_register_transaction_retargets_an_unstrobed_fetch() {
+    use top_host_api::{RegisterPoke, Rule, RuleSelector, SourceId};
+
+    let mut session = fixture(|_| {});
+    let debug = session.open_debugger().unwrap();
+    let cpu = SourceId(0);
+    let id = debug
+        .set_rule(Rule {
+            source: cpu,
+            selector: RuleSelector::Instruction { pc: 0xf000 },
+        })
+        .unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("no stop at the first opcode");
+    };
+    assert_eq!(stop.stops[0].rule_id, id);
+    session.clear_rule(id).unwrap();
+    session
+        .poke_registers(&[
+            RegisterPoke {
+                master: cpu,
+                name: "PC",
+                value: 0xf002,
+            },
+            RegisterPoke {
+                master: cpu,
+                name: "A",
+                value: 2,
+            },
+        ])
+        .unwrap();
+    let r = session.system.a7800_registers();
+    assert_eq!((r.pc, r.a), (0xf002, 2));
+    session.undo_mutation().unwrap();
+    assert_eq!(session.system.a7800_registers().pc, 0xf000);
+    session.redo_mutation().unwrap();
+    assert_eq!(session.system.a7800_registers().pc, 0xf002);
+    run(&mut session);
+}

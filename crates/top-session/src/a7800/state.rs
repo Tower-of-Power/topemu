@@ -117,6 +117,9 @@ impl A7800Session {
         self.detach_divergent_battery();
         self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.clear_freezes();
+        }
         self.after_restore();
         self.capture.clone_from(&checkpoint.capture);
         self.picture.clone_from(&checkpoint.picture);
@@ -213,6 +216,9 @@ impl A7800Session {
         self.detach_divergent_battery();
         self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.clear_freezes();
+        }
         self.after_restore();
         Ok(())
     }
