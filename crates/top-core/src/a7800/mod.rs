@@ -11,3 +11,429 @@ mod sound;
 pub const REFERENCE_DOMAIN: top_time::DomainId = top_time::A7800Timebase::REFERENCE_DOMAIN;
 /// Native MARIA raster source. The compatibility raster retains the TIA tag.
 pub const MARIA_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::Maria;
+
+mod audio;
+mod decode;
+mod ports;
+mod slots;
+mod state;
+mod video;
+
+#[cfg(test)]
+mod tests;
+
+use alloc::boxed::Box;
+use core::{fmt, num::NonZeroU64};
+
+use top_6502::{Cpu, Direction, Registers, Sally};
+use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
+use top_maria::Maria;
+use top_state::{MachineIdentity, MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
+use top_time::{A7800Timebase, Time};
+
+use crate::{
+    Resource, System,
+    exec::{Composition, Exec, Execution, ResourceTable, RunFault, TableKind},
+};
+use board::{Bios, Bus};
+use decode::Decode;
+use state::Parameters;
+
+pub use ports::Input;
+pub use state::{A7800FileTools, a7800_file_layouts};
+pub use top_time::A7800TimingProfile;
+pub use video::{FrameBoundary, FrameEnd};
+
+pub const MACHINE_TAG: [u8; 4] = *b"A780";
+pub const BEHAVIOUR_EPOCH: u32 = 1;
+pub const TIE_REVISION: u16 = 1;
+pub const POSITIONAL_REVISION: u16 = 1;
+pub const FRAME_CUT_REVISION: u16 = 3;
+
+const POLICY: &[u8] = b"A780/flat-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3";
+const SRAM_LEN: usize = 4096;
+const MAX_CART: usize = 48 * 1024;
+
+static TABLE: ResourceTable =
+    ResourceTable::exact::<2, { Resource::Global as usize + 1 }>(|seed| {
+        top_state::xxh64(seed, POLICY)
+    });
+static AUDIT: ResourceTable = ResourceTable {
+    audit: true,
+    ..TABLE
+};
+
+pub enum A7800 {}
+
+/// The passive cartridge slot can distinguish SALLY from MARIA by HALT.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BusMaster {
+    Sally,
+    Maria,
+}
+
+/// Minimal board input until #664's resolved cartridge configuration is
+/// wired here. The payload is header-stripped, with no fitted expansions.
+#[derive(Clone, Copy, Debug)]
+pub struct Config {
+    pub region: A7800TimingProfile,
+    pub seed: u64,
+    pub left_difficulty_a: bool,
+    pub right_difficulty_a: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            region: A7800TimingProfile::Ntsc,
+            seed: PowerOn::default().seed,
+            left_difficulty_a: false,
+            right_difficulty_a: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BiosRole {
+    Ntsc,
+    Pal,
+}
+
+impl BiosRole {
+    const fn for_region(region: A7800TimingProfile) -> Self {
+        match region {
+            A7800TimingProfile::Ntsc => Self::Ntsc,
+            A7800TimingProfile::Pal => Self::Pal,
+        }
+    }
+
+    /// The firmware catalogue role.
+    #[must_use]
+    pub const fn slot(self) -> &'static str {
+        match self {
+            Self::Ntsc => "a7800-ntsc-bios",
+            Self::Pal => "a7800-pal-bios",
+        }
+    }
+
+    const fn len(self) -> usize {
+        match self {
+            Self::Ntsc => 4096,
+            Self::Pal => 16384,
+        }
+    }
+
+    const fn sha1(self) -> [u8; 20] {
+        match self {
+            Self::Ntsc => [
+                0xd9, 0xd1, 0x34, 0xbb, 0x6b, 0x36, 0x90, 0x7c, 0x61, 0x5a, 0x59, 0x4c, 0xc7, 0x68,
+                0x8f, 0x7b, 0xfc, 0xef, 0x5b, 0x43,
+            ],
+            Self::Pal => [
+                0x5a, 0x14, 0x01, 0x36, 0xa1, 0x6d, 0x1d, 0x83, 0xe4, 0xff, 0x32, 0xa1, 0x94, 0x09,
+                0xca, 0x37, 0x6a, 0x8d, 0xf8, 0x74,
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerOnError {
+    BiosMissing(BiosRole),
+    BiosWrong(BiosRole),
+    BiosAmbiguous(BiosRole),
+    FlatSize(usize),
+    State(StateError),
+}
+
+impl fmt::Display for PowerOnError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BiosMissing(role) => write!(f, "missing {}", role.slot()),
+            Self::BiosWrong(role) => write!(
+                f,
+                "no candidate matches the {} length and SHA-1",
+                role.slot()
+            ),
+            Self::BiosAmbiguous(role) => write!(f, "multiple candidates match {}", role.slot()),
+            Self::FlatSize(len) => write!(f, "unsupported flat cartridge size {len}"),
+            Self::State(error) => write!(f, "Atari 7800 state setup failed: {error:?}"),
+        }
+    }
+}
+
+impl core::error::Error for PowerOnError {}
+
+/// Atari 7800 stop reason returned by the board AV entry point.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Stop {
+    Atari2600Mode,
+    TiaVideo,
+    TimeExhausted,
+}
+
+impl Stop {
+    const fn evidence(self) -> &'static str {
+        match self {
+            Self::Atari2600Mode => "Atari 7800 locked into Atari 2600 mode",
+            Self::TiaVideo => "Atari 7800 selected TIA video",
+            Self::TimeExhausted => "Atari 7800 reference time exhausted",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunError {
+    InvalidTarget,
+    State(StateError),
+    Stopped { cut: Time, reason: Stop },
+}
+
+pub struct Machine {
+    parameters: Parameters,
+    cpu: Cpu<Sally>,
+    bus: Bus,
+    maria: Maria,
+    line_ram: MemBlock,
+    board: slots::BoardState,
+    mixer: audio::Mixer,
+}
+
+impl Composition for A7800 {
+    type Machine = Machine;
+    const REFERENCE_DOMAIN: top_time::DomainId = REFERENCE_DOMAIN;
+
+    fn table(kind: TableKind) -> &'static ResourceTable {
+        match kind {
+            TableKind::Fast | TableKind::Exact => &TABLE,
+            TableKind::Audit => &AUDIT,
+        }
+    }
+
+    fn reference_bounds(machine: &Machine, from: Time, target: Time) -> Option<(u64, u64)> {
+        let clock = machine.parameters.timebase;
+        clock.reference_bounds(clock.profile(), from, target)
+    }
+
+    fn device_can_stop(_: &Machine) -> bool {
+        true
+    }
+
+    fn scalar_seed(machine: &Machine) -> state::Scalars {
+        machine.scalars()
+    }
+
+    fn run<X: Exec>(machine: &mut Machine, exec: &mut Execution<'_, X>, from: u64) {
+        let _ = Self::run_interval(machine, exec, from, Time::a7800(exec.target));
+    }
+
+    fn run_interval<X: Exec>(
+        machine: &mut Machine,
+        exec: &mut Execution<'_, X>,
+        from: u64,
+        _: Time,
+    ) -> Result<(), (Time, RunFault)> {
+        let limit = exec.stop_at;
+        let mut trace = |strobe: slots::Strobe| {
+            let (class, written) = match strobe.proposal.direction {
+                Direction::Read => (Class::Sample, 0),
+                Direction::Write(data) => (Class::Change, u32::from(data)),
+            };
+            exec.apply(
+                strobe.target as u16,
+                &Apply {
+                    source: SourceId::Master(0),
+                    class,
+                    at: Time::a7800(strobe.at),
+                    order: 0,
+                    addr: u32::from(strobe.proposal.pin_address),
+                    written,
+                    sampled: u32::from(strobe.data),
+                    status: CycleStatus::Ok,
+                },
+            );
+        };
+        let observe = X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS;
+        machine
+            .advance(from, limit, None, observe.then_some(&mut trace))
+            .map_err(|(at, stop)| (Time::a7800(at), RunFault::UnknownHardware(stop.evidence())))
+    }
+}
+
+impl System<A7800> {
+    /// Resolve a stock BIOS by role, length and catalogue SHA-1, and power on
+    /// with a flat payload. An empty payload denotes an empty slot.
+    ///
+    /// # Errors
+    /// Refuses missing, wrong or ambiguous BIOS media, oversized flat
+    /// payloads and invalid state geometry.
+    pub fn a7800_power_on(
+        config: Config,
+        payload: &[u8],
+        bios_candidates: &[&[u8]],
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        Self::power_on(
+            config,
+            payload,
+            Bios::resolve(config.region, bios_candidates)?,
+            instance,
+        )
+    }
+
+    fn power_on(
+        config: Config,
+        payload: &[u8],
+        bios: Bios,
+        instance: NonZeroU64,
+    ) -> Result<Self, PowerOnError> {
+        if payload.len() > MAX_CART {
+            return Err(PowerOnError::FlatSize(payload.len()));
+        }
+        let parameters = Parameters::new(config, &bios, payload);
+        let identity = MachineIdentity {
+            fingerprint: parameters.fingerprint(),
+            behaviour_epoch: BEHAVIOUR_EPOCH,
+            tables: TABLE.fingerprint(),
+            continuations: &[],
+            host_event_capacity: u16::try_from(ports::HOST_SLOTS).unwrap_or_default(),
+        };
+        let power = parameters.power();
+        let byte = |field, offset| power.byte(state::CPU_PATH, 2, field, offset);
+        let mut cpu = Cpu::<Sally>::new(Registers {
+            pc: u16::from_be_bytes([byte(1, 0), byte(1, 1)]),
+            a: byte(2, 0),
+            x: byte(3, 0),
+            y: byte(4, 0),
+            s: byte(5, 0),
+            p: byte(6, 0),
+        });
+        cpu.reset(true);
+        cpu.reset(false);
+        let mut maria = Maria::new(board::maria_region(config.region));
+        maria.set_board_enabled(false);
+        let mut ram = MemBlock::new(
+            MemId {
+                path: state::BOARD_PATH,
+                key: 1,
+            },
+            MemClass::Volatile,
+            SRAM_LEN,
+        );
+        let bytes: [u8; SRAM_LEN] =
+            core::array::from_fn(|i| power.byte(state::BOARD_PATH, 1, 1, i as u64));
+        ram.write(0, &bytes);
+        let bus = Bus {
+            control: decode::Control::default(),
+            residue: 0,
+            ram,
+            riot: top_riot::Riot::power_on(state::RIOT_PATH, power),
+            tia: board::Tia::COLD,
+            ports: ports::Ports::cold(config.left_difficulty_a, config.right_difficulty_a),
+            cart: cart::Flat(Box::from(payload)),
+            bios,
+        };
+        let machine = Machine {
+            parameters,
+            cpu,
+            bus,
+            maria,
+            line_ram: MemBlock::new(
+                state::LINE_RAM,
+                MemClass::Volatile,
+                2 * top_maria::LINE_CELLS,
+            ),
+            board: slots::BoardState::default(),
+            mixer: audio::Mixer::default(),
+        };
+        let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
+        synced.set_cut(Time::a7800(0));
+        Ok(Self::new(synced))
+    }
+
+    #[must_use]
+    pub const fn a7800_timebase(&self) -> A7800Timebase {
+        self.machine.sys.parameters.timebase
+    }
+
+    #[must_use]
+    pub const fn a7800_inptctrl(&self) -> u8 {
+        self.machine.sys.bus.control.bits
+    }
+
+    #[must_use]
+    pub fn a7800_registers(&self) -> Registers {
+        self.machine.sys.cpu.registers()
+    }
+
+    #[must_use]
+    pub const fn a7800_maria(&self) -> &Maria {
+        &self.machine.sys.maria
+    }
+
+    /// Inspect the current selected target without strobing it or changing residue.
+    #[must_use]
+    pub fn a7800_peek(&self, master: BusMaster, address: u16) -> u8 {
+        let machine = &self.machine.sys;
+        machine.peek(
+            Decode::new(machine.bus.control, address, master, true),
+            address,
+            master,
+        )
+    }
+
+    #[must_use]
+    pub const fn a7800_boundary(&self) -> Option<FrameBoundary> {
+        self.machine.sys.board.boundary
+    }
+
+    #[must_use]
+    pub fn a7800_next_frame_cut(&self) -> Option<Time> {
+        let m = &self.machine.sys;
+        let cut = Time::a7800(m.next_frame(self.cut().edge));
+        (!m.bus.control.fallback() && A7800Timebase::is_live(cut)).then_some(cut)
+    }
+
+    /// Advance without capture, returning a typed Atari 7800 stop.
+    ///
+    /// # Errors
+    /// Refuses invalid target times or provisional state, and returns a
+    /// typed stop on fallback or time exhaustion.
+    pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
+        self.run_board(target, None)
+    }
+
+    /// Advance the board and stream native MARIA spans and indexed PCM.
+    ///
+    /// # Errors
+    /// Refuses invalid target times or provisional state, and returns a
+    /// typed stop at the current cut on fallback, TIA video or time exhaustion.
+    pub fn a7800_run_until_av(
+        &mut self,
+        target: Time,
+        output: &mut dyn FrameSink,
+    ) -> Result<Time, RunError> {
+        self.run_board(target, Some(output))
+    }
+
+    fn run_board(
+        &mut self,
+        target: Time,
+        output: Option<&mut dyn FrameSink>,
+    ) -> Result<Time, RunError> {
+        let present_video = output.is_some();
+        let from = self.cut();
+        A7800::reference_bounds(&self.machine.sys, from, target).ok_or(RunError::InvalidTarget)?;
+        self.machine.canonical().map_err(RunError::State)?;
+        self.machine.begin_provisional();
+        let m = &mut self.machine.sys;
+        let (cut, stop) = match m.advance(from.edge, target.edge, output, None) {
+            Ok(()) if m.bus.control.fallback() => (target, Some(Stop::Atari2600Mode)),
+            Ok(()) if present_video && m.bus.control.tia_video() => (target, Some(Stop::TiaVideo)),
+            Ok(()) => (target, None),
+            Err((edge, reason)) => (Time::a7800(edge), Some(reason)),
+        };
+        self.machine.set_cut(cut);
+        stop.map_or(Ok(cut), |reason| Err(RunError::Stopped { cut, reason }))
+    }
+}

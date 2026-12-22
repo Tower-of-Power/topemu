@@ -28,6 +28,7 @@ psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
 top-mikey = { path = "../top-mikey" }
+top-maria = { path = "../top-maria" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
 top-w65c816 = { path = "../top-w65c816" }
