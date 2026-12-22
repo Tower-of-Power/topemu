@@ -2,6 +2,7 @@
 //! Optional facts sampled at the board's existing strobe and completion edges.
 //! Address resolution follows the board map and INPTCTRL routing in
 //! [super::board] and [super::decode], including fitted overlays and aliases.
+//! This module observes their existing hardware behavior.
 
 use top_6502::{AccessKind, Direction, Proposal};
 use top_maria::FetchKind;

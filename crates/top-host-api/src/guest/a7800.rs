@@ -22,7 +22,7 @@ fn guidance(kind: Kind) -> (&'static str, &'static str) {
         ),
         Kind::A7800MariaFetchUnmapped => (
             "MARIA pointer reached non-memory space",
-            "Place the display list list and display list headers in fitted RAM or ROM visible to MARIA. Check both pointer bytes and the cartridge mapping.",
+            "Place the display-list list (DLL) and display-list headers in fitted RAM or ROM visible to MARIA. Check both pointer bytes and the cartridge mapping.",
         ),
         Kind::A7800ModeChangeDuringDma => (
             "MARIA mode or DMA enable changed outside VBLANK",
@@ -80,7 +80,7 @@ fn describe(d: &GuestDiagnostic, evidence: Evidence) -> String {
         }
         Evidence::DmaPointer { dll, value } => {
             let list = if dll {
-                "display list list"
+                "display-list list (DLL)"
             } else {
                 "display list"
             };
