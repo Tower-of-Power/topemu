@@ -8,6 +8,7 @@ rust-version.workspace = true
 description = "Atari Jaguar Jerry: timers, interrupts, serial audio, UART, joystick decodes and wave ROM window."
 
 [dependencies]
+top-state = { path = "../top-state" }
 
 [lints]
 workspace = true
