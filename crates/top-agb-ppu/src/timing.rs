@@ -21,6 +21,12 @@ impl AgbPpu {
         (self.state.base.line, self.state.base.cycle)
     }
 
+    /// The current oscillator cycle is the start of HBlank on this line.
+    #[must_use]
+    pub const fn at_hblank_start(&self) -> bool {
+        self.state.base.cycle == HBLANK
+    }
+
     /// Last settled oscillator edge, also used to timestamp a debug effect
     /// applied between oscillator cycles.
     #[must_use]
@@ -124,7 +130,6 @@ impl AgbPpu {
             HBLANK => {
                 self.state.base.regs[2] |= 2;
                 self.state.base.pending_irq |= (self.state.base.regs[2] >> 3) & 2;
-                signals.hblank_start = true;
                 signals.hblank |= line < HEIGHT;
             }
             _ => {}

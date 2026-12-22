@@ -244,7 +244,7 @@ impl AgbPpu {
 
     /// Uncapped OBJ evaluation demand for a line using the current OAM.
     /// Returns master cycles and the available budget. Mid-line writes can
-    /// change actual demand. Evaluation and drawing overlap as in ObjEngine.
+    /// change actual demand. Evaluation and drawing overlap as in `ObjEngine`.
     #[must_use]
     pub fn object_line_cost(&self, line: u8) -> (u16, u16) {
         let free = self.state.base.regs[0] & 0x20 != 0;

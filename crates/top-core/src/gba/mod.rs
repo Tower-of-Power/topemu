@@ -122,7 +122,7 @@ impl Composition for Gba {
                 };
                 m.step(at, &mut (), Some(&mut trace), None);
             } else {
-                m.step(at, &mut (), None);
+                m.step(at, &mut (), None, None);
             }
         }
     }

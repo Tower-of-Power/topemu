@@ -69,8 +69,6 @@ pub enum CaptureControl {
 pub struct PpuSignals {
     pub irq_bits: u16,
     pub hblank: bool,
-    /// DISPSTAT HBlank asserts on visible and nonvisible lines.
-    pub hblank_start: bool,
     pub vblank: bool,
     pub capture_line: bool,
     pub capture_control: Option<CaptureControl>,

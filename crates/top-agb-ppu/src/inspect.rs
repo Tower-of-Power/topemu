@@ -52,7 +52,7 @@ impl AgbPpu {
         } else {
             self.tilemap_entry(bg, x / 8, y / 8)?
         };
-        let base = u32::from(control & 12) * 0x1000
+        let base = u32::from(control & 0x000c) * 0x1000
             + u32::from(entry & 0x3ff) * if depth8 { 64 } else { 32 };
         let px = x.to_le_bytes()[0] & 7;
         let py = y.to_le_bytes()[0] & 7;

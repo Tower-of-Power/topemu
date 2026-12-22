@@ -1399,7 +1399,7 @@ impl Machine {
                 self.board.field_start = edge;
             }
             raises |= signals.irq_bits;
-            if signals.hblank_start {
+            if trace.is_some() && self.devices.ppu.at_hblank_start() {
                 emit(trace, || GbaEvent::Peripheral {
                     at: GbaCut::new(edge),
                     kind: super::debug::PeripheralEdge::HBlank,
