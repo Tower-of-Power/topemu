@@ -4,7 +4,10 @@
 use std::{io, path::Path};
 
 use sha2::{Digest, Sha256};
-use top_core::gba::{GBA_MULTIBOOT_IMAGE_MAX, GBA_MULTIBOOT_IMAGE_MIN, MediaId, cart::ROM_MAX};
+use top_core::gba::{
+    GBA_MULTIBOOT_IMAGE_MAX, GBA_MULTIBOOT_IMAGE_MIN, MediaId,
+    cart::{ROM_MAX, video_pak},
+};
 
 use crate::{
     Family, FamilyChoice, Source,
@@ -13,8 +16,11 @@ use crate::{
 
 pub use top_cart::gba::{
     BoardProfile, CatalogRecord, FlashId, Header, Overrides, SaveHardware, SaveMarker,
-    SaveResolution, SaveSource, SaveStatus, header, resolve, scan_markers,
+    SaveResolution, SaveSource, SaveStatus, catalog_record, header, resolve, scan_markers,
 };
+
+/// The size of a GBA Video pak, the only image past the 32 MiB cartridge window.
+pub const VIDEO_PAK_BYTES: usize = video_pak::IMAGE_MAX;
 
 /// An explicitly supplied content patch.
 pub struct ContentPatch<'a> {
@@ -82,13 +88,17 @@ pub fn prepare(mut bytes: Vec<u8>, patch: Option<ContentPatch<'_>>) -> Result<Pa
     if let Some(request) = patch {
         bytes = patch::apply(request.format, &bytes, request.bytes).map_err(LoadError::Patch)?;
     }
-    if bytes.is_empty() || bytes.len() > ROM_MAX {
+    if bytes.is_empty() || bytes.len() > VIDEO_PAK_BYTES {
         return Err(LoadError::Size);
     }
     let id = MediaId {
         len: bytes.len() as u64,
         sha256: Sha256::digest(&bytes).into(),
     };
+    // Only a catalogued Video pak has the mapper that reaches past the window.
+    if bytes.len() > ROM_MAX && !catalog_record(&id.sha256).is_some_and(|record| record.video_pak) {
+        return Err(LoadError::Size);
+    }
     Ok(Payload {
         kind: ImageKind::Cartridge,
         bytes: bytes.into_boxed_slice(),
@@ -167,6 +177,15 @@ mod tests {
             assert_eq!(payload.id.len, 512);
             verify_boot(payload);
         }
+    }
+
+    #[test]
+    fn an_unlisted_image_past_the_cartridge_window_is_refused() {
+        assert!(matches!(
+            prepare(vec![0; ROM_MAX + 2], None),
+            Err(LoadError::Size)
+        ));
+        assert!(prepare(vec![0; ROM_MAX], None).is_ok());
     }
 
     fn verify_boot(payload: Payload) {

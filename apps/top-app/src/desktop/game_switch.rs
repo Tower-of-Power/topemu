@@ -456,6 +456,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             request: None,
             palette_capture: false,
             a5200_video_capture: false,
+            a7800_display_list_capture: false,
+            a7800_memory_capture: false,
+            a7800_dma_budget_capture: false,
+            a7800_guest_capture: false,
+            a7800_audio_panel: false,
             event_feed: None,
             refresh: true,
             display_rate: None,
@@ -501,6 +506,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some(sidecars) = staged.pcfx_symbols() {
+            self.debugger
+                .set_v810_symbols(top_session::PCFX_V810, &sidecars.symbols);
+            self.debugger
+                .symbol_diagnostics
+                .clone_from(&sidecars.diagnostics);
         } else if !has_disc && let Some(md) = staged.md() {
             self.debugger.set_symbols(md.symbols.symbols());
             self.debugger

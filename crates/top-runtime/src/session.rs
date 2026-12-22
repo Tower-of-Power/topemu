@@ -392,6 +392,13 @@ pub trait RuntimeSession {
 
     fn acknowledge_snes_rtc(&mut self, _id: u64, _ack: WriteAck) {}
 
+    /// The cartridge clock record of a GBA board, written only at a commit.
+    fn gba_rtc_write(&mut self, _force: bool) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_gba_rtc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         None
     }

@@ -1,0 +1,988 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Game Boy Advance launch shared by the desktop and the headless runner:
+//! settings, firmware selection, board identity, the battery and cartridge
+//! clock files, and the runtime session (ADR-0034).
+//!
+//! Both frontends call [`resolve_firmware`], [`inspect_cartridge`] and
+//! [`GbaDesktop::open`], so one configuration builds one machine.
+
+use std::{
+    fmt::{self, Write as _},
+    fs,
+    io::{self, Read},
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+};
+
+use sha1::{Digest, Sha1};
+use top_content::{
+    firmware::{Folder, Slot, gba::BIOS_LEN},
+    gba::{BoardProfile, FlashId, Overrides, SaveHardware, SaveSource, SaveStatus, catalog_record},
+};
+use top_core::gba::{
+    BiosImage, GBA_BEHAVIOR_EPOCH, GbaConsole, GbaTimebase, cart::RtcSeed, resolve_gba_firmware,
+};
+pub use top_core::gba::{GbaBoot, GbaEntry, GbaFirmwareSource};
+use top_host_api::{
+    AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, FrameOutputs, HostEvent,
+    HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap, OptionCategory,
+    OptionDef, OptionSet, OptionValue, PortSet, Probe, ResetKind, RunControl, RunOutcome,
+    SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, Time,
+};
+pub use top_session::gba::{GbaPresentation, GbaScreen};
+use top_session::{
+    WriteAck,
+    gba::{
+        GbaCartInputs, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
+        saves::{GbaSaves, RtcTrailer, rtc_seed},
+    },
+};
+
+use super::gb::now_unix_seconds;
+use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSession};
+
+/// BIOS choice (`auto`, `stock`, `open`).
+pub const GBA_BIOS_KEY: &str = "gba.bios";
+/// Boot path (`intro`, `direct`).
+pub const GBA_BOOT_KEY: &str = "gba.boot";
+/// Save chip override (`auto`, `none`, `sram`, `flash64`, `flash128`,
+/// `eeprom512`, `eeprom8k`).
+pub const GBA_SAVE_TYPE_KEY: &str = "gba.save_type";
+/// Cartridge clock override (`auto`, `on`, `off`).
+pub const GBA_CLOCK_KEY: &str = "gba.clock";
+/// Clock start time (`host`, `fixed`).
+pub const GBA_RTC_KEY: &str = "gba.rtc";
+/// Screen model (`agb`, `ags001`, `ags101`, `oxy`, `gbp`).
+pub const GBA_SCREEN_KEY: &str = "gba.screen";
+/// Frame blending weight (`off`, `quarter`, `half`, `three_quarters`).
+pub const GBA_BLEND_KEY: &str = "gba.blend";
+
+/// Edges in one 280,896-cycle field.
+const FIELD_EDGES: u64 = 280_896 * GbaTimebase::MASTER_CYCLE;
+/// Bytes of the cartridge clock record.
+const RTC_RECORD: usize = 16;
+
+/// The desktop's GBA settings. The BIOS, boot path, save type, clock and
+/// clock start are read at boot; the screen model and blending apply at once.
+#[must_use]
+#[allow(clippy::too_many_lines)] // Declarative schema matching option_text keys.
+pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let category = |key: &str, label: &str| OptionCategory {
+        key: key.into(),
+        label: label.into(),
+        description: String::new(),
+    };
+    let row = |key: &str, label: &str, description: &str, values: &[(&str, &str)]| OptionDef {
+        key: key.into(),
+        label: label.into(),
+        description: description.into(),
+        category: Some("general".into()),
+        values: values
+            .iter()
+            .map(|&(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: values
+            .first()
+            .map_or_else(String::new, |&(key, _)| key.into()),
+        takes_effect_on_load: true,
+        enhancement: Some(EnhancementClass::Configuration),
+    };
+    let live = |mut def: OptionDef| {
+        def.category = Some("video".into());
+        def.takes_effect_on_load = false;
+        def.enhancement = Some(EnhancementClass::FinalPresentation);
+        def
+    };
+    let rows = vec![
+        row(
+            GBA_BIOS_KEY,
+            "BIOS",
+            "Auto uses your BIOS dump when Settings → BIOS has one, and the built-in open BIOS otherwise.",
+            &[
+                ("auto", "Auto"),
+                ("stock", "Stock BIOS"),
+                ("open", "Open BIOS"),
+            ],
+        ),
+        row(
+            GBA_BOOT_KEY,
+            "Boot path",
+            "Intro plays the BIOS startup before the game. Direct starts at the cartridge.",
+            &[("intro", "Intro"), ("direct", "Direct")],
+        ),
+        row(
+            GBA_SAVE_TYPE_KEY,
+            "Save type",
+            "Change only when a game does not keep its save. The game must restart to use it.",
+            &[
+                ("auto", "Auto (detected)"),
+                ("none", "No save"),
+                ("sram", "SRAM 32 KiB"),
+                ("flash64", "Flash 64 KiB"),
+                ("flash128", "Flash 128 KiB"),
+                ("eeprom512", "EEPROM 512 B"),
+                ("eeprom8k", "EEPROM 8 KiB"),
+            ],
+        ),
+        row(
+            GBA_CLOCK_KEY,
+            "Cartridge clock",
+            "Turn on for a game with a real-time clock that Auto does not recognise.",
+            &[("auto", "Auto"), ("on", "Present"), ("off", "Absent")],
+        ),
+        row(
+            GBA_RTC_KEY,
+            "Clock start time",
+            "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.",
+            &[("host", "Host time"), ("fixed", "Fixed (2000-01-01)")],
+        ),
+        live(row(
+            GBA_SCREEN_KEY,
+            "Screen model",
+            "The panel the picture imitates. Every model shows unfiltered colours for now: measured panel profiles are not available yet.",
+            &[
+                ("agb", "Game Boy Advance (AGB)"),
+                ("ags001", "GBA SP (AGS-001)"),
+                ("ags101", "GBA SP (AGS-101)"),
+                ("oxy", "Game Boy Micro (OXY)"),
+                ("gbp", "Game Boy Player"),
+            ],
+        )),
+        live(row(
+            GBA_BLEND_KEY,
+            "Frame blending",
+            "Mix each frame with the one before, as the slow LCD did. Games that flicker on purpose need it.",
+            &[
+                ("off", "Off"),
+                ("quarter", "25%"),
+                ("half", "50%"),
+                ("three_quarters", "75%"),
+            ],
+        )),
+    ];
+    (
+        vec![category("general", "General"), category("video", "Video")],
+        rows,
+    )
+}
+
+/// Resolve a stored `gba.bios` value.
+#[must_use]
+pub fn firmware_source(choice: Option<&str>) -> GbaFirmwareSource {
+    match choice {
+        Some("stock") => GbaFirmwareSource::Stock,
+        Some("open") => GbaFirmwareSource::Open,
+        _ => GbaFirmwareSource::Auto,
+    }
+}
+
+/// Resolve a stored `gba.boot` value.
+#[must_use]
+pub fn boot_entry(choice: Option<&str>) -> GbaEntry {
+    match choice {
+        Some("direct") => GbaEntry::DirectCart,
+        _ => GbaEntry::Intro,
+    }
+}
+
+/// The board properties the user decided for this game.
+#[must_use]
+pub fn overrides(save_type: Option<&str>, clock: Option<&str>) -> Overrides {
+    Overrides {
+        save: match save_type {
+            Some("none") => Some(SaveHardware::None),
+            Some("sram") => Some(SaveHardware::Sram32K),
+            Some("flash64") => Some(SaveHardware::Flash64K(FlashId::SST_512K)),
+            Some("flash128") => Some(SaveHardware::Flash128K(FlashId::MACRONIX_1M)),
+            Some("eeprom512") => Some(SaveHardware::Eeprom512B),
+            Some("eeprom8k") => Some(SaveHardware::Eeprom8K),
+            _ => None,
+        },
+        mirroring: None,
+        rtc: match clock {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
+        },
+        // The hash catalog alone selects an e-Reader board.
+        ereader: None,
+    }
+}
+
+/// Resolve the live picture settings.
+#[must_use]
+pub fn resolve_presentation(screen: Option<&str>, blend: Option<&str>) -> GbaPresentation {
+    GbaPresentation {
+        screen: resolve_screen(screen),
+        blend: resolve_blend(blend),
+    }
+}
+
+fn resolve_screen(choice: Option<&str>) -> GbaScreen {
+    match choice {
+        Some("ags001") => GbaScreen::Ags001,
+        Some("ags101") => GbaScreen::Ags101,
+        Some("oxy") => GbaScreen::Oxy,
+        Some("gbp") => GbaScreen::GameBoyPlayer,
+        _ => GbaScreen::Agb,
+    }
+}
+
+fn resolve_blend(choice: Option<&str>) -> u8 {
+    match choice {
+        Some("quarter") => 64,
+        Some("half") => 128,
+        Some("three_quarters") => 192,
+        _ => 0,
+    }
+}
+
+/// Why the chosen BIOS cannot be used. An unused stock slot is not an error
+/// under `auto`: the project's open BIOS runs instead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GbaBiosError {
+    /// `stock` was chosen and no dump is installed.
+    Missing,
+    WrongLength {
+        path: PathBuf,
+        found: u64,
+    },
+    UnknownDigest {
+        path: PathBuf,
+        sha1: String,
+    },
+    Unreadable {
+        path: PathBuf,
+        message: String,
+    },
+}
+
+impl fmt::Display for GbaBiosError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => write!(
+                f,
+                "The Game Boy Advance BIOS ({BIOS_LEN} bytes) was not found. Choose it in Settings → BIOS, or set the GBA BIOS to Auto to use the built-in open BIOS."
+            ),
+            Self::WrongLength { path, found } => write!(
+                f,
+                "{} is {found} bytes; the Game Boy Advance BIOS must be {BIOS_LEN} bytes. Choose the matching file in Settings → BIOS.",
+                path.display()
+            ),
+            Self::UnknownDigest { path, sha1 } => write!(
+                f,
+                "{} (SHA-1 {sha1}) is not the verified Game Boy Advance BIOS. Choose a verified file in Settings → BIOS, or set the GBA BIOS to Open.",
+                path.display()
+            ),
+            Self::Unreadable { path, message } => write!(
+                f,
+                "Could not read the Game Boy Advance BIOS {}: {message}. Check the file in Settings → BIOS.",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GbaBiosError {}
+
+/// The exception image and entry one launch boots from.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedGbaBios {
+    pub boot: GbaBoot,
+    pub bytes: Box<[u8]>,
+    /// The stock dump in use. `None` when the open BIOS runs.
+    pub path: Option<PathBuf>,
+}
+
+impl ResolvedGbaBios {
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.path.is_none()
+    }
+}
+
+/// Select the BIOS from the user's file (`explicit`) or the BIOS folder.
+///
+/// # Errors
+/// A selected file that is not the approved dump is reported even under
+/// `auto`; `stock` also reports an empty slot.
+pub fn resolve_firmware(
+    source: GbaFirmwareSource,
+    entry: GbaEntry,
+    explicit: Option<&Path>,
+    bios_dir: &Path,
+) -> Result<ResolvedGbaBios, GbaBiosError> {
+    let stock_path = match source {
+        GbaFirmwareSource::Open => None,
+        GbaFirmwareSource::Auto | GbaFirmwareSource::Stock => {
+            explicit.map(Path::to_path_buf).or_else(|| {
+                Folder::scan(bios_dir)
+                    .ok()
+                    .and_then(|folder| folder.detected(Slot::GbaBios).map(|dump| dump.path.clone()))
+            })
+        }
+    };
+    let stock = stock_path
+        .as_deref()
+        .map(read_stock)
+        .transpose()?
+        .map(|bytes| (bytes, stock_path.clone()));
+    let (boot, bytes) =
+        resolve_gba_firmware(source, entry, stock.as_ref().map(|(bytes, _)| &bytes[..])).map_err(
+            |_| match &stock {
+                Some((bytes, Some(path))) => GbaBiosError::UnknownDigest {
+                    path: path.clone(),
+                    sha1: hex_sha1(bytes),
+                },
+                _ => GbaBiosError::Missing,
+            },
+        )?;
+    let is_stock = matches!(
+        boot,
+        GbaBoot::StockIntro(_)
+            | GbaBoot::DirectCart {
+                vectors: BiosImage::Stock(_),
+                ..
+            }
+            | GbaBoot::DirectMultiboot {
+                vectors: BiosImage::Stock(_),
+                ..
+            }
+    );
+    // `auto` falls back to the open BIOS for an unapproved image, so a chosen
+    // file that was not used is an error rather than a silent substitution.
+    if !is_stock && let Some((bytes, Some(path))) = &stock {
+        return Err(GbaBiosError::UnknownDigest {
+            path: path.clone(),
+            sha1: hex_sha1(bytes),
+        });
+    }
+    Ok(ResolvedGbaBios {
+        boot,
+        bytes,
+        path: stock.and_then(|(_, path)| path),
+    })
+}
+
+fn read_stock(path: &Path) -> Result<Vec<u8>, GbaBiosError> {
+    let unreadable = |error: io::Error| GbaBiosError::Unreadable {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    };
+    let file = fs::File::open(path).map_err(unreadable)?;
+    let meta = file.metadata().map_err(unreadable)?;
+    if !meta.is_file() {
+        return Err(unreadable(io::Error::other("Choose a regular file.")));
+    }
+    if meta.len() != BIOS_LEN {
+        return Err(GbaBiosError::WrongLength {
+            path: path.to_path_buf(),
+            found: meta.len(),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.take(BIOS_LEN)
+        .read_to_end(&mut bytes)
+        .map_err(unreadable)?;
+    Ok(bytes)
+}
+
+fn hex_sha1(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(40);
+    for byte in Sha1::digest(bytes) {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// The board one image runs on and the files it persists to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbaCartridge {
+    pub profile: BoardProfile,
+    /// `None` without a writable backup chip.
+    pub save_filename: Option<String>,
+    /// `None` without a cartridge clock.
+    pub rtc_filename: Option<String>,
+}
+
+fn resolve_pak(rom: Box<[u8]>, overrides: Overrides) -> io::Result<GbaGamePak> {
+    let digest: [u8; 32] = sha2::Sha256::digest(&rom).into();
+    GbaGamePak::resolve(rom, overrides, catalog_record(&digest)).map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("This is not a usable Game Boy Advance cartridge image: {error:?}"),
+        )
+    })
+}
+
+/// Identify the board of an effective (patched) image.
+///
+/// # Errors
+/// Refuses an empty image and one above the cartridge limit.
+pub fn inspect_cartridge(rom: &[u8], overrides: Overrides) -> io::Result<GbaCartridge> {
+    let pak = resolve_pak(rom.into(), overrides)?;
+    let key = pak.save_key();
+    let profile = pak.profile().clone();
+    Ok(GbaCartridge {
+        save_filename: key.filename(),
+        rtc_filename: profile.rtc.then(|| key.rtc_filename()),
+        profile,
+    })
+}
+
+/// Player-readable name of the backup chip.
+#[must_use]
+pub const fn save_label(hardware: SaveHardware) -> &'static str {
+    match hardware {
+        SaveHardware::None => "No save",
+        SaveHardware::Sram32K => "SRAM 32 KiB",
+        SaveHardware::Flash64K(_) => "Flash 64 KiB",
+        SaveHardware::Flash128K(_) => "Flash 128 KiB",
+        SaveHardware::Eeprom512B => "EEPROM 512 B",
+        SaveHardware::Eeprom8K => "EEPROM 8 KiB",
+        SaveHardware::EepromUnresolved => "EEPROM (size unknown)",
+    }
+}
+
+/// One status line about the board: the chip, how it was identified, the
+/// clock, and what the user has to decide.
+#[must_use]
+pub fn board_label(profile: &BoardProfile) -> String {
+    let mut label = save_label(profile.save.hardware).to_owned();
+    label.push_str(match profile.save.source {
+        SaveSource::Explicit => " (chosen)",
+        SaveSource::Catalog => " (catalog)",
+        SaveSource::SdkMarker => " (detected)",
+        SaveSource::Unidentified => " (not identified)",
+    });
+    if profile.rtc {
+        label.push_str(" · clock");
+    }
+    if profile.video_pak {
+        label.push_str(" · Video");
+    }
+    if profile.save.hardware.status() == SaveStatus::Unresolved {
+        label.push_str(" · choose the EEPROM size to keep saves");
+    }
+    label
+}
+
+/// Where a cartridge clock starts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GbaClockStart {
+    /// 2000-01-01 00:00:00, identical on every launch and never stored.
+    #[default]
+    Fixed,
+    /// The stored clock advanced by the elapsed host time, or the host's
+    /// local time for a game without a record.
+    Host { utc_offset_seconds: i64 },
+}
+
+/// Everything a launch needs besides the image and its stored files.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GbaLaunchParams {
+    pub bios: ResolvedGbaBios,
+    pub overrides: Overrides,
+    pub clock: GbaClockStart,
+    pub presentation: GbaPresentation,
+}
+
+/// The runtime session: the machine, its battery and its clock record.
+pub struct GbaDesktop {
+    session: GbaSession,
+    saves: Option<GbaSaves>,
+    /// Write identity of the clock record; `None` when nothing is stored.
+    clock_record: Option<u64>,
+}
+
+impl GbaDesktop {
+    /// Power on from the effective image and the stored files.
+    ///
+    /// # Errors
+    /// Refuses an unusable image, a save or clock file of the wrong size and
+    /// a machine the core cannot construct.
+    pub fn open(
+        params: GbaLaunchParams,
+        rom: Vec<u8>,
+        save: Option<&[u8]>,
+        rtc: Option<&[u8]>,
+    ) -> io::Result<Self> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        if matches!(params.bios.boot, GbaBoot::DirectMultiboot { .. }) {
+            return Self::open_multiboot(&params, rom);
+        }
+        let pak = resolve_pak(rom.into_boxed_slice(), params.overrides)?;
+        let has_clock = pak.profile().rtc;
+        let key = pak.save_key();
+        let saves = key
+            .filename()
+            .map(|name| {
+                GbaSaves::open(key, save)
+                    .map_err(|error| invalid(format!("Cannot use the save file {name}: {error:?}")))
+            })
+            .transpose()?;
+        let (clock, clock_record) = match params.clock {
+            GbaClockStart::Host { utc_offset_seconds } if has_clock => {
+                let stored = rtc
+                    .map(|bytes| {
+                        <[u8; RTC_RECORD]>::try_from(bytes)
+                            .map(RtcTrailer::decode)
+                            .map_err(|_| {
+                                invalid(format!(
+                                    "{} is {} bytes; a cartridge clock record is {RTC_RECORD} bytes.",
+                                    key.rtc_filename(),
+                                    bytes.len()
+                                ))
+                            })
+                    })
+                    .transpose()?;
+                let now = now_unix_seconds()
+                    .ok_or_else(|| invalid("The host clock is before 1970.".into()))?;
+                let (seed, _) = rtc_seed(stored.as_ref(), now, utc_offset_seconds);
+                (seed, Some(0))
+            }
+            _ => (RtcSeed::default(), None),
+        };
+        let session = GbaSession::launch(
+            GbaConsole::Agb001,
+            NonZeroU64::MIN,
+            GbaFirmware {
+                boot: params.bios.boot,
+                bytes: params.bios.bytes,
+            },
+            Some(pak),
+            GbaCartInputs {
+                save: saves.as_ref().map(|saves| saves.image().into()),
+                rtc: clock,
+            },
+        )
+        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        let mut desktop = Self {
+            session,
+            saves,
+            clock_record,
+        };
+        desktop.session.set_presentation(params.presentation);
+        Ok(desktop)
+    }
+
+    /// A multiboot image has no Game Pak, so no battery or clock. The app
+    /// starts it through the direct EWRAM preset.
+    fn open_multiboot(params: &GbaLaunchParams, rom: Vec<u8>) -> io::Result<Self> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        let image = GbaMultibootImage::new(rom.into_boxed_slice())
+            .map_err(|_| invalid("A multiboot image must be 200 bytes to 256 KiB.".into()))?;
+        let source = if params.bios.is_open() {
+            GbaFirmwareSource::Open
+        } else {
+            GbaFirmwareSource::Stock
+        };
+        let mut session = GbaSession::launch_multiboot_direct(
+            GbaConsole::Agb001,
+            NonZeroU64::MIN,
+            &image,
+            source,
+            Some(&params.bios.bytes),
+        )
+        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        session.set_presentation(params.presentation);
+        Ok(Self {
+            session,
+            saves: None,
+            clock_record: None,
+        })
+    }
+
+    #[must_use]
+    pub const fn session(&self) -> &GbaSession {
+        &self.session
+    }
+
+    #[must_use]
+    pub fn session_mut(&mut self) -> &mut GbaSession {
+        &mut self.session
+    }
+
+    fn apply_live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
+        let mut presentation = self.session.presentation();
+        match key {
+            GBA_SCREEN_KEY => presentation.screen = resolve_screen(Some(value)),
+            GBA_BLEND_KEY => presentation.blend = resolve_blend(Some(value)),
+            _ => return Err(EventError::Unsupported),
+        }
+        self.session.set_presentation(presentation);
+        Ok(())
+    }
+}
+
+impl CoreSession for GbaDesktop {
+    fn info(&self) -> &CoreInfo {
+        self.session.info()
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        self.session.caps()
+    }
+
+    fn av_info(&self) -> AvInfo {
+        self.session.av_info()
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self.session.options()
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self.session.ports()
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        self.session.media()
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self.session.memory()
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        self.session.levels()
+    }
+
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        if let HostEventKind::Option { key, value } = &event.kind {
+            return self.apply_live_option(key, value);
+        }
+        self.session.push_event(event)
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        self.session.run_frame(ctl, out)
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        self.session.save_state(ctx, sink)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        self.session.load_state(ctx, src)
+    }
+
+    fn release_state(&mut self, token: StateToken) {
+        self.session.release_state(token);
+    }
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.session.reset(kind)
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        self.session.integrity()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        self.session.probe()
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        self.session.layers()
+    }
+}
+
+impl RuntimeRewind for GbaDesktop {
+    fn integrity_mode(&self) -> bool {
+        false
+    }
+
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        self.session.configure_rewind(bytes, fields)
+    }
+
+    fn disable_rewind(&mut self) {
+        self.session.disable_rewind();
+    }
+
+    fn rewind_available(&self) -> usize {
+        self.session.rewind_available()
+    }
+
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.session.rewind_storage()
+    }
+
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        self.session.capture_rewind()
+    }
+
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        self.session.accept_rewind(result)
+    }
+
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.session.rewind(fields)
+    }
+}
+
+impl RuntimeSession for GbaDesktop {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self.session_mut())
+    }
+
+    fn diagnostic_epoch(&self) -> Option<u32> {
+        Some(GBA_BEHAVIOR_EPOCH)
+    }
+
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+
+    /// The whole console runs as one accounted stage.
+    fn performance_root(&self) -> crate::performance::Stage {
+        crate::performance::Stage::Scheduler
+    }
+
+    fn cut(&self) -> Time {
+        self.session.cut().into()
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(GbaTimebase::TICKS_PER_SECOND).unwrap_or(NonZeroU64::MIN)
+    }
+
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: FIELD_EDGES,
+            tolerance: GbaTimebase::MASTER_CYCLE,
+        })
+    }
+
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let (ticks, aligned) = self.session.take_field_cadence()?;
+        Some(FieldCadence { ticks, aligned })
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        let evidence = self.session.field_evidence();
+        Some(top_session::FrameDigests {
+            vid2: evidence.video?,
+            aud1: evidence.audio?,
+        })
+    }
+
+    fn port_one_device(&self) -> Option<u32> {
+        Some(1)
+    }
+
+    fn active_lines(&self) -> Option<u32> {
+        Some(160)
+    }
+
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let saves = self.saves.as_mut()?;
+        // A session that loaded a state no longer owns the battery file.
+        if let Some((bytes, _)) = self.session.confirmed_save() {
+            // The chip geometry is fixed at launch, so the size always fits.
+            let _ = saves.confirm(bytes);
+        }
+        let (write, base) = saves.offer_with_base()?;
+        Some(crate::session::save_image(write, base))
+    }
+
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        if let Some(saves) = &mut self.saves {
+            saves.acknowledge(id, ack);
+        }
+    }
+
+    fn gba_rtc_write(&mut self, force: bool) -> Option<(u64, Vec<u8>)> {
+        if !force {
+            return None;
+        }
+        let id = self.clock_record.as_mut()?;
+        let (_, clock) = self.session.confirmed_save()?;
+        let record = RtcTrailer::capture(clock?, now_unix_seconds()?).encode();
+        *id += 1;
+        Some((*id, record.to_vec()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A cartridge image carrying one SDK save marker and no real code.
+    fn image(marker: &[u8]) -> Vec<u8> {
+        let mut rom = vec![0; 0x400];
+        rom[0x200..0x200 + marker.len()].copy_from_slice(marker);
+        rom
+    }
+
+    fn params(overrides: Overrides, clock: GbaClockStart) -> GbaLaunchParams {
+        let dir = Path::new("/nonexistent");
+        GbaLaunchParams {
+            bios: resolve_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None, dir)
+                .unwrap(),
+            overrides,
+            clock,
+            presentation: GbaPresentation::default(),
+        }
+    }
+
+    #[test]
+    fn settings_values_resolve_with_auto_defaults() {
+        assert_eq!(firmware_source(None), GbaFirmwareSource::Auto);
+        assert_eq!(firmware_source(Some("stock")), GbaFirmwareSource::Stock);
+        assert_eq!(firmware_source(Some("open")), GbaFirmwareSource::Open);
+        assert_eq!(boot_entry(None), GbaEntry::Intro);
+        assert_eq!(boot_entry(Some("direct")), GbaEntry::DirectCart);
+        assert_eq!(overrides(None, None), Overrides::default());
+        let chosen = overrides(Some("flash128"), Some("on"));
+        assert_eq!(
+            chosen.save,
+            Some(SaveHardware::Flash128K(FlashId::MACRONIX_1M))
+        );
+        assert_eq!(chosen.rtc, Some(true));
+        assert_eq!(
+            resolve_presentation(Some("gbp"), Some("half")),
+            GbaPresentation {
+                screen: GbaScreen::GameBoyPlayer,
+                blend: 128
+            }
+        );
+    }
+
+    #[test]
+    fn the_schema_separates_boot_inputs_from_live_presentation() {
+        let (categories, rows) = gba_option_schema();
+        assert_eq!(categories.len(), 2);
+        let live: Vec<_> = rows
+            .iter()
+            .filter(|row| !row.takes_effect_on_load)
+            .map(|row| row.key.as_str())
+            .collect();
+        assert_eq!(live, [GBA_SCREEN_KEY, GBA_BLEND_KEY]);
+        let defaults: Vec<_> = rows
+            .iter()
+            .map(|row| (row.key.as_str(), row.default.as_str()))
+            .collect();
+        assert_eq!(
+            defaults,
+            [
+                (GBA_BIOS_KEY, "auto"),
+                (GBA_BOOT_KEY, "intro"),
+                (GBA_SAVE_TYPE_KEY, "auto"),
+                (GBA_CLOCK_KEY, "auto"),
+                (GBA_RTC_KEY, "host"),
+                (GBA_SCREEN_KEY, "agb"),
+                (GBA_BLEND_KEY, "off"),
+            ]
+        );
+    }
+
+    #[test]
+    fn missing_bios_runs_the_open_bios_unless_stock_is_required() {
+        let dir = Path::new("/nonexistent");
+        let auto = resolve_firmware(GbaFirmwareSource::Auto, GbaEntry::Intro, None, dir).unwrap();
+        assert!(auto.is_open());
+        assert!(matches!(auto.boot, GbaBoot::OpenIntro(_)));
+        assert_eq!(auto.bytes.len(), 16_384);
+        assert_eq!(
+            resolve_firmware(GbaFirmwareSource::Stock, GbaEntry::Intro, None, dir),
+            Err(GbaBiosError::Missing)
+        );
+    }
+
+    #[test]
+    fn a_chosen_file_that_is_not_the_dump_is_refused_under_auto() {
+        let dir = std::env::temp_dir().join(format!("topemu-gba-bios-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let wrong = dir.join("wrong.bin");
+        fs::write(&wrong, vec![0u8; 16_384]).unwrap();
+        assert!(matches!(
+            resolve_firmware(GbaFirmwareSource::Auto, GbaEntry::Intro, Some(&wrong), &dir),
+            Err(GbaBiosError::UnknownDigest { .. })
+        ));
+        assert!(
+            resolve_firmware(GbaFirmwareSource::Open, GbaEntry::Intro, Some(&wrong), &dir)
+                .unwrap()
+                .is_open()
+        );
+        fs::write(&wrong, vec![0u8; 100]).unwrap();
+        assert!(matches!(
+            resolve_firmware(
+                GbaFirmwareSource::Stock,
+                GbaEntry::Intro,
+                Some(&wrong),
+                &dir
+            ),
+            Err(GbaBiosError::WrongLength { found: 100, .. })
+        ));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_and_clock_files_follow_the_board_and_the_override() {
+        let rom = image(b"FLASH1M_V103");
+        let detected = inspect_cartridge(&rom, Overrides::default()).unwrap();
+        assert!(
+            detected
+                .save_filename
+                .unwrap()
+                .ends_with("-s0-flash128k-c209.sav")
+        );
+        assert_eq!(detected.rtc_filename, None);
+        let chosen = inspect_cartridge(&rom, overrides(Some("sram"), Some("on"))).unwrap();
+        assert!(chosen.save_filename.unwrap().ends_with("-s0-sram32k.sav"));
+        assert!(chosen.rtc_filename.unwrap().ends_with("-s0.rtc"));
+        assert!(board_label(&chosen.profile).contains("SRAM 32 KiB (chosen) · clock"));
+        let unsized_eeprom =
+            inspect_cartridge(&image(b"EEPROM_V124"), Overrides::default()).unwrap();
+        assert_eq!(unsized_eeprom.save_filename, None);
+        assert!(board_label(&unsized_eeprom.profile).contains("choose the EEPROM size"));
+    }
+
+    #[test]
+    fn a_save_of_the_wrong_size_refuses_and_an_untouched_game_writes_nothing() {
+        let rom = image(b"SRAM_V113");
+        let fixed = params(Overrides::default(), GbaClockStart::Fixed);
+        assert!(GbaDesktop::open(fixed.clone(), rom.clone(), Some(&[0; 100]), None).is_err());
+        let mut desktop = GbaDesktop::open(fixed, rom, None, None).unwrap();
+        assert_eq!(desktop.save_ram_write(), None);
+        // A fixed clock is never stored.
+        assert_eq!(desktop.gba_rtc_write(true), None);
+    }
+
+    #[test]
+    fn a_host_clock_is_recorded_at_a_commit_only() {
+        let chosen = overrides(None, Some("on"));
+        let host = params(
+            chosen,
+            GbaClockStart::Host {
+                utc_offset_seconds: 0,
+            },
+        );
+        let mut desktop = GbaDesktop::open(host.clone(), image(b"SRAM_V113"), None, None).unwrap();
+        assert_eq!(desktop.gba_rtc_write(false), None);
+        let (_, record) = desktop.gba_rtc_write(true).unwrap();
+        assert_eq!(record.len(), 16);
+        assert!(GbaDesktop::open(host, image(b"SRAM_V113"), None, Some(&record[..8])).is_err());
+    }
+}

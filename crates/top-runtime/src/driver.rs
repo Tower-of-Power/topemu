@@ -52,6 +52,7 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    GbaRtc,
     PcfxBackup(PcfxSaveStore),
     Pce(top_session::pce::PceSaveStore),
 }
@@ -2287,6 +2288,9 @@ impl SaveRam {
             Some(AuxiliarySave::SnesRtc) => session
                 .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::GbaRtc) => session
+                .gba_rtc_write(force)
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2340,6 +2344,7 @@ impl SaveRam {
                     session.acknowledge_pcfx_backup(store, id, ack);
                 }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
+                Some(AuxiliarySave::GbaRtc) => session.acknowledge_gba_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }
