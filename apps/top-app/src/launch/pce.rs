@@ -205,7 +205,8 @@ pub(crate) fn describe_board_short(config: &Config, key: &str, bytes: &[u8]) -> 
 pub(crate) fn launch_options(config: &Config, key: &str, source: &Source) -> PceLaunchOptions {
     PceLaunchOptions {
         card: card_options(config, key),
-        region: chosen_region(config, key).or_else(|| us_name(source)),
+        region: chosen_region(config, key),
+        region_hint: us_name(source),
         live: live_options(config, key),
     }
 }

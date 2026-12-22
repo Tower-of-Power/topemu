@@ -449,8 +449,12 @@ pub use top_content::pce::{
 pub struct PceLaunchOptions {
     pub card: top_content::pce::Options,
     /// A physical console strap, independent of the stored dump's bit order.
-    /// Auto uses catalogue metadata and defaults to the Japanese PC Engine.
+    /// Auto uses catalogue metadata, then [`Self::region_hint`], and defaults
+    /// to the Japanese PC Engine.
     pub region: Option<top_core::pce::PceRegion>,
+    /// The host's guess for a card the catalogue does not know, such as a
+    /// region tag in the file name.
+    pub region_hint: Option<top_core::pce::PceRegion>,
     /// Settings that change while the game runs, as it starts with them.
     pub live: PceLiveOptions,
 }
@@ -487,10 +491,15 @@ impl PreparedPce {
         use top_content::pce::Region;
         use top_core::pce::{PceBase, PceProfile, PceRegion};
         let card = top_content::pce::prepare_hucard(bytes, options.card, patches)?;
-        let region = options.region.unwrap_or_else(|| match card.region() {
-            Some(Region::Us) => PceRegion::UnitedStates,
-            Some(Region::Japan) | None => PceRegion::Japan,
+        let known = card.region().map(|region| match region {
+            Region::Us => PceRegion::UnitedStates,
+            Region::Japan => PceRegion::Japan,
         });
+        let region = options
+            .region
+            .or(known)
+            .or(options.region_hint)
+            .unwrap_or(PceRegion::Japan);
         let base = match region {
             PceRegion::UnitedStates => PceBase::TurboGrafx16,
             PceRegion::Japan => PceBase::PcEngine,
@@ -583,5 +592,24 @@ mod pce_tests {
         );
         let session = prepared.boot(std::num::NonZeroU64::MIN).unwrap();
         assert_eq!(session.profile(), prepared.profile());
+
+        // The hint places a card the catalogue does not know; a chosen
+        // console still wins.
+        let region = |region, region_hint| {
+            let options = PceLaunchOptions {
+                region,
+                region_hint,
+                ..options
+            };
+            PreparedPce::from_bytes(&rom, options, &[])
+                .unwrap()
+                .profile()
+                .region
+        };
+        let us = Some(top_core::pce::PceRegion::UnitedStates);
+        let japan = Some(top_core::pce::PceRegion::Japan);
+        assert_eq!(Some(region(None, us)), us);
+        assert_eq!(Some(region(japan, us)), japan);
+        assert_eq!(Some(region(None, None)), japan);
     }
 }
