@@ -551,8 +551,10 @@ impl System<Pcfx> {
                     &mut card.cells
                 }
             };
-            let written = cells.write(start, bytes);
-            debug_assert!(written);
+            if cells.bytes()[start..start + bytes.len()] != *bytes {
+                let written = cells.write(start, bytes);
+                debug_assert!(written);
+            }
         }
         if changed[1] {
             bus.internal.generation += 1;

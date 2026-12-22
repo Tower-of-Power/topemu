@@ -18,7 +18,7 @@ use top_host_api::{
 use top_probe::expression::{
     Context, Diagnostic, Expression, Selector, Unavailable, pcfx::PcfxExpressionContext,
 };
-use top_v810::{Op, decode, psw};
+use top_probe::listing::v810::{ControlFlow, control_flow, exception_active};
 
 use crate::pcfx::{PCFX_IO, PCFX_MEMORY, PCFX_V810};
 
@@ -60,7 +60,7 @@ impl Step {
             StepUnit::Out { .. } => Navigation::Out {
                 calls: 0,
                 exceptions: 0,
-                in_handler: psw & (psw::EP | psw::NP) != 0,
+                in_handler: exception_active(psw),
             },
             StepUnit::RunTo { pc, .. } => Navigation::RunTo(pc),
             StepUnit::Field => Navigation::Field,
@@ -75,37 +75,40 @@ impl Step {
     }
 
     fn retirement(&mut self, retired: PcfxRetirement) -> bool {
-        let instruction = decode(retired.first, retired.extension.unwrap_or_default());
-        let is_return = instruction.op == Op::Jmp && instruction.x() == 31;
+        let flow = control_flow(retired.first, retired.extension);
         match &mut self.navigation {
             Navigation::Into => true,
-            Navigation::OverStart { sp } if instruction.op == Op::Jal => {
-                let pc = retired.pc.wrapping_add(u32::from(instruction.byte_len()));
-                self.navigation = Navigation::OverReturn { pc, sp: *sp };
-                pc == retired.next_pc
+            Navigation::OverStart { sp } => {
+                if let ControlFlow::Call { len } = flow {
+                    let pc = retired.pc.wrapping_add(u32::from(len));
+                    self.navigation = Navigation::OverReturn { pc, sp: *sp };
+                    pc == retired.next_pc
+                } else {
+                    true
+                }
             }
-            Navigation::OverStart { .. } => true,
             Navigation::OverReturn { pc, sp } => *pc == retired.next_pc && *sp == retired.sp,
             Navigation::Out {
                 calls,
                 exceptions,
                 in_handler,
-            } => match instruction.op {
-                Op::Reti if *exceptions > 0 => {
+            } => match flow {
+                ControlFlow::ExceptionReturn if *exceptions > 0 => {
                     *exceptions -= 1;
                     false
                 }
-                Op::Reti => *in_handler,
+                ControlFlow::ExceptionReturn => *in_handler,
                 _ if *exceptions > 0 => false,
-                Op::Jal => {
+                ControlFlow::Call { .. } => {
                     *calls = calls.saturating_add(1);
                     false
                 }
-                _ if is_return && *calls != 0 => {
+                ControlFlow::LinkReturn if *calls != 0 => {
                     *calls -= 1;
                     false
                 }
-                _ => is_return,
+                ControlFlow::LinkReturn => true,
+                ControlFlow::Other => false,
             },
             Navigation::RunTo(_) | Navigation::Field => false,
         }
@@ -446,9 +449,15 @@ impl PcfxObserver {
         self.writes.clear();
     }
 
+    pub(crate) fn reset_rules(&mut self) {
+        self.runtime.status.clear();
+        self.runtime.hits.clear();
+    }
+
     pub(crate) fn remove(&mut self, id: RuleId) {
         self.rules.remove(&id);
         self.runtime.status.remove(&id);
+        self.runtime.hits.retain(|hit| hit.rule_id != id);
         if self.runtime.step.is_some_and(|step| step.id == id) {
             self.runtime.step = None;
         }
@@ -481,6 +490,7 @@ fn record(
             }
         }
         Err(error) => {
+            status.disabled = true;
             status.unavailable = status.unavailable.saturating_add(1);
             RuleHitCategory::Unavailable {
                 offset: error.offset,
@@ -595,6 +605,7 @@ impl Observer for PcfxObserver {
         if let ProbeEvent::Accept { kind, at, .. } = *event
             && matches!(kind, top_core::InputKind::Reset)
         {
+            self.reset_rules();
             if self.tracking_writes {
                 self.writes.push(WriteEffect::Reset(Time::pcfx(at)));
             }

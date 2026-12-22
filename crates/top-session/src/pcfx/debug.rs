@@ -175,6 +175,13 @@ impl PcfxSession {
     }
 
     pub(super) fn debugger_reset_admitted(&mut self) {
+        self.debugger_unrecorded_mutation();
+        if let Some(debug) = self.debug.as_deref_mut() {
+            debug.exec.obs.reset_rules();
+        }
+    }
+
+    fn debugger_unrecorded_mutation(&mut self) {
         if let Some(debug) = self.debug.as_deref_mut() {
             debug.search = None;
             debug.pending_hits.clear();

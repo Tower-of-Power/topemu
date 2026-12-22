@@ -168,6 +168,39 @@ pub fn decode_bytes(pc: u32, bytes: &[u8]) -> Option<Decoded> {
     })
 }
 
+/// V810 transfers that affect debugger navigation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlFlow {
+    Call { len: u8 },
+    LinkReturn,
+    ExceptionReturn,
+    Other,
+}
+
+/// Classify the actual words retired by the CPU.
+#[must_use]
+pub const fn control_flow(first: u16, extension: Option<u16>) -> ControlFlow {
+    let second = match extension {
+        Some(word) => word,
+        None => 0,
+    };
+    let decoded = decode_words(first, second);
+    match decoded.op {
+        Op::Jal => ControlFlow::Call {
+            len: decoded.byte_len(),
+        },
+        Op::Jmp if decoded.x() == 31 => ControlFlow::LinkReturn,
+        Op::Reti => ControlFlow::ExceptionReturn,
+        _ => ControlFlow::Other,
+    }
+}
+
+/// A normal or duplexed exception frame is active.
+#[must_use]
+pub const fn exception_active(psw: u32) -> bool {
+    psw & (top_v810::psw::EP | top_v810::psw::NP) != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode, decode_bytes, listing};

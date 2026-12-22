@@ -21,7 +21,6 @@ top-core = { path = "../top-core" }
 top-host-api = { path = "../top-host-api" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
-top-v810 = { path = "../top-v810" }
 
 [lints]
 workspace = true

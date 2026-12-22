@@ -4,10 +4,9 @@
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 use top_core::{
     SubmitError,
-    pcfx::{PcfxHostEvent, PcfxRegisterEdit, PcfxSaveStore, PcfxStorage, PcfxWidth},
+    pcfx::{PcfxCpu, PcfxHostEvent, PcfxRegisterEdit, PcfxSaveStore, PcfxStorage, PcfxWidth},
 };
 use top_host_api::{MutationChange, MutationOrigin, TranscriptEntry};
-use top_v810::Cpu;
 
 use crate::debug::mutation::{
     EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES,
@@ -87,7 +86,7 @@ impl RegisterTarget {
         Err(DebugError::Refused)
     }
 
-    fn value(self, cpu: &Cpu) -> u64 {
+    fn value(self, cpu: &PcfxCpu) -> u64 {
         u64::from(match self {
             Self::Pc => cpu.pc(),
             Self::General(id) => cpu.registers()[usize::from(id)],
@@ -230,7 +229,7 @@ impl PcfxSession {
             self.backups.detach(store);
         }
         self.gate.record_outside_write();
-        self.debugger_reset_admitted();
+        self.debugger_unrecorded_mutation();
         Ok(())
     }
 

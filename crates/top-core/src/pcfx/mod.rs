@@ -35,7 +35,7 @@ pub use input::PcfxPortDevice;
 pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, PcfxProfile};
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_bus::{PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
-pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
+pub use top_v810::{Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth};
 
 pub use top_time::PcfxTimebase;
 
