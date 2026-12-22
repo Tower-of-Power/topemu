@@ -1581,6 +1581,14 @@ pub trait Observer {
         Self::VDP_RASTER
     }
     fn md_vdp_raster(&self, _event: av::md_raster::MdRasterEvent) {}
+    /// Whether this observer composes MD layers for presentation. It needs
+    /// [`Self::VDP_DMA_FIFO`] too, since both share the scalar dot path.
+    /// Default false: Play erases every call site.
+    const VDP_LAYERS: bool = false;
+    fn md_vdp_layer(&self, _event: av::md_layers::MdLayerEvent<'_>) {}
+    /// Whether this observer follows Mega CD graphics operations.
+    const MCD_STAMPS: bool = false;
+    fn mcd_stamp(&mut self, _job: av::md_layers::StampJob<'_>) {}
     /// Whether this observer consumes the per-cycle bus streams
     /// (`event`/`apply`/`reserve`). Observers that only match CPU probes
     /// set this to `false` so the scheduler can skip constructing bus

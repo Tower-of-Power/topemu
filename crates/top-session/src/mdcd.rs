@@ -292,6 +292,14 @@ impl NativeSession<MdCd> {
         }
     }
 
+    /// Scale of the graphics-operation enhancement, or `None` while the
+    /// native picture is shown. Integrity mode always shows it.
+    fn internal_resolution(&self) -> Option<top_enhance::Scale> {
+        self.settings
+            .internal_resolution()
+            .filter(|_| !self.integrity_gate.forced && self.staging.ld.is_none())
+    }
+
     /// Fixed mounted-media descriptor bound at construction.
     #[must_use]
     pub const fn mounted_media(&self) -> crate::MountedMedia {
@@ -420,7 +428,8 @@ impl CoreSession for NativeSession<MdCd> {
                 self.surface.height()
             },
             max_width: u32::from(crate::system::LINE_TICKS / 6),
-            max_height: u32::from(RASTER_ROWS) * 2,
+            // 313 rows at the largest internal resolution.
+            max_height: u32::from(RASTER_ROWS) * 4,
             aspect: ASPECT,
             fps: Ratio {
                 numerator: self.ticks_per_second().get() / 3,
@@ -571,6 +580,11 @@ impl CoreSession for NativeSession<MdCd> {
             return RunOutcome::Stopped(stopped(cut, cut));
         };
         let target = Time::md(interval.end);
+        let resolution = self.internal_resolution();
+        if self.staging.hd.as_ref().map(|hd| hd.scale()) != resolution {
+            let word_ram = self.system.cd_expansion_base() + 0x20_0000;
+            self.staging.hd = resolution.map(|scale| Box::new(crate::hd::Hd::new(scale, word_ram)));
+        }
         let (mut video, pcm, projected) = self.capture.start(
             self.system.audio_position(),
             partial.map(|(_, prefix)| prefix),
@@ -623,6 +637,9 @@ impl CoreSession for NativeSession<MdCd> {
                 .zip(pcm.digest())
                 .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
         }
+        if let Some(hd) = &mut self.staging.hd {
+            hd.resolve(ctl.video);
+        }
         let view = (info, field.spans.len(), field.codes.len());
         if ctl.phase == top_host_api::ExecutionPhase::Retained {
             self.staging.saves.confirm(self.system.export_save());
@@ -648,7 +665,23 @@ impl CoreSession for NativeSession<MdCd> {
             self.surface
                 .set_active_area(self.crop_active.then(|| self.system.video_active_area()));
             let info = self.field_info.insert(info);
-            out.video = VideoOut::Software(self.surface.frame(info));
+            // Bob and weave expect native rows.
+            let hd = self
+                .staging
+                .hd
+                .as_mut()
+                .filter(|_| info.parity == top_host_api::Parity::Progressive);
+            out.video = VideoOut::Software(if let Some(hd) = hd {
+                hd.paint(
+                    &self.surface,
+                    self.profile,
+                    &self.system.video_active_area().0,
+                    u16::from(self.system.video_columns()) * 8,
+                );
+                hd.frame(&self.surface, info)
+            } else {
+                self.surface.frame(info)
+            });
         }
         if ctl.audio && pcm.complete && !pcm.frames.is_empty() {
             out.audio.push(PcmBatch {
@@ -692,6 +725,12 @@ impl CoreSession for NativeSession<MdCd> {
             report
                 .enhancements
                 .push(top_host_api::EnhancementClass::MachineAltering);
+        }
+        if self.internal_resolution().is_some() {
+            let class = top_host_api::EnhancementClass::InformedPresentation;
+            if !report.enhancements.contains(&class) {
+                report.enhancements.push(class);
+            }
         }
         report.options.push((
             "mcd_machine_fingerprint".into(),

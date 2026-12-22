@@ -3132,6 +3132,10 @@ name = "top-a7800"
 version = "0.1.0"
 
 [[package]]
+name = "top-a8"
+version = "0.1.0"
+
+[[package]]
 name = "top-achievements"
 version = "0.1.0"
 dependencies = [
@@ -3405,6 +3409,13 @@ dependencies = [
  "top-bus",
  "top-state",
  "top-time",
+]
+
+[[package]]
+name = "top-enhance"
+version = "0.1.0"
+dependencies = [
+ "top-bus",
 ]
 
 [[package]]
@@ -3900,6 +3911,7 @@ dependencies = [
  "sha2 0.10.9",
  "top-cheats",
  "top-core",
+ "top-enhance",
  "top-host-api",
  "top-mmi-synth",
  "top-probe",
