@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 7800 content, firmware and durable storage preflight for headless hosts.
+//! Atari 7800 content, firmware and confirmed saves preflight for headless hosts.
 
 use std::{
     io,
@@ -7,12 +7,14 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{A7800TimingProfile, BiosRole, PowerOnError, cartridge_battery_key},
-    cartridge::a7800::{Controller, Region, resolve},
+    a7800::{
+        A7800TimingProfile, BiosRole, HscMedia, PowerOnError, SaveMedia, cartridge_battery_key,
+    },
+    cartridge::a7800::{Controller, Expansion, Region, resolve_with_expansion},
 };
 use top_session::{
     A7800Session,
-    a7800::{LaunchError, PowerOn, battery_filename, eeprom_filename},
+    a7800::{LaunchError, PowerOn, battery_filename, eeprom_filename, hsc_filename},
 };
 
 pub use top_core::cartridge::a7800::BoardChoice;
@@ -42,14 +44,43 @@ pub fn resolve_bios(
         Region::Ntsc => BiosRole::Ntsc,
         Region::Pal => BiosRole::Pal,
     };
+    resolve_firmware(
+        slot,
+        explicit,
+        folder,
+        PowerOnError::BiosMissing(role),
+        PowerOnError::BiosWrong(role),
+        PowerOnError::BiosAmbiguous(role),
+    )
+}
+
+/// Resolve the stand-alone High Score Cartridge firmware by role and hash.
+///
+/// # Errors
+/// Returns a typed missing, wrong or ambiguous firmware error, or a read error.
+pub fn resolve_hsc_rom(explicit: Option<&Path>, folder: Option<&Path>) -> io::Result<Vec<u8>> {
+    resolve_firmware(
+        Slot::A7800HscRom,
+        explicit,
+        folder,
+        PowerOnError::HscRomMissing,
+        PowerOnError::HscRomWrong,
+        PowerOnError::HscRomAmbiguous,
+    )
+}
+
+fn resolve_firmware(
+    slot: Slot,
+    explicit: Option<&Path>,
+    folder: Option<&Path>,
+    missing: PowerOnError,
+    wrong: PowerOnError,
+    ambiguous: PowerOnError,
+) -> io::Result<Vec<u8>> {
     if let Some(path) = explicit {
         return slot.read(path).map_err(|error| match error.kind() {
-            io::ErrorKind::NotFound => {
-                io::Error::new(error.kind(), PowerOnError::BiosMissing(role))
-            }
-            io::ErrorKind::InvalidData => {
-                io::Error::new(error.kind(), PowerOnError::BiosWrong(role))
-            }
+            io::ErrorKind::NotFound => io::Error::new(error.kind(), missing),
+            io::ErrorKind::InvalidData => io::Error::new(error.kind(), wrong),
             _ => error,
         });
     }
@@ -61,14 +92,37 @@ pub fn resolve_bios(
     let mut candidates = folder.iter().flat_map(|folder| folder.candidates(slot));
     let image = candidates
         .next()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, PowerOnError::BiosMissing(role)))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, missing))?;
     if candidates.next().is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            PowerOnError::BiosAmbiguous(role),
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, ambiguous));
     }
     slot.read(&image.path)
+}
+
+/// Cold launch selection for the stand-alone High Score Cartridge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HscChoice {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl HscChoice {
+    #[must_use]
+    pub const fn is_default(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    #[must_use]
+    pub const fn expansion(self) -> Option<Expansion> {
+        match self {
+            Self::Auto => None,
+            Self::On => Some(Expansion::HighScore),
+            Self::Off => Some(Expansion::None),
+        }
+    }
 }
 
 /// Prepared, fully resolved media for the runtime's confirmed-frame writer.
@@ -78,6 +132,9 @@ pub struct Prepared {
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
     eeprom_path: Option<PathBuf>,
+    hsc: HscChoice,
+    hsc_rom: Option<Vec<u8>>,
+    hsc_path: Option<PathBuf>,
 }
 
 impl Prepared {
@@ -86,11 +143,31 @@ impl Prepared {
     pub fn new(
         image: Vec<u8>,
         board: BoardChoice,
-        explicit_bios: impl FnOnce(Slot) -> Option<PathBuf>,
+        explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
         firmware: Option<&Path>,
         saves: Option<&Path>,
     ) -> io::Result<Self> {
-        let resolved = resolve(&image, board).map_err(|error| {
+        Self::new_with_hsc(
+            image,
+            board,
+            HscChoice::Auto,
+            explicit_bios,
+            firmware,
+            saves,
+        )
+    }
+
+    /// # Errors
+    /// Refuses incompatible content and missing, ambiguous or invalid firmware.
+    pub fn new_with_hsc(
+        image: Vec<u8>,
+        board: BoardChoice,
+        hsc: HscChoice,
+        mut explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
+        firmware: Option<&Path>,
+        saves: Option<&Path>,
+    ) -> io::Result<Self> {
+        let resolved = resolve_with_expansion(&image, board, hsc.expansion()).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Atari 7800 content: {error:?}"),
@@ -115,12 +192,24 @@ impl Prepared {
                 };
                 folder.join(eeprom_filename(profile))
             });
+        let (hsc_rom, hsc_path) = if resolved.board().expansion == Expansion::HighScore {
+            let rom = resolve_hsc_rom(explicit_bios(Slot::A7800HscRom).as_deref(), firmware)?;
+            (
+                Some(rom),
+                saves.map(|folder| folder.join(hsc_filename(region))),
+            )
+        } else {
+            (None, None)
+        };
         Ok(Self {
             image,
             board,
             bios,
             save_path,
             eeprom_path,
+            hsc,
+            hsc_rom,
+            hsc_path,
         })
     }
 
@@ -131,25 +220,37 @@ impl Prepared {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
-        Runtime::spawn_with_auxiliary(
+        Runtime::spawn_with_auxiliaries(
             clock,
             self.save_path.map(SavePath::A7800Battery),
-            self.eeprom_path
-                .map(|path| (path, AuxiliarySave::A7800Eeprom)),
+            [
+                self.hsc_path.map(|path| (path, AuxiliarySave::A7800Hsc)),
+                self.eeprom_path
+                    .map(|path| (path, AuxiliarySave::A7800Eeprom)),
+            ],
             options,
-            move |initial, eeprom| {
-                let resolved = resolve(&self.image, self.board).map_err(|error| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("Atari 7800 content: {error:?}"),
-                    )
-                })?;
-                A7800Session::boot_with_eeprom(
+            move |initial, [hsc_sram, eeprom]| {
+                let resolved =
+                    resolve_with_expansion(&self.image, self.board, self.hsc.expansion()).map_err(
+                        |error| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!("Atari 7800 content: {error:?}"),
+                            )
+                        },
+                    )?;
+                A7800Session::boot_with_saves(
                     &resolved,
                     PowerOn::default(),
                     Some(&self.bios),
                     initial,
-                    eeprom,
+                    SaveMedia {
+                        hsc: HscMedia {
+                            rom: self.hsc_rom.as_deref(),
+                            sram: hsc_sram,
+                        },
+                        eeprom,
+                    },
                     top_cheats::Patches::new(),
                     std::num::NonZeroU64::MIN,
                 )

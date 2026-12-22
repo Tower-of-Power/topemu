@@ -787,6 +787,22 @@ impl Runtime {
         options: RuntimeOptions,
         create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<S> + Send + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_with_auxiliaries(
+            clock,
+            save_path,
+            [auxiliary, None],
+            options,
+            move |save, [aux, _]| create(save, aux),
+        )
+    }
+
+    fn spawn_with_auxiliaries<S: RuntimeSession + 'static>(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<driver::SavePath>,
+        auxiliary: driver::AuxiliaryPaths,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, [Option<&[u8]>; 2]) -> io::Result<S> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
         let RuntimeOptions {
             input,
             audio_device,

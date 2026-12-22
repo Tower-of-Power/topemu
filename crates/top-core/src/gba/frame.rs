@@ -57,7 +57,7 @@ impl AgbPixelSink for PixelOutput<'_> {
                     start: self.edge,
                     period: 0,
                 };
-                self.out.span(span, &[self.even, code]);
+                self.out.positioned_span(x - 1, span, &[self.even, code]);
             }
         }
     }

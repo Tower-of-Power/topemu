@@ -24,6 +24,7 @@ use super::{
     cart::{self, CART_PATH},
     decode::{Control, Decode},
     eeprom::{self, Serial},
+    expansion::{HSC_PATH, HighScore},
     ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
@@ -45,6 +46,12 @@ const POKEY_SCHEMA: Schema<PokeyState> = Schema {
     previous: None,
 };
 
+const HSC_SCHEMA: Schema<u8> = Schema {
+    tag: *b"A7EX",
+    version: 1,
+    previous: None,
+};
+
 pub(super) const LINE_RAM: MemId = MemId {
     path: MARIA_PATH,
     key: 1,
@@ -53,7 +60,8 @@ pub(super) const LINE_RAM: MemId = MemId {
 pub struct Parameters {
     pub(super) timebase: A7800Timebase,
     config: Config,
-    media: [Medium; 2],
+    media: [Medium; 3],
+    initial_hsc: Option<[u8; 40]>,
     initial_battery: [u8; 40],
     initial_eeprom: [u8; 40],
 }
@@ -64,26 +72,29 @@ impl Parameters {
         bios: &Bios,
         payload: &[u8],
         battery: Option<&[u8]>,
+        hsc: Option<&HighScore>,
         eeprom: Option<&[u8]>,
     ) -> Self {
-        let medium_identity = |bytes: Option<&[u8]>| {
-            let mut identity = [0; 40];
-            if let Some(bytes) = bytes {
-                identity[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
-                identity[8..].copy_from_slice(&Sha256::digest(bytes));
-            }
-            identity
-        };
         Self {
             timebase: A7800Timebase::new(config.timing()),
             config,
-            media: [bios.bytes(), payload].map(|bytes| Medium {
+            media: [
+                bios.bytes(),
+                payload,
+                hsc.and_then(HighScore::rom).unwrap_or_default(),
+            ]
+            .map(|bytes| Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
-            initial_battery: medium_identity(battery),
-            initial_eeprom: medium_identity(eeprom),
+            initial_battery: battery.map_or([0; 40], durable_identity),
+            initial_eeprom: eeprom.map_or([0; 40], durable_identity),
+            initial_hsc: hsc.map(|hsc| durable_identity(hsc.sram.bytes())),
         }
+    }
+
+    fn media(&self) -> &[Medium] {
+        &self.media[..2 + usize::from(self.media[2].len != 0)]
     }
 
     pub(super) fn power(&self) -> PowerOn {
@@ -160,7 +171,10 @@ impl Parameters {
         hash.update(self.initial_battery);
         hash.update(self.initial_eeprom);
         hash.update(self.config.seed.to_le_bytes());
-        for medium in &self.media {
+        if let Some(initial_hsc) = self.initial_hsc {
+            hash.update(initial_hsc);
+        }
+        for medium in self.media() {
             hash.update(medium.hash);
             hash.update(medium.len.to_le_bytes());
         }
@@ -170,37 +184,45 @@ impl Parameters {
     }
 
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let fields = [
+            IdentityField {
+                name: "machine",
+                bytes: &MACHINE_TAG,
+            },
+            IdentityField {
+                name: "board policy",
+                bytes: POLICY,
+            },
+            IdentityField {
+                name: "hardware",
+                bytes: &self.hardware(),
+            },
+            IdentityField {
+                name: "cartridge hardware",
+                bytes: &self.cartridge_hardware(),
+            },
+            IdentityField {
+                name: "initial cartridge battery",
+                bytes: &self.initial_battery,
+            },
+            IdentityField {
+                name: "initial controller EEPROM",
+                bytes: &self.initial_eeprom,
+            },
+            IdentityField {
+                name: "initial HSC SRAM",
+                bytes: self
+                    .initial_hsc
+                    .as_ref()
+                    .map_or(&[][..], |bytes| bytes.as_slice()),
+            },
+        ];
         f(&Identity {
             major: 0,
             release: 1,
             power: self.power(),
-            fields: &[
-                IdentityField {
-                    name: "machine",
-                    bytes: &MACHINE_TAG,
-                },
-                IdentityField {
-                    name: "board policy",
-                    bytes: POLICY,
-                },
-                IdentityField {
-                    name: "hardware",
-                    bytes: &self.hardware(),
-                },
-                IdentityField {
-                    name: "cartridge hardware",
-                    bytes: &self.cartridge_hardware(),
-                },
-                IdentityField {
-                    name: "initial cartridge battery",
-                    bytes: &self.initial_battery,
-                },
-                IdentityField {
-                    name: "initial controller EEPROM",
-                    bytes: &self.initial_eeprom,
-                },
-            ],
-            manifest: &self.media,
+            fields: &fields[..6 + usize::from(self.initial_hsc.is_some())],
+            manifest: self.media(),
         })
     }
 
@@ -210,12 +232,20 @@ impl Parameters {
             config: self.config,
             initial_battery: self.initial_battery,
             initial_eeprom: self.initial_eeprom,
+            initial_hsc: self.initial_hsc,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
             }),
         }
     }
+}
+
+fn durable_identity(bytes: &[u8]) -> [u8; 40] {
+    let mut identity = [0; 40];
+    identity[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+    identity[8..].copy_from_slice(&Sha256::digest(bytes));
+    identity
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -249,6 +279,8 @@ pub struct Scalars {
     #[id(9)]
     pokeys: [Option<PokeyState>; 2],
     #[id(10)]
+    hsc: u8,
+    #[id(11)]
     serial: Serial,
 }
 
@@ -266,7 +298,7 @@ macro_rules! instances {
             ports: Ports, IO_PATH, b"A7IO", 3;
             mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
             cart_latches: Latches, CART_PATH, b"A7CT", 2 => migrate_cart_v1;
-            serial: Serial, EEPROM_PATH, b"A7EX", 1;
+            serial: Serial, EEPROM_PATH, b"A7EX", 2;
         }
     };
 }
@@ -324,7 +356,7 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 11] {
     let [board, cpu, maria, tia, riot, io, audio, cart, serial] = instances!(layouts);
     [
         board,
@@ -341,6 +373,7 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
             POKEY_SCHEMA.version,
             file::layout::<PokeyState>(),
         ),
+        (HSC_SCHEMA.tag, HSC_SCHEMA.version, file::layout::<u8>()),
     ]
 }
 
@@ -361,6 +394,7 @@ impl Machine {
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
             serial: self.bus.serial,
+            hsc: u8::from(self.bus.hsc.is_some()),
         }
     }
 }
@@ -400,7 +434,8 @@ impl Stateful for Machine {
         let control = s.board.control;
         let mut maria = s.maria;
         maria.set_board_enabled(control.dma_allowed());
-        if !valid_control(control)
+        if s.hsc != u8::from(parameters.initial_hsc.is_some())
+            || !valid_control(control)
             || maria != s.maria
             || maria.region() != maria_region(parameters.config.timing())
             || !maria.valid(&[[0; LINE_CELLS]; 2])
@@ -474,6 +509,9 @@ impl Stateful for Machine {
         if let Some(image) = self.bus.eeprom.as_ref() {
             f(image);
         }
+        if let Some(hsc) = self.bus.hsc.as_ref() {
+            f(&hsc.sram);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -485,6 +523,9 @@ impl Stateful for Machine {
         }
         if let Some(image) = self.bus.eeprom.as_mut() {
             f(image);
+        }
+        if let Some(hsc) = self.bus.hsc.as_mut() {
+            f(&mut hsc.sram);
         }
     }
 
@@ -509,6 +550,10 @@ impl Stateful for Machine {
             POKEY_SCHEMA.version.put(w);
             <Option<PokeyState>>::describe(w);
         }
+        w.put(&HSC_PATH);
+        w.put(&HSC_SCHEMA.tag);
+        HSC_SCHEMA.version.put(w);
+        u8::describe(w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -521,6 +566,13 @@ impl Stateful for Machine {
                     top_state::scalar_hash(path, POKEY_SCHEMA.tag, state),
                 );
             }
+        }
+        if s.hsc != 0 {
+            f(
+                HSC_PATH,
+                HSC_SCHEMA.tag,
+                top_state::scalar_hash(HSC_PATH, HSC_SCHEMA.tag, &s.hsc),
+            );
         }
     }
 }
@@ -729,6 +781,9 @@ impl FileMachine for Machine {
             if let Some(state) = state {
                 v.instance(path, &POKEY_SCHEMA, state)?;
             }
+        }
+        if s.hsc != 0 {
+            v.instance(HSC_PATH, &HSC_SCHEMA, &mut s.hsc)?;
         }
         Ok(())
     }

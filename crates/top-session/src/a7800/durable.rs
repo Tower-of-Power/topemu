@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Confirmed-frame storage for cartridge battery RAM and controller EEPROM.
+//! Confirmed-frame storage for cartridge battery RAM and profile-wide HSC SRAM.
 
 use crate::{SaveWrite, WriteAck, persistence::SaveRam};
 use alloc::string::String;
@@ -126,6 +126,63 @@ pub fn battery_filename(key: [u8; 32]) -> String {
     name
 }
 
+pub(super) struct HscStore {
+    writer: SaveRam,
+    detached: bool,
+}
+
+impl HscStore {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self {
+            writer: SaveRam::new(bytes),
+            detached: false,
+        }
+    }
+}
+
+impl A7800Session {
+    pub fn hsc_write(&mut self) -> Option<(&SaveWrite, &[u8])> {
+        let store = self.hsc.as_mut().filter(|store| !store.detached)?;
+        store.writer.offer_with_base()
+    }
+
+    pub fn acknowledge_hsc(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.hsc
+            .as_mut()
+            .is_some_and(|store| store.writer.acknowledge(id, ack))
+    }
+
+    pub(super) fn confirm_hsc(&mut self) {
+        if let Some(store) = self.hsc.as_mut().filter(|store| !store.detached)
+            && let Some(bytes) = self.system.a7800_hsc_sram()
+        {
+            store.writer.confirm(bytes);
+        }
+    }
+
+    pub(super) fn detach_hsc(&mut self) {
+        if let Some(store) = &mut self.hsc {
+            store.detached = true;
+        }
+    }
+
+    pub(super) fn detach_divergent_hsc(&mut self) {
+        if let Some(store) = &mut self.hsc {
+            store.detached |=
+                self.system.a7800_hsc_sram() != Some(store.writer.confirmed.as_slice());
+        }
+    }
+}
+
+/// One filename per timing profile for both stand-alone HSC and XM.
+#[must_use]
+pub const fn hsc_filename(region: top_core::cartridge::a7800::Region) -> &'static str {
+    match region {
+        top_core::cartridge::a7800::Region::Ntsc => "a7800-hsc-ntsc.ram",
+        top_core::cartridge::a7800::Region::Pal => "a7800-hsc-pal.ram",
+    }
+}
+
 /// Controller EEPROM storage is scoped to the 7800 timing profile.
 #[must_use]
 pub const fn eeprom_filename(profile: A7800TimingProfile) -> &'static str {
@@ -167,8 +224,8 @@ mod tests {
         ntsc.eeprom.as_mut().unwrap().writer.confirm(&confirmed);
         let (write, base) = ntsc.eeprom_write().unwrap();
         assert_eq!(base[0x22], 0xff);
-        assert_eq!(write.pages[0].bytes[0x22], 0x35);
-        let id = write.id;
+        assert_eq!(write.pages()[0].bytes[0x22], 0x35);
+        let id = write.id();
         assert!(ntsc.acknowledge_eeprom(id, WriteAck::Complete));
         assert!(ntsc.eeprom_write().is_none());
         assert!(pal.eeprom_write().is_none());

@@ -294,7 +294,7 @@ fn read_pcb(path: &Path, capacity: usize) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Exclusive, generation-checked writes to one Atari 7800 durable store.
+/// Exclusive, generation-checked writes to one Atari 7800 battery-backed store.
 pub struct A7800BatteryFile {
     path: PathBuf,
     _lock: File,
@@ -305,7 +305,10 @@ impl A7800BatteryFile {
     /// # Errors
     /// Reports locked storage and initial read errors.
     pub fn open(path: PathBuf) -> io::Result<Self> {
-        let lock = lock_battery(&path, "This Atari 7800 durable store is already mounted.")?;
+        let lock = lock_battery(
+            &path,
+            "This Atari 7800 battery-backed store is already mounted.",
+        )?;
         let base = Self::read(&path)?;
         Ok(Self {
             path,
@@ -329,7 +332,9 @@ impl A7800BatteryFile {
             sync_dir(parent)?;
         } else {
             if current != self.base {
-                return Err(io::Error::other("Atari 7800 durable store changed on disk"));
+                return Err(io::Error::other(
+                    "Atari 7800 battery-backed store changed on disk",
+                ));
             }
             atomic_replace(&self.path, bytes)?;
         }

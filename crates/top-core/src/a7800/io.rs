@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 7800 controllers, light gun and console switches — the two DE-9
 //! jacks in 7800 wiring, the RIOT port-B lines that select one-button or
-//! two-button (`ProLine`) mode, the XG-1 light gun, the console switches and
+//! two-button (`ProLine`) mode, the XG-1 light gun, the console switches,
 //! SNES2Atari and the SaveKey/AtariVox EEPROM (epic #535).
 //!
 //! # Used in

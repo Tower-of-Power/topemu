@@ -518,13 +518,16 @@ fn cold_eeprom_image_is_checked_and_bound_to_the_state_identity() {
     let boot = |config, eeprom: Option<&[u8]>| {
         let bios = vec![0xea; 4096];
         let payload = vec![0x5a; 32_768];
-        System::<A7800>::power_on_with_saves(
+        System::<A7800>::power_on_expanded(
             config,
             &payload,
             Bios::synthetic(&bios),
             NonZeroU64::MIN,
             None,
-            eeprom,
+            super::SaveMedia {
+                hsc: super::HscMedia::default(),
+                eeprom,
+            },
         )
     };
     assert!(matches!(

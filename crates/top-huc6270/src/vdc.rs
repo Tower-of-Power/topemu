@@ -1,5 +1,6 @@
 //! Chip-local continuation, port strobes, and pre-transition VRAM arbitration.
 
+mod inspect;
 mod raster;
 mod render;
 

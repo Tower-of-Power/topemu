@@ -527,6 +527,7 @@ pub(super) struct Bus {
     /// Fixed by the cartridge region; times the paddle capacitors.
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
+    pub(super) hsc: Option<super::expansion::HighScore>,
     pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
     #[cfg(test)]
