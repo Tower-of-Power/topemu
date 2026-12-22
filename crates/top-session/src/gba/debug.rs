@@ -21,11 +21,17 @@ use top_host_api::{
 
 use super::{GbaRunError, GbaSession};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GbaDebugRule {
     Pc(u32),
     Retire,
-    Watch(GbaWatch),
+    Watch {
+        start: u32,
+        end: u32,
+        kind: AccessKind,
+        width: Option<Size>,
+        value: Option<u32>,
+    },
     Exception {
         irq: bool,
     },
@@ -42,7 +48,7 @@ pub enum GbaDebugRule {
 }
 
 impl GbaDebugRule {
-    fn matches(&self, event: GbaEvent) -> bool {
+    fn matches(self, event: GbaEvent) -> bool {
         match (self, event) {
             (
                 Self::Pc(wanted),
@@ -50,13 +56,28 @@ impl GbaDebugRule {
                     event: ProbeEvent::Insn { pc, .. },
                     ..
                 },
-            ) => *wanted == pc,
+            ) => wanted == pc,
             (Self::Retire, GbaEvent::Retired { .. }) => true,
-            (Self::Watch(watch), event) => {
-                Access::from_event(event).is_some_and(|access| access.matches(watch, 0))
+            (
+                Self::Watch {
+                    start,
+                    end,
+                    kind,
+                    width,
+                    value,
+                },
+                event,
+            ) if start <= end => {
+                let watch = GbaWatch {
+                    addresses: start..=end,
+                    kind,
+                    width,
+                    value,
+                };
+                Access::from_event(event).is_some_and(|access| access.matches(&watch, 0))
             }
             (Self::Exception { irq }, event) => {
-                handler_vector(event).is_some_and(|pc| *irq == (pc == 0x18))
+                handler_vector(event).is_some_and(|pc| irq == (pc == 0x18))
             }
             (
                 Self::ArmAccess {
@@ -85,7 +106,7 @@ impl GbaDebugRule {
                         },
                     ..
                 },
-            ) => *address == addr && *kind == actual,
+            ) => address == addr && kind == actual,
             (
                 Self::Beat {
                     address,
@@ -101,7 +122,7 @@ impl GbaDebugRule {
                     completion: true,
                 },
                 GbaEvent::Beat(beat),
-            ) => *address == beat.address && *writer == beat.writer,
+            ) => address == beat.address && writer == beat.writer,
             _ => false,
         }
     }
