@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "What are the measured oscillator frequency and tolerance, and which bus events clock or reset the hardware PRNG?"
+impact: medium
+impact_note: "Tone pitch and generated random sequences can diverge from the reference."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1438 — DPC oscillator and PRNG clocks
 

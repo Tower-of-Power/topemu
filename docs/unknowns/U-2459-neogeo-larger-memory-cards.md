@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Larger and 16-bit memory cards"
+question: "How do 4 to 16 KiB 8-bit cards and 16-bit cards map into the window, how does each BIOS detect their size, and which BIOS revisions accept them?"
+impact: low
+impact_note: "third-party cards larger than 2 KiB and 16-bit bookkeeping cards"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2459 — Larger and 16-bit memory cards
 

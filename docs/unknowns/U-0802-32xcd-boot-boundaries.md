@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: firmware copy boundary
+question: "What happens at the page end, for malformed lengths and at COMM8 on each stock SH boot ROM pair?"
+impact: high
+impact_note: loader correctness
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0802 — 32X CD firmware copy boundary
 

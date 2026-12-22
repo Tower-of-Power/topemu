@@ -1,3 +1,11 @@
+---
+system: md
+component: 68000 / interrupt input
+question: "Where in the clock period the 68000 samples /IPL"
+impact: medium
+impact_note: "two-sample rule known, edge unknown"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0126 — Where in the clock period the 68000 samples /IPL
 
 - System: `md`

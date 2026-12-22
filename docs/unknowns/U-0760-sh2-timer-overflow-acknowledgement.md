@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH timer overflow"
+question: "Which keyed zero writes acknowledge interval and watchdog overflow without a prior status read?"
+impact: medium
+impact_note: retail interrupt handler
+---
 # U-0760 — SH7604 overflow acknowledgement without a status read
 
 **Question.** On a 32X, can a keyed zero clear WTCSR.OVF without a preceding read in interval mode, both when stopping and when continuing to count? Does a pending WTCSR.OVF survive an unread zero in watchdog mode, and does clearing the separate RSTCSR.WOVF require a read?

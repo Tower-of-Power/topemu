@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SNES canonical audio"
+question: "Which all-integer resampling kernel (box integration, linear, or Q15 polyphase sinc) should project 32,040 Hz onto the ADR-0005 48,000 Hz grid?"
+impact: medium
+impact_note: "defines SNES canonical audio_projection() identity in ADR #869."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1559 — Canonical 32,040 Hz to 48,000 Hz integer resampling kernel choice
 

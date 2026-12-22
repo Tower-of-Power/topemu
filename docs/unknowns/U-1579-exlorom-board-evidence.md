@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Physical ExLoROM boards"
+question: "Which physical production boards, if any, wire the ExLoROM windows modeled by emulators?"
+impact: medium
+impact_note: "A ROMhack convention or patched header alone is insufficient to admit a hardware mapper to milestone 1."
+---
 # U-1579 — Physical ExLoROM boards
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "System-type and slot-count sense bits"
+question: "Which bits of the status registers tell the BIOS the board type, the slot count and the connector type, with which values on each board, and which bits does the..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2408 — System-type and slot-count sense bits
 

@@ -1,3 +1,10 @@
+---
+system: jag
+component: executable loading
+question: "Which rule is right for COFF files without three contiguous sections and for the `JagServer` type 3 run address?"
+impact: low
+impact_note: development uploads only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2879 — Container variants the references read differently
 

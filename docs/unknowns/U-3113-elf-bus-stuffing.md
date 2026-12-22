@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF bus stuffing"
+question: "How exactly does the cartridge force a write byte onto a bus the 6507 is also driving: OR or replace, which register opcode does the hardware choose, which lines can it force, and what does the start-up calibration measure?"
+impact: high
+impact_note: "the value of every stuffed write and the registers after it."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3113 — ELF bus stuffing
 

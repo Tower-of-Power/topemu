@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Does a BGxX write reload BGxY or vice versa, and when do the origin and matrix writes take effect"
+question: "Does a BGxX write reload BGxY or vice versa, and when do the origin and matrix writes take effect?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2630 — Does a BGxX write reload BGxY or vice versa, and when do the origin and matrix writes take effect
 
 - System: `gba`

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "What are the RIOT timer and the TIA line, colour-clock phase and strobe-set positions at the instant the 6507 is about to fetch $00FA after a real load?"
+impact: medium
+impact_note: "A title that reads INTIM before its first sync, or draws unpositioned objects, sees a different value after a fast load."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3101 — RIOT timer and TIA phase at the loader handoff
 

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "T6W28 port latch"
+question: "How do selection and data-only writes behave across PSG ports?"
+impact: medium
+impact_note: pitch and panning
+---
 # U-1346 — T6W28 port decode and shared latch
 
 - System: `ngp`

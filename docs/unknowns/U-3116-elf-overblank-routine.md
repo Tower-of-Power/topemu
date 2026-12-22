@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF overblank routine"
+question: "Is the exact 49-byte overblank routine required, or only its timing and visible effects, and does any program read RIOT RAM `$80` to `$AF` or `$E0` onward?"
+impact: low
+impact_note: "timing of the first frames and RAM contents."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3116 — ELF overblank routine
 

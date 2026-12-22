@@ -1,3 +1,11 @@
+---
+system: all
+component: "Dual-port write order"
+question: "Which write lands when two masters store to the same dual-port location at one timestamp?"
+impact: medium
+impact_note: "the scheduler default is a master-id rank, not a measurement"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0124 — Which same-instant write wins on dual-port storage
 
 - System: `all`

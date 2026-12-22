@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "AES crystal and field rate"
+question: "Is the AES crystal 24.167829 MHz on both NTSC and PAL consoles, does the AES count the same 1,536 clocks by 264 lines raster (59.599 Hz) or another raster, and what..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2406 — AES crystal and field rate
 

@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "ADPCM-B output after a stop"
+question: "What level does the ADPCM-B output hold after a sample ends, after a stop write ($10 with D7 clear) and after a reset (D0)?"
+impact: low
+impact_note: the level left on the output after a sample ends or is stopped
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2472 — ADPCM-B output after a stop
 

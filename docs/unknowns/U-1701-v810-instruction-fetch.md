@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Instruction fetch bursts and cache-off timing"
+question: "How many words are fetched, and on which bus clocks, for a cache miss or uncached instruction in each memory region and width?"
+impact: high
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1701 — Instruction fetch bursts and cache-off timing
 

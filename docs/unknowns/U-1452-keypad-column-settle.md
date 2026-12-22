@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Keypad"
+question: "Is the ≈400 µs column settle wholly the RC circuit with a 4.7 kΩ idle resistance, and does any guest read inside it?"
+impact: low
+impact_note: keypad titles only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1452 — Keypad column settle time (≈400 µs) and idle-column resistance
 

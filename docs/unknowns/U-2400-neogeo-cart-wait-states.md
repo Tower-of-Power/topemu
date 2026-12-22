@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Cartridge and card wait states"
+question: "Which wait states do the ROMWAIT, PWAIT0, PWAIT1 and PDTACT cartridge lines add to 68000 accesses of the P ROM, the port window and the bank window, which jumper..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2400 — Cartridge and card wait states
 

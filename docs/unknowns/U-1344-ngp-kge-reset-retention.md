@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Reset domains and RAM retention"
+question: "What survives software reset and what is visible at cold boot?"
+impact: medium
+impact_note: boot and reset state
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1344 · Reset domains and RAM retention
 

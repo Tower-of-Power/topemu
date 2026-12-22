@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Watchdog scope on AES and across reset"
+question: "Does the AES have a watchdog, what exactly is the timeout (3,244,030 or 3,244,032 clocks), when does the counter start after power-on, and which state does the..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2407 — Watchdog scope on AES and across reset
 

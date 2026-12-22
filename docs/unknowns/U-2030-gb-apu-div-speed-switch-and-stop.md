@@ -1,3 +1,11 @@
+---
+system: gb
+component: "APU frame sequencer / DIV"
+question: "Can toggling CGB double-speed mode generate a spurious DIV-APU edge independently of STOP resetting DIV, and how do the APU clocks behave across STOP on DMG, MGB, CGB and AGB?"
+impact: medium
+impact_note: "speed-switch and STOP phase alignment with length counters and envelopes"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2030 — DIV-APU frame sequencer across CGB speed switch and STOP
 

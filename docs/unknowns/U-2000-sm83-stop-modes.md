@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Game Boy STOP"
+question: "What does STOP do when IME is 1 and a joypad interrupt arrives during wake-up, how long after the second-byte read does the clock stop, and what do the PPU, APU, HDMA..."
+impact: medium
+impact_note: "Homebrew that uses STOP for a low-power wait and the unused-input corner cases of the CGB speed switch..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2000 — STOP wake-up, IME = 1 and stopped-state side effects
 

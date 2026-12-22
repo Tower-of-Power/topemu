@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X stock BIOS handoff state"
+question: "At the stock town-to-guest handoff, which CPU, memory, MCC and receiver states are guaranteed for flash and PSRAM execution?"
+impact: medium
+impact_note: "A direct launch could enter a guest program with different initial state or choose an inappropriate entry point."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3050 — BS-X stock BIOS handoff state
 

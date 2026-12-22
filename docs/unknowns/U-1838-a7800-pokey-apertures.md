@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "POKEY apertures on untraced boards"
+question: "How wide are the `$0440`, `$0450` and `$0800` apertures, and which `$4000` boards are write-only?"
+impact: low
+filed_from: "[S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585)"
+---
 # U-1838 — POKEY apertures on untraced boards
 
 - System: `a7800`

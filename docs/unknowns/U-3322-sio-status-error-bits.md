@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Drive status bits 0 and 1"
+question: "Do disk drives report frame errors in status?"
+impact: low
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3322 — Command and data frame error bits of drive status
 

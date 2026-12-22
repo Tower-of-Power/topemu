@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "RF5C164 PCM"
+question: "What shift and limiter rails does the PCM mix use, and how does the 0/127/253 scale sit next to the sign bit?"
+impact: medium
+impact_note: "quiet products and full-scale sums"
+---
 # U-0231 — PCM mix shift, limiter rails and the sign figure
 
 - System: `mcd`

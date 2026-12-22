@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "CHCW activation and maintenance interrupt window"
+question: "Which instruction fetch sees an ICE update, how long do ICC/ICD/ICR take per phase, and what IRQ pulses are retained during them?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1703 — CHCW activation and maintenance interrupt window
 

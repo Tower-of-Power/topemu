@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-014)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Screen goes black during opening ..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0071 — Undiagnosed divergence: Popful Mail (US, Mega CD) [CD-014]
 
 - System: `mcd`

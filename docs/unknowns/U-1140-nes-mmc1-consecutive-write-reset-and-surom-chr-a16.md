@@ -1,3 +1,11 @@
+---
+system: nes
+component: "MMC1 / SxROM"
+question: "Does bit-7 reset bypass the consecutive-cycle write filter across MMC1 revisions, how do `SNROM`/`SOROM`/`SUROM`/`SXROM` mux `CHR A14–A16` in 4 KiB mode, and does disabled PRG-RAM return open bus or `$00`?"
+impact: medium
+impact_note: "RMW reset (*Shinsenden*), 512 KiB `SUROM`, `SOROM` saves and `SNROM` RAM disable"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1140 — MMC1 consecutive-write reset, SNROM RAM disable, and SUROM/SOROM/SXROM CHR-line muxing
 

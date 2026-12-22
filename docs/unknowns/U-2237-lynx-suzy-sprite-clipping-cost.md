@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite timing"
+question: "Which source bytes are still fetched after outgoing clipping, and which super-clipped rows consume transform and timing work?"
+impact: high
+impact_note: "Clipped prefix, suffix and skipped-row timing"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2237 — Clipped prefix, suffix and skipped-row timing
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Which text map and pattern fetches occur in the late visible pipeline, and how do live HOFS changes affect in-flight data"
+question: "Which text map and pattern fetches occur in the late visible pipeline, and how do live HOFS changes affect in-flight data?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2629 — Which text map and pattern fetches occur in the late visible pipeline, and how do live HOFS changes affect in-flight data
 
 - System: `gba`

@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6273 lighting and raster rules"
+question: "What exact arithmetic and coverage match hardware at lighting, projection, clipping, rasterization, fog, and sprite edges?"
+impact: medium
+impact_note: "picture fidelity in the card composition."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1757 — HuC6273 lighting and raster rules
 
 ## Question

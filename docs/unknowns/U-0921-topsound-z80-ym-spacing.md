@@ -1,3 +1,11 @@
+---
+system: md
+component: "topsound YM strobes"
+question: "What YM write gaps are reliable when issued by the Z80?"
+impact: high
+impact_note: "sets the compiler's write schedule"
+filed_from: "[M14 music editor](../adr/0018-music-editor.md)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0921 — YM write spacing as seen from the MD Z80
 

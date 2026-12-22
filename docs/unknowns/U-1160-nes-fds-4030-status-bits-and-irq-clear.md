@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS `RP2C33` `$4030` status"
+question: "Which `$4030` bit carries the byte-transfer flag (`D1` vs `D7`), which bits are driven (`D6`/`D3`/`D2`) vs open bus, and which accesses clear Disk IRQ?"
+impact: high
+impact_note: "direct `$4030` polling (*Tonkachi Editor*, copiers) and IRQ dispatch"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1160 — RP2C33 `$4030` status bit layout (`D1` vs `D7` byte-transfer flag, `D6` end-of-head, and IRQ clear matrix)
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "YM2612 / YM3438 reset"
+question: "What `/IC` width, first bus write and first FM frame are valid after reset, per discrete and integrated part?"
+impact: medium
+impact_note: a short pulse is not the reset image
+filed_from: "YM2612 spec review on 2026-11-30"
+---
 # U-0150 — YM2612 /IC width and the first valid frame after reset
 
 - System: `md`

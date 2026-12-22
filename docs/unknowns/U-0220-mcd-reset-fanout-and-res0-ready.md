@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate array reset / RES0"
+question: "Which latches and RAM survive each Mega CD reset class, how long does RES0 stay busy, and does reset abort a stalled Sub access?"
+impact: high
+impact_note: "boot and Mode 1 upload depend on retained state"
+---
 # U-0220 — Mega CD reset fanout and RES0 ready time
 
 - System: `mcd`

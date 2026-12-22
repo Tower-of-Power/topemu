@@ -1,3 +1,10 @@
+---
+system: md
+component: "Headphone, AV and speaker output calibration"
+question: "What gain, response and clipping headroom does each board output have under specified loads?"
+impact: medium
+impact_note: "capture matched loaded AV, headphone and speaker outputs"
+---
 # U-0134 — Headphone, AV and speaker output calibration
 
 - System: `md`

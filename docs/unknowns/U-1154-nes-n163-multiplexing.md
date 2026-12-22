@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Namco 163 audio"
+question: "When do writes to the channel-count field or audio enable start a new round, and what does the pin drive during mute and re-enable?"
+impact: medium
+impact_note: "Stale slots and reset phase change the switching spectrum and transients, including audible high-channel-count whine."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1154 — N163 DAC handoff at mute and live channel-count writes
 

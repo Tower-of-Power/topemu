@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6261"
+question: "What is the horizontal phase of the VDC picture against the KING and RAINBOW pictures at each dot clock, and how does the half-dot shift of DCC 3 move and mask the picture?"
+impact: low
+impact_note: "sub-dot alignment"
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1743 — VDC to KING horizontal phase and half-dot shift
 

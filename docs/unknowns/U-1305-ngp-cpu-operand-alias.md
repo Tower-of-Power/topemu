@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H operand aliases"
+question: "Which writes win for aliased registers and what traffic occurs for reserved fields?"
+impact: medium
+impact_note: "affects stack updates and I/O side effects"
+---
 # U-1305 — TLCS-900/H operand aliases
 
 ## Question

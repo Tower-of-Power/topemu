@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC3 RTC timing"
+question: "What happens when software accesses MBC3 RTC registers faster than the 4 µs inter-access window, and do all revisions match `rtc3test` on `60..63`/`24..31` wraparound?"
+impact: medium
+impact_note: "Tight RTC polling loops (especially CGB double-speed) and `rtc3test` edge cases."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2054 — MBC3 RTC 4 µs inter-access timing window and silicon-revision rollovers
 

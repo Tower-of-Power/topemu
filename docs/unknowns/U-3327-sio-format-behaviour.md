@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Format timing and empty drive"
+question: "How long is format and how does it fail?"
+impact: low
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3327 — Format duration and format without a disk
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP horizontal interrupt"
+question: "Which internal-V lines reload the horizontal-interrupt counter from $0A?"
+impact: medium
+impact_note: "borders and the 0x1FF prefetch line"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0119 — Which lines reload the horizontal-interrupt counter
 
 - System: `md`

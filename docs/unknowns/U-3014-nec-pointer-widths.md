@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC high pointer bits and control flow"
+question: "How do pointer register reads, DP page updates and unassigned JP encodings behave on each silicon revision?"
+impact: medium
+impact_note: "The µPD96050 has RAM above the low 256 words. A nibble operation can change whether firmware reaches those pages."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3014 — NEC high pointer bits and control flow
 

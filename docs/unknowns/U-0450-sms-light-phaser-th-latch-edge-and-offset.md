@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Light Phaser"
+question: "Which TH transition captures H on each SMS revision, and how long after the raster reaches a physical Light Phaser does its sensor change TH?"
+impact: medium
+impact_note: shot coordinates
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0450 — TH capture and Light Phaser propagation
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which preceding address and signal edges determine when a physical 3F board latches bank data?"
+impact: high
+impact_note: "Indexed dummy accesses and TIA mirrors can affect bank selection."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1437 — Tigervision 3F latch strobe
 

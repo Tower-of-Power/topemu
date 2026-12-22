@@ -1,3 +1,9 @@
+---
+system: sc3000
+component: "SC BASIC RAM board"
+question: "Which BASIC RAM board belongs to a headerless SC image?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0529 · Which BASIC RAM board belongs to a headerless SC image?
 

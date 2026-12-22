@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: asynchronous serial"
+question: "Does enabling `TINTEN` with an empty holding register interrupt at once, and at which counter phase does the double-shift bug occur?"
+impact: low
+impact_note: link play only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2857 — UART transmit interrupt and start-bit phase
 

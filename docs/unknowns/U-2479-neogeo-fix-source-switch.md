@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Fix source switch"
+question: "What fix source and Z80 program ROM does an MVS select at power-on, at which instant after a write to $3A000B or $3A001B does the LSPC fetch from the new source, and..."
+impact: low
+impact_note: "the first frames after a reset on MVS, and AES software that writes the switch"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2479 — Fix source switch
 
