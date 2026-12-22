@@ -1813,9 +1813,9 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let base = boot(false);
     let fitted = boot(true);
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
-    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 1));
+    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 1);
+    assert_eq!(base.behaviour_epoch(), 2);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1824,6 +1824,21 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let mut tools = base.pcfx_file_tools().unwrap();
     let mut wire = vec![0; tools.bound];
     let len = base.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for expected in [
+        (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"RBOW", 1, 0x729d_200d_5427_cb48),
+        (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
+        (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PC-FX instance {expected:?}"
+        );
+        file::assert_locked_layout(expected.0, expected.1, expected.2);
+    }
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(

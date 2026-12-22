@@ -179,7 +179,7 @@ impl CdDrive {
             0 => Some(match index / 6 {
                 0 => 0,
                 1 => 0x80,
-                symbol => self.buffer[FIFO + RAW + symbol - 2] & 0x7f,
+                symbol => self.buffer.bytes()[FIFO + RAW + symbol - 2] & 0x7f,
             }),
             _ => None,
         };
@@ -210,8 +210,8 @@ impl CdDrive {
         let mut pw = [0; PW];
         let data = disc.read(lba, &mut raw, &mut pw)?;
         self.cache_q(&pw);
-        self.buffer[FIFO..FIFO + RAW].copy_from_slice(&raw);
-        self.buffer[FIFO + RAW..].copy_from_slice(&pw);
+        let _ = self.buffer.write(FIFO, &raw);
+        let _ = self.buffer.write(FIFO + RAW, &pw);
         self.state.audio_data = data;
         self.state.sample_index = 0;
         self.state.audio_next = if !scan {
@@ -227,8 +227,11 @@ impl CdDrive {
     fn pcm(&mut self, index: usize) -> [i16; 2] {
         let offset = FIFO + 4 * index;
         let mut pair = [
-            i16::from_le_bytes([self.buffer[offset], self.buffer[offset + 1]]),
-            i16::from_le_bytes([self.buffer[offset + 2], self.buffer[offset + 3]]),
+            i16::from_le_bytes([self.buffer.bytes()[offset], self.buffer.bytes()[offset + 1]]),
+            i16::from_le_bytes([
+                self.buffer.bytes()[offset + 2],
+                self.buffer.bytes()[offset + 3],
+            ]),
         ];
         if self.state.audio_data || self.state.audio_mode == 0 {
             pair = [0; 2];
