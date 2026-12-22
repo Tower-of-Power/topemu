@@ -1138,7 +1138,11 @@ impl Machine {
                             rtc: config.cartridge.rtc,
                         },
                         MemId {
-                            path: *b"GBAC",
+                            path: if config.cartridge.ereader.is_some() {
+                                super::state::READER
+                            } else {
+                                *b"GBAC"
+                            },
                             key: 1,
                         },
                     )
