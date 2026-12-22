@@ -652,21 +652,28 @@ impl System<Pce> {
             return self.run_pce(exec, end, sink);
         }
         let from = self.cut().edge;
-        let (index, start, end) = self.machine.sys.field_bounds(from);
-        let next = from == end;
-        let origin = if next { end } else { start };
-        let Some(limit) =
-            Grid::deadline(origin, 263, Grid::LINE).filter(|&cut| Machine::live_cut(cut))
-        else {
+        let Some((limit, field)) = self.pce_field_run() else {
             return RunOutcome::InvalidTarget;
         };
-        let mut run = Execution::new_reference(exec, Time::pce(limit), &TABLE);
+        let mut run = Execution::new_reference(exec, limit, &TABLE);
         self.machine
             .sys
-            .run_until(&mut run, from, sink, Some(index + u64::from(next)));
+            .run_until(&mut run, from, sink, Some(field));
         let cut = Time::pce(run.stop_at);
         self.machine.set_cut(cut);
         RunOutcome::Reached(cut)
+    }
+
+    /// The deadline limit of a run to the actual rollover, and the index of
+    /// the field that run completes.
+    fn pce_field_run(&self) -> Option<(Time, u64)> {
+        let from = self.cut().edge;
+        let (index, start, end) = self.machine.sys.field_bounds(from);
+        let next = from == end;
+        let origin = if next { end } else { start };
+        let limit =
+            Grid::deadline(origin, 263, Grid::LINE).filter(|&cut| Machine::live_cut(cut))?;
+        Some((Time::pce(limit), index + u64::from(next)))
     }
 
     /// Advance the board using the PCE Exact schedule and publish the
@@ -702,6 +709,45 @@ impl System<Pce> {
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
     {
+        self.pce_stoppable(inspect, target, None, recovery, endpoint, sink)
+    }
+
+    /// [`Self::run_pce_field`] with ADR-0013 exclusive stops: run to the
+    /// actual field rollover unless a stop comes first.
+    pub fn run_pce_field_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        sink: &mut dyn FrameSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        if self.machine.sys.devices.video.chips().is_none() {
+            let Some(end) = self.pce_field_end() else {
+                return RunOutcome::InvalidTarget;
+            };
+            return self.run_pce_stoppable(inspect, end, recovery, endpoint, sink);
+        }
+        let Some((limit, field)) = self.pce_field_run() else {
+            return RunOutcome::InvalidTarget;
+        };
+        self.pce_stoppable(inspect, limit, Some(field), recovery, endpoint, sink)
+    }
+
+    fn pce_stoppable<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+        field: Option<u64>,
+        recovery: &mut Slot<Machine>,
+        endpoint: &mut Slot<Machine>,
+        sink: &mut dyn FrameSink,
+    ) -> RunOutcome<R>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
         let from = self.cut();
         if Machine::reference_bounds(from, target).is_none() {
             return RunOutcome::InvalidTarget;
@@ -730,11 +776,14 @@ impl System<Pce> {
         }
 
         let entry = RunMark::take(inspect);
-        let (cut, mut ties) = self.pce_probe_pass(inspect, Pass::Armed, from, target);
-        entry.restore(inspect);
-        if let Err(error) = top_state::load(&mut self.machine, recovery) {
-            return RunOutcome::StateError(error);
-        }
+        let (cut, mut ties) = match self.pce_without_debug_output(|system| {
+            let result = system.pce_probe_pass(inspect, Pass::Armed, from, target, field);
+            entry.restore(inspect);
+            top_state::load(&mut system.machine, recovery).map(|()| result)
+        }) {
+            Ok(result) => result,
+            Err(error) => return RunOutcome::StateError(error),
+        };
 
         // Replay into the returned cut. The endpoint probe is speculative and
         // rewound before the host observes its effects.
@@ -750,11 +799,13 @@ impl System<Pce> {
         }
         if Machine::live_cut(cut.edge + 1) {
             let mark = RunMark::take(inspect);
-            let (_, frontier_requests) =
-                self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1));
-            ties.extend(frontier_requests);
-            mark.restore(inspect);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+            if let Err(error) = self.pce_without_debug_output(|system| {
+                let (_, frontier_requests) =
+                    system.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
+                ties.extend(frontier_requests);
+                mark.restore(inspect);
+                top_state::load(&mut system.machine, endpoint)
+            }) {
                 return RunOutcome::StateError(error);
             }
         }
@@ -784,6 +835,7 @@ impl System<Pce> {
         pass: Pass,
         from: Time,
         target: Time,
+        field: Option<u64>,
     ) -> (Time, Vec<crate::exec::Hit<Vec<RuleMatch<R>>>>)
     where
         O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
@@ -793,7 +845,9 @@ impl System<Pce> {
         run.pass = pass;
         run.from = from.edge;
         run.with_exact_matches();
-        self.machine.sys.run(&mut run, from.edge, &mut ());
+        self.machine
+            .sys
+            .run_until(&mut run, from.edge, &mut (), field);
         let edge = if pass == Pass::Ties {
             from.edge
         } else {

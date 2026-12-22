@@ -930,7 +930,10 @@ impl GbDebugger {
                     GbStepGoal::Instruction,
                 );
             }
-            StepUnit::Beam(BeamTarget::Wsync) | StepUnit::MariaZone | StepUnit::MariaDli => {
+            StepUnit::Beam(BeamTarget::Wsync)
+            | StepUnit::MariaZone
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };
