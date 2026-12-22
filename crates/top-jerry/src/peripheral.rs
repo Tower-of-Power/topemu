@@ -4,7 +4,7 @@
 
 use top_state::Pod;
 
-use crate::{SerialInput, SerialOutput, serial::Serial};
+use crate::{SerialInput, SerialOutput, SerialRun, serial::Serial};
 
 const SOURCES: u8 = 0x3f;
 const EXTERNAL: u8 = 1;
@@ -190,6 +190,20 @@ impl Jerry {
     #[must_use]
     pub fn serial_output(self) -> SerialOutput {
         self.serial.output()
+    }
+
+    /// True if these external pin changes cannot deliver an interrupt or
+    /// frame. The board must still fence timer, internal SSI and MMIO edges.
+    #[must_use]
+    pub fn can_advance_serial_run(&self, run: SerialRun) -> bool {
+        self.serial.can_advance_run(run)
+    }
+
+    /// Apply a quiet external wire run. Return false at an ordinary sample
+    /// boundary without consuming the run.
+    #[must_use]
+    pub fn advance_serial_run(&mut self, run: SerialRun) -> bool {
+        self.serial.advance_run(run)
     }
 
     #[must_use]

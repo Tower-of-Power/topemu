@@ -21,6 +21,52 @@ pub struct SerialInput {
     pub data: bool,
 }
 
+/// Consecutive half-edges inside a single 16-bit I²S word. Half-edge zero
+/// drives the MSB and half-edge one clocks it in. Word-select never changes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SerialRun {
+    word: u16,
+    word_select: bool,
+    first: u8,
+    edges: u8,
+}
+
+impl SerialRun {
+    #[must_use]
+    pub const fn new(word: u16, word_select: bool, first: u8, edges: u8) -> Option<Self> {
+        if edges == 0 || first >= 32 || edges > 32 - first {
+            return None;
+        }
+        Some(Self {
+            word,
+            word_select,
+            first,
+            edges,
+        })
+    }
+
+    #[must_use]
+    pub const fn edges(self) -> u8 {
+        self.edges
+    }
+
+    #[must_use]
+    pub const fn prefix(self, edges: u8) -> Option<Self> {
+        if edges > self.edges {
+            return None;
+        }
+        Self::new(self.word, self.word_select, self.first, edges)
+    }
+
+    fn last(self) -> u8 {
+        self.first + self.edges - 1
+    }
+
+    fn rises(self) -> u8 {
+        self.last().div_ceil(2) - self.first / 2
+    }
+}
+
 /// Transmit data and the clock pins driven when Jerry is master.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SerialOutput {
@@ -160,6 +206,45 @@ impl Serial {
         }
     }
 
+    pub(crate) fn can_advance_run(self, run: SerialRun) -> bool {
+        self.internal()
+            || (self.phase == ReceivePhase::Word
+                && self.word_select == run.word_select
+                && self.input.clock != (run.first & 1 != 0)
+                && (self.mode & EVERYWORD == 0 || self.bits != 0 || run.rises() == 0))
+    }
+
+    pub(crate) fn advance_run(&mut self, run: SerialRun) -> bool {
+        if !self.can_advance_run(run) {
+            return false;
+        }
+
+        let last = run.last();
+        if !self.internal() {
+            let first_bit = run.first / 2;
+            let accepted = run.rises().min(16 - self.bits);
+            let last_fall = last & !1;
+            if last_fall >= run.first {
+                let bit = self.bits + (last_fall / 2 - first_bit).min(16 - self.bits);
+                self.tx_pin = bit < 16 && (self.tx_word >> (15 - bit)) & 1 != 0;
+            }
+            if accepted != 0 {
+                let bits = run.word >> (16 - first_bit - accepted);
+                let mask = u16::MAX >> (16 - accepted);
+                self.rx_shift =
+                    self.rx_shift.checked_shl(u32::from(accepted)).unwrap_or(0) | (bits & mask);
+                self.bits += accepted;
+            }
+        }
+
+        self.input = SerialInput {
+            clock: last & 1 != 0,
+            word_select: run.word_select,
+            data: (run.word >> (15 - last / 2)) & 1 != 0,
+        };
+        true
+    }
+
     fn drive_data(&mut self) {
         self.tx_pin = self.phase != ReceivePhase::Waiting
             && self.bits < 16
@@ -256,5 +341,80 @@ impl Serial {
             && self.next.is_none_or(|next| {
                 next >= cut && next - cut <= self.half_period(system).saturating_mul(64)
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec::Vec;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Image(Vec<u8>);
+
+    impl top_state::Put for Image {
+        fn put(&mut self, data: &[u8]) {
+            self.0.extend_from_slice(data);
+        }
+    }
+
+    #[test]
+    fn word_body_runs_match_every_partial_clock_and_latched_pin() {
+        for mode in [0, INTERNAL, EVERYWORD] {
+            for select in [false, true] {
+                for bits in [0, 1, 10, 15, 16] {
+                    for first in [0, 1, 4, 17, 26] {
+                        for edges in 1..=32 - first {
+                            let run = SerialRun::new(0x96a7, select, first, edges).unwrap();
+                            let before = Serial {
+                                mode,
+                                bits,
+                                phase: ReceivePhase::Word,
+                                word_select: select,
+                                tx_word: 0x819d,
+                                tx_pin: true,
+                                rx_shift: 0x1077,
+                                next: (mode == INTERNAL).then_some(1000),
+                                input: SerialInput {
+                                    clock: first & 1 == 0,
+                                    data: true,
+                                    word_select: select,
+                                },
+                                ..Serial::default()
+                            };
+                            let mut batch = before;
+                            if !batch.advance_run(run) {
+                                assert_eq!(mode, EVERYWORD);
+                                assert_eq!(bits, 0);
+                                continue;
+                            }
+                            let mut scalar = before;
+                            for half in first..first + edges {
+                                let pins = SerialInput {
+                                    clock: half & 1 != 0,
+                                    data: run.word & (1 << (15 - half / 2)) != 0,
+                                    word_select: select,
+                                };
+                                assert_eq!(
+                                    scalar.sample(u64::from(half), 7, Some(pins)),
+                                    (false, None)
+                                );
+                            }
+                            let mut a = Image::default();
+                            let mut b = Image::default();
+                            batch.put_file(&mut a);
+                            scalar.put_file(&mut b);
+                            assert_eq!(
+                                a.0, b.0,
+                                "mode {mode}, bits {bits}, first {first}, edges {edges}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

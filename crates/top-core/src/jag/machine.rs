@@ -315,14 +315,17 @@ impl Board {
 }
 
 impl JagMachine {
-    fn peripheral_deadline(&self) -> u64 {
+    fn play_peripheral_deadline(&self) -> u64 {
         let board = &self.board;
         [
             board.state.reset,
             Some(board.jerry.deadline(self.params.grid.audio_48k_period())),
             board.ports.deadline(),
             board.cart.deadline(),
-            board.cd.as_ref().and_then(Device::deadline),
+            board
+                .cd
+                .as_ref()
+                .and_then(|cd| cd.play_deadline(&board.jerry.chip)),
         ]
         .into_iter()
         .flatten()
@@ -784,7 +787,7 @@ impl Composition for Jag {
         } else {
             // Scoped to this pass so restore, host writes and topology
             // changes between calls always start from the device state.
-            let mut peripherals = machine.peripheral_deadline();
+            let mut peripherals = machine.play_peripheral_deadline();
             let mut cpu_wait = CpuWait::Clock;
             let mut windows = RiscWindows::new();
             loop {
@@ -804,7 +807,11 @@ impl Composition for Jag {
                         continue;
                     }
                 }
-                let due = at >= peripherals;
+                let cd_due =
+                    machine.board.cd.as_mut().is_some_and(|cd| {
+                        cd.advance_play_serial(&mut machine.board.jerry.chip, at)
+                    });
+                let due = at >= peripherals || cd_due;
                 let reschedule = due || machine.bus.peripheral_effect_at(at);
                 let (wait, jerry_write) = machine.step_with_peripherals(
                     at,
@@ -817,9 +824,12 @@ impl Composition for Jag {
                 cpu_wait = wait;
                 // DSP register writes bypass the main-bus effect phase.
                 if reschedule || jerry_write {
-                    peripherals = machine.peripheral_deadline();
+                    peripherals = machine.play_peripheral_deadline();
                 }
                 cursor = at + 1;
+            }
+            if let Some(cd) = &mut machine.board.cd {
+                cd.advance_play_serial(&mut machine.board.jerry.chip, run.target);
             }
             windows.sync_both(&mut machine.board, machine.bus.period);
         }

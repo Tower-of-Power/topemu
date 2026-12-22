@@ -2927,7 +2927,10 @@ mod cd {
             access(sys, 8, Some(0x0102));
         }
         let serial_at = seek_at + sector + 2 * turn;
-        run(&mut split, &mut Play, serial_at + 13 * half);
+        let midword = serial_at + 13 * half;
+        run(&mut split, &mut Play, midword);
+        run(&mut baseline, &mut exact, midword);
+        assert_eq!(position(&split), position(&baseline));
         let end = serial_at + 200 * half;
         assert_round_trips(&mut split, |sys| run(sys, &mut Play, end));
         assert_round_trips(&mut split, |sys| {
