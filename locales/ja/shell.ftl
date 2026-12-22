@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+# Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
 ## Quick menu and background session (UX-A4).
@@ -1369,41 +1370,77 @@ debug-fx-timer = タイマー
 
 ## Atari 5200 video debugger
 
+# Context: Atari 5200 debugger, Display list and ANTIC DMA panels before any video frame was captured. Room: one line.
 debug-a5200-wait = Atari 5200 を実行またはステップ実行して映像処理を記録します。
+# Context: Atari 5200 display list debugger: collapsible heading over the bytes the selected line reads. LMS is the ANTIC "load memory scan" instruction flag. Room: ~30 characters.
 debug-a5200-screen-memory = LMS 画面メモリ
+# Context: Atari 5200 display list debugger: collapsible heading over the pictures of the character sets. Room: ~24 characters.
 debug-a5200-charset = 文字セット
+# Context: Atari 5200 debugger: heading over the player/missile graphics, and the ANTIC DMA map legend entry for their fetches. Room: ~24 characters.
 debug-a5200-player-missile = プレイヤー／ミサイル
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per scanline. Room: ~30 characters.
 debug-a5200-single-line = 単一走査線の解像度
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per two scanlines. Room: ~30 characters.
 debug-a5200-double-line = 二重走査線の解像度
+# Context: Atari 5200 display list debugger: caption over the missile graphics column. Room: ~12 characters.
 debug-a5200-missiles = ミサイル
+# Context: Atari 5200 display list debugger: caption over one player graphics column; $number is 0 to 3. Room: ~12 characters.
 debug-a5200-player = プレイヤー { $number }
+# Context: Row of the Atari 5200 display list: a blank-line instruction; $count is the number of blank scanlines, 1 to 8. Room: ~16 characters.
 debug-a5200-blank = 空白行 × { $count }
+# Context: Row of the Atari 5200 display list: an ANTIC graphics or text mode; $mode is one hex digit. Room: ~12 characters.
 debug-a5200-mode = モード { $mode }
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU had this cycle. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-cpu = CPU
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: memory refresh had this cycle. Room: ~28 characters.
 debug-a5200-refresh = メモリリフレッシュ
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: display list fetch. Also the name of the display list debugger tab. Room: ~28 characters.
 debug-a5200-dl = 表示リスト
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the address operand of a display list instruction. Room: ~28 characters.
 debug-a5200-lms = LMS
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of a character code (which character to draw). Room: ~28 characters.
 debug-a5200-name = 文字コード
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the pixel data of a character. Room: ~28 characters.
 debug-a5200-data = 文字データ
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: one fetch serving as both character code and character data. Room: ~28 characters.
 debug-a5200-name-data = 文字コードとデータ
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of bitmap screen data. Room: ~28 characters.
 debug-a5200-playfield = プレイフィールド
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU was stopped by the WSYNC register. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-wsync = WSYNC
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: nobody used the cycle. Room: ~28 characters.
 debug-a5200-idle = 待機
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the capture has no information about this cycle. Room: ~28 characters.
 debug-a5200-unobserved = 未記録
+# Context: Atari 5200 ANTIC DMA debugger: legend and event list entry for a CPU write to a hardware register. Room: ~24 characters.
 debug-a5200-register-write = レジスタ書き込み
+# Context: Atari 5200 ANTIC DMA debugger: the non-maskable interrupt, in the legend and event list. A hardware signal name. Room: ~12 characters.
 debug-a5200-nmi = NMI
+# Context: Atari 5200 ANTIC DMA debugger: an interrupt request from the POKEY chip, in the legend and event list. Room: ~16 characters.
 debug-a5200-irq = POKEY IRQ
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page with the cycle-by-scanline map. Room: ~14 characters.
 debug-a5200-grid = DMA マップ
+# Context: Name of the Atari 5200 debugger tab about the cycles ANTIC takes from the CPU. Room: ~14 characters.
 debug-a5200-dma = ANTIC DMA
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page listing register writes and interrupts. Room: ~14 characters.
 debug-a5200-events = イベント
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page counting CPU cycles per scanline. Also used by the Atari 7800 DMA budget. Room: ~14 characters.
 debug-a5200-budget = サイクル配分
+# Context: Button in the Atari 5200 and 7800 DMA debuggers: jump to the selected instruction in the disassembly. Room: ~24 characters.
 debug-a5200-listing = 逆アセンブリで表示
+# Context: Atari 5200 ANTIC DMA debugger: the display list interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-dli = DLI
+# Context: Atari 5200 ANTIC DMA debugger: the vertical blank interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-vbi = VBI
+# Context: Atari 5200 ANTIC DMA debugger, event list: the moment the NMI line signals, followed by the interrupt name. Room: ~16 characters.
 debug-a5200-edge = NMI エッジ
+# Context: Atari 5200 ANTIC DMA debugger, event list: the CPU started an interrupt handler, followed by its name and address. Room: ~22 characters.
 debug-a5200-entry = 割り込みルーチン開始
+# Context: Atari 5200 ANTIC DMA cycle budget: label before the count for the whole screen. Room: ~12 characters.
 debug-a5200-screen = 画面
+# Context: Atari 5200 ANTIC DMA cycle budget: explains the "CPU/observed" number pairs below. Room: two lines.
 debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
+# Context: Atari 5200 ANTIC DMA debugger: empty state of the event list. Room: one line.
 debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
 
 ## PC-FXGA debugger
@@ -1428,33 +1465,60 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = プログラムの不具合
+# Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = MADS ソースをコピー
+# Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
 shell-a5200-cdl-copied = カートリッジのソースをクリップボードにコピーしました。
 
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors on. Room: ~24 characters.
 debug-a5200-fault-start = 検出を開始
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors off. Room: ~24 characters.
 debug-a5200-fault-stop = 検出を停止
+# Context: Atari 5200 Guest faults panel: button that empties the list of findings. Room: ~24 characters.
 debug-a5200-fault-clear = 検出結果を消去
+# Context: Atari 5200 Guest faults panel: hint shown when the detectors were started too late to check for reads of unwritten RAM. Room: one or two lines.
 debug-a5200-fault-cold = 書き込み前のRAM読み出しを調べるには、電源投入時から検出を有効にしてください。
+# Context: Atari 5200 Guest faults panel: empty state while the detectors run. Room: one line.
 debug-a5200-fault-empty = まだ何も検出されていません。
+# Context: Atari 5200 Guest faults panel: title of a finding that may be intentional behaviour. Room: ~32 characters.
 debug-a5200-observation = 観察結果
+# Context: Atari 5200 Guest faults panel: title of a finding that is likely a bug in the game. Room: ~32 characters.
 debug-a5200-fault = プログラムの不具合の可能性
+# Context: Atari 5200 Guest faults panel: button under a finding that copies a question for an AI assistant. Room: ~24 characters.
 debug-a5200-copy-prompt = プロンプトをコピー
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the display list wrapped within its 1 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-list = ANTICは表示リストの1 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): screen data wrapped within its 4 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-screen = ANTICは画面データの4 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a graphics base address has bits the hardware ignores. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-base = PMBASEまたはCHBASEに書いた値には、このアドレス境界でANTICが無視するビットが含まれています。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a display list interrupt nested inside another. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-dli = 前の表示リスト割り込みの処理中に次の割り込みが発生しました。次の割り込みまでに処理から戻るか確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the vertical blank handler overran. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vbi = 次の垂直帰線期間が始まったときも、前回の処理が続いていました。戻るまでに行う処理の量を確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an interrupt vector was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vector = 割り込み処理が、まだ書き込まれていないRAM上のベクターのバイトを読みました。割り込みを有効にする前に両方のバイトを書いてください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a POKEY interrupt was never acknowledged. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-irq = 同じPOKEY割り込み要因が、割り込み処理に3回入っても保留されたままでした。処理のどこでその要因を解除するか確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an analog controller position was read too early. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-pot = ゲームが測定中にPOTレジスターを読みました。最終値が必要なら、ALLPOTの該当ビットが0になるまで待ってください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): RAM was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-ram = CPUが、まだ書き込まれていないRAMのバイトを読みました。プログラムがそのバイトをどこで初期化するか確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the stack overflowed. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-stack = スタック上で256バイトを超えるデータを保持しようとして、まだ必要なバイトが上書きされました。プッシュとプルの数や、戻らない呼び出しを確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the CPU stopped on a JAM instruction. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-jam = SALLYがJAM命令を読み込み、実行を停止しました。その命令と、そこに至るまでの流れを確認してください。
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a cartridge bank switch that looks accidental. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-hotspot = カートリッジのバンク切り替えアドレスに書き込みが発生しました。切り替え範囲の外からのインデックス付き書き込みか、命令に伴う補助的な書き込みです。アドレスと、切り替えが意図したものかを確認してください。
+# Context: Atari 5200 Guest faults panel: where a finding happened. $address is a hex address, $frame and $line count the video frame and scanline, $slot is the machine cycle within the line. Room: one line.
 debug-a5200-fault-facts = アドレス { $address } · フレーム { $frame } · ライン { $line } · サイクル { $slot }
+# Context: Atari 5200 Guest faults panel: the byte involved in a finding; $value is hex. Added after the location line. Room: ~20 characters.
 debug-a5200-fault-value = 値 { $value }
+# Context: Line of the copied Atari 5200 finding prompt: $pc is the address of the CPU instruction, maybe with a symbol name. Room: one line.
 debug-a5200-fault-pc = CPU命令 { $pc }
+# Context: Question ending the copied prompt for a finding that may be intentional; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
+# Context: Question ending the copied prompt for a likely fault; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
 # Context: MARIA display list tab in the Atari 7800 debugger.
 debug-a7800-dl = MARIA 表示リスト
@@ -1622,13 +1686,21 @@ calibration-defaults = 初期値を使う
 calibration-plot = スティックの位置
 
 # Atari 5200 debugger
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the GTIA chip registers. Room: ~24 characters.
 debug-a5200-gtia-shadow = GTIA 書き込みシャドー
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the ANTIC chip registers. Room: ~24 characters.
 debug-a5200-antic-shadow = ANTIC 書き込みシャドー
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the POKEY chip registers. Room: ~24 characters.
 debug-a5200-pokey-shadow = POKEY 書き込みシャドー
+# Context: Atari 5200 profiler: collapsible heading over the execution cost of each cartridge bank. Room: ~30 characters.
 debug-a5200-profile-banks = カートリッジバンク別の集計
+# Context: Atari 5200 profiler: name of the code that is in no cartridge bank. Room: ~16 characters.
 debug-a5200-unbanked = バンクなし
+# Context: Atari 5200 profiler: collapsible heading over the cost of each interrupt handler. Room: ~30 characters.
 debug-a5200-profile-interrupts = 割り込みハンドラー
+# Context: Atari 5200 profiler row: $name is a hex bank number or the unbanked label; $instructions counts executed instructions; $ticks counts master clock ticks. Room: one line.
 debug-a5200-bank-cost = { $name } · { $instructions } 命令 · マスタークロック { $ticks } サイクル
+# Context: Atari 5200 profiler row: $source is a hardware interrupt name, $address where the handler starts, $entries how often it ran, $ticks its master clock ticks including what it calls. Room: one line.
 debug-a5200-handler-cost = { $source } ({ $address }) · { $entries } 回 · マスタークロック { $ticks } サイクル（呼び出し先を含む）
 
 ## PC Engine video viewers (#597).
