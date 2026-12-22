@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! SuperGrafx second VDC and VPC, clocked from the shared VCE (ADR-0033).
 //!
-//! See the HuC6202 register map and timing contract in `top_huc6270::vpc`.
+//! See the `HuC6202` register map and timing contract in `top_huc6270::vpc`.
 //! The shared video path services VDC0 first, then VDC1, before the VPC
 //! chooses a palette index. Each VDC keeps its own storage and IRQ latch.
 

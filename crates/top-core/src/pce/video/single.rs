@@ -243,8 +243,9 @@ impl Fitted {
                 usize::from(second.as_ref().is_some_and(|s| s.vpc.st_target())),
                 lane,
             )),
-            (Port::Vdc(offset), None) => Some((0, offset & 3)),
-            (Port::Vdc(offset @ 0..=7), Some(_)) => Some((0, offset & 3)),
+            (Port::Vdc(offset), None) | (Port::Vdc(offset @ 0..=7), Some(_)) => {
+                Some((0, offset & 3))
+            }
             (Port::Vdc(offset @ 16..=23), Some(_)) => Some((1, offset & 3)),
             _ => None,
         }
