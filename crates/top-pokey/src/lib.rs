@@ -697,7 +697,7 @@ mod serial;
 mod timer;
 
 use audio::{Audio, Noise};
-use input::{Keyboard, Pots};
+use input::{Keyboard, PotClock, Pots};
 use serial::Serial;
 use timer::Timers;
 use top_state::{StateError, Stateful, pod_struct};
@@ -762,6 +762,8 @@ pub struct DebugView {
 #[derive(Clone, Debug)]
 pub struct Pokey {
     state: PokeyState,
+    output: AudioOutput,
+    pot_clock: PotClock,
 }
 
 impl Default for Pokey {
@@ -783,6 +785,8 @@ impl Pokey {
                 serial: Serial::cold(),
                 ..PokeyState::default()
             },
+            output: AudioOutput::default(),
+            pot_clock: PotClock::new(&Pots::default()),
         }
     }
 
@@ -799,7 +803,9 @@ impl Pokey {
         let was_whole = st.half_clock & 1 == 0;
         st.half_clock = st.half_clock.wrapping_add(1);
         if was_whole {
-            st.audio.clock_filter(st.audctl);
+            if st.audio.clock_filter(st.audctl) {
+                self.refresh_output();
+            }
             return;
         }
 
@@ -807,8 +813,8 @@ impl Pokey {
         st.noise.clock(init);
         let taps = st.timers.prescalers(init);
         let hold = st.serial.hold_timers(st.skctl);
-        let pulses = st.timers.clock(st.audctl, taps, hold, &mut st.audio);
-        st.audio.clock_waveform(pulses, &st.noise, init);
+        let (pulses, preset) = st.timers.clock(st.audctl, taps, hold, &mut st.audio);
+        let due = st.audio.clock_waveform(pulses, &st.noise, init);
         st.request_irq(
             u8::from(pulses[0]) | (u8::from(pulses[1]) << 1) | (u8::from(pulses[3]) << 2),
         );
@@ -820,7 +826,7 @@ impl Pokey {
                 .sample(kr1, kr2, st.skctl & 1 != 0, st.irqst, &mut st.skstat);
             st.request_irq(irq);
         }
-        st.pots.clock(taps[1]);
+        st.pots.clock(taps[1], &mut self.pot_clock);
         let resync = st
             .serial
             .clock(pulses, st.skctl, &mut st.irqst, &mut st.skstat, st.irqen);
@@ -829,6 +835,9 @@ impl Pokey {
         }
         if !hold && st.serial.hold_timers(st.skctl) {
             st.timers.hold_serial_pair();
+        }
+        if preset || due {
+            self.refresh_output();
         }
     }
 
@@ -868,7 +877,10 @@ impl Pokey {
             }
             9 => st.timers.strobe(),
             10 => st.skstat |= 0xe0,
-            11 => st.pots.start(),
+            11 => {
+                st.pots.start();
+                self.pot_clock.select_moving(&st.pots);
+            }
             13 => st.serial.write(value),
             14 => {
                 st.irqen = value;
@@ -877,12 +889,14 @@ impl Pokey {
             15 => st.write_skctl(value),
             _ => {}
         }
+        self.refresh_output();
     }
 
     /// Set all eight pot inputs at the current cut. Grounding discharges
     /// immediately. Charging rates advance on the input clock.
     pub fn set_pot_inputs(&mut self, inputs: [PotInput; 8]) {
         self.state.pots.set_inputs(inputs);
+        self.pot_clock = PotClock::new(&self.state.pots);
     }
 
     /// Inspect all eight pots at the current cut without altering the scan.
@@ -925,6 +939,7 @@ impl Pokey {
 
     /// Whether the active-low IRQ pin is asserted.
     #[must_use]
+    #[inline]
     pub const fn irq_asserted(&self) -> bool {
         self.state.irqen & !self.state.irqst != 0
     }
@@ -944,10 +959,16 @@ impl Pokey {
 
     /// The four DAC codes and exact nonlinear pin level at the current cut.
     #[must_use]
+    #[inline]
     pub fn audio(&self) -> AudioOutput {
-        self.state
+        self.output
+    }
+
+    fn refresh_output(&mut self) {
+        self.output = self
+            .state
             .audio
-            .output(self.state.audctl, self.half_clock() & 1 == 0)
+            .output(self.state.audctl, self.half_clock() & 1 == 0);
     }
 }
 
@@ -997,6 +1018,8 @@ impl Stateful for Pokey {
 
     fn load_scalars(&mut self, source: &Self::Scalars) {
         self.state = *source;
+        self.pot_clock = PotClock::new(&source.pots);
+        self.refresh_output();
     }
 
     fn validate(st: &Self::Scalars, (): &Self::Config) -> Result<(), StateError> {
@@ -1016,4 +1039,154 @@ impl Stateful for Pokey {
     fn blocks<F: FnMut(&top_state::MemBlock)>(&self, _f: F) {}
 
     fn blocks_mut<F: FnMut(&mut top_state::MemBlock)>(&mut self, _f: F) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference_clock_half(st: &mut PokeyState, sense_keys: impl FnOnce(u8) -> (bool, bool)) {
+        let was_whole = st.half_clock & 1 == 0;
+        st.half_clock = st.half_clock.wrapping_add(1);
+        if was_whole {
+            st.audio.reference_clock_filter(st.audctl);
+            return;
+        }
+
+        let init = in_init(st.skctl);
+        st.noise.reference_clock(init);
+        let taps = st.timers.reference_prescalers(init);
+        let hold = st.serial.hold_timers(st.skctl);
+        let pulses = st
+            .timers
+            .reference_clock(st.audctl, taps, hold, &mut st.audio);
+        st.audio.reference_clock_waveform(pulses, &st.noise, init);
+        st.request_irq(
+            u8::from(pulses[0]) | (u8::from(pulses[1]) << 1) | (u8::from(pulses[3]) << 2),
+        );
+
+        if taps[1] && st.skctl & 2 != 0 {
+            let (kr1, kr2) = sense_keys(st.keyboard.code);
+            let irq = st
+                .keyboard
+                .sample(kr1, kr2, st.skctl & 1 != 0, st.irqst, &mut st.skstat);
+            st.request_irq(irq);
+        }
+        st.pots.reference_clock(taps[1]);
+        let resync =
+            st.serial
+                .reference_clock(pulses, st.skctl, &mut st.irqst, &mut st.skstat, st.irqen);
+        if resync {
+            st.timers.schedule_resync();
+        }
+        if !hold && st.serial.hold_timers(st.skctl) {
+            st.timers.hold_serial_pair();
+        }
+    }
+
+    // Xorshift32 gives repeatable register changes and input edges.
+    fn next(bits: &mut u32) -> [u8; 4] {
+        *bits ^= *bits << 13;
+        *bits ^= *bits >> 17;
+        *bits ^= *bits << 5;
+        bits.to_le_bytes()
+    }
+
+    fn assert_same(fast: &Pokey, reference: &Pokey) {
+        assert_eq!(fast.state, reference.state);
+        let at_whole = reference.half_clock() & 1 == 0;
+        assert_eq!(
+            fast.audio(),
+            reference
+                .state
+                .audio
+                .reference_output(reference.state.audctl, at_whole)
+        );
+        assert_eq!(fast.irq_asserted(), reference.irq_asserted());
+    }
+
+    #[test]
+    fn pot_clock_matches_original_through_slow_timeout_and_discharge() {
+        let mut fast = Pokey::new();
+        let mut reference = Pokey::new();
+        for chip in [&mut fast, &mut reference] {
+            chip.write(15, 3);
+            chip.set_pot_inputs([
+                PotInput::Open,
+                PotInput::Level(false),
+                PotInput::Level(true),
+                PotInput::Charge(0x0400_0000),
+                PotInput::Charge(0x0001_0000),
+                PotInput::Charge(1),
+                PotInput::Charge(0),
+                PotInput::Grounded,
+            ]);
+            chip.write(11, 0);
+        }
+        for half in 0..53_000 {
+            fast.clock_half(|_| (false, false));
+            reference_clock_half(&mut reference.state, |_| (false, false));
+            assert_same(&fast, &reference);
+            if half % 113 == 0 {
+                fast.load_scalars(&reference.state);
+                assert_same(&fast, &reference);
+            }
+        }
+    }
+
+    #[test]
+    fn fast_clock_matches_original_chip_at_each_half_clock() {
+        let mut fast = Pokey::new();
+        let mut reference = Pokey::new();
+        let mut seed = 0x9835_17e2;
+        for control in 0..=u8::MAX {
+            for chip in [&mut fast, &mut reference] {
+                chip.write(8, control);
+                chip.write(15, control.rotate_left(3));
+                chip.write(14, 0xff);
+                chip.write(9, 0);
+                chip.write(11, 0);
+            }
+            for _ in 0..2048 {
+                let [event, address, value, pins] = next(&mut seed);
+                match event {
+                    0..=3 => {
+                        for chip in [&mut fast, &mut reference] {
+                            chip.write(address, value);
+                        }
+                    }
+                    4 => {
+                        let inputs = core::array::from_fn(|_| {
+                            let bytes = next(&mut seed);
+                            match bytes[0] & 7 {
+                                0 => PotInput::Open,
+                                1 => PotInput::Grounded,
+                                2 => PotInput::Level(false),
+                                3 => PotInput::Level(true),
+                                4 => PotInput::Charge(0),
+                                _ => PotInput::Charge(u32::from_le_bytes(bytes) >> (bytes[1] & 31)),
+                            }
+                        });
+                        for chip in [&mut fast, &mut reference] {
+                            chip.set_pot_inputs(inputs);
+                        }
+                    }
+                    5..=12 => {
+                        for chip in [&mut fast, &mut reference] {
+                            chip.set_serial_inputs(pins & 1 != 0, pins & 2 != 0);
+                        }
+                    }
+                    13 => fast.load_scalars(&reference.state),
+                    _ => {}
+                }
+                if event <= 13 {
+                    assert_same(&fast, &reference);
+                }
+                let keys = |code: u8| (code & pins != 0, pins & 128 != 0);
+                fast.clock_half(keys);
+                reference_clock_half(&mut reference.state, keys);
+                assert_same(&fast, &reference);
+            }
+        }
+    }
 }

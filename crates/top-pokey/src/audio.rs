@@ -35,6 +35,10 @@ fn audio_taps(poly: [u32; 4]) -> u8 {
         | (u8::from(poly[3] & 0x100 != 0) << 3)
 }
 
+fn step<const TAP: u32, const TOP: u32>(state: u32) -> u32 {
+    (state >> 1) | ((!(state ^ (state >> TAP)) & 1) << TOP)
+}
+
 impl Noise {
     pub(crate) fn cold() -> Self {
         Self {
@@ -68,12 +72,16 @@ impl Noise {
             }
             self.init_age += 1;
         }
-        for (i, state) in self.polynomials.iter_mut().enumerate() {
-            let feedback = !(*state ^ (*state >> TAPS[i])) & 1;
-            *state = (*state >> 1) | (feedback << (WIDTHS[i] - 1));
-        }
-        self.history.rotate_right(1);
-        self.history[0] = audio_taps(self.polynomials);
+        let [p4, p5, p9, p17] = self.polynomials;
+        self.polynomials = [
+            step::<1, 3>(p4),
+            step::<2, 4>(p5),
+            step::<5, 8>(p9),
+            step::<5, 16>(p17),
+        ];
+        // Only the four retained samples move. The oldest is discarded.
+        let [h0, h1, h2, h3, _] = self.history;
+        self.history = [audio_taps(self.polynomials), h0, h1, h2, h3];
     }
 
     pub(crate) fn random(&self, audctl: u8) -> u8 {
@@ -146,15 +154,25 @@ impl Audio {
         }
     }
 
-    pub(crate) fn clock_waveform(&mut self, pulses: [bool; 4], noise: &Noise, init: bool) {
-        self.waveform_pipeline.rotate_left(1);
-        self.waveform_pipeline[2] = core::array::from_fn(|i| {
-            if pulses[i] {
-                0x80 | noise.sample(i, init)
-            } else {
-                0
-            }
-        });
+    pub(crate) fn clock_waveform(&mut self, pulses: [bool; 4], noise: &Noise, init: bool) -> bool {
+        let [due, next, newest] = self.waveform_pipeline;
+        // A nonempty due slot still has to be cleared on this edge.
+        if (u32::from_ne_bytes(due) | u32::from_ne_bytes(next) | u32::from_ne_bytes(newest)) != 0
+            || pulses != [false; 4]
+        {
+            self.waveform_pipeline = [
+                next,
+                newest,
+                core::array::from_fn(|i| {
+                    if pulses[i] {
+                        0x80 | noise.sample(i, init)
+                    } else {
+                        0
+                    }
+                }),
+            ];
+        }
+        next != [0; 4]
     }
 
     fn waveform_at_edge(&self, channel: usize, audctl: u8) -> bool {
@@ -176,15 +194,24 @@ impl Audio {
         }
     }
 
-    pub(crate) fn clock_filter(&mut self, audctl: u8) {
-        // Commit the F+2 edges using the last controls at the whole-clock cut,
-        // then sample the resulting waveforms at the distinct F+1/2 cut.
-        self.waveform = core::array::from_fn(|i| self.waveform_at_edge(i, audctl));
+    pub(crate) fn clock_filter(&mut self, audctl: u8) -> bool {
+        // The whole-clock output already includes the due waveform edges.
+        // Committing them cannot change that output, but sampling a filter can.
+        if self.waveform_pipeline[0] != [0; 4] {
+            self.waveform = core::array::from_fn(|i| self.waveform_at_edge(i, audctl));
+        }
+        if audctl & 6 == 0 {
+            return false;
+        }
+        let newest = self.waveform_pipeline[2];
+        let mut changed = false;
         for (i, latch) in self.filter.iter_mut().enumerate() {
-            if audctl & (4 >> i) != 0 && self.waveform_pipeline[2][i + 2] != 0 {
+            if audctl & (4 >> i) != 0 && newest[i + 2] != 0 {
+                changed |= *latch != self.waveform[i];
                 *latch = self.waveform[i];
             }
         }
+        changed
     }
 
     pub(crate) fn output(&self, audctl: u8, whole: bool) -> AudioOutput {
@@ -233,10 +260,13 @@ impl AudioOutput {
 /// it to hear a subset of the channels without touching the chip.
 #[must_use]
 pub fn mix_dac(stems: [u8; 4]) -> i16 {
-    let [n0, n1, n2, n3] =
-        core::array::from_fn(|bit| stems.iter().filter(|&&code| code & (1 << bit) != 0).count());
-    DAC[n2 + 2 * n3][n1 * 5 + n0]
+    let [a, b, c, d] = stems.map(|code| DAC_INDEX[usize::from(code & 15)]);
+    let index = a + b + c + d;
+    DAC[index >> 5][index & 31]
 }
+
+// Pack a row and a column contribution. Four columns sum to at most 24.
+const DAC_INDEX: [usize; 16] = [0, 1, 5, 6, 32, 33, 37, 38, 64, 65, 69, 70, 96, 97, 101, 102];
 
 // Quirk 12. Rows are n2 + 2*n3, columns are 5*n1 + n0.
 const DAC: [[i16; 25]; 13] = [
@@ -305,3 +335,95 @@ const DAC: [[i16; 25]; 13] = [
         -31516, -31608, -31696,
     ],
 ];
+
+#[cfg(test)]
+mod reference {
+    use super::*;
+
+    impl Noise {
+        pub(crate) fn reference_clock(&mut self, init: bool) {
+            if init {
+                if self.init_age == 9 {
+                    return;
+                }
+                self.init_age += 1;
+            }
+            for (i, state) in self.polynomials.iter_mut().enumerate() {
+                let feedback = !(*state ^ (*state >> TAPS[i])) & 1;
+                *state = (*state >> 1) | (feedback << (WIDTHS[i] - 1));
+            }
+            self.history.rotate_right(1);
+            self.history[0] = audio_taps(self.polynomials);
+        }
+    }
+
+    impl Audio {
+        pub(crate) fn reference_clock_waveform(
+            &mut self,
+            pulses: [bool; 4],
+            noise: &Noise,
+            init: bool,
+        ) {
+            self.waveform_pipeline.rotate_left(1);
+            self.waveform_pipeline[2] = core::array::from_fn(|i| {
+                if pulses[i] {
+                    0x80 | noise.sample(i, init)
+                } else {
+                    0
+                }
+            });
+        }
+
+        pub(crate) fn reference_clock_filter(&mut self, audctl: u8) {
+            // Commit the F+2 edges using the last controls at the whole-clock cut,
+            // then sample the resulting waveforms at the distinct F+1/2 cut.
+            self.waveform = core::array::from_fn(|i| self.waveform_at_edge(i, audctl));
+            for (i, latch) in self.filter.iter_mut().enumerate() {
+                if audctl & (4 >> i) != 0 && self.waveform_pipeline[2][i + 2] != 0 {
+                    *latch = self.waveform[i];
+                }
+            }
+        }
+
+        pub(crate) fn reference_output(&self, audctl: u8, whole: bool) -> AudioOutput {
+            let stems = core::array::from_fn(|i| {
+                let wave = if whole {
+                    self.waveform_at_edge(i, audctl)
+                } else {
+                    self.waveform[i]
+                };
+                let gate = wave ^ self.filter.get(i).copied().unwrap_or(false);
+                if gate || self.audc[i] & 0x10 != 0 {
+                    self.audc[i] & 15
+                } else {
+                    0
+                }
+            });
+            AudioOutput {
+                stems,
+                mixed: reference_mix_dac(stems),
+            }
+        }
+    }
+
+    fn reference_mix_dac(stems: [u8; 4]) -> i16 {
+        let [n0, n1, n2, n3] = core::array::from_fn(|bit| {
+            stems.iter().filter(|&&code| code & (1 << bit) != 0).count()
+        });
+        DAC[n2 + 2 * n3][n1 * 5 + n0]
+    }
+
+    #[test]
+    fn dac_matches_bit_counts_for_every_code_combination() {
+        for bits in 0..=u16::MAX {
+            let [lo, hi] = bits.to_le_bytes();
+            let stems = [lo & 15, lo >> 4, hi & 15, hi >> 4];
+            assert_eq!(mix_dac(stems), reference_mix_dac(stems));
+            // The public mixer ignores all bits above the low nibble.
+            assert_eq!(
+                mix_dac(stems.map(|code| code | 0xf0)),
+                reference_mix_dac(stems)
+            );
+        }
+    }
+}

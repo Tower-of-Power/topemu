@@ -173,6 +173,38 @@ pod_struct!(Pots {
     10 => start_delay: u8,
 });
 
+// Derived from the saved inputs and charges at a cut.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct PotClock {
+    moving: u8,
+    below: u8,
+}
+
+impl PotClock {
+    pub(crate) fn new(pots: &Pots) -> Self {
+        let mut clock = Self::default();
+        for i in 0..8 {
+            clock.below |= u8::from(pots.below_threshold(i)) << i;
+        }
+        clock.select_moving(pots);
+        clock
+    }
+
+    pub(crate) fn select_moving(&mut self, pots: &Pots) {
+        let discharge = pots.discharge();
+        self.moving = 0;
+        for (i, (&charge, &input)) in pots.charges.iter().zip(&pots.inputs).enumerate() {
+            let moving = if discharge {
+                charge != 0
+            } else {
+                // Even a zero-rate input clamps a loaded charge above the cap.
+                input <= POT_THRESHOLD && (charge > POT_CAP || input != 0 && charge < POT_CAP)
+            };
+            self.moving |= u8::from(moving) << i;
+        }
+    }
+}
+
 impl Pots {
     pub(crate) fn state(&self) -> [PotState; 8] {
         core::array::from_fn(|i| PotState {
@@ -232,28 +264,53 @@ impl Pots {
         }
     }
 
-    pub(crate) fn clock(&mut self, tap: bool) {
-        let discharge = self.discharge();
-        for (i, charge) in self.charges.iter_mut().enumerate() {
-            *charge = if discharge {
-                charge.saturating_sub(DISCHARGE)
-            } else if self.inputs[i] <= POT_THRESHOLD {
-                charge.saturating_add(self.inputs[i]).min(POT_CAP)
-            } else {
-                *charge
-            };
+    pub(crate) fn clock(&mut self, tap: bool, clock: &mut PotClock) {
+        if clock.moving != 0 {
+            self.clock_charges(clock);
         }
 
         if self.active {
-            self.sample();
+            // Only high comparators that had been tracking capture this count.
+            let mut completed = self.tracking & !clock.below;
+            while completed != 0 {
+                let i = completed.trailing_zeros() as usize;
+                self.latches[i] = self.count;
+                completed &= completed - 1;
+            }
+            self.tracking = clock.below;
             self.clock_counter(tap);
+            if self.discharge() {
+                clock.select_moving(self);
+            }
         }
         self.start_delay = self.start_delay.saturating_sub(1);
         if self.mode_delay != 0 {
             self.mode_delay -= 1;
             if self.mode_delay == 0 {
                 self.fast = self.requested_fast;
+                clock.select_moving(self);
             }
+        }
+    }
+
+    fn clock_charges(&mut self, clock: &mut PotClock) {
+        let discharge = self.discharge();
+        let settled_charge = if discharge { 0 } else { POT_CAP };
+        let mut moving = clock.moving;
+        while moving != 0 {
+            let i = moving.trailing_zeros() as usize;
+            let bit = 1 << i;
+            moving &= moving - 1;
+            let charge = if discharge {
+                self.charges[i].saturating_sub(DISCHARGE)
+            } else {
+                self.charges[i].saturating_add(self.inputs[i]).min(POT_CAP)
+            };
+            self.charges[i] = charge;
+            if charge == settled_charge {
+                clock.moving &= !bit;
+            }
+            clock.below = (clock.below & !bit) | (u8::from(self.below_threshold(i)) << i);
         }
     }
 
@@ -296,5 +353,37 @@ impl Pots {
             && self.mode_delay <= 2
             && self.start_delay <= 2
             && (self.active || self.tracking == 0)
+    }
+}
+
+#[cfg(test)]
+mod reference {
+    use super::*;
+
+    impl Pots {
+        pub(crate) fn reference_clock(&mut self, tap: bool) {
+            let discharge = self.discharge();
+            for (i, charge) in self.charges.iter_mut().enumerate() {
+                *charge = if discharge {
+                    charge.saturating_sub(DISCHARGE)
+                } else if self.inputs[i] <= POT_THRESHOLD {
+                    charge.saturating_add(self.inputs[i]).min(POT_CAP)
+                } else {
+                    *charge
+                };
+            }
+
+            if self.active {
+                self.sample();
+                self.clock_counter(tap);
+            }
+            self.start_delay = self.start_delay.saturating_sub(1);
+            if self.mode_delay != 0 {
+                self.mode_delay -= 1;
+                if self.mode_delay == 0 {
+                    self.fast = self.requested_fast;
+                }
+            }
+        }
     }
 }

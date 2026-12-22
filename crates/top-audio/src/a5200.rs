@@ -80,6 +80,19 @@ impl Mixer {
     }
 
     fn advance(&mut self, to: u64, through: bool, mut emit: impl FnMut(u64, [i16; 2])) {
+        // A native edge usually stays within the open box. Bound both
+        // products before projecting in u64, including on very long runs.
+        if to <= u64::MAX / u64::from(RATE) && self.index <= u64::MAX / HZ && self.at <= to {
+            let scaled = to * u64::from(RATE);
+            let edge = self.index * HZ;
+            if scaled < edge || !through && scaled == edge {
+                let duration = (to - self.at) * u64::from(RATE);
+                self.area +=
+                    i64::from(self.held) * i64::try_from(duration).expect("within one PCM box");
+                self.at = to;
+                return;
+            }
+        }
         let to_scaled = u128::from(to) * u128::from(RATE);
         let mut start = u128::from(self.at) * u128::from(RATE);
         let mut edge = u128::from(self.index) * u128::from(HZ);
@@ -120,6 +133,115 @@ mod tests {
     use alloc::vec::Vec;
 
     use super::*;
+
+    use self::reference::{reference_advance, reference_clock};
+
+    mod reference {
+        use super::*;
+
+        pub(super) fn reference_clock(
+            mixer: &mut Mixer,
+            at: u64,
+            pin: i16,
+            emit: impl FnMut(u64, [i16; 2]),
+        ) {
+            let input = i32::from(pin) + i32::from(mixer.speaker) * SPEAKER_GAIN;
+            let error = i64::from(input) * DC_SCALE - mixer.dc;
+            let level = i32::try_from(error / DC_SCALE).expect("bounded POKEY board excursion");
+            mixer.dc += error * DC_COEFFICIENT / DC_SCALE;
+            if level != mixer.held {
+                reference_advance(mixer, at, true, emit);
+                mixer.held = level;
+            }
+        }
+
+        pub(super) fn reference_advance(
+            mixer: &mut Mixer,
+            to: u64,
+            through: bool,
+            mut emit: impl FnMut(u64, [i16; 2]),
+        ) {
+            let to_scaled = u128::from(to) * u128::from(RATE);
+            let mut start = u128::from(mixer.at) * u128::from(RATE);
+            let mut edge = u128::from(mixer.index) * u128::from(HZ);
+            while edge < to_scaled || through && edge == to_scaled {
+                mixer.integrate(edge - start);
+                let mean = mixer.area / i64::try_from(HZ).expect("bounded box duration");
+                let pcm = i16::try_from(mean).unwrap_or(if mean < 0 { i16::MIN } else { i16::MAX });
+                emit(mixer.index, [pcm; 2]);
+                mixer.index += 1;
+                mixer.area = 0;
+                start = edge;
+                edge += u128::from(HZ);
+            }
+            mixer.integrate(to_scaled - start);
+            mixer.at = to;
+        }
+    }
+
+    #[test]
+    fn fast_projection_matches_original_mixer_across_wide_boundaries() {
+        let mut bits = 0x467e_b173_u32;
+        for base in [0, u64::MAX / u64::from(RATE) - 1024, u64::MAX - 4_000_000] {
+            let index = u128::from(base) * u128::from(RATE);
+            let mut mixer = Mixer {
+                at: base,
+                index: u64::try_from(index.div_ceil(u128::from(HZ))).unwrap(),
+                ..Mixer::POWER_ON
+            };
+            let mut reference = mixer;
+            let mut fast_frames = Vec::new();
+            let mut reference_frames = Vec::new();
+            let mut at = base;
+            let mut pin = 0;
+            for step in 0..100_000 {
+                bits ^= bits << 13;
+                bits ^= bits >> 17;
+                bits ^= bits << 5;
+                let [a, b, _, d] = bits.to_le_bytes();
+                if d.trailing_zeros() >= 5 {
+                    pin = i16::from_le_bytes([a, b]);
+                }
+                if d == 0 {
+                    mixer.set_speaker(a & 1 != 0);
+                    reference.set_speaker(a & 1 != 0);
+                }
+                if step % 127 == 0 {
+                    mixer.finish(at, |i, p| fast_frames.push((i, p)));
+                    reference_advance(&mut reference, at, false, |i, p| {
+                        reference_frames.push((i, p))
+                    });
+                } else {
+                    mixer.clock(at, pin, |i, p| fast_frames.push((i, p)));
+                    reference_clock(&mut reference, at, pin, |i, p| {
+                        reference_frames.push((i, p))
+                    });
+                }
+                assert_eq!(fast_frames, reference_frames);
+                fast_frames.clear();
+                reference_frames.clear();
+                assert_eq!(
+                    (
+                        mixer.at,
+                        mixer.index,
+                        mixer.area,
+                        mixer.held,
+                        mixer.dc,
+                        mixer.speaker
+                    ),
+                    (
+                        reference.at,
+                        reference.index,
+                        reference.area,
+                        reference.held,
+                        reference.dc,
+                        reference.speaker
+                    )
+                );
+                at += if d.trailing_zeros() >= 4 { 384 } else { 1 };
+            }
+        }
+    }
 
     #[test]
     fn rational_projection_keeps_the_fractional_tail_of_a_native_edge() {
