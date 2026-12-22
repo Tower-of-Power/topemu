@@ -1497,6 +1497,14 @@ pub trait Observer {
     ) {
     }
 
+    /// Subscribe to facts from retained PCE execution, including timing
+    /// boundaries. Provisional stop discovery and endpoint ties are excluded.
+    const PCE_CAPTURE: bool = false;
+    fn wants_pce_capture(&self) -> bool {
+        false
+    }
+    fn pce_capture(&mut self, _: u8, _: pce_observe::PceObservation) {}
+
     /// Subscribe to 3DO system telemetry. Default off for existing observers.
     const TDO_SYSTEM: bool = false;
     fn tdo_system(&mut self, _: tdo_observe::TdoRasterStamp, _: tdo_observe::TdoSystemEvent) {}

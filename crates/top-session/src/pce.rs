@@ -301,6 +301,7 @@ impl PceSession {
         if !inspect.stopping {
             return Err(EventError::Unsupported);
         }
+        let from = self.cut();
         let mut capture = self.take_capture().ok_or(EventError::Unsupported)?;
         let [recovery, endpoint] = self
             .inspection_slots
@@ -309,6 +310,9 @@ impl PceSession {
         let outcome =
             self.system
                 .run_pce_stoppable(inspect, target, recovery, endpoint, &mut capture);
+        if self.system.cut() != from {
+            self.debugger.capture_gap();
+        }
         self.capture = Some(capture);
         Ok(outcome)
     }
@@ -345,7 +349,12 @@ impl PceSession {
     }
 
     fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
-        (self.run_capture(Some(target), profiling)? == target).then_some(())
+        let end = if self.debugger.capturing() {
+            self.run_observed(Some(target))
+        } else {
+            self.run_capture(Some(target), profiling)
+        }?;
+        (end == target).then_some(())
     }
 
     fn run_capture(&mut self, target: Option<Time>, profiling: Option<Callbacks>) -> Option<Time> {
@@ -636,7 +645,16 @@ impl CoreSession for PceSession {
             }
             self.cut()
         } else {
-            let Some(end) = self.run_capture(None, profiling) else {
+            let end = if ctl.phase == ExecutionPhase::Retained && self.debugger.capturing() {
+                self.run_observed(None)
+            } else {
+                let end = self.run_capture(None, profiling);
+                if end.is_some_and(|end| end != from) {
+                    self.debugger.capture_gap();
+                }
+                end
+            };
+            let Some(end) = end else {
                 return RunOutcome::Stopped(stopped(self.cut(), target));
             };
             end

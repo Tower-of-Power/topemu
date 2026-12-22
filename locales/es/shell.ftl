@@ -1053,3 +1053,32 @@ shell-pce-message-in = Entrada de mensajes
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
+
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Bus / IRQ
+shell-pce-timing-record = Registrar tiempos
+shell-pce-timing-clear = Borrar historial
+shell-pce-timing-counts = Interrupciones de captura { $gaps } · Filas descartadas: { $waits } esperas, { $instructions } instrucciones, { $irqs } IRQ
+shell-pce-timing-unit = Tiempos en ciclos del reloj maestro. Filas más recientes primero.
+shell-pce-timing-waits = Esperas de vídeo
+shell-pce-timing-instructions = Cambios de velocidad y transferencias en bloque
+shell-pce-timing-irqs = Latencia de IRQ
+shell-pce-timing-access = Acceso
+shell-pce-timing-request = Petición
+shell-pce-timing-strobe = Estrobo
+shell-pce-timing-end = Fin
+shell-pce-timing-fixed = Fija
+shell-pce-timing-contention = Contención
+shell-pce-timing-read = Lectura
+shell-pce-timing-write = Escritura
+shell-pce-timing-start = Inicio
+shell-pce-timing-duration = Duración
+shell-pce-timing-cycle = Ciclo inicial
+shell-pce-timing-block-bytes = Bytes leídos / escritos
+shell-pce-timing-source = Origen
+shell-pce-timing-asserted = Activada
+shell-pce-timing-eligible = Habilitada
+shell-pce-timing-accepted = Aceptada
+shell-pce-timing-handler = Rutina
+shell-pce-timing-timer = Temporizador

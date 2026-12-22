@@ -1053,3 +1053,32 @@ shell-pce-message-in = Nachrichteneingang
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade-Card-RAM
 shell-pce-arcade-ports = Arcade-Card-Ports
+
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Bus / IRQ
+shell-pce-timing-record = Timing aufzeichnen
+shell-pce-timing-clear = Verlauf löschen
+shell-pce-timing-counts = Lücken { $gaps } · Verdrängte Zeilen: { $waits } Wartezeiten, { $instructions } Befehle, { $irqs } IRQs
+shell-pce-timing-unit = Zeitangaben in Mastertakten. Neueste Zeilen zuerst.
+shell-pce-timing-waits = Video-Wartezeiten
+shell-pce-timing-instructions = Taktwechsel und Blocktransfers
+shell-pce-timing-irqs = IRQ-Latenz
+shell-pce-timing-access = Zugriff
+shell-pce-timing-request = Anfrage
+shell-pce-timing-strobe = Strobe
+shell-pce-timing-end = Ende
+shell-pce-timing-fixed = Fest
+shell-pce-timing-contention = Buskonflikt
+shell-pce-timing-read = Lesen
+shell-pce-timing-write = Schreiben
+shell-pce-timing-start = Beginn
+shell-pce-timing-duration = Dauer
+shell-pce-timing-cycle = Erster Zyklus
+shell-pce-timing-block-bytes = Gelesene / geschriebene Bytes
+shell-pce-timing-source = Quelle
+shell-pce-timing-asserted = Aktiv
+shell-pce-timing-eligible = Freigegeben
+shell-pce-timing-accepted = Angenommen
+shell-pce-timing-handler = Handler
+shell-pce-timing-timer = Timer

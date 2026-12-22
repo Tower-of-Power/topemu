@@ -2,6 +2,7 @@
 //! Phase-ordered rules on logical, physical and MPR page coordinates.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
@@ -9,8 +10,8 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     pce::{
-        PceAccessSample, PceAddress, PceBankAddress, PceCpuSample, PceFact, PceResolvedAddress,
-        StorageByte, TransferPhase, VideoOwner, cpu_translate,
+        PceAccessSample, PceAddress, PceBankAddress, PceCpuSample, PceFact, PceObservation,
+        PceResolvedAddress, StorageByte, TransferPhase, VideoOwner, cpu_translate,
     },
 };
 use top_host_api::{
@@ -26,6 +27,8 @@ use top_probe::{
     },
     symbols::pce::StorageAddress,
 };
+
+use super::timing::Timing;
 
 pub(super) struct RuleEntry {
     pub rule: Rule,
@@ -329,6 +332,8 @@ pub(super) struct Watch {
     pub rules: BTreeMap<RuleId, RuleEntry>,
     pub step: Option<Step>,
     pub writers: Option<Writers>,
+    pub timing: Option<Box<Timing>>,
+    pub capture_only: bool,
     pub hits: VecDeque<RuleHit>,
     transitions: Vec<Transition>,
     next_fetch: Option<Fetch>,
@@ -439,10 +444,19 @@ impl Watch {
 
     pub(super) fn restart(&mut self, cut: Time) {
         self.step = None;
+        self.capture_gap();
         self.reported.clear();
         self.fetch = None;
         if self.writers.is_some() {
             self.writers = Some(Writers::new(cut));
+        }
+    }
+
+    pub(super) fn capture_gap(&mut self) {
+        if let Some(timing) = &mut self.timing
+            && timing.recording
+        {
+            timing.gap();
         }
     }
 
@@ -479,6 +493,19 @@ impl Observer for Watch {
     type Reason = Vec<RuleMatch<StopDetail>>;
     const ENABLED: bool = true;
     const PCE_DEBUG: bool = true;
+    const PCE_CAPTURE: bool = true;
+
+    fn wants_pce_capture(&self) -> bool {
+        self.timing.as_ref().is_some_and(|timing| timing.recording)
+    }
+
+    fn pce_capture(&mut self, _: u8, observation: PceObservation) {
+        if let Some(timing) = &mut self.timing
+            && timing.recording
+        {
+            timing.observe(observation);
+        }
+    }
 
     fn pce_debug(
         &mut self,
@@ -487,6 +514,9 @@ impl Observer for Watch {
         access: Option<PceAccessSample>,
         peek: &dyn Fn(bool, u32) -> Option<u8>,
     ) {
+        if self.capture_only {
+            return;
+        }
         self.transitions.clear();
         self.next_fetch = None;
         self.step_hit = false;
@@ -543,7 +573,7 @@ impl Observer for Watch {
     }
 
     fn event(&mut self, master: u8, event: &Event) {
-        if self.writers.is_none() {
+        if self.capture_only || self.writers.is_none() {
             return;
         }
         let Event::Pce(observation) = *event else {
@@ -641,6 +671,9 @@ impl Observer for Watch {
     fn apply(&mut self, _: u16, _: &Apply) {}
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason> {
+        if self.capture_only {
+            return Flow::Continue;
+        }
         let mut matches = Vec::new();
         if let ProbeEvent::Before {
             kind: CycleKind::Pin,
