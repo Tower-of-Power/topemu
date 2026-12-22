@@ -19,7 +19,7 @@
 //! | Light Phaser, Paddle Control and Sports Pad | `top_sms::io::{PeripheralState, Device}` | No |
 //! | `SegaScope` 3-D glasses and card-slot adaptor / built-in shutter jack | `top_sms::io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
 //! | SC-3000 keyboard, 8255A, cassette and printer pins | `top_sms::io::{ScIo, ScContact}` models the keyboard and unconnected pins | No |
-//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `bus`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
+//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `top_sms::decode`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
 //! | Enhanced PSG (optional software model) | `top_sms::enhanced_psg` | No |
 //! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::{audio, decode}`, `top_audio::sms`; external FM Sound Unit documented only | No |
 //! | Game Gear EXT ports and Gear-to-Gear cable | `top_sms::{io::GgIo, link}`, `bus::LinkPort` | Cable and endpoint no; scheduled dispatch yes |
