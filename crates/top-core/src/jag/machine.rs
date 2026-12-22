@@ -492,8 +492,9 @@ impl System<Jag> {
         {
             return Err(JagBootError::MemoryTrack);
         }
+        let fixed_media = 4 + usize::from(firmware.cd_eeprom_seed.is_some());
         if (firmware.expansion.is_none() && firmware.cd_eeprom_seed.is_some())
-            || discs.len() > usize::from(u16::MAX) - 4
+            || discs.len() > usize::from(u16::MAX) - fixed_media
             || (firmware.expansion.is_none() && !discs.is_empty())
             || discs.iter().any(|disc| disc.tracks().is_empty())
         {
