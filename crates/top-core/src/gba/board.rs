@@ -1182,7 +1182,6 @@ impl Machine {
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
         let at = self.board.tick;
-        let cycle = MasterCycle(at);
         if self.devices.sound.deadline() == edge {
             self.devices.sound.advance(edge, out);
         }
@@ -1201,6 +1200,19 @@ impl Machine {
             return;
         }
 
+        self.step_oscillator(edge, at, sio_irq, out, trace);
+    }
+
+    /// The reference scheduler enters here only on a running oscillator edge.
+    fn step_oscillator(
+        &mut self,
+        edge: u64,
+        at: u64,
+        sio_irq: u16,
+        out: &mut dyn FrameSink,
+        mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        let cycle = MasterCycle(at);
         // Capture the publication from the preceding clock before collecting
         // new device requests. Expose the resulting pin only in phase four.
         let mut irq = self.board.irq;
