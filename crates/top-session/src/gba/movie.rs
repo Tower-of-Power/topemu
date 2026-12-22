@@ -326,6 +326,9 @@ impl GbaSession {
     pub fn stop_playback(&mut self) {
         if self.replay.take().is_some() {
             self.saves_detached = true;
+            if self.verification.is_some() {
+                self.leave_integrity_claim();
+            }
         }
     }
 
