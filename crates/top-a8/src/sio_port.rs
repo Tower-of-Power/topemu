@@ -21,7 +21,7 @@ use top_sio::bus::{DataDrive, HostLines, data_in};
 use crate::{
     drive::{DiskShelf, Drive},
     printer::Printer,
-    recorder::Recorder,
+    recorder::{Recorder, RecorderEvent, TapeShelf},
 };
 
 /// A physical unit on the SIO connector.
@@ -59,18 +59,24 @@ impl SioUnit {
         }
     }
 
-    fn transmit(&mut self, now: u64, disks: &mut DiskShelf) {
+    fn transmit(&mut self, now: u64, disks: &mut DiskShelf, tapes: &mut TapeShelf) {
         match self {
             Self::Drive(drive) => drive.transmit(now, disks),
-            Self::Recorder(recorder) => recorder.transmit(now),
+            Self::Recorder(recorder) => recorder.transmit(now, tapes),
             Self::Printer(printer) => printer.transmit(now),
         }
     }
 
-    fn receive(&mut self, now: u64, lines: HostLines, disks: &mut DiskShelf) {
+    fn receive(
+        &mut self,
+        now: u64,
+        lines: HostLines,
+        disks: &mut DiskShelf,
+        tapes: &mut TapeShelf,
+    ) {
         match self {
             Self::Drive(drive) => drive.receive(now, lines, disks),
-            Self::Recorder(recorder) => recorder.receive(now, lines),
+            Self::Recorder(recorder) => recorder.receive(now, lines, tapes),
             Self::Printer(printer) => printer.receive(now, lines),
         }
     }
@@ -86,11 +92,14 @@ pub enum InsertError {
     DiskInUse {
         drive: u8,
     },
+    NoRecorder,
+    /// An index the manifest does not have.
+    NoSuchTape(u8),
 }
 
 impl fmt::Display for InsertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "SIO disk change: {self:?}")
+        write!(f, "SIO media change: {self:?}")
     }
 }
 
@@ -122,21 +131,32 @@ fn find_drive(units: &mut [SioUnit], number: u8) -> Result<&mut Drive, InsertErr
         .ok_or(InsertError::NoSuchDrive(number))
 }
 
-/// The connector with its daisy chain, in device address order, and the disks
-/// its drives take.
+fn find_recorder(units: &mut [SioUnit]) -> Result<&mut Recorder, InsertError> {
+    units
+        .iter_mut()
+        .find_map(|unit| match unit {
+            SioUnit::Recorder(recorder) => Some(recorder),
+            SioUnit::Drive(_) | SioUnit::Printer(_) => None,
+        })
+        .ok_or(InsertError::NoRecorder)
+}
+
+/// The connector with its daisy chain, in device address order, and the media
+/// its drives and recorder take.
 #[derive(Default)]
 pub struct SioPort {
     units: Vec<SioUnit>,
     disks: DiskShelf,
+    tapes: TapeShelf,
 }
 
 impl SioPort {
     /// An empty connector beside the disks of the session manifest.
     #[must_use]
-    pub const fn new(disks: DiskShelf) -> Self {
+    pub fn new(disks: DiskShelf) -> Self {
         Self {
-            units: Vec::new(),
             disks,
+            ..Self::default()
         }
     }
 
@@ -147,6 +167,53 @@ impl SioPort {
 
     pub const fn disks_mut(&mut self) -> &mut DiskShelf {
         &mut self.disks
+    }
+
+    /// The tapes of the session manifest, empty until set before power-on.
+    #[must_use]
+    pub const fn tapes(&self) -> &TapeShelf {
+        &self.tapes
+    }
+
+    pub const fn tapes_mut(&mut self) -> &mut TapeShelf {
+        &mut self.tapes
+    }
+
+    /// Puts tape `index` in the recorder before power-on.
+    ///
+    /// # Errors
+    /// Rejects a missing recorder or tape.
+    pub fn load_tape(&mut self, index: u8) -> Result<(), InsertError> {
+        let recorder = find_recorder(&mut self.units)?;
+        if recorder.load(index, &self.tapes) {
+            Ok(())
+        } else {
+            Err(InsertError::NoSuchTape(index))
+        }
+    }
+
+    /// Puts tape `index` in the recorder at `now`, or ejects with `None`, and
+    /// returns the index of the tape taken out.
+    ///
+    /// # Errors
+    /// Rejects a missing recorder or tape; nothing changes then.
+    pub fn mount_tape(&mut self, now: u64, index: Option<u8>) -> Result<Option<u8>, InsertError> {
+        if let Some(index) = index
+            && self.tapes.tape(index).is_none()
+        {
+            return Err(InsertError::NoSuchTape(index));
+        }
+        let recorder = find_recorder(&mut self.units)?;
+        Ok(recorder.mount(now, index, &mut self.tapes))
+    }
+
+    /// Applies a transport event of the recorder at `now`.
+    ///
+    /// # Errors
+    /// Rejects a connector without a recorder.
+    pub fn recorder_event(&mut self, now: u64, event: RecorderEvent) -> Result<(), InsertError> {
+        find_recorder(&mut self.units)?.apply(now, event, &mut self.tapes);
+        Ok(())
     }
 
     /// Puts disk `index` in `D<number>:` before power-on.
@@ -233,10 +300,10 @@ impl SioPort {
         })
     }
 
-    /// The passive program recorder, if attached.
+    /// The program recorder, if attached.
     #[must_use]
-    pub fn recorder_mut(&mut self) -> Option<&mut Recorder> {
-        self.units.iter_mut().find_map(|unit| match unit {
+    pub fn recorder(&self) -> Option<&Recorder> {
+        self.units.iter().find_map(|unit| match unit {
             SioUnit::Recorder(recorder) => Some(recorder),
             SioUnit::Drive(_) | SioUnit::Printer(_) => None,
         })
@@ -266,7 +333,7 @@ impl SioPort {
     /// Runs the transmit edges and steps due at `now` and returns DATA IN.
     pub fn transmit(&mut self, now: u64) -> bool {
         for unit in &mut self.units {
-            unit.transmit(now, &mut self.disks);
+            unit.transmit(now, &mut self.disks, &mut self.tapes);
         }
         self.data_in()
     }
@@ -275,7 +342,7 @@ impl SioPort {
     /// DATA IN.
     pub fn receive(&mut self, now: u64, lines: HostLines) -> bool {
         for unit in &mut self.units {
-            unit.receive(now, lines, &mut self.disks);
+            unit.receive(now, lines, &mut self.disks, &mut self.tapes);
         }
         self.data_in()
     }

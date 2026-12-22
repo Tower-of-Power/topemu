@@ -1708,6 +1708,7 @@ debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 
 ## Atari 5200 guest diagnostics
 
+# Context: Debugger tab that opens the panel listing likely bugs in the running game (the guest), not faults of the emulator. Room: ~24 characters.
 debug-guest-faults = Fallos del juego
 # Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
 shell-a5200-cdl-copy-mads = Copiar código MADS
@@ -1782,8 +1783,9 @@ debug-a7800-objects = Objetos
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = Vista previa del objeto (índices de paleta)
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = Paso de código fuente
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = Avanzar a la siguiente línea de código y entrar en las llamadas
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
@@ -2841,9 +2843,13 @@ shell-performance-jag-wait = espera { $percent }% · { $transfers } transferenci
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Title and menu item of the debugger panel that measures where the processors spend time.
 shell-debugger-profiler = Perfilador
+# Context: Debugger panels, button that starts recording. Room: ~20 characters.
 shell-debugger-capture-start = Iniciar captura
+# Context: Debugger panels, button that stops recording. Room: ~20 characters.
 shell-debugger-capture-stop = Detener captura
+# Context: Debugger panels, button that empties the record. Room: ~20 characters.
 shell-debugger-capture-clear = Borrar historial
 # Context: Profiler summary line. Both values are counts.
 shell-debugger-jag-profile-totals = { $instructions } instrucciones · { $ticks } ticks de referencia

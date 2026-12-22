@@ -381,12 +381,19 @@ jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 # Context: Name of the console's own controller in the controller settings.
 jaguar-standard-pad = Mando de Jaguar
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
 jaguar-port-empty = Nada conectado
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
 jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
 jaguar-rotary = Mando giratorio
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
 jaguar-rotary-identified = Mando giratorio (detectable)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
 jaguar-mouse-st = Ratón de Atari ST
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
 jaguar-mouse-amiga = Ratón de Amiga
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Ratón de Amiga en adaptador ST
 # Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
 jaguar-launch-usage = topemu --jaguar --console ARCHIVO --wave ARCHIVO [--cart ARCHIVO] [--boot k|m|stub93|stub94|open] [--cd ARCHIVO] [--cd-eeprom ARCHIVO] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
@@ -423,13 +430,23 @@ jaguar-claim-unqualified = Esta combinación de firmware y disco o cartucho de J
 
 ## Atari Jaguar, strings from earlier issues of the epic.
 
+# Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
 jaguar-sideload-session = { $console } · programa de desarrollo
+# Context: Launch-failure reason: RetroAchievements Hardcore mode is on. "Hardcore" is that service's mode name. Room: a paragraph.
 jaguar-sideload-integrity = Un programa de desarrollo no puede ejecutarse en el modo Hardcore de RetroAchievements. Desactiva Hardcore para usarlo.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-too-large = El archivo ejecutable es demasiado grande.
+# Context: Launch-failure reason. ABS, COFF and JagServer are file format names. Room: a paragraph.
 jaguar-sideload-unrecognized = El archivo no es un ejecutable ABS, COFF ni JagServer.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-truncated = El archivo ejecutable es más corto de lo que indica su cabecera.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-layout = El ejecutable usa una disposición que no es compatible.
+# Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
 jaguar-sideload-range = El programa no cabe en los 2 MiB de DRAM de la consola.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
 jaguar-sideload-entry = La dirección de inicio del programa es impar o está fuera del programa cargado.
+# Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
 jaguar-sideload-firmware = Un programa de desarrollo necesita una ROM de arranque de desarrollo: --boot stub93, stub94 u open.
+# Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = La dirección de --sideload-ready debe ser una dirección par de 24 bits.
