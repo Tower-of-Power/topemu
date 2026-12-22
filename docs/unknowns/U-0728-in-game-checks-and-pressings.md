@@ -18,7 +18,7 @@ Status: queued in the [hardware lab queue](HARDWARE-LAB-QUEUE.md#neo-geo-cd-ngcd
 **Media capture.** On each pressing in the position-index catalogue, read the raw
 subcode of the whole data track at least twice. List every index transition with
 its sector address and the CRC result. Compare the measured index with
-`min(99, 1 + floor(data_lba / 300))`, which has one emulator as its source.
+`min(99, 1 + floor(data_lba / 300))`, whose only source is Geolith.
 
 **Console capture.** On a stock front or top loader and on a CDZ, log the drive
 position reports during boot, attract mode and scripted play of the original.

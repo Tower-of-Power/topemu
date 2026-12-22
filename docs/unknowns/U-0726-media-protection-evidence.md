@@ -14,8 +14,8 @@ EDC, damaged P/Q parity, an unusual header, and valid and invalid subcode Q
 through raw and cooked CUE and CHD. Record which bytes and which provenance
 labels survive each path.
 
-The media part needs original pressings and is batched with
-[U-0727](U-0727-cdz-checksum-and-auxiliary-sector.md) in the [hardware lab queue](HARDWARE-LAB-QUEUE.md#neo-geo-cd-ngcd). Read the
+The media part needs original pressings. It has no queue row of its own: it is
+part of the [U-0727](U-0727-cdz-checksum-and-auxiliary-sector.md) item in the [hardware lab queue](HARDWARE-LAB-QUEUE.md#neo-geo-cd-ngcd). Read the
 protection record and its neighbours from each pressing at least three times
 with correction disabled, keeping main channel, error flags and raw subcode.
 Compare them with the raw and cooked images of the same track-1 hash. A
