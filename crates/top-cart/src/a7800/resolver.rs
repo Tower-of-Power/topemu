@@ -39,6 +39,13 @@ impl Firmware {
             Self::HighScore => "a3af676991391a6dd716c79022d4947206b78164",
         }
     }
+
+    /// Checks the exact firmware image for this role.
+    #[must_use]
+    pub fn matches(self, bytes: &[u8]) -> bool {
+        self.bytes() == bytes.len() as u64
+            && digest_matches(&Sha1::digest(bytes).into(), self.sha1())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -279,6 +286,7 @@ fn decode_recipe(recipe: &str) -> Option<(MediaRole, Facts)> {
     let expansion = match fields.next()? {
         "-" => None,
         "none" => Some(Expansion::None),
+        "hsc" => Some(Expansion::HighScore),
         "xm" => Some(Expansion::Xm),
         "xm-ym" => {
             ym2151 = true;
@@ -426,6 +434,7 @@ fn select(
     header: Option<(Header, BoardConfig)>,
     facts: Facts,
     choice: BoardChoice,
+    expansion_override: Option<Expansion>,
 ) -> Result<(BoardConfig, Conflicts), ResolveError> {
     if choice == BoardChoice::Header && header.is_none()
         || choice == BoardChoice::Catalogue && facts.mapper.is_none()
@@ -433,13 +442,17 @@ fn select(
         return Err(ResolveError::MissingEvidence);
     }
     let (board, conflicts) = merge_facts(header, facts, choice);
-    if choice == BoardChoice::Auto && conflicts.0 != 0 {
+    let ignored_conflicts = expansion_override.map_or(0, |_| 1 << Conflict::Expansion as u8);
+    if choice == BoardChoice::Auto && conflicts.0 & !ignored_conflicts != 0 {
         return Err(ResolveError::Conflict(conflicts));
     }
-    let board = match choice {
+    let mut board = match choice {
         BoardChoice::Explicit(explicit) => explicit,
         _ => board,
     };
+    if let Some(expansion) = expansion_override {
+        board.expansion = expansion;
+    }
     Ok((board, conflicts))
 }
 
@@ -489,8 +502,12 @@ fn merge_facts(
         Conflict::Irq,
         &mut conflicts,
     );
+    // A clear HSC capability bit supplies no positive evidence against a
+    // catalogue HSC hint. Keep other expansion conflicts visible.
     let expansion = merge(
-        config.map(|c| c.expansion),
+        config.map(|c| c.expansion).filter(|&value| {
+            value != Expansion::None || facts.expansion != Some(Expansion::HighScore)
+        }),
         facts.expansion,
         defaults.expansion,
         choice,
@@ -544,6 +561,19 @@ fn merge_facts(
 /// Returns malformed or unsupported header data, a metadata conflict, firmware or
 /// unsupported media, or ambiguity for a raw dump without enough board evidence.
 pub fn resolve(bytes: &[u8], choice: BoardChoice) -> Result<Resolution<'_>, ResolveError> {
+    resolve_with_expansion(bytes, choice, None)
+}
+
+/// Resolve content with an optional explicit pass-through device selection.
+///
+/// # Errors
+/// Returns the same media and board errors as [resolve], except an explicit
+/// expansion selection settles conflicts over that field.
+pub fn resolve_with_expansion(
+    bytes: &[u8],
+    choice: BoardChoice,
+    expansion_override: Option<Expansion>,
+) -> Result<Resolution<'_>, ResolveError> {
     let image = Image::parse(bytes).map_err(|e| ResolveError::Header(e.into()))?;
     let payload = image.payload;
     let hit = catalogue_size(payload.len() as u64)
@@ -551,7 +581,7 @@ pub fn resolve(bytes: &[u8], choice: BoardChoice) -> Result<Resolution<'_>, Reso
         .flatten();
     let catalogued = hit.is_some();
     let (role, facts) = hit.unwrap_or((MediaRole::Game, Facts::default()));
-    let mut resolution = resolve_with_evidence(image, role, facts, choice)?;
+    let mut resolution = resolve_with_evidence(image, role, facts, choice, expansion_override)?;
     resolution.catalogued = catalogued;
     Ok(resolution)
 }
@@ -561,6 +591,7 @@ fn resolve_with_evidence(
     role: MediaRole,
     facts: Facts,
     choice: BoardChoice,
+    expansion_override: Option<Expansion>,
 ) -> Result<Resolution<'_>, ResolveError> {
     let payload = image.payload;
     if let MediaRole::Firmware(firmware) = role {
@@ -574,9 +605,11 @@ fn resolve_with_evidence(
             && header.is_none()
             && !matches!(choice, BoardChoice::Explicit(_))
     {
-        let requested = facts
-            .mapper
-            .and_then(|_| select(header, facts, choice).ok().map(|(board, _)| board));
+        let requested = facts.mapper.and_then(|_| {
+            select(header, facts, choice, expansion_override)
+                .ok()
+                .map(|(board, _)| board)
+        });
         return Err(ResolveError::UnsupportedMedia { role, requested });
     }
     if header.is_none() && facts.mapper.is_none() && choice == BoardChoice::Auto {
@@ -584,7 +617,7 @@ fn resolve_with_evidence(
             plausible_footer: plausible_footer(payload),
         });
     }
-    let (board, conflicts) = select(header, facts, choice)?;
+    let (board, conflicts) = select(header, facts, choice, expansion_override)?;
     board
         .validate(payload.len())
         .map_err(|e| ResolveError::Header(e.into()))?;
@@ -766,7 +799,7 @@ mod tests {
             let (role, facts) =
                 decode_recipe(recipe).unwrap_or_else(|| panic!("missing recipe for {hash}"));
             if facts.mapper.is_some() {
-                let board = select(None, facts, BoardChoice::Catalogue).unwrap().0;
+                let board = select(None, facts, BoardChoice::Catalogue, None).unwrap().0;
                 board
                     .validate(usize::try_from(bytes).unwrap())
                     .unwrap_or_else(|error| panic!("{hash}: {error:?}"));
@@ -787,7 +820,7 @@ mod tests {
             let (_, size, recipe) = rows().find(|&(key, _, _)| key == hash).unwrap();
             let (role, facts) = decode_recipe(recipe).unwrap();
             assert_eq!(role, MediaRole::Game);
-            let raw = select(None, facts, BoardChoice::Catalogue).unwrap().0;
+            let raw = select(None, facts, BoardChoice::Catalogue, None).unwrap().0;
             assert_eq!(raw.mapper, Mapper::SuperGame);
             assert_eq!(raw.window, Window::ExRom);
             assert_eq!(raw.pokey, Pokey::At4000);
@@ -809,7 +842,7 @@ mod tests {
             for bytes in [&legacy, &v4] {
                 let image = Image::parse(bytes).unwrap();
                 let resolved =
-                    resolve_with_evidence(image, role, facts, BoardChoice::Auto).unwrap();
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None).unwrap();
                 assert_eq!(*resolved.board(), raw);
             }
         }
@@ -829,7 +862,7 @@ mod tests {
             // The synthetic envelope agrees with the catalogue's default controllers.
             wrapped[0x37] = 1;
             wrapped[0x38] = 1;
-            let requested = select(None, facts, BoardChoice::Catalogue).unwrap().0;
+            let requested = select(None, facts, BoardChoice::Catalogue, None).unwrap().0;
             assert_eq!(requested.mapper, Mapper::Souper);
             assert_eq!(
                 resolve(&wrapped, BoardChoice::Auto).unwrap().board(),
@@ -838,7 +871,7 @@ mod tests {
             for bytes in [&wrapped[HEADER_BYTES..], wrapped.as_slice()] {
                 let image = Image::parse(bytes).unwrap();
                 assert_eq!(
-                    resolve_with_evidence(image, role, facts, BoardChoice::Auto),
+                    resolve_with_evidence(image, role, facts, BoardChoice::Auto, None),
                     Err(ResolveError::UnsupportedMedia {
                         role: MediaRole::BupChip,
                         requested: Some(requested),
@@ -868,6 +901,38 @@ mod tests {
     }
 
     #[test]
+    fn high_score_resolves_from_header_and_catalogue_with_cold_override() {
+        let mut bytes = image(4, 32_768);
+        bytes[0x3a] = 1;
+        let hinted = resolve(&bytes, BoardChoice::Auto).unwrap();
+        assert_eq!(hinted.board().expansion, Expansion::HighScore);
+        let disabled =
+            resolve_with_expansion(&bytes, BoardChoice::Auto, Some(Expansion::None)).unwrap();
+        assert_eq!(disabled.board().expansion, Expansion::None);
+        assert_eq!(hinted.identity, disabled.identity);
+
+        let (_, _, recipe) = rows()
+            .find(|&(key, _, _)| key == "4407c39d2de6ef0e71312f314d5c4a085282f733")
+            .unwrap();
+        let (_, facts) = decode_recipe(recipe).unwrap();
+        let header = Image::parse(&bytes).unwrap().header.unwrap();
+        bytes[0x3a] = 0;
+        let unhinted = Image::parse(&bytes).unwrap().header.unwrap();
+        for header in [None, Some((unhinted, unhinted.decode().unwrap()))] {
+            let (board, _) = select(header, facts, BoardChoice::Auto, None).unwrap();
+            assert_eq!(board.expansion, Expansion::HighScore);
+        }
+        let (board, _) = select(
+            Some((header, header.decode().unwrap())),
+            facts,
+            BoardChoice::Header,
+            None,
+        )
+        .unwrap();
+        assert_eq!(board.expansion, Expansion::HighScore);
+    }
+
+    #[test]
     fn competing_catalogue_fields_require_an_explicit_choice() {
         let bytes = image(4, 32_768);
         let header = Image::parse(&bytes).unwrap().header.unwrap();
@@ -881,6 +946,7 @@ mod tests {
                     ..Facts::default()
                 },
                 choice,
+                None,
             )
         };
         assert!(

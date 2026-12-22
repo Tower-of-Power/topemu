@@ -7,7 +7,7 @@ use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     System, Time,
-    a7800::{A7800, A7800TimingProfile, Config, RunError, Stop, cartridge_battery_key},
+    a7800::{A7800, A7800TimingProfile, Config, HscMedia, RunError, Stop, cartridge_battery_key},
     cartridge::a7800::Resolution,
 };
 use top_host_api::{
@@ -34,7 +34,7 @@ mod state;
 mod tests;
 
 pub use claims::{A7800ClaimIdentity, A7800Sealed};
-pub use durable::battery_filename;
+pub use durable::{battery_filename, hsc_filename};
 pub use movie::{A7800Movie, MovieEvent};
 pub use options::{CROP_KEY, RUN_AHEAD_KEY};
 pub use presentation::{Crop, Presentation};
@@ -87,6 +87,7 @@ struct Cold {
     config: Config,
     payload: Box<[u8]>,
     bios: Box<[u8]>,
+    hsc_rom: Option<Box<[u8]>>,
     instance: NonZeroU64,
 }
 
@@ -97,6 +98,7 @@ pub struct A7800Session {
     content_identity: [u8; 32],
     patches: top_cheats::Patches,
     battery: Option<Battery>,
+    hsc: Option<durable::HscStore>,
     movie: Option<A7800Movie>,
     capture: Capture,
     prediction_capture: Option<Capture>,
@@ -135,6 +137,30 @@ impl A7800Session {
         patches: top_cheats::Patches,
         instance: NonZeroU64,
     ) -> Result<Self, LaunchError> {
+        Self::boot_with_hsc(
+            resolved,
+            power,
+            bios,
+            battery,
+            HscMedia::default(),
+            patches,
+            instance,
+        )
+    }
+
+    /// Launch with resolved HSC firmware and the profile's initial SRAM image.
+    ///
+    /// # Errors
+    /// Refuses invalid firmware, board or save geometry, and invalid patches.
+    pub fn boot_with_hsc(
+        resolved: &Resolution<'_>,
+        power: PowerOn,
+        bios: Option<&[u8]>,
+        battery: Option<&[u8]>,
+        hsc: HscMedia<'_>,
+        patches: top_cheats::Patches,
+        instance: NonZeroU64,
+    ) -> Result<Self, LaunchError> {
         patches
             .validate_for(top_cheats::System::Atari7800)
             .map_err(LaunchError::Patches)?;
@@ -153,12 +179,13 @@ impl A7800Session {
                     "the installed Atari 7800 cartridge",
                 )))? = value;
         }
-        let system = System::a7800_power_on_with_battery(
+        let system = System::a7800_power_on_with_hsc(
             config,
             &payload,
             bios.as_slice(),
             instance,
             battery,
+            hsc,
         )
         .map_err(LaunchError::Board)?;
         let mut hash = Sha256::new();
@@ -173,6 +200,7 @@ impl A7800Session {
             config,
             payload,
             bios: Box::from(bios.unwrap_or_default()),
+            hsc_rom: hsc.rom.map(Box::from),
             instance,
         };
         let mut session = Self::from_system(system, hash.finalize().into());
@@ -186,6 +214,7 @@ impl A7800Session {
         session.battery = key
             .zip(session.system.a7800_cartridge_battery())
             .map(|(key, bytes)| Battery::new(key, bytes));
+        session.hsc = session.system.a7800_hsc_sram().map(durable::HscStore::new);
         Ok(session)
     }
 
@@ -202,6 +231,7 @@ impl A7800Session {
             cold: None,
             patches: top_cheats::Patches::new(),
             battery: None,
+            hsc: None,
             movie: None,
             capture: Capture::new(),
             prediction_capture: None,
@@ -304,12 +334,16 @@ impl A7800Session {
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
         let instance = cold.instance.checked_add(1).ok_or(EventError::Refused)?;
-        let system = System::a7800_power_on_with_battery(
+        let system = System::a7800_power_on_with_hsc(
             cold.config,
             &cold.payload,
             &[&cold.bios],
             instance,
             self.system.a7800_cartridge_battery(),
+            HscMedia {
+                rom: cold.hsc_rom.as_deref(),
+                sram: self.system.a7800_hsc_sram(),
+            },
         )
         .map_err(|_| EventError::Refused)?;
         cold.instance = instance;
@@ -329,6 +363,7 @@ impl A7800Session {
         }
         if ctl.phase == ExecutionPhase::Retained && !self.speculative {
             self.confirm_battery();
+            self.confirm_hsc();
         }
         self.picture.stamp(info);
     }
@@ -588,9 +623,8 @@ impl A7800Session {
     /// Refuses invalid fixture state setup.
     pub fn dma_fixture(config: Config, instance: NonZeroU64) -> Result<Self, LaunchError> {
         let system = System::a7800_dma_fixture(config, instance).map_err(LaunchError::Board)?;
-        Ok(Self::from_system(
-            system,
-            Sha256::digest(b"A780 DMA fixture v1").into(),
-        ))
+        let mut session = Self::from_system(system, Sha256::digest(b"A780 DMA fixture v1").into());
+        session.hsc = session.system.a7800_hsc_sram().map(durable::HscStore::new);
+        Ok(session)
     }
 }
