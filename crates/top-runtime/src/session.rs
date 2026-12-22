@@ -226,7 +226,8 @@ pub trait RuntimeSession {
     }
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
-    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
+    /// session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()
@@ -513,6 +514,11 @@ pub trait RuntimeSession {
 
     /// Raw regional internal backup RAM, when this composition has a CD unit.
     fn export_cd_bram(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// Raw PC-FX external backup card, when one is fitted.
+    fn export_pcfx_card(&self) -> Option<&[u8]> {
         None
     }
 

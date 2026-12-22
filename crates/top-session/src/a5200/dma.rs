@@ -7,7 +7,9 @@ use top_core::{
     ProbeEvent,
     a5200::debug_bus::{Detail, Event, Interrupt, Owner},
 };
-use top_host_api::{A5200_CYCLES, A5200_LINES, A5200CycleBudget, A5200DmaView, A5200VideoEvent};
+use top_host_api::{
+    A5200_CYCLES, A5200_LINES, A5200CycleBudget, A5200DmaSlot, A5200DmaView, A5200VideoEvent,
+};
 
 use super::A5200Session;
 
@@ -96,12 +98,12 @@ impl A5200Session {
 fn project(events: &[A5200VideoEvent]) -> A5200DmaView {
     let mut view = A5200DmaView {
         frame: events.last().map(|event| event.position.frame),
-        slots: vec![Default::default(); A5200_LINES * A5200_CYCLES],
-        lines: vec![Default::default(); A5200_LINES],
+        slots: vec![A5200DmaSlot::default(); A5200_LINES * A5200_CYCLES],
+        lines: vec![A5200CycleBudget::default(); A5200_LINES],
         events: Vec::new(),
-        dli: Default::default(),
-        vbi: Default::default(),
-        screen: Default::default(),
+        dli: A5200CycleBudget::default(),
+        vbi: A5200CycleBudget::default(),
+        screen: A5200CycleBudget::default(),
     };
     let mut dli = [false; A5200_LINES];
     for &event in events {

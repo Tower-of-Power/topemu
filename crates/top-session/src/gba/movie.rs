@@ -3,6 +3,7 @@
 
 use alloc::{boxed::Box, vec::Vec};
 
+use top_cheats::gba::{Operation, Program};
 use top_core::gba::{
     GBA_MAX_CHEATS, GbaCut, GbaInput, GbaInputEvent, InputError, SeatId, cart::RtcSeed,
 };
@@ -27,6 +28,7 @@ pub struct GbaMovieManifest {
 pub enum GbaMutation {
     Input(GbaInputEvent),
     Cheats(Box<[GbaRawPatch]>),
+    CheatProgram(Box<[Operation]>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +90,16 @@ impl GbaMovie {
                         bytes.extend(patch.value.to_le_bytes());
                     }
                 }
+                GbaMutation::CheatProgram(operations) => {
+                    bytes.push(2);
+                    bytes.push(u8::try_from(operations.len()).map_err(|_| GbaMovieError::Invalid)?);
+                    for op in operations {
+                        let record = op.to_record();
+                        for word in &record[..Operation::record_len(record[0])] {
+                            bytes.extend(word.to_le_bytes());
+                        }
+                    }
+                }
             }
         }
         Ok(bytes)
@@ -124,6 +136,23 @@ impl GbaMovie {
                         patches.push(reader.patch()?);
                     }
                     GbaMutation::Cheats(patches.into_boxed_slice())
+                }
+                2 => {
+                    let count = usize::from(reader.byte()?);
+                    if count > GBA_MAX_CHEATS {
+                        return Err(GbaMovieError::Invalid);
+                    }
+                    let mut operations = Vec::with_capacity(count);
+                    for _ in 0..count {
+                        let mut record = [reader.u64()?, 0, 0];
+                        let len = Operation::record_len(record[0]);
+                        for word in &mut record[1..len] {
+                            *word = reader.u64()?;
+                        }
+                        operations
+                            .push(Operation::from_record(record).ok_or(GbaMovieError::Invalid)?);
+                    }
+                    GbaMutation::CheatProgram(operations.into_boxed_slice())
                 }
                 _ => return Err(GbaMovieError::Invalid),
             };
@@ -178,6 +207,21 @@ impl GbaMovie {
                     {
                         return Err(GbaMovieError::Invalid);
                     }
+                    last_cheat = Some(admission);
+                }
+                GbaMutation::CheatProgram(operations) => {
+                    let records = operations
+                        .iter()
+                        .map(|op| match op {
+                            Operation::RomHalf { .. } => 1,
+                            _ => Operation::record_len(op.to_record()[0]),
+                        })
+                        .sum::<usize>();
+                    if last_cheat == Some(admission) || records > GBA_MAX_CHEATS {
+                        return Err(GbaMovieError::Invalid);
+                    }
+                    Program::from_operations(operations.iter().copied())
+                        .map_err(|_| GbaMovieError::Invalid)?;
                     last_cheat = Some(admission);
                 }
             }
@@ -335,6 +379,17 @@ impl GbaSession {
         if movie.manifest != self.movie_manifest() {
             return Err(GbaMovieError::Incompatible);
         }
+        if movie.events.iter().any(|entry| {
+            matches!(
+                &entry.mutation,
+                GbaMutation::Input(input)
+                    if matches!(input.input, top_core::gba::GbaInput::Cartridge(
+                        top_core::gba::CartInput::CardScan(card)
+                    ) if !self.system.gba_has_card(card))
+            )
+        }) {
+            return Err(GbaMovieError::Incompatible);
+        }
         self.replay = Some(Playback { movie, next: 0 });
         Ok(())
     }
@@ -380,6 +435,13 @@ impl GbaSession {
                         .system
                         .queue_gba_cheats(cut, patches)
                         .map_err(GbaMovieError::Cheats)?,
+                    GbaMutation::CheatProgram(operations) => {
+                        let program = Program::from_operations(operations.iter().copied())
+                            .map_err(|_| GbaMovieError::Invalid)?;
+                        self.system
+                            .queue_gba_cheat_program(cut, &program)
+                            .map_err(GbaMovieError::Cheats)?;
+                    }
                 }
                 if let Some(replay) = &mut self.replay {
                     replay.next += 1;

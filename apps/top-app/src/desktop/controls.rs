@@ -278,6 +278,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn relative_mouse(&self) -> bool {
         self.game.as_ref().is_some_and(|game| {
             let status = game.core.runtime.status();
+            if crate::launch::pcfx::game_key(&game.key) {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_session::PCFX_MOUSE));
+            }
             if game.family == top_content::Family::Snes {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::SNES_MOUSE));
@@ -789,7 +793,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     pub(super) fn game_family(&self, key: &str) -> Option<top_content::Family> {
-        if crate::launch::ngcd::game_key(key) {
+        if crate::launch::ngcd::game_key(key) || crate::launch::pcfx::game_key(key) {
             return None;
         }
         if self
@@ -824,6 +828,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
+        }
+        if crate::launch::pcfx::game_key(key) {
+            return Some(System::PcFx);
         }
         if crate::launch::ngcd::game_key(key) {
             return Some(System::NeoGeoCd);
@@ -977,6 +984,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| crate::launch::tdo::PORTS.contains(&option.key.as_str()))
                     .collect()
+            } else if layout == Layout::PcFx {
+                crate::launch::pcfx::options()
+                    .into_iter()
+                    .filter(|option| crate::launch::pcfx::PORTS.contains(&option.key.as_str()))
+                    .collect()
             } else if layout == Layout::Atari2600 {
                 top_session::a2600_option_schema(true)
                     .1
@@ -1047,6 +1059,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     });
                 }
             }
+            return page;
+        }
+        if layout == Layout::PcFx {
+            // Only a pad has rows here; port 2 starts empty.
+            let devices =
+                crate::launch::pcfx::ports(&self.config.settings, game.unwrap_or_default());
+            for (section, device) in page.ports.iter_mut().zip(devices) {
+                if device != top_session::PCFX_PAD {
+                    section.rows.clear();
+                }
+            }
+            self.player_cards(&mut page, layout, game);
             return page;
         }
         let ea_occupies_ports = self
@@ -1519,6 +1543,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         true
     }
 
+    #[allow(clippy::too_many_lines)] // One reset per layout.
     fn reset_game_input(&mut self, game: &str, layout: Layout) {
         let mut inherited = Vec::new();
         if let Some(running) = self
@@ -1585,7 +1610,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
             if matches!(
                 layout,
-                Layout::MasterSystem | Layout::Atari2600 | Layout::Snes | Layout::Nes
+                Layout::MasterSystem
+                    | Layout::Atari2600
+                    | Layout::Snes
+                    | Layout::Nes
+                    | Layout::PcFx
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1593,6 +1622,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Atari2600 => &top_session::A2600_PORT_KEYS,
                     Layout::Snes => &top_session::SNES_PORT_KEYS,
                     Layout::Nes => &top_session::NES_PORT_KEYS,
+                    Layout::PcFx => &crate::launch::pcfx::PORTS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1606,6 +1636,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if changed || profiles_changed {
             self.bindings_changed();
+            if layout == Layout::PcFx {
+                let devices = crate::launch::pcfx::ports(&self.config.settings, game);
+                if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
+                    for (port, device) in [0, 1].into_iter().zip(devices) {
+                        if let Err(error) = running
+                            .core
+                            .send(top_runtime::Command::SetPortDevice { port, device })
+                        {
+                            self.report(error);
+                            break;
+                        }
+                    }
+                }
+            }
             for event in inherited {
                 if let Some(running) = &mut self.game
                     && let Err(error) = running.core.send(Command::Input(event))

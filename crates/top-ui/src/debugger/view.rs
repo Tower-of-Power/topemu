@@ -31,6 +31,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a5200_video)
     }
 
+    /// Whether a `SoundBox` or KING CD panel is selected in this request.
+    #[must_use]
+    pub fn pcfx_audio_cd_open(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::pcfx_audio_cd_open)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {
@@ -58,9 +66,11 @@ impl ViewRequest {
             capture.sample(probe);
         }
         let console = self.console.then(|| probe.kdebug_console()).flatten();
+        let pce_print_address = probe.pce_print_address();
         if !self.cpus && self.windows.is_empty() {
             return View {
                 console,
+                pce_print_address,
                 ..View::default()
             };
         }
@@ -130,6 +140,7 @@ impl ViewRequest {
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
+            pce_print_address,
             data,
             memory,
             addresses,
@@ -249,6 +260,7 @@ pub struct View {
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
+    pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a
     /// breakpoint row named its CPU "Unknown source" (reference 334).

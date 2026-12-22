@@ -617,7 +617,7 @@ fn resolve_with_evidence(
         board,
         conflicts,
         catalogued_game: role == MediaRole::Game
-            && select(header, facts, BoardChoice::Catalogue)
+            && select(header, facts, BoardChoice::Catalogue, None)
                 .is_ok_and(|(catalogue, _)| board == catalogue),
         identity: Identity {
             bytes: payload.len() as u64,

@@ -563,6 +563,27 @@ impl System<Pcfx> {
         self.machine.sys.set_audio_mix(mix);
     }
 
+    /// Inspect KING's SCSI initiator and the target without reading through either bus.
+    #[must_use]
+    pub fn pcfx_cd_debug(&self) -> (super::DriveView, u16, [(u8, u32); 12]) {
+        let bus = &self.machine.sys.bus;
+        (
+            bus.drive.chip.debug_view(),
+            bus.king.peek_port(2),
+            [1, 2, 3, 5, 6, 8, 9, 10, 11, 12, 13, 15]
+                .map(|index| (index, bus.king.register_latch(index))),
+        )
+    }
+
+    /// The mounted disc's immutable table of contents.
+    #[must_use]
+    pub fn pcfx_cd_toc(&self) -> Option<&crate::CdToc> {
+        let drive = &self.machine.sys.bus.drive;
+        drive
+            .mounted
+            .and_then(|index| drive.discs.get(usize::from(index)))
+    }
+
     /// The mounted disc index and the drive's immutable staging bytes.
     #[must_use]
     pub fn pcfx_drive(&self) -> (Option<u8>, &[u8]) {

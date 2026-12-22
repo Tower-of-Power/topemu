@@ -177,6 +177,24 @@ impl PixelEngine {
         if flags & VIDEO_OFF != 0 {
             return 0;
         }
+        self.display_bus_value(value)
+    }
+
+    pub(crate) const fn debug_front(&self) -> u8 {
+        self.state.front
+    }
+
+    pub(crate) fn debug_display(&self, buffer: u8, x: u16, y: u16) -> Option<(u16, u16)> {
+        let memory = self.front_back.get(usize::from(buffer))?;
+        let word = memory_word(memory, display_address(x, y)?);
+        Some((word, self.display_bus_value(word)))
+    }
+
+    pub(crate) fn debug_depth(&self, x: u16, y: u16) -> Option<u16> {
+        Some(memory_word(&self.z, display_address(x, y)?))
+    }
+
+    fn display_bus_value(&self, value: u16) -> u16 {
         if self.state.active_pixel & OLEN != 0 && value >> 14 != 0 {
             return self.state.overlay[usize::from((value >> 14) - 1)] & 0x01ff;
         }
@@ -185,7 +203,7 @@ impl PixelEngine {
         } else {
             value & 0x07ff
         };
-        let select = flags >> 13;
+        let select = self.state.active_display >> 13;
         let pin = if select & 1 == 0 {
             11
         } else {
