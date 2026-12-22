@@ -14,6 +14,7 @@ use gimli::{Dwarf, EndianSlice, RunTimeEndian, Section};
 
 mod asm68k;
 mod cc65;
+pub mod gba;
 pub(crate) mod ld65;
 mod lyxass;
 pub mod nes;

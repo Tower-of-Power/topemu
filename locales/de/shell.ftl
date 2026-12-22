@@ -1083,6 +1083,112 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade-Card-RAM
 shell-pce-arcade-ports = Arcade-Card-Ports
 
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = Die GTIA-Anzeigen sind an diesem Schnitt nicht verfügbar.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Farbregister
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Spieler und Geschosse
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Objekt
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Position
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Breite
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Grafik
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = Die Geschosse bilden einen fünften Spieler.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Überlappende Spieler mischen ihre Farben.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Kollisionen
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Debug-Darstellung
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Debug-Darstellung anzeigen
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = Ein paralleles Bild mit festen Farben je Objekt. Es ändert weder das Spielbild noch die Emulation.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Bildfenster
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Jeder Farbtakt
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Führe ein Halbbild aus, um das Bild zu sehen.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Hintergrund
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = GTIA-Modusdaten
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Austastung
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Prioritätskonflikt
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = Die POKEY-Anzeigen sind an diesem Schnitt nicht verfügbar.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Kanal { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Stumm
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Stumm und Solo wirken nur auf die Wiedergabe. Solo hat Vorrang.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Stumm und Solo zurücksetzen
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Reiner Ton
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Getorter Ton
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Rauschen mit langem Polynom
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = 4-Bit-Rauschen
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Nur Lautstärke
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Lautstärke { $volume } · Ausgang { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Takt { $clock } · Zähler { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = Chip-Eingang
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = Partnerkanal
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Niedere Hälfte eines gekoppelten Paars
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Periode { $clocks } Takte
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupts
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Aktiviert
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Ausstehend
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Poti-Eingänge
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = zählt
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = über der Schwelle
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Tastatur- und Serienstatus
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Serieller Rahmenfehler
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Tastaturüberlauf
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Serieller Überlauf
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Serieller Eingang ist high
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Umschalttaste gedrückt
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = Eine Taste ist gedrückt
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Serieller Eingang ist belegt
+
+
 ## PC Engine debugger symbols and guest output
 
 shell-debugger-pce-step-source = Quelltextschritt
@@ -1324,6 +1430,119 @@ debug-a5200-fault-value = Wert { $value }
 debug-a5200-fault-pc = CPU-Befehl { $pc }
 debug-a5200-prompt-observation = Hilf mir zu prüfen, ob dieses Verhalten beim Atari 5200 beabsichtigt ist, und erkläre, was die Konsole dabei tut.
 debug-a5200-prompt-fault = Hilf mir, die Ursache für diese Meldung beim Atari 5200 zu finden, und schlage bei Bedarf eine Änderung vor.
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA-Anzeigeliste
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Warte auf MARIA-DMA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zonen
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Rasterzeilen
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objekte
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Objektvorschau (Palettenindizes)
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Quellschritt
+shell-debugger-step-source-help = Zur nächsten Quellzeile laufen und in Aufrufe einsteigen
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Symbole und Quellcode
+debug-a7800-fetch-address = SALLY-Adresse
+debug-a7800-fetch-offset = ROM-Offset
+debug-a7800-fetch-empty = In diesem Halbbild wurden keine Opcode-Abrufe erfasst.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Grafik
+debug-a7800-gfx-unavailable = Die Grafikbetrachter sind an dieser Stelle nicht verfügbar.
+debug-a7800-gfx-frame = Bild
+debug-a7800-gfx-sheet = Grafiken und Zeichen
+debug-a7800-gfx-palettes = Paletten
+debug-a7800-gfx-lines = Zeilenpuffer
+debug-a7800-gfx-dropped = { $count } Einträge passten nicht in die Aufzeichnung.
+debug-a7800-gfx-objects = Objektumrisse
+debug-a7800-gfx-zones = Zonenumrisse
+debug-a7800-gfx-tia = Einige aufgezeichnete Zeilen zeigten TIA-Video und sind hier schwarz.
+debug-a7800-gfx-wait = Aufzeichnung starten, dann ausführen oder schrittweise fortfahren, um das Bild zu sehen.
+debug-a7800-gfx-hide = Nur in dieser Ansicht ausblenden
+debug-a7800-gfx-show-all = Alles anzeigen
+debug-a7800-gfx-zone = Zone { $address }
+debug-a7800-gfx-characters = Zeichen
+debug-a7800-gfx-address = Adresse
+debug-a7800-gfx-bytes = Bytes Breite
+debug-a7800-gfx-rows = Zeilen
+debug-a7800-gfx-palette = Palette
+debug-a7800-gfx-shown = Auf dem Bildschirm
+debug-a7800-gfx-building = Im Aufbau
+debug-a7800-memory = Atari-7800-Speicher
+debug-a7800-ram = Konsolen-RAM und Spiegel
+debug-a7800-riot-ram = RIOT-RAM
+debug-a7800-riot-io = RIOT-Register
+debug-a7800-maria = MARIA-Register
+debug-a7800-tia-shadow = TIA-Schreibspiegel
+debug-a7800-cart-rom = Modul-ROM
+debug-a7800-cart-ram = Modul-RAM
+debug-a7800-bios = BIOS-ROM
+debug-a7800-hsc-rom = HSC-ROM
+debug-a7800-hsc-sram = HSC-SRAM
+debug-a7800-xm-ram = XM-RAM
+debug-a7800-trace = Ablaufprotokoll
+debug-a7800-cdl = Code / Daten
+debug-a7800-cdl-key = 01 CPU-Opcode · 02 CPU-Operand · 04 CPU-Daten · 08 DLL · 10 DL · 20 MARIA-Karte · 40 MARIA-Grafik
+debug-a7800-profile-columns = PC · Speicher · Befehle · Takte
+debug-a7800-find-byte = Hex-Byte suchen
+debug-a7800-last-writer = Letzter Schreibzugriff
+debug-a7800-no-writer = Kein Schreibzugriff im aufgezeichneten Verlauf
+debug-a7800-bank = Bank
+debug-a7800-dropped = Verworfene Einträge
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = DMA-Budget und Ereignisse
+debug-a7800-dma-wait = Starte den Atari 7800 oder führe einen Schritt aus, um DMA- und Registeraktivität zu erfassen.
+debug-a7800-dma-partial = Teilerfassung · { $lost } Einträge verworfen
+debug-a7800-dma-grid = Ereignisraster
+debug-a7800-dma-halt = MARIA-HALT
+debug-a7800-dma-overrun = Budgetgrenze
+debug-a7800-dma-line = Zeile
+debug-a7800-dma-line-budget = DMA { $dma } Punkte · CPU { $cpu } gewährte Zyklen · { $slow } langsame Zyklen · { $seen } erfasste Takte
+debug-a7800-dma-zone = Ereignisse für DLL { $address } anzeigen
+debug-a7800-dma-timing = DMA- und CPU-Taktung
+debug-a7800-dma-clear-zone = DLL-Filter entfernen ({ $address })
+debug-a7800-dma-grid-axis = Zeile × Referenztakt innerhalb der Zeile
+debug-a7800-dma-show-all = Alle Ereignisse anzeigen (Auswahl { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = Bankregister
+debug-a7800-dma-terminator = Endmarke
+debug-a7800-dma-header-cutoff = Budget vor dem nächsten Header erschöpft
+debug-a7800-dma-graphics-cutoff = Aktuelles Objekt abgeschnitten
+debug-a7800-dma-pass = DMA-Anfrage bei { $request } · { $dots } Punkte · Freigabe fällig bei { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA hat HALT freigegeben
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = Langsamer CPU-Zyklus
+
+# Atari 7800 guest observations
+debug-a7800-guest = Gastfehler
+debug-a7800-guest-again = Erneut melden
+debug-a7800-guest-ram = Die Konsole mit geöffnetem Panel aus- und wieder einschalten, um die RAM-Initialisierung zu verfolgen.
+debug-a7800-guest-empty = Bisher keine Beobachtungen.
+debug-a7800-guest-copy = Prompt kopieren
+debug-a7800-audio = 7800-Audio
+debug-a7800-channel = Kanal
+debug-a7800-timer = Timer
+debug-a7800-dac = DAC
+debug-a7800-pitch = Tonhöhe
+debug-a7800-mute = Stumm
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = POKEY-Noten beziehen sich auf den nominalen schnellen Φ2-Takt. Langsame Buszyklen können die Tonhöhe senken.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -1512,6 +1731,38 @@ shell-debugger-pce-save-png = PNG speichern…
 shell-debugger-pce-copy-image = Bild kopieren
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Bild speichern…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU und Bus
+debug-a7800-step-zone = Nächste Zone
+debug-a7800-next-dli = Nächster DLI
+debug-a7800-bus-events = Busereignisse
+debug-a7800-instructions = Befehle
+debug-a7800-cpu-bus-waiting = Zum Aufzeichnen der CPU- und Busaktivität fortsetzen.
+debug-a7800-bus-coverage = Aufzeichnung ab Takt { $since } · { $dropped } verworfen
+debug-a7800-bytes-unavailable = Befehlsbytes nicht verfügbar
+debug-a7800-grant = Freigabe
+debug-a7800-hold = { $pin } hält ${ $address } bis Takt { $until }
+debug-a7800-bus-release = MARIA gibt den Bus frei
+debug-a7800-dli-delivered = DLI ausgelöst
+debug-a7800-interrupt-latency = { $pin }-Eintritt · { $ticks } Takte
+debug-a7800-interrupt-unavailable = { $pin }-Eintritt · Latenz nicht verfügbar
+debug-a7800-gdb-client = Mit einem lokalen GDB-Client mit MOS-6502-Unterstützung verbinden.
+
+debug-a7800-dasm-copy = DASM-Quelltext kopieren
+debug-a7800-dasm-copied = Der disassemblierte Modulcode wurde in die Zwischenablage kopiert.
+debug-a7800-dasm-error = Der disassemblierte Modulcode konnte nicht exportiert werden.
+
+debug-a7800-score-editor = Highscore-Editor
+debug-a7800-score-sram = Spiele teilen sich diesen Spielstand. Änderungen im Debugger bleiben in dieser Sitzung.
+debug-a7800-pause-to-edit = Zum Bearbeiten oder Einfrieren von Bytes pausieren.
+debug-a7800-select-to-edit = Ein Byte im Raster auswählen, um einen Bereich zu bearbeiten oder einzufrieren.
+debug-a7800-edit-bytes = Hexadezimale Bytes
+debug-a7800-write-bytes = Bytes schreiben
+debug-a7800-freeze-length = Einzufrierende Bytes
+debug-a7800-freeze-bytes = Aktuelle Bytes einfrieren
+debug-a7800-unfreeze = Einfrieren beenden
 
 ## PC Engine event viewer (#603).
 

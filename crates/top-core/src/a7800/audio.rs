@@ -30,9 +30,12 @@ impl Mixer {
         self.at = at;
     }
 
+    pub(super) fn width(self, hz: u64) -> u64 {
+        self.at - top_audio::grid_tick(self.index.saturating_sub(1), hz)
+    }
+
     pub(super) fn close(&mut self, hz: u64) -> (u64, [i16; 2]) {
-        let start = top_audio::grid_tick(self.index.saturating_sub(1), hz);
-        let width = i64::try_from((self.at - start).max(1)).expect("PCM interval width");
+        let width = i64::try_from(self.width(hz).max(1)).expect("PCM interval width");
         let sample = i16::try_from((self.area / (2 * width)).clamp(-32_768, 32_767))
             .expect("clamped PCM sample");
         let first = self.index;
@@ -64,7 +67,28 @@ impl Mixer {
 }
 
 impl Machine {
-    pub(super) fn integrate_audio(&mut self, at: u64) {
+    pub(super) fn integrate_audio(
+        &mut self,
+        at: u64,
+        listening: Option<u16>,
+        output: &mut Option<&mut dyn top_bus::av::FrameSink>,
+    ) {
+        if let Some(mask) = listening
+            && at > self.mixer.at
+            && let Some(sink) = output.as_deref_mut()
+        {
+            let [tia0, tia1] = self.bus.tia.audio.stems();
+            let tia = tia0 * u8::from(mask & 1 != 0) + tia1 * u8::from(mask & 2 != 0);
+            let connector = if self.bus.control.fallback() {
+                0
+            } else {
+                self.bus.sound.listening_level(mask >> 2)
+            };
+            sink.a7800_listening_interval(
+                at - self.mixer.at,
+                i32::from(top_tia::audio::mono_level(tia)) + connector,
+            );
+        }
         // The held POKEY levels are derived from the native chip states.
         let connector = if self.bus.control.fallback() {
             0

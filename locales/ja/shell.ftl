@@ -1080,6 +1080,112 @@ shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
 
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = この時点では GTIA ビューアーを使用できません。
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = カラーレジスタ
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = プレイヤーとミサイル
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = オブジェクト
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = 位置
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = 幅
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = グラフィック
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = ミサイルは 5 番目のプレイヤーになります。
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = 重なったプレイヤーは色が混ざります。
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = 衝突
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = デバッグ描画
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = デバッグ描画を表示
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = オブジェクトごとに固定色を使う別画像です。ゲーム画面やエミュレーションは一切変わりません。
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = 表示領域
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = 全カラークロック
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = フィールドを実行すると画像が表示されます。
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = 背景
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = GTIA モードのデータ
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = ブランク
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = 優先順位の競合
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = この時点では POKEY ビューアーを使用できません。
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = チャンネル { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = ミュート
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = ソロ
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = ミュートとソロは再生にのみ影響します。ソロが優先されます。
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = ミュートとソロを解除
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = 純音
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = ゲート付きの音
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = 長周期多項式ノイズ
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = 4 ビットノイズ
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = 音量のみ
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = 音量 { $volume } · 出力 { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = クロック { $clock } · カウンター { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = チップ入力
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = ペアのチャンネル
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = 連結ペアの下位側
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = 周期 { $clocks } クロック
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = 割り込み
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = 有効
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = 保留中
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = ポット入力
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = 計測中
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = しきい値超え
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = キーボードとシリアルの状態
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = シリアルのフレーミングエラー
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = キーボードのオーバーラン
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = シリアルのオーバーラン
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = シリアル入力は High
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift が押されています
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = キーが押されています
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = シリアル入力は受信中
+
+
 ## PC Engine debugger symbols and guest output
 
 shell-debugger-pce-step-source = ソースステップ
@@ -1321,6 +1427,119 @@ debug-a5200-fault-value = 値 { $value }
 debug-a5200-fault-pc = CPU命令 { $pc }
 debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
 debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA 表示リスト
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = MARIA の DMA を待機中…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = ゾーン
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = 走査線
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = オブジェクト
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = ソースステップ
+shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = シンボルとソース
+debug-a7800-fetch-address = SALLY アドレス
+debug-a7800-fetch-offset = ROM オフセット
+debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = グラフィックス
+debug-a7800-gfx-unavailable = この時点ではグラフィックスビューアを使用できません。
+debug-a7800-gfx-frame = フレーム
+debug-a7800-gfx-sheet = グラフィックスと文字
+debug-a7800-gfx-palettes = パレット
+debug-a7800-gfx-lines = ラインバッファ
+debug-a7800-gfx-dropped = { $count } 件の記録がキャプチャに収まりませんでした。
+debug-a7800-gfx-objects = オブジェクトの枠
+debug-a7800-gfx-zones = ゾーンの枠
+debug-a7800-gfx-tia = キャプチャした一部のラインは TIA 映像だったため、ここでは黒で表示されます。
+debug-a7800-gfx-wait = キャプチャを開始し、実行またはステップするとフレームが表示されます。
+debug-a7800-gfx-hide = この表示でのみ非表示
+debug-a7800-gfx-show-all = すべて表示
+debug-a7800-gfx-zone = ゾーン { $address }
+debug-a7800-gfx-characters = 文字
+debug-a7800-gfx-address = アドレス
+debug-a7800-gfx-bytes = 幅のバイト数
+debug-a7800-gfx-rows = ライン数
+debug-a7800-gfx-palette = パレット
+debug-a7800-gfx-shown = 表示中
+debug-a7800-gfx-building = 構築中
+debug-a7800-memory = Atari 7800 メモリ
+debug-a7800-ram = 本体 RAM とミラー
+debug-a7800-riot-ram = RIOT RAM
+debug-a7800-riot-io = RIOT レジスタ
+debug-a7800-maria = MARIA レジスタ
+debug-a7800-tia-shadow = TIA 書き込みシャドウ
+debug-a7800-cart-rom = カートリッジ ROM
+debug-a7800-cart-ram = カートリッジ RAM
+debug-a7800-bios = BIOS ROM
+debug-a7800-hsc-rom = HSC ROM
+debug-a7800-hsc-sram = HSC SRAM
+debug-a7800-xm-ram = XM RAM
+debug-a7800-trace = トレース
+debug-a7800-cdl = コード / データ
+debug-a7800-cdl-key = 01 CPU オペコード · 02 CPU オペランド · 04 CPU データ · 08 DLL · 10 DL · 20 MARIA マップ · 40 MARIA グラフィック
+debug-a7800-profile-columns = PC · 記憶領域 · 命令数 · ティック
+debug-a7800-find-byte = 16 進バイトを検索
+debug-a7800-last-writer = 最後の書き込み
+debug-a7800-no-writer = 記録内に書き込みなし
+debug-a7800-bank = バンク
+debug-a7800-dropped = 破棄された記録
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = DMA 予算とイベント
+debug-a7800-dma-wait = Atari 7800 を実行またはステップ実行して、DMA とレジスターの動作を記録します。
+debug-a7800-dma-partial = 部分記録 · { $lost } 件の記録を破棄
+debug-a7800-dma-grid = イベントグリッド
+debug-a7800-dma-halt = MARIA の HALT
+debug-a7800-dma-overrun = 予算上限
+debug-a7800-dma-line = ライン
+debug-a7800-dma-line-budget = DMA { $dma } ドット · CPU に割り当てた { $cpu } サイクル · 低速 { $slow } サイクル · 観測 { $seen } ティック
+debug-a7800-dma-zone = DLL { $address } のイベントを表示
+debug-a7800-dma-timing = DMA と CPU のタイミング
+debug-a7800-dma-clear-zone = DLL フィルターを解除 ({ $address })
+debug-a7800-dma-grid-axis = ライン × ライン内の基準ティック
+debug-a7800-dma-show-all = すべてのイベントを表示 (選択位置 { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = バンクレジスター
+debug-a7800-dma-terminator = 終端
+debug-a7800-dma-header-cutoff = 次のヘッダーの前に予算を使い切りました
+debug-a7800-dma-graphics-cutoff = 現在のオブジェクトが途中で打ち切られました
+debug-a7800-dma-pass = DMA 要求 { $request } · { $dots } ドット · 解放予定 { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA が HALT を解除
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = 低速 CPU サイクル
+
+# Atari 7800 guest observations
+debug-a7800-guest = ゲストの問題
+debug-a7800-guest-again = 再度報告
+debug-a7800-guest-ram = RAM の初期化を追跡するには、このパネルを開いたまま本体の電源を入れ直してください。
+debug-a7800-guest-empty = まだ問題は見つかっていません。
+debug-a7800-guest-copy = プロンプトをコピー
+debug-a7800-audio = 7800 オーディオ
+debug-a7800-channel = チャンネル
+debug-a7800-timer = タイマー
+debug-a7800-dac = DAC
+debug-a7800-pitch = 音程
+debug-a7800-mute = ミュート
+debug-a7800-solo = ソロ
+debug-a7800-pitch-hint = POKEY の音名は公称の高速 Φ2 クロックに基づきます。低速バスサイクルでは音程が下がることがあります。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -1509,6 +1728,38 @@ shell-debugger-pce-save-png = PNG を保存…
 shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU とバス
+debug-a7800-step-zone = 次のゾーン
+debug-a7800-next-dli = 次の DLI
+debug-a7800-bus-events = バスイベント
+debug-a7800-instructions = 命令
+debug-a7800-cpu-bus-waiting = 実行を再開すると CPU とバスの動作を記録します。
+debug-a7800-bus-coverage = 記録開始 { $since } ティック · { $dropped } 件破棄
+debug-a7800-bytes-unavailable = 命令バイトを取得できません
+debug-a7800-grant = 許可
+debug-a7800-hold = { $pin } が ${ $address } を { $until } ティックまで保持
+debug-a7800-bus-release = MARIA がバスを解放
+debug-a7800-dli-delivered = DLI を通知
+debug-a7800-interrupt-latency = { $pin } 開始 · { $ticks } ティック
+debug-a7800-interrupt-unavailable = { $pin } 開始 · 遅延不明
+debug-a7800-gdb-client = MOS 6502 に対応するローカルの GDB クライアントで接続します。
+
+debug-a7800-dasm-copy = DASM ソースをコピー
+debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
+debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。
+
+debug-a7800-score-editor = ハイスコアエディター
+debug-a7800-score-sram = このセーブはゲーム間で共有されます。デバッガーでの変更はこのセッション内に限られます。
+debug-a7800-pause-to-edit = バイトを編集または固定するには一時停止してください。
+debug-a7800-select-to-edit = 編集または固定する範囲の先頭バイトを選択してください。
+debug-a7800-edit-bytes = 16 進バイト列
+debug-a7800-write-bytes = バイトを書き込む
+debug-a7800-freeze-length = 固定するバイト数
+debug-a7800-freeze-bytes = 現在の値を固定
+debug-a7800-unfreeze = 固定を解除
 
 ## PC Engine event viewer (#603).
 

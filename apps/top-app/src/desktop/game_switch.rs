@@ -456,6 +456,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             request: None,
             palette_capture: false,
             a5200_video_capture: false,
+            a7800_display_list_capture: false,
+            a7800_cpu_bus_capture: false,
+            a7800_memory_capture: false,
+            a7800_dma_budget_capture: false,
+            a7800_guest_capture: false,
+            a7800_audio_panel: false,
             event_feed: None,
             refresh: true,
             display_rate: None,
@@ -497,6 +503,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&neo.diagnostics);
         } else if let Some((symbols, diagnostics)) = staged.pce_symbols() {
             self.debugger.set_pce_symbols(symbols);
+            self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some((symbols, diagnostics)) = staged.gba_symbols() {
+            self.debugger.set_gba_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
@@ -627,7 +636,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && let Some(game) = &self.game
         {
             let mut config = gdb.config;
-            if game.input_layout() == top_runtime::input::Layout::PcEngine {
+            if game.input_layout() == top_runtime::input::Layout::PcEngine
+                || game.family == top_content::Family::Atari7800
+            {
                 config.allow_writes = gdb.pce_writes;
             }
             match game.core.runtime.start_gdb(gdb.addr, config) {

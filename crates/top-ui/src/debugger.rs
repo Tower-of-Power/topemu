@@ -5,6 +5,7 @@
 //! it. The workspace keeps two things of its own: the stop log, which is a
 //! record of past answers, and the answers of the last stop, which only
 //! decide what is drawn as changed (frontend plan 8.1, Q55).
+mod a7800_source;
 mod console;
 mod hardware;
 mod interrupt_breaks;
@@ -643,7 +644,10 @@ impl Debugger {
                 Vec::new()
             },
             storage: self.storage,
-            interleaved_source: self.source.interleaved,
+            interleaved_source: self
+                .tools
+                .source_interleaved()
+                .unwrap_or(self.source.interleaved),
             cpus,
             listing_at: self.listing_at,
             vdp: None,
@@ -665,6 +669,11 @@ impl Debugger {
     pub fn set_pce_symbols(&mut self, symbols: &top_probe::symbols::pce::PceSymbols) {
         self.clear_symbols();
         self.symbols = symbols::Browser::pce(symbols);
+    }
+
+    /// Populate the symbol browser from GBA sidecars.
+    pub fn set_gba_symbols(&mut self, symbols: &top_probe::symbols::gba::GbaSymbols) {
+        self.symbols = symbols::Browser::gba(symbols);
     }
 
     /// Names from a PC-FX program's sidecars, for the CPU at `source`.
@@ -1069,33 +1078,27 @@ impl Debugger {
                     top_host_api::WorkspaceCommand::NgpIterations(iterations),
                 ));
             }
-            // A raster machine that has the program's source lines can step by them.
             let pce = cpus[self.cpu].name == top_host_api::PCE_CPU_NAME;
             let source_pc = pce
                 .then(|| probe.location(master).ok().map(|location| location.pc))
                 .flatten();
-            if (beam.is_some() || pce)
-                && probe.source_view(master, source_pc, false).is_some()
-                && ui
-                    .add_enabled(
-                        stopped,
-                        Button::new(if pce {
-                            t!("shell-debugger-pce-step-source")
-                        } else {
-                            "Step source".into()
-                        }),
-                    )
-                    .on_hover_text(if pce {
-                        t!("shell-debugger-pce-step-source-help")
-                    } else {
-                        "Run to the next source line, entering calls".into()
-                    })
-                    .clicked()
+            if pce {
+                if probe.source_view(master, source_pc, false).is_some()
+                    && ui
+                        .add_enabled(stopped, Button::new(t!("shell-debugger-pce-step-source")))
+                        .on_hover_text(t!("shell-debugger-pce-step-source-help"))
+                        .clicked()
+                {
+                    cmd = Some(Command::Step(StepUnit::Source { master }));
+                }
+            } else if (beam.is_some() || a7800_source::is_sally(&cpus[self.cpu]))
+                && probe.source_view(master, None, false).is_some()
             {
-                cmd = Some(Command::Step(StepUnit::Source { master }));
+                cmd = a7800_source::step(ui, stopped, master).or(cmd.take());
             }
             if let Some(beam) = beam {
-                cmd = cmd.take().or(self.beam_controls(ui, stopped, beam));
+                let maria = a7800_source::is_sally(&cpus[self.cpu]);
+                cmd = cmd.take().or(self.beam_controls(ui, stopped, beam, maria));
             } else if cpus[self.cpu].name == top_host_api::PCE_CPU_NAME
                 && ui.add_enabled(stopped, Button::new("Step line")).clicked()
             {
@@ -1159,6 +1162,7 @@ impl Debugger {
         ui: &mut Ui,
         stopped: bool,
         beam: top_host_api::BeamPosition,
+        maria: bool,
     ) -> Option<Command> {
         use top_host_api::BeamTarget;
         let mut cmd = None;
@@ -1174,7 +1178,8 @@ impl Debugger {
         }
         ui.add(egui::DragValue::new(&mut self.beam_line).range(0..=674))
             .on_hover_text("Line, counted from the start of the field");
-        ui.add(egui::DragValue::new(&mut self.beam_clock).range(0..=227))
+        let last_clock = if maria { 453 } else { 227 };
+        ui.add(egui::DragValue::new(&mut self.beam_clock).range(0..=last_clock))
             .on_hover_text("Colour clock, counted from the start of the line");
         if ui
             .add_enabled(stopped, Button::new("To beam"))

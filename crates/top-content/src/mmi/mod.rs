@@ -86,7 +86,7 @@
 //!    `RawAudio` requires `"PCM"` and 2; `Redbook` requires `"CUE"` and 2,
 //!    including mixed data/audio layouts. Treat plain CD metadata as a
 //!    separate digital-only experiment. No claim of support for analog-only
-//!    movies, NEC `LDROM2`, raw RF, TBC, bare CUE or a derivative conversion
+//!    movies, raw RF, TBC, bare CUE or a derivative conversion
 //!    format (plan D3). No retail sample establishes additional mandatory
 //!    spellings for descriptive fields (U-0870).
 //! 5. **QON layout and regions.** N equals the sum of lead-in, active and
@@ -625,7 +625,15 @@ pub fn decode(side: &SideManifest, picture_index: u32) -> Result<RgbPicture, Mmi
 }
 
 /// Admitted sides sorted by increasing sequence number.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LdSystem {
+    MegaLd,
+    LdRom2,
+    Generic,
+}
+
 pub struct MmiSet {
+    pub system: LdSystem,
     pub name: String,
     pub catalog_id: Option<String>,
     pub region_code: Option<String>,
@@ -690,6 +698,7 @@ impl MmiSet {
 
 /// Descriptive metadata for the library. Media validation happens on launch.
 pub struct MediaInfo {
+    pub system: LdSystem,
     pub name: String,
     pub catalog_id: Option<String>,
     pub region_code: Option<String>,
@@ -700,12 +709,13 @@ impl MediaInfo {
     /// Read the bounded MediaInfo.json without reading or staging side payloads.
     ///
     /// # Errors
-    /// Reports an invalid archive directory or Mega LD manifest.
+    /// Reports an invalid archive directory or `LaserDisc` manifest.
     pub fn probe(path: &Path) -> Result<Self, MmiError> {
         let archive = Archive::open(path)?;
         let (manifest, identity) = read_manifest(&archive)?;
         archive.check_unchanged()?;
         Ok(Self {
+            system: manifest.system,
             name: manifest.name,
             catalog_id: manifest.catalog_id,
             region_code: manifest.region_code,
@@ -737,6 +747,7 @@ fn open(path: &Path, staging_dir: &Path) -> Result<MmiSet, MmiError> {
         hash.field(&side.identity);
     }
     Ok(MmiSet {
+        system: manifest.system,
         name: manifest.name,
         catalog_id: manifest.catalog_id,
         region_code: manifest.region_code,

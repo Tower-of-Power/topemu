@@ -10,6 +10,8 @@ use top_time::{A7800Timebase, Time};
 
 use crate::{Rewind, Slot, System, a2600::Retain};
 
+use top_bus::a7800::A7800Probe as _;
+
 use super::{
     A7800, BoardEvent, Machine, RunError,
     slots::{Trace, TraceControl},
@@ -41,14 +43,67 @@ pub struct DebugHit<R> {
 pub trait DebugObserver: Rewind {
     type Reason: Copy;
 
+    /// Request the evidence used by guest diagnostics.
+    fn guest_evidence(&self) -> bool {
+        false
+    }
+
     /// Record the event. When matching is enabled, append every matching rule
     /// at this occurrence to the supplied scratch vector.
     fn event(
         &mut self,
         event: BoardEvent,
         matching: bool,
+        inspection: Option<&dyn top_bus::a7800::A7800Probe>,
         matches: &mut Vec<DebugMatch<Self::Reason>>,
     );
+}
+
+struct EventInspection<'a> {
+    machine: &'a super::Machine,
+    at: u64,
+}
+
+impl top_bus::a7800::A7800Probe for EventInspection<'_> {
+    fn byte(&self, device: A7800Device, address: u32) -> Option<u8> {
+        let address = u16::try_from(address).ok()?;
+        let bus = &self.machine.bus;
+        match device {
+            A7800Device::Sally => Some(self.machine.peek(
+                super::Decode::new(bus.control, address, super::BusMaster::Sally, true),
+                address,
+                super::BusMaster::Sally,
+                self.at,
+            )),
+            A7800Device::Maria => self.machine.maria.inspect_register(address),
+            A7800Device::Tia if (8..=13).contains(&address) => Some(bus.tia_read(address, self.at)),
+            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
+                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
+            }
+            A7800Device::Pokey => bus.sound.inspect_register(address),
+            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
+            A7800Device::Expansion => bus.hsc.as_ref()?.read(address),
+            A7800Device::Tia | A7800Device::Riot => None,
+        }
+    }
+
+    fn beam(&self) -> Option<(u16, u16)> {
+        let within = self.at % self.machine.parameters.timebase.maria_field();
+        let line = within / top_time::A7800Timebase::MARIA_LINE;
+        let dot = within % top_time::A7800Timebase::MARIA_LINE / top_time::A7800Timebase::MARIA_DOT;
+        Some((u16::try_from(dot).ok()?, u16::try_from(line).ok()?))
+    }
+
+    fn zone(&self) -> Option<u16> {
+        self.machine
+            .maria
+            .display_dma()
+            .then(|| self.machine.maria.zone().dll)
+    }
+
+    fn frame(&self) -> Option<u64> {
+        Some(self.at / self.machine.parameters.timebase.maria_field())
+    }
 }
 
 pub struct DebugWorkspace {
@@ -92,8 +147,19 @@ impl<R: Copy> Discovery<R> {
         &mut self,
         observer: &mut impl DebugObserver<Reason = R>,
         event: BoardEvent,
+        machine: Option<&super::Machine>,
     ) -> TraceControl {
-        observer.event(event, true, &mut self.matches);
+        let view = machine.map(|machine| EventInspection {
+            machine,
+            at: event.edge(),
+        });
+        observer.event(
+            event,
+            true,
+            view.as_ref()
+                .map(|view| view as &dyn top_bus::a7800::A7800Probe),
+            &mut self.matches,
+        );
         let ceiling = self.cut;
         let at = event.edge();
         for candidate in self.matches.drain(..) {
@@ -178,13 +244,15 @@ impl System<A7800> {
         }
 
         self.save(&mut workspace.entry).map_err(RunError::State)?;
+        let guest = observer.guest_evidence();
         let entry = observer.mark();
         let prefix = output.mark();
         let mut board = self.run_board(
             Some(output),
             Trace {
                 target: ceiling,
-                callback: Some(&mut |event| discovery.event(observer, event)),
+                guest,
+                callback: Some(&mut |event, machine| discovery.event(observer, event, machine)),
             },
         );
         let overran = self.cut().edge > discovery.cut;
@@ -197,8 +265,9 @@ impl System<A7800> {
                 Some(output),
                 Trace {
                     target: discovery.cut,
-                    callback: Some(&mut |event| {
-                        observer.event(event, false, &mut unused);
+                    guest,
+                    callback: Some(&mut |event, _| {
+                        observer.event(event, false, None, &mut unused);
                         TraceControl::Continue
                     }),
                 },
@@ -224,7 +293,8 @@ impl System<A7800> {
                 Some(&mut EqualitySink(output.wants_pixels())),
                 Trace {
                     target: cut.edge + 1,
-                    callback: Some(&mut |event| discovery.event(observer, event)),
+                    guest,
+                    callback: Some(&mut |event, machine| discovery.event(observer, event, machine)),
                 },
             );
             observer.rewind(&mark);
@@ -264,6 +334,13 @@ pub struct InputPins {
 }
 
 impl System<A7800> {
+    /// The current slot's original grant edge and decode, for capture attached
+    /// between the grant and the device strobe.
+    #[must_use]
+    pub fn a7800_debug_cpu_slot(&self) -> Option<BoardEvent> {
+        self.machine.sys.cpu_slot_event()
+    }
+
     #[must_use]
     pub fn a7800_input_pins(&self) -> InputPins {
         let bus = &self.machine.sys.bus;
@@ -276,26 +353,112 @@ impl System<A7800> {
         }
     }
 
+    /// The SALLY opcode boundary, including an opcode granted but not yet strobed.
+    #[must_use]
+    pub fn a7800_opcode_boundary(&self) -> Option<(u16, bool)> {
+        let cpu = &self.machine.sys.cpu;
+        cpu.debug_between_instructions()
+            .then(|| (cpu.registers().pc, cpu.at_instruction_boundary()))
+    }
+
+    /// The stripped cartridge byte currently visible to SALLY at this address.
+    #[must_use]
+    pub fn a7800_rom_offset(&self, address: u16) -> Option<usize> {
+        let bus = &self.machine.sys.bus;
+        let decode = super::Decode::new(bus.control, address, super::BusMaster::Sally, true);
+        if decode.target == super::BoardTarget::Cart {
+            bus.debug_cart_rom(super::BusMaster::Sally, decode.address)
+        } else {
+            None
+        }
+    }
+
     /// Device addresses are register offsets for MARIA and TIA, RIOT-local
     /// offsets for RIOT, and logical bus addresses for Sally, cart and POKEY.
     #[must_use]
     pub fn a7800_device_byte(&self, device: A7800Device, address: u16) -> Option<u8> {
-        let machine = &self.machine.sys;
-        let bus = &machine.bus;
-        match device {
-            A7800Device::Sally => Some(self.a7800_peek(super::BusMaster::Sally, address)),
-            A7800Device::Maria => machine.maria.inspect_register(address),
-            A7800Device::Tia if (8..=13).contains(&address) => {
-                Some(bus.tia_read(address, self.cut().edge))
-            }
-            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
-                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
-            }
-            A7800Device::Pokey => bus.sound.inspect_register(address),
-            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
-            A7800Device::Expansion => bus.hsc.as_ref()?.read(address),
-            A7800Device::Tia | A7800Device::Riot => None,
+        EventInspection {
+            machine: &self.machine.sys,
+            at: self.cut().edge,
         }
+        .byte(device, u32::from(address))
+    }
+
+    /// Storage length for an inspection region. Register holes are
+    /// accounted for separately by `a7800_debug_region_byte`.
+    #[must_use]
+    pub fn a7800_debug_region_len(&self, region: super::MemoryRegion) -> Option<usize> {
+        use super::MemoryRegion::{Maria, RiotIo, TiaShadow};
+        match region {
+            Maria | RiotIo | TiaShadow => Some(32),
+            _ => self.a7800_debug_storage(region).map(<[u8]>::len),
+        }
+    }
+
+    #[must_use]
+    pub fn a7800_debug_region_byte(
+        &self,
+        region: super::MemoryRegion,
+        offset: usize,
+    ) -> Option<u8> {
+        use super::MemoryRegion::{Maria, RiotIo, TiaShadow};
+        match region {
+            Maria if offset < 32 => {
+                self.a7800_device_byte(A7800Device::Maria, u16::try_from(offset).ok()?)
+            }
+            RiotIo if offset < 32 => {
+                self.a7800_device_byte(A7800Device::Riot, 0x280 + u16::try_from(offset).ok()?)
+            }
+            TiaShadow => {
+                let tia = &self.machine.sys.bus.tia;
+                if let Some([register, value]) = tia.pending
+                    && offset == usize::from(register)
+                {
+                    return Some(value);
+                }
+                let [a, b] = tia.audio.view().channels;
+                match offset {
+                    1 => Some(tia.timing.vblank_pins()),
+                    0x15 => Some(a.control),
+                    0x16 => Some(b.control),
+                    0x17 => Some(a.frequency),
+                    0x18 => Some(b.frequency),
+                    0x19 => Some(a.volume),
+                    0x1a => Some(b.volume),
+                    _ => None,
+                }
+            }
+            _ => self.a7800_debug_storage(region)?.get(offset).copied(),
+        }
+    }
+
+    fn a7800_debug_storage(&self, region: super::MemoryRegion) -> Option<&[u8]> {
+        use super::MemoryRegion::{
+            Bios, CartridgeRam, CartridgeRom, ConsoleRam, HscRom, HscSram, Maria, RiotIo, RiotRam,
+            TiaShadow, XmRam,
+        };
+        let bus = &self.machine.sys.bus;
+        match region {
+            ConsoleRam => Some(bus.ram.bytes()),
+            RiotRam => Some(bus.riot.ram.bytes()),
+            CartridgeRom => Some(self.a7800_cartridge().rom_bytes()),
+            CartridgeRam => self.a7800_cartridge().ram_bytes(),
+            Bios => Some(bus.bios.bytes()),
+            HscRom => bus.hsc.as_ref()?.rom(),
+            HscSram => self.a7800_hsc_sram(),
+            // #719 supplies the physical XM storage here.
+            XmRam | RiotIo | Maria | TiaShadow => None,
+        }
+    }
+
+    #[must_use]
+    pub fn a7800_debug_write_location(&self, address: u16) -> Option<super::MemoryLocation> {
+        let bus = &self.machine.sys.bus;
+        bus.debug_memory(
+            super::Decode::new(bus.control, address, super::BusMaster::Sally, false),
+            super::BusMaster::Sally,
+            false,
+        )
     }
 
     #[must_use]

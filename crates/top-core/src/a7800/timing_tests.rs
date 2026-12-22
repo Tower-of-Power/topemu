@@ -79,6 +79,7 @@ fn inject(system: &mut System<A7800>, g: u64, prefix: &[u8], a: u8) {
         g,
         false,
         &mut Trace {
+            guest: false,
             target: g,
             callback: None,
         },

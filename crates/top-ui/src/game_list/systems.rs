@@ -45,6 +45,7 @@ pub enum System {
     Tdo,
     PcEngine,
     PcEngineCd,
+    PcEngineLd,
     SuperGrafx,
     PcFx,
     Atari5200,
@@ -75,12 +76,13 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 29] = [
+    pub const ROWS: [Self; 30] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Lynx,
+        Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
         Self::PcFx,
@@ -154,6 +156,13 @@ impl System {
                 "PC Engine",
                 Color32::from_rgb(222, 112, 72),
                 "PCE",
+            ),
+            Self::PcEngineLd => info(
+                "nec.pceld",
+                "NEC - LD-ROM² (LaserActive)",
+                "LD-ROM²",
+                Color32::from_rgb(182, 136, 74),
+                "LD²",
             ),
             Self::PcEngineCd => info(
                 "nec.pcecd",
@@ -276,11 +285,12 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 27] = [
+    pub const CATALOG: [Self; 28] = [
         Self::Tdo,
         Self::Atari2600,
         Self::Atari5200,
         Self::Lynx,
+        Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
         Self::PcFx,

@@ -229,6 +229,7 @@ fn record<T>(history: &mut VecDeque<T>, row: T) {
 }
 
 pub(in crate::pce) struct Drive {
+    pub pac: Option<alloc::boxed::Box<crate::pce::ld::Pac>>,
     pub state: DriveState,
     pub staged: MemBlock,
     media: alloc::boxed::Box<[CdMedia]>,
@@ -243,6 +244,7 @@ impl Drive {
                 disc: (!media.is_empty()).then_some(0),
                 ..DriveState::default()
             },
+            pac: None,
             staged,
             media,
             playback: Playback::default(),
@@ -291,12 +293,20 @@ impl Drive {
         self.state.wire.phase
     }
 
+    pub fn pac_slot(&self) -> Option<u8> {
+        self.state.disc.filter(|_| !self.state.tray_open)
+    }
+
     const fn tray(&self) -> (bool, Option<u8>) {
         (self.state.tray_open, self.state.disc)
     }
 
     pub fn view(&self, bram_locked: bool) -> CdView {
         let (play_state, lba, frame) = self.state.audio.view(self.state.data.next_lba);
+        let (lba, frame) = self
+            .pac
+            .as_ref()
+            .map_or((lba, frame), |pac| pac.audio_position());
         CdView {
             phase: self.phase(),
             registers: core::array::from_fn(|i| {
@@ -335,6 +345,42 @@ impl Drive {
             .map(|slot| &self.media[usize::from(slot)])
     }
 
+    pub fn peek_pac(&self, output: bool, index: usize) -> Option<u8> {
+        self.pac
+            .as_ref()
+            .map(|pac| pac.peek(output, index, self.disc()))
+    }
+
+    pub fn read_pac(&mut self, output: bool, index: usize) -> Option<u8> {
+        let disc = self.pac_slot().map(|slot| &self.media[usize::from(slot)]);
+        self.pac.as_mut().map(|pac| pac.read(output, index, disc))
+    }
+
+    pub fn write_pac(&mut self, output: bool, index: usize, byte: u8, at: u64) {
+        let disc = self.pac_slot().map(|slot| &self.media[usize::from(slot)]);
+        let Some(pac) = &mut self.pac else { return };
+        let open = pac.tray_open();
+        let took_head = pac.write(output, index, byte, at, disc);
+        if pac.tray_open() != open {
+            self.change_tray(!open, None);
+            return;
+        }
+        if took_head && self.reading_sector() {
+            self.state.data.remaining = 0;
+            self.state.data.deadline = None;
+            self.state.data.head = 0;
+            self.state.data.tail = 0;
+            self.state.wire.auto_ack = None;
+            self.state.wire.ack = false;
+            self.state.wire.accepted = false;
+            self.status(0);
+        }
+    }
+
+    fn reading_sector(&self) -> bool {
+        self.state.data.deadline.is_some() || usize::from(self.state.data.tail) == PAYLOAD
+    }
+
     pub fn next_edge(&self) -> Option<u64> {
         let s = &self.state;
         [
@@ -342,6 +388,7 @@ impl Drive {
             s.wire.event.map(|event| event.at),
             s.data.deadline,
             Some(s.audio.next_edge()),
+            self.pac.as_ref().and_then(|pac| pac.seek_due()),
         ]
         .into_iter()
         .flatten()
@@ -368,6 +415,14 @@ impl Drive {
                 EventKind::Reply => self.enter_data(),
             }
         }
+        let reading = self.reading_sector();
+        if let Some(pac) = self.pac.as_mut().filter(|pac| pac.seek_due() == Some(at)) {
+            let slot = self.state.disc.filter(|_| !self.state.tray_open);
+            let disc = slot.map(|slot| &self.media[usize::from(slot)]);
+            if pac.arrive(at, disc, reading) && self.state.wire.phase == BusPhase::Busy {
+                self.status(0);
+            }
+        }
         if self.state.data.deadline == Some(at) {
             self.load_sector(at);
         }
@@ -383,9 +438,16 @@ impl Drive {
             .disc
             .filter(|_| !self.state.tray_open)
             .map(|slot| &self.media[usize::from(slot)]);
-        let result = self
-            .playback
-            .tick(&mut self.state.audio, media, self.state.data.next_lba);
+        let reading = self.reading_sector();
+        let result = if let Some(pac) = &mut self.pac {
+            let pos = pac.lba();
+            let (sample, complete) = pac.pair(at, media, reading);
+            self.playback
+                .tick_pac(&mut self.state.audio, media, pos, sample, complete)
+        } else {
+            self.playback
+                .tick(&mut self.state.audio, media, self.state.data.next_lba)
+        };
         if !self.in_reset() {
             if result.subcode {
                 self.state.wire.flags |= SUBCODE;
@@ -415,6 +477,9 @@ impl Drive {
         s.data = DataTransfer::default();
         s.command_len = 0;
         s.audio.clear_media();
+        if let Some(pac) = &mut self.pac {
+            pac.tray(open, disc);
+        }
         self.playback.invalidate();
         true
     }
@@ -649,6 +714,21 @@ impl Drive {
         if self.state.wire.req || self.state.wire.ack {
             return;
         }
+        let d = &mut self.state.data;
+        if let Some(pac) = &mut self.pac
+            && d.head == d.tail
+            && usize::from(d.tail) == PAYLOAD
+        {
+            let slot = self.state.disc.filter(|_| !self.state.tray_open);
+            pac.deliver(
+                d.next_lba.saturating_sub(1),
+                at,
+                slot.map(|slot| &self.media[usize::from(slot)]),
+            );
+            d.head = 0;
+            d.tail = 0;
+            d.deadline = (d.remaining != 0).then(|| service_edge(at + 1));
+        }
         if self.dequeue() {
             self.state.wire.req = true;
         } else if self.state.data.remaining == 0 {
@@ -721,11 +801,19 @@ impl Drive {
             0xd9 => self.end_audio(cdb),
             0xda => {
                 self.state.audio.pause();
+                if let Some(pac) = &mut self.pac {
+                    pac.stop_audio();
+                }
                 self.status(0);
             }
             0xdd => {
                 let media = self.disc().expect("ready media");
-                let reply = playback::sub_q(media, &self.state.audio, self.state.data.next_lba);
+                let reply = playback::sub_q(
+                    media,
+                    &self.state.audio,
+                    self.state.data.next_lba,
+                    self.pac.as_ref().map(|pac| pac.lba()),
+                );
                 self.stage(&reply);
                 self.schedule(at, 1_000, EventKind::Reply);
             }
@@ -747,7 +835,12 @@ impl Drive {
             return;
         }
         let from = self.state.audio.position(self.state.data.next_lba);
-        let deadline = at.saturating_add(playback::seek_ticks(from, lba) + Grid::DATA_SECTOR);
+        let deadline = if let Some(pac) = &mut self.pac {
+            pac.seek(lba + playback::BIAS, at, None, false);
+            pac.seek_due().unwrap_or(at)
+        } else {
+            at.saturating_add(playback::seek_ticks(from, lba) + Grid::DATA_SECTOR)
+        };
         self.state.audio.deactivate();
         self.state.data = DataTransfer {
             deadline: Some(service_edge(deadline)),
@@ -761,6 +854,12 @@ impl Drive {
     fn load_sector(&mut self, at: u64) {
         // FIFO occupancy excludes the byte already offered on the wires.
         let d = self.state.data;
+        if self.pac.is_some()
+            && (d.tail != 0 || self.pac.as_ref().is_some_and(|pac| pac.data_paused()))
+        {
+            self.state.data.deadline = Some(service_edge(at + Grid::DATA_SECTOR));
+            return;
+        }
         if d.head != d.tail {
             self.state.data.deadline = Some(service_edge(at + playback::millis(290)));
             return;
@@ -779,10 +878,11 @@ impl Drive {
         }
         if readable {
             use crate::SectorKind;
-            let offset = match (frame.kind, frame.raw[15]) {
-                (SectorKind::Audio, _) => 0,
-                (SectorKind::Mode1, 2) => 24,
-                (SectorKind::Mode1, _) => 16,
+            let offset = match (self.pac.is_some(), frame.kind, frame.raw[15]) {
+                (true, _, _) => 16,
+                (_, SectorKind::Audio, _) => 0,
+                (_, SectorKind::Mode1, 2) => 24,
+                (_, SectorKind::Mode1, _) => 16,
             };
             self.stage(&frame.raw[offset..offset + PAYLOAD]);
         } else {
@@ -799,6 +899,17 @@ impl Drive {
         let lba = playback::command_position(media, cdb);
         if let Some(end) = playback::track_end(media, lba) {
             let from = self.state.audio.position(self.state.data.next_lba);
+            if let Some(pac) = &mut self.pac {
+                pac.seek(
+                    lba + playback::BIAS,
+                    at,
+                    Some(end + playback::BIAS),
+                    cdb[1] != 0,
+                );
+                self.state.audio.set_pac_mode(cdb[1] != 0);
+                self.phase_to(BusPhase::Busy, false);
+                return;
+            }
             self.state
                 .audio
                 .start(at, lba, end, cdb[1] != 0, playback::seek_ticks(from, lba));
@@ -814,6 +925,9 @@ impl Drive {
         let end = playback::command_position(media, cdb).min(playback::lead_out(media) - 1);
         let mode = cdb[1];
         self.state.audio.set_end(end, mode);
+        if let Some(pac) = &mut self.pac {
+            pac.set_audio_end(end + playback::BIAS, mode);
+        }
         if matches!(mode, 1 | 2) {
             self.phase_to(BusPhase::Busy, false);
         } else {
