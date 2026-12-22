@@ -178,7 +178,7 @@ fn jaguar_core_state_identity() {
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
-        (*b"JJRY", 0x715f_0f85_994c_ce93),
+        (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));

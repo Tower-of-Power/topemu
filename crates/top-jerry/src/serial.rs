@@ -29,6 +29,15 @@ pub struct SerialOutput {
     pub data: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum ReceivePhase {
+    Waiting = 0,
+    Lead = 1,
+    Word = 2,
+    Tail = 3,
+}
+
 #[derive(Clone, Copy, Pod)]
 pub(crate) struct Serial {
     #[id(1)]
@@ -46,7 +55,7 @@ pub(crate) struct Serial {
     #[id(7)]
     bits: u8,
     #[id(8)]
-    active_word: bool,
+    phase: ReceivePhase,
     #[id(9)]
     tx: [u16; 2],
     #[id(10)]
@@ -57,8 +66,6 @@ pub(crate) struct Serial {
     tx_pin: bool,
     #[id(13)]
     rx_shift: u16,
-    #[id(14)]
-    tail: Option<bool>,
 }
 
 impl Default for Serial {
@@ -71,13 +78,12 @@ impl Default for Serial {
             word_select: false,
             input: SerialInput::default(),
             bits: 0,
-            active_word: false,
+            phase: ReceivePhase::Waiting,
             tx: [0; 2],
             rx: [0; 2],
             tx_word: 0,
             tx_pin: false,
             rx_shift: 0,
-            tail: None,
         }
     }
 }
@@ -98,9 +104,8 @@ impl Serial {
         self.clock = false;
         self.word_select = false;
         self.bits = 0;
-        self.active_word = false;
+        self.phase = ReceivePhase::Waiting;
         self.rx_shift = 0;
-        self.tail = None;
         self.tx_pin = false;
     }
 
@@ -148,21 +153,21 @@ impl Serial {
     }
 
     fn drive_data(&mut self) {
-        self.tx_pin =
-            self.active_word && self.bits < 16 && (self.tx_word >> (15 - self.bits)) & 1 != 0;
+        self.tx_pin = self.phase != ReceivePhase::Waiting
+            && self.bits < 16
+            && (self.tx_word >> (15 - self.bits)) & 1 != 0;
     }
 
     /// The word-select transition occupies the previous word's last bit
     /// time. The MSB of the new word is sampled one bit clock later.
     fn rise(&mut self, data: bool) -> bool {
-        let irq =
-            self.active_word && self.tail.is_none() && self.bits == 0 && self.mode & EVERYWORD != 0;
-        if self.active_word && self.bits < 16 && self.tail != Some(false) {
+        let irq = self.phase == ReceivePhase::Word && self.bits == 0 && self.mode & EVERYWORD != 0;
+        if matches!(self.phase, ReceivePhase::Word | ReceivePhase::Tail) && self.bits < 16 {
             self.rx_shift = (self.rx_shift << 1) | u16::from(data);
             self.bits += 1;
         }
-        if let Some(previous) = self.tail.take() {
-            if previous {
+        if matches!(self.phase, ReceivePhase::Lead | ReceivePhase::Tail) {
+            if self.phase == ReceivePhase::Tail {
                 self.rx[usize::from(!self.word_select)] = self
                     .rx_shift
                     .checked_shl(u32::from(16 - self.bits))
@@ -170,6 +175,7 @@ impl Serial {
             }
             self.bits = 0;
             self.rx_shift = 0;
+            self.phase = ReceivePhase::Word;
         }
         irq
     }
@@ -178,9 +184,11 @@ impl Serial {
         if word_select == self.word_select {
             return (false, None);
         }
-        self.tail = Some(self.active_word);
+        self.phase = match self.phase {
+            ReceivePhase::Waiting | ReceivePhase::Lead => ReceivePhase::Lead,
+            ReceivePhase::Word | ReceivePhase::Tail => ReceivePhase::Tail,
+        };
         self.word_select = word_select;
-        self.active_word = true;
         self.tx_word = self.tx[usize::from(word_select)];
         let irq = self.mode & if word_select { RISING } else { FALLING } != 0;
         let frame = word_select
@@ -215,7 +223,7 @@ impl Serial {
             return (false, None);
         }
         self.next = Some(at.saturating_add(self.half_period(system)));
-        if !self.active_word {
+        if self.phase == ReceivePhase::Waiting {
             self.boundary(true)
         } else if self.clock {
             self.clock = false;
@@ -234,8 +242,8 @@ impl Serial {
     pub fn valid_at(self, cut: u64, system: u64) -> bool {
         self.mode <= 63
             && self.bits <= 16
-            && (self.active_word
-                || self.bits == 0 && !self.word_select && !self.clock && self.tail.is_none())
+            && (self.phase != ReceivePhase::Waiting
+                || self.bits == 0 && !self.word_select && !self.clock)
             && self.next.is_some() == self.internal()
             && self.next.is_none_or(|next| {
                 next >= cut && next - cut <= self.half_period(system).saturating_mul(64)

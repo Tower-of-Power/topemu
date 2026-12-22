@@ -30,7 +30,7 @@ fn timer_countdown_restart_and_tied_enable_clear() {
     let mut chip = Jerry::default();
     assert_eq!(chip.deadline(), None);
     assert_eq!(read(&chip, 0, 0x36), u16::MAX);
-    chip.write(0, 0, 1, 0xff, 0, SYSTEM);
+    chip.write(0, 1, 0xff, 0, SYSTEM);
     assert_eq!(chip.deadline(), None);
     write(&mut chip, 0, 0, 1);
     write(&mut chip, 0, 2, 2);

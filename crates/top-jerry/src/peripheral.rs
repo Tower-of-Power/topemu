@@ -230,7 +230,7 @@ impl Jerry {
             && self.clocks[0] <= 0x3ff
             && self.clocks[1] <= 0x3ff
             && self.clocks[2] & !0x803f == 0
-            && self.pwm.iter().all(|value| value & 3 == 0)
+            && self.pwm.iter().all(|value| value.trailing_zeros() >= 2)
             && self.serial.valid_at(cut, system)
             && self.timers.iter().all(|timer| {
                 timer.next.map_or(
@@ -254,14 +254,13 @@ impl Jerry {
     pub fn read(&self, offset: u16, at: u64, system: u64) -> Option<u16> {
         Some(match offset & !1 {
             0x0020 => u16::from(self.pending),
-            0x0030 => 0,
+            0x0030 | 0xa148 | 0xa14c | 0xa150 => 0,
             0x0032 => self.uart.status(),
             0x0034 => self.uart.baud,
             reg @ 0x0036..=0x003c => {
                 let index = usize::from((reg - 0x0036) / 2);
                 self.timers[index / 2].read(at, system)[index % 2]
             }
-            0xa148 | 0xa14c | 0xa150 => 0,
             0xa14a => self.serial.read_rx(0),
             0xa14e => self.serial.read_rx(1),
             0xa152 => self.serial.status(),
