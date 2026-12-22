@@ -8,6 +8,7 @@ mod neogeo;
 mod nes;
 mod ngcd;
 mod options;
+mod pcfx;
 mod state;
 mod video;
 mod xband;
@@ -90,6 +91,7 @@ enum Session {
     Ngcd(Box<top_session::NgcdSession>),
     NeoGeo(Box<top_session::NeoGeoSession>),
     Nes(Box<nes::LoadedNes>),
+    Pcfx(Box<pcfx::LoadedPcfx>),
 }
 
 impl Session {
@@ -97,7 +99,7 @@ impl Session {
         match self {
             Self::Md(s) => Some(s.settings()),
             Self::Mars(s) => Some(s.settings()),
-            Self::Sms(_) | Self::Ngcd(_) | Self::NeoGeo(_) | Self::Nes(_) => None,
+            Self::Sms(_) | Self::Ngcd(_) | Self::NeoGeo(_) | Self::Nes(_) | Self::Pcfx(_) => None,
         }
     }
 
@@ -106,7 +108,7 @@ impl Session {
             Session::Md(session) => Some(session.gun_geometry()),
             Session::Mars(session) => Some(session.gun_geometry()),
             Session::Sms(session) => session.gun_geometry(),
-            Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_) => {
+            Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_) | Session::Pcfx(_) => {
                 return top_gfx::dither::Dither::default();
             }
         };
@@ -124,9 +126,12 @@ impl Session {
             Self::Ngcd(_) => ExecutionPhase::Replay,
             // Neo Geo uses Retained only when its durable neogeo_persist store is open.
             Self::NeoGeo(session) if session.saves().is_none() => ExecutionPhase::Replay,
-            Self::Md(_) | Self::Mars(_) | Self::Sms(_) | Self::NeoGeo(_) | Self::Nes(_) => {
-                ExecutionPhase::Retained
-            }
+            Self::Md(_)
+            | Self::Mars(_)
+            | Self::Sms(_)
+            | Self::NeoGeo(_)
+            | Self::Nes(_)
+            | Self::Pcfx(_) => ExecutionPhase::Retained,
         }
     }
 
@@ -138,6 +143,7 @@ impl Session {
             Self::Ngcd(session) => session.as_ref(),
             Self::NeoGeo(session) => session.as_ref(),
             Self::Nes(loaded) => &loaded.session,
+            Self::Pcfx(loaded) => &loaded.session,
         }
     }
 
@@ -149,6 +155,7 @@ impl Session {
             Self::Ngcd(session) => session.as_mut(),
             Self::NeoGeo(session) => session.as_mut(),
             Self::Nes(loaded) => &mut loaded.session,
+            Self::Pcfx(loaded) => &mut loaded.session,
         }
     }
 }
@@ -227,7 +234,7 @@ impl Core {
             .environment
             .call(abi::RETRO_ENVIRONMENT_GET_CAN_DUPE, &mut can_dupe)
             && can_dupe;
-        if !nes::FILTERED {
+        if !nes::FILTERED && !pcfx::FILTERED {
             input::register_keyboard(self.environment);
         }
         self.initialized = true;
@@ -381,11 +388,12 @@ impl Core {
             Session::Ngcd(session) => session.host_state_size(),
             Session::NeoGeo(session) => session.host_state_size(),
             Session::Nes(loaded) => loaded.session.host_state_size(),
+            Session::Pcfx(loaded) => loaded.session.host_state_size(),
         };
         let Ok(state_size) = state_size else {
             return false;
         };
-        if !nes::FILTERED {
+        if !nes::FILTERED && !pcfx::FILTERED {
             options::pbc_visibility(self.environment, hide_md_options);
             xband::option_visibility(
                 self.environment,
@@ -694,11 +702,14 @@ impl Core {
     fn unload(&mut self) {
         input::clear_keyboard();
         if let Some(mut loaded) = self.loaded.take() {
+            if let Session::Pcfx(pcfx) = &mut loaded.session {
+                pcfx.pump_saves(self.environment);
+            }
             if nes::FILTERED {
                 if let Session::Nes(nes) = &mut loaded.session {
                     nes.pump_saves(self.environment);
                 }
-            } else {
+            } else if !pcfx::FILTERED {
                 options::pbc_visibility(self.environment, true);
                 xband::option_visibility(self.environment, false);
             }
@@ -722,6 +733,14 @@ impl Core {
     }
 
     fn device(&mut self, port: u32, device: u32) {
+        if pcfx::FILTERED {
+            if let Some(selection) = self.devices.get_mut(port as usize)
+                && pcfx::supports_device(device)
+            {
+                *selection = device;
+            }
+            return;
+        }
         if nes::FILTERED {
             if let Some(selection) = self.devices.get_mut(port as usize)
                 && matches!(device, abi::RETRO_DEVICE_NONE | abi::RETRO_DEVICE_JOYPAD)
@@ -780,6 +799,7 @@ impl Core {
             Some(Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_)) => {
                 matches!(device, abi::RETRO_DEVICE_NONE | abi::RETRO_DEVICE_JOYPAD)
             }
+            Some(Session::Pcfx(_)) => pcfx::supports_device(device),
             None => {
                 md_supported()
                     || matches!(
@@ -823,7 +843,7 @@ impl Core {
         } else if let Session::Nes(nes) = &mut loaded.session {
             nes::update(self.environment, &mut nes.session);
             Interlace::Single
-        } else if matches!(loaded.session, Session::Ngcd(_)) {
+        } else if matches!(loaded.session, Session::Ngcd(_) | Session::Pcfx(_)) {
             Interlace::Single
         } else {
             options::update(self.environment, &mut loaded.session);
@@ -857,6 +877,7 @@ impl Core {
         // timing before the run, independently of any changes to geometry.
         let mut av = video::av(loaded.session.as_core().av_info());
         let dither_settings = loaded.session.dither_settings(self.environment);
+        let pcfx_loaded = matches!(loaded.session, Session::Pcfx(_));
         let crop_304 = loaded.neogeo_crop_304 && matches!(loaded.session, Session::NeoGeo(_));
         let _ = loaded.session.as_core_mut().run_frame(control, &mut out);
         if let VideoOut::Software(frame) = out.video {
@@ -870,6 +891,9 @@ impl Core {
                 .prepare(&mut loaded.dither, frame, mode, dither_settings);
             av.geometry.base_width = frame.width;
             av.geometry.base_height = frame.height;
+            if pcfx_loaded {
+                av.timing.fps = pcfx::steady_fps(frame.height, av.timing.fps, loaded.av.timing.fps);
+            }
             if av.timing.fps.to_bits() != loaded.av.timing.fps.to_bits() {
                 self.environment
                     .call(abi::RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &mut av);
@@ -917,6 +941,10 @@ impl Core {
         }
         if let Session::Nes(nes) = &mut loaded.session {
             nes.pump_saves(self.environment);
+        }
+        if let Session::Pcfx(pcfx) = &mut loaded.session {
+            pcfx.pump_saves(self.environment);
+            pcfx.report_private_save(self.environment);
         }
         loaded.mirrors.export(&mut loaded.session);
         self.report_guest_diagnostics();
@@ -1024,6 +1052,9 @@ impl Core {
         {
             message::notify(self.environment, &notice.text);
         }
+        if let Session::Pcfx(pcfx) = &mut loaded.session {
+            pcfx.report_private_save(self.environment);
+        }
         true
     }
 }
@@ -1033,7 +1064,8 @@ fn supports_achievements(session: &Session) -> bool {
     // MD = 1, PBC = 11, 32X = 10, SMS = 11, GG = 15, SG-1000 = 33, NGCD = 56, Neo Geo = 27.
     // NES/FDS is not yet enrolled in libretro achievements.
     match session {
-        Session::Nes(_) => false,
+        // No verified PC-FX memory map exists.
+        Session::Nes(_) | Session::Pcfx(_) => false,
         Session::Md(_)
         | Session::Mars(_)
         | Session::Sms(_)
@@ -1202,6 +1234,10 @@ exports! {
                 nes::register(state.environment);
                 return;
             }
+            if pcfx::FILTERED {
+                pcfx::register(state.environment);
+                return;
+            }
             let mut settings = MdSettings::portable();
             settings.add_xband_hack();
             options::register(state.environment, &mut settings);
@@ -1249,15 +1285,25 @@ exports! {
     fn retro_get_system_info(info: *mut abi::SystemInfo): GetSystemInfo {
         if !info.is_null() {
             // SAFETY: the frontend provides writable storage for this output.
+            let library_name = if nes::FILTERED {
+                nes::NAME
+            } else if pcfx::FILTERED {
+                pcfx::NAME
+            } else {
+                c"TopEmu"
+            };
+            let valid_extensions = if nes::FILTERED {
+                nes::EXTENSIONS
+            } else if pcfx::FILTERED {
+                pcfx::EXTENSIONS
+            } else {
+                c"md|gen|bin|smd|32x|sms|gg|sg|sg1000|sc|sc3000|cue|chd|iso"
+            };
             unsafe { info.write(abi::SystemInfo {
-                library_name: if nes::FILTERED { nes::NAME } else { c"TopEmu" }.as_ptr(),
+                library_name: library_name.as_ptr(),
                 library_version: concat!(env!("TOP_APP_VERSION"), "\0").as_ptr().cast(),
-                valid_extensions: if nes::FILTERED {
-                    nes::EXTENSIONS
-                } else {
-                    c"md|gen|bin|smd|32x|sms|gg|sg|sg1000|sc|sc3000|cue|chd|iso"
-                }.as_ptr(),
-                need_fullpath: false,
+                valid_extensions: valid_extensions.as_ptr(),
+                need_fullpath: pcfx::FILTERED,
                 block_extract: false,
             }); }
         }
@@ -1303,7 +1349,7 @@ exports! {
         core(|state| unsafe { state.load_content(game.as_ref()) })
     }
     fn retro_load_game_special(kind: u32, games: *const abi::GameInfo, count: usize) -> bool: LoadGameSpecial {
-        if nes::FILTERED || !matches!(kind, xband::ID | ngcd::ID) || count != 2 || games.is_null() {
+        if nes::FILTERED || pcfx::FILTERED || !matches!(kind, xband::ID | ngcd::ID) || count != 2 || games.is_null() {
             return false;
         }
         // SAFETY: libretro lends count entries and their payloads for this call.
@@ -1333,7 +1379,7 @@ exports! {
                     nes.session.system().nes_config().profile,
                     top_core::nes::NesConsoleProfile::PalNes | top_core::nes::NesConsoleProfile::Dendy
                 ),
-                Session::Ngcd(_) | Session::NeoGeo(_) => false,
+                Session::Ngcd(_) | Session::NeoGeo(_) | Session::Pcfx(_) => false,
             };
             if pal {
                 abi::RETRO_REGION_PAL

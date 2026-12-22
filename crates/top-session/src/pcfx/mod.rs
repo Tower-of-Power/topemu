@@ -248,7 +248,7 @@ impl PcfxSession {
             symbols: None,
             capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
             states: Box::new(state::Tools::new(&system)),
-            options: vec![fxbmp_option()],
+            options: vec![pcfx_fxbmp_option()],
             system,
             instance,
             discs,
@@ -653,7 +653,9 @@ const fn accepted_profile(_: PcfxProfile) -> bool {
     false
 }
 
-fn fxbmp_option() -> OptionDef {
+/// The FX-BMP card option, for hosts that publish options before a load.
+#[must_use]
+pub fn pcfx_fxbmp_option() -> OptionDef {
     OptionDef {
         key: PCFX_FXBMP_KEY.into(),
         label: "FX-BMP memory card".into(),
