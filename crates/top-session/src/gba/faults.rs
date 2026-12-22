@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Bounded host diagnostics from the accepted GBA bus prefix.
+//!
+//! The initialization bitmap records CPU and DMA writes and reports guest
+//! CPU data reads. It covers cold cartridge boots while write history is
+//! complete. Debugger slices contribute committed CPU/DMA activity, and
+//! debugger memory edits, freezes and state loads invalidate the bitmap.
 
 use alloc::{vec, vec::Vec};
 use top_host_api::guest::{

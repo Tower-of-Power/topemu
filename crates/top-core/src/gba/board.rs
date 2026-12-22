@@ -909,8 +909,13 @@ fn pak_wait(waitcnt: u16, window: PakWindow, sequential: bool) -> u8 {
 }
 
 impl Transfer {
+    fn dma_residue_channel(self) -> Option<u8> {
+        self.dma_channel
+            .filter(|_| self.req.addr < 0x0200_0000 && !self.req.kind.is_write())
+    }
+
     fn region(self) -> Region {
-        if self.dma_channel.is_some() && self.req.addr < 0x0200_0000 && !self.req.kind.is_write() {
+        if self.dma_residue_channel().is_some() {
             Region::Open
         } else {
             Region::at(self.req.addr, self.wram)
@@ -2057,10 +2062,8 @@ impl Machine {
             .kind
             .is_write()
             .then(|| tx.req.data >> (16 * tx.index));
-        if let Some(channel) = tx.dma_channel {
-            if tx.req.addr < 0x0200_0000 && write.is_none() {
-                return self.dma.channels[usize::from(channel)].data & mask(size);
-            }
+        if let Some(channel) = tx.dma_residue_channel() {
+            return self.dma.channels[usize::from(channel)].data & mask(size);
         }
         match tx.region() {
             Region::Bios if write.is_none() => {

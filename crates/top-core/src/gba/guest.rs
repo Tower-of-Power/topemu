@@ -7,6 +7,11 @@
 //! active Game Pak latch and DMA burst. No diagnostic changes a bus result,
 //! grant, scheduler cut or state chunk.
 //!
+//! Prefetch evidence is limited to immutable ARM Game Pak loops polling
+//! a directly clocked timer. EEPROM diagnostics inspect DMA3 command
+//! bursts. SRAM's byte lanes and open-bus accesses have separate rules
+//! from the alignment of memory-mapped word transfers.
+//!
 //! References: board.rs, memory map and video contention quirks 1–2 and
 //! Game Pak routing note. cart/eeprom.rs, command framing and geometry.
 //! top-arm/src/gba/memory.rs, address alignment and load rotation.
@@ -77,7 +82,11 @@ impl Machine {
                 offset,
                 diagnostic: fact(
                     Kind::GbaUninitialisedRam,
-                    if write { tx.req.data } else { read },
+                    if write {
+                        tx.req.data >> (16 * tx.index)
+                    } else {
+                        read
+                    },
                     tx.beat_size() as u8,
                 ),
             });
@@ -89,7 +98,7 @@ impl Machine {
             && size == Size::Long
             && address & 3 != 0
             && matches!(tx.req.kind, CycleKind::Read | CycleKind::Write)
-            && matches!(region, Region::Ewram | Region::Iwram | Region::Rom(_))
+            && !matches!(region, Region::Backup | Region::Open)
         {
             report(out, Kind::GbaMisalignedWord);
         }
@@ -128,11 +137,13 @@ impl Machine {
                     _ => return None,
                 }
             }
-            Region::Bios if !write && tx.dma_channel.is_some() => Kind::GbaDmaBiosRead,
-            Region::Bios
-                if tx.req.kind == CycleKind::Read
-                    && Region::at(tx.context.pc, tx.wram) != Region::Bios =>
+            Region::Open
+                if tx.dma_residue_channel().is_some()
+                    && tx.req.addr < super::firmware::BIOS_LEN as u32 =>
             {
+                Kind::GbaDmaBiosRead
+            }
+            Region::Bios if !write && Region::at(tx.context.pc, tx.wram) != Region::Bios => {
                 Kind::GbaProtectedBiosRead
             }
             Region::Backup

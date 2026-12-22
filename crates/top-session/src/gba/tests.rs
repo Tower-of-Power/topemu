@@ -758,20 +758,21 @@ mod guest_diagnostics {
             .iter()
             .find(|notice| notice.kind == Kind::GbaProtectedBiosRead)
             .unwrap();
-        let GuestDetail::Gba {
-            value: latch,
-            pc: Some(_),
-            ..
-        } = protected.detail
-        else {
-            panic!("BIOS read lacks CPU evidence");
-        };
-        assert_eq!(value(&session, 0x0200_0010, Size::Long), latch);
+        assert!(matches!(
+            protected.detail,
+            GuestDetail::Gba {
+                value: 0,
+                pc: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(value(&session, 0x0200_0010, Size::Long), 0);
         assert_eq!(value(&session, 0x0200_0024, Size::Long), 0x1122_3344);
         assert!(
             notices
                 .iter()
                 .any(|notice| notice.kind == Kind::GbaDmaBiosRead
+                    && notice.address == 0
                     && matches!(
                         notice.detail,
                         GuestDetail::Gba {
