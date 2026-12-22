@@ -2121,6 +2121,28 @@ impl LibretroMemoryRegions {
         self.raw.total_size
     }
 
+    pub(crate) fn block_count(&self) -> usize {
+        usize::try_from(self.raw.count)
+            .unwrap_or(0)
+            .min(self.raw.data.len())
+            .min(self.raw.size.len())
+    }
+
+    pub(crate) fn block(&self, index: usize) -> Option<(usize, Option<&[u8]>)> {
+        if index >= self.block_count() {
+            return None;
+        }
+        let size = self.raw.size[index];
+        let ptr = self.raw.data[index];
+        if ptr.is_null() || size == 0 {
+            return Some((size, None));
+        }
+        // SAFETY: `rc_libretro_memory_init` stores pointers borrowed from the
+        // caller's backing slices, which the outer `LibretroMemoryRegions<'a>`
+        // keeps alive for at least `&self`.
+        Some((size, Some(unsafe { slice::from_raw_parts(ptr, size) })))
+    }
+
     pub(crate) fn find(&self, address: u32) -> Option<&[u8]> {
         let mut avail: u32 = 0;
         let ptr =

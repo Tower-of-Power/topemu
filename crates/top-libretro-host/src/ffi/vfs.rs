@@ -342,7 +342,12 @@ unsafe extern "C" fn readdir(dir: *mut abi::VfsDirHandle) -> bool {
                     #[cfg(windows)]
                     let bytes = name.to_str()?.as_bytes();
                     let name = CString::new(bytes).ok()?;
-                    let is_dir = entry.file_type().ok()?.is_dir();
+                    let file_type = entry.file_type().ok()?;
+                    let is_dir = if file_type.is_symlink() {
+                        fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_dir())
+                    } else {
+                        file_type.is_dir()
+                    };
                     Some((name, is_dir))
                 });
             dir.entry.is_some()
