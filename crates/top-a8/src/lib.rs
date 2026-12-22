@@ -21,3 +21,6 @@ pub mod recorder;
 pub mod sio_port;
 pub mod timing;
 pub mod xegs;
+
+/// The family machine tag for chunked state files (ADR-0039 §6).
+pub const MACHINE_TAG: [u8; 4] = *b"A8PC";

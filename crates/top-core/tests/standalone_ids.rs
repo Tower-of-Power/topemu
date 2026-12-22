@@ -1758,6 +1758,11 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
+fn atari_8_bit_machine_tag() {
+    assert_eq!(top_core::A8_MACHINE_TAG, *b"A8PC");
+}
+
+#[test]
 fn atari_5200_file_layout() {
     use top_core::a5200::{Config, FirmwareRole};
     use top_core::cartridge::a5200::Scheme;
