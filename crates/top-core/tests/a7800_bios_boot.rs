@@ -69,7 +69,9 @@ fn advance_frames(
 ) -> bool {
     let deadline = seconds * system.a7800_timebase().ticks_per_second();
     while system.cut().edge < deadline {
-        let next = system.a7800_next_frame_cut().unwrap();
+        let Some(next) = system.a7800_next_frame_cut() else {
+            return false;
+        };
         let target = Time::a7800(next.edge.min(deadline));
         system
             .a7800_run_observed(target, None, &mut |event| {
@@ -87,6 +89,7 @@ fn advance_frames(
 }
 
 fn mailbox_reached(system: &System<A7800>) -> bool {
+    // testroms/a7800/mailbox.s locks into 7800 mode and writes its entry marker.
     system.a7800_inptctrl() == 0x07
         && (0x1800..)
             .zip(*b"TOPS\x01")
@@ -178,14 +181,19 @@ fn ntsc_retail_reset_fetch_with_cartridge_mapped() {
     let resolved = media::resolve(&cart, BoardChoice::Auto)
         .expect("supply a recognized NTSC retail cartridge or an A78 image with its board header");
     assert_eq!(
-        resolved.board.region,
+        resolved.board().region,
         Region::Ntsc,
         "retail witness requires NTSC"
+    );
+    assert_eq!(
+        resolved.conflicts,
+        media::Conflicts::default(),
+        "retail board header and catalogue must agree"
     );
     let payload = resolved.image.payload;
     let mut system = boot(
         Config {
-            cartridge: resolved.board,
+            cartridge: *resolved.board(),
             ..Config::default()
         },
         payload,
@@ -215,6 +223,7 @@ fn ntsc_retail_reset_fetch_with_cartridge_mapped() {
         },
         |system| {
             let reset_fetched = fetched.replace(false);
+            // Both the unlocked BIOS hand-off and the game's own lock qualify.
             reset_fetched && system.a7800_inptctrl() & 0x0e == 0x06
         },
     );
@@ -267,6 +276,7 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
         "{}",
         status(&system)
     );
+    // The fallback write's high nibble is ignored (board quirks 8 and 20).
     assert_eq!(system.a7800_inptctrl(), 0x0d);
     assert_eq!(system.a7800_next_frame_cut(), None);
     let frame = system.a7800_boundary().unwrap();
@@ -289,6 +299,7 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
 
 #[test]
 fn pal_accepts_the_unsigned_mailbox_cartridge() {
+    // PAL classifies by footer alone, so the bad-signature fixture can boot.
     let (Some(bios), Some(cart)) = (media_file(PAL_BIOS), media_file(INVALID)) else {
         return;
     };
