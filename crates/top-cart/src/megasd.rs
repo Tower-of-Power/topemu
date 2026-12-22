@@ -17,7 +17,7 @@
 //! # Overview
 //!
 //! The vendor manual \[1] is the primary contract. Where it is silent, this
-//! device follows Genesis Plus GX \[7], compared with PicoDrive \[8]:
+//! device follows Genesis Plus GX \[7], compared with `PicoDrive` \[8]:
 //! `consensus` where the two agree, `single-source (GPGX)` where they
 //! differ or only \[7] models the point. Neither is a hardware
 //! measurement; U-0531 and U-0532 list what a cartridge must confirm. Hack
