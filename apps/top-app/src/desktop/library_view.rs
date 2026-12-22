@@ -248,7 +248,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Lynx), false) => System::Lynx,
         (Some(Family::PcEngine), false) => System::PcEngine,
         (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (None | Some(Family::GameBoyAdvance | Family::Atari7800), false) => System::Unidentified,
+        (Some(Family::GameBoyAdvance), false) => System::Gba,
+        (None | Some(Family::Atari7800), false) => System::Unidentified,
     }
 }
 
@@ -567,6 +568,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         })
                         .map(|key| (key, source))
                         .map_err(io::Error::other)
+                    }
+                    Some(ListedDisc::PcFx) if crate::launch::pcfx::is_huexe(&source.path) => {
+                        crate::launch::pcfx::huexe_key(&source.path).map(|key| (key, source))
                     }
                     Some(ListedDisc::PcFx) => {
                         // A playlist is keyed by the disc it boots.

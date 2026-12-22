@@ -201,6 +201,14 @@ impl Mirrors {
     #[allow(clippy::too_many_lines)] // Mirrors each session family's RAM layout into owned buffers.
     pub fn new(session: &mut Session) -> Self {
         match session {
+            // No verified PC-FX map; the core writes its own backup files.
+            Session::Pcfx(_) => Self {
+                work: Mirror::new(&[]),
+                sdram: None,
+                save: Mirror::new(&[]),
+                backup: None,
+                xband_game_save: None,
+            },
             Session::Nes(nes) => Self {
                 work: Mirror::new(nes.session.view(0).unwrap_or_default()),
                 sdram: None,
@@ -341,7 +349,8 @@ impl Mirrors {
             | Session::Mars(_)
             | Session::Ngcd(_)
             | Session::NeoGeo(_)
-            | Session::Nes(_) => None,
+            | Session::Nes(_)
+            | Session::Pcfx(_) => None,
         };
         let work_len = self.work.len - cart_ram.map_or(0, |(_, _, bytes)| bytes.len());
         let work_desc = |offset, start, select, disconnect, len, flags| abi::MemoryDescriptor {
@@ -388,6 +397,7 @@ impl Mirrors {
                 Session::Md(_) | Session::Sms(_) => {
                     work_desc(0, 0xc000, 0xc000, 0x4000 - work_len, work_len, 0)
                 }
+                Session::Pcfx(_) => unreachable!("PC-FX publishes no work RAM"),
                 Session::Mars(_) => {
                     unreachable!("32X 68K RAM is not yet exposed by top-session")
                 }
@@ -428,7 +438,8 @@ impl Mirrors {
             | Session::Mars(_)
             | Session::Ngcd(_)
             | Session::NeoGeo(_)
-            | Session::Nes(_) => 0,
+            | Session::Nes(_)
+            | Session::Pcfx(_) => 0,
         };
         let batteries = [
             (c"SRAM", Some(&self.save), save_start, 0),
@@ -479,7 +490,7 @@ impl Mirrors {
         // A refusal leaves the machine as it was; export shows the host
         // the machine's bytes again.
         match session {
-            Session::Nes(_) => {}
+            Session::Nes(_) | Session::Pcfx(_) => {}
             Session::Ngcd(session) => session.import_libretro_card(self.ngcd_card()),
             Session::NeoGeo(session) => {
                 if session.has_card_slot()
@@ -540,6 +551,7 @@ impl Mirrors {
 
     pub fn export(&mut self, session: &mut Session) {
         match session {
+            Session::Pcfx(_) => {}
             Session::Nes(nes) => self.work.set(nes.session.view(0).unwrap_or_default()),
             Session::NeoGeo(session) => {
                 if self.work.len != 0 {

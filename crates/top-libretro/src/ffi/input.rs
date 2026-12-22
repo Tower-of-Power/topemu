@@ -436,6 +436,50 @@ const fn neogeo_mvs_descriptors() -> [abi::InputDescriptor; 25] {
 }
 static NEOGEO_MVS_INPUTS: Descriptors<25> = Descriptors(neogeo_mvs_descriptors());
 
+const PCFX_BUTTONS: [(u32, &CStr); 14] = [
+    (abi::RETRO_DEVICE_ID_JOYPAD_A, c"I"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_B, c"II"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_Y, c"III"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_X, c"IV"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_L, c"V"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_R, c"VI"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_SELECT, c"Select"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_START, c"Run"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_UP, c"Up"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_DOWN, c"Down"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_LEFT, c"Left"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_RIGHT, c"Right"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_L2, c"Mode 1 (hold for B)"),
+    (abi::RETRO_DEVICE_ID_JOYPAD_R2, c"Mode 2 (hold for B)"),
+];
+const PCFX_DESCRIPTORS: usize = PORTS.len() * (PCFX_BUTTONS.len() + 4) + 1;
+
+const fn pcfx_descriptors() -> [abi::InputDescriptor; PCFX_DESCRIPTORS] {
+    let mut table = [END; PCFX_DESCRIPTORS];
+    let mut row = 0;
+    while row < PORTS.len() * PCFX_BUTTONS.len() {
+        let (id, label) = PCFX_BUTTONS[row % PCFX_BUTTONS.len()];
+        table[row] = pad_descriptor(PORTS[row / PCFX_BUTTONS.len()], id, label);
+        row += 1;
+    }
+    let mut mouse = 0;
+    // X, Y, left and right: the first four mouse inputs.
+    while mouse < PORTS.len() * 4 {
+        let (id, description) = MOUSE_INPUTS[mouse % 4];
+        table[row] = abi::InputDescriptor {
+            port: PORTS[mouse / 4],
+            device: abi::RETRO_DEVICE_MOUSE,
+            index: 0,
+            id,
+            description: description.as_ptr(),
+        };
+        row += 1;
+        mouse += 1;
+    }
+    table
+}
+static PCFX_INPUTS: Descriptors<PCFX_DESCRIPTORS> = Descriptors(pcfx_descriptors());
+
 #[allow(clippy::too_many_lines)] // Register port descriptors for each supported session.
 pub fn register_loaded(environment: Environment, session: &mut Session) {
     let first = match session {
@@ -513,6 +557,29 @@ pub fn register_loaded(environment: Environment, session: &mut Session) {
             } else {
                 &NGCD_INPUTS.0[0]
             }
+        }
+        Session::Pcfx(_) => {
+            let devices = [
+                abi::ControllerDescription {
+                    desc: c"Unplugged".as_ptr(),
+                    id: abi::RETRO_DEVICE_NONE,
+                },
+                abi::ControllerDescription {
+                    desc: c"PC-FX Pad".as_ptr(),
+                    id: abi::RETRO_DEVICE_JOYPAD,
+                },
+                abi::ControllerDescription {
+                    desc: c"PC-FX Mouse".as_ptr(),
+                    id: abi::RETRO_DEVICE_MOUSE,
+                },
+            ];
+            let pad = abi::ControllerInfo {
+                types: devices.as_ptr(),
+                num_types: 3,
+            };
+            let mut ports = [pad, pad, abi::ControllerInfo::default()];
+            environment.call(abi::RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, &mut ports[0]);
+            &PCFX_INPUTS.0[0]
         }
         Session::Mars(session) => {
             register_devices(environment, session.settings().port_devices());
@@ -604,6 +671,13 @@ pub fn reconcile(session: &mut Session, devices: [u32; PORTS.len()]) {
         match session {
             Session::Md(session) if session.is_pbc() => {}
             Session::Ngcd(_) | Session::NeoGeo(_) | Session::Nes(_) => {}
+            // Each PC-FX attachment is a timed input, so submit changes only.
+            Session::Pcfx(loaded) => {
+                let ports = loaded.session.ports();
+                if ports.device(port) != Some(device) {
+                    let _ = ports.set_device(port, device);
+                }
+            }
             Session::Md(_) | Session::Mars(_) => {
                 let _ = session.as_core_mut().ports().set_device(port, device);
             }
@@ -666,7 +740,8 @@ pub fn sample(
                         Session::Sms(_)
                         | Session::Ngcd(_)
                         | Session::NeoGeo(_)
-                        | Session::Nes(_) => unreachable!(),
+                        | Session::Nes(_)
+                        | Session::Pcfx(_) => unreachable!(),
                     };
                     for index in 0..if device == 772 { 2 } else { 1 } {
                         let aim = read_gun(
@@ -727,6 +802,19 @@ pub fn sample(
                             buttons: read(input, port, bitmask, &BUTTONS),
                         },
                     });
+                }
+            }
+            Session::Pcfx(loaded) => {
+                let kind = match device {
+                    abi::RETRO_DEVICE_JOYPAD => Some(HostEventKind::Pad {
+                        port,
+                        buttons: read(input, port, bitmask, &PCFX_BUTTONS),
+                    }),
+                    abi::RETRO_DEVICE_MOUSE => Some(read_mouse(input, port)),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    let _ = loaded.session.push_event(HostEvent { at: None, kind });
                 }
             }
             Session::Ngcd(session) => {

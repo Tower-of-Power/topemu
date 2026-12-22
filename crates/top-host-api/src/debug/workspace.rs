@@ -11,6 +11,8 @@ pub enum WorkspaceCommand {
     ClearBus,
     Raster(bool),
     ClearRaster,
+    PceRaster(bool),
+    ClearPceRaster,
     NeoBus(bool),
     JagLoad(bool),
     StopJagCapture,
@@ -131,6 +133,9 @@ pub enum WorkspaceCommand {
         index: u8,
         bgr555: u16,
     },
+    ClearA7800GuestFaults,
+    A7800AudioPanel(bool),
+    A7800AudioMix(super::A7800AudioMix),
 }
 
 impl WorkspaceCommand {
@@ -162,6 +167,7 @@ impl WorkspaceCommand {
     )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
+            Self::ClearA7800GuestFaults => probe.clear_a7800_guest_faults(),
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
             Self::ClearDma => probe.clear_dma_fifo_history(),
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),
@@ -193,6 +199,8 @@ impl WorkspaceCommand {
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
+            Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
+            Self::ClearPceRaster => probe.clear_pce_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
             Self::StopJagCapture => {
@@ -272,6 +280,8 @@ impl WorkspaceCommand {
             Self::SnesVoiceMix(mix) => probe.set_snes_voice_mix(mix),
             Self::SnesPpuLayerMask(mask) => probe.set_snes_ppu_layer_mask(mask),
             Self::SnesPpuEditCgram { index, bgr555 } => probe.snes_ppu_edit_cgram(index, bgr555),
+            Self::A7800AudioPanel(enabled) => probe.set_a7800_audio_panel(enabled),
+            Self::A7800AudioMix(mix) => probe.set_a7800_audio_mix(mix),
         }
     }
 }

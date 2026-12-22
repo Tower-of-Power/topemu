@@ -41,6 +41,7 @@ pub(crate) enum ProblemKind {
     X32CdFirmware(X32CdFirmwareProblem),
     GbFirmware(top_runtime::launch::gb::GbFirmwareError),
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
+    GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
     /// The Atari 5200 BIOS is missing or is not a known image.
     A5200Firmware(A5200FirmwareProblem),
@@ -236,6 +237,7 @@ impl ProblemKind {
             },
             Self::GbFirmware(error) => gb_firmware_text(locale, error),
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
+            Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
             Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
             Self::A5200Cartridge(error) => a5200_cartridge_text(locale, *error),
@@ -338,6 +340,31 @@ fn gb_firmware_text(
         GbFirmwareErrorKind::Unreadable { message, .. } => t!(
             locale => "error-gb-firmware-unreadable",
             role = role.as_str(),
+            detail = message.as_str()
+        ),
+    }
+}
+
+fn gba_firmware_text(
+    locale: &LocaleSnapshot,
+    error: &top_runtime::launch::gba::GbaBiosError,
+) -> String {
+    use top_runtime::launch::gba::GbaBiosError;
+    let slot = slot_name(locale, top_runtime::firmware::Slot::GbaBios);
+    match error {
+        GbaBiosError::Missing => t!(locale => "error-gba-bios-missing", slot = slot.as_str()),
+        GbaBiosError::WrongLength { found, .. } => t!(
+            locale => "error-gba-bios-wrong-length",
+            slot = slot.as_str(),
+            expected = top_runtime::firmware::Slot::GbaBios.size().to_string(),
+            found = found.to_string()
+        ),
+        GbaBiosError::UnknownDigest { .. } => {
+            t!(locale => "error-gba-bios-unknown", slot = slot.as_str())
+        }
+        GbaBiosError::Unreadable { message, .. } => t!(
+            locale => "error-gba-bios-unreadable",
+            slot = slot.as_str(),
             detail = message.as_str()
         ),
     }
@@ -624,6 +651,15 @@ impl Problem {
             firmware: true,
             firmware_system: Some(system),
             ..Self::typed(ProblemKind::GbFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn gba_firmware(error: top_runtime::launch::gba::GbaBiosError) -> Self {
+        let detail = error.to_string();
+        Self {
+            firmware: true,
+            firmware_system: Some(top_ui::game_list::System::Gba),
+            ..Self::typed(ProblemKind::GbaFirmware(error), "", detail)
         }
     }
 

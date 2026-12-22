@@ -5,7 +5,7 @@
 //! the canonical PCM and its digest never see the selection.
 
 use alloc::vec::Vec;
-use top_core::a5200::chips::{Distortion, DividerClock, Mixer, channel, mix_level};
+use top_core::a5200::chips::{Distortion, DividerClock, Mixer, channel, mix_dac};
 use top_host_api::{
     DebugError, PokeyChannelView, PokeyClock, PokeyDistortion, PokeyMix, PokeyPotView, PokeyView,
 };
@@ -59,7 +59,7 @@ impl Monitor {
         let audible = self.mix.audible();
         let heard = core::array::from_fn(|i| if audible[i] { stems[i] } else { 0 });
         mixer.set_speaker(speaker);
-        mixer.clock(at, mix_level(heard), |index, pcm| {
+        mixer.clock(at, mix_dac(heard), |index, pcm| {
             push(&mut self.first, &mut self.frames, index, pcm);
         });
     }

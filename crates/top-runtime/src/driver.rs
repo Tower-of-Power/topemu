@@ -52,6 +52,7 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    GbaRtc,
     PcfxBackup(PcfxSaveStore),
     Pce(top_session::pce::PceSaveStore),
 }
@@ -842,7 +843,9 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)?;
         if enabled {
             self.stepping = None;
-            if let Some(gdb) = &mut self.live_gdb {
+            if self.session.pce_session().is_some() {
+                self.stop_gdb(true);
+            } else if let Some(gdb) = &mut self.live_gdb {
                 gdb.on_rules_detached();
             }
         }
@@ -1104,8 +1107,12 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.session.gdb_target().is_none() {
-            return Err(CommandError::Debug(DebugError::Unsupported));
+        let target = self
+            .session
+            .gdb_target()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))?;
+        if !target.permits_gdb() {
+            return Err(CommandError::Debug(DebugError::Refused));
         }
         let gdb = crate::gdb::LiveGdb::bind(addr, config).map_err(CommandError::Io)?;
         let bound = gdb.local_addr().map_err(CommandError::Io)?;
@@ -2281,6 +2288,9 @@ impl SaveRam {
             Some(AuxiliarySave::SnesRtc) => session
                 .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::GbaRtc) => session
+                .gba_rtc_write(force)
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2334,6 +2344,7 @@ impl SaveRam {
                     session.acknowledge_pcfx_backup(store, id, ack);
                 }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
+                Some(AuxiliarySave::GbaRtc) => session.acknowledge_gba_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }

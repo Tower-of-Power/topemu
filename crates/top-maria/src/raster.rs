@@ -73,17 +73,9 @@ impl Maria {
     }
 
     pub(crate) fn draw_byte(&mut self, ram: &mut LineRam, value: u8) {
-        let palette = self.dma.object.palette << 2;
-        if self.wide_cells {
-            self.write_cell(ram, (palette & 16) | (value & 0b1100) | (value >> 6));
-            self.write_cell(
-                ram,
-                (palette & 16) | ((value & 3) << 2) | ((value >> 4) & 3),
-            );
-        } else {
-            for shift in [6, 4, 2, 0] {
-                self.write_cell(ram, palette | ((value >> shift) & 3));
-            }
+        let (cells, count) = byte_cells(self.dma.object.palette, self.wide_cells, value);
+        for &cell in &cells[..count] {
+            self.write_cell(ram, cell);
         }
     }
 
@@ -98,11 +90,53 @@ impl Maria {
     }
 }
 
-fn palette_index(cell: u8, mode: u8, right: bool) -> u8 {
+/// The cells one graphics byte builds under header palette `palette` and
+/// write mode `wide`, left to right, with how many are used (quirk 5).
+#[must_use]
+pub const fn byte_cells(palette: u8, wide: bool, value: u8) -> ([u8; 4], usize) {
+    let palette = palette << 2;
+    if wide {
+        let left = (palette & 16) | (value & 0b1100) | (value >> 6);
+        let right = (palette & 16) | ((value & 3) << 2) | ((value >> 4) & 3);
+        ([left, right, 0, 0], 2)
+    } else {
+        (
+            [
+                palette | (value >> 6),
+                palette | ((value >> 4) & 3),
+                palette | ((value >> 2) & 3),
+                palette | (value & 3),
+            ],
+            4,
+        )
+    }
+}
+
+/// The colour register index one dot of a stored cell selects under RM
+/// `mode`. An index with both low bits clear means BACKGRND (quirk 5).
+#[must_use]
+pub const fn palette_index(cell: u8, mode: u8, right: bool) -> u8 {
     let pair = if right { cell } else { cell >> 1 };
     match mode {
         2 => (cell & 16) | ((pair & 1) << 1) | ((pair >> 2) & 1),
         3 => (cell & 0b1_1100) | ((pair & 1) << 1),
         _ => cell,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{byte_cells, palette_index};
+
+    #[test]
+    fn cells_and_dots_follow_the_write_and_read_mode_tables() {
+        assert_eq!(byte_cells(5, false, 0b0001_1011), ([20, 21, 22, 23], 4));
+        assert_eq!(
+            byte_cells(5, true, 0b0110_1100),
+            ([0b1_1101, 0b1_0010, 0, 0], 2)
+        );
+        // 320B: C4 0 0 C1 C3 left, C4 0 0 C0 C2 right.
+        assert_eq!(palette_index(0b1_0110, 2, false), 0b1_0010);
+        assert_eq!(palette_index(0b1_0110, 2, true), 0b1_0001);
     }
 }

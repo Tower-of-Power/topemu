@@ -309,7 +309,7 @@ pub mod chips {
     pub use top_audio::a5200::Mixer;
     pub use top_gtia::{Inspection as GtiaInspection, Layer, Signals, size_factor};
     pub use top_pokey::{
-        Distortion, DividerClock, Inspection as PokeyInspection, channel, mix_level,
+        Distortion, DividerClock, Inspection as PokeyInspection, channel, mix_dac,
     };
 }
 

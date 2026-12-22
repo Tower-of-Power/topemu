@@ -614,7 +614,7 @@ use serial::Serial;
 use timer::Timers;
 use top_state::{StateError, Stateful, pod_struct};
 
-pub use audio::{AudioOutput, mix_level};
+pub use audio::{AudioOutput, mix_dac};
 pub use input::{PotInput, PotState};
 pub use inspect::{Channel, Distortion, DividerClock, Inspection, channel};
 
