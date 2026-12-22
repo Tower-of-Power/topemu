@@ -353,7 +353,7 @@ impl A7800BatteryFile {
         if bytes.len() > 32_768 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Atari 7800 battery image exceeds the cartridge limit",
+                "Atari 7800 save image exceeds the 32 KiB limit",
             ));
         }
         Ok(Some(bytes))

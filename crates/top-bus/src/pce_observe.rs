@@ -51,6 +51,14 @@ pub enum VideoOwner {
     SatbDma,
 }
 
+/// Additional retained facts whose collection can be enabled independently.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CaptureDetail {
+    Timing,
+    Instruction,
+    ActivePalette,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceFact {
     Transfer {
@@ -69,6 +77,7 @@ pub enum PceFact {
     Mpr([u8; 8]),
     IrqPins {
         levels: u8,
+        changed: u8,
     },
     IrqSample {
         raw: u8,
@@ -104,6 +113,28 @@ pub enum PceFact {
         buttons: Option<u8>,
     },
     Reset,
+    /// Internal timer request transition. Unlike the external pins, this
+    /// latch can change as a CPU phase clocks or performs an I/O write.
+    IrqTimer(bool),
+    /// A palette data write while the VCE had an active dot at the strobe edge.
+    ActivePaletteWrite,
+    /// End of a video access's fixed extra CPU cycle. For writes this is
+    /// after the strobe, for reads it accompanies the completed transfer.
+    VideoWaitEnd {
+        seq: u32,
+        master_clocks: u8,
+    },
+    InstructionStart {
+        cpu: CpuSample,
+        cycle_master_clocks: u8,
+    },
+    /// The retirement edge and the resulting logical PC. Hardware interrupt
+    /// entry, when selected by this instruction, follows this edge.
+    InstructionRetired {
+        pc: u16,
+        opcode: u8,
+        next_pc: u16,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,7 +164,7 @@ impl BankAddress {
     pub const fn from_physical(address: u32) -> Option<Self> {
         if address < 0x20_0000 {
             Some(Self {
-                bank: (address >> 13) as u8,
+                bank: (address >> 13).to_le_bytes()[0],
                 offset: (address & 0x1fff) as u16,
             })
         } else {
