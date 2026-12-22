@@ -29,36 +29,36 @@
 //!
 //! 1. **Copier header.** 512 bytes are removed when the file is at least one
 //!    8 KiB page plus 512 bytes and its length modulo 8192 is 512 \[1].
-//! 2. **Bit order.** Some dumps store every byte with its bits reversed. Only a
-//!    known SHA-1 and length, or an explicit user choice, reverses them. A
-//!    known dump wins over the choice, so a normalized card is never reversed
-//!    again. An unknown dump without a choice is loaded as stored. Region,
-//!    title, reset opcode and file name never select it \[1].
+//! 2. **Bit order.** Some dumps store every byte with its bits reversed. The
+//!    first rule that applies decides \[1]: an explicit user override, a
+//!    known SHA-1 and length, then the reset vector. [`EncodingSource`]
+//!    reports which. Region, title and file name never select it.
 //! 3. **Known dumps.** The table holds the boot cards of the firmware pool
 //!    \[1] in both bit orders. The reversed rows are the SHA-1 of the same
-//!    bytes reversed. No redistributable list of reversed game dumps is
-//!    available here, so games rely on the explicit choice.
-//! 4. **Suggestion, not decision.** `suggest_encoding` reads the reset vector
-//!    at offsets `1FFE`/`1FFF`, little endian. At reset the vector page is
-//!    ROM page 0 and the CPU runs from logical page 7, so a vector is
-//!    plausible in `E000`–`FFF5` (below the vector table) \[1]\[3]. If exactly
-//!    one bit order gives a plausible vector, that order is suggested. Every
-//!    card in the firmware pool gives a plausible vector as stored
-//!    (`E0E7`, `E0F3`, `EAB3`) and an implausible one reversed (`07E7`,
-//!    `07CF`, `57CD`). This is a heuristic about software, so the loader
-//!    reports it and never applies it.
+//!    bytes reversed.
+//! 4. **Reset vector.** [`encoding_from_reset_vector`] reads offsets
+//!    `1FFE`/`1FFF`, little endian. At reset the vector page is ROM page 0 and
+//!    the CPU runs from logical page 7, so a vector is plausible in
+//!    `E000`–`FFEF`, below the vector table \[1]\[3]. It decides only when
+//!    exactly one bit order gives a plausible vector. When both or neither
+//!    do, loading fails until the user chooses. In 30 sampled retail dumps
+//!    (17 US, 13 Japanese, #519) CPU order was plausible in all 30 and
+//!    reversed order in none.
 //! 5. **Linear sizes.** 256, 384, 512 and 768 KiB cards have their own decode,
 //!    and every other whole number of pages up to 1 MiB repeats \[1]. A board
 //!    known to carry one 512 KiB ROM uses [`MapperChoice::LinearFlat512`].
-//! 6. **Mapper selection.** Only the 2560 KiB length identifies a mapper
-//!    (SF2). Populous and Tennokoe Bank need an explicit choice (U-1652).
+//! 6. **Mapper selection.** The 2560 KiB length identifies SF2. Populous is
+//!    identified by the SHA-1 of its 512 KiB headerless CPU-order image,
+//!    `4912ccc31bdd45ef9483ea345bbe4c4ff2d70779`, taken before patching so a
+//!    patched copy keeps its RAM. Tennokoe Bank needs an explicit choice
+//!    (U-1652).
 //!
 //! # Known unknowns
 //!
 //! - U-1645: Populous RAM size and aliases.
 //! - U-1646: SF2 selector strobe aliases.
 //! - U-1647: Tennokoe Bank gate and alias decode.
-//! - U-1652: identifying Populous and Tennokoe Bank cards from a dump.
+//! - U-1652: identifying Tennokoe Bank cards from a dump.
 //!
 //! # References
 //!
@@ -71,8 +71,8 @@ mod image;
 
 #[cfg(feature = "identify")]
 pub use image::{
-    Digests, EncodingSource, KNOWN_DUMPS, KnownDump, Options, PrepareError, Prepared, known_dump,
-    prepare, reverse_bits, strip_copier_header, suggest_encoding,
+    Digests, EncodingSource, KNOWN_DUMPS, KnownDump, Options, PrepareError, Prepared,
+    encoding_from_reset_vector, known_dump, prepare, reverse_bits, strip_copier_header,
 };
 
 /// One physical page, and the unit of every `HuCard` image.
@@ -110,7 +110,7 @@ pub enum Encoding {
 /// The mapper a caller asks for.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum MapperChoice {
-    /// Known dump, then length.
+    /// Known image, then length.
     #[default]
     Auto,
     Linear,
@@ -122,13 +122,26 @@ pub enum MapperChoice {
 }
 
 /// The mapper fitted to a card.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Mapper {
+    #[default]
     Linear,
     LinearFlat512,
     Sf2,
     Populous,
     TennokoeBank,
+}
+
+impl From<Mapper> for MapperChoice {
+    fn from(mapper: Mapper) -> Self {
+        match mapper {
+            Mapper::Linear => Self::Linear,
+            Mapper::LinearFlat512 => Self::LinearFlat512,
+            Mapper::Sf2 => Self::Sf2,
+            Mapper::Populous => Self::Populous,
+            Mapper::TennokoeBank => Self::TennokoeBank,
+        }
+    }
 }
 
 /// What one physical page reaches at reset.
