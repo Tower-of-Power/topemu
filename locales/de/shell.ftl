@@ -1834,81 +1834,157 @@ shell-debugger-pce-copy-image = Bild kopieren
 shell-debugger-pce-save-image = Bild speichern…
 
 # Game Boy Advance debugger panels
+# Context: GBA debugger, engine panels: state label of a channel, timer or DMA that is running now. Room: ~32 characters.
 debug-gba-active = Aktiv
+# Context: GBA debugger: button that writes the edited value. Room: ~32 characters.
 debug-gba-apply = Anwenden
+# Context: Title of the GBA audio debugger panel. Room: ~32 characters.
 debug-gba-audio = GBA-Audio
+# Context: GBA PPU panel: view of the two bitmap pages (modes 3 to 5). Room: ~32 characters.
 debug-gba-bitmap = Bitmap-Seiten
+# Context: GBA PPU panel: label before the number of the 16 KiB tile data block. Room: ~32 characters.
 debug-gba-charblock = Zeichenblock
+# Context: GBA events panel: button that forgets the collected events. Room: ~32 characters.
 debug-gba-clear = Verlauf löschen
+# Context: GBA debugger: the direct memory access engine. Keep the acronym. Room: ~32 characters.
 debug-gba-dma = DMA
+# Context: GBA events panel: label before the count of events that did not fit in the log. Room: ~32 characters.
 debug-gba-dropped = Verworfene Ereignisse
+# Context: GBA audio panel: volume envelope of a sound channel. Room: ~32 characters.
 debug-gba-envelope = Hüllkurve
+# Context: Title of the GBA events debugger panel. Room: ~32 characters.
 debug-gba-events = GBA-Ereignisse
+# Context: GBA events panel: label before the number of the video field. Room: ~32 characters.
 debug-gba-field = Bildfeld
+# Context: GBA events panel: event type, a Direct Sound FIFO asked for more data. Room: ~32 characters.
 debug-gba-fifo-request = FIFO-Nachfüllanforderung
+# Context: GBA debugger: the horizontal blanking period. Keep the term. Room: ~32 characters.
 debug-gba-hblank = HBlank
+# Context: Title of the GBA I/O register panel. Room: ~32 characters.
 debug-gba-io = GBA-E/A
+# Context: GBA events panel: event type, the program wrote an I/O register. Room: ~32 characters.
 debug-gba-io-write = E/A-Schreibzugriff
+# Context: GBA events panel: event type, an interrupt was requested. Room: ~32 characters.
 debug-gba-irq = IRQ-Anforderung
+# Context: GBA events panel: button that shows the newest field. Room: ~32 characters.
 debug-gba-latest = Neuestes Bildfeld
+# Context: GBA PPU panel: view of the separate picture layers. Room: ~32 characters.
 debug-gba-layers = Ebenen
+# Context: GBA debugger: label before a scanline number. Room: ~32 characters.
 debug-gba-line = Zeile
+# Context: GBA PPU panel: checkbox that redraws the line being displayed from the current registers. Room: ~32 characters.
 debug-gba-line-preview = Aktuelle sichtbare Zeile neu zusammensetzen
+# Context: GBA PPU panel: view of a background tile map. Room: ~32 characters.
 debug-gba-map = Kachelkarte
+# Context: GBA audio panel: checkbox that silences one channel in the speakers only; the emulated sound is unchanged. Room: ~32 characters.
 debug-gba-mute = Wiedergabe stummschalten
+# Context: GBA events panel: shown while the log is empty. Room: ~32 characters.
 debug-gba-no-events = Zum Erfassen von Ereignissen ausführen oder schrittweise fortfahren.
+# Context: GBA PPU panel: shown when the current video mode has no such picture. Room: ~32 characters.
 debug-gba-no-image = Dieses Bild ist im aktuellen Modus nicht verfügbar.
+# Context: GBA PPU panel: view of the sprite list. Room: ~32 characters.
 debug-gba-oam = Objekte
+# Context: GBA PPU panel: sprite drawing cycles a line needs against the cycles it has. Room: ~32 characters.
 debug-gba-obj-cost = OAM-Zeilenbedarf / Budget (Takte)
+# Context: GBA events panel: button that opens the panel of the engine behind the event. Room: ~32 characters.
 debug-gba-open-engine = Einheit öffnen
+# Context: GBA events panel: button that shows the instruction that caused the event. Room: ~32 characters.
 debug-gba-open-instruction = Instruktion öffnen
+# Context: GBA PPU panel: view of the color palette. Room: ~32 characters.
 debug-gba-palette = Palette
+# Context: GBA PPU panel: note under the palette, background colors are above and sprite colors below. Room: ~32 characters.
 debug-gba-palette-banks = BG oben, OBJ unten
+# Context: GBA audio panel: period of a sound channel. Room: ~32 characters.
 debug-gba-period = Periode
+# Context: GBA audio panel: follows a number, bytes of a FIFO sample word still to be played. Room: ~32 characters.
 debug-gba-pipe-bytes = Bytes in der Wiedergabepipeline
+# Context: Title of the GBA picture debugger panel. Room: ~32 characters.
 debug-gba-ppu = GBA-PPU
+# Context: GBA debugger: the cartridge prefetch buffer. Room: ~32 characters.
 debug-gba-prefetch = Game-Pak-Prefetch
+# Context: GBA events panel: legend of the raster chart, lines go down and dots go right; D+cycle is the notation used in the details. Room: ~32 characters.
 debug-gba-raster-axis = Zeile ↓ · Punkt → · D+Takt in den Details
+# Context: GBA debugger: label before the oscillator cycle at which an engine can run again. Room: ~32 characters.
 debug-gba-ready = Bereit ab Oszillatortakt
+# Context: GBA debugger: reload value of a timer or DMA counter. Room: ~32 characters.
 debug-gba-reload = Nachladewert
+# Context: GBA debugger: units a DMA channel still has to move. Room: ~32 characters.
 debug-gba-remaining = Verbleibend
+# Context: GBA debugger: state label of a DMA channel that may take the bus. Room: ~32 characters.
 debug-gba-runnable = Ausführbar
+# Context: GBA PPU panel: button that saves the picture shown, opens a file dialog. Room: ~32 characters.
 debug-gba-save = PNG speichern…
+# Context: GBA audio panel: label before the step number of the sound sequencer. Room: ~32 characters.
 debug-gba-sequencer = Sequenzer-Schritt
+# Context: GBA audio panel: checkbox that plays only this channel in the speakers. Room: ~32 characters.
 debug-gba-solo = Solo in der Wiedergabe
+# Context: GBA events panel: button that starts collecting events. Room: ~32 characters.
 debug-gba-start = Aufzeichnung starten
+# Context: GBA events panel: button that stops collecting events. Room: ~32 characters.
 debug-gba-stop = Aufzeichnung stoppen
+# Context: GBA PPU panel: view of the tile data. Room: ~32 characters.
 debug-gba-tiles = Kacheln
+# Context: GBA events panel: event type, a timer overflowed. Room: ~32 characters.
 debug-gba-timer = Timerüberlauf
+# Context: GBA audio panel: sample memory of the wave channel. Keep the term. Room: ~32 characters.
 debug-gba-wave = Wellen-RAM
+# Context: GBA PPU panel: checkbox that outlines the windows on the picture. Room: ~32 characters.
 debug-gba-window-preview = Fensterrechtecke und abgetastetes OBJ-Fenster der aktuellen Zeile
+# Context: GBA PPU panel: heading of the window and blending registers. Room: ~32 characters.
 debug-gba-windows = Fenster und Farbmischung
+# Context: GBA debugger: label before the video mode number or the mode of an engine. Room: ~32 characters.
 debug-gba-mode = Modus
+# Context: GBA PPU panel: label before the bitmap page number. Room: ~32 characters.
 debug-gba-page = Seite
+# Context: GBA PPU panel: DISPCNT bit that frees sprite memory during horizontal blanking. Room: ~32 characters.
 debug-gba-hblank-obj = OBJ-Zugriff in HBlank
+# Context: GBA PPU panel: DISPCNT bit, sprite tiles are laid out in one dimension. Room: ~32 characters.
 debug-gba-obj-layout = OBJ 1D
+# Context: GBA PPU panel: DISPCNT bit that turns the picture off. Room: ~32 characters.
 debug-gba-blank = Erzwungene Austastung
+# Context: GBA PPU panel: the current line equals the line chosen for the interrupt. Keep VCOUNT. Room: ~32 characters.
 debug-gba-vcount-match = VCOUNT-Übereinstimmung
+# Context: GBA PPU panel: drawing priority of a layer or sprite. Room: ~32 characters.
 debug-gba-priority = Priorität
+# Context: GBA PPU panel: the mosaic effect. Room: ~32 characters.
 debug-gba-mosaic = Mosaik
+# Context: GBA PPU panel: label before the number of the 2 KiB tile map block. Room: ~32 characters.
 debug-gba-screenblock = Kartenblock
+# Context: GBA PPU panel: an affine background repeats beyond its edges. Room: ~32 characters.
 debug-gba-wrap = Umbruch
+# Context: GBA PPU panel: size of a background or sprite. Room: ~32 characters.
 debug-gba-size = Größe
+# Context: GBA DMA registers: how the destination address changes. Room: ~32 characters.
 debug-gba-dst-mode = Zielmodus
+# Context: GBA DMA registers: how the source address changes. Room: ~32 characters.
 debug-gba-src-mode = Quellmodus
+# Context: GBA DMA registers: the channel starts again at the next trigger. Room: ~32 characters.
 debug-gba-repeat = Wiederholung
+# Context: GBA DMA registers: what triggers the transfer. Room: ~32 characters.
 debug-gba-start-timing = Startzeitpunkt
+# Context: GBA registers: enable bit of a channel or timer. Room: ~32 characters.
 debug-gba-enable = Aktivierung
+# Context: GBA timer registers: clock divider. Room: ~32 characters.
 debug-gba-prescaler = Vorteiler
+# Context: GBA timer registers: the timer counts the overflows of the timer before it. Room: ~32 characters.
 debug-gba-cascade = Kaskade
+# Context: GBA registers: WAITCNT bit that tells a Game Boy cartridge from a GBA one. Room: ~32 characters.
 debug-gba-pak-type = Game-Pak-Typ
+# Context: GBA events panel: event type, DMA refilled a Direct Sound FIFO. Room: ~32 characters.
 debug-gba-fifo-refill = FIFO-Nachfüllung per DMA
+# Context: GBA PPU panel: blending register value, no effect. Room: ~32 characters.
 debug-gba-blend-none = Kein Farbeffekt
+# Context: GBA PPU panel: blending register value, two layers are mixed. Room: ~32 characters.
 debug-gba-blend-alpha = Alpha-Mischung
+# Context: GBA PPU panel: blending register value, fade to white. Room: ~32 characters.
 debug-gba-blend-light = Aufhellen
+# Context: GBA PPU panel: blending register value, fade to black. Room: ~32 characters.
 debug-gba-blend-dark = Abdunkeln
+# Context: GBA debugger: button that starts editing a value. Room: ~32 characters.
 debug-gba-edit = Bearbeiten
+# Context: GBA debugger: input label, hexadecimal byte offset of the edit. Room: ~32 characters.
 debug-gba-offset = Byte-Offset (hex)
+# Context: GBA debugger: input label, hexadecimal 16-bit value of the edit. Room: ~32 characters.
 debug-gba-word = Halbwort (hex)
 ## Atari 7800 CPU and bus
 

@@ -838,6 +838,8 @@ mod guest_diagnostics {
 
     #[test]
     fn bios_reads_use_the_protection_and_dma_residue_paths() {
+        // The word a direct boot leaves in the BIOS latch.
+        const STOCK_HANDOFF_WORD: u32 = 0xe129_f000;
         let mut code = Vec::new();
         copy_word(&mut code, 0, 0x0200_0010);
         store(&mut code, 0x0300_0000, 0x1122_3344, Size::Long);
@@ -851,12 +853,12 @@ mod guest_diagnostics {
         assert!(matches!(
             protected.detail,
             GuestDetail::Gba {
-                value: 0,
+                value: STOCK_HANDOFF_WORD,
                 pc: Some(_),
                 ..
             }
         ));
-        assert_eq!(value(&session, 0x0200_0010, Size::Long), 0);
+        assert_eq!(value(&session, 0x0200_0010, Size::Long), STOCK_HANDOFF_WORD);
         assert_eq!(value(&session, 0x0200_0024, Size::Long), 0x1122_3344);
         assert!(
             notices
