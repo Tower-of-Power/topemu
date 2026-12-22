@@ -1359,7 +1359,6 @@ impl Machine {
             self.apply_debug_freezes(edge, freezes, &mut trace);
         }
         let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
-        self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
         self.finish_edge(&phase, &mut trace);

@@ -145,7 +145,6 @@ impl Machine {
             let (phase, io_write) = self.quiet_bus(out);
             if io_write {
                 let edge = self.firmware.power.edge(self.board.tick);
-                self.devices.sio.take_multi_start();
                 let wire = self.devices.sio.resolve_detached(false);
                 self.post_sio(edge, wire, true);
             }

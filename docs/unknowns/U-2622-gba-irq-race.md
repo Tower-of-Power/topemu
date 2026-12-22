@@ -18,6 +18,10 @@ Row `HALTCNT CPUSET DMA` of hw-test `haltcnt` reads 4153 on our core and expects
 five rows agree. The CPU sleeps in the middle of a branch there, and the wake seems to take one
 clock more than from an instruction boundary. No reference explains that clock.
 
+The `H-blank bit start` test of mgba-emu's suite also differs: two HBlank interrupts taken from
+HALT lie 04D3 clocks apart on our core and 04D0, one line, on hardware. Which of the two
+wakes is off is not known. Its later rows poll DISPSTAT from that point and shift with it.
+
 **How it could be settled.** Acknowledge IF on each cycle around an artificial timer event,
 sampling readback and exception entry with independently varied IE, IME and CPSR.I.
 
