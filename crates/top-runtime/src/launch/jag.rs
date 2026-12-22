@@ -2,7 +2,10 @@
 //! Direct Jaguar launch and generation-checked durable stores.
 
 use std::{io, num::NonZeroU64, path::PathBuf};
-use top_core::jag::{Firmware, SaveKind};
+use top_core::jag::SaveKind;
+pub use top_core::jag::{
+    Board, BootError, Console, Expansion, Firmware, JagStandard, Profile, Role,
+};
 use top_host_api::{CoreSession, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
 

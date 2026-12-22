@@ -3,9 +3,13 @@
 
 use std::{collections::BTreeSet, ffi::OsString, fs, io, path::PathBuf};
 use top_content::Source;
-use top_core::jag::{Board, BootError, Console, Expansion, Firmware, JagStandard, Profile, Role};
 use top_i18n::t;
-use top_runtime::{config::Config, launch::jag::JagLaunch};
+use top_runtime::{
+    config::Config,
+    launch::jag::{
+        Board, BootError, Console, Expansion, Firmware, JagLaunch, JagStandard, Profile, Role,
+    },
+};
 use top_ui::settings::DataFolder;
 
 use super::{BoardSource, BoardStatus, Launch, Staged};
