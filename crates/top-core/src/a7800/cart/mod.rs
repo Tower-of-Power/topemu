@@ -274,8 +274,10 @@
 use alloc::vec;
 
 use sha2::{Digest, Sha256};
-use top_a7800::{BankSet, BusMaster, Latches, LowRom, RamDecode, Rom, Scheme};
-use top_cart::a7800::{BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window};
+use top_cart::a7800::{
+    BoardConfig, Irq, Mapper, Ram, RamDecode as ResolvedDecode, Window,
+    mapper::{self, BankSet, BusMaster, Latches, LowRom, RamDecode, Rom, Scheme},
+};
 use top_state::{MemBlock, MemClass, MemId, file::PowerOn};
 
 use super::PowerOnError;
@@ -434,7 +436,7 @@ impl Slot {
             .or_else(|| self.rom.read(master, address))
     }
 
-    pub(super) fn sally_rom_windows(&self) -> Option<top_a7800::SallyRomWindows> {
+    pub(super) fn sally_rom_windows(&self) -> Option<mapper::SallyRomWindows> {
         self.ram
             .is_none()
             .then(|| self.rom.sally_rom_windows())
@@ -444,7 +446,7 @@ impl Slot {
     #[inline]
     pub(super) fn read_sally_window(
         &self,
-        windows: &top_a7800::SallyRomWindows,
+        windows: &mapper::SallyRomWindows,
         address: u16,
     ) -> Option<u8> {
         self.rom.read_sally_window(windows, address)

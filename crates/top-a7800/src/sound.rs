@@ -20,8 +20,8 @@
 //! port map* and the numbered items of *Behaviour and quirks*. A difference
 //! between references about the chip itself is resolved there, never by the
 //! 7800 references. Board configuration, ROM and RAM decode and the choice
-//! of chips belong to [`super::cart`] and to `top_cart::a7800`. XM decode,
-//! clocks and enables belong to [`super::expansion`].
+//! of chips belong to `a7800::cart` and to `top_cart::a7800`. XM decode,
+//! clocks and enables belong to `a7800::expansion`.
 //!
 //! Each statement ends with a **confidence** (high, medium, low) and an
 //! **evidence grade**: *consensus* (independent sources agree; A7800 and
@@ -31,7 +31,7 @@
 //! *choice* (project rule where no source decides). No statement rests on a
 //! project measurement. Where references differ, A7800 \[3] is the contract
 //! for the wiring, except where it takes no position or does not model the
-//! feature (the rule of [`super::board`]).
+//! feature (the rule of `a7800::board`).
 //!
 //! # Register / bus map
 //!
@@ -62,7 +62,7 @@
 //! connector pins 2, 18, 31 and 32. It describes that one board.
 //!
 //! Every access to these apertures is a fast CPU cycle in 7800 mode
-//! ([`super::board`], *CPU address map* and quirk 5).
+//! (`a7800::board`, *CPU address map* and quirk 5).
 //!
 //! # Behaviour and quirks
 //!
@@ -79,7 +79,7 @@
 //!    configuration states this per board. Medium, consensus \[3]\[5]\[6]
 //!    (`drivers/a7800.cpp:1153-1155`, `Cartridge.js:339`, `cart.sv:317`).
 //!    A7800 refuses a POKEY together with RAM or ROM at `$4000` in its older
-//!    header types (`a78_slot.cpp:150-185`); [`super::cart`] owns which
+//!    header types (`a78_slot.cpp:150-185`); `a7800::cart` owns which
 //!    combinations exist.
 //! 3. **`$0450`.** 16 bytes, `$0450-$045F`. Medium, consensus \[3]\[6]
 //!    (`rom.h:200-201`, `cart.sv:313`). js7800 extends it to `$046F`, which
@@ -98,8 +98,8 @@
 //!    `$4000` with `$0450` or `$0800` (`rom.cpp:561-579`), and `$0450` with
 //!    `$0440` (medium, consensus \[4]\[6]).
 //! 7. **Unclaimed addresses** of `$0400-$047F` that no configured device
-//!    decodes are open bus ([`super::board`] quirk 6), not the `$FF` of
-//!    A7800's handlers (choice, medium, as in [`super::cart`] quirk 1).
+//!    decodes are open bus (`a7800::board` quirk 6), not the `$FF` of
+//!    A7800's handlers (choice, medium, as in `a7800::cart` quirk 1).
 //! 8. **Who reads.** The cartridge decode does not use `HALT`: a MARIA DMA
 //!    read of an aperture returns the register like a CPU read. POKEY reads
 //!    have no side effect (`top-pokey`, *Register / port map*), so the bus
@@ -117,7 +117,7 @@
 //!      TIA or RIOT lasts 12 master periods instead of 8, and counts once.
 //!      Pitch, polynomial position and timer periods therefore depend on the
 //!      program's bus traffic (medium, inferred \[1]\[2] and consensus for
-//!      the slow cycles, [`super::board`] quirk 5);
+//!      the slow cycles, `a7800::board` quirk 5);
 //!    - **the clock keeps running while MARIA owns the bus** (`HALT`) and
 //!      while SALLY waits for `WSYNC`. The halt stops the processor, not the
 //!      pin. Medium, single-source (FPGA \[6], `top.sv:1319-1325`); the
@@ -127,7 +127,7 @@
 //!      \[1]\[2] from the same pin).
 //!
 //!    Nominal values are 1,789,772 Hz (NTSC) and 1,773,447 Hz (PAL) for fast
-//!    cycles only (high, consensus, [`super::board`] *Clocks*). A7800 instead gives every cartridge POKEY a fixed
+//!    cycles only (high, consensus, `a7800::board` *Clocks*). A7800 instead gives every cartridge POKEY a fixed
 //!    1,789,772 Hz in both regions with no slow cycles
 //!    (`rom.cpp:293-298`, `cpuwiz.cpp:121-128`); it does not model the bus
 //!    clock, so it takes no position. MAME uses the region's nominal rate
@@ -140,9 +140,9 @@
 //!    edges fall midway through the cycle, in master periods (4 into a fast
 //!    cycle, 6 into a slow one; choice). The family ADR must keep the Φ2
 //!    phase continuous across halts so that the count is exact. An
-//!    XM-hosted POKEY has the clock given in [`super::expansion`] quirk 15.
+//!    XM-hosted POKEY has the clock given in `a7800::expansion` quirk 15.
 //! 10. **Power and reset.** POKEY has no reset pin and the console Reset
-//!     switch is a software input ([`super::io`] §5), so only a power cycle
+//!     switch is a software input (`a7800::io` §5), so only a power cycle
 //!     restores the cold state of `top-pokey` behaviour 1. It counts Φ2 from
 //!     power-on, held in INIT until the program writes `SKCTL`; time spent in
 //!     the BIOS counts. High, inferred \[1]\[2]. 2600 mode runs the 2600
@@ -176,7 +176,7 @@
 //!       0 to about 31,700. Both chips pull their pins down as volume rises,
 //!       so both count upward as volume (medium, inferred \[1]\[2]);
 //!     - XM: the YM2151's left plus right and its POKEY
-//!       ([`super::expansion`] quirk 16).
+//!       (`a7800::expansion` quirk 16).
 //!
 //!     One full-volume POKEY channel then stands at about 0.74 of one
 //!     full-volume TIA channel, close to the ratio implied by A7800's own
@@ -206,11 +206,11 @@
 //!
 //! 14. **Not connected by default.** The traced Ballblazer board leaves
 //!     POKEY pin 29 and connector pin 31 open \[2], and so does Commando's
-//!     ([`super::cart`] quirk 7). A POKEY
+//!     (`a7800::cart` quirk 7). A POKEY
 //!     still latches `IRQST` and software may poll it. High for those boards,
 //!     period document; consensus \[3] for the profile.
 //! 15. **Connected boards.** Where the resolved configuration connects a
-//!     chip (A78 header IRQ bits or cart facts, [`super::cart`] quirk 7), its
+//!     chip (A78 header IRQ bits or cart facts, `a7800::cart` quirk 7), its
 //!     `/IRQ` pin level (`top-pokey` behaviour 7) pulls connector pin 31.
 //!     The line is active low, level sensitive and shared: SALLY sees it
 //!     asserted while **any** connected source asserts it, subject to its I
@@ -219,7 +219,7 @@
 //!     console's RIOT interrupt is not wired to it (medium, period document
 //!     \[1] for the line, \[4] for the bits). The FPGA core offers an option
 //!     that connects only the first POKEY (`cart.sv:311`, `cart.sv:709-745`).
-//!     Both BIOSes hand over with I set ([`super::board`] quirks 17-18). See
+//!     Both BIOSes hand over with I set (`a7800::board` quirks 17-18). See
 //!     [U-1831].
 //!
 //! ## Unconnected chip pins
@@ -279,7 +279,7 @@ use top_cart::a7800::{BoardConfig, Irq, Pokey as Fit};
 use top_pokey::{AudioOutput, DebugView, Pokey, PokeyState};
 use top_state::{StateError, Stateful};
 
-pub(super) struct ConnectorSound {
+pub struct ConnectorSound {
     chips: [Option<Pokey>; 2],
     fit: Fit,
     write_only: bool,
@@ -298,11 +298,11 @@ const fn fitted(fit: Fit) -> [bool; 2] {
 }
 
 impl ConnectorSound {
-    pub(super) fn fitted(&self) -> bool {
+    pub fn fitted(&self) -> bool {
         self.fit != Fit::None
     }
 
-    pub(super) fn new(config: BoardConfig, len: usize) -> Self {
+    pub fn new(config: BoardConfig, len: usize) -> Self {
         Self {
             chips: fitted(config.pokey).map(|present| present.then(Pokey::new)),
             fit: config.pokey,
@@ -321,12 +321,12 @@ impl ConnectorSound {
         }
     }
 
-    pub(super) fn read(&self, address: u16) -> Option<u8> {
+    pub fn read(&self, address: u16) -> Option<u8> {
         let chip = self.chips[self.select(address)?].as_ref()?;
         (!self.write_only).then(|| chip.read(address.to_le_bytes()[0] & 15))
     }
 
-    pub(super) fn inspect_register(&self, address: u16) -> Option<u8> {
+    pub fn inspect_register(&self, address: u16) -> Option<u8> {
         let chip = self.chips[self.select(address)?].as_ref()?;
         let view = chip.debug_view();
         let register = address.to_le_bytes()[0] & 15;
@@ -340,13 +340,13 @@ impl ConnectorSound {
         }
     }
 
-    pub(super) fn selects_write(&self, address: u16) -> bool {
+    pub fn selects_write(&self, address: u16) -> bool {
         self.select(address)
             .is_some_and(|i| self.chips[i].is_some())
     }
 
     /// Audio still configured to use the clocked generators while in INIT.
-    pub(super) fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
+    pub fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
         let index = self.select(address)?;
         let view = self.chips[index].as_ref()?.debug_view();
         let audc = (view.skctl.trailing_zeros() >= 2)
@@ -359,7 +359,7 @@ impl ConnectorSound {
         Some((index, audc))
     }
 
-    pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
+    pub fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;
         };
@@ -368,7 +368,7 @@ impl ConnectorSound {
         true
     }
 
-    pub(super) fn clock_half(&mut self) {
+    pub fn clock_half(&mut self) {
         for chip in self.chips.iter_mut().flatten() {
             // Both keyboard return pins are open (quirk 16).
             chip.clock_half(|_| (false, false));
@@ -385,11 +385,11 @@ impl ConnectorSound {
             .sum();
     }
 
-    pub(super) const fn level(&self) -> i32 {
+    pub const fn level(&self) -> i32 {
         self.level
     }
 
-    pub(super) fn listening_level(&self, mask: u16) -> i32 {
+    pub fn listening_level(&self, mask: u16) -> i32 {
         self.chips
             .iter()
             .enumerate()
@@ -401,7 +401,7 @@ impl ConnectorSound {
             .sum()
     }
 
-    pub(super) fn irq(&self) -> Irq {
+    pub fn irq(&self) -> Irq {
         let [one, two] = &self.chips;
         Irq {
             pokey_1: one.as_ref().is_some_and(Pokey::irq_asserted),
@@ -411,20 +411,20 @@ impl ConnectorSound {
     }
 
     /// Debugger views in POKEY 1, POKEY 2 order.
-    pub(super) fn debug_views(&self) -> [Option<DebugView>; 2] {
+    pub fn debug_views(&self) -> [Option<DebugView>; 2] {
         self.chips
             .each_ref()
             .map(|chip| chip.as_ref().map(Pokey::debug_view))
     }
 
     /// Per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
-    pub(super) fn audio(&self) -> [Option<AudioOutput>; 2] {
+    pub fn audio(&self) -> [Option<AudioOutput>; 2] {
         self.chips
             .each_ref()
             .map(|chip| chip.as_ref().map(Pokey::audio))
     }
 
-    pub(super) fn snapshot(&self) -> [Option<PokeyState>; 2] {
+    pub fn snapshot(&self) -> [Option<PokeyState>; 2] {
         self.chips.each_ref().map(|chip| {
             chip.as_ref().map(|chip| {
                 let mut state = PokeyState::default();
@@ -434,7 +434,7 @@ impl ConnectorSound {
         })
     }
 
-    pub(super) fn restore(&mut self, states: &[Option<PokeyState>; 2]) {
+    pub fn restore(&mut self, states: &[Option<PokeyState>; 2]) {
         for (chip, state) in self.chips.iter_mut().zip(states) {
             if let (Some(chip), Some(state)) = (chip, state) {
                 chip.load_scalars(state);
@@ -443,7 +443,7 @@ impl ConnectorSound {
         self.refresh_audio();
     }
 
-    pub(super) fn validate(states: &[Option<PokeyState>; 2], fit: Fit) -> Result<(), StateError> {
+    pub fn validate(states: &[Option<PokeyState>; 2], fit: Fit) -> Result<(), StateError> {
         if states.each_ref().map(Option::is_some) != fitted(fit) {
             return Err(StateError::InvalidScalar);
         }

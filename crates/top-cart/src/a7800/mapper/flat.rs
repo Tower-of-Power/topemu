@@ -10,7 +10,7 @@ pub(super) fn offset(_master: BusMaster, address: u16, len: usize) -> Option<usi
 
 #[cfg(test)]
 mod tests {
-    use crate::{BusMaster, Rom, Scheme};
+    use super::super::{BusMaster, Rom, Scheme};
 
     #[test]
     fn aligns_top_and_leaves_lower_addresses_unclaimed() {

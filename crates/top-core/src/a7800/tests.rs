@@ -38,7 +38,7 @@ pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
 
 fn sound_fixture(config: Config, program: &[u8], payload_len: usize) -> System<A7800> {
     let region = config.timing();
-    let len = BiosRole::for_region(region).len();
+    let len = BiosRole::for_region(region).image_len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
@@ -747,7 +747,7 @@ mod xm {
         config.cartridge.controllers[1] = Controller::AtariVox;
         config.cartridge.pokey = Pokey::At0450;
         let hsc = crate::a7800::expansion::HighScore::with_sram(media).unwrap();
-        let mut firmware = vec![0xea; BiosRole::for_region(region).len()];
+        let mut firmware = vec![0xea; BiosRole::for_region(region).image_len()];
         let length = firmware.len();
         firmware[..7].copy_from_slice(&[
             0xa9,

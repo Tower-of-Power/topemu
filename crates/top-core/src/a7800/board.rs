@@ -421,57 +421,15 @@
 
 use alloc::boxed::Box;
 
-use sha1::{Digest, Sha1};
 use top_bus::av::VideoStandard;
 use top_riot::Riot;
 use top_state::Pod;
 use top_tia::{Revision, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
-use super::{BiosRole, PowerOnError, cart::Slot, decode::Control, ports::Ports};
+use super::{cart::Slot, decode::Control, ports::Ports};
 
-pub(super) struct Bios(Box<[u8]>);
-
-impl Bios {
-    pub(super) fn resolve(
-        region: A7800TimingProfile,
-        candidates: &[&[u8]],
-    ) -> Result<Self, PowerOnError> {
-        let role = BiosRole::for_region(region);
-        let mut matching = candidates
-            .iter()
-            .copied()
-            .filter(|bytes| bytes.len() == role.len() && Sha1::digest(bytes)[..] == role.sha1());
-        let Some(bytes) = matching.next() else {
-            return Err(if candidates.is_empty() {
-                PowerOnError::BiosMissing(role)
-            } else {
-                PowerOnError::BiosWrong(role)
-            });
-        };
-        if matching.next().is_some() {
-            return Err(PowerOnError::BiosAmbiguous(role));
-        }
-        Ok(Self(Box::from(bytes)))
-    }
-
-    pub(super) fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    pub(super) fn read(&self, address: u16) -> u8 {
-        let start = 0x1_0000 - self.0.len();
-        usize::from(address)
-            .checked_sub(start)
-            .and_then(|offset| self.0.get(offset).copied())
-            .unwrap_or(0xff)
-    }
-
-    #[cfg(any(test, feature = "native-bench"))]
-    pub(super) fn synthetic(bytes: &[u8]) -> Self {
-        Self(Box::from(bytes))
-    }
-}
+pub(super) use top_a7800::bios::Bios;
 
 #[derive(Clone, Copy, Pod)]
 pub(super) struct Tia {

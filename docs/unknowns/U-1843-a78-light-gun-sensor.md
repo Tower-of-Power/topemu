@@ -32,7 +32,7 @@ Photodiode or XG-1 capture on a real console against test patterns of known posi
 
 Disc of radius 8, latency 56 MARIA clocks, lit for any colour byte other than `$00`, dark in blank; same in 2600 mode.
 
-The 7800-mode board (`crates/top-core/src/a7800/gun.rs`, #685) also chooses:
+The 7800-mode board (`crates/top-a7800/src/gun.rs`, #685) also chooses:
 
 - the pixel is judged against the aim in force when it is emitted;
 - border dots left of the picture count, with negative columns; the dots after the last column are taken as the start of the next line and do not;

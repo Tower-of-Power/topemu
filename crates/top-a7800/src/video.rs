@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Board frame receipts and canonical MARIA and TIA raster capture.
 
-use top_bus::av::{Aperture, FieldInfo, FrameSink, Parity, PixelCode, Span, VideoStandard};
+use top_bus::av::{
+    Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
+};
 use top_maria::{ColourCode, RasterSpan};
 use top_state::Pod;
 use top_time::{A7800Timebase, A7800TimingProfile};
 
-use super::{MARIA_SOURCE, slots::BoardState};
+/// Native MARIA raster source. The compatibility raster retains the TIA tag.
+pub const MARIA_SOURCE: SourceId = SourceId::Maria;
 
 /// Publication reason for an exclusive Atari 7800 frame cut.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
@@ -63,24 +66,7 @@ impl FrameBoundary {
     }
 }
 
-impl BoardState {
-    pub(super) fn end_frame(&mut self, end: u64, reason: FrameEnd, aligned: bool, tia: bool) {
-        let (sequence, start) = self.boundary.map_or((1, 0), |b| (b.sequence + 1, b.end));
-        self.boundary = Some(FrameBoundary {
-            sequence,
-            start,
-            end,
-            reason,
-            tia_selected: self.tia_selected,
-            mixed: self.maria_selected && self.tia_selected,
-            aligned,
-        });
-        self.tia_selected = tia;
-        self.maria_selected = !tia;
-    }
-}
-
-pub(super) fn emit(sink: &mut dyn FrameSink, at: u64, dot: RasterSpan, selected: bool) {
+pub fn emit(sink: &mut dyn FrameSink, at: u64, dot: RasterSpan, selected: bool) {
     sink.a7800_raster(
         at - u64::from(dot.beam.dot) * A7800Timebase::MARIA_DOT,
         Span {
@@ -93,7 +79,7 @@ pub(super) fn emit(sink: &mut dyn FrameSink, at: u64, dot: RasterSpan, selected:
     );
 }
 
-pub(super) fn pixel(code: ColourCode) -> PixelCode {
+pub fn pixel(code: ColourCode) -> PixelCode {
     let payload = if code.blank {
         PixelCode::SOURCE_BLANK
     } else {

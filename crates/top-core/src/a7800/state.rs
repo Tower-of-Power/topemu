@@ -6,8 +6,10 @@ use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a2600::cart::{
     Geometry as CompatGeometry, Latches as CompatLatches, Scheme as CompatScheme,
 };
-use top_a7800::Latches;
-use top_cart::a7800::{Controller, Window};
+use top_cart::a7800::{
+    Controller, Window,
+    mapper::{self, Latches},
+};
 use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_pokey::PokeyState;
 use top_state::{
@@ -178,7 +180,7 @@ impl Parameters {
     fn valid_cart_latches(&self, latches: Latches) -> bool {
         let len = usize::try_from(self.media[1].len).unwrap_or_default();
         cart::scheme(self.config.cartridge)
-            .is_some_and(|scheme| top_a7800::valid_latches(scheme, len, latches))
+            .is_some_and(|scheme| mapper::valid_latches(scheme, len, latches))
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {

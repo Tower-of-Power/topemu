@@ -8,13 +8,10 @@ use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
 use top_maria::{Beam, ColourCode};
 use top_state::Pod;
-use top_time::{A7800Timebase, Time};
+use top_time::A7800Timebase;
 
-use super::{A7800, PowerOnError, System, gun::Gun};
-use crate::{
-    SubmitError,
-    a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates},
-};
+use super::{PowerOnError, gun::Gun};
+use crate::a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates};
 
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -126,7 +123,7 @@ impl Device {
         }
     }
 
-    const fn controller(self) -> Controller {
+    pub(super) const fn controller(self) -> Controller {
         match self {
             Self::Empty => Controller::None,
             Self::ProLine => Controller::ProLine,
@@ -214,13 +211,89 @@ pub(super) struct InputEdge {
 }
 
 impl InputEdge {
+    /// Encode a host input against `devices`, the jacks when it lands.
+    /// `None` for a port or controller this console does not have.
+    #[allow(clippy::too_many_lines)] // One arm per input event.
+    pub(super) fn new(at: u64, input: Input, devices: [Device; 2]) -> Option<Self> {
+        let (target, value) = match input {
+            Input::Pad {
+                port: port @ 0..=1,
+                buttons,
+            } => {
+                let mask = if devices[usize::from(port)] == Device::Snes2Atari {
+                    SNES_MASK
+                } else {
+                    PAD_MASK
+                };
+                (PAD + port, u64::from(buttons & mask))
+            }
+            Input::Paddles {
+                port: port @ 0..=1,
+                resistance: [a, b],
+                fire: [fire_a, fire_b],
+            } => (PADDLES + port, pack(a, b, fire_a, fire_b)),
+            Input::Gun {
+                port: port @ 0..=1,
+                x,
+                y,
+                offscreen,
+                trigger,
+            } => (GUN + port, pack(x, y, offscreen, trigger)),
+            Input::Driving {
+                port: port @ 0..=1,
+                steps,
+                fire,
+            } => (
+                DRIVING + port,
+                u64::from(u16::from_le_bytes(steps.to_le_bytes())) | (u64::from(fire) << 16),
+            ),
+            Input::Keypad {
+                port: port @ 0..=1,
+                rows,
+            } => (KEYPAD + port, u64::from(u32::from_le_bytes(rows))),
+            Input::Trackball {
+                port: port @ 0..=1,
+                dx,
+                dy,
+                fire,
+            } => (TRACKBALL + port, pointer_value(dx, dy, fire)),
+            Input::Mouse {
+                port: port @ 0..=1,
+                dx,
+                dy,
+                fire,
+            } => (MOUSE + port, pointer_value(dx, dy, fire)),
+            Input::Switches {
+                reset,
+                select,
+                left_difficulty_a,
+                right_difficulty_a,
+            } => (
+                SWITCHES,
+                u64::from(!reset)
+                    | (u64::from(!select) << 1)
+                    | (u64::from(left_difficulty_a) << 6)
+                    | (u64::from(right_difficulty_a) << 7),
+            ),
+            Input::Pause { pressed } => (PAUSE, u64::from(!pressed)),
+            Input::Attach {
+                port: port @ 0..=1,
+                controller,
+            } if controller != Controller::Mega7800 => {
+                (ATTACH + port, Device::new(controller) as u64)
+            }
+            _ => return None,
+        };
+        Some(Self { at, target, value })
+    }
+
     pub(super) fn attaches_gun(self) -> bool {
         self.attaches()
             .is_some_and(|(_, device)| device == Device::LightGun)
     }
 
     /// The port this edge samples or attaches; the console switches have none.
-    fn port(self) -> Option<usize> {
+    pub(super) fn port(self) -> Option<usize> {
         match self.target {
             SWITCHES | PAUSE => None,
             target => Some(usize::from(target & 1)),
@@ -228,7 +301,7 @@ impl InputEdge {
     }
 
     /// The device this edge plugs in.
-    fn attaches(self) -> Option<(usize, Device)> {
+    pub(super) fn attaches(self) -> Option<(usize, Device)> {
         if self.target & !1 != ATTACH {
             return None;
         }
@@ -331,7 +404,7 @@ pub(super) struct Ports {
     #[id(2)]
     pub(super) switches: u8,
     #[id(3)]
-    devices: [Device; 2],
+    pub(super) devices: [Device; 2],
     #[id(4)]
     jacks: [Jack; 2],
     #[id(5)]
@@ -629,157 +702,4 @@ fn pointer_value(dx: i16, dy: i16, fire: bool) -> u64 {
         fire,
         false,
     )
-}
-
-impl System<A7800> {
-    /// Port B of the console switches, active low: Reset bit 0, Select bit 1
-    /// and Pause bit 3; the left and right difficulty A positions are bits 6
-    /// and 7.
-    #[must_use]
-    pub const fn a7800_console_switches(&self) -> u8 {
-        self.machine.sys.bus.ports.switches
-    }
-
-    /// The controllers in the two jacks once every queued attach has landed.
-    /// The configuration holds the ones fitted at power-on.
-    #[must_use]
-    pub fn a7800_controllers(&self) -> [Controller; 2] {
-        self.a7800_devices_at(u64::MAX).map(Device::controller)
-    }
-
-    fn a7800_devices_at(&self, at: u64) -> [Device; 2] {
-        let mut devices = self.machine.sys.bus.ports.devices;
-        for edge in self.machine.sys.board.inputs.iter().flatten() {
-            if edge.at <= at
-                && let Some((port, device)) = edge.attaches()
-            {
-                devices[port] = device;
-            }
-        }
-        devices
-    }
-
-    /// Queue a board input. Equal-edge events retain submission order.
-    ///
-    /// # Errors
-    /// Refuses a foreign or past timestamp, a port that does not exist or
-    /// does not hold the matching device, or a full queue.
-    #[allow(clippy::too_many_lines)] // One arm per input event.
-    pub fn a7800_submit_input(&mut self, at: Time, input: Input) -> Result<(), SubmitError> {
-        if !A7800Timebase::is_live(at) {
-            return Err(SubmitError::Invalid);
-        }
-        if at.edge < self.cut().edge
-            || (at == self.cut() && self.machine.sys.maria.dma_bus() == top_maria::DmaBus::Granted)
-        {
-            return Err(SubmitError::Past);
-        }
-        let devices = self.a7800_devices_at(at.edge);
-        let eeprom_slot = self.machine.sys.bus.eeprom.is_some();
-        let (target, value) = match input {
-            Input::Pad {
-                port: port @ 0..=1,
-                buttons,
-            } => {
-                let mask = if devices[usize::from(port)] == Device::Snes2Atari {
-                    SNES_MASK
-                } else {
-                    PAD_MASK
-                };
-                (PAD + port, u64::from(buttons & mask))
-            }
-            Input::Paddles {
-                port: port @ 0..=1,
-                resistance: [a, b],
-                fire: [fire_a, fire_b],
-            } => (PADDLES + port, pack(a, b, fire_a, fire_b)),
-            Input::Gun {
-                port: port @ 0..=1,
-                x,
-                y,
-                offscreen,
-                trigger,
-            } => (GUN + port, pack(x, y, offscreen, trigger)),
-            Input::Driving {
-                port: port @ 0..=1,
-                steps,
-                fire,
-            } => (
-                DRIVING + port,
-                u64::from(u16::from_le_bytes(steps.to_le_bytes())) | (u64::from(fire) << 16),
-            ),
-            Input::Keypad {
-                port: port @ 0..=1,
-                rows,
-            } => (KEYPAD + port, u64::from(u32::from_le_bytes(rows))),
-            Input::Trackball {
-                port: port @ 0..=1,
-                dx,
-                dy,
-                fire,
-            } => (TRACKBALL + port, pointer_value(dx, dy, fire)),
-            Input::Mouse {
-                port: port @ 0..=1,
-                dx,
-                dy,
-                fire,
-            } => (MOUSE + port, pointer_value(dx, dy, fire)),
-            Input::Switches {
-                reset,
-                select,
-                left_difficulty_a,
-                right_difficulty_a,
-            } => (
-                SWITCHES,
-                u64::from(!reset)
-                    | (u64::from(!select) << 1)
-                    | (u64::from(left_difficulty_a) << 6)
-                    | (u64::from(right_difficulty_a) << 7),
-            ),
-            Input::Pause { pressed } => (PAUSE, u64::from(!pressed)),
-            Input::Attach {
-                port: port @ 0..=1,
-                controller,
-            } if controller != Controller::Mega7800 => {
-                (ATTACH + port, Device::new(controller) as u64)
-            }
-            _ => return Err(SubmitError::Invalid),
-        };
-        let edge = InputEdge {
-            at: at.edge,
-            target,
-            value,
-        };
-        if !edge.valid(devices, eeprom_slot) {
-            return Err(SubmitError::Invalid);
-        }
-        let queue = &mut self.machine.sys.board.inputs;
-        if let Some((port, _)) = edge.attaches() {
-            // Past this swap and up to the jack's next one, what is queued
-            // for the jack belonged to the unplugged device.
-            let mut swapped_again = false;
-            let mut kept = 0;
-            for index in 0..HOST_SLOTS {
-                let Some(queued) = queue[index] else {
-                    continue;
-                };
-                if queued.at > edge.at && queued.port() == Some(port) {
-                    swapped_again |= queued.attaches().is_some();
-                    if !swapped_again {
-                        continue;
-                    }
-                }
-                queue[kept] = Some(queued);
-                kept += 1;
-            }
-            queue[kept..].fill(None);
-        }
-        if queue[HOST_SLOTS - 1].is_some() {
-            return Err(SubmitError::Full);
-        }
-        let insert = queue.partition_point(|edge| edge.is_some_and(|edge| edge.at <= at.edge));
-        queue[insert..].rotate_right(1);
-        queue[insert] = Some(edge);
-        Ok(())
-    }
 }

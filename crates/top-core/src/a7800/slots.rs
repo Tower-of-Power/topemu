@@ -91,6 +91,23 @@ pub(super) struct BoardState {
     pub(super) handoff: Option<u64>,
 }
 
+impl BoardState {
+    pub(super) fn end_frame(&mut self, end: u64, reason: FrameEnd, aligned: bool, tia: bool) {
+        let (sequence, start) = self.boundary.map_or((1, 0), |b| (b.sequence + 1, b.end));
+        self.boundary = Some(FrameBoundary {
+            sequence,
+            start,
+            end,
+            reason,
+            tia_selected: self.tia_selected,
+            mixed: self.maria_selected && self.tia_selected,
+            aligned,
+        });
+        self.tia_selected = tia;
+        self.maria_selected = !tia;
+    }
+}
+
 /// Resolved DMA target and optional offset into the stripped cartridge payload.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DmaTarget {

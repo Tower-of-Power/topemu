@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! XG-1 light gun: the trigger wire and the digital optical model of
-//! `io.rs` §4 (quirks 12-19, U-1843).
+//! `top-core/src/a7800/io.rs` §4 (quirks 12-19, U-1843).
 //!
 //! The sensor level at dot `d` reports the pixel emitted at dot `d - 56`, so
 //! the only state is one lit bit per dot still in flight. The board feeds it
@@ -17,7 +17,7 @@ const HISTORY: u64 = (1 << (LATENCY + 1)) - 1;
 const RADIUS: i32 = 8;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
-pub(super) struct Gun {
+pub struct Gun {
     /// Aim column in the 160-wide picture.
     #[id(1)]
     x: u16,
@@ -41,7 +41,7 @@ pub(super) struct Gun {
 impl Gun {
     /// Apply a host sample. Pixels already in flight keep the aim they were
     /// emitted under.
-    pub(super) fn input(&mut self, x: u16, y: u16, offscreen: bool, trigger: bool) {
+    pub fn input(&mut self, x: u16, y: u16, offscreen: bool, trigger: bool) {
         (self.x, self.y) = if offscreen { (0, 0) } else { (x, y) };
         self.aimed = !offscreen;
         self.trigger = trigger;
@@ -49,18 +49,18 @@ impl Gun {
 
     /// Pins 1 to 4 in bits 0 to 3. Pin 1 is the trigger, high while pulled;
     /// the rest are open.
-    pub(super) fn pins(self) -> u8 {
+    pub fn pins(self) -> u8 {
         0x0e | u8::from(self.trigger)
     }
 
     /// The pin 6 level, low while the sensor sees light.
-    pub(super) const fn pin6_high(self) -> bool {
+    pub const fn pin6_high(self) -> bool {
         !self.lit
     }
 
     /// Move the sensor output to the current dot edge, before anything reads
     /// it. Returns true when pin 6 changes.
-    pub(super) fn settle(&mut self) -> bool {
+    pub fn settle(&mut self) -> bool {
         let lit = (self.history >> (LATENCY - 1)) & 1 != 0;
         let changed = lit != self.lit;
         self.lit = lit;
@@ -69,19 +69,13 @@ impl Gun {
 
     /// Record the pixel emitted at this dot edge. `shown` is false when the
     /// console is not displaying MARIA's picture.
-    pub(super) fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
+    pub fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
         let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
         let lit = shown && !code.blank && code.dac != 0 && self.window(column, beam.line);
         self.push(lit);
     }
 
-    pub(super) fn see_tia(
-        &mut self,
-        x: u16,
-        line: u16,
-        code: top_bus::av::PixelCode,
-        selected: bool,
-    ) {
+    pub fn see_tia(&mut self, x: u16, line: u16, code: top_bus::av::PixelCode, selected: bool) {
         let column = i32::from(x) - i32::from(top_tia::HBLANK_CLOCKS);
         let lit = selected
             && code.0 & top_bus::av::PixelCode::SOURCE_BLANK == 0
@@ -90,7 +84,7 @@ impl Gun {
         self.push(lit);
     }
 
-    pub(super) fn repeat(&mut self) {
+    pub fn repeat(&mut self) {
         self.push(self.history & 1 != 0);
     }
 
@@ -108,7 +102,7 @@ impl Gun {
 
     /// Whether a saved gun is reachable. Between whole dot edges the output is
     /// the oldest bit in flight.
-    pub(super) const fn valid(self) -> bool {
+    pub const fn valid(self) -> bool {
         self.history <= HISTORY
             && self.lit == ((self.history >> LATENCY) != 0)
             && (self.aimed || (self.x == 0 && self.y == 0))

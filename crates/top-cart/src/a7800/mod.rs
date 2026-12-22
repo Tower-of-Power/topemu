@@ -159,6 +159,7 @@
 //!    and the Mega Drive header parser in `top-cart`.
 
 mod header;
+pub mod mapper;
 
 #[cfg(any(feature = "identify", feature = "board-exceptions"))]
 mod resolver;
