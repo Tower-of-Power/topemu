@@ -135,7 +135,7 @@ mod tests {
 
         let (boot, bios) =
             resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
-        let cart = Default::default();
+        let cart = top_core::gba::GbaCartConfig::default();
         let mut system = System::<Gba>::new_gba(GbaConfig {
             identity: GbaIdentity {
                 console: GbaConsole::Agb001,

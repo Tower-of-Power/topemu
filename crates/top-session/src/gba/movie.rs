@@ -191,7 +191,7 @@ impl GbaMovie {
                 .cold
                 .save
                 .as_ref()
-                .is_some_and(|save| !matches!(save.len(), 512 | 8192 | 32768 | 65536 | 131072))
+                .is_some_and(|save| !matches!(save.len(), 512 | 8_192 | 32_768 | 65_536 | 131_072))
             || self.end.edge() == u64::MAX
         {
             return Err(GbaMovieError::Invalid);

@@ -139,12 +139,12 @@ impl GbaSession {
                     .gba_file_requirements(&mut self.scratch)
                     .map_err(file_error)?;
                 self.system
-                    .gba_load_file(bytes, &mut self.scratch, &mut Directory::new(entries))
+                    .load_gba_file(bytes, &mut self.scratch, &mut Directory::new(entries))
                     .map_err(file_error)?;
             }
             StateContext::SameInstance | StateContext::SameBinary | StateContext::Netplay => {
                 self.system
-                    .gba_load_positional(bytes, &mut self.scratch)
+                    .load_gba_positional(bytes, &mut self.scratch)
                     .map_err(positional_error)?;
             }
             StateContext::SameInstanceManaged => return Err(StateError::Unsupported),
@@ -247,7 +247,7 @@ impl GbaSession {
         let history = self.history.as_mut().ok_or(StateError::Unsupported)?;
         let (_, picture) = history.restore_cut(cut, fields, |bytes| {
             self.system
-                .gba_load_positional(bytes, &mut self.scratch)
+                .load_gba_positional(bytes, &mut self.scratch)
                 .map_err(positional_error)
         })?;
         self.after_restore();
