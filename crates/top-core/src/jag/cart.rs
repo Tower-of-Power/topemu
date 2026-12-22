@@ -91,6 +91,12 @@ impl Cartridge {
         })
     }
 
+    /// The ROM1 payload after copier header normalization.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.image.bytes
+    }
+
     #[must_use]
     pub const fn sha1(&self) -> [u8; 20] {
         self.sha1
