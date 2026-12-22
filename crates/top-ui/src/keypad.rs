@@ -356,9 +356,8 @@ fn key_button(ui: &mut Ui, key: PadKey, name: Option<&str>, selected: bool) -> R
         None => mark.clone(),
     };
     let (rect, response) = ui.allocate_exact_size(vec2(KEY_WIDTH, KEY_HEIGHT), Sense::CLICK);
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), &spoken)
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &spoken));
     let visuals = ui.style().interact(&response);
     ui.painter().rect(
         rect,

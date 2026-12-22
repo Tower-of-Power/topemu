@@ -350,7 +350,7 @@ pub fn blocks_game_input(ui: &Ui) -> bool {
 }
 pub use egui::Event as InputEvent;
 
-pub use egui::{Color32, ColorImage, TextureHandle};
+pub use egui::{Color32, ColorImage, TextureHandle, TextureOptions};
 
 /// Exclude floating viewers and interactive UI from game pointer presses.
 #[must_use]

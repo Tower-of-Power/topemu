@@ -15,7 +15,7 @@ use top_runtime::{
     input::{self, A5200_JACKS, A5200Method, Layout, StickCalibration},
 };
 use top_ui::{
-    ColorImage, TextureHandle, Ui,
+    ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
     keypad::{Keypad, KeypadAction, KeypadModel},
     shell::ShellCommand,
@@ -166,7 +166,7 @@ impl A5200Desk {
         let loaded = read_picture(path)
             .map(|image| {
                 ui.ctx()
-                    .load_texture("a5200 keypad picture", image, Default::default())
+                    .load_texture("a5200 keypad picture", image, TextureOptions::default())
             })
             .ok_or_else(|| t!("keypad-picture-unreadable"));
         self.picture = Some(Picture {
@@ -326,15 +326,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .game_options
             .entry(key.clone())
             .or_default();
-        match path.and_then(Path::to_str) {
-            Some(path) => {
-                options.insert(launch::OVERLAY_KEY.into(), path.into());
-            }
-            None => {
-                options.remove(launch::OVERLAY_KEY);
-                if options.is_empty() {
-                    self.config.settings.game_options.remove(&key);
-                }
+        if let Some(path) = path.and_then(Path::to_str) {
+            options.insert(launch::OVERLAY_KEY.into(), path.into());
+        } else {
+            options.remove(launch::OVERLAY_KEY);
+            if options.is_empty() {
+                self.config.settings.game_options.remove(&key);
             }
         }
         self.a5200.picture = None;

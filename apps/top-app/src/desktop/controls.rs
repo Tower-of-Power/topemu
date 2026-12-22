@@ -290,7 +290,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             if let Some(running) = &game.a5200 {
                 return crate::launch::a5200::uses_mouse(
-                    &running.profiles,
+                    running.profiles,
                     &crate::launch::a5200::sticks(&self.config.settings, &game.key),
                 );
             }

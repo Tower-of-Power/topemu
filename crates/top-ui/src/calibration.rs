@@ -94,6 +94,7 @@ pub struct Calibration {
 
 /// The buttons a controller or a pointer chose this pass.
 #[derive(Clone, Copy, Default)]
+#[allow(clippy::struct_excessive_bools)] // One flag per button.
 struct Chosen {
     lead: bool,
     restart: bool,
@@ -209,9 +210,8 @@ fn controller(ui: &Ui) -> Chosen {
 /// The stick as a dot in a square, with the travel recorded so far.
 fn plot(ui: &mut Ui, position: [i16; 2], step: Step) {
     let (rect, response) = ui.allocate_exact_size(vec2(PLOT, PLOT), Sense::hover());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Image, true, t!("calibration-plot"))
-    });
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("calibration-plot")));
     let at = |[x, y]: [i16; 2]| {
         let share = |value: i16| (f32::from(value) / f32::from(i16::MAX)).clamp(-1.0, 1.0);
         rect.center() + vec2(share(x), share(y)) * (PLOT / 2. - space::SM)

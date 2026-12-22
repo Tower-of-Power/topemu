@@ -101,6 +101,7 @@ pub(crate) struct Firmware {
 
 /// Pick the BIOS for a launch. This is the only place the desktop and the
 /// headless runner choose one.
+#[allow(clippy::result_large_err)] // Cold launch-error path.
 pub(crate) fn firmware(config: &Config, bios_dir: &Path) -> Result<Firmware, Problem> {
     let folder = Folder::scan(bios_dir).unwrap_or_default();
     let explicit = crate::bios::path(config, Slot::A5200Stock.key());
@@ -189,13 +190,13 @@ pub(crate) fn presentation(config: &Config, key: &str) -> A5200Presentation {
 
 /// Whether the mouse drives one of the jacks.
 pub(crate) fn uses_mouse(
-    profiles: &[Profile; A5200_JACKS],
+    profiles: [Profile; A5200_JACKS],
     sticks: &[A5200Stick; A5200_JACKS],
 ) -> bool {
     profiles
-        .iter()
+        .into_iter()
         .zip(sticks)
-        .any(|(&profile, stick)| match profile {
+        .any(|(profile, stick)| match profile {
             Profile::Trackball => true,
             Profile::Cx52 | Profile::Wico => stick.method == A5200Method::Mouse,
             Profile::Disconnected | Profile::Masterplay => false,
@@ -439,6 +440,7 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<A52
 
 /// The rows of the Atari 5200 settings page. The controllers in the jacks
 /// and the port count are read at start; the rest applies at once.
+#[allow(clippy::too_many_lines)] // One row per setting, in page order.
 pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     let category = |key: &str, label: &str| OptionCategory {
         key: key.into(),

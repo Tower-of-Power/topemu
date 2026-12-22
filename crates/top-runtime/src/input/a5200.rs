@@ -361,12 +361,11 @@ impl Input {
             Profile::Cx52 | Profile::Wico => self.a5200.sticks[jack].method == A5200Method::Mouse,
             Profile::Disconnected | Profile::Masterplay => false,
         });
-        for jack in 0..A5200_JACKS {
+        for (jack, mask) in masks.into_iter().enumerate() {
             let profile = self.a5200.profiles[jack];
             if profile == Profile::Disconnected {
                 continue;
             }
-            let mask = masks[jack];
             let bit = |button: Button| mask & (1 << button as u8) != 0;
             let mouse = if pointer == Some(jack) {
                 mouse
@@ -450,7 +449,8 @@ impl Input {
             if profile == Profile::Trackball {
                 let motion: [i16; 2] = core::array::from_fn(|axis| {
                     let (low, high) = pad[axis];
-                    #[allow(clippy::cast_possible_truncation)] // At most the ramp's limit.
+                    // Small whole numbers, at most the ramp's limit.
+                    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
                     let lean = (left[axis] * BALL_LIMIT as f32).round() as i32;
                     let total = i32::from(mouse.delta[axis]) * MOUSE_BALL_STEP
                         + BALL_KEY_MOTION * (i32::from(high) - i32::from(low))

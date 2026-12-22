@@ -270,6 +270,7 @@ pub(crate) enum CaptureKey {
 }
 
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // Independent host input states.
 pub(crate) struct Controls {
     slots: Vec<Option<(JoystickId, Gamepad)>>,
     held: BTreeSet<Control>,

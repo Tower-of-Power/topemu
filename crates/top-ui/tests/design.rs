@@ -5644,6 +5644,7 @@ fn the_keypad_shows_the_games_key_names_and_sends_a_key() {
 #[test]
 fn a_controller_presses_one_key_and_closes_the_keypad() {
     use top_host_api::a5200::Key as PadKey;
+    use top_ui::PadAction;
     use top_ui::keypad::{Keypad, KeypadAction, KeypadModel};
 
     let mut gallery = gallery();
@@ -5661,7 +5662,6 @@ fn a_controller_presses_one_key_and_closes_the_keypad() {
         .see()
         .page([], |ui| actions.extend(keypad.show(ui.ctx(), &model)));
     shown.dump("a5200-keypad-controller");
-    use top_ui::PadAction;
     for press in [PadAction::Down, PadAction::Right, PadAction::Confirm] {
         gallery.page([pad_press(press)], |ui| {
             actions.extend(keypad.show(ui.ctx(), &model));
