@@ -56,6 +56,7 @@ pub(crate) enum AuxiliarySave {
 
 pub(crate) enum SavePath {
     Regular(PathBuf),
+    A7800Battery(PathBuf),
     Pcb(PathBuf, usize),
     NgcdCard(PathBuf),
     PcfxInternal(PathBuf),
@@ -114,6 +115,7 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     let save = path
         .map(|path| match path {
             SavePath::Regular(path) => SaveWorker::start(path).map(Some),
+            SavePath::A7800Battery(path) => SaveWorker::start_a7800_battery(path).map(Some),
             SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity).map(Some),
             SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path).map(Some),
             SavePath::PcfxInternal(path) => Ok(open_pcfx_backup(

@@ -100,7 +100,15 @@ impl A5200Desk {
             ShellCommand::ToggleKeypad if self.keypad.is_open() => return self.keypad.close(),
             ShellCommand::ToggleKeypad => self.keypad.open(false),
             ShellCommand::OpenKeypadForPad => self.keypad.open(true),
-            ShellCommand::CalibrateStick => return self.calibrate(0),
+            ShellCommand::CalibrateStick => {
+                // The port the open keypad shows, else the first one.
+                let port = if self.keypad.is_open() {
+                    self.keypad.port()
+                } else {
+                    0
+                };
+                return self.calibrate(port);
+            }
             _ => {}
         }
         None
@@ -320,13 +328,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let Some(key) = self.game.as_ref().map(|game| game.key.clone()) else {
             return;
         };
+        // Settings are text: keep the old picture when the name is not.
+        let path = match path.map(Path::to_str) {
+            Some(None) => return self.report(t!("keypad-picture-name")),
+            path => path.flatten(),
+        };
         let options = self
             .config
             .settings
             .game_options
             .entry(key.clone())
             .or_default();
-        if let Some(path) = path.and_then(Path::to_str) {
+        if let Some(path) = path {
             options.insert(launch::OVERLAY_KEY.into(), path.into());
         } else {
             options.remove(launch::OVERLAY_KEY);

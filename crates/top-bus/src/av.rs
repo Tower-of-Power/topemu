@@ -183,6 +183,10 @@ pub trait FrameSink {
     }
     fn palette_span(&mut self, _codes: &[PixelCode]) {}
     fn span(&mut self, span: Span, codes: &[PixelCode]);
+    /// Deliver a span with the horizontal position supplied by the device.
+    fn positioned_span(&mut self, _x: u16, span: Span, codes: &[PixelCode]) {
+        self.span(span, codes);
+    }
     /// Deliver a span with the physical line origin, even when a capture
     /// opens after its first pixel.
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
@@ -230,6 +234,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         self.video.span(span, codes);
+    }
+    fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
+        self.video.positioned_span(x, span, codes);
     }
     fn wants_pixels(&self) -> bool {
         self.video.wants_pixels()

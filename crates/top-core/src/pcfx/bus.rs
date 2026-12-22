@@ -4,7 +4,7 @@
 
 use alloc::boxed::Box;
 
-use top_bus::PcfxStorage;
+use top_bus::{PcfxBusRegion, PcfxStorage};
 use top_huc6270::Vdc;
 use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
@@ -19,7 +19,8 @@ use super::{
         PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B,
     },
     cd::Drive,
-    devices::{BoardPart, ConsolePart, Device},
+    devices::Device,
+    fxga::Fxga,
     huc6261::Huc6261,
     input::KPort,
     interrupt::Interrupt,
@@ -102,24 +103,29 @@ pub(super) struct BoardBus {
     pub sound: SoundBox,
     pub psg: Psg,
     pub drive: Drive,
-    pub part: ConsolePart,
+    pub fxga: Option<Box<Fxga>>,
 }
 
 impl Bus for BoardBus {
     fn word_bus(&self, space: Space, address: u32, write: bool) -> WordBus {
-        self.part.claim(space, address, write).unwrap_or({
-            match (space, address >> 24, write) {
-                (Space::Io, ..) => WordBus::Split16,
-                (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => WordBus::Native32,
-                _ => WordBus::Split16,
-            }
-        })
+        self.fxga
+            .as_ref()
+            .and_then(|_| Fxga::claim(space, address))
+            .unwrap_or({
+                match (space, address >> 24, write) {
+                    (Space::Io, ..) => WordBus::Split16,
+                    (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => {
+                        WordBus::Native32
+                    }
+                    _ => WordBus::Split16,
+                }
+            })
     }
 }
 
 impl BoardBus {
     fn decode(&self, space: Space, address: u32, width: Width, write: bool) -> Target {
-        if self.part.claim(space, address, write).is_some() {
+        if self.fxga.is_some() && Fxga::claim(space, address).is_some() {
             return Target::Part;
         }
         Self::decode_console(space, address, width, write, self.card.is_some())
@@ -172,12 +178,32 @@ impl BoardBus {
         Target::Data(chip, port)
     }
 
+    pub(super) fn event_port(&self, beat: Beat) -> Option<(top_bus::pcfx_events::PcfxChip, u16)> {
+        use top_bus::pcfx_events::PcfxChip;
+        let (chip, port) = match self.decode(beat.space, beat.address, beat.width, true) {
+            Target::Chip(chip, port) | Target::Data(chip, port) => (
+                match chip {
+                    Chip::Sound => PcfxChip::SoundBox,
+                    Chip::Rainbow => PcfxChip::Rainbow,
+                    Chip::Encoder => PcfxChip::Encoder,
+                    Chip::VdcA => PcfxChip::VdcA,
+                    Chip::VdcB => PcfxChip::VdcB,
+                    Chip::King => PcfxChip::King,
+                },
+                port,
+            ),
+            Target::KPort(port) => (PcfxChip::Input, port),
+            Target::ExpReset(port) | Target::Sys(port) => (PcfxChip::System, port),
+            Target::Irq(port) => (PcfxChip::Irq, port),
+            Target::Timer(port) => (PcfxChip::Timer, port),
+            _ => return None,
+        };
+        Some((chip, u16::try_from(port).ok()?))
+    }
+
     fn wait(&self, beat: Beat, page: u32) -> u8 {
         let write = beat.write.is_some();
         let target = self.decode(beat.space, beat.address, beat.width, write);
-        if matches!(target, Target::Part) {
-            return self.part.wait(beat.space, beat.address, beat.width, write);
-        }
         Self::console_wait(beat, target, page)
     }
 
@@ -218,15 +244,25 @@ impl BoardBus {
         }
     }
 
-    pub fn validate_receipt(receipt: Receipt, gates: Gates, cut: u64, next_token: u64) -> bool {
+    pub fn validate_receipt(
+        receipt: Receipt,
+        gates: Gates,
+        cut: u64,
+        next_token: u64,
+        fxga: bool,
+    ) -> bool {
         let beat = receipt.beat;
-        let target = Self::decode_console(
-            beat.space,
-            beat.address,
-            beat.width,
-            beat.write.is_some(),
-            false,
-        );
+        let target = if fxga && Fxga::claim(beat.space, beat.address).is_some() {
+            Target::Part
+        } else {
+            Self::decode_console(
+                beat.space,
+                beat.address,
+                beat.width,
+                beat.write.is_some(),
+                false,
+            )
+        };
         let is_dram = matches!(target, Target::Dram | Target::DramHole);
         let page = if is_dram {
             dram_page(beat.address)
@@ -284,11 +320,19 @@ impl BoardBus {
         self.sound.reset(at / PcfxTimebase::CLOCK);
         self.psg.reset();
         self.drive.chip.reset();
-        self.part.reset(at);
+        if let Some(fxga) = &mut self.fxga {
+            fxga.reset();
+            Fxga::king_mode(&mut self.king);
+            self.gates.irq = Interrupt::fxga();
+        }
     }
 
     pub fn lines(&self) -> u8 {
-        (u8::from(self.part.irq()) << PCFX_IRQ_HUC6273)
+        (u8::from(
+            self.fxga
+                .as_ref()
+                .is_some_and(|fxga| fxga.aurora.irq_line()),
+        ) << PCFX_IRQ_HUC6273)
             | (u8::from(self.vdc[1].irq()) << PCFX_IRQ_VDC_B)
             | (u8::from(self.king.irq_level()) << PCFX_IRQ_KING)
             | (u8::from(self.vdc[0].irq()) << PCFX_IRQ_VDC_A)
@@ -365,7 +409,7 @@ impl BoardBus {
             }
             Target::Internal => u32::from(self.internal.read(address, width)),
             Target::Card => u32::from(self.card.as_ref()?.read(address, width)),
-            Target::Part => self.part.peek_access(space, address, width),
+            Target::Part => self.fxga.as_ref()?.read(space, address, width),
         };
         Some(value)
     }
@@ -387,6 +431,45 @@ impl BoardBus {
             self.peek_target(target, space, address, Width::Byte, at)?
                 .to_le_bytes()[0],
         )
+    }
+
+    pub(super) fn debug_region(
+        &self,
+        space: Space,
+        address: u32,
+        width: Width,
+        write: bool,
+    ) -> PcfxBusRegion {
+        match self.decode(space, address, width, write) {
+            Target::Dram => PcfxBusRegion::Dram,
+            Target::DramHole => PcfxBusRegion::DramHole,
+            Target::Bios => PcfxBusRegion::Bios,
+            Target::Internal => PcfxBusRegion::InternalBackup,
+            Target::Card => PcfxBusRegion::FxBmp,
+            Target::Chip(..) => PcfxBusRegion::ChipIo,
+            Target::Data(..) if write => PcfxBusRegion::ApertureWrite,
+            Target::Data(..) | Target::ApertureWriteOnly => PcfxBusRegion::ApertureRead,
+            Target::Part => PcfxBusRegion::Expansion,
+            Target::IoHole => PcfxBusRegion::UnmappedIo,
+            Target::MemHole => PcfxBusRegion::Open,
+            _ => PcfxBusRegion::ControlIo,
+        }
+    }
+
+    pub(super) fn debug_read_backing(
+        &self,
+        region: PcfxBusRegion,
+        address: u32,
+        width: Width,
+    ) -> Option<(u32, Width)> {
+        let offset = match region {
+            PcfxBusRegion::Dram => return Some((address, width)),
+            PcfxBusRegion::Bios => return Some((address & 0xf_ffff, width)),
+            PcfxBusRegion::InternalBackup => self.internal.cell(address, width)?,
+            PcfxBusRegion::FxBmp => self.card.as_ref()?.cell(address, width)?,
+            _ => return None,
+        };
+        Some((u32::try_from(offset).ok()?, Width::Byte))
     }
 
     /// The physical cell(s) this beat addresses. Honor the backup gate on writes.
@@ -418,11 +501,20 @@ impl BoardBus {
 
     /// Native B-window writes apply the data port twice. Keep the high
     /// half pending if the posted low half still owns the chip port.
-    pub fn apply(&mut self, receipt: &mut Receipt, at: u64) -> Option<(BusResult, bool)> {
+    pub fn apply(
+        &mut self,
+        receipt: &mut Receipt,
+        at: u64,
+        mut observe: impl FnMut(&Self, Beat),
+    ) -> Option<(BusResult, bool)> {
         let beat = receipt.beat;
         let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
         if !Self::data_word(beat, target) {
-            return self.access(beat, at);
+            let result = self.access(beat, at)?;
+            if !result.1 && beat.write.is_some() {
+                observe(self, beat);
+            }
+            return Some(result);
         }
         let mut half = beat;
         half.width = Width::Half;
@@ -430,10 +522,12 @@ impl BoardBus {
         if !receipt.high {
             half.write = Some(word & 0xffff);
             self.access(half, at)?;
+            observe(self, half);
             receipt.high = true;
         }
         half.write = Some(word >> 16);
         let result = self.access(half, at)?;
+        observe(self, half);
         receipt.high = false;
         Some(result)
     }
@@ -504,12 +598,6 @@ impl BoardBus {
                         .and_then(|device| device.read(port, width, at));
                     chip_value(chip, port, width, raw)
                 }
-                Target::Part => {
-                    Some(
-                        self.part
-                            .read_access(beat.space, beat.address, beat.width, at),
-                    )
-                }
                 _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
             };
             if let Target::KPort(port) = target {
@@ -563,9 +651,11 @@ impl BoardBus {
                     card.write(beat.address, beat.width, bytes[0], self.gates.backup);
                 }
             }
-            Target::Part => self
-                .part
-                .write_access(beat.space, beat.address, beat.width, data, at),
+            Target::Part => {
+                if let Some(fxga) = &mut self.fxga {
+                    fxga.write(beat.space, beat.address, beat.width, data);
+                }
+            }
             _ => {}
         }
     }

@@ -306,7 +306,10 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
             session.active_integrity_claim(),
             Some(IntegrityClaim::Ranked)
         );
-        session.leave_integrity_claim();
+        assert!(CoreSession::probe(&mut session).is_none());
+        assert!(session.open_debugger().is_ok());
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(CoreSession::probe(&mut session).is_some());
         assert_eq!(session.reset(ResetKind::Soft), Ok(()));
         assert!(
             session
@@ -511,3 +514,4 @@ fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
         .start_movie(A5200Movie::decode(&movie.encode()).unwrap(), false)
         .unwrap();
 }
+mod debugger;

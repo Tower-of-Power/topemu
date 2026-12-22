@@ -87,11 +87,16 @@ impl Device for CdUnit {
 }
 
 impl CdUnit {
-    pub fn new(rom: Image, discs: Arc<[CdMedia]>, grid: JagTimebase) -> Self {
+    pub fn new(
+        rom: Image,
+        discs: Arc<[CdMedia]>,
+        grid: JagTimebase,
+        speed: super::CdSpeed,
+    ) -> Self {
         Self {
             rom,
             chip: Butch::default(),
-            drive: Drive::new(discs, grid),
+            drive: Drive::new(discs, grid, speed),
         }
     }
 

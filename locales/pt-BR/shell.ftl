@@ -1055,6 +1055,98 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
 
+## PC-FX debugger
+
+debug-fx-video = Vídeo
+debug-fx-events = Eventos
+debug-fx-tiles = Tiles
+debug-fx-tile-page = Página de tiles
+debug-fx-palette = Paleta
+debug-fx-sprite = Sprite
+debug-fx-beam = Linha { $line } · Ciclo { $clock }
+debug-fx-registers = Registradores
+debug-fx-register = Registrador
+debug-fx-save-png = Salvar PNG…
+debug-fx-png-error = Não foi possível codificar o PNG.
+debug-fx-reading = Lendo sessão…
+debug-fx-mode = Modo
+debug-fx-priority = Prioridade
+debug-fx-scroll = Rolagem X / Y
+debug-fx-main = Mapa principal
+debug-fx-sub = Mapa secundário
+debug-fx-wrap = Repetir coordenadas
+debug-fx-matrix = Matriz afim (8.8)
+debug-fx-center = Centro afim
+debug-fx-program = Microprograma do KING
+debug-fx-king-preview = Prévia usa a KRAM e as travas de linha atuais para todas as linhas.
+debug-fx-word-address = Endereço da palavra
+debug-fx-previous = Página anterior
+debug-fx-next = Próxima página
+debug-fx-kram-location = Página { $page } · Banco { $bank }
+debug-fx-on = Ativo
+debug-fx-off = Inativo
+debug-fx-idle = Ocioso
+debug-fx-search-marker = Buscando marcador
+debug-fx-marker = Marcador do bloco
+debug-fx-block-size = Lendo tamanho do bloco
+debug-fx-tables = Lendo tabelas
+debug-fx-complete = Concluído
+debug-fx-malformed = Bloco inválido
+debug-fx-no-header = Sem cabeçalho
+debug-fx-underrun = Dados insuficientes
+debug-fx-phase = Fase do decodificador
+debug-fx-window-row = Janela restante / Linha de saída
+debug-fx-bytes = Bytes restantes / Examinados
+debug-fx-rle-pixels = Pixels RLE
+debug-fx-jpeg-position = Coluna JPEG / Bloco / Bits
+debug-fx-marker-restart = Reinício por marcador
+debug-fx-no-strips = Nenhuma faixa decodificada ainda.
+debug-fx-mixer-order = Ordem de prioridade travada, do fundo para a frente.
+debug-fx-plane = Plano
+debug-fx-enabled = Ativo
+debug-fx-blend-pair = Par de mistura
+debug-fx-palette-offset = Deslocamento da paleta
+debug-fx-vdc-bg = Fundo do VDC
+debug-fx-vdc-sprites = Sprites do VDC
+debug-fx-live = Atual
+debug-fx-latched = Travado
+debug-fx-start = Iniciar captura
+debug-fx-stop = Parar captura
+debug-fx-clear = Limpar histórico
+debug-fx-capture-hint = Inicie a captura e execute ou avance passo a passo para coletar eventos.
+debug-fx-no-events = Nenhum evento capturado ainda.
+debug-fx-latest = Campo mais recente
+debug-fx-field-picker = Campo
+debug-fx-field = Campo { $field } · Tick { $tick }
+debug-fx-dropped = Eventos descartados: { $count }
+debug-fx-writes = Escritas nos chips
+debug-fx-sectors = Setores do CD
+debug-fx-rainbow-blocks = Blocos do Rainbow
+debug-fx-reset = Reinicialização
+debug-fx-map = Mapa do campo
+debug-fx-axes = Linha ↓ · Ponto desde a borda da varredura →
+debug-fx-event-count = Eventos exibidos: { $count }
+debug-fx-host = Host
+debug-fx-writer = Endereço de barramento { $address } · Iniciado por { $actor }
+debug-fx-fetch-detail = Palavra KRAM { $word } · Banco coincide { $accepted }
+debug-fx-listing = Mostrar na listagem
+debug-fx-partial = Parcial
+debug-fx-open = Aberto
+debug-fx-write = Escrita em { $chip } { $port } ← { $value }
+debug-fx-irq = Linhas de IRQ { $lines } · Nível do V810 { $level }
+debug-fx-irq-accept = V810 aceitou IRQ { $code }
+debug-fx-ack = { $initiator } ACK byte { $lane } · { $address } ← { $value }
+debug-fx-unmapped = Destino sem memória
+debug-fx-data = Dados
+debug-fx-header = Cabeçalho
+debug-fx-audio = Áudio
+debug-fx-sector = Setor do CD { $lba } · { $kind }
+debug-fx-slot = Slot do KING { $slot } · { $instruction } · Ponto de leitura { $dot }
+debug-fx-block = Bloco do Rainbow { $marker } · { $state }
+debug-fx-input = Portas de controle
+debug-fx-system = Controle do sistema
+debug-fx-timer = Temporizador
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
@@ -1085,6 +1177,8 @@ keypad-remove-picture = Remover imagem
 keypad-pad-hint = Mova com o direcional. O botão de baixo aperta, o da direita fecha.
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = Não é possível mostrar esta imagem. Escolha um arquivo PNG.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Não é possível salvar este nome de arquivo. Renomeie o arquivo e escolha de novo.
 # Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
 calibration-title = Calibrar joystick, porta { $port }
 # Context: Joystick calibration, step 1. Room: two lines.
