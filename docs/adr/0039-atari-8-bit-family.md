@@ -211,7 +211,9 @@ Odd half-cell delays are exact multiples of 45 ticks. Derive time
 from the received edge, with no rounding to the CPU grid. The SIO bus
 only owns topology traversal, line resolution and dispatch. Each drive
 owns its serial sampler/shifter, command/transfer buffers, drive address,
-reply timing, PERCOM, head/angle/retries/weak state and mounted disk.
+reply timing, PERCOM, head/angle/retries/weak state and mount generation,
+and names the inserted disk by its manifest index. A disk is a separate
+unit that owns its written contents, in or out of a drive.
 The recorder owns its sample deadline and transport, the printer owns
 its frame/capture state. None holds a board or session reference.
 
@@ -276,9 +278,20 @@ which runs via the stock OS, D1 and SIO and carries out [media] rules
 loader recipe/version and binary hash. No direct memory injection.
 Record disk or tape availability in the session manifest.
 
-Use a mutable `DiskDelta` per mounted disk and `FlashDelta` per flash
-unit. The device sees its working delta immediately at the emulated
-effect and the session stages dirty generations at cuts. A disk delta
+Written contents belong to the disk, not to the drive. Give each writable
+disk of the session manifest one media-backed block whose length is fixed
+at launch, sized for the larger of its image and the largest format of the
+fitted drives. Key the block by manifest index + 1, which limits a session
+to 255 disks. Keep geometry, format generation and write protection as
+per-disk scalars. Mount an image over 1,474,560 payload bytes, or a
+write-protected one, read-only and without a block. A format that does not
+fit the block ends in a drive error (U-3335). `DiskDelta` is only the host
+form of those writes: compute it from the block to save or export, and
+load it before power-on.
+
+Use a mutable `FlashDelta` per flash unit. A disk or flash write is
+visible to the guest immediately at the emulated effect, and the session
+stages dirty generations at cuts. A disk delta
 records formatted geometry/base replacement and changed sectors or
 physical copies in stable key order, including updated status. A flash
 delta keys physical blocks by offset in the resolved chip geometry.
@@ -291,7 +304,7 @@ can confirm it. Base image bytes are immutable.
 Session storage owns initial durable validation and the atomic sidecar
 writer. Use committed retained-frame generations only, with an
 idempotent retry token and compare-and-swap against the last stored
-generation. Snapshot working deltas and their dirty frontier in memory.
+generation. Snapshot disk blocks, flash working deltas and their dirty frontier in memory.
 On external load or rewind that diverges from already persisted data,
 detach that store for the session and work privately. Forked output
 never reaches unload flush. A failed sidecar write leaves its confirmed
@@ -374,8 +387,8 @@ sibling identities, including during arbiter extraction.
 | Layer | State and identity |
 | --- | --- |
 | Cold identity | Resolved physical profile, fitted RAM and standard/rate, ordered connector paths and device models, independently resolved cartridge schemes, normalized mapped firmware and media digests, geometry, write protection, virtual disk loader identity, audio profile, boot inputs/policy, seed and initial durable digest. Use SHA-1 for external inventories and SHA-256 contents in canonical identity. Stable identity uses digests of the resolved mapped firmware slices and cartridge payloads before transforms; record envelope and source provenance separately. |
-| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation and working deltas. A mounted image reference is state after launch and must resolve by hash in the manifest. |
-| Slot / positional / file | Same-instance stamped slots and positional geometry preserve exact mid-cycle continuation. The chunked file names versions and paths, matches the boot fingerprint and resolves current mounted immutable media by manifest digest. Validate identity, domain, geometry, block sizes/checksums, deadlines, continuation and referenced media before swapping any live state. User saves are at field cuts; internal codecs still support mid-transfer continuation. |
+| Mutable state | Board and chip clocks, CPU proposal/grant/effect/completion, memory, retained bus bytes, pending pin updates and input cursor, ANTIC beam and partially completed slot, GTIA pipelines and half-clock output frontier, POKEY serial/charge/scan/audio state, PIA flags/history/decay, downstream cart latches and clocks, SIO lines, device deadlines/receivers/transport/mechanics, disk mount generation, per-disk scalars and written-content blocks, and flash working deltas. A savestate never carries `DiskDelta` bytes. A mounted image reference is state after launch and must resolve by hash in the manifest. |
+| Slot / positional / file | Same-instance stamped slots and positional geometry preserve exact mid-cycle continuation. The chunked file names versions and paths, matches the boot fingerprint and resolves current mounted immutable media by manifest digest. Validate identity, domain, geometry, block sizes/checksums, deadlines, continuation and referenced media, and that no two drives name the same disk, before swapping any live state. User saves are at field cuts; internal codecs still support mid-transfer continuation. |
 | Session | Keep accepted event order, staged output/receipt cursors, tracing, confirmations and persisted generation bookkeeping. Store pending guest event application in the checkpoint or reconstruct it from the sealed journal and cursor. Wall time, file paths, host bindings, palette, display and storage handles are outside machine identity and state. |
 
 Default to ADR-0003's `Seeded` profile and `0x546F7765724F6650`.
