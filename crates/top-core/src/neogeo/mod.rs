@@ -76,7 +76,6 @@ mod debugger;
 mod ext;
 mod gaps;
 mod memory;
-mod sound_player;
 mod state;
 
 #[cfg(test)]
@@ -100,6 +99,7 @@ pub use top_neogeo::protection::{
 };
 pub use top_neogeo::rtc::{Calendar, RtcPolicy, Upd4990a};
 pub use top_neogeo::slots;
+pub use top_neogeo::sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use top_neogeo::variant::{
     AudioOutput, Availability, BoardVariant, CardSlot, Chipset, TvStandard, VariantFlags,
     VariantSpec,
@@ -114,7 +114,6 @@ pub use debugger::{
     NeoGeoMemoryWrite, NeoGeoProtectionView, NeoGeoSystemSnapshot, NeoGeoWriteSpace,
 };
 pub use ext::{NeoGeoDebugExt, NeoGeoExt, NeoGeoStateExt};
-pub use sound_player::{SoundPlayer, SoundPlayerBackend};
 pub use state::NeoGeoScalars;
 pub use top_lspc::{
     Beam, Controls as LspcControls, Fetch, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,

@@ -3740,12 +3740,14 @@ dependencies = [
 name = "top-neogeo"
 version = "0.1.0"
 dependencies = [
+ "top-audio",
  "top-bus",
  "top-cart",
  "top-lspc",
  "top-opnb",
  "top-state",
  "top-time",
+ "top-z80",
 ]
 
 [[package]]
