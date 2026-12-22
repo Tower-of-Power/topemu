@@ -27,7 +27,7 @@
 //! | 0D000000–0DFFFFFF or 0DFFFF00–0DFFFFFF | WS2 EEPROM, see [eeprom] |
 //! | 0E000000–0FFFFFFF | Parallel backup and optional tilt, see [backup] and [sensors] |
 //! | 080000C4, 080000C6, 080000C8 | Optional ROM GPIO, see [gpio] |
-//! | 08800100–0880010F | Matrix mapper registers on equipped boards, see [`video_pak`] |
+//! | 08800100–088001FF | Matrix mapper registers, repeating every 40h, on equipped boards, see [`video_pak`] |
 //!
 //! ## Behaviour and quirks
 //!
