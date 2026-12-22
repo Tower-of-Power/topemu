@@ -22,6 +22,7 @@ use top_host_api::{
 
 pub mod cards;
 mod debug;
+mod faults;
 mod host;
 mod integrity;
 pub mod link;
@@ -148,6 +149,8 @@ pub struct GbaSession {
     levels: Vec<Level>,
     stats: GbaFieldEvidence,
     debugger: Option<GbaDebugMux>,
+    faults: Option<faults::Faults>,
+    missing_save_marker: bool,
     freezes: alloc::vec::Vec<top_host_api::FreezeEntry>,
     next_freeze: u64,
     symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
@@ -208,6 +211,8 @@ impl GbaSession {
         } else {
             [0; 20]
         };
+        let missing_save_marker = config.identity.save_hardware != cart::SaveHardware::None
+            && cart::scan_markers(&config.rom).is_empty();
         let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
@@ -232,6 +237,8 @@ impl GbaSession {
             levels: Vec::new(),
             stats: GbaFieldEvidence::default(),
             debugger: None,
+            faults: None,
+            missing_save_marker,
             freezes: alloc::vec::Vec::new(),
             next_freeze: 0,
             symbols: alloc::sync::Arc::default(),
@@ -341,6 +348,9 @@ impl GbaSession {
             return Err(GbaCheatError::Refused);
         }
         self.system.queue_gba_cheats(at, patches)?;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.gate.invalidate_cold_boot();
         self.record(GbaMutation::Cheats(patches.into()));
         Ok(())
@@ -361,6 +371,9 @@ impl GbaSession {
             return Err(GbaCheatError::Refused);
         }
         self.system.queue_gba_cheat_program(at, program)?;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.gate.invalidate_cold_boot();
         if self.recording.is_some() {
             self.record(GbaMutation::CheatProgram(program.operations().collect()));
@@ -466,11 +479,16 @@ impl GbaSession {
     }
 
     fn run_unobserved(&mut self, limit: Option<GbaCut>) -> Result<(), GbaRunError> {
+        self.run_prefix(limit, false)
+    }
+
+    fn run_prefix(&mut self, limit: Option<GbaCut>, retained: bool) -> Result<(), GbaRunError> {
         let field = *self
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
-        let mut sink = self.capture.sink();
+        let faults = if retained { self.faults.as_mut() } else { None };
+        let mut sink = self.capture.sink_with_faults(faults);
         if let Some(limit) = limit {
             self.system.run_gba_field_prefix(field, limit, &mut sink)?;
         } else {
@@ -526,7 +544,10 @@ impl Capture {
         writer
     }
 
-    fn sink(&mut self) -> CaptureSink<'_> {
+    fn sink_with_faults<'a>(
+        &'a mut self,
+        faults: Option<&'a mut faults::Faults>,
+    ) -> CaptureSink<'a> {
         let mut writer = self.arena.writer();
         if let Some(prefix) = self.prefix {
             writer.resume(prefix);
@@ -538,6 +559,7 @@ impl Capture {
             prefix: &mut self.prefix,
             pcm: &mut self.pcm,
             first: &mut self.first_pcm,
+            faults,
         }
     }
 }
@@ -547,6 +569,7 @@ struct CaptureSink<'a> {
     prefix: &'a mut Option<av::FieldPrefix>,
     pcm: &'a mut Vec<[i16; 2]>,
     first: &'a mut u64,
+    faults: Option<&'a mut faults::Faults>,
 }
 
 impl Drop for CaptureSink<'_> {
@@ -562,6 +585,16 @@ impl FrameSink for CaptureSink<'_> {
 
     fn raster_span(&mut self, origin: u64, span: av::Span, codes: &[av::PixelCode]) {
         self.writer.raster_span(origin, span, codes);
+    }
+
+    fn wants_gba_guest_facts(&self) -> bool {
+        self.faults.is_some()
+    }
+
+    fn gba_guest_fact(&mut self, fact: top_host_api::guest::GbaGuestFact) {
+        if let Some(faults) = &mut self.faults {
+            faults.observe(fact);
+        }
     }
 
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {
