@@ -251,10 +251,7 @@ impl<P: Profile> Cpu<P> {
         apply: impl FnOnce(Proposal) -> u8,
     ) -> Result<Transfer, BusError> {
         let proposal = self.current_request();
-        let receipt = self.receipt_mut(id)?;
-        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
-            return Err(BusError::PhaseNotDue);
-        }
+        let receipt = self.effect_receipt(id, at)?;
         let read = apply(proposal);
         let data = match proposal.direction {
             Direction::Read => read,
@@ -262,6 +259,24 @@ impl<P: Profile> Cpu<P> {
         };
         receipt.data = Some(data);
         Ok(Transfer { proposal, data })
+    }
+
+    /// Record the byte from a strobe the board already decoded and applied.
+    /// For writes the caller passes the byte driven by the proposal.
+    ///
+    /// # Errors
+    /// The identified effect must be due and previously unconsumed.
+    pub fn capture_effect(&mut self, id: u64, at: u64, data: u8) -> Result<(), BusError> {
+        self.effect_receipt(id, at)?.data = Some(data);
+        Ok(())
+    }
+
+    fn effect_receipt(&mut self, id: u64, at: u64) -> Result<&mut Receipt, BusError> {
+        let receipt = self.receipt_mut(id)?;
+        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
+            return Err(BusError::PhaseNotDue);
+        }
+        Ok(receipt)
     }
 
     /// Deliver the captured byte and lines once, returning elapsed board
@@ -286,6 +301,16 @@ impl<P: Profile> Cpu<P> {
         Ok(cost)
     }
 
+    /// Deliver the sampled byte and lines of the current occupied cycle.
+    ///
+    /// # Errors
+    /// The board must have captured the effect and sample, and the cycle
+    /// must end at this tick.
+    #[inline]
+    pub fn complete_current(&mut self, at: u64) -> Result<u64, BusError> {
+        self.complete(self.state.id, at)
+    }
+
     /// Timing of an occupied cycle, including open edges, for scheduling.
     #[must_use]
     pub fn in_flight(&self) -> Option<(Proposal, u64, Timing)> {
@@ -306,5 +331,20 @@ impl<P: Profile> Cpu<P> {
             .as_mut()
             .filter(|_| self.state.id == id)
             .ok_or(BusError::WrongRequest)
+    }
+}
+
+impl Cpu<crate::Sally> {
+    /// Apply a denied Sally cycle. All pending Sally cycles accept HALT.
+    ///
+    /// # Errors
+    /// A cycle must be pending and ungranted, with reset deasserted.
+    #[inline]
+    pub fn hold_current(&mut self, lines: Lines) -> Result<(), BusError> {
+        if !self.offers(self.state.id) {
+            return Err(BusError::WrongRequest);
+        }
+        self.on_hold(lines);
+        Ok(())
     }
 }

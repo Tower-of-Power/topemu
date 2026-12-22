@@ -578,6 +578,10 @@ impl FrameSink for Output<'_> {
         writer.raster_span(origin, span, codes);
     }
 
+    fn a7800_batch_raster(&self) -> bool {
+        true
+    }
+
     fn a7800_select(&mut self, at: u64, source: av::SourceId) {
         if self.mux.last().is_none_or(|&(_, prior)| source != prior) {
             self.mux.push((at, source));

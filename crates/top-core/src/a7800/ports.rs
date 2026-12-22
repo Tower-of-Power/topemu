@@ -214,6 +214,11 @@ pub(super) struct InputEdge {
 }
 
 impl InputEdge {
+    pub(super) fn attaches_gun(self) -> bool {
+        self.attaches()
+            .is_some_and(|(_, device)| device == Device::LightGun)
+    }
+
     /// The port this edge samples or attaches; the console switches have none.
     fn port(self) -> Option<usize> {
         match self.target {
@@ -531,7 +536,7 @@ impl Ports {
             })
     }
 
-    pub(super) fn has_gun(self) -> bool {
+    pub(super) fn has_gun(&self) -> bool {
         self.devices.contains(&Device::LightGun)
     }
 
@@ -577,7 +582,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn swcha(self) -> u8 {
+    pub(super) fn swcha(&self) -> u8 {
         let mates = mates(&self.jacks);
         let [left, right] = [0, 1].map(|port| match self.devices[port] {
             Device::ProLine => !(self.pads[port].to_le_bytes()[0] >> 4) & 15,
@@ -588,7 +593,7 @@ impl Ports {
     }
 
     /// The level of INPT0 to INPT3 while the ports are not dumped.
-    pub(super) fn analog(self, index: u8, at: u64, standard: VideoStandard) -> bool {
+    pub(super) fn analog(&self, index: u8, at: u64, standard: VideoStandard) -> bool {
         let port = usize::from(index / 2);
         match self.devices[port] {
             // Pin 5 (even) is the right button and pin 9 the left.
@@ -597,7 +602,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn trigger_pins(self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
+    pub(super) fn trigger_pins(&self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
         let outputs = riot.port_a_outputs();
         let port = riot.view();
         let driven_low = port.direction[1] & !port.latch[1];

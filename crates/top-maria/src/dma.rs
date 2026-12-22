@@ -3,7 +3,7 @@
 
 use top_state::{Pod, pod_enum};
 
-use crate::{LINE_DOTS, LineRam, Maria, Region, Zone};
+use crate::{LINE_DOTS, LineRam, Maria, Region, Zone, raster::PackedLineRam};
 
 /// Dot at which MARIA swaps Line RAM and may request SALLY's bus.
 pub const DMA_DOT: u16 = 28;
@@ -375,6 +375,14 @@ impl Maria {
     /// without reads may run before or after it. The board can save after
     /// each return, including between the two bytes of a wide character.
     pub fn step_dma(&mut self, ram: &mut LineRam, memory: &mut impl DmaMemory) -> DmaStep {
+        let Ok(ram) = ram.as_flattened_mut().try_into() else {
+            return DmaStep::Inactive;
+        };
+        self.step_dma_in(ram, memory)
+    }
+
+    /// As [`Self::step_dma`], for a board with contiguous line RAM.
+    pub fn step_dma_in(&mut self, ram: &mut PackedLineRam, memory: &mut impl DmaMemory) -> DmaStep {
         loop {
             match self.dma.phase {
                 Phase::Idle | Phase::Requested | Phase::Hold => return DmaStep::Inactive,
@@ -510,7 +518,11 @@ impl Maria {
         self.dma.phase = Phase::Object;
     }
 
-    fn fetch_object(&mut self, ram: &mut LineRam, memory: &mut impl DmaMemory) -> Option<DmaStep> {
+    fn fetch_object(
+        &mut self,
+        ram: &mut PackedLineRam,
+        memory: &mut impl DmaMemory,
+    ) -> Option<DmaStep> {
         let address = self.dma.object.source;
         self.dma.object.source = address.wrapping_add(1);
         if self.dma.object.indirect {
@@ -537,7 +549,7 @@ impl Maria {
         }
     }
 
-    fn fetch_pattern(&mut self, ram: &mut LineRam, memory: &mut impl DmaMemory) -> DmaStep {
+    fn fetch_pattern(&mut self, ram: &mut PackedLineRam, memory: &mut impl DmaMemory) -> DmaStep {
         let (access, byte) = self.read_dma(memory, self.dma.object.pattern, FetchKind::Graphics);
         self.draw_byte(ram, byte);
         if self.dma.phase == Phase::FirstPattern && self.dma.object.double_width {
