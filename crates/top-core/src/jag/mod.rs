@@ -291,6 +291,7 @@ mod occupancy;
 mod op;
 mod options;
 mod save;
+mod sideload;
 mod state;
 mod tom;
 
@@ -302,6 +303,7 @@ pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use options::{CdSpeed, ClockScale, JagOptions};
 pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
+pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_SETTINGS};
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;

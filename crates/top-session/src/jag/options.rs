@@ -20,6 +20,9 @@ pub const IDLE_LOOP_CLAIM_REFUSAL: &str = "Jaguar idle-loop skipping changes the
 pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
     "This Jaguar firmware and media row is not qualified for integrity claims.";
 
+pub const SIDELOAD_CLAIM_REFUSAL: &str =
+    "A Jaguar development sideload cannot be used in integrity mode.";
+
 pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
 
 /// Compatibility key for a Jaguar movie or a private netplay handshake.
@@ -80,10 +83,15 @@ impl JagSession {
     /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
     ///
     /// # Errors
-    /// Returns the active machine-altering option, or the missing qualification.
+    /// Returns the development sideload, the active machine-altering option,
+    /// or the missing qualification.
     pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
         Err(DebugError::IntegrityOption(
-            option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL),
+            if self.system.jag_is_sideload() {
+                SIDELOAD_CLAIM_REFUSAL
+            } else {
+                option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL)
+            },
         ))
     }
 }

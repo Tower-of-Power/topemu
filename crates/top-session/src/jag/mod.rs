@@ -13,7 +13,7 @@ use top_core::{
     CdMedia, Play, Slot, System,
     jag::{
         Board, Cartridge, CartridgeFormat, ClockScale, Controller, Firmware, Jag, JagBootError,
-        JagMachine, JagOptions, JagStandard, SaveImage, SaveKind,
+        JagMachine, JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
     },
 };
 use top_host_api::{
@@ -43,7 +43,8 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
-    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, UNQUALIFIED_CLAIM_REFUSAL,
+    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, SIDELOAD_CLAIM_REFUSAL,
+    UNQUALIFIED_CLAIM_REFUSAL,
 };
 
 /// Stable identifier for host diagnostics on identity mismatch.
@@ -60,6 +61,8 @@ pub use state::JagCheckpoint;
 const MOTION_LIMIT: i32 = 64;
 
 const INPUT_LIMIT: usize = 1024;
+/// Integrity report key that labels an uploaded executable (ADR-0035).
+pub const SIDELOAD_OPTION: &str = "jag-development-sideload";
 type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -231,12 +234,56 @@ impl JagSession {
         let cd_override_available = JagOptions::cd_override_available(&firmware);
         let system =
             System::jag_power_on_with_options(firmware, cartridge, discs, seed, instance, options)?;
+        Ok(Self::with_system(
+            system,
+            disc_count,
+            cd_override_available,
+            label,
+            device_labels,
+            instance,
+        ))
+    }
+
+    /// Start a development ROM that will receive an explicit executable upload.
+    ///
+    /// # Errors
+    /// The firmware is a retail row, an option is unavailable or core state
+    /// allocation failed.
+    pub fn boot_sideload(
+        firmware: Firmware,
+        sideload: Sideload,
+        seed: u64,
+        instance: NonZeroU64,
+        (label, device_labels): (&str, &[String; 8]),
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
+        let cd_override_available = JagOptions::cd_override_available(&firmware);
+        let system = System::jag_power_on_sideload(firmware, sideload, seed, instance, options)?;
+        Ok(Self::with_system(
+            system,
+            0,
+            cd_override_available,
+            label,
+            device_labels,
+            instance,
+        ))
+    }
+
+    fn with_system(
+        system: System<Jag>,
+        disc_count: u32,
+        cd_override_available: bool,
+        label: &str,
+        device_labels: &[String; 8],
+        instance: NonZeroU64,
+    ) -> Self {
+        let options = system.jag_options();
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
         let (categories, options) =
             options::schema(options, board == Board::Cd, cd_override_available);
         let recovery = system.slot();
-        Ok(Self {
+        Self {
             categories,
             options,
             recording: None,
@@ -270,7 +317,7 @@ impl JagSession {
                 label: device_labels[code].clone(),
             }),
             debug: stops::Debug::default(),
-        })
+        }
     }
 
     #[must_use]
@@ -834,6 +881,10 @@ impl CoreSession for JagSession {
                 .collect(),
             ..IntegrityReport::default()
         };
+        if self.system.jag_is_sideload() {
+            report.options.push((SIDELOAD_OPTION.into(), "on".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
         if let Some(depth) = self.run_ahead {
             report
                 .enhancements

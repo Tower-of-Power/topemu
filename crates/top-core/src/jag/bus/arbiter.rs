@@ -773,6 +773,78 @@ impl<D: Capture> Bus for Port<'_, D> {
     }
 }
 
+/// [`Port`] that stops the 68000 before the instruction at `ready_pc`.
+/// An interrupt or trace taken at that boundary is served first.
+pub(in crate::jag) struct ReadyPort<'a, D> {
+    port: Port<'a, D>,
+    ready_pc: u32,
+    reached: bool,
+}
+
+impl<'a, D> ReadyPort<'a, D> {
+    pub fn new(port: Port<'a, D>, ready_pc: u32) -> Self {
+        Self {
+            port,
+            ready_pc,
+            reached: false,
+        }
+    }
+
+    pub fn reached(&self) -> bool {
+        self.reached
+    }
+}
+
+impl<D: Capture> Bus for ReadyPort<'_, D> {
+    const OBSERVED: bool = true;
+    const ACCESS_PROBES: bool = D::ENABLED;
+
+    fn fold_start(&self) -> bool {
+        self.port.fold_start()
+    }
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if let ProbeEvent::Insn { master, pc, .. } = *event {
+            self.reached |= master == CPU && pc & 0x00ff_ffff == self.ready_pc;
+        }
+        self.port.probe(event);
+    }
+
+    fn probe_boundary(&mut self, event: &ProbeEvent, commit: u64) {
+        if D::ENABLED {
+            self.port.probe_boundary(event, commit);
+        }
+    }
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        self.port.cycle(req)
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.port.finish(master, seq)
+    }
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.port.granted(master, seq)
+    }
+
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.port.abandon(master, at)
+    }
+
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.port.dismiss(master, at);
+    }
+
+    fn until(&self) -> u64 {
+        if self.reached { 0 } else { self.port.until() }
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        self.port.charge(nominal)
+    }
+}
+
 pub(in crate::jag) struct RiscPort<'a> {
     pub bus: &'a mut Arbiter,
     pub at: u64,

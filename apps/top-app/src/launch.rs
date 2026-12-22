@@ -2384,6 +2384,14 @@ impl Staged {
     }
 
     /// The save stores an Atari 7800 locks while it runs.
+    pub(crate) fn hardware_family(&self) -> Family {
+        if matches!(self.launch, Launch::A7800(_)) {
+            Family::Atari7800
+        } else {
+            self.family
+        }
+    }
+
     pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
         match &self.launch {
             Launch::A7800(start) => start.stores().map(Path::to_path_buf).collect(),
@@ -2711,11 +2719,11 @@ impl Staged {
         }
     }
 
-    /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing
-    /// for another system.
-    pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
+    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
+            Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
             _ => None,
         }
     }

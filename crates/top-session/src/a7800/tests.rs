@@ -20,6 +20,11 @@ fn fixture(change: impl FnOnce(&mut Config)) -> A7800Session {
 }
 
 fn run(session: &mut A7800Session) -> FrameDigests {
+    step(session);
+    session.digests().unwrap()
+}
+
+fn step(session: &mut A7800Session) {
     let outcome = session.run_frame(
         RunControl {
             video: true,
@@ -34,7 +39,69 @@ fn run(session: &mut A7800Session) -> FrameDigests {
         },
     );
     assert_eq!(outcome, RunOutcome::FrameDone);
-    session.digests().unwrap()
+}
+
+#[test]
+fn compatibility_movie_replays_through_handoff_and_detected_tia_fields() {
+    use top_core::{a7800::FrameEnd, av::SourceId};
+
+    let launch = || {
+        let board = System::a7800_compatibility_fixture(NonZeroU64::MIN).unwrap();
+        A7800Session::from_system(board, [0; 32])
+    };
+    let mut recorded = launch();
+    recorded.begin_movie().unwrap();
+    step(&mut recorded);
+    let handoff = recorded.system.a7800_boundary().unwrap();
+    assert_eq!(handoff.reason, FrameEnd::Atari2600HandOff);
+    assert!(!handoff.aligned);
+    assert!(recorded.tia_regime());
+    assert_eq!(recorded.av_info().width, 160);
+    assert!(recorded.digests().is_none());
+
+    recorded
+        .push_event(HostEvent {
+            at: Some(recorded.cut()),
+            kind: HostEventKind::AtariPause { pressed: true },
+        })
+        .unwrap();
+    let first = run(&mut recorded);
+    assert_eq!(recorded.native_field().unwrap().source, SourceId::Tia);
+    let second = run(&mut recorded);
+    assert!(recorded.last_field.unwrap().aligned);
+    assert_eq!(
+        recorded
+            .system
+            .a7800_peek(top_core::a7800::BusMaster::Sally, 0x8f)
+            & 8,
+        0
+    );
+
+    let movie = A7800Movie::decode(&recorded.finish_movie().unwrap().encode().unwrap()).unwrap();
+    assert!(movie.restore_start(&mut fixture(|_| {})).is_err());
+    let mut replay = launch();
+    movie.restore_start(&mut replay).unwrap();
+    step(&mut replay);
+    assert_eq!(replay.system.a7800_boundary(), Some(handoff));
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    assert_eq!(run(&mut replay), first);
+    assert_eq!(run(&mut replay), second);
+    assert_eq!(recorded.state_hash(), replay.state_hash());
+
+    let mut claim = launch();
+    claim.qualification.catalogued = true;
+    assert!(
+        claim
+            .enter_integrity_claim(IntegrityClaim::Hardcore, None)
+            .is_err()
+    );
+    claim
+        .enter_integrity_claim(IntegrityClaim::Ranked, Some(claim.claim_identity()))
+        .unwrap();
+    step(&mut claim);
+    assert!(claim.tia_regime());
 }
 
 #[test]
@@ -157,6 +224,90 @@ fn the_palette_option_is_read_back_and_leaves_the_machine_alone() {
     chosen.set_option(PALETTE_KEY, "pal").unwrap();
     assert_eq!(run(&mut stock), run(&mut chosen));
     assert_eq!(stock.state_hash(), chosen.state_hash());
+}
+
+#[test]
+fn the_artifact_option_is_read_back_and_leaves_the_machine_alone() {
+    let mut stock = fixture(|_| {});
+    let mut chosen = fixture(|_| {});
+    assert_eq!(chosen.value(ARTIFACT_KEY), Some("off"));
+    for value in ["normal", "off", "reversed"] {
+        chosen.set_option(ARTIFACT_KEY, value).unwrap();
+        assert_eq!(chosen.value(ARTIFACT_KEY), Some(value));
+    }
+    assert_eq!(stock.replay_identity(), chosen.replay_identity());
+    // The frame digests cover native codes, never the presented surface.
+    assert_eq!(run(&mut stock), run(&mut chosen));
+    assert_eq!(stock.state_hash(), chosen.state_hash());
+}
+
+#[test]
+fn a_controller_swap_applies_live_and_replays() {
+    let mut original = fixture(|_| {});
+    let identity = original.replay_identity();
+    run(&mut original);
+    original.begin_movie().unwrap();
+    original.set_option(A7800_PORT_KEYS[0], "driving").unwrap();
+    assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("driving"));
+    assert_eq!(original.device(0), Some(769));
+    original
+        .submit_input(
+            Time {
+                edge: original.cut().edge + 2,
+                ..original.cut()
+            },
+            HostEventKind::AtariDriving {
+                port: 0,
+                steps: 1,
+                fire: true,
+            },
+        )
+        .unwrap();
+    assert_eq!(original.replay_identity(), identity);
+    let movie = original.finish_movie().unwrap();
+    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(movie.entries().len(), 2);
+
+    let mut replay = fixture(|_| {});
+    movie.restore_start(&mut replay).unwrap();
+    movie.replay_due(&mut replay, &mut 0).unwrap();
+    assert_eq!(run(&mut original), run(&mut replay));
+    assert_eq!(original.state_hash(), replay.state_hash());
+    assert_eq!(replay.device(0), Some(769));
+
+    // "From the game" brings back what the session started with.
+    original.set_option(A7800_PORT_KEYS[0], "auto").unwrap();
+    assert_eq!(original.value(A7800_PORT_KEYS[0]), Some("proline"));
+}
+
+#[test]
+fn a_state_carries_the_controller() {
+    let mut original = fixture(|_| {});
+    original.set_option(A7800_PORT_KEYS[1], "joystick").unwrap();
+    run(&mut original);
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let bytes = original.save_bytes(context).unwrap();
+        let mut restored = fixture(|_| {});
+        restored.load_bytes(context, &bytes).unwrap();
+        assert_eq!(restored.value(A7800_PORT_KEYS[1]), Some("joystick"));
+    }
+}
+
+#[test]
+fn a_save_device_the_session_started_without_waits_for_the_next_start() {
+    let mut session = fixture(|_| {});
+    session.set_option(A7800_PORT_KEYS[1], "atarivox").unwrap();
+    assert_eq!(session.value(A7800_PORT_KEYS[1]), Some("proline"));
+    assert!(session.set_device(1, 1792).is_err());
+
+    let mut fitted = fixture(|config| config.cartridge.controllers[1] = Controller::AtariVox);
+    fitted.set_option(A7800_PORT_KEYS[1], "joystick").unwrap();
+    fitted.set_option(A7800_PORT_KEYS[1], "atarivox").unwrap();
+    assert_eq!(fitted.value(A7800_PORT_KEYS[1]), Some("atarivox"));
+    assert_eq!(
+        fitted.set_option(A7800_PORT_KEYS[0], "atarivox"),
+        Err(EventError::Unsupported)
+    );
 }
 
 #[test]
@@ -396,9 +547,14 @@ fn opening_the_atari_7800_debugger_ends_the_claim() {
 
 #[test]
 fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
-    let mut session = fixture(|config| {
-        config.cartridge.expansion = top_core::cartridge::a7800::Expansion::HighScore;
-    });
+    use top_core::cartridge::a7800::Expansion;
+
+    for expansion in [Expansion::HighScore, Expansion::Xm] {
+        assert_hsc_retained_write(fixture(|config| config.cartridge.expansion = expansion));
+    }
+}
+
+fn assert_hsc_retained_write(mut session: A7800Session) {
     let mut initial = session.checkpoint().unwrap();
     let outcome = session.run_frame(
         RunControl {

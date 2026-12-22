@@ -6,7 +6,7 @@ use top_bus::{Apply, CycleKind, Event, Flow, Observer, ProbeEvent};
 use top_time::Time;
 
 use super::{
-    Board, Console, Expansion, Firmware, Jag, Profile,
+    Board, Console, Executable, Expansion, Firmware, Jag, Profile, Sideload, SideloadError,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
     debug::{DebugEvent, Variant},
@@ -196,6 +196,83 @@ where
     let mut recovery = sys.slot();
     let cut = Time::jag(at);
     assert!(matches!(sys.run_until(exec, cut, &mut recovery), RunOutcome::Reached(t) if t == cut));
+}
+
+/// An authored ABS file: MOVE.W #$1234,($2000).l then BRA.S to itself.
+fn upload() -> Vec<u8> {
+    let code = [0x33, 0xfc, 0x12, 0x34, 0x00, 0x00, 0x20, 0x00, 0x60, 0xfe];
+    let mut file = vec![0; 0x24];
+    file[..2].copy_from_slice(&[0x60, 0x1b]);
+    file[0x02..0x06].copy_from_slice(&(u32::try_from(code.len()).unwrap()).to_be_bytes());
+    file[0x0a..0x0e].copy_from_slice(&4_u32.to_be_bytes());
+    file[0x16..0x1a].copy_from_slice(&0x4000_u32.to_be_bytes());
+    file.extend_from_slice(&code);
+    file
+}
+
+fn sideload_system(ready_pc: u32) -> System<Jag> {
+    let firmware = firmware(Profile::default());
+    let executable = Executable::parse(&upload()).unwrap();
+    let sideload = Sideload::new(&firmware, executable, ready_pc).unwrap();
+    System::jag_power_on_sideload(
+        firmware,
+        sideload,
+        0,
+        NonZeroU64::MIN,
+        super::JagOptions::default(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn sideload_runs_after_the_boot_rom_and_restores_exactly() {
+    // The fixture ROM's closing BRA.S is its ready boundary.
+    let ready_pc = 0x00e0_0120;
+    let mut dense = sideload_system(ready_pc);
+    let s = dense.jag_timebase().system_period().get();
+    let end = 640 * s;
+    run(&mut dense, &mut Play, end);
+    assert!(dense.jag_sideload_applied());
+    assert_eq!(&dense.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+    assert_eq!(&dense.jag_dram()[0x2000..0x2002], &[0x12, 0x34]);
+    assert_eq!(&dense.jag_dram()[0x400a..0x400e], &[0; 4]);
+
+    for split in [100 * s - 1, 200 * s, 300 * s + 1] {
+        let mut sliced = sideload_system(ready_pc);
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut sliced, &mut exact, split);
+        let mut slot = sliced.slot();
+        sliced.save(&mut slot).unwrap();
+        run(&mut sliced, &mut exact, end);
+        assert_eq!(position(&sliced), position(&dense));
+        sliced.load(&mut slot).unwrap();
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
+    }
+
+    // Same ROM without the launch option stays in the ROM.
+    let mut plain = system(0);
+    run(&mut plain, &mut Play, end);
+    assert!(!plain.jag_sideload_applied());
+    assert_eq!(&plain.jag_dram()[0x2000..0x2002], &[0, 0]);
+    assert_ne!(plain.jag_state_identity().0, dense.jag_state_identity().0);
+}
+
+#[test]
+fn sideload_is_refused_for_retail_roms_and_integrity_mode() {
+    let mut retail = firmware(Profile::default());
+    retail.console_class = Console::SeriesK;
+    let executable = Executable::parse(&upload()).unwrap();
+    assert_eq!(
+        Sideload::new(&retail, executable.clone(), 0x00e0_0120).err(),
+        Some(SideloadError::Firmware)
+    );
+    let open = firmware(Profile::default());
+    assert_eq!(
+        Sideload::new(&open, executable, 0x00e0_0121).err(),
+        Some(SideloadError::ReadyPc)
+    );
+    assert!(sideload_system(0x00e0_0120).jag_is_sideload());
 }
 
 #[test]
