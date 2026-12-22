@@ -754,3 +754,13 @@ option-a7800-hsc-auto = Según el juego
 option-a7800-hsc-on = Sí
 # Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
 option-a7800-hsc-off = No
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = Paleta
+    .help = Tabla de colores con la que se muestran los códigos de color de la consola.
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = Estándar de la consola
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL

@@ -754,3 +754,13 @@ option-a7800-hsc-auto = ゲームに合わせる
 option-a7800-hsc-on = オン
 # Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
 option-a7800-hsc-off = オフ
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = パレット
+    .help = 本体のカラーコードを表示するための色表です。
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = 本体の方式
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL

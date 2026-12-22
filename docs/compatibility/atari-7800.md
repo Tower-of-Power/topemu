@@ -32,11 +32,11 @@ compatibility sweep has been run.
   the mouse or keys) or the XG-1 light gun (aimed with the mouse), or stays empty. A
   change applies the next time the game starts.
 - **Settings.** TV standard, the jacks, the difficulty switches at power-on, run-ahead,
-  the visible picture and the shader.
+  the palette, the visible picture and the shader.
 
 ## Not yet covered
 
-- A palette choice and the composite artifact filter.
+- The composite artifact filter.
 - The other controllers (issue #725).
 - Cheats and achievements.
 

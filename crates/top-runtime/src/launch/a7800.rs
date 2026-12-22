@@ -8,7 +8,7 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{BiosRole, HscMedia, cartridge_battery_key},
+    a7800::{A7800TimingProfile, BiosRole, HscMedia, cartridge_battery_key},
     cartridge::a7800::Irq,
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
@@ -22,7 +22,7 @@ pub use top_core::cartridge::a7800::{
     BoardChoice, BoardConfig, Controller, Expansion, Image, Mapper, Pokey, Ram, RamDecode, Region,
     Resolution, ResolveError, Window, resolve, resolve_with_expansion,
 };
-pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PowerOn, RUN_AHEAD_KEY};
+pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PALETTE_KEY, PowerOn, RUN_AHEAD_KEY};
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
@@ -292,6 +292,11 @@ impl Settings {
                     Some("full") => Crop::Full,
                     _ => Crop::Stock,
                 },
+                palette_region: match option(PALETTE_KEY) {
+                    Some("ntsc") => Some(A7800TimingProfile::Ntsc),
+                    Some("pal") => Some(A7800TimingProfile::Pal),
+                    _ => None,
+                },
                 ..Presentation::default()
             },
             run_ahead: option(RUN_AHEAD_KEY)
@@ -453,6 +458,18 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         "Show the picture a field or two ahead of the controls, to hide input delay. It costs the same processing time again for each field.",
         &[("0", "Off"), ("1", "1 field"), ("2", "2 fields")],
         EnhancementClass::MachineAltering,
+    ));
+    rows.push(def(
+        "video",
+        PALETTE_KEY,
+        "Palette",
+        "Color table used to show the console's color codes.",
+        &[
+            ("auto", "Console standard"),
+            ("ntsc", "NTSC"),
+            ("pal", "PAL"),
+        ],
+        EnhancementClass::FinalPresentation,
     ));
     rows.push(def(
         "video",
