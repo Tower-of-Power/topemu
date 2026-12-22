@@ -1431,6 +1431,9 @@ debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Programmfehler
+shell-a5200-cdl-copy-mads = MADS-Quelle kopieren
+shell-a5200-cdl-copied = Der Modulquelltext wurde in die Zwischenablage kopiert.
+
 debug-a5200-fault-start = Prüfungen starten
 debug-a5200-fault-stop = Prüfungen stoppen
 debug-a5200-fault-clear = Meldungen löschen

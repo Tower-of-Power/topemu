@@ -209,6 +209,7 @@ impl ViewRequest {
             .collect();
         View {
             tool_panels: super::tools::panels(probe),
+            a5200_video_tracking: probe.a5200_video_tracking(),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -335,6 +336,7 @@ pub struct View {
     pub(super) tools: Option<super::tools::Data>,
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
+    a5200_video_tracking: Option<bool>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -427,6 +429,10 @@ impl View {
 }
 
 impl Probe for View {
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        self.a5200_video_tracking
+    }
+
     fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
         self.cpu(source).ok()?.history.clone()
     }

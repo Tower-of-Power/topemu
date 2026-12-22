@@ -157,7 +157,7 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(Option<AddressSpace>, u64)>,
-    pce_cdl_export: bool,
+    cdl_export: Option<inspection::CdlExport>,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
@@ -637,7 +637,10 @@ impl Request {
                         .collect();
                     Some((space, address, flags, symbols))
                 });
-                let export = self.pce_cdl_export.then(|| probe.cdl_export_source());
+                let export = self.cdl_export.map(|dialect| match dialect {
+                    inspection::CdlExport::Ca65 => probe.cdl_export_source(),
+                    inspection::CdlExport::Mads => probe.a5200_cdl_export_mads(),
+                });
                 Data::Cdl(summary, page, export)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
@@ -1094,7 +1097,9 @@ impl Tools {
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
-            pce_cdl_export: self.panel == Panel::Cdl && self.inspection.pce_cdl_export_requested(),
+            cdl_export: (self.panel == Panel::Cdl)
+                .then(|| self.inspection.cdl_export_requested())
+                .flatten(),
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
@@ -1445,7 +1450,11 @@ impl Tools {
             }
             (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
             (Panel::Cdl, Data::Cdl(summary, page, export)) => {
-                self.inspection.pce_cdl_export_result(ui, export.as_ref());
+                self.inspection.cdl_export_result(
+                    ui,
+                    export.as_ref(),
+                    probe.a5200_video_tracking().is_some(),
+                );
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => {

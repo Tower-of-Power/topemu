@@ -81,6 +81,7 @@
 //! - \[6] llvm-mos SDK, `mos-platform/atari5200-supercart/link.ld`,
 //!   <https://github.com/llvm-mos/llvm-mos-sdk>.
 
+pub mod export;
 mod llvm;
 mod text;
 

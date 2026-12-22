@@ -1428,6 +1428,9 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = プログラムの不具合
+shell-a5200-cdl-copy-mads = MADS ソースをコピー
+shell-a5200-cdl-copied = カートリッジのソースをクリップボードにコピーしました。
+
 debug-a5200-fault-start = 検出を開始
 debug-a5200-fault-stop = 検出を停止
 debug-a5200-fault-clear = 検出結果を消去

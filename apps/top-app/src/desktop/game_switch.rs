@@ -533,6 +533,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some(symbols) = staged.a5200_symbols() {
+            self.debugger.clear_symbols();
+            self.debugger.set_a5200_symbols(symbols);
+            if let Some(messages) = staged.a5200_symbol_diagnostics() {
+                self.debugger.symbol_diagnostics = messages.to_vec();
+            }
         } else if let Some(sidecars) = staged.pcfx_symbols() {
             self.debugger
                 .set_v810_symbols(top_session::PCFX_V810, &sidecars.symbols);
@@ -546,10 +552,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&md.symbols.diagnostics);
         } else {
             self.debugger.clear_symbols();
-            if let Some(messages) = staged
-                .atari_symbol_diagnostics()
-                .or_else(|| staged.a5200_symbol_diagnostics())
-            {
+            if let Some(messages) = staged.atari_symbol_diagnostics() {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
