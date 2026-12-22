@@ -2110,6 +2110,20 @@ pub trait Probe {
     fn set_last_writer_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Address of the active PC Engine guest print rule.
+    fn pce_print_address(&self) -> Option<PceCodeAddress> {
+        None
+    }
+    /// Observe writes at this logical or physical address as console bytes.
+    ///
+    /// # Errors
+    /// The target is invalid or the probe does not support this feature.
+    fn set_pce_print_address(
+        &mut self,
+        _address: Option<PceCodeAddress>,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
     /// An owned view of the retained `KDebug` console, if supported.
     fn kdebug_console(&self) -> Option<ConsoleView> {
         None
