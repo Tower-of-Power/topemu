@@ -261,7 +261,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-neogeo": FOUNDATION | {"top-cart", "top-lspc", "top-opnb"},
     "top-ngcd": FOUNDATION,
     "top-ngp": FOUNDATION,
-    "top-nes": FOUNDATION | {"top-apu", "top-cart", "top-io"},
+    "top-nes": FOUNDATION | {"top-6502", "top-apu", "top-ay", "top-cart", "top-io", "top-ym2413"},
     "top-md": {"top-bus", "top-state"},
     "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm"},
     "top-sms": {"top-bus", "top-state", "top-time"},

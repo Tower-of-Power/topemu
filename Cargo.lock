@@ -3731,12 +3731,15 @@ dependencies = [
 name = "top-nes"
 version = "0.1.0"
 dependencies = [
+ "top-6502",
  "top-apu",
+ "top-ay",
  "top-bus",
  "top-cart",
  "top-io",
  "top-state",
  "top-time",
+ "top-ym2413",
 ]
 
 [[package]]

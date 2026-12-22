@@ -639,7 +639,7 @@ impl Core1Snapshot {
 
 fn seed_scalars(profile: NesConsoleProfile) -> NesScalars {
     let config = NesConfig::new(profile);
-    let cpu = super::machine::RicohCpu::cold(profile).snapshot();
+    let cpu = RicohCpu::cold(profile).snapshot();
     NesScalars {
         cpu,
         ppu: PpuRegState::cold(),

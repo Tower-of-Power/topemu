@@ -548,14 +548,11 @@ mod family_basic;
 mod fault_probe;
 mod machine;
 mod nrom;
-mod nsf;
 mod ppu_regs;
 mod ppu_view;
 mod scheduler;
 mod shutter;
 mod state;
-mod sunsoft5b;
-mod vrc7_audio;
 
 #[cfg(test)]
 mod apu_tests;
@@ -635,7 +632,8 @@ pub use top_io::nes::{
     ZapperTrigger, four_score_turbo_half_period_ticks, snes_mouse_magnitude, zapper_luminance_mv,
     zapper_persistence_dots, zapper_pixel_persistence_ticks, zapper_trigger_release_ticks,
 };
-use top_nes::{joy, profile};
+pub use top_nes::cpu::RicohCpu;
+use top_nes::{joy, profile, sunsoft5b, vrc7_audio};
 pub use top_ppu::{
     DotClass, NesVideoEvidence, NesVideoMetadata, PpuRevision, carrier_phase_at_dot, nesv_digest,
 };
@@ -665,12 +663,8 @@ pub use dma::{
 };
 pub use family_basic::{FamilyBasicState, NesTapeImage};
 pub use fault_probe::NesFaultProbe;
-pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition, RicohCpu};
+pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
-pub use nsf::{
-    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
-    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
-};
 pub use ppu_regs::PpuRegState;
 pub use ppu_view::{NesChrBankMap, NesChrBankSelect, NesPpuSnapshot, physical_nametable_pages};
 pub use scheduler::{NesFrameRun, NesFrameSteps, NesFrameWorkspace};
@@ -678,15 +672,19 @@ pub use state::{
     Core1Snapshot, Core1SnapshotError, NesBootMedia, NesContinuation, NesFileTools, NesHostEvent,
     NesHostEventError, NesSnapshotScalars,
 };
-pub use sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
 pub use top_6502::{AccessKind as NesCpuAccess, Registers as NesCpuRegisters};
 pub use top_io::{
     cassette::{CassetteKey, CassetteRate},
     nes_famibasic::FamilyBasicKey,
 };
 pub use top_nes::joy::{JoyButton, JoyPortsState};
+pub use top_nes::nsf::{
+    Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,
+    NsfExpansionSamples, NsfMixLevels, NsfPlayerBoard, NsfVrc7Chip, NsfVrc7Config,
+};
 pub use top_nes::profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern};
-pub use vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
+pub use top_nes::sunsoft5b::{Sunsoft5bAudio, scale_sunsoft5b};
+pub use top_nes::vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState};
 
 /// Native NES / Famicom / Dendy family marker for [`crate::System`].
 pub struct Nes;

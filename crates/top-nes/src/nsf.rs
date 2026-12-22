@@ -7,14 +7,14 @@
 //! Executes NSF 6502 music programs directly on [`RicohCpu`] (`RP2A03` /
 //! `RP2A07`) and [`NesApu`] with optional simultaneous expansion audio across
 //! all six supported chips (`VRC6`, `VRC7`/`YM2413`, `FDS`, `MMC5`, `N163`,
-//! and `Sunsoft 5B`), completely orthogonal to [`NesBoard`](super::NesBoard)
+//! and `Sunsoft 5B`), completely orthogonal to `top_core::nes::NesBoard`
 //! and savestate schemas (`NESC` / `NVRC`).
 //!
 //! # References
 //!
 //! - `crates/top-music/src/nsf.rs` (`S-NES-NSF`, Stage 1 clean-room spec).
 //! - `crates/top-apu/src/resampler.rs` (canonical 48 kHz box integrator + 90 Hz HPF).
-//! - `crates/top-core/src/nes/vrc7_audio.rs` (exact rational 3.579545 MHz resonator step ratio).
+//! - `crates/top-nes/src/vrc7_audio.rs` (exact rational 3.579545 MHz resonator step ratio).
 //! - `crates/top-core/src/nes/sunsoft5b.rs` (sibling `Sunsoft 5B` PSG unit).
 
 #![deny(clippy::float_arithmetic)]
@@ -34,7 +34,9 @@ use top_cart::nes::{
 use top_time::{NesTimebase, NesTimingProfile};
 use top_ym2413::{Vrc7Opll, Ym2413};
 
-use super::{Mirroring, NesConsoleProfile, RicohCpu, Sunsoft5bAudio, vrc7_audio};
+use top_cart::nes::board::Mirroring;
+
+use super::{cpu::RicohCpu, profile::NesConsoleProfile, sunsoft5b::Sunsoft5bAudio, vrc7_audio};
 
 const CPU_RAM_LEN: usize = 0x0800;
 const WORK_RAM_LEN: usize = 0x2000;
