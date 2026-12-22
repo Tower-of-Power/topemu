@@ -118,7 +118,7 @@ impl Xg1 {
 
     #[must_use]
     pub const fn direction_levels(self) -> u8 {
-        14 | self.0.switch as u8
+        0b1110 | self.0.switch as u8
     }
 
     #[must_use]

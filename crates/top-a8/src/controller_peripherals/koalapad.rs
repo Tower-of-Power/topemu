@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! KoalaPad surface and buttons (controller peripherals §5).
+//! `KoalaPad` surface and buttons (controller peripherals §5).
 
 use top_state::pod_struct;
 
@@ -20,7 +20,7 @@ pod_struct!(KoalaPadState {
     3 => buttons: [bool; 2],
 });
 
-/// KoalaPad connected to one controller jack.
+/// `KoalaPad` connected to one controller jack.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct KoalaPad(KoalaPadState);
 
