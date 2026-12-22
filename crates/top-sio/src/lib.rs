@@ -128,7 +128,7 @@
 //! waits out a long sector  no     yes       no         yes       yes
 //! ```
 //!
-//! Commands accepted; anything else is NAKed:
+//! Commands accepted; anything else gets `NAK`:
 //!
 //! ```text
 //! 810         $21 $50 $52 $53 $57
@@ -234,6 +234,7 @@
 //!     `2708-2792`].
 //! 17. **High-speed index.** `$3F`: ACK, `C` slot 450 cycles after the ACK slot
 //!     ends, then one byte (the index) and checksum.
+//!
 //! PERCOM block order: tracks, step rate, sectors per track (big endian),
 //! sides minus one, encoding (4 = MFM), sector size (big endian), `$FF` drive
 //! present, three zero bytes. Defaults \[2 `disk.cpp:89-97`]:
@@ -346,7 +347,7 @@
 //!     result depends on when the command arrives and on the retries. Bytes of
 //!     the frame, ACK and seek all move it.
 //! 30. **Weak bytes.** When the result is `E` and the sector has a weak offset,
-//!     every byte from that offset is XORed with the low byte of a 32-bit
+//!     every byte from that offset is `XORed` with the low byte of a 32-bit
 //!     register `x`, which then becomes
 //!     `(x << 8) | (((x >> 20) XOR (x >> 23)) AND $FF)`. `x` starts as the
 //!     session seed, or 1 if the seed is 0, and persists across reads
@@ -437,7 +438,7 @@
 //!     the generic printer is `00 00 10 00` \[2 `siomanager.cpp:522-535`,
 //!     `1214-1220`, `printer.cpp:351-357`] (single-source, U-3330).
 //! 44. **Write.** `AUX1` is the orientation: `$4E` normal, 40 bytes, or `$53`
-//!     sideways, 29 bytes; anything else is NAKed \[1 p.229]
+//!     sideways, 29 bytes; anything else gets `NAK` \[1 p.229]
 //!     \[2 `printer.cpp:747-754`]. The data frame follows quirk 8, and the `C`
 //!     slot starts 450 cycles after the data ACK slot ends. The printer is never
 //!     busy and never reports `E`.
@@ -576,4 +577,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
 
+extern crate alloc;
+
+pub mod bus;
+pub mod delta;
 pub mod media;

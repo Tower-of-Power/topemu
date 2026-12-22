@@ -149,7 +149,7 @@
 //! | `BadBaudRate` | CAS `baud` of 0 |
 //! | `BadChunkLength` | CAS `fsk `/`pwml` odd, `pwms` not 2, `pwmc` not a multiple of 3 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
-//! | `NotAtariExecutable` | XEX that is a SpartaDOS X relocatable or an MS-DOS/Windows program |
+//! | `NotAtariExecutable` | XEX that is a `SpartaDOS` X relocatable or an MS-DOS/Windows program |
 //! | `NoSegments` | XEX without one loadable segment (ours) |
 //!
 //! `TooLarge` for tapes follows Altirra's limit, counted at 1,789,772.5 / 56
@@ -375,3 +375,500 @@
 //!     §10.6 pp. 294-297 (disk anomalies, Table 54), two-tone mode p. 122,
 //!     §C.1 p. 486.
 //! 11. Atari800 `src/binload.c:57-220`.
+
+// The ATX parser (#1826), the CAS tape (#1827) and the XEX virtual disk
+// (#1828) are added as submodules here. Until then their kinds are detected
+// and reported as [`MediaError::Pending`].
+
+use alloc::{vec, vec::Vec};
+use core::fmt;
+
+use top_state::pod_struct;
+
+/// Sector angles of a timed image are in this many units per revolution.
+pub const ANGLE_UNITS: u32 = 26_042;
+
+/// Controller status of a good copy, active low as a 1050 reports it.
+pub const STATUS_GOOD: u8 = 0xff;
+
+/// The image kind of the "Kind detection" table.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaKind {
+    Xfd,
+    Xex,
+    Atx,
+    Atr,
+    Cas,
+}
+
+/// The typed errors of the "Typed errors" table, and the two outcomes of a
+/// well-formed file that cannot be used as a disk here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaError {
+    Unrecognised,
+    Truncated,
+    BadSectorSize,
+    TooLarge,
+    Empty,
+    BadRecordSize,
+    DuplicateTrack,
+    UnterminatedChunks,
+    MissingSectorList,
+    ShortSectorList,
+    DataOutOfRange,
+    BadSectorIndex,
+    BadChunkId,
+    BadBaudRate,
+    BadChunkLength,
+    BadPwmParameter,
+    NotAtariExecutable,
+    NoSegments,
+    /// A supported kind whose parser is not implemented yet.
+    Pending(MediaKind),
+    /// A tape, which belongs to the program recorder.
+    NotADisk(MediaKind),
+}
+
+impl fmt::Display for MediaError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Atari 8-bit media: {self:?}")
+    }
+}
+
+impl core::error::Error for MediaError {}
+
+/// Detects the image kind from its first bytes and its extension, given
+/// without the dot.
+///
+/// # Errors
+/// Returns [`MediaError::Unrecognised`] when no row of the table matches.
+pub fn detect(bytes: &[u8], extension: Option<&str>) -> Result<MediaKind, MediaError> {
+    let named = |name: &str| extension.is_some_and(|ext| ext.eq_ignore_ascii_case(name));
+    if named("xfd") {
+        Ok(MediaKind::Xfd)
+    } else if bytes.starts_with(&[0xff, 0xff]) {
+        Ok(MediaKind::Xex)
+    } else if bytes.starts_with(b"AT8X") {
+        Ok(MediaKind::Atx)
+    } else if bytes.starts_with(&[0x96, 0x02]) {
+        Ok(MediaKind::Atr)
+    } else if bytes.starts_with(b"FUJI") {
+        Ok(MediaKind::Cas)
+    } else if ["xex", "obx", "exe", "com"].into_iter().any(named) {
+        Ok(MediaKind::Xex)
+    } else if named("atr") && bytes.len() % 128 == 0 {
+        Ok(MediaKind::Xfd)
+    } else {
+        Err(MediaError::Unrecognised)
+    }
+}
+
+/// Parses a disk image. The source bytes are copied, never modified.
+///
+/// # Errors
+/// Returns the typed error of a malformed or unusable file.
+pub fn parse_disk(bytes: &[u8], extension: Option<&str>) -> Result<DiskImage, MediaError> {
+    match detect(bytes, extension)? {
+        MediaKind::Atr => parse_atr(bytes),
+        MediaKind::Xfd => parse_xfd(bytes),
+        kind @ (MediaKind::Atx | MediaKind::Xex) => Err(MediaError::Pending(kind)),
+        kind @ MediaKind::Cas => Err(MediaError::NotADisk(kind)),
+    }
+}
+
+/// The logical layout of a disk (rules 2, 4, 7 and 8).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Geometry {
+    pub sector_size: u16,
+    pub sectors: u16,
+    pub sectors_per_track: u16,
+    pub sides: u8,
+    pub tracks: u16,
+    pub mfm: bool,
+    /// Leading sectors that transfer 128 bytes.
+    pub boot_sectors: u8,
+}
+
+pod_struct!(Geometry {
+    1 => sector_size: u16,
+    2 => sectors: u16,
+    3 => sectors_per_track: u16,
+    4 => sides: u8,
+    5 => tracks: u16,
+    6 => mfm: bool,
+    7 => boot_sectors: u8,
+});
+
+impl Geometry {
+    /// The geometry of an image without one of its own (rules 7 and 8).
+    #[must_use]
+    pub fn untimed(sector_size: u16, sectors: u16, boot_sectors: u8) -> Self {
+        let track = match sector_size {
+            128 => match sectors {
+                0..=720 => Some((18, 1)),
+                1040 | 2002 => Some((26, 1)),
+                1440 | 2880 => Some((18, 2)),
+                4004 => Some((26, 2)),
+                _ => None,
+            },
+            256 => match sectors {
+                720 => Some((18, 1)),
+                1440 | 2880 => Some((18, 2)),
+                2002 => Some((26, 1)),
+                4004 => Some((26, 2)),
+                4640 => Some((29, 2)),
+                5760 => Some((36, 2)),
+                _ => None,
+            },
+            512 => match sectors {
+                0..=320 => Some((8, 1)),
+                321..=360 => Some((9, 1)),
+                361..=1440 => Some((9, 2)),
+                1441..=2400 => Some((15, 2)),
+                2401..=2880 => Some((18, 2)),
+                _ => None,
+            },
+            _ => None,
+        };
+        let (sectors_per_track, sides) = track.unwrap_or((sectors.max(1), 1));
+        let tracks = sectors
+            .div_ceil(sectors_per_track)
+            .div_ceil(u16::from(sides));
+        Self {
+            sector_size,
+            sectors,
+            sectors_per_track,
+            sides,
+            tracks,
+            mfm: sector_size >= 256 || (sector_size == 128 && sectors == 1040),
+            boot_sectors,
+        }
+    }
+
+    /// The transfer length of logical sector `sector`, counted from 1.
+    #[must_use]
+    pub fn sector_len(&self, sector: u16) -> u16 {
+        if sector <= u16::from(self.boot_sectors) {
+            128
+        } else {
+            self.sector_size
+        }
+    }
+}
+
+/// One physical copy of a logical sector (rules 19 and 20).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SectorCopy<'a> {
+    /// Position in [`ANGLE_UNITS`], or `None` for an image without timing,
+    /// whose placement belongs to the drive.
+    pub angle: Option<u16>,
+    pub mfm: bool,
+    /// Physical size on the track.
+    pub size: u16,
+    /// Controller status, active low, as a 1050 reports it.
+    pub status: u8,
+    /// First byte that reads back as weak data.
+    pub weak: Option<u16>,
+    /// Stored bytes; reads beyond them return zero.
+    pub data: &'a [u8],
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Record {
+    sector: u16,
+    angle: Option<u16>,
+    mfm: bool,
+    size: u16,
+    status: u8,
+    weak: Option<u16>,
+    offset: usize,
+    len: usize,
+}
+
+/// An immutable disk: its geometry and the ordered copies of every sector.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DiskImage {
+    geometry: Geometry,
+    records: Vec<Record>,
+    data: Vec<u8>,
+}
+
+impl DiskImage {
+    /// Builds a disk from sector copies. Copies of one sector keep the order
+    /// given here, which is the copy order of rule 18.
+    #[must_use]
+    pub fn from_copies<'a>(
+        geometry: Geometry,
+        copies: impl IntoIterator<Item = (u16, SectorCopy<'a>)>,
+    ) -> Self {
+        let mut records = Vec::new();
+        let mut data = Vec::new();
+        for (sector, copy) in copies {
+            records.push(Record {
+                sector,
+                angle: copy.angle,
+                mfm: copy.mfm,
+                size: copy.size,
+                status: copy.status,
+                weak: copy.weak,
+                offset: data.len(),
+                len: copy.data.len(),
+            });
+            data.extend_from_slice(copy.data);
+        }
+        records.sort_by_key(|record| record.sector);
+        Self {
+            geometry,
+            records,
+            data,
+        }
+    }
+
+    #[must_use]
+    pub const fn geometry(&self) -> Geometry {
+        self.geometry
+    }
+
+    /// The physical copies of `sector`, none for a missing one.
+    pub fn copies(&self, sector: u16) -> impl Iterator<Item = SectorCopy<'_>> {
+        let first = self.records.partition_point(|r| r.sector < sector);
+        self.records[first..]
+            .iter()
+            .take_while(move |r| r.sector == sector)
+            .map(|r| SectorCopy {
+                angle: r.angle,
+                mfm: r.mfm,
+                size: r.size,
+                status: r.status,
+                weak: r.weak,
+                data: &self.data[r.offset..r.offset + r.len],
+            })
+    }
+}
+
+/// A disk without timing: sector `i` (from 0) starts at `offset(i)` in `data`,
+/// padded with zeros.
+fn untimed(geometry: Geometry, data: &[u8], offset: impl Fn(usize) -> usize) -> DiskImage {
+    let mut records = Vec::with_capacity(usize::from(geometry.sectors));
+    let mut stored = Vec::new();
+    for sector in 1..=geometry.sectors {
+        let len = geometry.sector_len(sector);
+        let at = offset(usize::from(sector - 1));
+        let mut bytes = vec![0; usize::from(len)];
+        let tail = data.get(at..).unwrap_or_default();
+        let present = tail.len().min(bytes.len());
+        bytes[..present].copy_from_slice(&tail[..present]);
+        records.push(Record {
+            sector,
+            angle: None,
+            mfm: geometry.mfm,
+            size: len,
+            status: STATUS_GOOD,
+            weak: None,
+            offset: stored.len(),
+            len: bytes.len(),
+        });
+        stored.extend_from_slice(&bytes);
+    }
+    DiskImage {
+        geometry,
+        records,
+        data: stored,
+    }
+}
+
+fn parse_atr(bytes: &[u8]) -> Result<DiskImage, MediaError> {
+    let (header, data) = bytes.split_at_checked(16).ok_or(MediaError::Truncated)?;
+    let paragraphs = u16::from_le_bytes([header[2], header[3]]);
+    let size = u16::from_le_bytes([header[4], header[5]]);
+    if size == 0 || size > 8192 {
+        return Err(MediaError::BadSectorSize);
+    }
+    let len = data.len();
+    let sector = usize::from(size);
+
+    // Offsets: `boot` leading sectors every `stride` bytes, then the rest
+    // from `rest`.
+    let (boot, stride, rest, count) = if size > 256 {
+        (0, 0, 0, len.div_ceil(sector))
+    } else if len < 3 * 128 {
+        let whole = len / 128;
+        let partial = usize::from(len % 128 != 0);
+        (whole, 128, whole * 128, whole + partial)
+    } else {
+        let full = size == 256 && paragraphs % 16 == 0;
+        let packed = full
+            && len >= 656
+            && data[144..272].iter().any(|&b| b != 0)
+            && data[528..656].iter().all(|&b| b == 0);
+        let stride = if full && !packed { 256 } else { 128 };
+        let rest = if full { 768 } else { 3 * 128 };
+        let count = if len >= rest {
+            3 + (len - rest).div_ceil(sector)
+        } else {
+            len.div_ceil(stride).min(3)
+        };
+        (3, stride, rest, count)
+    };
+
+    let count = u16::try_from(count).map_err(|_| MediaError::TooLarge)?;
+    let boot_sectors = if size > 256 {
+        0
+    } else {
+        u8::try_from(boot.min(usize::from(count))).unwrap_or(3)
+    };
+    let geometry = Geometry::untimed(size, count, boot_sectors);
+    Ok(untimed(geometry, data, |index| {
+        if index < boot {
+            index * stride
+        } else {
+            rest + (index - boot) * sector
+        }
+    }))
+}
+
+fn parse_xfd(bytes: &[u8]) -> Result<DiskImage, MediaError> {
+    if bytes.is_empty() {
+        return Err(MediaError::Empty);
+    }
+    let len = bytes.len();
+    let size: u16 = if len % 256 == 0 && len >= 720 * 256 {
+        256
+    } else {
+        128
+    };
+    let slot = usize::from(size);
+    let count = u16::try_from(len / slot).map_err(|_| MediaError::TooLarge)?;
+    let boot = u8::try_from(count.min(3)).unwrap_or(3);
+    let geometry = Geometry::untimed(size, count, boot);
+    Ok(untimed(geometry, bytes, |index| index * slot))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn atr(size: u16, paragraphs: u16, data: &[u8]) -> Vec<u8> {
+        let mut file = vec![0; 16];
+        file[..2].copy_from_slice(&[0x96, 0x02]);
+        file[2..4].copy_from_slice(&paragraphs.to_le_bytes());
+        file[4..6].copy_from_slice(&size.to_le_bytes());
+        file.extend_from_slice(data);
+        file
+    }
+
+    /// Every 128-byte run holds its own number, counted from 1.
+    fn numbered(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|i| u8::try_from((i / 128 + 1) % 251).unwrap())
+            .collect()
+    }
+
+    fn first_bytes(disk: &DiskImage, sector: u16) -> (u8, usize) {
+        let copy = disk.copies(sector).next().unwrap();
+        (copy.data[0], copy.data.len())
+    }
+
+    #[test]
+    fn detection_order() {
+        let kind = |bytes: &[u8], ext| detect(bytes, Some(ext));
+        assert_eq!(kind(&[0x96, 0x02], "XFD"), Ok(MediaKind::Xfd));
+        assert_eq!(kind(&[0xff, 0xff], "atr"), Ok(MediaKind::Xex));
+        assert_eq!(kind(b"AT8X", "atr"), Ok(MediaKind::Atx));
+        assert_eq!(kind(&[0x96, 0x02], "bin"), Ok(MediaKind::Atr));
+        assert_eq!(kind(b"FUJI", "atr"), Ok(MediaKind::Cas));
+        assert_eq!(kind(&[0, 0], "Obx"), Ok(MediaKind::Xex));
+        assert_eq!(kind(&[0; 256], "atr"), Ok(MediaKind::Xfd));
+        assert_eq!(kind(&[0; 100], "atr"), Err(MediaError::Unrecognised));
+        assert_eq!(detect(&[0; 128], None), Err(MediaError::Unrecognised));
+        assert_eq!(
+            parse_disk(b"AT8X", None),
+            Err(MediaError::Pending(MediaKind::Atx))
+        );
+    }
+
+    #[test]
+    fn single_density_atr_pads_a_partial_sector() {
+        let disk = parse_disk(&atr(128, 0, &numbered(720 * 128 - 100)), None).unwrap();
+        let geometry = disk.geometry();
+        assert_eq!(
+            (
+                geometry.sectors,
+                geometry.sectors_per_track,
+                geometry.sides,
+                geometry.tracks,
+                geometry.mfm,
+                geometry.boot_sectors
+            ),
+            (720, 18, 1, 40, false, 3)
+        );
+        let last = disk.copies(720).next().unwrap();
+        assert_eq!((last.data.len(), last.data[127]), (128, 0));
+        assert_eq!(last.status, STATUS_GOOD);
+        assert_eq!(disk.copies(721).count(), 0);
+        assert_eq!(disk.copies(0).count(), 0);
+    }
+
+    #[test]
+    fn double_density_boot_layouts() {
+        // Short boot sectors: sector 4 starts at data byte 384.
+        let data = numbered(384 + 717 * 256);
+        let paragraphs = u16::try_from(data.len() / 16).unwrap();
+        let disk = parse_disk(&atr(256, paragraphs, &data), None).unwrap();
+        assert_eq!(disk.geometry().sectors, 720);
+        assert_eq!(first_bytes(&disk, 2), (2, 128));
+        assert_eq!(first_bytes(&disk, 4), (4, 256));
+
+        // Full slots: sector 2 at 256, sector 4 at 768.
+        let data = numbered(720 * 256);
+        let disk = parse_disk(&atr(256, 11_520, &data), None).unwrap();
+        assert_eq!(disk.geometry().sectors, 720);
+        assert_eq!(first_bytes(&disk, 2), (3, 128));
+        assert_eq!(first_bytes(&disk, 4), (7, 256));
+
+        // Packed: bytes 144..272 used and 528..656 blank.
+        let mut data = numbered(720 * 256);
+        data[528..656].fill(0);
+        let disk = parse_disk(&atr(256, 11_520, &data), None).unwrap();
+        assert_eq!(first_bytes(&disk, 2), (2, 128));
+        assert_eq!(first_bytes(&disk, 3), (3, 128));
+        assert_eq!(first_bytes(&disk, 4), (7, 256));
+    }
+
+    #[test]
+    fn short_atr_and_errors() {
+        let disk = parse_disk(&atr(256, 0, &numbered(300)), None).unwrap();
+        assert_eq!(disk.geometry().boot_sectors, 2);
+        assert_eq!(disk.geometry().sectors, 3);
+        assert_eq!(first_bytes(&disk, 3), (3, 256));
+        let empty = parse_disk(&atr(128, 0, &[]), None).unwrap();
+        assert_eq!(empty.geometry().sectors, 0);
+        assert_eq!(parse_disk(&[0x96, 0x02], None), Err(MediaError::Truncated));
+        for size in [0, 8193] {
+            assert_eq!(
+                parse_disk(&atr(size, 0, &[]), None),
+                Err(MediaError::BadSectorSize)
+            );
+        }
+        assert_eq!(
+            parse_disk(&atr(128, 0, &vec![0; 65_536 * 128]), None),
+            Err(MediaError::TooLarge)
+        );
+        let large = parse_disk(&atr(512, 0, &numbered(720 * 512)), None).unwrap();
+        assert_eq!(large.geometry().boot_sectors, 0);
+        assert_eq!(first_bytes(&large, 2), (5, 512));
+    }
+
+    #[test]
+    fn xfd_densities() {
+        let single = parse_disk(&numbered(1040 * 128 + 5), Some("xfd")).unwrap();
+        assert_eq!(single.geometry().sectors, 1040);
+        assert_eq!(single.geometry().sectors_per_track, 26);
+        assert!(single.geometry().mfm);
+        let double = parse_disk(&numbered(720 * 256), Some("xfd")).unwrap();
+        assert_eq!(double.geometry().sector_size, 256);
+        assert_eq!(first_bytes(&double, 2), (3, 128));
+        assert_eq!(first_bytes(&double, 4), (7, 256));
+        assert_eq!(parse_disk(&[], Some("xfd")), Err(MediaError::Empty));
+    }
+}
