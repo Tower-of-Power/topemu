@@ -234,14 +234,6 @@ fn ntsc_retail_reset_fetch_with_cartridge_mapped() {
 
 #[test]
 fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
-    let (Some(bios), Some(cart)) = (media_file(NTSC_BIOS), media_file(INVALID)) else {
-        return;
-    };
-    let mut system = boot(config(Region::Ntsc), &cart, &bios);
-    let mut fallback = None;
-    let mut riot_writes = [None; 128];
-    let mut logo_dma = false;
-    let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
     struct HandOff;
     impl top_core::av::FrameSink for HandOff {
         fn wants_pixels(&self) -> bool {
@@ -252,6 +244,14 @@ fn ntsc_invalid_signature_locks_2600_and_keeps_riot_ram() {
             true
         }
     }
+    let (Some(bios), Some(cart)) = (media_file(NTSC_BIOS), media_file(INVALID)) else {
+        return;
+    };
+    let mut system = boot(config(Region::Ntsc), &cart, &bios);
+    let mut fallback = None;
+    let mut riot_writes = [None; 128];
+    let mut logo_dma = false;
+    let deadline = NTSC_LIMIT * system.a7800_timebase().ticks_per_second();
     while system.cut().edge < deadline && fallback.is_none() {
         system
             .a7800_run_observed(Time::a7800(deadline), Some(&mut HandOff), &mut |event| {

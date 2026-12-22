@@ -188,8 +188,8 @@ fn fallback_cuts_once_after_the_granted_effect() {
 fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
     // 3F's bank command is an A12-low transfer directed to the TIA as well.
     let mut cart = [0; 8192];
-    for (value, bank) in cart.chunks_exact_mut(2048).enumerate() {
-        bank.fill(value as u8);
+    for (value, bank) in (0_u8..).zip(cart.chunks_exact_mut(2048)) {
+        bank.fill(value);
     }
     let mut system = System::<A7800>::assemble(
         Config::default(),
