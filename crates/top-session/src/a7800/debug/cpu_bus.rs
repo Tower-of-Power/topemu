@@ -172,6 +172,10 @@ impl Probe for A7800Session {
         self.set_page_capture(page, enabled)
     }
 
+    fn a7800_display_list(&self) -> Option<top_host_api::A7800DisplayListView> {
+        super::display_list::view(self)
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
     }

@@ -1273,3 +1273,20 @@ debug-a5200-fault-value = Valor { $value }
 debug-a5200-fault-pc = Instrução da CPU { $pc }
 debug-a5200-prompt-observation = Ajude-me a verificar se esse comportamento do Atari 5200 é intencional e explique o que o console faz.
 debug-a5200-prompt-fault = Ajude-me a rastrear a causa desse resultado no Atari 5200 e sugira uma mudança se for necessário.
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = Lista de exibição da MARIA
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Aguardando o DMA da MARIA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zonas
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Linhas de varredura
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objetos
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Prévia do objeto (índices da paleta)

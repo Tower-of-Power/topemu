@@ -31,6 +31,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a5200_video)
     }
 
+    /// Whether the MARIA display list browser needs its observer.
+    #[must_use]
+    pub fn a7800_display_list(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_display_list)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {

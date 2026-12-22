@@ -1270,3 +1270,20 @@ debug-a5200-fault-value = 値 { $value }
 debug-a5200-fault-pc = CPU命令 { $pc }
 debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
 debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA 表示リスト
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = MARIA の DMA を待機中…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = ゾーン
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = 走査線
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = オブジェクト
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）

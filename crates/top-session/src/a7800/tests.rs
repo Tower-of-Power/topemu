@@ -593,3 +593,33 @@ fn debugger_register_transaction_retargets_an_unstrobed_fetch() {
     assert_eq!(session.system.a7800_registers().pc, 0xf002);
     run(&mut session);
 }
+
+#[test]
+fn maria_display_list_selects_the_writer_one_line_after_dma() {
+    use top_host_api::A7800Page;
+
+    let mut session = fixture(|_| {});
+    let probe = session.open_debugger().unwrap();
+    probe
+        .set_a7800_capture(A7800Page::DisplayList, true)
+        .unwrap();
+    run(&mut session);
+    let view = session.a7800_display_list().unwrap();
+    let zone = &view.zones[0];
+    assert_eq!((zone.dll, zone.list, zone.height), (0xc000, 0xc100, 16));
+    assert!(!zone.dli && !zone.hole_8 && !zone.hole_16);
+    assert_eq!(view.hit(16, 0), None);
+    assert_eq!(view.hit(15, 1), Some((0, None)));
+    assert_eq!(view.hit(16, 1), Some((0, Some(0))));
+    assert_eq!(view.hit(263, 1), Some((0, Some(0))));
+    assert_eq!(view.hit(264, 1), Some((0, None)));
+    let object = &view.rows[1].objects[0];
+    assert_eq!(
+        (object.header, object.source, object.width, object.x),
+        (0xc100, 0x8000, 31, 8)
+    );
+    assert_eq!(object.preview, vec![Some(1); 31 * 8]);
+    session
+        .set_a7800_capture(A7800Page::DisplayList, false)
+        .unwrap();
+    assert!(session.a7800_display_list().is_none());
