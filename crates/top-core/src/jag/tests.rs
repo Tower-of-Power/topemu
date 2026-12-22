@@ -856,3 +856,6 @@ fn tom_field_digest_survives_retained_capture_and_file_restore() {
     };
     assert_eq!(capture(false), capture(true));
 }
+
+#[path = "op_tests.rs"]
+mod op_tests;

@@ -254,3 +254,421 @@
 //!    [`src/mame/atari/jaguar_v.cpp:246–270, 328–444, 682–698, 782–814, 823–902`](https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/mame/atari/jaguar_v.cpp).
 //! 6. Same Virtual Jaguar revision,
 //!    [`src/core/jaguar.c:1351–1354, 1386–1437`](https://github.com/libretro/virtualjaguar-libretro/blob/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e/src/core/jaguar.c#L1351-L1437).
+
+use core::cmp::Ordering;
+
+use top_state::Pod;
+
+use crate::raster::{Pass, Raster};
+
+const ADDRESS_MASK: u32 = 0xff_ffff;
+const OBJECT_LIMIT: u16 = 30_000;
+const HEIGHT_MASK: u64 = 0x3ff << 14;
+const FLAG_RELEASE: u64 = 1 << 48;
+const DEFERRED_FLAGS: u64 = 0b111 << 45;
+const FIRSTPIX_MASKS: [u8; 6] = [0x3e, 0x3c, 0x38, 0x30, 0x30, 0x20];
+
+/// The most recent object skipped because its format is outside this cut.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Unsupported {
+    #[id(1)]
+    pub address: u32,
+    #[id(2)]
+    pub object_type: u8,
+    /// Bitmap attributes, when they were fetched. Bits 45–47 are deferred.
+    #[id(3)]
+    pub attributes: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub address: u32,
+    pub write: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interrupt {
+    Gpu,
+    Host,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum Phase {
+    #[default]
+    Idle = 0,
+    Header = 1,
+    Attributes = 2,
+    Pixels = 3,
+    Writeback = 4,
+    Suspended = 5,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Plot {
+    #[id(1)]
+    phrase: u64,
+    #[id(2)]
+    bit: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+struct Row {
+    #[id(1)]
+    attributes: u64,
+    #[id(2)]
+    fetched: u16,
+    #[id(3)]
+    x: i32,
+    #[id(4)]
+    plot: Option<Plot>,
+    #[id(5)]
+    ahead: Option<u64>,
+}
+
+impl Row {
+    fn new(attributes: u64) -> Self {
+        let x = (attributes & 0x0fff) as i16;
+        Self {
+            attributes,
+            x: i32::from((x << 4) >> 4),
+            ..Self::default()
+        }
+    }
+
+    fn depth(self) -> u8 {
+        ((self.attributes >> 12) & 7) as u8
+    }
+
+    fn width(self) -> u16 {
+        (((self.attributes >> 28) & 0x3ff) as u16).max(1)
+    }
+
+    fn pitch(self) -> u32 {
+        ((self.attributes >> 15) & 7) as u32
+    }
+
+    fn row_stride(self) -> u64 {
+        (self.attributes >> 18) & 0x3ff
+    }
+
+    fn fetch(&mut self, phrase: u64) {
+        if self.plot.is_some() {
+            self.ahead = Some(phrase);
+        } else {
+            let bit = if self.fetched == 0 {
+                ((self.attributes >> 49) as u8) & FIRSTPIX_MASKS[usize::from(self.depth())]
+            } else {
+                0
+            };
+            self.plot = Some(Plot { phrase, bit });
+        }
+        self.fetched += 1;
+    }
+
+    fn draw(&mut self, raster: &mut Raster, pass: Pass, at: u64) {
+        let Some(mut plot) = self.plot else {
+            return;
+        };
+        let depth = self.depth();
+        let bits = 1 << depth;
+        let samples = if depth == 5 { 1 } else { 2 };
+        for _ in 0..samples {
+            let pixel = ((plot.phrase >> (64 - bits - plot.bit)) & ((1 << bits) - 1)) as u32;
+            if let Ok(word) = usize::try_from(self.x) {
+                let [a, b, c, d] = pixel.to_be_bytes();
+                if depth == 5 {
+                    raster.write_pass(
+                        pass,
+                        at,
+                        word,
+                        &[u16::from_be_bytes([a, b]), u16::from_be_bytes([c, d])],
+                    );
+                } else {
+                    let native = if depth < 4 {
+                        let mask = ((1_u16 << bits) - 1) as u8;
+                        let base = ((((self.attributes >> 38) & 0x7f) as u8) << 1) & !mask;
+                        raster.clut(base | d)
+                    } else {
+                        u16::from_be_bytes([c, d])
+                    };
+                    raster.write_pass(pass, at, word, &[native]);
+                }
+            }
+            self.x += if depth == 5 { 2 } else { 1 };
+            plot.bit += bits;
+            if plot.bit >= 64 {
+                self.plot = self.ahead.take().map(|phrase| Plot { phrase, bit: 0 });
+                return;
+            }
+        }
+        self.plot = Some(plot);
+    }
+}
+
+/// One display-start pass. The board supplies arbiter receipts and system
+/// ticks. A buffered phrase lets plotting overlap the next image fetch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct ObjectProcessor {
+    #[id(1)]
+    olp: u32,
+    #[id(2)]
+    ob: u64,
+    #[id(3)]
+    obf: bool,
+    #[id(4)]
+    pass: Option<Pass>,
+    #[id(5)]
+    vc: u16,
+    #[id(6)]
+    cursor: u32,
+    #[id(7)]
+    phase: Phase,
+    #[id(8)]
+    header: u64,
+    #[id(9)]
+    row: Row,
+    #[id(10)]
+    unsupported: Option<Unsupported>,
+    #[id(11)]
+    remaining: u16,
+}
+
+impl ObjectProcessor {
+    #[must_use]
+    pub const fn pass(&self) -> Option<Pass> {
+        self.pass
+    }
+
+    #[must_use]
+    pub const fn unsupported(&self) -> Option<Unsupported> {
+        self.unsupported
+    }
+
+    #[must_use]
+    pub fn read(&self, word: u16) -> Option<u16> {
+        let bytes = self.ob.to_le_bytes();
+        let i = usize::from(word.checked_sub(0x10)?);
+        if i >= bytes.len() || i & 1 != 0 {
+            return None;
+        }
+        Some(u16::from_le_bytes([bytes[i], bytes[i + 1]]))
+    }
+
+    pub fn write(&mut self, word: u16, data: u16, mask: u16) {
+        if mask == 0 {
+            return;
+        }
+        match word {
+            0x20 | 0x22 => {
+                let shift = (word - 0x20) * 8;
+                self.olp = (self.olp & !(u32::from(mask) << shift)
+                    | u32::from(data & mask) << shift)
+                    & ADDRESS_MASK;
+            }
+            0x26 => {
+                if mask & 1 != 0 {
+                    self.obf = data & 1 != 0;
+                }
+                if self.phase == Phase::Suspended {
+                    self.next(self.sequential());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn begin(&mut self, pass: Pass, vc: u16) {
+        self.pass = Some(pass);
+        self.vc = vc & 0x7ff;
+        self.remaining = OBJECT_LIMIT;
+        self.next(self.olp & !7);
+    }
+
+    pub fn stop(&mut self) {
+        self.next(0);
+    }
+
+    fn next(&mut self, cursor: u32) {
+        self.header = 0;
+        self.row = Row::default();
+        self.phase = if cursor == 0 || self.remaining == 0 {
+            self.cursor = 0;
+            self.remaining = 0;
+            self.pass = None;
+            self.vc = 0;
+            Phase::Idle
+        } else {
+            self.cursor = cursor;
+            Phase::Header
+        };
+    }
+
+    #[must_use]
+    pub fn idle(&self) -> bool {
+        matches!(self.phase, Phase::Idle | Phase::Suspended)
+    }
+
+    #[must_use]
+    pub fn holds_bus(&self) -> bool {
+        matches!(self.phase, Phase::Pixels | Phase::Writeback)
+            && self.row.attributes & FLAG_RELEASE == 0
+    }
+
+    #[must_use]
+    pub fn transfer(&self) -> Option<Transfer> {
+        let address = match self.phase {
+            Phase::Header | Phase::Writeback => self.cursor,
+            Phase::Attributes => self.sequential(),
+            Phase::Pixels if self.row.fetched < self.row.width() && self.row.ahead.is_none() => {
+                let data = (self.header >> 43) as u32;
+                ((data + u32::from(self.row.fetched) * self.row.pitch()) << 3) & ADDRESS_MASK
+            }
+            _ => return None,
+        };
+        let write = (self.phase == Phase::Writeback).then(|| {
+            let height = ((self.header & HEIGHT_MASK) >> 14) - 1;
+            let data = (self.header >> 43) + self.row.row_stride();
+            (self.header & !(HEIGHT_MASK | (u64::MAX << 43))) | (height << 14) | (data << 43)
+        });
+        Some(Transfer { address, write })
+    }
+
+    pub fn complete(&mut self, phrase: u64, hc: u16) -> Option<Interrupt> {
+        match self.phase {
+            Phase::Header => {
+                self.remaining -= 1;
+                return self.decode(phrase, hc);
+            }
+            Phase::Attributes => {
+                let row = Row::new(phrase);
+                if row.depth() >= 6 || phrase & DEFERRED_FLAGS != 0 {
+                    self.skip(0, Some(phrase));
+                } else {
+                    self.row = row;
+                    self.phase = Phase::Pixels;
+                }
+            }
+            Phase::Pixels if self.transfer().is_some() => self.row.fetch(phrase),
+            Phase::Writeback => self.next(self.link(self.header)),
+            Phase::Idle | Phase::Pixels | Phase::Suspended => {}
+        }
+        None
+    }
+
+    pub fn tick_pixels(&mut self, raster: &mut Raster, at: u64) {
+        if let Some(pass) = self.pass.filter(|_| self.phase == Phase::Pixels) {
+            self.row.draw(raster, pass, at);
+            if self.row.fetched == self.row.width() && self.row.plot.is_none() {
+                self.phase = Phase::Writeback;
+            }
+        }
+    }
+
+    fn sequential(&self) -> u32 {
+        (self.cursor + 8) & ADDRESS_MASK
+    }
+
+    fn link(&self, phrase: u64) -> u32 {
+        (self.cursor & 0xc0_0000) | (((phrase >> 24) & 0x7ffff) as u32) << 3
+    }
+
+    fn skip(&mut self, object_type: u8, attributes: Option<u64>) {
+        self.unsupported = Some(Unsupported {
+            address: self.cursor,
+            object_type,
+            attributes,
+        });
+        self.next(self.link(self.header));
+    }
+
+    fn decode(&mut self, phrase: u64, hc: u16) -> Option<Interrupt> {
+        let y = ((phrase >> 3) & 0x7ff) as u16;
+        match (phrase & 7) as u8 {
+            kind @ (0 | 1) => {
+                self.header = phrase;
+                if kind == 1 {
+                    self.skip(kind, None);
+                } else if self.vc < y || phrase & HEIGHT_MASK == 0 {
+                    self.next(self.link(phrase));
+                } else if self.cursor & 15 != 0 {
+                    self.skip(kind, None);
+                } else {
+                    self.phase = Phase::Attributes;
+                }
+            }
+            2 => {
+                self.ob = phrase;
+                self.phase = Phase::Suspended;
+                return Some(Interrupt::Gpu);
+            }
+            3 => {
+                let condition = (phrase >> 14) & 7;
+                let compare = self.vc.cmp(&y);
+                let taken = match condition {
+                    0 => compare == Ordering::Equal || y == 0x7ff,
+                    1 => compare == Ordering::Less,
+                    2 => compare == Ordering::Greater,
+                    3 => self.obf,
+                    4 => hc & 0x400 != 0,
+                    _ => false,
+                };
+                self.next(if taken {
+                    self.link(phrase)
+                } else {
+                    self.sequential()
+                });
+            }
+            4 => {
+                self.ob = phrase;
+                self.stop();
+                return (phrase & 8 != 0).then_some(Interrupt::Host);
+            }
+            _ => self.next(self.sequential()),
+        }
+        None
+    }
+
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        let bitmap = self.cursor & 15 == 0
+            && self.header & 7 == 0
+            && self.header & HEIGHT_MASK != 0
+            && self.vc >= ((self.header >> 3) & 0x7ff) as u16;
+        self.olp <= ADDRESS_MASK
+            && self.cursor <= ADDRESS_MASK
+            && self.cursor & 7 == 0
+            && self.vc <= 0x7ff
+            && self.remaining <= OBJECT_LIMIT
+            && (self.phase != Phase::Header || self.remaining != 0)
+            && if self.phase == Phase::Idle {
+                self.pass.is_none() && self.cursor == 0 && self.remaining == 0
+            } else {
+                self.pass.is_some() && self.cursor != 0
+            }
+            && match self.phase {
+                Phase::Pixels | Phase::Writeback => {
+                    let row = self.row;
+                    bitmap
+                        && row.depth() < 6
+                        && row.attributes & DEFERRED_FLAGS == 0
+                        && row.fetched <= row.width()
+                        && (-2048..=2047 + 1023 * 64).contains(&row.x)
+                        && row.plot.is_none_or(|plot| {
+                            let bits = 1 << row.depth();
+                            row.fetched != 0 && plot.bit < 64 && plot.bit % bits == 0
+                        })
+                        && row
+                            .ahead
+                            .is_none_or(|_| row.plot.is_some() && row.fetched >= 2)
+                        && if self.phase == Phase::Writeback {
+                            row.plot.is_none() && row.fetched == row.width()
+                        } else {
+                            row.plot.is_some() || row.fetched < row.width()
+                        }
+                }
+                Phase::Attributes => bitmap && self.row == Row::default(),
+                _ => self.header == 0 && self.row == Row::default(),
+            }
+    }
+}
