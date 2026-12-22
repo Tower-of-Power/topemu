@@ -1994,6 +1994,44 @@ fn old_files_retain_raw_or_complete_frame_gain_across_resaves() {
     }
 }
 
+/// Epoch 9 has the current layout and precedes the Mode 4 slot schedule.
+#[test]
+fn pbc_epoch_9_files_load_and_resave_as_the_current_epoch() {
+    let open = |id| {
+        let mut cart = vec![0; 16384];
+        cart[..2].copy_from_slice(&[0x18, 0xfe]); // authored Z80 loop
+        System::load_pbc(
+            top_core::PbcHost::Md1,
+            false,
+            false,
+            top_core::PbcMedia::cartridge(
+                cart.into_boxed_slice(),
+                top_core::cartridge::sms::Board::LINEAR,
+            ),
+            MdOptions::default(),
+            NonZeroU64::new(id).unwrap(),
+        )
+        .unwrap()
+    };
+    let mut source = open(1);
+    let current = image_at(&mut source, 200_001);
+    assert_eq!(current[6..10], 11_u32.to_be_bytes());
+    let with_epoch = |epoch: u32| {
+        let mut old = current.clone();
+        old[6..10].copy_from_slice(&epoch.to_be_bytes());
+        alter_scalar(&mut old, *b"IDEN", &[], |payload| {
+            payload[..4].copy_from_slice(&epoch.to_be_bytes());
+        });
+        old
+    };
+    let mut loaded = open(2);
+    let mut tools = loaded.file_tools(0).unwrap();
+    loaded.load_file(&with_epoch(9), &mut tools).unwrap();
+    assert_eq!(hash(&mut loaded), hash(&mut source));
+    assert_eq!(image(&loaded)[6..10], 11_u32.to_be_bytes());
+    assert!(loaded.load_file(&with_epoch(10), &mut tools).is_err());
+}
+
 fn pbc_prior_epoch_retains_complete_frames(pal: bool) {
     use top_audio::MdProjection;
     // Prior PBC epoch 7 used MACH v5: preserve its complete-frame selection
