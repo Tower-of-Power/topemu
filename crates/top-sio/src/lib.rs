@@ -455,3 +455,4 @@ extern crate alloc;
 pub mod bus;
 pub mod delta;
 pub mod media;
+pub mod tape;
