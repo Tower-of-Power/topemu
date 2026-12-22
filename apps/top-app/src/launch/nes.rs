@@ -354,6 +354,7 @@ pub(crate) fn stage(
                 candidates: ambiguity.candidates().to_vec(),
             })),
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(Problem::new(
                 "This legacy iNES 1.0 cartridge matches more than one board wiring. Choose its board to start it.",
                 ambiguity.reason(),

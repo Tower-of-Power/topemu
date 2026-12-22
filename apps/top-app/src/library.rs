@@ -970,6 +970,22 @@ const A26_ROWS: [(Button, &str); 7] = [
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
 
+/// An Atari 7800 jack: the stick and the `ProLine` pad's two buttons. A 2600
+/// joystick and paddles use the left one, or both.
+const A78_ROWS: [(Button, &str); 6] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Left button"),
+    (Button::A, "Right button"),
+];
+const A78_CONSOLE: [(Button, &str); 3] = [
+    (Button::Start, "Pause"),
+    (Button::Select, "Select"),
+    (Button::X, "Reset"),
+];
+
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
 const LYNX_ROWS: [(Button, &str); 9] = [
     SMS_ROWS[0],
@@ -1049,6 +1065,9 @@ pub(crate) fn binding_section(
     if layout == Layout::Atari2600 && index == 2 {
         return Some((Port::One, "Console", &A26_CONSOLE));
     }
+    if layout == Layout::Atari7800 && index == 2 {
+        return Some((Port::One, "Console", &A78_CONSOLE));
+    }
     let &(port, ..) = PORTS.get(index).filter(|_| index < layout.ports())?;
     let rows = match layout {
         Layout::MegaDrive => ROWS.as_slice(),
@@ -1056,6 +1075,7 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
@@ -1123,8 +1143,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
-        (Layout::Atari2600, Port::One) => "Left jack",
-        (Layout::Atari2600, Port::Two) => "Right jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::One) => "Left jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::Two) => "Right jack",
     }
 }
 
@@ -1148,10 +1168,13 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
     {
         return (*label).into();
     }
-    if layout == Layout::Atari2600
-        && let Some((_, label)) = A26_CONSOLE
-            .iter()
-            .find(|(candidate, _)| *candidate == button)
+    let console = match layout {
+        Layout::Atari2600 => Some(A26_CONSOLE.as_slice()),
+        Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
+        _ => None,
+    };
+    if let Some(rows) = console
+        && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)
     {
         return (*label).into();
     }
@@ -1261,6 +1284,9 @@ where
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Atari7800 => top_runtime::launch::a7800::A7800_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::Snes => top_session::SNES_PORT_KEYS

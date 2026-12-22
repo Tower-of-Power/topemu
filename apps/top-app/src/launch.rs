@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub(crate) mod a2600;
+pub(crate) mod a7800;
 pub(crate) mod gb;
 pub(crate) mod jag;
 pub(crate) mod libretro;
@@ -63,6 +64,8 @@ pub(crate) struct Refusal {
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
     pub pce_order: Option<String>,
+    /// A 7800 image waiting for the player to pick its cartridge layout.
+    pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
 }
 
@@ -77,6 +80,7 @@ impl Refusal {
             libretro_choice: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -329,6 +333,7 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    A7800(Box<a7800::A7800Start>),
     Gb(Box<gb::GbStart>),
     Lynx(Box<lynx::LynxStart>),
     Jag(Box<top_runtime::launch::jag::JagLaunch>),
@@ -925,6 +930,7 @@ pub(crate) fn stage_game_traced(
                 libretro_choice: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
             });
         }
@@ -969,6 +975,7 @@ pub(crate) fn stage_disc(
         libretro_choice: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -1042,6 +1049,7 @@ pub(crate) fn stage_disc(
         libretro_choice: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1572,12 +1580,7 @@ fn stage_bytes_with_key(
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
     if resolution.family == Family::Atari7800 {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a7800::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
@@ -1803,6 +1806,7 @@ fn stage_pbc(
         libretro_choice: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1881,6 +1885,7 @@ fn stage_sms(
         libretro_choice: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -1994,6 +1999,7 @@ fn stage_gg_seat(
                     libretro_choice: None,
                     nes_board: None,
                     pce_order: None,
+                    a7800_board: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -2012,6 +2018,7 @@ fn stage_gg_seat(
                 libretro_choice: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(problem),
             },
         )
@@ -2206,6 +2213,10 @@ impl Staged {
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::A7800(a7800) => {
+                info.region = Some(a7800.region_label().into());
+                info.firmware.push(a7800.diagnostic_firmware());
+            }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
@@ -2417,7 +2428,8 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
-            | Launch::Tdo(_) => None,
+            | Launch::Tdo(_)
+            | Launch::A7800(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2550,6 +2562,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
@@ -2579,6 +2592,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
@@ -2684,6 +2698,17 @@ impl Staged {
                         error = error.to_string()
                     )))
                 });
+        }
+        if let Launch::A7800(a7800) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 7800 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return a7800
+                .spawn(clock, options)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
@@ -2989,6 +3014,7 @@ impl Staged {
             libretro_choice: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -3003,6 +3029,7 @@ impl Staged {
             libretro_choice: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

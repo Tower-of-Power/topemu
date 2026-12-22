@@ -212,9 +212,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
         top_content::Family::NeoGeo => Layout::NeoGeo,
-        top_content::Family::Atari2600
-        | top_content::Family::Atari5200
-        | top_content::Family::Atari7800 => Layout::Atari2600,
+        top_content::Family::Atari2600 | top_content::Family::Atari5200 => Layout::Atari2600,
+        top_content::Family::Atari7800 => Layout::Atari7800,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
@@ -290,6 +289,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
+            if game.family == top_content::Family::Atari7800 {
+                return [status.port_one_device, status.port_two_device]
+                    .contains(&Some(top_runtime::input::A7800_PADDLES));
+            }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()
@@ -359,6 +362,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.pce_order_prompt.is_some()
+            || self.a7800_board_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -379,6 +383,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.pce_order_prompt.is_some()
+            || self.a7800_board_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -984,6 +989,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .into_iter()
                     .filter(|option| top_session::A2600_PORT_KEYS.contains(&option.key.as_str()))
                     .collect()
+            } else if layout == Layout::Atari7800 {
+                top_runtime::launch::a7800::a7800_option_schema()
+                    .1
+                    .into_iter()
+                    .filter(|option| {
+                        top_runtime::launch::a7800::A7800_PORT_KEYS.contains(&option.key.as_str())
+                    })
+                    .collect()
             } else if layout == Layout::MasterSystem
                 && !matches!(selected_system, Some(System::Sg1000 | System::Sc3000))
             {
@@ -1077,7 +1090,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .device
                 .as_deref()
                 .and_then(|key| self.port_setting(game, key))
-                .is_some_and(|device| !matches!(device, "3" | "pad"))
+                .is_some_and(|device| {
+                    // A 7800 jack keeps its rows for every controller it can
+                    // hold; only an empty jack has nothing to bind.
+                    if layout == Layout::Atari7800 {
+                        device == "none"
+                    } else {
+                        !matches!(device, "3" | "pad")
+                    }
+                })
             {
                 section.rows.clear();
             }
@@ -1586,12 +1607,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let mut changed = config.game_bindings_mut(layout).remove(game).is_some();
             if matches!(
                 layout,
-                Layout::MasterSystem | Layout::Atari2600 | Layout::Snes | Layout::Nes
+                Layout::MasterSystem
+                    | Layout::Atari2600
+                    | Layout::Atari7800
+                    | Layout::Snes
+                    | Layout::Nes
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
                     Layout::MasterSystem => &top_session::SMS_PORT_KEYS,
                     Layout::Atari2600 => &top_session::A2600_PORT_KEYS,
+                    Layout::Atari7800 => &top_runtime::launch::a7800::A7800_PORT_KEYS,
                     Layout::Snes => &top_session::SNES_PORT_KEYS,
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     _ => &[],

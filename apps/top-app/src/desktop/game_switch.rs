@@ -715,6 +715,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(prompt) = refusal.a7800_board.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari 7800 layout choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a7800_board_prompt = Some((*refusal.source, *prompt, *refusal.problem));
+            return;
+        }
         if let Some(key) = refusal.pce_order.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a HuCard bit order: {}",
@@ -779,6 +789,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.lynx_geometry_prompt = None;
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
+        self.a7800_board_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

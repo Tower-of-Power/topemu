@@ -510,6 +510,7 @@ pub(super) fn stage(
         libretro_choice: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let explicit = matches!(

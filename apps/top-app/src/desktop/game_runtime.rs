@@ -473,6 +473,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if kdebug_halt && self.audience.is_developer() {
                     self.show_debugger = true;
                 }
+                // The 7800 board stops itself when the BIOS refuses the
+                // cartridge (code 1) or selects the 2600's video (code 2).
+                let a7800_refusal = (game.family == top_content::Family::Atari7800)
+                    .then(|| stop.device_errors.first().map(|fault| fault.code))
+                    .flatten();
                 game.reader = None;
                 // A breakpoint or an instruction step stops inside a field;
                 // a pause and a frame step finish theirs.
@@ -487,6 +492,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         path.display()
                     ));
                     self.notify(error, 6.);
+                }
+                if let Some(code @ (1 | 2)) = a7800_refusal {
+                    self.report(if code == 1 {
+                        top_i18n::t!("error-a7800-signature-refused")
+                    } else {
+                        top_i18n::t!("error-a7800-2600-video")
+                    });
                 }
                 if kdebug_halt && !self.audience.is_developer() {
                     self.notify(
@@ -712,6 +724,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Switch::Colour => Action::ToggleColour,
                         Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
                         Switch::RightDifficulty => Action::ToggleRightDifficulty,
+                        Switch::Pause => Action::Pause,
                     }),
                     None,
                 )
@@ -719,12 +732,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::Reset => (
                 Command::Input(top_host_api::HostEvent {
                     at: None,
-                    // Atari 2600 and Atari Lynx have no soft reset (ADR-0027 D11).
-                    // Reset here is the power switch.
+                    // Atari 2600, Atari 7800 and Atari Lynx have no soft reset
+                    // (ADR-0027 D11, ADR-0038). Reset here is the power switch.
                     kind: top_host_api::HostEventKind::Reset(
                         if matches!(
                             game.family,
-                            top_content::Family::Atari2600 | top_content::Family::Lynx
+                            top_content::Family::Atari2600
+                                | top_content::Family::Atari7800
+                                | top_content::Family::Lynx
                         ) {
                             top_host_api::ResetKind::PowerOn
                         } else {

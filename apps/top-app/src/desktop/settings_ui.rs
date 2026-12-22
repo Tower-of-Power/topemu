@@ -692,6 +692,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Atari7800 {
+                        launch::a7800::cartridge_page(&mut page, config, &key, &bytes);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
@@ -909,6 +911,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let turns_off = desktop_only && change.value.as_deref() == Some("off");
         let sms_aperture = change.key == top_session::SMS_APERTURE_KEY;
         let a2600_key = change.key.starts_with("a2600_");
+        let a7800_key = change.key.starts_with("a7800_");
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
         let ngp_key = change.key.starts_with("ngp.");
@@ -1029,6 +1032,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .iter()
                 .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
+            && (a7800_key == (game.family == Family::Atari7800))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
@@ -1103,6 +1107,12 @@ fn cartridge_revision(
             launch::pbc_option(config, key, &option.key)
         );
     }
+    // The 7800 page adds its sound chip row after the image resolves.
+    let _ = write!(
+        revision,
+        ":{:?}",
+        launch::pbc_option(config, key, top_runtime::launch::a7800::A7800_SOUND_KEY)
+    );
     revision
 }
 

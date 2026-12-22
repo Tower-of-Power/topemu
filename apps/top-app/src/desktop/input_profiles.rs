@@ -227,6 +227,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
+                    | System::Atari7800
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
                     | System::GameBoy
