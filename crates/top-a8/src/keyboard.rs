@@ -96,11 +96,12 @@ impl KeyboardMatrix {
         let mut rows = 1 << ((code >> 3) & 7);
         let mut columns = 0;
 
-        // Follow both directions through the switches until no new row is
-        // reached. At most eight rows can be reached.
+        // Follow both directions to a fixed point. A column discovered
+        // later in the pass can reach a row already visited.
         let keys = self.keys.to_le_bytes();
         loop {
             let previous_rows = rows;
+            let previous_columns = columns;
             for (row, keys) in keys.into_iter().enumerate() {
                 let row_bit = 1 << row;
                 let switches = u16::from(keys)
@@ -116,7 +117,7 @@ impl KeyboardMatrix {
                     rows |= row_bit;
                 }
             }
-            if rows == previous_rows {
+            if rows == previous_rows && columns == previous_columns {
                 return (columns & (1 << (code & 7)) != 0, columns & KR2_COLUMN != 0);
             }
         }
