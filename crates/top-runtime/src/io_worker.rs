@@ -294,7 +294,7 @@ fn read_pcb(path: &Path, capacity: usize) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Exclusive, generation-checked writes to one Atari 7800 cartridge store.
+/// Exclusive, generation-checked writes to one Atari 7800 battery-backed store.
 pub struct A7800BatteryFile {
     path: PathBuf,
     _lock: File,
@@ -307,7 +307,7 @@ impl A7800BatteryFile {
     pub fn open(path: PathBuf) -> io::Result<Self> {
         let lock = lock_battery(
             &path,
-            "This Atari 7800 cartridge battery is already mounted.",
+            "This Atari 7800 battery-backed store is already mounted.",
         )?;
         let base = Self::read(&path)?;
         Ok(Self {
@@ -333,7 +333,7 @@ impl A7800BatteryFile {
         } else {
             if current != self.base {
                 return Err(io::Error::other(
-                    "Atari 7800 cartridge battery changed on disk",
+                    "Atari 7800 battery-backed store changed on disk",
                 ));
             }
             atomic_replace(&self.path, bytes)?;

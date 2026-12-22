@@ -1146,6 +1146,45 @@ debug-fx-input = Controlleranschlüsse
 debug-fx-system = Systemsteuerung
 debug-fx-timer = Timer
 
+## Atari 5200 video debugger
+
+debug-a5200-wait = Führe den Atari 5200 aus oder gehe schrittweise vor, um die Videoaktivität zu erfassen.
+debug-a5200-screen-memory = LMS-Bildschirmspeicher
+debug-a5200-charset = Zeichensatz
+debug-a5200-player-missile = Spieler/Raketen
+debug-a5200-single-line = Einzeilige Auflösung
+debug-a5200-double-line = Zweizeilige Auflösung
+debug-a5200-missiles = Raketen
+debug-a5200-player = Spieler { $number }
+debug-a5200-blank = Leerzeilen × { $count }
+debug-a5200-mode = Modus { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Speicherauffrischung
+debug-a5200-dl = Anzeigeliste
+debug-a5200-lms = LMS
+debug-a5200-name = Zeichencode
+debug-a5200-data = Zeichendaten
+debug-a5200-name-data = Zeichencode und -daten
+debug-a5200-playfield = Spielfeld
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Leerlauf
+debug-a5200-unobserved = Nicht erfasst
+debug-a5200-register-write = Registerschreibzugriff
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY-IRQ
+debug-a5200-grid = DMA-Raster
+debug-a5200-dma = ANTIC-DMA
+debug-a5200-events = Ereignisse
+debug-a5200-budget = Zyklusbudget
+debug-a5200-listing = Im Listing anzeigen
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI-Flanke
+debug-a5200-entry = Interrupt-Eintritt
+debug-a5200-screen = Bildschirm
+debug-a5200-budget-description = CPU-Zyklen / erfasste Zyklen. DLI-Zeilen zählen auch zum Bildschirmbudget.
+debug-a5200-no-events = Keine Registerschreibzugriffe oder Interrupts erfasst.
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.

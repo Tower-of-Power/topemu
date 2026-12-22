@@ -722,6 +722,12 @@ impl Cpu {
         }
     }
 
+    /// The current DIVCTRL mode, separate from the REMAIN readback.
+    #[must_use]
+    pub fn debug_divide_fixed(&self) -> bool {
+        self.st.divctrl == DivideMode::Fixed
+    }
+
     /// The remaining divider iterations while the divider owns a result.
     #[must_use]
     pub fn debug_divide_remaining(&self) -> Option<u8> {
