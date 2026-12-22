@@ -49,6 +49,7 @@ pub struct A5200SharedObserver {
     pub(super) journal: Vec<ProbeEvent>,
     pub(super) events: Vec<BoardEvent>,
     pub(super) collect: bool,
+    pub(super) video: Option<super::dma::Capture>,
     pub(super) stop_address: Option<u16>,
     pub(super) rules: BTreeMap<RuleId, ArmedRule>,
     pub(super) step: Option<PendingStep>,
@@ -60,6 +61,7 @@ pub struct A5200SharedObserver {
 
 pub struct A5200Mark {
     probes: usize,
+    video: Option<super::dma::Mark>,
     events: usize,
     nmi: Option<Interrupt>,
     accepted_nmi: Option<Interrupt>,
@@ -71,11 +73,17 @@ impl A5200SharedObserver {
     pub(super) fn clear_field(&mut self) {
         self.events.clear();
         self.journal.clear();
+        if let Some(video) = &mut self.video {
+            video.events.clear();
+        }
     }
 
     pub(super) fn clear_history(&mut self) {
         self.clear_field();
         self.step = None;
+        if let Some(video) = &mut self.video {
+            video.reset_pc();
+        }
         self.invalidate_pins();
     }
 
@@ -86,6 +94,7 @@ impl A5200SharedObserver {
 
     pub(super) fn enabled(&self) -> bool {
         self.collect
+            || self.video.is_some()
             || self.stopping()
             || self.rules.iter().any(|(id, rule)| {
                 rule.action() == top_host_api::RuleAction::Mark
@@ -112,6 +121,9 @@ impl A5200SharedObserver {
     }
 
     fn keep_probe(&mut self, event: &ProbeEvent) {
+        if let Some(video) = &mut self.video {
+            video.probe(event);
+        }
         if self.collect && self.journal.len() < MAX_PROBES {
             self.journal.push(*event);
         }
@@ -124,6 +136,7 @@ impl Rewind for A5200SharedObserver {
     fn mark(&mut self) -> A5200Mark {
         A5200Mark {
             probes: self.journal.len(),
+            video: self.video.as_ref().map(super::dma::Capture::mark),
             events: self.events.len(),
             nmi: self.nmi,
             accepted_nmi: self.accepted_nmi,
@@ -135,6 +148,9 @@ impl Rewind for A5200SharedObserver {
     fn rewind(&mut self, mark: &A5200Mark) {
         self.journal.truncate(mark.probes);
         self.events.truncate(mark.events);
+        if let (Some(video), Some(mark)) = (&mut self.video, mark.video) {
+            video.rewind(mark);
+        }
         self.nmi = mark.nmi;
         self.accepted_nmi = mark.accepted_nmi;
         self.statuses.clone_from(&mark.statuses);
@@ -166,6 +182,9 @@ impl Observer for A5200SharedObserver {
             }
             Detail::Reset => self.invalidate_pins(),
             _ => {}
+        }
+        if let Some(video) = &mut self.video {
+            video.record(event);
         }
         if self.collect && self.events.len() < MAX_EVENTS {
             self.events.push(event);

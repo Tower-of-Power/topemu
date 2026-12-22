@@ -45,6 +45,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 pub mod pce_observe;
+pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
@@ -1519,6 +1520,14 @@ pub trait Observer {
     ) {
     }
 
+    /// Subscribe to facts from retained PCE execution, including timing
+    /// boundaries. Provisional stop discovery and endpoint ties are excluded.
+    const PCE_CAPTURE: bool = false;
+    fn wants_pce_capture(&self) -> bool {
+        false
+    }
+    fn pce_capture(&mut self, _: u8, _: pce_observe::PceObservation) {}
+
     /// Subscribe to 3DO system telemetry. Default off for existing observers.
     const TDO_SYSTEM: bool = false;
     fn tdo_system(&mut self, _: tdo_observe::TdoRasterStamp, _: tdo_observe::TdoSystemEvent) {}
@@ -1642,6 +1651,12 @@ pub trait Observer {
     fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
         Flow::Continue
     }
+    /// Enables the passive PC-FX field-event stream.
+    fn wants_pcfx_events(&self) -> bool {
+        false
+    }
+    /// Observed passes rewind this stream along with the rest of the observer.
+    fn pcfx_event(&mut self, _: pcfx_events::PcfxEvent) {}
     fn wants_pcfx_probe_context(&self) -> bool {
         false
     }

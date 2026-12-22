@@ -776,3 +776,48 @@ fn debugger_arcade_apertures_only_exist_on_fitted_cd_sessions() {
     ));
     assert_eq!(cd.state_hash().unwrap(), before);
 }
+
+#[test]
+fn timing_capture_observes_video_waits_and_transfers_without_changing_state() {
+    use top_host_api::{PceAddress, Probe, WorkspaceCommand};
+
+    // Map video at $4000, then CSH, CSL, ST0, TIA $e100,$4004,$0002,
+    // and JMP $e00f.
+    let mut rom = vec![0; 8192];
+    rom[..18].copy_from_slice(&[
+        0xa9, 0xff, 0x53, 0x04, 0xd4, 0x54, 0x03, 0x02, 0xe3, 0x00, 0xe1, 0x04, 0x40, 0x02, 0x00,
+        0x4c, 0x0f, 0xe0,
+    ]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    let mut traced = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    let mut plain = PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap();
+    WorkspaceCommand::PceTiming(true)
+        .apply(&mut traced)
+        .unwrap();
+    frame(&mut traced, &mut Audio::default());
+    frame(&mut plain, &mut Audio::default());
+    assert_eq!(traced.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(traced.digests(), plain.digests());
+    assert!(plain.pce_timing().unwrap().instructions.is_empty());
+    let timing = traced.pce_timing().unwrap();
+    let csl = timing
+        .instructions
+        .iter()
+        .find(|row| row.opcode == 0x54)
+        .unwrap();
+    assert_eq!(csl.end.edge - csl.start.edge, 18 * Grid::MASTER);
+    let st = timing
+        .waits
+        .iter()
+        .find(|row| row.address == PceAddress::St(0))
+        .unwrap();
+    assert_eq!(st.fixed_master_clocks, 12);
+    assert_eq!(st.end.edge - st.strobe.edge, 12 * Grid::MASTER);
+    let block = timing
+        .instructions
+        .iter()
+        .find(|row| row.opcode == 0xe3)
+        .unwrap();
+    assert_eq!((block.block_reads, block.block_writes), (2, 2));
+    assert_eq!(block.video_wait_master_clocks, 24);
+}

@@ -12,11 +12,15 @@ pub enum WorkspaceCommand {
     Raster(bool),
     ClearRaster,
     NeoBus(bool),
+    JagLoad(bool),
+    StopJagCapture,
     ClearNeoBus,
     NeoFaults(bool),
     ClearNeoFaults,
     NeoEvents(bool),
     ClearNeoEvents,
+    PcfxEvents(bool),
+    ClearPcfxEvents,
     SnesEvents(bool),
     ClearSnesEvents,
     A2600Events(bool),
@@ -49,6 +53,10 @@ pub enum WorkspaceCommand {
     FreezeResult(super::MemorySearchRevision, u64),
     /// Atari 2600 debug render options.
     A2600Render(super::A2600RenderOptions),
+    /// Enter the Atari 7800 workspace, ending its active integrity claim.
+    A7800OpenDebugger,
+    /// Change one Atari 7800 page's capture subscription.
+    A7800Capture(super::A7800Page, bool),
     /// Host-only YM2610 presentation mute/solo selection (T-NEO-DBG5).
     Ym2610Mix(super::Ym2610MixControl),
     /// Change the Game Boy presentation mix.
@@ -63,6 +71,8 @@ pub enum WorkspaceCommand {
     PcePsgMute([bool; 6]),
     /// Capture PC Engine CD bus phases and data sectors.
     PceCdTrace(bool),
+    PceTiming(bool),
+    ClearPceTiming,
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -90,6 +100,7 @@ pub enum WorkspaceCommand {
     /// Atari Lynx event viewer and 16 MHz frame budget (`#424`).
     LynxEvents(bool),
     ClearLynxEvents,
+    A5200Video(bool),
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
     /// Presentation-only SNES PPU layer visibility mask (`#959`).
@@ -157,11 +168,18 @@ impl WorkspaceCommand {
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
+            Self::JagLoad(on) => probe.set_jag_load(on),
+            Self::StopJagCapture => {
+                probe.set_profiler(false)?;
+                probe.set_jag_load(false)
+            }
             Self::ClearNeoBus => probe.clear_neo_bus(),
             Self::NeoFaults(on) => probe.set_neo_faults(on),
             Self::ClearNeoFaults => probe.clear_neo_faults(),
             Self::NeoEvents(on) => probe.set_neo_events(on),
             Self::ClearNeoEvents => probe.clear_neo_events(),
+            Self::PcfxEvents(on) => probe.set_pcfx_events(on),
+            Self::ClearPcfxEvents => probe.clear_pcfx_events(),
             Self::SnesEvents(on) => probe.set_snes_events(on),
             Self::ClearSnesEvents => probe.clear_snes_events(),
             Self::A2600Events(on) => probe.set_a2600_events(on),
@@ -169,6 +187,7 @@ impl WorkspaceCommand {
             Self::GbEvents(on) => probe.set_gb_events(on),
             Self::ClearGbEvents => probe.clear_gb_events(),
             Self::LynxEvents(on) => probe.set_lynx_events(on),
+            Self::A5200Video(on) => probe.set_a5200_video_tracking(on),
             Self::ClearLynxEvents => probe.clear_lynx_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),
@@ -197,6 +216,8 @@ impl WorkspaceCommand {
                 .map(drop),
             Self::RemoveFreeze(id) => probe.remove_freeze(id),
             Self::A2600Render(options) => probe.set_a2600_render(options),
+            Self::A7800OpenDebugger => probe.open_a7800_debugger(),
+            Self::A7800Capture(page, enabled) => probe.set_a7800_capture(page, enabled),
             Self::Ym2610Mix(mix) => probe.set_ym2610_mix(mix),
             Self::GbApuMix(mix) => probe.set_gb_apu_mix(mix),
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
@@ -204,6 +225,8 @@ impl WorkspaceCommand {
             Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::PcePsgMute(muted) => probe.set_pce_psg_mute(muted),
             Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
+            Self::PceTiming(enabled) => probe.set_pce_timing(enabled),
+            Self::ClearPceTiming => probe.clear_pce_timing(),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),
