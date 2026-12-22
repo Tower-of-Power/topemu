@@ -21,6 +21,10 @@ use top_sio::bus::{DataDrive, HostLines, data_in};
 use crate::{drive::Drive, recorder::Recorder};
 
 /// A physical unit on the SIO connector.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "The connector holds at most five units and stores drives inline to preserve the existing attachment API"
+)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SioUnit {
     Drive(Drive),
