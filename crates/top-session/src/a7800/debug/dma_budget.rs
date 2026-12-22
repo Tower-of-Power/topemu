@@ -31,7 +31,7 @@ impl Collect for Event {
             | BoardEvent::DmaRelease { .. }
             | BoardEvent::Dli { .. }
             | BoardEvent::Input { .. } => Some(Self(event)),
-            _ => None,
+            BoardEvent::MariaDot { .. } => None,
         }
     }
 }

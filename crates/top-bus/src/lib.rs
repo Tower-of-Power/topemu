@@ -1509,6 +1509,11 @@ pub trait Observer {
     /// Subscribe to PC Engine architectural context for CPU probes.
     const PCE_DEBUG: bool = false;
 
+    /// Request backing storage on PC Engine instruction-start samples.
+    fn wants_pce_instruction_storage(&self) -> bool {
+        false
+    }
+
     /// Called immediately before the corresponding generic probe. The borrowed
     /// reader exposes driven storage at that phase without issuing a bus cycle.
     fn pce_debug(
