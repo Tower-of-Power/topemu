@@ -209,12 +209,12 @@ mod tests {
                 if step % 127 == 0 {
                     mixer.finish(at, |i, p| fast_frames.push((i, p)));
                     reference_advance(&mut reference, at, false, |i, p| {
-                        reference_frames.push((i, p))
+                        reference_frames.push((i, p));
                     });
                 } else {
                     mixer.clock(at, pin, |i, p| fast_frames.push((i, p)));
                     reference_clock(&mut reference, at, pin, |i, p| {
-                        reference_frames.push((i, p))
+                        reference_frames.push((i, p));
                     });
                 }
                 assert_eq!(fast_frames, reference_frames);
