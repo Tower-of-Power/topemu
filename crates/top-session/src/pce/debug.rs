@@ -16,11 +16,13 @@
 //!
 //! # Where a stop cuts
 //!
-//! The core runs through `System<Pce>::run_pce_stoppable`, which keeps the
-//! exclusive-cut rule of ADR-0013: the stop shows the instruction about to run.
-//! The retained prefix of the field (picture and sound) stays in the session, so
-//! the continuation completes the same field a run without stops would have
-//! produced. With nothing armed the session runs `Play`, as before.
+//! The core runs through `System<Pce>::run_pce_field_stoppable`, which ends at
+//! the VCE's actual field rollover and keeps the exclusive-cut rule of
+//! ADR-0013: the stop shows the instruction about to run. The retained prefix of
+//! the field (picture and sound) stays in the session, so the continuation
+//! completes the same field a run without stops would have produced. A stop that
+//! lands on the rollover itself is reported after that field is delivered. With
+//! nothing armed the session runs `Play`, as before.
 //!
 //! # Unknowns
 //!
@@ -278,44 +280,59 @@ fn rule_pc(rule: &Rule) -> Result<u16, DebugError> {
 }
 
 impl PceSession {
-    /// Run the current field to `target` with the debugger armed.
+    /// Run the current field to its rollover with the debugger armed.
+    /// `predicted` is the rollover expected at the start, for a stop reason.
+    /// `Ok` holds the stop that lands on the rollover, if one does.
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
-    pub(super) fn run_armed(&mut self, target: Time) -> Result<(), StopReason> {
+    pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
+            let from = self.cut();
             let Some(mut capture) = self.take_capture() else {
-                return Err(stopped(self.cut(), target));
+                return Err(stopped(from, predicted));
             };
             let [recovery, endpoint] = self
                 .inspection_slots
                 .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
                 .as_mut();
             self.debugger.exec.stopping = true;
-            let outcome = self.system.run_pce_stoppable(
+            let outcome = self.system.run_pce_field_stoppable(
                 &mut self.debugger.exec,
-                target,
                 recovery,
                 endpoint,
                 &mut capture,
             );
             self.capture = Some(capture);
-            match outcome {
-                Core::Reached(cut) if cut == target => return Ok(()),
-                Core::Stopped { stops: hits, .. } => {
-                    let stops = self.debugger.project(&self.system, hits);
-                    if !stops.is_empty() {
-                        return Err(StopReason {
-                            stops,
-                            step_pending: self.debugger.exec.obs.step.is_some(),
-                            ..stopped(self.cut(), target)
-                        });
-                    }
-                }
-                _ => return Err(stopped(self.cut(), target)),
+            let hits = match outcome {
+                Core::Reached(_) => return Ok(None),
+                Core::Stopped { stops, .. } => stops,
+                _ => return Err(stopped(self.cut(), predicted)),
+            };
+            let cut = self.cut();
+            let rolled = cut != from
+                && self
+                    .system
+                    .pce_field_info(cut)
+                    .is_some_and(|info| info.start == cut.edge);
+            let stops = self.debugger.project(&self.system, hits);
+            if !stops.is_empty() {
+                let reason = StopReason {
+                    stops,
+                    step_pending: self.debugger.exec.obs.step.is_some(),
+                    ..stopped(cut, predicted)
+                };
+                return if rolled {
+                    Ok(Some(reason))
+                } else {
+                    Err(reason)
+                };
+            }
+            if rolled {
+                return Ok(None);
             }
             if self.pause.take_debug_pause() {
-                return Err(stopped(self.cut(), target));
+                return Err(stopped(cut, predicted));
             }
         }
     }

@@ -491,16 +491,6 @@ register_masters!(PceMaster { Cpu, Video, Cd });
 pub(super) const CPU: u8 = PceMaster::Cpu as u8;
 pub(super) const VIDEO: u8 = PceMaster::Video as u8;
 pub(super) const CD: u8 = PceMaster::Cd as u8;
-pub(super) const VIDEO_DMA: [DmaChannel<super::video::Channel>; 2] = [
-    DmaChannel {
-        key: super::video::Channel::Satb,
-        master: VIDEO,
-    },
-    DmaChannel {
-        key: super::video::Channel::Vram,
-        master: VIDEO,
-    },
-];
 pub(super) const CD_DMA: DmaChannel<super::cd::Channel> = DmaChannel {
     key: super::cd::Channel::Adpcm,
     master: CD,
@@ -579,8 +569,7 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a CORE1 fixture from a normalized HuCard image and the mapper
-    /// named by the profile.
+    /// Build a single-VDC PC Engine from a normalized HuCard image using the selected mapper.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
@@ -591,7 +580,7 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, rom, instance, None)
+        Self::new_pce_board(profile, rom, instance, None, true)
     }
 
     /// Build a CD-capable board with normalized firmware and a fixed disc manifest.
@@ -603,7 +592,32 @@ impl System<Pce> {
         boot: CdBoot<'_>,
         instance: NonZeroU64,
     ) -> Result<Self, PceError> {
-        Self::new_pce_board(profile, boot.firmware, instance, Some(boot))
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot), true)
+    }
+
+    /// Build the CORE1 fixture with a blank raster and the board mixer.
+    ///
+    /// # Errors
+    /// Rejects an image the mapper cannot hold, an unsupported mapper
+    /// or an invalid machine state layout.
+    pub fn new_pce_core1(
+        profile: PceProfile,
+        rom: &[u8],
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, rom, instance, None, false)
+    }
+
+    /// Build the original CD1 fixture with a blank raster.
+    ///
+    /// # Errors
+    /// Rejects incompatible firmware sizes, invalid disc descriptors or state layout.
+    pub fn new_pce_cd_core1(
+        profile: PceProfile,
+        boot: CdBoot<'_>,
+        instance: NonZeroU64,
+    ) -> Result<Self, PceError> {
+        Self::new_pce_board(profile, boot.firmware, instance, Some(boot), false)
     }
 
     fn new_pce_board(
@@ -611,9 +625,10 @@ impl System<Pce> {
         rom: &[u8],
         instance: NonZeroU64,
         boot: Option<CdBoot<'_>>,
+        single_video: bool,
     ) -> Result<Self, PceError> {
         let card = SlotCard::new(rom, profile.mapper)?;
-        let mut params = Parameters::new(profile, card.bytes());
+        let mut params = Parameters::new(profile, card.bytes(), single_video);
         let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
@@ -635,7 +650,11 @@ impl System<Pce> {
                 card,
                 input: Input::Pad(PadState::default()),
                 expansion,
-                video: Video::Blank(Raster::default()),
+                video: if single_video {
+                    Video::single()
+                } else {
+                    Video::Blank(Raster::default())
+                },
                 sound,
             },
         };
