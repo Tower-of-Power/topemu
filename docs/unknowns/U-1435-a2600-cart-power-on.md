@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which banks and RAM bits are stable on cold power-up, and which byte is captured on a split-port read?"
+impact: medium
+impact_note: "A first vector fetch can land in the wrong bank. A dummy read can overwrite cartridge RAM."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1435 — Power-on latches and split RAM ports
 

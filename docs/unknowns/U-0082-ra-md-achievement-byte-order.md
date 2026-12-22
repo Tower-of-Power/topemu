@@ -1,3 +1,10 @@
+---
+system: all
+component: achievements / memory map
+question: "Settled (2026-12-18, #1230): 68000 RAM, CD PRG RAM, and CD Word RAM are `offset ^ 1` word-swapped; Cart SRAM is linear; `rc_libretro.c` ignores `RETRO_MEMDESC_BIGENDIAN`. 32X SDRAM swizzle caveat pending live-set check."
+impact: medium
+impact_note: "wrong order silently breaks every existing set for MD/32X/MCD"
+---
 # U-0082 — RetroAchievements: byte order of Mega Drive memory in existing achievement sets
 
 - System: `all`

@@ -1,3 +1,11 @@
+---
+system: md
+component: "TopSound standalone"
+question: "Does the H32 title screen affect the Z80 ROM-window or VBlank timing?"
+impact: high
+impact_note: "sets the standalone ROM hardware timing envelope"
+filed_from: "[M14 music editor](../adr/0018-music-editor.md)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0924 — TopSound timing with the standalone title screen
 

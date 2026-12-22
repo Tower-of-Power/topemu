@@ -1,3 +1,10 @@
+---
+system: md
+component: "Retail SVP accesses after the internal-ROM bootstrap"
+question: "Do untraced retail paths use IROM after boot, and does hardware match the documented post-bootstrap state and duration?"
+impact: low
+impact_note: "traced retail paths never use IROM after boot; medium for homebrew that calls the library"
+---
 # U-0197 — Retail SVP accesses after the internal-ROM bootstrap
 
 - System — `md`

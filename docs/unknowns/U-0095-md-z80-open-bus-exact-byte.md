@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 open bus"
+question: "Is a floating Z80 data bus a flat $FF, a last-driven latch, or per-revision?"
+impact: medium
+impact_note: "work-RAM reads, undecoded reads, and banked access of the Z80's own area"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0095 — What a floating Z80 data bus returns
 
 - System: `md`

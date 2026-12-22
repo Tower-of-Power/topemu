@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey / system arbitration"
+question: "When CPU, Suzy, LCD DMA, DRAM refresh, timers, audio, and UART events coincide on one 16 MHz tick, what is the true silicon priority and observation order?"
+impact: high
+impact_note: "Deterministic M-LYNX ADR scheduler tie-breaking"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2222 — Same-tick tie-breaking order across CPU, Suzy, LCD DMA, refresh, timers, audio, and UART
 

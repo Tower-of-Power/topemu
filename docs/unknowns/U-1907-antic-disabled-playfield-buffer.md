@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC buffer when playfield DMA is disabled"
+question: "Identify which mid-line width-zero writes preserve names or their attributes."
+impact: medium
+impact_note: "raster and buffer tricks."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1907 — ANTIC buffer when playfield DMA is disabled
 
 ## Question

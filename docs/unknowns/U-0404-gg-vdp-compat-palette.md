@@ -1,3 +1,11 @@
+---
+system: gg
+component: "Compatibility palette"
+question: "Which LCD-channel values do the four SMS component codes select, and which palette contents survive a switch of cartridge mode or legacy display mode?"
+impact: medium
+impact_note: legacy colours
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0404 — GG compatibility colour mapping
 

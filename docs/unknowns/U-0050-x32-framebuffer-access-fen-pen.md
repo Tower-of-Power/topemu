@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X framebuffer / FEN-PEN"
+question: "When software accesses the 32X framebuffer while FEN (or the packed-pixel/RLE PEN window) is busy, does hardware stall the requesting CPU, reject t..."
+impact: high
+impact_note: renderer correctness during line fill
+---
 # U-0050 — Framebuffer access while FEN/PEN is busy: stall, reject, or accept
 
 - System: `32x`

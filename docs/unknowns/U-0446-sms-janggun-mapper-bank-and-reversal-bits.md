@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Cartridge paging"
+question: "Which Janggun writes enable reversal and which update WRAM?"
+impact: medium
+impact_note: nonstandard boards
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0446 — Janggun reversal and multicart bus contracts
 

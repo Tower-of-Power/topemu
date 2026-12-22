@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Control Port (PBUS) DMA"
+question: "Is `PBCLK` strictly locked to `VICK` horizontal scan-line edges on Green/Preen/Anvil silicon, what accounts for the FZ-1 guide's `12.7 us` print erratum, what rate does `PBTEST` select, and how does silicon handle illegal mid-transfer/mid-tail rewrites? (Stage 2 implemented: `LOAD_CLOCKS = 12_500` / `500 us`, `BIT_CLOCKS = 200` / `8.0 us` from official 8 bits/scanline spec, 200 B `0xC4` uses `13.044 ms` to `INT1[0]` / `13.300 ms` to wire idle before RAM grant time, MSB-first outgoing shift.)"
+impact: high
+impact_note: "governs 200-byte NTSC field completion, polling latency, short-frame transitions, and outgoing pod commands"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1070 — PBUS DMA serial timing, `PBCLK` bit period, and outgoing buffer latency
 

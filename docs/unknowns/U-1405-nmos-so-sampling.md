@@ -1,3 +1,10 @@
+---
+system: "full-pin 6502"
+component: "NMOS SO"
+question: "When does a falling SO edge set V, and which update wins if the instruction also writes V?"
+impact: low
+impact_note: "affects overflow-dependent branches on boards that drive SO"
+---
 # U-1405 — Full-pin NMOS SO sampling and collisions with V updates
 
 **Question** — At what phase does the full-pin NMOS 6502 latch a falling

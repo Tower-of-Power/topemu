@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy collision and video RAM"
+question: "What is the real read/write order if collision, framebuffer and source memory alias, and when do individual nibbles become visible?"
+impact: high
+impact_note: "Collision/video alias ordering and nibble commit"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2238 — Collision/video alias ordering and nibble commit
 

@@ -1,3 +1,9 @@
+---
+system: 32x
+component: "CPU write to SH-side visibility latency"
+question: "On a physical 32X, when does each SH or DMAC first see a 68000/Z80-caused CMD, reset, DREQ or timer reprogramming effect? When does one SH first see an interrupt or DREQ change caused by the other SH's write to H interval, PWM, VDP mode or a FIFO pop? How do both vary with write phase, two writes to the same input, CPU clock phase and board revision? When does an FM write change which side the 32X video device obeys, and what happens to an access issued just after it? When does the 32X device follow a change of Mega Drive raster phase?"
+impact: unrated
+---
 # U-0537 — CPU write to SH-side visibility latency
 
 **Question.** On a physical 32X, when does each SH or DMAC first see a 68000/Z80-caused CMD, reset, DREQ or timer reprogramming effect? When does one SH first see an interrupt or DREQ change caused by the other SH's write to H interval, PWM, VDP mode or a FIFO pop? How do both vary with write phase, two writes to the same input, CPU clock phase and board revision? When does an FM write change which side the 32X video device obeys, and what happens to an access issued just after it? When does the 32X device follow a change of Mega Drive raster phase?

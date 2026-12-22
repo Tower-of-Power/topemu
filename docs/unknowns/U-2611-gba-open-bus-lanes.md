@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Open bus"
+question: "Which prior beats drive the two Thumb halfword lanes, and which partial MMIO holes drive zero?"
+impact: medium
+impact_note: "Thumb loads from write-only and mixed-width registers can expose different values."
+---
 # U-2611 — Open bus
 
 **Question.** Which prior beats drive the two Thumb halfword lanes, and which partial MMIO

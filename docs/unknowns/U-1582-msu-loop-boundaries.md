@@ -1,3 +1,10 @@
+---
+system: snes
+component: "MSU-1 loop and EOF boundaries"
+question: "What does FXPAK output and report in status at loop/EOF, including malformed loop offsets and sub-buffer-length tracks?"
+impact: medium
+impact_note: "A patch can poll playing or depend on a seamless repeat. Invalid offsets can hang a naive playback loop."
+---
 # U-1582 — MSU-1 loop and EOF boundaries
 
 ## Question

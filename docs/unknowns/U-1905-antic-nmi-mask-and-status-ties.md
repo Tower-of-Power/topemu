@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC NMI mask and status ties"
+question: "Resolve pulse width, late mask cutoff and the NMIST write tie."
+impact: medium
+impact_note: "raster interrupt handlers."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1905 — ANTIC NMI mask and status ties
 
 ## Question

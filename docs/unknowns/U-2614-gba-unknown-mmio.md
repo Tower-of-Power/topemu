@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Undocumented MMIO"
+question: "What does the boot write to 04000410 do, and are adjacent lanes decoded?"
+impact: medium
+impact_note: "An undocumented board control can change cold-boot behavior."
+---
 # U-2614 — Undocumented MMIO
 
 **Question.** What does the boot write to 04000410 do, and are adjacent lanes decoded?

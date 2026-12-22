@@ -1,3 +1,11 @@
+---
+system: pce
+component: "CD IRQ2"
+question: "At what bus events do transfer-ready and transfer-done set or clear, and which register accesses have independent IRQ effects?"
+impact: high
+impact_note: "data-transfer and status handlers."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1661: CD IRQ ready, done and flag clearing
 
 ## Question

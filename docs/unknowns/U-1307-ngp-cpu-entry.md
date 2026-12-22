@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H vector access"
+question: "What reset fetches and split entry costs occur on the actual device?"
+impact: medium
+impact_note: "affects boot and narrow-bus IRQ latency"
+---
 # U-1307 — TLCS-900/H vector access
 
 ## Question

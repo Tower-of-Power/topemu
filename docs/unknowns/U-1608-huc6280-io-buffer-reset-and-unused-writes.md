@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Which value is held in the I/O buffer immediately after /RESET, and do writes to the two unused IRQ slots charge the latch on all revisions?"
+impact: low
+impact_note: "diagnostics and initial held bits."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1608 — HuC6280 io buffer reset and unused writes
 
 ## Question

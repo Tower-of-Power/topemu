@@ -1,3 +1,11 @@
+---
+system: md
+component: "Miracle Piano"
+question: "What is the original Genesis cable's reply line and complete wire exchange?"
+impact: low
+impact_note: one teaching cartridge
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0597 — Genesis Miracle Piano cable and instrument replies
 

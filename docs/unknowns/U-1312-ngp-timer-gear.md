@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Timer divider and CPU gear"
+question: "What are the timer tap periods and gear-switch phase on each console?"
+impact: high
+impact_note: "raster DMA and audio cadence"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1312 · Timer divider and CPU gear
 

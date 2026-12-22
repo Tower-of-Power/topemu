@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "P/M DMA control"
+question: "Up to which cycle does a `GRACTL` or `VDELAY` write still affect the current line's DMA load?"
+impact: low
+impact_note: "very low — needs a write within a cycle or two of a player/missile DMA cycle"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1931 — `GRACTL` and `VDELAY` writes at the edge of a DMA slot
 

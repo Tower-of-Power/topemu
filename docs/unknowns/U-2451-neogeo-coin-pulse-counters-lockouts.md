@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Coin pulse width, counters and lockouts"
+question: "How long must a coin input stay active for each BIOS to count it, what state do the coin lockouts and counters take at power-on and reset, and which coin inputs..."
+impact: low
+impact_note: coin acceptance timing and cabinet outputs
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2451 — Coin pulse width, counters and lockouts
 

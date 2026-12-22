@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING SCSI bus timing"
+question: "How long does selection take and at which boundary are phase match, ATN and ACK release sampled?"
+impact: medium
+impact_note: "PIO timeout recovery and cancellation of long video reads depend on forward progress between phases."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1732 — KING SCSI bus timing
 
 **Question**

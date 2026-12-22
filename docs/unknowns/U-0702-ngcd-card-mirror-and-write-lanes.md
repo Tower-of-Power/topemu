@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD card mirroring and even write strobe"
+question: "Do even byte writes alias an odd card byte, and which high address bits select the SRAM?"
+impact: low
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0702 — Neo Geo CD card mirroring and even write strobe
 

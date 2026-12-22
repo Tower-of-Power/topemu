@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "GTIA write timing"
+question: "On which colour clock does a CPU write to each GTIA register first change the output?"
+impact: medium
+impact_note: one or two colour clocks on raster effects and on collision reads near a write
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1925 — Absolute colour-clock alignment of mid-line writes
 

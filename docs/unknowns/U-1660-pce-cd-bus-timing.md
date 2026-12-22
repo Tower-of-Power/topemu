@@ -1,3 +1,11 @@
+---
+system: pce
+component: "CD bus"
+question: "Which CD port mirrors, reset levels and SEL/re-SEL timings are visible on the original dock, Super add-on and Duo?"
+impact: high
+impact_note: "command selection and reset recovery."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1660: CD interface decode, reset pins and phase timing
 
 ## Question

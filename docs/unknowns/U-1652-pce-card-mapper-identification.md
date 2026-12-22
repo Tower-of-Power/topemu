@@ -1,3 +1,9 @@
+---
+system: pce
+component: "HuCard identification"
+question: "Which hashes identify Tennokoe Bank and any other Populous pressing?"
+impact: medium
+---
 # U-1652 — Identifying Populous and Tennokoe Bank cards from a dump
 
 ## Question

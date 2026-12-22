@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ST018 ARM I/O & status"
+question: "What hardware function do ARM writes to $4000_0020..$4000_002C perform (timer vs config), and what are the silicon definitions of status bits 1, 4, 5, and 6?"
+impact: low
+impact_note: "retail title boots without them; needed for hardware-accurate config/error/redirect flags."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3057 — ST018 ARM-side `$4000_0020..$4000_002C` writes and status bits 1, 4, 5, and 6
 

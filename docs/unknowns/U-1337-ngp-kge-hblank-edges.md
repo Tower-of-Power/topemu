@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "HBlank pin timing"
+question: "At what clocks do both HBlank pin edges occur, including the terminal pulse?"
+impact: high
+impact_note: "timer 0 and micro-DMA"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1337 · HBlank pin timing
 

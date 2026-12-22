@@ -1,3 +1,11 @@
+---
+system: md
+component: "XBAND keyboard"
+question: "Which devices and client revisions use each discovery ID order, and what are the real command and queue semantics?"
+impact: medium
+impact_note: "XBAND text input"
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0594 — Which XBAND keyboard IDs do retail clients accept?
 

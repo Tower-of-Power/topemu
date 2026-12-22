@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Power and backlight"
+question: "How do power hold, inactivity cutoff and the backlight interact by board and supply?"
+impact: medium
+impact_note: power events and replay across reset
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2269 — Power latch, inactivity timeout and backlight revisions
 

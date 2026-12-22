@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Cartridge audio level and polarity against the TIA"
+question: "How large is a cartridge POKEY against the TIA at the console audio node, with which polarity and frequency response?"
+impact: medium
+filed_from: "[S-A78-POKEY wiring specification](../../crates/top-core/src/a7800/sound.rs) (issue #585)"
+---
 # U-1836 — Cartridge audio level and polarity against the TIA
 
 - System: `a7800`

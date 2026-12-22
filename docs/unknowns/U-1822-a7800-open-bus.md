@@ -1,3 +1,11 @@
+---
+system: a7800
+component: data bus
+question: "What do undriven bits and unpopulated addresses read?"
+impact: low
+impact_note: accidental reads
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1822 — Undriven and unpopulated reads
 

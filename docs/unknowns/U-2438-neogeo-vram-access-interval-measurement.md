@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "VRAM access interval measurement"
+question: "From which edge of the first access to which edge of the second are SNK's 12 and 16 cycle VRAM intervals counted, do they apply to the Neo Geo CD's LSPC with the same values, and what does an access inside the interval lose?"
+impact: low
+impact_note: "guest-fault detector only; completion to completion of equal word cycles, the larger reading"
+filed_from: "Neo Geo guest-fault detectors ([`neo_analysis.rs`](../../crates/top-session/src/debug/neo_analysis.rs), issue #946) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2438 — Measurement points of SNK's VRAM access intervals
 

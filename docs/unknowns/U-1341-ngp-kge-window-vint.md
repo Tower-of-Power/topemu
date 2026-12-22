@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Window sampling and VINT"
+question: "When do window bounds latch and how do they affect shortened-window VINT?"
+impact: high
+impact_note: window raster effects and interrupts
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1341 · Window sampling and VINT
 

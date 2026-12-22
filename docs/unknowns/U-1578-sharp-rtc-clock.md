@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Sharp S-RTC oscillator"
+question: "What is the oscillator part and tolerance on the Sharp S-RTC board?"
+impact: medium
+impact_note: "The nominal clock and divider determine seconds progression in the chip cut."
+---
 # U-1578 — Sharp S-RTC oscillator
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "PC-FXGA boot with no host attached"
+question: "Which parallel signals and ROM mirrors does the BIOS need for hostless boot, and what CPU and device state does the real loader leave at program entry?"
+impact: medium
+impact_note: "card boot and HuEXE programs."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1754 — PC-FXGA boot with no host attached
 
 ## Question

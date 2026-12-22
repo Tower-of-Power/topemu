@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 UBC on 32X"
+question: "Are the SH-2 user-break controller (UBC) pins broken out on the 32X, and does any shipped 32X program arm the UBC?"
+impact: low
+impact_note: present on die, unused by known software
+---
 # U-0042 — UBC availability and use on the 32X
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Bit-string search match and boundary state"
+question: "Do empty, exhausted and word-edge searches use the same r27–r30 update rules across retail lots and across interrupt boundaries?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1706 — Bit-string search match and boundary state
 

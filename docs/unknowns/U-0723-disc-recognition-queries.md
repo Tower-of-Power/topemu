@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Disc recognition"
+question: "Which disc signal drives report 7, what do the extra protection command bytes request, and what is the failure code?"
+impact: high
+impact_note: "Protection On"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0723 — disc recognition queries
 

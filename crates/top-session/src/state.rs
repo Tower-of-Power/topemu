@@ -716,6 +716,9 @@ impl NativeSession<MdCd> {
         if let Some(ld) = &mut self.staging.ld {
             ld.invalidate();
         }
+        if let Some(hd) = &mut self.staging.hd {
+            hd.clear();
+        }
         self.staging.partial = None;
         self.field_info = None;
         self.digests = None;

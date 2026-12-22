@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "T6W28 attenuation"
+question: "What levels do the attenuation codes produce under board load?"
+impact: medium
+impact_note: volume and balance
+---
 # U-1349 — T6W28 PSG attenuation transfer
 
 - System: `ngp`

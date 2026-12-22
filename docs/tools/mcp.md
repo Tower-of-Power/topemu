@@ -1,0 +1,184 @@
+# MCP server (`topemu --mcp`)
+
+`topemu --mcp` lets an agent run and debug a game over the
+[Model Context Protocol](https://modelcontextprotocol.io/). It opens no window
+and plays no sound. It speaks JSON-RPC 2.0 on the standard streams, one message
+per line. Only protocol messages go to standard output.
+
+The server drives the same session and debugger as the desktop app. Emulated
+time passes only inside a `run.*` call, so every other tool sees a stopped
+machine.
+
+## Running
+
+```sh
+topemu --mcp [--config PATH] [--bios-dir DIR]
+topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]
+```
+
+- `--config` reads a desktop settings file. Without it, the defaults apply.
+- `--bios-dir` is the firmware folder. Without it, the server uses the folder
+  the desktop app uses. The `bios` argument of `session.load_rom` wins over both.
+
+A client that takes a command, for example:
+
+```json
+{
+  "mcpServers": {
+    "topemu": {
+      "command": "topemu",
+      "args": ["--mcp", "--bios-dir", "/path/to/firmware"]
+    }
+  }
+}
+```
+
+The server has the file access of the user who starts it: it opens the paths a
+client names, and writes to the ones a client gives as `path` or `base_dir`.
+
+## A first session
+
+1. `session.load_rom` with `path`. The game rests before its first frame.
+   Add `system` when the file does not say what it is.
+2. `breakpoint.create` or `watchpoint.create`.
+3. `run.step_frames`. If a point fires, the run ends early and the result has
+   `breakpoint_hit`.
+4. `cpu.registers`, `memory.read`, `cpu.disassemble`, `video.screenshot`.
+
+One game is open at a time. `session.load_rom` replaces it. Saves are discarded
+unless `base_dir` is given.
+
+## Tools
+
+| Group | Tools |
+| --- | --- |
+| Session | `session.load_rom`, `session.info`, `session.reset`, `session.set_option`, `session.shutdown`, `session.load_module` (does nothing) |
+| Time | `run.step_frames`, `run.step`, `run.step_device`, `run.status`, `run.stop` (returns the status), `run.start` (refused) |
+| Processors | `cpu.list`, `cpu.registers`, `cpu.write_registers`, `cpu.read_memory`, `cpu.write_memory`, `cpu.disassemble` |
+| Memory | `memory.list`, `memory.read`, `memory.write`, `memory.track_writers`, `memory.last_writer` |
+| Breakpoints | `breakpoint.create`, `breakpoint.list`, `breakpoint.delete` |
+| Watchpoints | `watchpoint.create`, `watchpoint.list`, `watchpoint.delete`, and `watch.create`, `watch.list`, `watch.clear`, `watch.delete` |
+| Instruction trace | `trace.enable`, `trace.get`, `trace.clear`, `trace.disable` |
+| Time window | `trace.start`, `trace.stop`, `trace.list` |
+| Code and data log | `cdl.start`, `cdl.stop`, `cdl.clear`, `cdl.status`, `cdl.get`, `cdl.export` |
+| Disassembly | `disasm.configure`, `disasm.start`, `disasm.stop`, `disasm.analyze`, `disasm.status`, `disasm.export` |
+| Input and media | `input.set`, `input.get`, `media.tray`, `media.insert` |
+| Picture | `video.screenshot` (PNG), `video.export_frame` (PPM) |
+| States | `state.save`, `state.load` |
+| Scripts | `script.run`, `script.record_start`, `script.record_stop` |
+
+`tools/list` gives the arguments of each. An argument a tool does not declare is
+an error, never ignored.
+
+### Addresses and memories
+
+An address is a JSON number, `0x` or `$` hexadecimal text, or a symbol where the
+game has them. Decimal digits sent as text are refused as ambiguous.
+
+Without `memory`, an address is on the processor's bus. With `memory`, it counts
+from the start of that memory. `memory.list` gives the names. The Game Boy
+Advance list also has `BIOS`, `Palette RAM`, `VRAM`, `OAM`, `Cartridge ROM` and
+`Cartridge save`, which are windows onto the ARM7TDMI bus.
+
+### Breakpoints and watchpoints
+
+- `address_end` is inclusive. `length` can replace it.
+- `value` limits a watchpoint to one transferred value. `condition` takes a
+  debugger expression. Neither works on every system. A point that a system
+  cannot install is refused, never armed as something weaker.
+- `break_after_hits` passes that many hits before the first stop.
+- `watchpoint.create` stops and logs. `watch.create` only logs. `watch.list`
+  returns the newest 2048 logged hits.
+
+### Code and data log
+
+Run `cdl.start`, then `run.step_frames`, then `cdl.stop`. The result stays
+available for export after the stop. Only bytes touched while logging ran are
+classified: a byte that did not run is unknown, not data.
+
+`disasm.export` has three formats:
+
+- `json`: regions with processor, kind, start and `end` (exclusive), and the
+  symbols that start a code region. The schema is `topemu.disassembly/1`.
+- `text`: the same regions as a table.
+- `asm`: assembler source where the system's debugger can write it
+  (`"dialect": "source"`). Elsewhere it is a readable listing that does not
+  assemble (`"dialect": "listing"`).
+
+These exports hold bytes and code from the game. Do not commit or publish them.
+
+## Scripts
+
+A script is a JSON file with `steps`. Each step calls a tool:
+
+```json
+{
+  "steps": [
+    {"tool": "session.load_rom", "arguments": {"path": "/path/to/game.gba"}},
+    {"tool": "breakpoint.create", "arguments": {"address": "0x080000c0"}},
+    {
+      "name": "the entry point runs",
+      "tool": "run.step_frames",
+      "arguments": {"frames": 600},
+      "expect": {"breakpoint_hit": {"handle": "${1.handle}"}}
+    }
+  ]
+}
+```
+
+- `expect` names only the values to check.
+- `expect_error` passes when the call fails with an error that contains the text.
+- `"${1.handle}"` is `handle` in the result of step 1. Steps count from 0.
+
+The run ends at the first failed step. `topemu --mcp-script` prints the report
+and exits with an error if a step failed. `script.run` does the same for a
+connected client. `script.record_start` and `script.record_stop` turn a live
+session into a script. They record handles as they were, so replace a handle
+that a later step uses with a reference.
+
+## Support by system
+
+Every system loads, runs, takes input, gives pictures and saves states. The
+debugger tools depend on the system:
+
+| System | Debugger tools |
+| --- | --- |
+| Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
+| Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
+| Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
+| 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
+| 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
+| SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
+| NES, Famicom Disk System, 3DO | None |
+
+Within a row, each processor decides which watch shapes, conditions and step
+modes it accepts. For example, `line` and `source` steps and `over`, `out` and
+`run_to` exist only on some of them. A refusal says so. A watchpoint on a named
+memory may be refused where the same range on the processor's bus is accepted.
+
+`cpu.list` and `memory.list` show what an open game offers.
+
+## Use with existing skills
+
+Tool names, common aliases and result fields follow the documentation of the
+agent skills for the Exodus, ares and Mesen MCP servers. No code was taken from
+those projects. Results come as JSON text in `content[0].text`. A failed call has
+`isError` and an `error` text.
+
+Known differences:
+
+- `run.start` is refused, because the server never runs between calls. Use
+  `run.step_frames`.
+- `trace.stop` returns frames and master clocks. `cycles` is null.
+- `jump_tables` is always empty and `predicted_code` always 0. The log records
+  what ran and does not infer the rest. `cdl.export` leaves `jumpTarget` and
+  `subEntryPoint` null for the same reason.
+- `cdl.export` writes one hexadecimal string of flags per block, not one object
+  per byte.
+- `disasm.configure` takes only `start` and `end`. There is no `idc` format.
+- `device.*`, `console.state` and `logpoint.*` do not exist. Use `watch.create`
+  for logging without a stop.
+- There is no `address_mask` or `negate` on a breakpoint.
+- `input.set` covers pads. There is no light gun, mouse or keyboard input.
+- A screenshot is the native picture, without the aspect correction and shaders
+  of the desktop app.
