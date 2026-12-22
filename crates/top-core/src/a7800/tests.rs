@@ -495,9 +495,12 @@ mod cartridge_sound {
 
     #[test]
     fn pokey_irqen_write_at_timer_completion_is_seen_before_sally_poll() {
-        // The timer's first fast pulse is T+8 after STIMER (POKEY quirk 4).
-        // Two NOPs and the following absolute STA take exactly eight cycles.
-        for (register, vector_expected) in [(0x5e, false), (0x50, true)] {
+        use super::super::BoardEvent;
+        use core::ops::ControlFlow;
+
+        // Enable IRQ at T+4 after STIMER. The next store is at T+8, on
+        // the first fast timer pulse (POKEY quirk 4).
+        for (register, asserted) in [(0x5e, false), (0x50, true)] {
             let mut system = fitted(
                 Pokey::At0450,
                 Irq {
@@ -506,34 +509,36 @@ mod cartridge_sound {
                 },
                 &[
                     0x58, // CLI
+                    0xa2, 0, // Acknowledge value for STX.
                     0xa9, 3, 0x8d, 0x5f, 4, // Start chip.
                     0xa9, 0x40, 0x8d, 0x58, 4, // Fast timer 1.
-                    0xa9, 1, 0x8d, 0x5e, 4, // IRQEN.
-                    0xa9, 0, 0x8d, 0x59, 4, // STIMER.
-                    0xea, 0xea, 0x8d, register,
-                    4, // Clear IRQEN on the pulse, or leave it set.
-                    0x4c, 30, 0xf0,
+                    0xa9, 1, 0x8d, 0x59, 4, // STIMER.
+                    0x8d, 0x5e, 4, // Enable timer IRQ.
+                    0x8e, register, 4, // Acknowledge the pulse or leave it pending.
+                    0x4c, 28, 0xf0,
                 ],
                 A7800TimingProfile::Ntsc,
             );
-            let mut vector_read = false;
+            let mut store = None;
+            let mut sampled = None;
             system
-                .machine
-                .sys
-                .advance(
-                    0,
-                    8000,
-                    None,
-                    Some(&mut |s| {
-                        if let super::super::BoardEvent::CpuStrobe { proposal, .. } = s {
-                            vector_read |= proposal.pin_address == 0xfffe
-                                && proposal.direction == Direction::Read;
+                .a7800_run_observed(Time::a7800(5300), None, &mut |event| {
+                    match event {
+                        BoardEvent::CpuStrobe { at, proposal, .. }
+                            if proposal.direction == Direction::Write(0)
+                                && proposal.pin_address == (0x0400 | u16::from(register)) =>
+                        {
+                            store = Some(at);
                         }
-                        core::ops::ControlFlow::Continue(())
-                    }),
-                )
+                        BoardEvent::CpuSample { at, lines } if store == Some(at) => {
+                            sampled = Some(lines.irq_low);
+                        }
+                        _ => {}
+                    }
+                    ControlFlow::Continue(())
+                })
                 .unwrap();
-            assert_eq!(vector_read, vector_expected);
+            assert_eq!(sampled, Some(asserted));
         }
     }
 
