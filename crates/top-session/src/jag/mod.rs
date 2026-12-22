@@ -503,6 +503,7 @@ impl JagSession {
     }
 
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
+        self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
         self.advance_field(ctl, audio, false)
     }
 
@@ -533,7 +534,6 @@ impl JagSession {
         });
         let mut audio = presentation::Audio(ctl.audio.then_some(audio));
         self.private |= ctl.phase != ExecutionPhase::Retained;
-        self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
         self.video
             .enable(ctl.video, self.system.jag_timebase().system_period());
         loop {

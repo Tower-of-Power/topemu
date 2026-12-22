@@ -2,8 +2,8 @@
 //! Bounded guest diagnostics owned by the retained Jaguar debugger timeline.
 
 use alloc::vec::Vec;
-use top_bus::guest::{GuestCpu, GuestDetail, GuestDiagnostic};
 use top_core::jag::debug::{CPU, DebugEvent};
+use top_host_api::guest::{GuestCpu, GuestDetail, GuestDiagnostic};
 
 const PER_RULE: usize = 4;
 
@@ -50,7 +50,9 @@ impl Faults {
             .filter(|previous| previous.kind == fault.kind)
             .enumerate()
         {
-            if index + 1 == PER_RULE || (previous.cpu == fault.cpu && previous.detail == fault.detail) {
+            if index + 1 == PER_RULE
+                || (previous.cpu == fault.cpu && previous.detail == fault.detail)
+            {
                 return;
             }
         }
@@ -61,7 +63,7 @@ impl Faults {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use top_bus::guest::{GuestAccess, GuestDiagnosticKind};
+    use top_host_api::guest::{GuestAccess, GuestDiagnosticKind};
 
     #[test]
     fn reports_are_retained_once_per_pc_and_bounded_per_rule() {

@@ -104,9 +104,6 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     if d.kind.is_gba() {
         return gba::notice(d);
     }
-    if d.kind.is_jag() {
-        return jag::notice(d);
-    }
     if d.kind.is_tdo() {
         return tdo_notice(d);
     }
@@ -194,6 +191,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdSoundBusDenied
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+        kind if kind.is_jag() => return jag::notice(d),
         kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_nes() => return nes::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),

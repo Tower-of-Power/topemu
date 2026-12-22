@@ -616,7 +616,7 @@ impl Blitter {
     }
 
     /// Whether a programming change targets an owned blit (note 3).
-    /// B_STOP is a live control and unimplemented offsets are ignored.
+    /// `B_STOP` is a live control and unimplemented offsets are ignored.
     #[must_use]
     pub fn debug_active_write(&self, offset: u32, data: u16, mask: u16) -> bool {
         let index = (offset / 4) as usize;
