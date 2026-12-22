@@ -181,8 +181,12 @@ impl Jerry {
 
     pub fn settle(&mut self, mut sources: u8) -> bool {
         sources |= u8::from(self.dsp.take_cpu_irq()) << 1;
-        let irq = self.chip.settle(sources, self.control.take());
+        let control = self.control.take();
         let clears = self.dsp.take_irq_clears();
+        if sources == 0 && control.is_none() {
+            return self.chip.dint();
+        }
+        let irq = self.chip.settle(sources, control);
         for line in 1..=4 {
             if irq.contains(line) && clears & (1 << line) == 0 {
                 self.dsp.assert_irq(line);

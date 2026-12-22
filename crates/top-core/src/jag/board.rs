@@ -456,6 +456,9 @@ impl Board {
             signals.gpu |= 1 << 1;
         }
         self.state.dint = dint;
+        if signals.gpu == 0 && signals.tom == 0 && self.int1.is_none() && !self.int2 && !self.iack {
+            return;
+        }
         for line in 0..5 {
             if signals.gpu & (1 << line) != 0 {
                 self.gpu.assert_irq(line);
