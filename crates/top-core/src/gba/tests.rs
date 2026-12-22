@@ -15,9 +15,9 @@ use top_time::Time;
 mod sound;
 
 use super::{
-    Gba, GbaBoot, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEvent, GbaIdentity, GbaProbeSink,
-    GbaRegion, GbaWriter, MediaId, SaveHardware, System, board::reference, debug::GbaDebugView,
-    layout_identity,
+    GBA_BEHAVIOR_EPOCH, Gba, GbaBoot, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEvent,
+    GbaIdentity, GbaProbeSink, GbaRegion, GbaWriter, MediaId, SaveHardware, System,
+    board::reference, debug::GbaDebugView, layout_identity,
 };
 
 fn synthetic(program: &[u16]) -> System<Gba> {
@@ -44,7 +44,7 @@ fn synthetic(program: &[u16]) -> System<Gba> {
             tie_rev: 1,
             frame_cut_rev: 1,
             audio_rev: 1,
-            behavior_epoch: 1,
+            behavior_epoch: GBA_BEHAVIOR_EPOCH,
             schema_sha256: layout_identity(),
         },
         instance: NonZeroU64::MIN,
@@ -380,4 +380,145 @@ fn post_effect_stop_retains_the_sample_prefix_and_admits_one_mutation() {
     let after = GbaCut::new(expected.edge() + 1);
     exact.run_to(after, &mut exact_pcm).unwrap();
     assert_eq!(exact.debug_peek(after, wram, Size::Word), Ok(0x4567));
+}
+
+#[test]
+fn startup_field_publishes_pairs_and_keeps_vblank_exclusive() {
+    let mut system = synthetic(&[0x46c0; 16]);
+    let field = system.gba_field();
+    let mut arena = super::GbaVideoArena::default();
+    let mut writer = arena.writer();
+    let first_pair = cut(2690 + 53);
+    system.run_to(first_pair, &mut writer).unwrap();
+    assert_eq!(writer.prefix().codes(), 0);
+    system
+        .run_to(GbaCut::new(first_pair.edge() + 1), &mut writer)
+        .unwrap();
+    assert_eq!(writer.prefix().codes(), 2);
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    assert_eq!(
+        system.run_gba_field(field, &mut writer).unwrap(),
+        cut(199_810)
+    );
+    let frame = system.finish_gba_field(field, writer).unwrap();
+    assert!(frame.info.complete);
+    assert!(frame.info.aligned);
+    assert_eq!(frame.codes.len(), 240 * 160);
+    assert_eq!(frame.lines[0].origin, first_pair.edge());
+    assert_eq!((frame.spans[0].period, frame.spans[0].count), (0, 2));
+    assert_eq!(frame.spans[1].start, reference(8));
+    assert_eq!(
+        frame.codes[0],
+        PixelCode(super::GBA_VIDEO_SOURCE.pixel_tag())
+    );
+    assert!(frame.digest().is_some());
+
+    // The line-160 transition is still pending at the accepted cut.
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0400_0006, Size::Word),
+        Ok(159)
+    );
+    system
+        .run_to(GbaCut::new(cut(199_810).edge() + 1), &mut ())
+        .unwrap();
+    assert_eq!(
+        system.debug_peek(system.gba_cut(), 0x0400_0006, Size::Word),
+        Ok(160)
+    );
+
+    // A restore into a fresh sink has no matching picture prefix.
+    system.load_gba_slot(&mut slot).unwrap();
+    let mut suffix = arena.writer();
+    system.run_gba_field(field, &mut suffix).unwrap();
+    let frame = system.finish_gba_field(field, suffix).unwrap();
+    assert_eq!(frame.codes.len(), 240 * 160 - 2);
+    assert!(!frame.info.complete);
+    assert!(frame.digest().is_none());
+}
+
+#[test]
+fn system_reset_retimes_the_field_and_ceiling_publishes_only_the_prefix() {
+    let mut system = synthetic(&[0x46c0; 16]);
+    let field = system.gba_field();
+    let reset = cut(150_000);
+    system
+        .queue_input(super::GbaInputEvent {
+            at: reset,
+            seat: super::SeatId(0),
+            seq: 0,
+            input: super::GbaInput::Reset,
+        })
+        .unwrap();
+    let mut arena = super::GbaVideoArena::default();
+    let mut writer = arena.writer();
+    assert_eq!(
+        system.run_gba_field(field, &mut writer).unwrap(),
+        cut(280_896)
+    );
+    let frame = system.finish_gba_field(field, writer).unwrap();
+    assert!(!frame.info.aligned);
+    assert!(frame.digest().is_none());
+    assert_eq!(system.gba_field_target(system.gba_field()), cut(349_810));
+}
+
+#[test]
+fn dma_video_retry_is_visible_and_restorable_before_the_effect() {
+    use top_agb_ppu::ports::{Mmio, PortOp, VideoBeat, VideoSpace};
+
+    let mut system = synthetic(&[0x46c0; 16]);
+    let ppu = &mut system.machine.sys.devices.ppu;
+    let at = super::MasterCycle(0);
+    for (offset, value) in [(0, 0x0100), (8, 0x0800)] {
+        ppu.mmio(
+            at,
+            Mmio::Write {
+                offset,
+                size: Size::Word,
+                value,
+            },
+        );
+    }
+    ppu.apply_port(
+        at,
+        VideoBeat {
+            addr: 4,
+            space: VideoSpace::Vram,
+            lanes: 3,
+            size: Size::Word,
+        },
+        PortOp::Write(0x1111),
+    );
+
+    let line = 2690 + 1232;
+    system.run_to(cut(line + 33), &mut ()).unwrap();
+    // Enable at c=32. The two-clock request and the one-clock DMA startup
+    // place the first video attempt at c=36, on the BG0 pattern fetch.
+    system
+        .machine
+        .sys
+        .seed_dma_fixture(line + 32, 0x0600_0004, 1);
+    let at_retry = GbaCut::new(cut(line + 36).edge() + 1);
+    let trace = traced(&mut system, at_retry);
+    assert!(trace.events.iter().any(|event| matches!(event,
+        GbaEvent::VideoRetry(beat) if beat.writer == GbaWriter::Dma(3)
+            && beat.at == cut(line + 36) && beat.address == 0x0600_0004)));
+    assert!(trace.physical(GbaWriter::Dma(3)).is_empty());
+
+    let mut slot = system.gba_slot();
+    system.save_gba_slot(&mut slot).unwrap();
+    let expected = [
+        (0x0600_0004, line + 37, 0x1111),
+        (0x0300_0100, line + 38, 0x1111),
+    ];
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
+    system.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(
+        traced(&mut system, cut(line + 39)).physical(GbaWriter::Dma(3)),
+        expected
+    );
 }

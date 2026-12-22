@@ -2,6 +2,7 @@
 //! Standalone GBA state composition (ADR-0003 and ADR-0034).
 
 use sha2::{Digest, Sha256};
+use top_agb_ppu::{AgbPpu, AgbPpuState};
 use top_arm::gba::{GbaCpu, GbaState};
 use top_gb_apu::AgbApu;
 use top_state::{
@@ -15,30 +16,27 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, System,
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
     board::{ARM, Board, Machine},
     dma::Dma,
-    ppu_shell::Raster,
     sio::SerialBaseline,
     sound::{Sound, SoundState},
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 1;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 3;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
 
-/// Version 1 carried the silent sample cursor as field 4.
+/// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
-#[retired(4)]
+#[retired(2, 4)]
 struct BoardChunk {
     #[id(1)]
     board: Board,
-    #[id(2)]
-    raster: Raster,
     #[id(3)]
     sio: SerialBaseline,
 }
@@ -54,19 +52,26 @@ pub struct Scalars {
     #[id(4)]
     timers: Timers,
     #[id(5)]
-    sound: SoundState,
+    ppu: AgbPpuState,
     #[id(6)]
+    sound: SoundState,
+    #[id(7)]
     psg: AgbApu,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 6] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 7] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
         (DMA, 1, file::layout::<Dma>()),
         (TIMER, 1, file::layout::<Timers>()),
+        (
+            AgbPpu::CHUNK,
+            AgbPpu::VERSION,
+            file::layout::<AgbPpuState>(),
+        ),
         (Sound::CHUNK, Sound::VERSION, file::layout::<SoundState>()),
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
     ]
@@ -85,6 +90,8 @@ pub fn layout_identity() -> [u8; 32] {
 
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
+        let mut ppu = AgbPpuState::default();
+        self.devices.ppu.save_scalars(&mut ppu);
         let mut sound = SoundState::COLD;
         self.devices.sound.save_scalars(&mut sound);
         Scalars {
@@ -93,11 +100,11 @@ impl Machine {
             cpu: self.cpu.save_state(),
             board: BoardChunk {
                 board: self.board,
-                raster: self.devices.ppu.raster,
                 sio: self.devices.sio,
             },
             dma: self.dma,
             timers: self.timers,
+            ppu,
         }
     }
 }
@@ -179,7 +186,7 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, src: &Scalars) {
         self.cpu.load_scalars(&src.cpu);
         self.board = src.board.board;
-        self.devices.ppu.raster = src.board.raster;
+        self.devices.ppu.load_scalars(&src.ppu);
         self.devices.sio = src.board.sio;
         self.devices.sound.load_scalars(&src.sound);
         self.devices.sound.psg_mut().load_scalars(&src.psg);
@@ -191,17 +198,13 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.ewram);
         f(&self.iwram);
-        f(&self.devices.ppu.palette);
-        f(&self.devices.ppu.vram);
-        f(&self.devices.ppu.oam);
+        self.devices.ppu.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.ewram);
         f(&mut self.iwram);
-        f(&mut self.devices.ppu.palette);
-        f(&mut self.devices.ppu.vram);
-        f(&mut self.devices.ppu.oam);
+        self.devices.ppu.blocks_mut(f);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -209,6 +212,7 @@ impl Stateful for Machine {
         descriptor::<BoardChunk, W>(BOARD, BOARD_VERSION, w);
         descriptor::<Dma, W>(DMA, 1, w);
         descriptor::<Timers, W>(TIMER, 1, w);
+        top_state::describe_instance::<AgbPpu, W>(AgbPpu::CHUNK, w);
         top_state::describe_instance::<Sound, W>(Sound::CHUNK, w);
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
     }
@@ -222,6 +226,8 @@ impl Stateful for Machine {
         f(BOARD, BOARD, scalar_hash(BOARD, BOARD, &s.board));
         f(DMA, DMA, scalar_hash(DMA, DMA, &s.dma));
         f(TIMER, TIMER, scalar_hash(TIMER, TIMER, &s.timers));
+        let video = AgbPpu::CHUNK;
+        f(video, video, scalar_hash(video, video, &s.ppu));
         f(
             Sound::CHUNK,
             Sound::CHUNK,
@@ -236,6 +242,7 @@ impl Stateful for Machine {
 
     fn validate(s: &Scalars, _: &GbaIdentity) -> Result<(), StateError> {
         GbaCpu::validate(&s.cpu, &ARM)?;
+        AgbPpu::validate(&s.ppu, &())?;
         Sound::validate(&s.sound, &())?;
         AgbApu::validate(&s.psg, &())
     }
@@ -248,7 +255,8 @@ impl Stateful for Machine {
         cpu.restore_state(&s.cpu)?;
         if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
             || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
-            || !s.board.raster.valid(b.tick)
+            || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
+            || s.ppu.capture_armed() != s.dma.capture_armed()
             || !s.board.sio.valid(b.tick)
             || !s.sound.valid_at(b.tick, cut.edge())
         {
@@ -271,6 +279,7 @@ impl FileMachine for Machine {
         instance(v, BOARD, BOARD_VERSION, &mut s.board)?;
         instance(v, DMA, 1, &mut s.dma)?;
         instance(v, TIMER, 1, &mut s.timers)?;
+        v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
         instance(v, Sound::CHUNK, Sound::VERSION, &mut s.sound)?;
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)
     }

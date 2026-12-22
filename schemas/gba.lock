@@ -4,7 +4,10 @@
 47424142 1 86cb406dc4de9fa0
 47424144 1 5e2997d11310b8aa
 47424154 1 a1cbbd1bbf09d5a1
+# Real PPU pipeline and standalone board integration (#489, #492).
+47424142 2 c9659fc66bebeaec
+47424156 2 53ac056fa58aca2f
 # GBA board audio: FIFOs, controls, PWM and the 48 kHz integrator (#495).
 47424153 1 41f7e3e0147d68ea
-# Board chunk without the silent sample cursor (#495).
-47424142 2 2221e25004169b4c
+# Board chunk without the video shell or the silent sample cursor (#495).
+47424142 3 72a55228f81a062f

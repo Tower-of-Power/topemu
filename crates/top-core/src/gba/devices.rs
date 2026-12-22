@@ -5,8 +5,8 @@
 //! edge/MMIO paths and state registration. The board owns bus timing throughout.
 
 //! - Video: `Machine::step` advances the raster, `apply_held` negotiates the
-//!   video port, and `effect` / `mmio` deliver committed transactions. Replace
-//!   the shell scalars and video blocks in `gba::state` when adding GBAV.
+//!   video port, and `effect` / `mmio` deliver committed transactions. GBAV
+//!   owns the PPU pipeline and its paged memories.
 //! - Audio: `Machine::step` publishes samples and clocks PSG, timer overflows
 //!   and PWM in order. `Machine::mmio` forwards native-width accesses to
 //!   `sound::Sound`, whose state is the GBAS and AGBP chunks.
@@ -15,17 +15,17 @@
 //!   cartridge state. Add GBAC and durable blocks with the actual mapper.
 
 use alloc::boxed::Box;
+use top_agb_ppu::AgbPpu;
 
 use super::{
     GbaCut,
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
-    ppu_shell::PpuShell,
     sio::SerialBaseline,
     sound::Sound,
 };
 
 pub(super) struct Devices {
-    pub(super) ppu: PpuShell,
+    pub(super) ppu: AgbPpu,
     pub(super) sound: Sound,
     pub(super) cart: LinearRom,
     pub(super) sio: SerialBaseline,
@@ -34,7 +34,7 @@ pub(super) struct Devices {
 impl Devices {
     pub(super) fn new(rom: Box<[u8]>) -> Self {
         Self {
-            ppu: PpuShell::new(),
+            ppu: AgbPpu::new(),
             sound: Sound::power_on(),
             cart: LinearRom(rom),
             sio: SerialBaseline::default(),
@@ -53,7 +53,7 @@ impl LinearRom {
         let offset = ((halfword & 0x00ff_ffff) << 1) as usize;
         self.0
             .get(offset..offset + 2)
-            .map_or(halfword as u16, |bytes| {
+            .map_or(super::board::low_halfword(halfword), |bytes| {
                 u16::from_le_bytes([bytes[0], bytes[1]])
             })
     }
@@ -68,6 +68,10 @@ impl LinearRom {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) fn backup_byte(&mut self, _: GbaCut, _: u32, _: ByteOp) -> CartAccess<u8> {
         CartAccess {
             data: 0xff,
@@ -75,10 +79,18 @@ impl LinearRom {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) const fn next_deadline(&self) -> Option<GbaCut> {
         None
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The linear cartridge retains the board cartridge seam"
+    )]
     pub(super) const fn advance(&mut self, _: GbaCut) -> CartSignals {
         CartSignals {
             game_pak_irq: false,

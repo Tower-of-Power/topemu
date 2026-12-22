@@ -10,16 +10,17 @@ pub mod debug;
 mod devices;
 pub mod dma;
 pub mod firmware;
+mod frame;
 pub mod identity;
 pub mod irq;
 pub mod ports;
-mod ppu_shell;
 mod prefetch;
 pub mod sio;
 pub mod sound;
 pub mod state;
 pub mod timers;
 
+pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
     GbaInputEvent, KeyMask, MediaId, SaveHardware, SeatId, SensorSample, Sha256, U12,
@@ -60,7 +61,7 @@ pub use state::{
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
     { board::MASTER_COUNT },
     { crate::exec::Resource::Global as usize + 1 },
->(|seed| seed ^ 0x4742_4131_0001_0001));
+>(|seed| seed ^ 0x4742_4131_0002_0001));
 
 /// One standalone AGB system.
 pub struct Gba;
@@ -161,7 +162,7 @@ pub fn new_gba(config: GbaConfig) -> Result<System<Gba>, GbaConfigError> {
             behaviour_epoch: GBA_BEHAVIOR_EPOCH,
             tables: TABLE.fingerprint(),
             continuations: &[gba_file_layouts()[0].2],
-            host_event_capacity: board::INPUT_CAPACITY as u16,
+            host_event_capacity: board::INPUT_CAPACITY,
         },
     )
     .map_err(GbaConfigError::State)?;
@@ -188,7 +189,12 @@ impl System<Gba> {
 
     #[must_use]
     pub fn next_frame_cut(&self) -> Time {
-        Time::gba(self.machine.sys.next_frame())
+        let target = self.machine.sys.next_frame();
+        if target <= self.gba_cut().edge() {
+            self.gba_field_target(self.gba_field()).into()
+        } else {
+            Time::gba(target)
+        }
     }
 
     #[must_use]
