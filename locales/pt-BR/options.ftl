@@ -761,3 +761,29 @@ option-pce-avenue6-mode = Modo do Avenue Pad 6
 option-pce-avenue6-mode-six = 6 botões
 # Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
 option-pce-avenue6-mode-two = 2 botões
+
+## PC-FX settings and Controls tab.
+
+# Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
+option-pcfx-fxbmp = Cartão de memória FX-BMP
+    .help = Instale o cartão de memória de backup de 128 KiB.
+
+# Context: PC-FX Controls tab, what is plugged into the first controller port. Room: ~24 characters.
+option-pcfx-port1 = Porta de controle 1
+    .help = Escolha o que está conectado a esta porta.
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-none = Desconectado
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-pad = Pad PC-FX
+# Context: PC-FX port 1 choice. Room: ~28 characters.
+option-pcfx-port1-mouse = Mouse do PC-FX
+
+# Context: PC-FX Controls tab, what is plugged into the second controller port. Room: ~24 characters.
+option-pcfx-port2 = Porta de controle 2
+    .help = Escolha o que está conectado a esta porta.
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-none = Desconectado
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-pad = Pad PC-FX
+# Context: PC-FX port 2 choice. Room: ~28 characters.
+option-pcfx-port2-mouse = Mouse do PC-FX

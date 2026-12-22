@@ -157,6 +157,7 @@ fn group(profile: Profile) -> &'static str {
         Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
         Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
+        Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         _ => "Master System",
     }
 }
@@ -227,6 +228,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     System::PcEngine | System::SuperGrafx => {
                         matches!(p, Profile::PcePad | Profile::PceMultitap)
                     }
+                    System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
@@ -267,6 +269,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Profile::SnesPad => Some(Layout::Snes),
             Profile::NesPad => Some(Layout::Nes),
             Profile::PcePad => Some(Layout::PcEngine),
+            Profile::PcfxPad => Some(Layout::PcFx),
             _ => None,
         }
     }
@@ -282,6 +285,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 | Profile::SnesPad
                 | Profile::NesPad
                 | Profile::PcePad
+                | Profile::PcfxPad
         ) {
             return None;
         }
@@ -537,26 +541,25 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     affected,
                 );
             }
-            self.bindings_changed();
-            return;
         }
+        // Actions without a shared pad row, such as the PC-FX MODE switches,
+        // are stored per device.
         let options = if let Some(key) = self.settings_window.game() {
-            let Some(options) = self.config.settings.game_options.get_mut(key) else {
-                return;
-            };
-            options
+            self.config.settings.game_options.get_mut(key)
         } else {
-            &mut self.config.settings.options
+            Some(&mut self.config.settings.options)
         };
-        for (index, (action, _, _)) in profile.actions().into_iter().enumerate() {
-            if row.is_none_or(|row| row == index) {
-                options.remove(&profile.option_key(port, action));
+        if let Some(options) = options {
+            for (index, (action, _, _)) in actions.into_iter().enumerate() {
+                if row.is_none_or(|row| row == index) {
+                    options.remove(&profile.option_key(port, action));
+                }
             }
-        }
-        if options.is_empty()
-            && let Some(game) = self.settings_window.game()
-        {
-            self.config.settings.game_options.remove(game);
+            if options.is_empty()
+                && let Some(game) = self.settings_window.game()
+            {
+                self.config.settings.game_options.remove(game);
+            }
         }
         self.bindings_changed();
     }

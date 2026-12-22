@@ -26,7 +26,12 @@
 //! saves folder and are shared by every card that runs on them. Both devices
 //! are off by default, as on a console bought alone.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use top_content::{
     Family, FamilyResolution, Source,
@@ -39,6 +44,7 @@ use top_runtime::{
     PceDevice, PceLaunchOptions, PceLiveOptions, PcePadSwitches, PceRegion, PceViewport,
     PreparedPce, Runtime, RuntimeOptions, config::Config,
 };
+use top_session::pce_symbols::{ImageLayout, PceSymbols};
 use top_ui::settings::DataFolder;
 
 use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, system_status};
@@ -67,6 +73,8 @@ pub(crate) struct PceStart {
     prepared: PreparedPce,
     accessories: PceAccessories,
     save_dir: PathBuf,
+    pub(super) symbols: Arc<PceSymbols>,
+    pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl PceStart {
@@ -86,10 +94,13 @@ impl PceStart {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let prepared = self.prepared.clone();
         let accessories = self.accessories;
+        let symbols = Arc::clone(&self.symbols);
         Runtime::spawn_pce_with_saves(clock, self.save_dir.clone(), options, move || {
-            prepared
+            let mut session = prepared
                 .boot_with_accessories(accessories, NonZeroU64::MIN)
-                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
+                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))?;
+            session.set_pce_symbols(symbols);
+            Ok(session)
         })
     }
 }
@@ -100,6 +111,40 @@ const fn console_name(base: PceBase) -> &'static str {
         PceBase::TurboGrafx16 => "TurboGrafx-16",
         PceBase::SuperGrafx => "SuperGrafx",
     }
+}
+
+fn symbol_sidecars(image: &Path, rom_len: u32) -> (Arc<PceSymbols>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut diagnostics = Vec::new();
+    for extension in ["map", "sym", "dbg"] {
+        let beside = image.with_extension(extension);
+        let mut appended = image.as_os_str().to_os_string();
+        appended.push(".");
+        appended.push(extension);
+        let appended = PathBuf::from(appended);
+        let additional = (appended != beside).then_some(appended.as_path());
+        for path in core::iter::once(beside.as_path()).chain(additional) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            match super::read_sidecar(path, top_session::pce_symbols::MAX_BYTES) {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => files.push((name.into_owned(), text)),
+                    Err(_) => diagnostics.push(format!("{name}: invalid UTF-8")),
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => diagnostics.push(format!("{name}: {error}")),
+            }
+        }
+    }
+    let (mut symbols, messages) = PceSymbols::import(
+        files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect(),
+        ImageLayout::HuCard { len: rom_len },
+    );
+    diagnostics.extend(messages);
+    symbols.load_sources(|recorded, limit| super::source::read_beside(image, recorded, limit));
+    (Arc::new(symbols), diagnostics)
 }
 
 /// The effective setting `name` for `key`: the game's, then the global one.
@@ -447,6 +492,8 @@ pub(crate) fn stage(
     let accessories = accessories(config, &key);
     let save_dir = folders.path(DataFolder::Saves, config);
     let board = board_status(&prepared, resolution);
+    let rom_len = u32::try_from(prepared.card().rom.len()).unwrap_or_default();
+    let (symbols, symbol_diagnostics) = symbol_sidecars(&source.path, rom_len);
     Ok(Staged {
         trace: crate::load_trace::Trace::start(),
         discovery: None,
@@ -464,6 +511,8 @@ pub(crate) fn stage(
             prepared,
             accessories,
             save_dir,
+            symbols,
+            symbol_diagnostics,
         })),
         save_enabled: false,
         bytes,
@@ -473,6 +522,28 @@ pub(crate) fn stage(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sidecar_discovery_checks_each_name_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let image = directory.path().join("demo");
+        std::fs::write(image.with_extension("sym"), "huc6280 00:E000 Entry\n").unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(symbols.entries().len(), 1);
+        assert!(symbols.named("Entry").is_some());
+
+        let image = image.with_extension("pce");
+        std::fs::write(
+            directory.path().join("demo.pce.map"),
+            "huc6280 F8:2200 Buffer\n",
+        )
+        .unwrap();
+        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(symbols.entries().len(), 2);
+        assert!(symbols.named("Buffer").is_some());
+    }
 
     #[test]
     fn saved_choices_override_the_name_and_live_rows_apply_at_once() {

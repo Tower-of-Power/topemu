@@ -263,6 +263,8 @@ shell-menu-companion-disc = Companion disc
 shell-menu-import-backup-ram = Import backup RAM…
 # Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Export backup RAM…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = Export FX-BMP card…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Developer tools
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -1053,6 +1055,28 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
 
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Step source
+shell-debugger-pce-step-source-help = Run to the next source line, entering calls
+shell-debugger-pce-console = PC Engine debug console
+shell-debugger-pce-break-hint = file:line, label or bank:offset
+shell-debugger-pce-symbols = Symbols
+shell-debugger-pce-symbol-search = Name, address, or file
+shell-debugger-pce-symbol-empty = No matching symbols.
+shell-debugger-pce-symbol-listing = Jump to listing
+shell-debugger-pce-symbol-break = Set breakpoint
+shell-debugger-pce-symbol-memory = Open in memory
+shell-debugger-pce-copy = Copy all
+shell-debugger-pce-clear = Clear
+shell-debugger-pce-dropped = { $count } lines dropped
+shell-debugger-pce-waiting = Waiting for PC Engine debug output.
+shell-debugger-pce-print-address = Write address
+shell-debugger-pce-print-enable = Enable print rule
+shell-debugger-pce-print-disable = Disable
+shell-debugger-pce-print-active = Printing writes to { $address }
+shell-debugger-pce-print-invalid = Enter a hexadecimal CPU address or bank:offset.
+shell-debugger-pce-console-line = [{ $edge } PCE ticks] { $text }
 ## PC Engine bus and IRQ timing.
 
 # Context: PC Engine debugger timing panel label.
