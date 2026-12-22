@@ -41,9 +41,16 @@ impl Mixer {
         (first, [sample; 2])
     }
 
-    pub(super) fn valid(self, hz: u64, cut: u64, tia_level: u16, pokeys: u64) -> bool {
+    pub(super) fn valid(
+        self,
+        hz: u64,
+        cut: u64,
+        consumed_through: u64,
+        tia_level: u16,
+        pokeys: u64,
+    ) -> bool {
         // Bound index before using it as a successor.
-        let expected = (u128::from(cut) * u128::from(RATE)).div_ceil(u128::from(hz));
+        let expected = (u128::from(consumed_through) * u128::from(RATE)).div_ceil(u128::from(hz));
         if u128::from(self.index) != expected || self.at != cut || self.tia_level != tia_level {
             return false;
         }

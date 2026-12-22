@@ -309,10 +309,6 @@ impl ConnectorSound {
         }
     }
 
-    pub(super) fn present(&self) -> bool {
-        self.fit != Fit::None
-    }
-
     fn select(&self, address: u16) -> Option<usize> {
         match (self.fit, address) {
             (Fit::At0440 | Fit::Dual0440And0450, 0x0440..=0x044f) => Some(1),

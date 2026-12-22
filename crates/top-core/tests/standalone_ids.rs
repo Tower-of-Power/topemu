@@ -1913,13 +1913,13 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 2, 2, 2, 3)
+        (*b"A780", 2, 2, 3, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
         layouts.map(|(tag, version, _)| (tag, version)),
         [
-            (*b"A7BD", 1),
+            (*b"A7BD", 2),
             (*b"A7CP", 1),
             (*b"A7MA", 1),
             (*b"A7TI", 1),

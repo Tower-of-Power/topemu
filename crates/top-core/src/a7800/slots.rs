@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Exclusive-cut slot calendar. ADR-0038 defines the strobe and arbitration ties.
 
+use core::ops::ControlFlow;
+
 use top_6502::{Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
 use top_bus::av::{FrameSink, PcmBatch};
+use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
@@ -13,6 +16,17 @@ use super::{
     ports::{HOST_SLOTS, InputEdge},
     video::{self, FrameBoundary, FrameEnd},
 };
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+/// Why a CPU slot did not grant a pending Sally transfer.
+pub enum CpuWait {
+    /// MARIA owns the bus. Sally does not drive a transfer.
+    #[default]
+    Halt = 0,
+    /// WSYNC holds a read. Sally drives its address without a device strobe.
+    Rdy = 1,
+}
 
 #[derive(Clone, Copy, Default, Pod)]
 pub(super) struct CpuSlot {
@@ -26,6 +40,8 @@ pub(super) struct CpuSlot {
     pub(super) decode: Decode,
     #[id(5)]
     pub(super) captured: Option<u8>,
+    #[id(6)]
+    pub(super) wait: Option<CpuWait>,
 }
 
 impl CpuSlot {
@@ -33,12 +49,22 @@ impl CpuSlot {
         self.end - Clock::MASTER_PERIOD
     }
 
-    pub(super) const fn midpoint(self) -> u64 {
+    pub(super) const fn timing(self) -> Timing {
+        Timing::timed(self.effect(), self.effect(), self.end)
+    }
+
+    pub(super) const fn half_clock(self) -> u64 {
         self.grant + (self.end - self.grant) / 2
     }
 
-    pub(super) const fn timing(self) -> Timing {
-        Timing::timed(self.effect(), self.effect(), self.end)
+    fn next(self, from: u64) -> u64 {
+        if from <= self.half_clock() {
+            self.half_clock()
+        } else if from <= self.effect() {
+            self.effect()
+        } else {
+            self.end
+        }
     }
 }
 
@@ -52,13 +78,62 @@ pub(super) struct BoardState {
     pub(super) tia_selected: bool,
     #[id(4)]
     pub(super) inputs: [Option<InputEdge>; HOST_SLOTS],
+    #[id(5)]
+    pub(super) dma_grant: Option<u64>,
+    #[id(6)]
+    pub(super) nmi_edge: bool,
 }
 
-pub(super) struct Strobe {
-    pub(super) at: u64,
-    pub(super) proposal: Proposal,
-    pub(super) data: u8,
-    pub(super) target: super::decode::Target,
+/// Timestamped bus, raster and pin activity for board observers.
+/// DMA reads share a grant timestamp and carry their own full-width ordinal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardEvent {
+    CpuStrobe {
+        at: u64,
+        proposal: Proposal,
+        data: u8,
+        target: u16,
+    },
+    CpuHold {
+        at: u64,
+        end: u64,
+        proposal: Proposal,
+        wait: CpuWait,
+    },
+    CpuSample {
+        at: u64,
+        lines: Lines,
+    },
+    DmaRead {
+        at: u64,
+        access: DmaAccess,
+        data: u8,
+        /// Present on the final read of either a first or incoming DLL entry.
+        zone: Option<Zone>,
+    },
+    DmaComplete {
+        at: u64,
+        pass: DmaPass,
+    },
+    Dli {
+        at: u64,
+    },
+    DmaRelease {
+        at: u64,
+    },
+    MariaDot {
+        at: u64,
+        sample: RasterSpan,
+        selected: bool,
+    },
+}
+
+type Trace<'a> = Option<&'a mut dyn FnMut(BoardEvent) -> ControlFlow<()>>;
+
+fn observe(trace: &mut Trace<'_>, event: BoardEvent) {
+    if let Some(trace) = trace.as_deref_mut() {
+        let _ = trace(event);
+    }
 }
 
 impl Machine {
@@ -81,51 +156,60 @@ impl Machine {
         &mut self,
         from: u64,
         target: u64,
-        mut output: Option<&mut dyn FrameSink>,
-        mut trace: Option<&mut dyn FnMut(Strobe)>,
+        output: Option<&mut dyn FrameSink>,
+        trace: Trace<'_>,
     ) -> Result<(), (u64, Stop)> {
-        let hz = self.parameters.timebase.ticks_per_second();
-        let mut line_ram = [[0; top_maria::LINE_CELLS]; 2];
+        let mut line_ram = [[0; LINE_CELLS]; 2];
         for (row, saved) in line_ram
             .iter_mut()
-            .zip(self.line_ram.bytes().chunks_exact(top_maria::LINE_CELLS))
+            .zip(self.line_ram.bytes().chunks_exact(LINE_CELLS))
         {
             row.copy_from_slice(saved);
         }
+        let result = self.advance_calendar(from, target, output, trace, &mut line_ram);
+        for (i, row) in line_ram.iter().enumerate() {
+            let start = i * LINE_CELLS;
+            if self.line_ram.bytes()[start..start + LINE_CELLS] != row[..] {
+                assert!(self.line_ram.write(start, row));
+            }
+        }
+        result
+    }
+
+    fn advance_calendar(
+        &mut self,
+        from: u64,
+        target: u64,
+        mut output: Option<&mut dyn FrameSink>,
+        mut trace: Trace<'_>,
+        line_ram: &mut LineRam,
+    ) -> Result<(), (u64, Stop)> {
+        let hz = self.parameters.timebase.ticks_per_second();
+        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let mut cursor = from;
-        let mut tia =
-            from.saturating_add((Clock::TIA_COLOUR - from % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
+        // A debugger cut between reads has already processed the other work
+        // at the grant edge, including the first held CPU slot.
+        if self.maria.dma_bus() == DmaBus::Granted && cursor < target {
+            self.drain_dma(cursor, line_ram, &mut trace)?;
+            cursor += 1;
+        }
+        let mut tia = cursor
+            .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
         while cursor < target {
             if self.bus.control.fallback() {
                 self.integrate_audio(cursor);
                 return Err((cursor, Stop::Atari2600Mode));
             }
-            if self.bus.control.tia_video() && output.is_some() {
+            if self.bus.control.tia_video() && present_video {
                 self.integrate_audio(cursor);
                 self.normal_boundary(cursor);
                 return Err((cursor, Stop::TiaVideo));
             }
             let dot = self.maria.next_dot().saturating_mul(Clock::MARIA_DOT);
             let audio = self.mixer.next(hz);
-            let cpu = self.board.slot.map_or(0, |slot| {
-                if slot.captured.is_some() {
-                    slot.end
-                } else {
-                    slot.effect()
-                }
-            });
+            let cpu = self.board.slot.map_or(0, |slot| slot.next(cursor));
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let connector_half = self
-                .board
-                .slot
-                .filter(|slot| self.bus.sound.present() && slot.midpoint() >= cursor)
-                .map_or(u64::MAX, CpuSlot::midpoint);
-            let at = dot
-                .min(tia)
-                .min(audio)
-                .min(cpu)
-                .min(input)
-                .min(connector_half);
+            let at = dot.min(tia).min(audio).min(cpu).min(input);
             if at >= target {
                 break;
             }
@@ -156,40 +240,35 @@ impl Machine {
 
             if at == dot {
                 self.maria.begin_dot();
+                if self.maria.dma_bus() == DmaBus::Idle && self.board.dma_grant.take().is_some() {
+                    observe(&mut trace, BoardEvent::DmaRelease { at });
+                }
             }
-            if at == connector_half {
-                self.bus.sound.clock_half();
-            }
-            if at == cpu
-                && let Some(strobe) = self.service_slot(at)
-                && let Some(trace) = trace.as_deref_mut()
+            self.service_cpu_pins(at, at == cpu, &mut trace);
+            if at == dot
+                && let Some(sample) = self.maria.emit_dot(line_ram)
             {
-                trace(strobe);
-            }
-            if at == dot {
-                // #650: grant the request and persist the resumable cursor.
-                // BOARD1 declines ownership, retaining free-running scanout
-                // and the line-bank swap even if software enables DMA.
-                let pass_dot = self.maria.beam().dot == top_maria::DMA_DOT;
-                if pass_dot {
-                    self.maria.set_board_enabled(false);
-                }
-                let span = self.maria.emit_dot(&mut line_ram);
-                if pass_dot {
-                    self.maria.set_board_enabled(self.bus.control.maria());
-                    for (i, row) in line_ram.iter().enumerate() {
-                        assert!(self.line_ram.write(i * top_maria::LINE_CELLS, row));
-                    }
-                }
-                if let Some(sample) = span
-                    && !self.bus.control.tia_video()
+                let selected = !self.bus.control.tia_video();
+                if selected
+                    && present_video
                     && let Some(sink) = output.as_deref_mut()
                 {
                     video::emit(sink, at, sample);
                 }
+                observe(
+                    &mut trace,
+                    BoardEvent::MariaDot {
+                        at,
+                        sample,
+                        selected,
+                    },
+                );
             }
             if at == cpu && self.board.slot.is_none() {
-                self.arbitrate(at);
+                self.arbitrate(at, &mut trace);
+            }
+            if self.maria.dma_bus() == DmaBus::Granted {
+                self.drain_dma(at, line_ram, &mut trace)?;
             }
             cursor = at + 1;
         }
@@ -208,12 +287,16 @@ impl Machine {
             if slot.end != at {
                 return true;
             }
-            // Preflight on a copy so a terminal cut leaves completion pending.
-            let mut cpu = Cpu::<Sally>::new(Registers::ZERO);
-            cpu.load_scalars(&self.cpu.snapshot());
-            let (proposal, _, _) = cpu.in_flight().expect("board slot has a CPU receipt");
-            cpu.complete(proposal.id, at).expect("sampled CPU cycle");
-            cpu.proposal()
+            if slot.wait.is_some() {
+                self.cpu.proposal()
+            } else {
+                // Preflight on a copy so a terminal cut leaves completion pending.
+                let mut cpu = Cpu::<Sally>::new(Registers::ZERO);
+                cpu.load_scalars(&self.cpu.snapshot());
+                let (proposal, _, _) = cpu.in_flight().expect("board slot has a CPU receipt");
+                cpu.complete(proposal.id, at).expect("sampled CPU cycle");
+                cpu.proposal()
+            }
         } else {
             self.cpu.proposal()
         }
@@ -225,7 +308,16 @@ impl Machine {
             BusMaster::Sally,
             proposal.direction == Direction::Read,
         );
-        at.saturating_add(decode.period(control)) < u64::MAX
+        let mut maria = self.maria;
+        if maria.next_dot().saturating_mul(Clock::MARIA_DOT) == at {
+            let _ = maria.emit_dot(&mut [[0; LINE_CELLS]; 2]);
+        }
+        let period = if maria.dma_bus() == DmaBus::Idle {
+            decode.period(control)
+        } else {
+            Clock::CPU_FAST
+        };
+        at.saturating_add(period) < u64::MAX
     }
 
     fn apply_inputs(&mut self, at: u64) {
@@ -237,47 +329,106 @@ impl Machine {
         }
     }
 
-    fn service_slot(&mut self, at: u64) -> Option<Strobe> {
+    fn service_cpu_pins(&mut self, at: u64, cpu_due: bool, trace: &mut Trace<'_>) {
+        let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
+        let strobe = if cpu_due { self.service_slot(at) } else { None };
+        if let Some((proposal, data, target)) = strobe {
+            observe(
+                trace,
+                BoardEvent::CpuStrobe {
+                    at,
+                    proposal,
+                    data,
+                    target,
+                },
+            );
+        }
+        // Sample only after the transfer has committed any gate or IRQ write.
+        if self.maria.take_dli() {
+            self.deliver_dli(held);
+            observe(trace, BoardEvent::Dli { at });
+        }
+        if let Some((proposal, _, _)) = strobe {
+            let lines = self.sample_slot(proposal, at);
+            observe(trace, BoardEvent::CpuSample { at, lines });
+        }
+    }
+
+    fn service_slot(&mut self, at: u64) -> Option<(Proposal, u8, u16)> {
         let mut slot = self.board.slot?;
-        let (proposal, _, _) = self.cpu.in_flight().expect("board slot has a CPU receipt");
+        if at == slot.half_clock() {
+            self.bus.clock_connector_half();
+            return None;
+        }
         if at == slot.end {
-            self.cpu
-                .complete(proposal.id, at)
-                .expect("sampled CPU cycle");
+            if let Some((proposal, _, _)) = self.cpu.in_flight() {
+                self.cpu
+                    .complete(proposal.id, at)
+                    .expect("sampled CPU cycle");
+            }
             self.board.slot = None;
             return None;
         }
 
-        self.clock_slot();
+        self.bus.clock_connector_half();
+        self.bus.riot.clock(self.bus.ports.swcha());
+        if slot.wait.is_some() {
+            self.hold_pins(self.board.nmi_edge);
+            self.board.nmi_edge = false;
+            return None;
+        }
+
+        let (proposal, _, _) = self.cpu.in_flight().expect("board slot has a CPU receipt");
         let data = self.transfer(slot.decode, proposal.pin_address, proposal.direction, at);
         self.cpu
             .effect(proposal.id, at, |_| data)
             .expect("one effect per slot");
-        // RIOT IRQ is unwired. #650 supplies staged DLI.
-        let lines = Lines {
-            irq_low: self.cartridge_irq_low(),
-            ..Lines::default()
-        };
+        slot.captured = Some(data);
+        self.board.slot = Some(slot);
+        Some((proposal, data, slot.decode.target as u16))
+    }
+
+    fn sample_slot(&mut self, proposal: Proposal, at: u64) -> Lines {
+        let nmi = core::mem::take(&mut self.board.nmi_edge);
+        let lines = self.lines(nmi);
         self.cpu
             .sample(proposal.id, at, lines)
             .expect("one sample per slot");
-        slot.captured = Some(data);
-        self.board.slot = Some(slot);
-        Some(Strobe {
-            at,
-            proposal,
-            data,
-            target: slot.decode.target,
-        })
+        lines
     }
 
-    fn clock_slot(&mut self) {
-        // Late Φ2 precedes the bus effect and the IRQ sample.
-        self.bus.sound.clock_half();
-        self.bus.riot.clock(self.bus.ports.swcha());
+    fn lines(&self, nmi: bool) -> Lines {
+        let irq_low = self.cartridge_irq_low();
+        #[cfg(test)]
+        let irq_low = irq_low || self.bus.connector_irq();
+        Lines {
+            irq_low,
+            nmi_low: nmi,
+            so_low: false,
+        }
     }
 
-    fn arbitrate(&mut self, at: u64) {
+    fn hold_pins(&mut self, nmi: bool) {
+        let proposal = self.cpu.proposal().expect("held Sally proposal");
+        self.cpu
+            .hold(proposal.id, self.lines(nmi))
+            .expect("denied Sally grant");
+        if nmi {
+            self.cpu
+                .hold(proposal.id, self.lines(false))
+                .expect("held NMI deassertion");
+        }
+    }
+
+    fn deliver_dli(&mut self, held: bool) {
+        if held {
+            self.hold_pins(true);
+        } else {
+            self.board.nmi_edge = true;
+        }
+    }
+
+    fn arbitrate(&mut self, at: u64, trace: &mut Trace<'_>) {
         let proposal = self.cpu.proposal().expect("Sally drives the next cycle");
         let control = self.bus.control;
         let decode = Decode::new(
@@ -286,20 +437,84 @@ impl Machine {
             BusMaster::Sally,
             proposal.direction == Direction::Read,
         );
-        // #650: arbitrate HALT before RDY here, after the old cycle and
-        // this tick's dot-28 request. Denied cycles still visit the
-        // connector and RIOT. Save the DMA grant tick in board state and
-        // step the chip cursor through a master-tagged DmaMemory adapter.
+        if self.maria.grant_dma() {
+            self.board.dma_grant = Some(at);
+        }
+        let wait = if self.maria.dma_bus() != DmaBus::Idle {
+            Some(CpuWait::Halt)
+        } else if control.maria() && self.maria.wsync_wait() && proposal.would_read_now() {
+            Some(CpuWait::Rdy)
+        } else {
+            None
+        };
+        let period = if wait == Some(CpuWait::Halt) {
+            Clock::CPU_FAST
+        } else {
+            decode.period(control)
+        };
         let slot = CpuSlot {
             grant: at,
-            end: at + decode.period(control),
+            end: at + period,
             control,
             decode,
             captured: None,
+            wait,
         };
-        self.cpu
-            .grant(proposal.id, at, slot.timing())
-            .expect("Sally boundary");
+        if let Some(wait) = wait {
+            self.hold_pins(self.board.nmi_edge);
+            self.board.nmi_edge = false;
+            observe(
+                trace,
+                BoardEvent::CpuHold {
+                    at,
+                    end: slot.end,
+                    proposal,
+                    wait,
+                },
+            );
+        } else {
+            self.cpu
+                .grant(proposal.id, at, slot.timing())
+                .expect("Sally boundary");
+        }
         self.board.slot = Some(slot);
     }
+
+    fn drain_dma(
+        &mut self,
+        at: u64,
+        ram: &mut LineRam,
+        trace: &mut Trace<'_>,
+    ) -> Result<(), (u64, Stop)> {
+        // Equal-tick logical work can be batched until a read is observed.
+        // The only implementation of each unit is the chip reference step.
+        let mut memory = self.bus.dma_memory(self.maria.read_register(8));
+        loop {
+            let enters_zone = trace.is_some() && self.maria.dma_next_read_enters_zone();
+            match self.maria.step_dma(ram, &mut memory) {
+                DmaStep::Read(access, data) => {
+                    if let Some(trace) = trace.as_deref_mut()
+                        && trace(BoardEvent::DmaRead {
+                            at,
+                            access,
+                            data,
+                            zone: enters_zone.then(|| self.maria.zone()),
+                        })
+                        .is_break()
+                    {
+                        return Err((at, Stop::MariaDmaRead));
+                    }
+                }
+                DmaStep::Complete(pass) => {
+                    observe(trace, BoardEvent::DmaComplete { at, pass });
+                    return Ok(());
+                }
+                DmaStep::Inactive => unreachable!("drain requires a granted MARIA pass"),
+            }
+        }
+    }
 }
+
+#[cfg(test)]
+#[path = "timing_tests.rs"]
+mod timing_tests;

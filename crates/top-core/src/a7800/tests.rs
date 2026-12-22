@@ -28,7 +28,7 @@ fn config(region: A7800TimingProfile) -> Config {
 }
 
 // Authored reset programs, with the reset vector pointing into the test BIOS.
-fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
+pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
     sound_fixture(config(region), program, 0x8000)
 }
 
@@ -274,8 +274,14 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
             0,
             4000,
             None,
-            Some(&mut |s| {
-                strobes.push((s.at, s.proposal.pin_address, s.proposal.direction, s.data));
+            Some(&mut |event| {
+                if let super::BoardEvent::CpuStrobe {
+                    at, proposal, data, ..
+                } = event
+                {
+                    strobes.push((at, proposal.pin_address, proposal.direction, data));
+                }
+                core::ops::ControlFlow::Continue(())
             }),
         )
         .unwrap();
@@ -399,6 +405,67 @@ mod cartridge_sound {
         }
     }
 
+    fn half_clock(system: &System<A7800>) -> u64 {
+        let state = system.machine.sys.bus.sound.snapshot()[0].unwrap();
+        let mut chip = top_pokey::Pokey::new();
+        top_state::Stateful::load_scalars(&mut chip, &state);
+        chip.half_clock()
+    }
+
+    #[test]
+    fn pokey_keeps_both_half_clocks_in_halt_and_rdy_slots() {
+        use super::super::{BoardEvent, CpuWait};
+        use core::ops::ControlFlow;
+
+        let fixture = || {
+            let mut config = config(A7800TimingProfile::Ntsc);
+            config.cartridge.pokey = Pokey::At0450;
+            let mut system = sound_fixture(
+                config,
+                &[
+                    0xa9, 2, 0x85, 8, 0x85, 8, // Open the two-write HALT gate.
+                    0x85, 0x24, // MARIA WSYNC.
+                    0x4c, 8, 0xf0,
+                ],
+                0x8000,
+            );
+            let m = &mut system.machine.sys;
+            m.maria.write_register(0x2c, 0x18);
+            m.maria.write_register(0x30, 0);
+            m.maria.write_register(0x3c, 0x40);
+            assert!(m.bus.ram.write(0, &[0, 0x19, 0, 0, 0x19, 0]));
+            assert!(m.bus.ram.write(0x100, &[0, 0]));
+            system
+        };
+        let mut probe = fixture();
+        let (mut halt, mut rdy) = (None, None);
+        probe
+            .a7800_run_observed(
+                Time::a7800(18 * A7800Timebase::MARIA_LINE),
+                None,
+                &mut |event| {
+                    if let BoardEvent::CpuHold { at, end, wait, .. } = event {
+                        let first = match wait {
+                            CpuWait::Halt => &mut halt,
+                            CpuWait::Rdy => &mut rdy,
+                        };
+                        first.get_or_insert((at, end));
+                    }
+                    ControlFlow::Continue(())
+                },
+            )
+            .unwrap();
+        for (grant, end) in [halt.unwrap(), rdy.unwrap()] {
+            let mut system = fixture();
+            run(&mut system, grant + (end - grant) / 2);
+            let before = half_clock(&system);
+            run(&mut system, grant + (end - grant) / 2 + 1);
+            assert_eq!(half_clock(&system), before + 1);
+            run(&mut system, end);
+            assert_eq!(half_clock(&system), before + 2);
+        }
+    }
+
     #[test]
     fn pokey_uses_one_clock_per_slow_and_fast_slot() {
         let mut system = fitted(
@@ -407,12 +474,6 @@ mod cartridge_sound {
             &[0x4c, 4, 0xf0],
             A7800TimingProfile::Ntsc,
         );
-        let half_clock = |system: &System<A7800>| {
-            let state = system.machine.sys.bus.sound.snapshot()[0].unwrap();
-            let mut chip = top_pokey::Pokey::new();
-            top_state::Stateful::load_scalars(&mut chip, &state);
-            chip.half_clock()
-        };
         let slow = A7800Timebase::CPU_SLOW;
         let fast = A7800Timebase::CPU_FAST;
         let master = A7800Timebase::MASTER_PERIOD;
@@ -464,8 +525,11 @@ mod cartridge_sound {
                     8000,
                     None,
                     Some(&mut |s| {
-                        vector_read |= s.proposal.pin_address == 0xfffe
-                            && s.proposal.direction == Direction::Read;
+                        if let super::super::BoardEvent::CpuStrobe { proposal, .. } = s {
+                            vector_read |= proposal.pin_address == 0xfffe
+                                && proposal.direction == Direction::Read;
+                        }
+                        core::ops::ControlFlow::Continue(())
                     }),
                 )
                 .unwrap();
