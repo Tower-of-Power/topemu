@@ -312,6 +312,16 @@ mod tests {
         fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
             Err(DebugError::Unsupported)
         }
+        fn write(
+            &mut self,
+            _: AddressSpace,
+            _: u64,
+            _: u8,
+            _: u64,
+            _: Time,
+        ) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
     }
 
     #[test]
