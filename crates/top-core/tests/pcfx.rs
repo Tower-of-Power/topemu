@@ -1079,6 +1079,6 @@ fn coasting_equals_visiting_every_clock() {
         );
         assert!(saved(&fast) == saved(&exact), "state at edge {edge}");
     }
-    assert!(heard.0 == expected.0);
+    assert_eq!(heard.0, expected.0);
     assert!(heard.0.iter().any(|&pair| pair != [0; 2]));
 }

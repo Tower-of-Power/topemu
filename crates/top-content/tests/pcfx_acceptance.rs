@@ -704,12 +704,14 @@ fn pcfx_acceptance() {
         capture.dump(&directory);
     }
     assert!(fault.is_none(), "PC-FX probe stopped: {fault:?}");
-    match options.mode {
+    judge(options.mode, &core, &exec.obs, &capture);
+}
+
+/// What each mode must have shown by the end of its run.
+fn judge(mode: Mode, core: &System<Pcfx>, trace: &Trace, capture: &Capture) {
+    match mode {
         Mode::Audio => {
-            assert!(
-                exec.obs.nonzero_cdda > 0,
-                "the drive emitted no audible pairs"
-            );
+            assert!(trace.nonzero_cdda > 0, "the drive emitted no audible pairs");
             assert!(
                 capture.peak.iter().all(|&peak| peak > 0),
                 "the stereo mixer emitted silence"
@@ -717,17 +719,17 @@ fn pcfx_acceptance() {
         }
         Mode::Synthetic => {
             assert!(
-                exec.obs.entered_payload,
+                trace.entered_payload,
                 "the BIOS did not enter the disc program"
             );
             assert_eq!(
-                mailbox(&core),
+                mailbox(core),
                 PASS,
                 "the disc program did not write the DRAM mailbox"
             );
         }
         Mode::HuExe => assert!(
-            exec.obs.entered_payload,
+            trace.entered_payload,
             "the V810 did not execute the HuEXE entry"
         ),
         Mode::Menu | Mode::Disc | Mode::FxgaDisc => {}
