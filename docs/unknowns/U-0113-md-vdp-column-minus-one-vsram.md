@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP VSRAM"
+question: "What VSRAM value does column −1 use on early boards, and in H32?"
+impact: medium
+impact_note: early boards do not share one value
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0113 — Column −1 VSRAM on early boards, and in H32
 
 - System: `md`

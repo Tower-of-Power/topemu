@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 abort wiring"
+question: "Do non-Panasonic boards strap `LATEABT = 1` like FZ-1/FZ-10, and does MADAM assert `BITE` abort on byte writes to hardware?"
+impact: medium
+impact_note: "Data Abort base-register unwind and illegal MMIO writes"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1019 — LATEABT strapping on non-Panasonic boards and MADAM BITE abort
 

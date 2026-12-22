@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CD-DA fader / DAC"
+question: "What do EFDT duration, bit-15/over-range writes, de-emphasis response, reset attenuation and analog level look like per board?"
+impact: medium
+impact_note: "fades and CD-DA/PCM balance"
+---
 # U-0212 — CD-DA fader, de-emphasis and analog path per board
 
 - System: `mcd`

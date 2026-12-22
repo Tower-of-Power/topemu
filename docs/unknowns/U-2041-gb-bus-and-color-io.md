@@ -1,3 +1,9 @@
+---
+system: gb
+component: "Board contention and color I/O"
+question: "Which OAM/VRAM DMA conflicts, prohibited-window aliases and compatibility I/O gates vary by SoC revision, cartridge and access phase?"
+impact: high
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2041 — Board contention and color I/O
 

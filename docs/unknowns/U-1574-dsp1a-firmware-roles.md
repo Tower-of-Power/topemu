@@ -1,3 +1,10 @@
+---
+system: snes
+component: "DSP-1A role digests"
+question: "Which verified canonical program and data digests identify DSP-1A, independently of DSP-1 and DSP-1B?"
+impact: medium
+impact_note: "A PRG image can appear with multiple DSP revisions and a raw chip image may use padding different from the canonical split."
+---
 # U-1574 — DSP-1A role digests
 
 ## Question

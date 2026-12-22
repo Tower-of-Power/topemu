@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-037)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: No video after Sega logo in ares ..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0076 — Undiagnosed divergence: Ecco the Dolphin CinePak demo (32X) [32X-037]
 
 - System: `32x`

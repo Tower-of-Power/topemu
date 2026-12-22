@@ -1,3 +1,10 @@
+---
+system: gba
+component: "GBA analog bias and output response"
+question: "How do AGB hardware revisions translate the PWM duty and bias to analog level, especially with master sound disabled?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2652 — GBA analog bias and output response
 
 **Question.** How do AGB hardware revisions translate the PWM duty and bias to analog level, especially with master sound disabled?

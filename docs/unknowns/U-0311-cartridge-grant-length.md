@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge arbitration"
+question: "How often can a proven grant cover multiple MD cycles?"
+impact: high
+impact_note: join rate
+---
 # U-0311 — How often can MD retain the cartridge arbiter across several cycles?
 
 **Question.** How many consecutive MD cycles can a proven absence of SH-2 cartridge requests cover before any other boundary intervenes?

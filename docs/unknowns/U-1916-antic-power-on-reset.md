@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC power-on and reset state"
+question: "Measure cold bias and warm retention for each board reset path."
+impact: low
+impact_note: "startup phase and diagnostic software."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1916 — ANTIC power-on and reset state
 
 ## Question

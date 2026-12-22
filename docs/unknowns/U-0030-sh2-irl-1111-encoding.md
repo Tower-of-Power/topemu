@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 interrupts (IRL)"
+question: "What does IRL3-IRL0 = 1111 mean: 'no request', or something else?"
+impact: low
+impact_note: "idle-state decode only"
+---
 # U-0030 — Meaning of IRL pin encoding 1111
 
 - System: `32x`

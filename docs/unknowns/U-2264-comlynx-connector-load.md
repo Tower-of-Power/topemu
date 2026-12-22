@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "ComLynx electrical loading"
+question: "How do TXOPEN, cable insertion and powered-off peers affect the line and NOEXP?"
+impact: medium
+impact_note: "power transitions, connection changes and multi-seat loading"
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2264 — ComLynx loading, TTL mode and connector detection
 

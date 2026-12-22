@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "What SHA-1 corresponds to the PAL firmware known by MD5, and which other BIOS variants suit stock AR?"
+impact: high
+impact_note: "A strict per-region firmware registry needs stable content identity."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1446 — PAL Supercharger BIOS digest
 

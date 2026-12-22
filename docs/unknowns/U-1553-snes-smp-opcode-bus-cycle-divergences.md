@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SPC700 bus cycles"
+question: "On silicon, are BRK/DAA/DAS cycle 2 idle or dummy PC reads, does [d]+Y read idle before or after pointer fetch, and do S-SMP timers tick during STOP vs SLEEP?"
+impact: medium
+impact_note: "SingleStepTests spc700 corpus and Mesen2 differential alignment."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1553 — SPC700 opcode bus-cycle divergences (BRK, DAA/DAS, [d]+Y, SLEEP/STOP)
 

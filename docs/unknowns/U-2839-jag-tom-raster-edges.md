@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Tom raster"
+question: "What are the exact edge rules for VDE, VI, HDB2 and odd fields?"
+impact: high
+impact_note: "correlate field/halfline counters, IRQs, RGB and sync on NTSC and PAL."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2839 — Tom raster edge cases
 

@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "KING to SoundBox transfer timing"
+question: "Which KRAM requests and byte strobes are serviced at the capture boundary under contention, and when does the IRQ become visible?"
+impact: medium
+impact_note: "The end IRQ can precede audible completion and can race KRAM access or a late stream refill."
+---
 # U-1748 — KING to SoundBox transfer timing
 
 - System: `pcfx`

@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "CDD commands"
+question: "What does the drive do on TC0 = 5, B, E or F? G/B keep state, A reports an error."
+impact: low
+impact_note: only if software sends them
+filed_from: "Mega CD disc-boot spec (`crates/top-core/src/mcd/mod.rs`) on 2026-12-10"
+---
 # U-0552 — Drive response to CDD commands 5, B, E and F
 
 - System: `mcd`

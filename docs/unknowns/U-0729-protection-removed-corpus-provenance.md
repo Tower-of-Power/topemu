@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Protection Removed corpus"
+question: "Which entries in the owner's Protection Removed set are modified, and how do they differ from originals?"
+impact: low
+impact_note: "test-corpus provenance"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0729 — protection removed corpus provenance
 

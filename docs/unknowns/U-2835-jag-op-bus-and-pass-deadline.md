@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "OP timing"
+question: "Where are bus grants, the pass deadline and GPU release sampled?"
+impact: high
+impact_note: "trace DRAM strobes, GPU IRQ3 and OBF against both display-start edges."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2835 — Jaguar OP bus stalls and pass deadline
 

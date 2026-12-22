@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Zapper"
+question: "How do the sensor and trigger timings vary by gun, CRT and console revision?"
+impact: high
+impact_note: "light-gun detection windows"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1170 — NES Zapper optical decay and trigger timing
 

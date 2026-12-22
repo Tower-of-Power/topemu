@@ -1,3 +1,11 @@
+---
+system: gb
+component: "VRAM DMA cancellation and competing bus phases"
+question: "Which cancellation count, destination rollover, invalid source latch, LCD-off grant, HALT wake and concurrent DMA/PPU byte phases are observable by revision and speed?"
+impact: high
+impact_note: "A wrong DMA grant shifts CPU execution"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2017 — VRAM DMA cancellation and competing bus phases
 

@@ -1,3 +1,9 @@
+---
+system: jaguar
+component: "DMA cadence and Object Processor preemption"
+question: "What are the first/last cycle costs, implicit reads and BUSHI grant effects per transfer mode?"
+impact: high
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2847 — DMA cadence and Object Processor preemption
 

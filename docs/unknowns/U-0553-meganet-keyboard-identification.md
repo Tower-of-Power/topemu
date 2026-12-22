@@ -1,3 +1,9 @@
+---
+system: md
+component: "MegaNet keyboard"
+question: "Which keyboard, if any, does the owner's MegaNet cartridge use?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0553 — Which keyboard, if any, does the owner's MegaNet cartridge use?
 

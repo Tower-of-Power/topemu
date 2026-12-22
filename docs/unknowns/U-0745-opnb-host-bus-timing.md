@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "OPNB host bus timing"
+question: "Which address/data strobes are ignored, deferred or overwritten inside Yamaha's wait windows, when does busy assert and expire relative to a strobe, and what resets the address and busy latches? Which Z80 low-byte aliases select the chip on each CD motherboard?"
+impact: medium
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0745 — OPNB write acceptance, busy and reset
 
 - **Question** — Which address/data strobes are ignored, deferred or overwritten inside Yamaha's wait windows, when does busy assert and expire relative to a strobe, and what resets the address and busy latches? Which Z80 low-byte aliases select the chip on each CD motherboard?

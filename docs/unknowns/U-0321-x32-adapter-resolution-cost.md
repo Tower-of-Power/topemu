@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Scheduling cost"
+question: "How often does M need a result from X, and what does resolution cost?"
+impact: high
+impact_note: thread qualification
+---
 # U-0321 — MD accesses requiring a reply from the 32X owner
 
 - System: `32x`

@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Darksoft decrypted chip files"
+question: "For a title whose cartridge chips are encrypted, are the chip files of a Darksoft pack byte for byte the normalized regions of this project, and how are chips of one role that the pack merges or splits named and ordered?"
+impact: low
+impact_note: "packs of encrypted titles only; they import as `.neo` meanwhile"
+filed_from: "Darksoft and MiSTer content-format evaluation ([catalogue.rs](../../crates/top-content/src/neogeo/catalogue.rs), issue #970) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2447 — Darksoft decrypted chip files
 

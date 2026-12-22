@@ -1,3 +1,10 @@
+---
+system: md
+component: "MegaSD MD+ audio timing, transitions and mixing"
+question: "What are the measured command/busy latency and audio onset boundaries? Is fade completion also command completion? What happen to cursor and gain on pause, fade/resume, same-track replay and replacement play? What are volume defaults, gain law, clipping/filtering, DAC rate and FM/PSG-relative levels? Are independent CDDA and direct-WAV streams possible? What are precise loop/end sample boundaries, CUE parsing/conflicting-directive rules, pregap handling and `$1B` overrides?"
+impact: high
+impact_note: determinism, music synchronization, fades and effects mix
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0532 — MegaSD MD+ audio timing, transitions and mixing
 

@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Cold and retained state"
+question: "Which values are defined at hardware reset release and which first appear after firmware initialization?"
+impact: high
+impact_note: "determines deterministic initial state, battery-save handling and meaningful reset traces"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1008 — Cold and retained state
 

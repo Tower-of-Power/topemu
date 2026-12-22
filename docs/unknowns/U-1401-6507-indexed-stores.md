@@ -1,3 +1,10 @@
+---
+system: a2600
+component: 6507 indexed stores
+question: "Do 6507 revisions match the NMOS netlist on page carry and held dummy reads?"
+impact: medium
+impact_note: "may redirect an I/O or bank write"
+---
 # U-1401 — 6507 indexed stores on page carry
 
 **Question** — Do physical 6507 revisions reproduce the NMOS netlist's

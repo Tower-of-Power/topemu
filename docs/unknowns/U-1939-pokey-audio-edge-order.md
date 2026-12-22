@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Audio edges"
+question: "How are audio writes ordered against a waveform or filter edge?"
+impact: medium
+impact_note: "half-clock filter pulses"
+---
 # U-1939 — POKEY audio writes near a digital filter edge
 
 **Question** — What is the silicon edge order when an AUDC/AUDCTL write, a

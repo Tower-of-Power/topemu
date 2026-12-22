@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X MCC write gating and flash block protection"
+question: "How do MCC $0C, MCC $0D and pack block locks interact on program, erase and reset, and which lock bits persist through power loss?"
+impact: high
+impact_note: "A protection mismatch can let a test write alter persistent data or wrongly reject a legitimate write."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3048 — BS-X MCC write gating and flash block protection
 

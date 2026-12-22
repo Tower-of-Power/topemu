@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX `SFR` `IL`/`IH` and `IRQ`"
+question: "When does silicon assert `SFR` `IL`/`IH` during immediate fetches, and does `STOP` latch `SFR.IRQ` even when `CFGR.IRQ` masks external `/IRQ`?"
+impact: low
+impact_note: "S-CPU polling of `$3031` during runs or after masked `STOP`."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3022 — Super FX SFR IL/IH flags and masked STOP IRQ latch
 

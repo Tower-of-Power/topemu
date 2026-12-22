@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "At what master-clock subphase does each bus effect meet BG map/plane reads, OBJ compare and fetch, pixel composition, HBlank and OAM reload?"
+impact: high
+impact_note: "same-dot write and debugger cut ordering."
+---
 # U-1521 — Fetch, overflow and blanking subphases
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

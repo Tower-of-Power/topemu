@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "Wondermega Piano Player"
+question: "Did the accessory listed in the old FAQ ship, and what was its interface?"
+impact: low
+impact_note: unverified accessory
+filed_from: "MD keyboard survey on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0598 — Wondermega “Piano Player” accessory identity
 

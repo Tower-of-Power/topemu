@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 DIVU"
+question: "What exact bit pattern do DVDNTH/DVDNTL/DVDNT hold after the 6-cycle overflow path (beyond Table 10.2's 'intermediate result'), and do the 39-cycle..."
+impact: medium
+impact_note: "OVFIE handlers can read the partials"
+---
 # U-0046 — DIVU 6-cycle intermediate bit pattern and latency vectors
 
 - System: `32x`

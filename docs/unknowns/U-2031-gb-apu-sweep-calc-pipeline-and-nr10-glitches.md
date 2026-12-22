@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CH1 frequency sweep"
+question: "What are the exact 1 MHz shift-add pipeline latencies, restart hold windows, and mid-calculation NR10 write corruptions across DMG, CGB-0..E and AGB?"
+impact: low
+impact_note: "cycle-exact sweep tests and mid-calculation NR10 rewrites"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2031 — CH1 sweep 1 MHz shift-add pipeline and mid-calculation NR10 write glitches
 

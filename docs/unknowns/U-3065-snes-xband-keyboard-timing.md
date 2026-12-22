@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND keyboard timing"
+question: "Which clock/latch edges, delays and partial transactions govern real keyboard reads?"
+impact: medium
+impact_note: key events can be dropped, repeated or shifted
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3065 — What clocks and consumes a SNES XBAND keyboard packet?
 

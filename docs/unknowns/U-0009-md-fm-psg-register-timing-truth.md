@@ -1,3 +1,10 @@
+---
+system: md
+component: "YM2612 / PSG registers"
+question: "What are the hardware timings and edge behaviours of YM2612/PSG register writes: SSG-EG quirks, timer and busy-flag timing, DAC distortion behaviou..."
+impact: medium
+impact_note: "MDFourier only proves linear response"
+---
 # U-0009 — Register-level FM/PSG timing truth beyond linear response
 
 - System: `md`

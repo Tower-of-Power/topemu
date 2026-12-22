@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 power-on state"
+question: "What do Z80 registers other than AF and SP contain at power-on?"
+impact: low
+impact_note: "the 68000 holds the Z80 in reset across startup"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0098 — Z80 power-on register values beyond AF and SP
 
 - System: `md`

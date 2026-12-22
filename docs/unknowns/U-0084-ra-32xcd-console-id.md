@@ -1,3 +1,10 @@
+---
+system: 32xcd
+component: achievements
+question: "Settled (2026-12-18, #1230): uses `RC_CONSOLE_SEGA_CD` (`9`), 512-byte track-1 sector-0 MD5 hash, and Sega CD memory map (no 32X SDRAM in console 9)."
+impact: low
+impact_note: needed for correct hashing/identification
+---
 # U-0084 — RetroAchievements: console id for 32X CD titles
 
 - System: `32xcd`

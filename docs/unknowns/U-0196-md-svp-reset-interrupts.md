@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP reset / interrupts"
+question: "What survives a reset, what triggers INT0/INT2, are raw EXT0 bits 12:10 interrupt enables, and what does `$A15008` do?"
+impact: low
+impact_note: "retail unused; medium for homebrew"
+---
 # U-0196 — SVP reset state, interrupts and `$A15008`
 
 - System: `md`

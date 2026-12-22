@@ -1,3 +1,11 @@
+---
+system: md
+component: "YM2612 / YM3438 PCM"
+question: "Inside a channel-6 cell, which slots can `$2A` and `$2B` still change?"
+impact: medium
+impact_note: "PCM drivers write many times per frame"
+filed_from: "YM2612 spec review on 2026-11-30"
+---
 # U-0151 — Where inside a CH6 cell a PCM write takes effect
 
 - System: `md`

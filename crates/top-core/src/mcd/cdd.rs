@@ -532,7 +532,8 @@ impl CdMedia {
         Ok(status)
     }
 
-    /// Attach contiguous normalized sectors, beginning at the first track start.
+    /// Attach contiguous normalized sectors, beginning at the first track start,
+    /// or at frame 0 when the disc carries a session layout.
     #[must_use]
     pub fn with_sectors(mut self, sectors: Box<[CdSector]>) -> Option<Self> {
         let start = self.first_frame()?;

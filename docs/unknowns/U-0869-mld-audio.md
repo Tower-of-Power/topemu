@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Disc audio transfer"
+question: "What are the true relative delay, gain, mute persistence, fade and overload behaviour of each stem?"
+impact: medium
+impact_note: mute and gain errors can mask one sound source
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0869 — Mega LD Disc audio transfer
 

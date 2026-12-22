@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "XM write protect, HSC region"
+question: "How far does XM write protect reach, and does the HSC work on PAL?"
+impact: low
+impact_note: "write cart and XM RAM with the bit set on hardware."
+filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+---
 # U-1851 — XM write protect and HSC on PAL consoles
 
 - System: `a7800`

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Board audio"
+question: "How do PSG and DAC sources reach each output and at what gains?"
+impact: medium
+impact_note: routing and balance
+---
 # U-1351 — Neo Geo Pocket speaker and headphone mix
 
 - System: `ngp`

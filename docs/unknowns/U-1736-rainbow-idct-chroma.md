@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6271 (RAINBOW)"
+question: "What precision and rounding does the chip's inverse DCT use, and are U and V repeated or interpolated when they are doubled to 16 by 16?"
+impact: low
+impact_note: "±1 sample differences and chroma edges"
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1736 — Rainbow IDCT precision and chroma upsampling
 

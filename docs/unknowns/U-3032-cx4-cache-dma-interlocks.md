@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Cx4 cache locks and DMA interlocks"
+question: "How do forced fills and DMA respond to page locks, invalid targets and register writes during activity?"
+impact: medium
+impact_note: "affects page reuse, halt and partial transfer behavior."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3032 — Cx4 cache locks and DMA interlocks
 

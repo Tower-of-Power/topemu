@@ -1,3 +1,10 @@
+---
+system: md
+component: "Compact and hybrid boards"
+question: "How do Nomad, CDX/Multi-Mega and the Teradrive mode switch differ from the stock tower map?"
+impact: medium
+impact_note: boot window and version before the game runs
+---
 # U-0142 — Nomad, CDX/Multi-Mega and Teradrive bus edges
 
 - System: `md`

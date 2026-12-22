@@ -1,3 +1,11 @@
+---
+system: md
+component: "YM2612 / YM3438 CSM"
+question: "Does a discrete part key CSM on the Timer A load edge, share the Part II pitch latch, and inject TL the way the die does?"
+impact: medium
+impact_note: "CSM speech and channel-3 pitch"
+filed_from: "YM2612 spec review on 2026-11-30"
+---
 # U-0152 — Load-edge CSM, the Part II pitch latch, and TL injection on a discrete part
 
 - System: `md`

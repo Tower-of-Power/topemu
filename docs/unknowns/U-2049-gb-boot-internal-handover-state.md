@@ -1,3 +1,10 @@
+---
+system: gb
+component: "Boot handover"
+question: "What are the internal PPU/APU phases and exact firmware-written memory spans?"
+impact: medium
+impact_note: affects differential acceptance
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2049 — Boot-time PPU/APU phase and written-memory footprint
 
