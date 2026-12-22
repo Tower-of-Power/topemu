@@ -7,13 +7,16 @@
 //!
 //! - linear (split and flat 512 KiB): the page table alone;
 //! - [`sf2`]: the four-bit bank latch of the Street Fighter II′ card;
-//! - [`populous`]: 32 KiB of volatile card RAM.
+//! - [`populous`]: 32 KiB of volatile card RAM;
+//! - [`arcade`]: the Arcade Card DRAM ports, installed by the CD expansion
+//!   beside its boot image.
 //!
 //! - Tennokoe Bank: 8 KiB of battery SRAM and an access gate.
 //!
 //! Debug peeks and CPU reads share [`SlotCard::peek`], which has no side
 //! effects on any of these cards.
 
+pub(super) mod arcade;
 mod populous;
 mod sf2;
 mod tennokoe;
