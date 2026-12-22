@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod a5200;
 pub mod a7800;
 pub mod arbitration;
 pub mod arm;
@@ -44,6 +45,7 @@ pub mod guest;
 mod line;
 pub mod observe;
 pub mod pce_observe;
+pub mod pcfx_events;
 mod record;
 pub mod sync;
 pub mod tdo_observe;
@@ -100,6 +102,7 @@ pub enum HackId {
     X32FastCartridgeRom = 27,
     NgMslugxSerialWorkRam = 28,
     LynxBllDirectLoad = 29,
+    JagIdleLoopSkip = 30,
 }
 
 /// Which of the three HACK-0026 protection-compatibility paths fired (ADR-0016).
@@ -1640,6 +1643,12 @@ pub trait Observer {
     fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
         Flow::Continue
     }
+    /// Enables the passive PC-FX field-event stream.
+    fn wants_pcfx_events(&self) -> bool {
+        false
+    }
+    /// Observed passes rewind this stream along with the rest of the observer.
+    fn pcfx_event(&mut self, _: pcfx_events::PcfxEvent) {}
     fn wants_pcfx_probe_context(&self) -> bool {
         false
     }
@@ -1667,6 +1676,34 @@ pub trait Observer {
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
+    /// Receive a physical Atari 5200 observation from the observed board loop.
+    fn a5200_event(&mut self, _event: a5200::Event) {}
+
+    /// Match an exclusive beam coordinate before its next colour clock.
+    fn a5200_timing(
+        &mut self,
+        _position: a5200::Position,
+        _clock: u16,
+        _at: Time,
+    ) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+
+    /// Evaluate a SALLY probe with synchronous, side-effect-free operands.
+    fn a5200_probe<P: Fn(u16) -> u8>(
+        &mut self,
+        event: &ProbeEvent,
+        _context: &a5200::Context<P>,
+        resumed: bool,
+        _waived: &[u64],
+    ) -> Flow<Self::Reason> {
+        if Self::ENABLED {
+            self.probe(event, resumed)
+        } else {
+            Flow::Continue
+        }
+    }
+
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason>;
 }
 

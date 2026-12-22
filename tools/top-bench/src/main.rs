@@ -14,6 +14,7 @@ use top_runtime::performance::{self, Stage};
 use top_session::DebugSession;
 
 mod a5200;
+mod a7800;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
 mod gb;
@@ -24,7 +25,7 @@ mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|lynx|a5200-blank|a5200-wide|a5200-midline|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|lynx|a5200-blank|a5200-wide|a5200-midline|a7800-dma|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -361,6 +362,8 @@ fn run() -> Result<(), String> {
         gb::run(&opts, cpu)
     } else if opts.workload == "lynx" {
         lynx::run(&opts, cpu)
+    } else if opts.workload == "a7800-dma" {
+        a7800::run(&opts, cpu)
     } else if ngp::is_workload(&opts.workload) {
         ngp::run(&opts, cpu)
     } else {

@@ -19,17 +19,15 @@ and every field is part of machine identity.
 
 | Part | Values | Rule |
 | --- | --- | --- |
-| Board | `Console` | The only constructible value in phases before G. |
-| BIOS revision | `V100`, `V101` | Selected by the SHA-1 in `PCFX_BIOS_SHA1`. Exactly 1 MiB. v1.00 is admitted for boot. v1.01 is identified separately and refused pending its own qualification. Other refusals have typed reasons (absent, wrong size, unknown, FXGA card ROM). |
+| Board | `Console`, `Fxga` | The card adds Aurora and the debugger parallel latch. |
+| BIOS revision | `V100`, `V101`, `Fxga` | Exactly 1 MiB with the SHA-1 for the selected board. Console v1.00 is admitted and v1.01 remains pending. The card requires its own debugger/IPL ROM. |
 | FX-BMP | `Absent`, `Fitted { bytes, aperture }` | Stock is `bytes = 0x20000` in the E8000000 window of the board spec. No other capacity is admitted until U-1717 is settled. Absent leaves the window unmapped: reads all ones, writes ignored. The gate register still stores bit 1. |
 | Ports | two | No multitap. The device on a port (pad, mouse, none) is live machine state, changed by a timed host event without a restart. |
 
-An **FXGA-only title** resolves to a different board identity, `Fxga`. In
-this phase `Fxga` cannot construct a machine: the launcher returns a typed
-`Unsupported(FxgaBoard)` result before building anything and keeps the active
-session. Titles are recognized by disc-set digest in the content catalogue,
-never by heuristic. A disc that is not listed is launched as a console disc.
-The FXGA card BIOS selected as a console BIOS gets the same refusal.
+The content catalogue selects `Fxga` for *Same Game FX* and *N-nyuu* disc 1,
+by SHA-256 of the concatenated two 2,048-byte boot sectors at the start of
+the data track. All other disc boots select `Console`. A direct HuEXE
+upload selects `Fxga` with an empty tray.
 
 | Owner | Contract |
 | --- | --- |
@@ -358,6 +356,8 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `FXIN` | `INPT` | Device per port, pad words, mouse accumulators, K-port control, END, latches, deadline. |
 | `FXBI` | `BKUP` | Internal write generation. Key 1 32 KiB cells. |
 | `FXBM` | `BMP0` | FX-BMP write generation. Key 1 card cells. Present only when fitted. |
+| `AURA` v1 | `AURA` | Card only. Aurora front end, pixel and sprite engines. Keys 1–4 hold textures, the two frame buffers and depth. |
+| `FXGA` v1 | `FXGA` | Card only. Debugger parallel latch. |
 
 A chip crate supplies `Pod` scalars and stamped blocks; the board owns
 traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE1 profile without it
@@ -367,7 +367,7 @@ the fixture `FXMX` v1 chunk carried the anchored silence sample ordinal. A devic
 added must not be inserted silently into an older identity's manifest.
 
 Lock rows are append-only: `schemas/pcfx.lock` (new) for PC-FX chunks,
-`schemas/shared.lock` for `V810`, `6270`, `RBOW` and `PCPS`. #680 adds the PC-FX
+`schemas/shared.lock` for `V810`, `6270`, `RBOW`, `PCPS` and `AURA`. #680 adds the PC-FX
 witness to `crates/top-core/tests/standalone_ids.rs`.
 
 **Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD
@@ -432,7 +432,8 @@ command.
 | Accelerated CD: any read or seek rate above the drive contract | Refused. Off by default. |
 | Unqualified timing: overclock, wait removal, instant Rainbow or DMA options, sprite-limit removal | Refused. Each is off by default. |
 | A profile not yet accepted by §12 (including every CORE1 fixture profile) | No claim is offered. |
-| Unknown BIOS, `Fxga` board | Refused at admission. |
+| Unknown BIOS | Refused at boot. |
+| `Fxga` board | No integrity claim until qualification. |
 | Informed presentation | Refused in v1, as ADR-0005 decides. |
 
 Debug spaces are separate for V810 memory and I/O, plus main RAM, ROM, both
@@ -466,6 +467,16 @@ FXGA behaviour:
    its own chunks, and console identity does not change.
 7. The scheduler takes one more deadline source.
 8. A program can be loaded at a session boundary.
+
+Phase G uses these seams in the card profile. Aurora shares the V810
+master-clock deadline with KING and feeds the lower encoder input even
+when that input resolves to transparency. The card file and positional
+state include the shared `AURA` chunk and a card parallel-latch chunk.
+HuEXE startup applies segments in table and file order at cold cut zero.
+The final file supplies the aligned entry, and the loader sets V810 r3 to
+`0xE00`. The loader policy, ordered images and entry are part of the card's
+state and replay identity. The console retains its existing layouts and epoch.
+Eligibility for integrity claims remains pending on both boards.
 
 ## 12. Rules CORE1 (#680) applies at the wiring
 
@@ -513,6 +524,7 @@ revision and epoch.
 
 - [V810](../../crates/top-v810/src/lib.rs),
   [board](../../crates/top-core/src/pcfx/board.rs),
+  [Aurora](../../crates/top-huc6273/src/lib.rs),
   [KING](../../crates/top-huc6272/src/lib.rs),
   [HuC6261](../../crates/top-core/src/pcfx/huc6261.rs),
   [Rainbow](../../crates/top-huc6271/src/lib.rs),

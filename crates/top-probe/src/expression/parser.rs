@@ -237,6 +237,11 @@ impl<'a> Parser<'a> {
                     _ => return Err(self.error(ParseError::Expected("v810 or io"))),
                 },
             }
+        } else if self.selector == Selector::A5200 {
+            if !name.eq_ignore_ascii_case("cpu") && !name.eq_ignore_ascii_case("a5200") {
+                return Err(self.error(ParseError::Expected("cpu or a5200")));
+            }
+            PeekSpace::A5200
         } else if self.selector == Selector::Pce {
             PeekSpace::Pce {
                 physical: match name {
@@ -308,6 +313,14 @@ impl<'a> Parser<'a> {
             ) = Field::parse(token)
             {
                 Op::Field(field)
+            } else {
+                return Err(error(ParseError::UnknownName));
+            }
+        } else if self.selector == Selector::A5200 {
+            if let Some(operand) = super::a5200::Operand::parse(token) {
+                Op::A5200Operand(operand)
+            } else if let Some(address) = super::a5200::register_address(token) {
+                Op::Constant(address)
             } else {
                 return Err(error(ParseError::UnknownName));
             }

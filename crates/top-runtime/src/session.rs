@@ -1111,6 +1111,80 @@ impl RuntimeRewind for top_session::A2600Session {
     }
 }
 
+impl RuntimeSession for top_session::A7800Session {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        self
+    }
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(self)
+    }
+    fn cut(&self) -> Time {
+        self.cut()
+    }
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::new(self.ticks_per_second()).expect("Atari 7800 clock")
+    }
+    fn frame_digests(&mut self) -> Option<top_session::FrameDigests> {
+        self.digests()
+    }
+    fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
+        Some(FixedVsyncField {
+            ticks: self.nominal_maria_field_ticks(),
+            tolerance: 1,
+        })
+    }
+    fn take_field_cadence(&mut self) -> Option<FieldCadence> {
+        let info = self.take_last_field()?;
+        Some(FieldCadence {
+            ticks: info.end.edge - info.start.edge,
+            aligned: info.aligned,
+        })
+    }
+    fn pause_handle(&mut self) -> Option<PauseHandle> {
+        Some(top_session::A7800Session::pause_handle(self))
+    }
+    fn port_one_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 0)
+    }
+    fn port_two_device(&self) -> Option<u32> {
+        top_host_api::PortSet::device(self, 1)
+    }
+    fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.battery_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_battery(id, ack);
+    }
+}
+
+impl RuntimeRewind for top_session::A7800Session {
+    fn integrity_mode(&self) -> bool {
+        false
+    }
+    fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
+        self.configure_rewind(bytes, fields)
+    }
+    fn disable_rewind(&mut self) {
+        self.disable_rewind();
+    }
+    fn rewind_available(&self) -> usize {
+        self.rewind_available()
+    }
+    fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.rewind_storage()
+    }
+    fn capture_rewind(&mut self) -> Result<Option<top_session::RewindCapture>, StateError> {
+        self.capture_rewind()
+    }
+    fn accept_rewind(&mut self, result: top_session::RewindResult) -> bool {
+        self.accept_rewind(result)
+    }
+    fn rewind(&mut self, fields: usize) -> Result<(), StateError> {
+        self.rewind(fields)
+    }
+}
+
 pub(crate) fn save_image(write: &top_session::SaveWrite, persisted: &[u8]) -> (u64, Vec<u8>) {
     let mut image = persisted.to_vec();
     for page in write.pages() {

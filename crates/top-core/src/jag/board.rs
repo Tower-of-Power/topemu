@@ -10,7 +10,7 @@ use top_bus::{CycleKind, CycleStatus, Received};
 use top_jerry::{ChipSelect, chip_select};
 use top_jrisc::{Cpu, Variant};
 use top_state::{MemBlock, MemClass, MemId, Pod};
-use top_time::{JagStandard, JagTimebase, Ratio};
+use top_time::{JagStandard, JagTimebase};
 
 use super::{
     blitter::Blitter,
@@ -68,9 +68,13 @@ pub(super) struct Board {
 }
 
 impl Board {
-    pub fn new(firmware: Firmware, cart: Option<Cartridge>, discs: Arc<[CdMedia]>) -> Self {
-        let grid =
-            JagTimebase::new(firmware.profile.region, Ratio::IDENTITY).expect("stock Jaguar grid");
+    pub fn new(
+        firmware: Firmware,
+        cart: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        grid: JagTimebase,
+        cd_speed: super::CdSpeed,
+    ) -> Self {
         Self {
             state: BoardState::default(),
             dram: MemBlock::new(
@@ -92,7 +96,9 @@ impl Board {
             console: firmware.console,
             wave: firmware.wave,
             cart: Cart::new(cart, grid),
-            cd: firmware.expansion.map(|rom| CdUnit::new(rom, discs, grid)),
+            cd: firmware
+                .expansion
+                .map(|rom| CdUnit::new(rom, discs, grid, cd_speed)),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
@@ -194,6 +200,16 @@ impl Board {
         } else {
             Target::Dram1
         }
+    }
+
+    /// Recognize the prefetched BRA.S -2 in the fitted immutable console
+    /// socket. Check the entire two-word program window on the current map.
+    pub fn console_self_branch(&self, pc: u32, memcon1: u16) -> bool {
+        let offset = (pc & 0x1f_ffff) as usize;
+        self.console.bytes.get(offset..offset + 2) == Some(&[0x60, 0xfe])
+            && [pc, pc + 2]
+                .iter()
+                .all(|&addr| self.decode(addr, CPU, CycleKind::Read, 6, memcon1) == Target::Console)
     }
 
     pub fn debug_byte(&self, addr: u32, gpu: bool, memcon1: u16) -> Option<u8> {
