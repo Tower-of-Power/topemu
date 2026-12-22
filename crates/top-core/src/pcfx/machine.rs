@@ -553,6 +553,7 @@ impl PcfxMachine {
         while let Some(event) = self
             .clock
             .host
+            .as_slice()
             .get(index)
             .copied()
             .flatten()
