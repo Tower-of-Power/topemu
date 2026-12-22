@@ -450,15 +450,13 @@ enum ExpansionLayout {
 }
 
 impl ExpansionLayout {
-    fn new(bram: bool, cd: bool, super_ram: bool, pac: bool) -> Self {
-        if pac {
-            return Self::LaserActive;
-        }
-        match (bram, cd, super_ram) {
-            (_, true, true) => Self::SuperCd,
-            (_, true, false) => Self::Cd,
-            (true, false, _) => Self::Backup,
-            _ => Self::Absent,
+    fn new(bram: bool, cd_super_ram: Option<bool>, pac: bool) -> Self {
+        match (pac, cd_super_ram, bram) {
+            (true, _, _) => Self::LaserActive,
+            (_, Some(true), _) => Self::SuperCd,
+            (_, Some(false), _) => Self::Cd,
+            (_, None, true) => Self::Backup,
+            (_, None, false) => Self::Absent,
         }
     }
 
@@ -496,8 +494,7 @@ impl Parameters {
         Layout {
             expansion: ExpansionLayout::new(
                 self.accessories.tennokoe2,
-                self.cd.is_some(),
-                self.has_super_ram(),
+                self.cd.map(|_| self.has_super_ram()),
                 self.ld_pictures.is_some(),
             ),
             memory_base: self.accessories.memory_base,
@@ -977,8 +974,7 @@ impl Stateful for Machine {
             Layout {
                 expansion: ExpansionLayout::new(
                     s.core.bram.is_some(),
-                    s.core.cd.is_some(),
-                    s.core.super_ram.present(),
+                    s.core.cd.as_ref().map(|_| s.core.super_ram.present()),
                     s.core.pac.is_some()
                 ),
                 memory_base: s.core.memory_base.is_some(),

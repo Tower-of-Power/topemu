@@ -205,7 +205,6 @@ impl PceStart {
                 .ld()
                 .map(|media| crate::diagnostic_log::MldMedia::from_set(Some(media))),
             is_disc_boot: true,
-            ..Media::default()
         })
     }
 

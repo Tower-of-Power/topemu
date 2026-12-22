@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! LaserActive NEC PAC firmware admission and LD-ROM² launch.
+//! `LaserActive` NEC PAC firmware admission and LD-ROM² launch.
 
 use std::{fs, io, path::Path, sync::Arc};
 
@@ -8,12 +8,11 @@ use top_content::{
     Family, Source,
     mmi::{MediaInfo, MmiSet},
 };
-use top_core::{
-    CdRegion,
-    pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, identify_nec_pac},
-};
 use top_i18n::t;
-use top_runtime::{PreparedPceCd, config::Config};
+use top_runtime::{
+    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, PreparedPceCd, config::Config, identify_nec_pac,
+};
+use top_session::CdRegion;
 use top_ui::{
     game_list::System,
     settings::{BiosRow, DataFolder},
