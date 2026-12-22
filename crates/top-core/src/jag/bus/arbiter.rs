@@ -656,6 +656,21 @@ impl Arbiter {
         }
     }
 
+    /// Completion edge of an acknowledged RISC request. Intermediate beats
+    /// retain the same token and cannot wake the core.
+    pub fn risc_response_at(&self, at: u64) -> Option<top_jrisc::Variant> {
+        let grant = self.state.active.as_ref().filter(|grant| {
+            grant.effect == at
+                && (grant.offset + grant.beat.len >= grant.req.width
+                    || grant.beat.target == Target::Fault)
+        })?;
+        match grant.req.owner {
+            GPU => Some(top_jrisc::Variant::Gpu),
+            DSP => Some(top_jrisc::Variant::Dsp),
+            _ => None,
+        }
+    }
+
     pub fn deadline_owner_at(&self, at: u64) -> DeadlineOwner {
         let Some(grant) = self.state.active.filter(|grant| grant.effect == at) else {
             return DeadlineOwner::None;

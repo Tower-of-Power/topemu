@@ -8,7 +8,7 @@ use top_state::MemBlock;
 
 use super::{
     board::{Board, sync_risc_word},
-    bus::deadline,
+    bus::{Arbiter, deadline},
 };
 
 const WINDOW_CLOCKS: u64 = 128;
@@ -24,6 +24,7 @@ pub(super) struct WindowLimit {
 struct Span {
     start: u64,
     end: u64,
+    advanced: u64,
     stop: LocalStop,
     reversible: bool,
     dirty: DirtySram,
@@ -67,7 +68,15 @@ impl Window {
             return;
         };
         debug_assert!(at >= span.start && at <= span.end);
-        if at == span.end {
+        if span.stop == LocalStop::WaitingGateway && at >= span.advanced {
+            let clocks = (at - span.advanced) / period;
+            cpu.advance_gateway_wait_clocks(clocks);
+            #[cfg(feature = "jag-play-stats")]
+            {
+                self.stats.gateway_sleep_ticks += clocks;
+            }
+            Self::mirror(cpu, ram, &span.dirty);
+        } else if at == span.end {
             Self::mirror(cpu, ram, &span.dirty);
             self.ordinary_at = (span.stop != LocalStop::Deadline).then_some(at);
         } else {
@@ -125,13 +134,19 @@ impl Window {
         #[cfg(feature = "jag-play-stats")]
         self.stats
             .record(&run, run.now - start, Some(undo.payload_bytes()));
-        let end = deadline(at, run.now - start, period);
+        let advanced = deadline(at, run.now - start, period);
+        let end = if run.stop == LocalStop::WaitingGateway {
+            deadline(at, target.saturating_sub(at).div_ceil(period), period)
+        } else {
+            advanced
+        };
         if at == end {
             self.ordinary_at = Some(at);
         } else {
             self.span = Some(Span {
                 start: at,
                 end,
+                advanced,
                 stop: run.stop,
                 reversible,
                 dirty: run.dirty,
@@ -208,6 +223,17 @@ impl RiscWindows {
     pub fn sync_both(&mut self, board: &mut Board, period: u64) {
         self.sync(board, Variant::Gpu, period);
         self.sync(board, Variant::Dsp, period);
+    }
+
+    pub fn before_bus(&mut self, board: &mut Board, bus: &Arbiter, at: u64) {
+        let host = bus.risc_effect_at(at);
+        let response = bus.risc_response_at(at);
+        if let Some(variant) = host {
+            self.sync(board, variant, bus.period);
+        }
+        if let Some(variant) = response.filter(|variant| Some(*variant) != host) {
+            self.sync(board, variant, bus.period);
+        }
     }
 
     pub fn before_settle(&mut self, board: &mut Board, gpu_irq: u8, jerry_irq: u8, period: u64) {

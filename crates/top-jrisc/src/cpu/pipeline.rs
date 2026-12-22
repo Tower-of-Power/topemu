@@ -75,6 +75,11 @@ impl Pipeline {
         if let Some(memory) = state.local {
             self.add_memory(memory, LOCAL);
         }
+        if let Some(memory) = state.gateway.and_then(|gateway| gateway.operand)
+            && memory.kind == Kind::Read
+        {
+            self.unit_registers |= Cpu::register_bit(memory.register);
+        }
         for &memory in state.external.iter().flatten() {
             self.add_memory(memory, EXTERNAL);
         }

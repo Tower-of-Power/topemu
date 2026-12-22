@@ -503,10 +503,8 @@ impl JagMachine {
             board.ports.sample(at, &mut signals);
         }
 
-        if let Some(windows) = &mut windows
-            && let Some(variant) = self.bus.risc_effect_at(at)
-        {
-            windows.sync(board, variant, self.bus.period);
+        if let Some(windows) = &mut windows {
+            windows.before_bus(board, &self.bus, at);
         }
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);

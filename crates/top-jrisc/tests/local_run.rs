@@ -249,13 +249,12 @@ fn stop_at(batch: &mut Cpu, edge: u64, reason: LocalStop) {
 }
 
 #[test]
-fn stops_at_gateway_post_and_during_its_continuation() {
+fn stops_at_gateway_post() {
     let v = Variant::Gpu;
     for op in [41, 47] {
         let mut cpu = program(v, &[ins(op, 1, 2), NOP, NOP, NOP], false);
         cpu.set_register(0, 1, 0x4000);
         stop_at(&mut cpu, 2, LocalStop::Gateway);
-        stop_at(&mut cpu, 3, LocalStop::Gateway);
     }
     let mut cpu = program(v, &[ins(60, 1, 2), NOP, NOP, NOP], false);
     cpu.set_register(0, 14, 0x4000);
@@ -384,4 +383,44 @@ fn reversible_window_restores_first_value_and_prefetch() {
 
     let mut scalar = scalar;
     compare_windows(&mut scalar, &mut batch, 0, 13, 75);
+}
+
+#[test]
+fn a_posted_gpu_operand_allows_independent_issue_then_parks() {
+    let v = Variant::Gpu;
+    let mut batch = program(
+        v,
+        &[
+            ins(41, 1, 2),
+            ins(35, 7, 7),
+            ins(35, 8, 8),
+            ins(0, 2, 3),
+            NOP,
+        ],
+        false,
+    );
+    batch.set_register(0, 1, 0x4000);
+    let mut scalar = Cpu::from_state(batch.state()).unwrap();
+    let mut plain_bus = TestBus::default();
+    let mut batch_bus = TestBus::default();
+    for _ in 0..3 {
+        assert_eq!(
+            scalar.tick(&mut plain_bus, false),
+            batch.tick(&mut batch_bus, false)
+        );
+    }
+    let run = batch.run_local(10);
+    assert_eq!(run.stop, LocalStop::WaitingGateway);
+    assert_eq!(batch.registers(0)[8], 8);
+    assert_eq!(batch.registers(0)[3], 0);
+    batch.advance_gateway_wait_clocks(10 - batch.now());
+    while scalar.now() < batch.now() {
+        scalar.tick(&mut plain_bus, false);
+    }
+    assert_same(0, &scalar, &batch);
+    assert_eq!(
+        scalar.tick(&mut plain_bus, false),
+        batch.tick(&mut batch_bus, false)
+    );
+    assert_same(0, &scalar, &batch);
 }

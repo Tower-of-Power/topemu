@@ -30,6 +30,8 @@ pub enum LocalStop {
     CpuInterrupt,
     /// A gateway request is pending or ready, or instruction fetch left SRAM.
     Gateway,
+    /// A posted request is holding the pipe with no remaining internal work.
+    WaitingGateway,
     /// A due transfer needs a device on the local bus.
     Device,
     /// A due write targets the core's control registers.
@@ -132,6 +134,7 @@ struct LocalScalars {
     divider: Option<Divide>,
     local: Option<Memory>,
     external: [Option<Memory>; 2],
+    gateway_discard: bool,
 }
 
 impl LocalScalars {
@@ -154,6 +157,7 @@ impl LocalScalars {
             divider: st.divider,
             local: st.local,
             external: st.external,
+            gateway_discard: st.gateway.is_some_and(|gateway| gateway.discard),
         }
     }
 
@@ -175,6 +179,9 @@ impl LocalScalars {
         st.divider = self.divider;
         st.local = self.local;
         st.external = self.external;
+        if let Some(gateway) = &mut st.gateway {
+            gateway.discard = self.gateway_discard;
+        }
         st.matrix = None;
     }
 }
@@ -241,6 +248,7 @@ impl Cpu {
     /// For other stops, resume the board's ordinary tick and delivery path.
     /// An external operand can enter the pipe here. Posting and servicing
     /// its request are handled by the ordinary tick at the boundary.
+    /// For an already posted request, the caller also fences its response.
     /// The dirty rows hold their final values in SRAM at the returned tick.
     pub fn run_local(&mut self, until: u64) -> LocalRun {
         self.run_local_inner::<false, false>(until, &mut LocalUndo::default())
@@ -284,6 +292,29 @@ impl Cpu {
         }
     }
 
+    /// Advance a parked gateway clock to its next board event. Calling
+    /// this requires a `LocalStop::WaitingGateway` proof and no intervening
+    /// host access, IRQ or gateway response.
+    pub fn advance_gateway_wait_clocks(&mut self, clocks: u64) {
+        debug_assert!(self.gateway_waiting());
+        self.st.now += clocks;
+    }
+
+    fn gateway_waiting(&self) -> bool {
+        self.variant() == Variant::Gpu
+            && self
+                .st
+                .gateway
+                .is_some_and(|gateway| gateway.response.is_none() && gateway.operand.is_some())
+    }
+
+    fn gateway_quiet(&self) -> bool {
+        self.gateway_waiting()
+            && self.pipeline.count == 0
+            && self.pipeline.units & (LOCAL | DIVIDER | LATE) == 0
+            && self.st.refill == 0
+    }
+
     fn run_local_inner<const FENCE: bool, const REVERSIBLE: bool>(
         &mut self,
         until: u64,
@@ -308,6 +339,9 @@ impl Cpu {
                             break LocalStop::Deadline;
                         }
                         if !changed {
+                            if self.gateway_quiet() {
+                                break LocalStop::WaitingGateway;
+                            }
                             self.skip_blocked_clocks(until);
                             if self.now() >= until {
                                 break LocalStop::Deadline;
@@ -353,13 +387,15 @@ impl Cpu {
         if self.st.matrix.is_some() {
             return Some(LocalStop::Matrix);
         }
-        if self.st.gateway.is_some()
-            || (self.pipeline.units & EXTERNAL != 0
-                && self.st.external[0].is_some_and(|memory| self.operand_ready(memory)))
-            || self
-                .fetch_address_unblocked()
-                .is_some_and(|address| !self.own_sram(address))
+        let requesting = self.st.gateway.is_none();
+        if (!requesting && !self.gateway_waiting())
             || ((FENCE || self.st.words_ready != 0) && !self.own_sram(self.pc()))
+            || (requesting
+                && ((self.pipeline.units & EXTERNAL != 0
+                    && self.st.external[0].is_some_and(|memory| self.operand_ready(memory)))
+                    || self
+                        .fetch_address_unblocked()
+                        .is_some_and(|address| !self.own_sram(address))))
         {
             return Some(LocalStop::Gateway);
         }
@@ -496,9 +532,10 @@ impl Cpu {
         if refilling {
             // The final decrement can fetch immediately, in the same tick.
             wake = wake.min(now + u64::from(self.st.refill - 1));
-        } else if self
-            .fetch_address_unblocked()
-            .is_some_and(|address| !self.own_sram(address))
+        } else if self.st.gateway.is_none()
+            && self
+                .fetch_address_unblocked()
+                .is_some_and(|address| !self.own_sram(address))
         {
             // The previous tick may have lowered the refill count or
             // consumed the word that made an external fetch eligible.
@@ -511,11 +548,10 @@ impl Cpu {
             wake = wake.min(divider.result.ready);
         }
         if self.pipeline.units & (LOCAL | EXTERNAL) != 0 {
+            let waiting = self.st.gateway.is_some();
+            let first = self.st.external[0].filter(|memory| !waiting || memory.late_read);
             let queued_late = self.st.external[1].filter(|memory| memory.late_read);
-            for memory in [self.st.local, self.st.external[0], queued_late]
-                .into_iter()
-                .flatten()
-            {
+            for memory in [self.st.local, first, queued_late].into_iter().flatten() {
                 let lead = if memory.late_read { 2 } else { 0 };
                 wake = wake.min(memory.ready.saturating_sub(lead));
             }

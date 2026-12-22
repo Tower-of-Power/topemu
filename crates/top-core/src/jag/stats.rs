@@ -16,7 +16,8 @@ pub struct RiscPlayStats {
     pub tick_histogram: [u64; 9],
     /// Uses the same buckets as `tick_histogram`.
     pub instruction_histogram: [u64; 9],
-    pub stops: [u64; 10],
+    pub stops: [u64; 11],
+    pub gateway_sleep_ticks: u64,
     pub rollbacks: u64,
     pub replayed_ticks: u64,
     pub checkpoint_copies: u64,
@@ -25,7 +26,7 @@ pub struct RiscPlayStats {
 }
 
 impl RiscPlayStats {
-    pub const STOP_REASONS: [&str; 10] = [
+    pub const STOP_REASONS: [&str; 11] = [
         "deadline",
         "stopped",
         "single_step",
@@ -36,6 +37,7 @@ impl RiscPlayStats {
         "control_write",
         "matrix",
         "pipeline",
+        "waiting_gateway",
     ];
 
     pub(super) fn record(
@@ -61,6 +63,7 @@ impl RiscPlayStats {
             LocalStop::ControlWrite => 7,
             LocalStop::Matrix => 8,
             LocalStop::Pipeline => 9,
+            LocalStop::WaitingGateway => 10,
         };
         self.stops[stop] += 1;
         if ticks != 0 {
@@ -83,6 +86,7 @@ impl RiscPlayStats {
         self.checkpoint_copies += pass.checkpoint_copies;
         self.checkpoint_bytes += pass.checkpoint_bytes;
         self.journal_bytes += pass.journal_bytes;
+        self.gateway_sleep_ticks += pass.gateway_sleep_ticks;
         for (sum, &value) in self.tick_histogram.iter_mut().zip(&pass.tick_histogram) {
             *sum += value;
         }
