@@ -1,0 +1,320 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Atari 7800 exclusive debugger cuts using the board's ordered event stream.
+
+use alloc::vec::Vec;
+use top_bus::{
+    a7800::A7800Device,
+    av::{FrameSink, PixelCode, Span},
+};
+use top_time::{A7800Timebase, Time};
+
+use crate::{Rewind, Slot, System, a2600::Retain};
+
+use super::{
+    A7800, BoardEvent, Machine, RunError,
+    slots::{Trace, TraceControl},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugPhase {
+    Before,
+    After,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DebugMatch<R> {
+    pub rule: u64,
+    pub phase: DebugPhase,
+    pub reason: R,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct DebugHit<R> {
+    pub event: BoardEvent,
+    pub rule: u64,
+    pub pending: bool,
+    pub reason: R,
+}
+
+/// Debugger-only journal and rule evaluation. The board sees one erased
+/// callback, regardless of the observer or the number of enabled pages.
+pub trait DebugObserver: Rewind {
+    type Reason: Copy;
+
+    /// Record the event. When matching is enabled, append every matching rule
+    /// at this occurrence to the supplied scratch vector.
+    fn event(
+        &mut self,
+        event: BoardEvent,
+        matching: bool,
+        matches: &mut Vec<DebugMatch<Self::Reason>>,
+    );
+}
+
+pub struct DebugWorkspace {
+    entry: Slot<Machine>,
+    equality: Slot<Machine>,
+}
+
+impl DebugWorkspace {
+    #[must_use]
+    pub fn new(system: &System<A7800>) -> Self {
+        Self {
+            entry: system.slot(),
+            equality: system.slot(),
+        }
+    }
+}
+
+/// Board result at the retained cut and all debugger hits at that cut. A
+/// boundary or device stop may coincide with debugger hits.
+pub struct DebugRun<R> {
+    pub board: Result<Time, RunError>,
+    pub hits: Vec<DebugHit<R>>,
+}
+
+struct Discovery<R> {
+    cut: u64,
+    matches: Vec<DebugMatch<R>>,
+    hits: Vec<DebugHit<R>>,
+}
+
+impl<R: Copy> Discovery<R> {
+    fn new(ceiling: u64) -> Self {
+        Self {
+            cut: ceiling,
+            matches: Vec::new(),
+            hits: Vec::new(),
+        }
+    }
+
+    fn event(
+        &mut self,
+        observer: &mut impl DebugObserver<Reason = R>,
+        event: BoardEvent,
+    ) -> TraceControl {
+        observer.event(event, true, &mut self.matches);
+        let ceiling = self.cut;
+        let at = event.edge();
+        for candidate in self.matches.drain(..) {
+            let committed = candidate.phase == DebugPhase::After
+                || matches!(
+                    event,
+                    BoardEvent::CpuIssue {
+                        after_completion: true,
+                        ..
+                    }
+                );
+            let cut = at + u64::from(committed);
+            if cut < self.cut {
+                self.cut = cut;
+                self.hits.clear();
+            }
+            if cut == self.cut {
+                self.hits.push(DebugHit {
+                    event,
+                    rule: candidate.rule,
+                    pending: !committed,
+                    reason: candidate.reason,
+                });
+            }
+        }
+        if self.cut < ceiling {
+            TraceControl::Ceiling(self.cut)
+        } else {
+            TraceControl::Continue
+        }
+    }
+}
+
+/// Discard output during the equality check while preserving video-dependent
+/// device stops.
+struct EqualitySink(bool);
+
+impl FrameSink for EqualitySink {
+    fn wants_pixels(&self) -> bool {
+        self.0
+    }
+
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+}
+
+impl System<A7800> {
+    /// Advance to an exclusive cut, keeping output and journal entries once.
+    /// The caller lends storage for discovery and the conditional equality
+    /// check. Trace-only sessions can use `a7800_run_observed` directly.
+    #[must_use]
+    pub fn a7800_run_debug<O: DebugObserver>(
+        &mut self,
+        target: Time,
+        output: &mut impl Retain,
+        observer: &mut O,
+        workspace: &mut DebugWorkspace,
+    ) -> DebugRun<O::Reason> {
+        match self.debug_run(target, output, observer, workspace) {
+            Ok(run) => run,
+            Err(error) => DebugRun {
+                board: Err(error),
+                hits: Vec::new(),
+            },
+        }
+    }
+
+    fn debug_run<O: DebugObserver>(
+        &mut self,
+        target: Time,
+        output: &mut impl Retain,
+        observer: &mut O,
+        workspace: &mut DebugWorkspace,
+    ) -> Result<DebugRun<O::Reason>, RunError> {
+        let ceiling = self.live_target(target)?;
+        let from = self.cut();
+        let mut discovery = Discovery::new(ceiling);
+        if from == target {
+            return Ok(DebugRun {
+                board: Ok(from),
+                hits: discovery.hits,
+            });
+        }
+
+        self.save(&mut workspace.entry).map_err(RunError::State)?;
+        let entry = observer.mark();
+        let prefix = output.mark();
+        let mut board = self.run_board(
+            Some(output),
+            Trace {
+                target: ceiling,
+                callback: Some(&mut |event| discovery.event(observer, event)),
+            },
+        );
+        let overran = self.cut().edge > discovery.cut;
+        if overran {
+            observer.rewind(&entry);
+            output.resume(prefix);
+            self.restore_debug(&mut workspace.entry)?;
+            let mut unused = Vec::new();
+            board = self.run_board(
+                Some(output),
+                Trace {
+                    target: discovery.cut,
+                    callback: Some(&mut |event| {
+                        observer.event(event, false, &mut unused);
+                        TraceControl::Continue
+                    }),
+                },
+            );
+        }
+
+        let cut = self.cut();
+        // An overrun already supplied all the events at the reported edge.
+        // On a clean pass only the pending edge can add ties.
+        if !overran
+            && cut.edge == discovery.cut
+            && A7800Timebase::is_live(Time::a7800(cut.edge.saturating_add(1)))
+            && self.machine.sys.has_debug_edge(cut.edge)
+        {
+            if let Err(error) = self.save(&mut workspace.equality) {
+                observer.rewind(&entry);
+                output.resume(prefix);
+                self.restore_debug(&mut workspace.entry)?;
+                return Err(RunError::State(error));
+            }
+            let mark = observer.mark();
+            let equality = self.run_board(
+                Some(&mut EqualitySink(output.wants_pixels())),
+                Trace {
+                    target: cut.edge + 1,
+                    callback: Some(&mut |event| discovery.event(observer, event)),
+                },
+            );
+            observer.rewind(&mark);
+            if let Err(error) = self.restore_debug(&mut workspace.equality) {
+                observer.rewind(&entry);
+                output.resume(prefix);
+                self.restore_debug(&mut workspace.entry)?;
+                return Err(error);
+            }
+            if matches!(equality, Err(RunError::Stopped { cut: at, .. }) if at == cut) {
+                board = equality;
+            }
+        }
+        discovery
+            .hits
+            .retain(|hit| hit.event.edge() + u64::from(!hit.pending) == cut.edge);
+        Ok(DebugRun {
+            board,
+            hits: discovery.hits,
+        })
+    }
+
+    fn restore_debug(&mut self, slot: &mut Slot<Machine>) -> Result<(), RunError> {
+        top_state::load(&mut self.machine, slot).map_err(|error| {
+            self.machine.begin_provisional();
+            RunError::State(error)
+        })
+    }
+}
+
+/// Passive sampled input levels, following the currently selected board mode.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InputPins {
+    pub port_a: u8,
+    pub switches: u8,
+    pub triggers: u8,
+}
+
+impl System<A7800> {
+    #[must_use]
+    pub fn a7800_input_pins(&self) -> InputPins {
+        let bus = &self.machine.sys.bus;
+        InputPins {
+            port_a: bus.swcha(),
+            switches: bus.ports.switches,
+            triggers: bus
+                .ports
+                .trigger_pins(bus.riot.registers, bus.control.tia_video()),
+        }
+    }
+
+    /// Device addresses are register offsets for MARIA and TIA, RIOT-local
+    /// offsets for RIOT, and logical bus addresses for Sally, cart and POKEY.
+    #[must_use]
+    pub fn a7800_device_byte(&self, device: A7800Device, address: u16) -> Option<u8> {
+        let machine = &self.machine.sys;
+        let bus = &machine.bus;
+        match device {
+            A7800Device::Sally => Some(self.a7800_peek(super::BusMaster::Sally, address)),
+            A7800Device::Maria => machine.maria.inspect_register(address),
+            A7800Device::Tia if (8..=13).contains(&address) => {
+                Some(bus.tia_read(address, self.cut().edge))
+            }
+            A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
+                Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
+            }
+            A7800Device::Pokey => bus.sound.inspect_register(address),
+            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
+            A7800Device::Expansion => bus.hsc.as_ref()?.read(address),
+            A7800Device::Tia | A7800Device::Riot => None,
+        }
+    }
+
+    #[must_use]
+    pub fn a7800_tia_sound(&self) -> super::TiaSoundView {
+        self.machine.sys.bus.tia.audio.view()
+    }
+
+    #[must_use]
+    pub fn a7800_jammed(&self) -> bool {
+        self.machine.sys.cpu.jammed()
+    }
+
+    #[must_use]
+    pub fn a7800_line_ram(&self) -> &[u8] {
+        self.machine.sys.line_ram.bytes()
+    }
+
+    #[must_use]
+    pub fn a7800_bios_rom(&self) -> &[u8] {
+        self.machine.sys.bus.bios.bytes()
+    }
+}

@@ -1159,6 +1159,12 @@ impl RuntimeSession for top_session::A7800Session {
     fn port_two_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 1)
     }
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        top_session::A7800Session::set_integrity_mode(self, enabled)
+    }
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.active_integrity_claim().is_some(), false)
+    }
     fn a7800_hsc_write(&mut self) -> Option<(u64, Vec<u8>)> {
         let (write, base) = self.hsc_write()?;
         Some(save_image(write, base))
@@ -1184,7 +1190,7 @@ impl RuntimeSession for top_session::A7800Session {
 
 impl RuntimeRewind for top_session::A7800Session {
     fn integrity_mode(&self) -> bool {
-        false
+        self.active_integrity_claim().is_some()
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)

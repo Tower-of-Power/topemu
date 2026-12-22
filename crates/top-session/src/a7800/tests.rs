@@ -217,6 +217,163 @@ fn file_restore_inside_a_raster_publishes_the_available_native_suffix() {
     assert!(partial.lines[0].origin + partial.spans[0].start >= at.edge);
 }
 
+fn run_debug_frame(session: &mut A7800Session) -> RunOutcome {
+    session.run_frame(
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    )
+}
+
+#[test]
+fn debugger_zero_cut_ties_resume_once_and_retain_one_frame() {
+    use super::debug::{cpu_bus, display_list};
+    use top_core::a7800::BoardEvent;
+    use top_host_api::{
+        A7800Page, AccessKind, AccessPhase, AccessSpace, Rule, RuleAction, RuleSelector, SourceId,
+    };
+
+    let mut play = fixture(|_| {});
+    let mut observed = fixture(|_| {});
+    let start = observed.state_hash().unwrap();
+    let probe = observed.open_debugger().unwrap();
+    probe.set_a7800_capture(A7800Page::CpuBus, true).unwrap();
+    probe
+        .set_a7800_capture(A7800Page::DisplayList, true)
+        .unwrap();
+
+    let watch = Rule {
+        source: SourceId(0),
+        selector: RuleSelector::Access {
+            space: AccessSpace::Architectural(AddressSpace(0)),
+            addresses: 0..=u64::from(u16::MAX),
+            kind: AccessKind::Read,
+            lanes: 1,
+            phase: AccessPhase::Pre,
+            value: None,
+            status: None,
+            action: RuleAction::Stop,
+        },
+    };
+    let one = probe.set_rule(watch.clone()).unwrap();
+    let two = probe.set_rule(watch).unwrap();
+    let RunOutcome::Stopped(first) = run_debug_frame(&mut observed) else {
+        panic!("no first stop")
+    };
+    assert_eq!(first.cut, Time::a7800(0));
+    assert!(!first.field_finalized);
+    assert_eq!(
+        first
+            .stops
+            .iter()
+            .map(|hit| hit.rule_id)
+            .collect::<Vec<_>>(),
+        [one, two]
+    );
+    assert!(first.stops.iter().all(|hit| hit.pending));
+    assert_eq!(observed.state_hash().unwrap(), start);
+    assert!(
+        cpu_bus::capture(Probe::a7800(&observed).unwrap())
+            .unwrap()
+            .events()
+            .is_empty()
+    );
+
+    let RunOutcome::Stopped(second) = run_debug_frame(&mut observed) else {
+        panic!("no next stop")
+    };
+    assert!(second.cut.edge > first.cut.edge);
+    let captured = cpu_bus::capture(Probe::a7800(&observed).unwrap()).unwrap();
+    assert_eq!(
+        captured
+            .events()
+            .iter()
+            .filter(|e| matches!(e.0, BoardEvent::CpuIssue { at: 0, .. }))
+            .count(),
+        1
+    );
+    observed.clear_rule(one).unwrap();
+    observed.clear_rule(two).unwrap();
+
+    assert_eq!(run(&mut observed), run(&mut play));
+    assert_eq!(observed.state_hash(), play.state_hash());
+    assert_eq!(
+        observed.native_pcm().unwrap().frames,
+        play.native_pcm().unwrap().frames
+    );
+    let lists = display_list::capture(Probe::a7800(&observed).unwrap()).unwrap();
+    assert!(
+        lists
+            .events()
+            .iter()
+            .any(|e| matches!(e.0, BoardEvent::DmaRead { zone: Some(_), .. }))
+    );
+    assert_eq!(lists.dropped(), 0);
+}
+
+#[test]
+fn debugger_checks_an_exclusive_field_end_and_finalizes_it_once() {
+    use top_host_api::StepUnit;
+
+    let mut play = fixture(|_| {});
+    let mut debug = fixture(|_| {});
+    let target = debug.nominal_maria_field_ticks();
+    debug
+        .capture
+        .run(&mut debug.system, Time::a7800(target - 1), true)
+        .unwrap();
+    let id = debug.open_debugger().unwrap().step(StepUnit::Line).unwrap();
+
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut debug) else {
+        panic!("no line stop")
+    };
+    assert_eq!(stop.cut, Time::a7800(target));
+    assert!(stop.field_finalized);
+    assert!(!stop.step_pending);
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert!(stop.stops[0].pending);
+    assert_eq!(debug.digests(), Some(run(&mut play)));
+    assert_eq!(debug.state_hash(), play.state_hash());
+    assert_eq!(run(&mut debug), run(&mut play));
+}
+
+#[test]
+fn opening_the_atari_7800_debugger_ends_the_claim() {
+    use top_host_api::{A7800Page, DebugError, WorkspaceCommand};
+
+    let mut session = fixture(|_| {});
+    assert_eq!(session.set_integrity_mode(true), Err(DebugError::Refused));
+    // The synthetic fixture has no catalogue entry. Inject only the host's
+    // eligibility result to exercise claim admission and the workspace command.
+    session.catalogued_stock = true;
+    session.set_integrity_mode(true).unwrap();
+    assert_eq!(
+        session.active_integrity_claim(),
+        Some(crate::IntegrityClaim::Hardcore)
+    );
+
+    let probe = CoreSession::probe(&mut session).unwrap();
+    assert!(probe.a7800().is_none());
+    assert_eq!(
+        probe.set_a7800_capture(A7800Page::Guest, true),
+        Err(DebugError::Refused)
+    );
+    WorkspaceCommand::A7800OpenDebugger.apply(probe).unwrap();
+
+    assert_eq!(session.active_integrity_claim(), None);
+    assert!(session.a7800().is_some());
+    session.set_a7800_capture(A7800Page::Guest, true).unwrap();
+    assert!(session.set_integrity_mode(true).is_err());
+}
+
 #[test]
 fn hsc_confirms_only_retained_frames_and_detaches_after_divergent_restore() {
     let mut session = fixture(|config| {

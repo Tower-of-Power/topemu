@@ -115,6 +115,7 @@ impl A7800Session {
             .map_err(positional_error)?;
         self.clear_rewind();
         self.detach_divergent_battery();
+        self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
         self.after_restore();
         self.capture.clone_from(&checkpoint.capture);
@@ -210,13 +211,14 @@ impl A7800Session {
         }
         self.clear_rewind();
         self.detach_divergent_battery();
+        self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
         self.after_restore();
         Ok(())
     }
 
     fn allow_load(&self) -> Result<(), StateError> {
-        if self.movie.is_some() {
+        if self.movie.is_some() || self.integrity_gate.forced {
             Err(StateError::Refused)
         } else {
             Ok(())
@@ -241,10 +243,17 @@ impl A7800Session {
         self.predicted = None;
         self.capture.clear();
         self.capture.incomplete = !self.at_boundary();
+        let cut = self.cut();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.clear_history(cut);
+        }
     }
 
     pub fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
-        if fields == 0 || bytes < self.system.a7800_positional_len() + 256 {
+        if self.integrity_gate.forced
+            || fields == 0
+            || bytes < self.system.a7800_positional_len() + 256
+        {
             return false;
         }
         let fields = fields.min(usize::MAX - 1);
@@ -325,6 +334,7 @@ impl A7800Session {
                 .map_err(positional_error)
         })?;
         self.detach_divergent_battery();
+        self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
         self.after_restore();
         self.picture = picture.as_deref().cloned().unwrap_or_default();

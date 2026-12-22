@@ -129,6 +129,11 @@ impl A7800Session {
         let input = board_input(&event)?;
         let accepted_at = self.cut();
         self.system.a7800_submit_input(at, input)?;
+        if at == accepted_at
+            && let Some(debugger) = &mut self.debugger
+        {
+            debugger.invalidate_resume();
+        }
         if let Some(movie) = &mut self.movie {
             movie.record(accepted_at, at, event);
         }
