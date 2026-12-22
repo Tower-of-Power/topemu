@@ -493,6 +493,12 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
 }
 
 impl GbaConfig {
+    /// Canonical digest of the currently supported Game Pak wiring.
+    #[must_use]
+    pub fn wiring_digest(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 32] {
+        Sha256::digest(wiring_record(save, cart)).into()
+    }
+
     pub(super) fn validate(&self) -> Result<[u8; 16], GbaConfigError> {
         let id = self.identity;
         if (

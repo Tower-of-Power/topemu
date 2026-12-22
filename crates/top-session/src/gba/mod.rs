@@ -126,6 +126,7 @@ pub struct GbaSession {
     recording: Option<GbaMovie>,
     replay: Option<movie::Playback>,
     saves_detached: bool,
+    retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
     info: top_host_api::CoreInfo,
@@ -173,12 +174,18 @@ impl GbaSession {
                 )
             },
         );
+        let cartridge = GbaCartConfig {
+            mirroring: wiring.mirroring,
+            gpio: wiring.gpio,
+            save: cold.save,
+            rtc: cold.rtc,
+        };
         Self::from_config(GbaConfig {
             identity: GbaIdentity {
                 console,
                 boot: firmware.boot,
                 content,
-                wiring_sha256: [0; 32],
+                wiring_sha256: GbaConfig::wiring_digest(wiring.save, &cartridge),
                 save_hardware: wiring.save,
                 extensions_sha256: [0; 32],
                 clock_rev: 1,
@@ -191,12 +198,7 @@ impl GbaSession {
             instance,
             bios: firmware.bytes,
             rom,
-            cartridge: GbaCartConfig {
-                mirroring: wiring.mirroring,
-                gpio: wiring.gpio,
-                save: cold.save,
-                rtc: cold.rtc,
-            },
+            cartridge,
         })
     }
 
@@ -231,6 +233,7 @@ impl GbaSession {
             recording: None,
             replay: None,
             saves_detached: false,
+            retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
             info: top_host_api::CoreInfo {
@@ -275,8 +278,11 @@ impl GbaSession {
 
     #[must_use]
     pub fn confirmed_save(&self) -> Option<(&[u8], Option<cart::RtcSeed>)> {
-        (!self.saves_detached && self.capture.field.is_none() && self.replay.is_none())
-            .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
+        (!self.saves_detached
+            && self.cut() == self.retained_cut
+            && self.capture.field.is_none()
+            && self.replay.is_none())
+        .then(|| (self.system.gba_backup_bytes(), self.system.gba_rtc()))
     }
 
     /// Queue a checked input with the caller's exact timestamp and sequence.
@@ -371,9 +377,8 @@ impl GbaSession {
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
-        let target = self.system.gba_field_target(field);
         let mut sink = self.capture.sink();
-        if let Some(limit) = limit.filter(|limit| *limit < target) {
+        if let Some(limit) = limit {
             self.system.run_gba_field_prefix(field, limit, &mut sink)?;
         } else {
             self.system.run_gba_field(field, &mut sink)?;

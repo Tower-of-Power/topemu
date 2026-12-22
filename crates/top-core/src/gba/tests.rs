@@ -646,7 +646,9 @@ fn unusable_cartridge_boards_are_rejected_before_mounting() {
 #[test]
 fn raw_rom_overlay_refreshes_an_uncommitted_prefetch_and_dma_reads() {
     use top_cheats::{Kind, gba::decode_raw};
-    let rom = [0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0];
+    let rom = [
+        0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0, 0x0000, 0xe1a0,
+    ];
     let mut system = rom_cpu(&rom, false, true);
     // The second fetch is held awaiting the second half of prefetch.
     let mutation = cut(14);
@@ -655,13 +657,23 @@ fn raw_rom_overlay_refreshes_an_uncommitted_prefetch_and_dma_reads() {
     system.queue_gba_cheats(mutation, &[replacement]).unwrap();
     let end = GbaCut::new(mutation.edge() + 1);
     let trace = traced(&mut system, end);
-    assert!(trace.events.iter().any(|event| matches!(event,
-        GbaEvent::Arm { event: ProbeEvent::After {
-            addr: 0x0800_0004, data: 0xe3a0_0007, kind: CycleKind::Fetch, ..
-        }, .. }
+    assert!(trace.events.iter().any(|event| matches!(
+        event,
+        GbaEvent::Arm {
+            event: ProbeEvent::After {
+                addr: 0x0800_0004,
+                data: 0xe3a0_0007,
+                kind: CycleKind::Fetch,
+                ..
+            },
+            ..
+        }
     )));
     for address in [0x0800_0004, 0x0a00_0004, 0x0c00_0004] {
-        assert_eq!(system.debug_peek(end, address, Size::Long).unwrap(), 0xe3a0_0007);
+        assert_eq!(
+            system.debug_peek(end, address, Size::Long).unwrap(),
+            0xe3a0_0007
+        );
     }
 
     let mut dma = rom_cpu(&rom, false, false);
@@ -669,6 +681,10 @@ fn raw_rom_overlay_refreshes_an_uncommitted_prefetch_and_dma_reads() {
     dma.run_to(cut(4), &mut ()).unwrap();
     dma.machine.sys.seed_dma_fixture(3, 0x0c00_0004, 1);
     let trace = traced(&mut dma, cut(100));
-    assert!(trace.physical(GbaWriter::Dma(3)).iter().any(|&(address, _, value)|
-        address == 0x0c00_0004 && value == 7));
+    assert!(
+        trace
+            .physical(GbaWriter::Dma(3))
+            .iter()
+            .any(|&(address, _, value)| address == 0x0c00_0004 && value == 7)
+    );
 }

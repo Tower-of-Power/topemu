@@ -57,6 +57,7 @@ pub struct GbaConfirmedField {
     pub index: u64,
     pub cut: GbaCut,
     pub evidence: GbaFieldEvidence,
+    pub state_hash: top_state::StateHash,
     pub backup: Box<[u8]>,
     pub rtc: Option<RtcSeed>,
     picture: Picture,
@@ -105,6 +106,7 @@ pub struct GbaNetplay {
     pending: VecDeque<Pending>,
     outputs: VecDeque<GbaConfirmedField>,
     confirmed_state: Vec<u8>,
+    confirmed_inputs: VecDeque<(u64, Box<[GbaInput]>)>,
     confirmed_cut: GbaCut,
     resync_needed: bool,
 }
@@ -141,6 +143,7 @@ impl GbaNetplay {
             pending: VecDeque::new(),
             outputs: VecDeque::new(),
             confirmed_state,
+            confirmed_inputs: VecDeque::new(),
             confirmed_cut,
             resync_needed: false,
         })
@@ -173,6 +176,7 @@ impl GbaNetplay {
         if self.resync_needed {
             return Err(GbaNetplayError::Refused);
         }
+        self.publish()?;
         if self.pending.len() >= self.policy.rollback_fields
             || self.outputs.len() >= self.policy.rollback_fields
         {
@@ -197,8 +201,15 @@ impl GbaNetplay {
         field: u64,
         input: &[GbaInput],
     ) -> Result<GbaNetplayOutcome, GbaNetplayError> {
-        if self.resync_needed || field < self.confirmed {
+        if self.resync_needed {
             return Ok(GbaNetplayOutcome::ResyncRequired);
+        }
+        if field < self.confirmed {
+            if self.confirmed_inputs.iter().any(|(index, actual)| *index == field && &**actual != input) {
+                self.resync_needed = true;
+                return Ok(GbaNetplayOutcome::ResyncRequired);
+            }
+            return Ok(GbaNetplayOutcome::Matched);
         }
         if field == self.next {
             self.advance(input, true)?;
@@ -263,11 +274,10 @@ impl GbaNetplay {
             self.session
                 .run_unobserved(None)
                 .map_err(GbaNetplayError::Run)?;
-            self.session
-                .adopt_field()
-                .ok_or(GbaNetplayError::InvalidFrame)
+            let evidence = self.session.adopt_field().ok_or(GbaNetplayError::InvalidFrame)?;
+            Ok((evidence, self.session.state_hash()?))
         })();
-        let evidence = match run {
+        let (evidence, state_hash) = match run {
             Ok(evidence) => evidence,
             Err(error) => {
                 self.session.restore_private(&mut start)?;
@@ -278,6 +288,7 @@ impl GbaNetplay {
             index,
             cut: self.session.cut(),
             evidence,
+            state_hash,
             backup: self.session.system.gba_backup_bytes().into(),
             rtc: self.session.system.gba_rtc(),
             picture: self.session.picture.clone(),
@@ -318,6 +329,10 @@ impl GbaNetplay {
         for pending in self.pending.drain(..count) {
             self.confirmed = pending.output.index + 1;
             self.confirmed_cut = pending.output.cut;
+            self.confirmed_inputs.push_back((pending.output.index, pending.input));
+            if self.confirmed_inputs.len() > self.policy.rollback_fields {
+                self.confirmed_inputs.pop_front();
+            }
             self.outputs.push_back(pending.output);
         }
         self.confirmed_state = state;
@@ -365,6 +380,7 @@ impl GbaNetplay {
         self.confirmed_cut = snapshot.cut;
         self.confirmed_state = snapshot.state;
         self.pending.clear();
+        self.confirmed_inputs.clear();
         self.outputs.clear();
         self.resync_needed = false;
         Ok(())

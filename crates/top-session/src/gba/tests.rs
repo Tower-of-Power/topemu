@@ -3,10 +3,14 @@
 use alloc::vec;
 use core::{num::NonZeroU8, num::NonZeroU64};
 use top_core::gba::{
-    CartInput, GbaConsole, GbaCut, GbaEntry, GbaFirmwareSource, GbaInput, KeyMask, SensorSample, Size,
-    cart::{Overrides, RtcSeed, SaveHardware}, resolve_gba_firmware,
+    CartInput, GbaConsole, GbaCut, GbaEntry, GbaFirmwareSource, GbaInput, KeyMask, SensorSample,
+    Size,
+    cart::{Overrides, RtcSeed, SaveHardware},
+    resolve_gba_firmware,
 };
-use top_host_api::{CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, StateContext, VideoOut};
+use top_host_api::{
+    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, StateContext, VideoOut,
+};
 
 use super::*;
 
@@ -15,15 +19,35 @@ const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
 
 fn launch(instance: u64) -> GbaSession {
-    let (boot, bytes) = resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
     // ARM B . executes forever without guests, hardware media, or a stock BIOS.
     let rom = 0xeaff_fffeu32.to_le_bytes().to_vec().into_boxed_slice();
-    let pak = GbaGamePak::resolve(rom, Overrides { save: Some(SaveHardware::Sram32K), rtc: Some(true), ..Overrides::default() }, None).unwrap();
-    GbaSession::launch(GbaConsole::Agb001, NonZeroU64::new(instance).unwrap(), GbaFirmware { boot, bytes },
-        Some(pak), GbaCartInputs {
+    let pak = GbaGamePak::resolve(
+        rom,
+        Overrides {
+            save: Some(SaveHardware::Sram32K),
+            rtc: Some(true),
+            ..Overrides::default()
+        },
+        None,
+    )
+    .unwrap();
+    GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::new(instance).unwrap(),
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
             save: Some(vec![0xa7; 32768].into_boxed_slice()),
-            rtc: RtcSeed { second: 37, subsecond: 12, ..RtcSeed::default() },
-        }).unwrap()
+            rtc: RtcSeed {
+                second: 37,
+                subsecond: 12,
+                ..RtcSeed::default()
+            },
+        },
+    )
+    .unwrap()
 }
 
 struct Sink;
@@ -37,15 +61,30 @@ impl top_host_api::EffectSink for Sink {
 }
 
 fn run(session: &mut GbaSession, video: bool) -> (RunOutcome, Option<top_host_api::FieldInfo>) {
-    let mut out = FrameOutputs { video: VideoOut::None, audio: &mut Sink, effects: &mut Sink };
-    let result = session.run_frame(RunControl {
-        video, audio: false, audio_never_needed: false, phase: ExecutionPhase::Retained,
-    }, &mut out);
-    let info = match out.video { VideoOut::Software(frame) => frame.field.copied(), _ => None };
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut Sink,
+        effects: &mut Sink,
+    };
+    let result = session.run_frame(
+        RunControl {
+            video,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut out,
+    );
+    let info = match out.video {
+        VideoOut::Software(frame) => frame.field.copied(),
+        _ => None,
+    };
     (result, info)
 }
 
-fn keys(bits: u16) -> GbaInput { GbaInput::Keys(KeyMask::new(bits).unwrap()) }
+fn keys(bits: u16) -> GbaInput {
+    GbaInput::Keys(KeyMask::new(bits).unwrap())
+}
 
 #[test]
 fn startup_slot_file_positional_and_rewind() {
@@ -58,7 +97,10 @@ fn startup_slot_file_positional_and_rewind() {
     assert_eq!(result, RunOutcome::FrameDone);
     assert_eq!(session.cut().edge(), STARTUP);
     assert!(field.unwrap().complete);
-    assert_eq!(session.debug_peek(session.cut(), KEYS, Size::Word).unwrap(), 0x03fe);
+    assert_eq!(
+        session.debug_peek(session.cut(), KEYS, Size::Word).unwrap(),
+        0x03fe
+    );
     let mut slot = session.checkpoint().unwrap();
     let positional = session.save_bytes(StateContext::SameBinary).unwrap();
     let file = session.save_bytes(StateContext::File).unwrap();
@@ -67,12 +109,22 @@ fn startup_slot_file_positional_and_rewind() {
     assert_eq!(session.cut().edge(), STARTUP + FIELD);
     session.rewind(1).unwrap();
     assert_eq!(session.cut().edge(), STARTUP);
-    assert_eq!(session.save_bytes(StateContext::SameBinary).unwrap(), positional);
+    assert_eq!(
+        session.save_bytes(StateContext::SameBinary).unwrap(),
+        positional
+    );
     session.restore_checkpoint(&mut slot).unwrap();
     let mut receiver = launch(2);
     receiver.load_bytes(StateContext::File, &file).unwrap();
-    assert_eq!(receiver.debug_peek(receiver.cut(), KEYS, Size::Word).unwrap(), 0x03fe);
-    receiver.load_bytes(StateContext::SameBinary, &positional).unwrap();
+    assert_eq!(
+        receiver
+            .debug_peek(receiver.cut(), KEYS, Size::Word)
+            .unwrap(),
+        0x03fe
+    );
+    receiver
+        .load_bytes(StateContext::SameBinary, &positional)
+        .unwrap();
     assert_eq!(receiver.cut().edge(), STARTUP);
     drop(zero);
 }
@@ -91,7 +143,12 @@ fn run_ahead_only_publishes_future_picture() {
 fn cold_movie_records_save_clock_sensor_and_live_mutation() {
     let mut session = launch(1);
     session.start_recording().unwrap();
-    session.push_input(GbaCut::new(0), GbaInput::Cartridge(CartInput::Sensors(SensorSample::default()))).unwrap();
+    session
+        .push_input(
+            GbaCut::new(0),
+            GbaInput::Cartridge(CartInput::Sensors(SensorSample::default())),
+        )
+        .unwrap();
     session.push_input(GbaCut::new(1), keys(0x20)).unwrap();
     let cheat = top_cheats::gba::decode_raw(top_cheats::Kind::Ram, "02000000:12345678").unwrap();
     session.set_live_cheats(session.cut(), &[cheat]).unwrap();
@@ -104,8 +161,18 @@ fn cold_movie_records_save_clock_sensor_and_live_mutation() {
     receiver.start_playback(movie).unwrap();
     assert_eq!(run(&mut receiver, false).0, RunOutcome::FrameDone);
     assert!(receiver.playback_finished());
-    assert_eq!(receiver.debug_peek(receiver.cut(), KEYS, Size::Word).unwrap(), 0x03df);
-    assert_eq!(receiver.debug_peek(receiver.cut(), 0x0200_0000, Size::Long).unwrap(), 0x1234_5678);
+    assert_eq!(
+        receiver
+            .debug_peek(receiver.cut(), KEYS, Size::Word)
+            .unwrap(),
+        0x03df
+    );
+    assert_eq!(
+        receiver
+            .debug_peek(receiver.cut(), 0x0200_0000, Size::Long)
+            .unwrap(),
+        0x1234_5678
+    );
 }
 
 #[test]
@@ -115,9 +182,15 @@ fn rollback_only_releases_contiguous_actual_fields_and_resyncs() {
     let mut driver = GbaNetplay::new(session, &peer, GbaNetplayPolicy::default()).unwrap();
     driver.advance(&[keys(1)], false).unwrap();
     driver.advance(&[keys(2)], false).unwrap();
-    assert_eq!(driver.receive(1, &[keys(2)]).unwrap(), GbaNetplayOutcome::Matched);
+    assert_eq!(
+        driver.receive(1, &[keys(2)]).unwrap(),
+        GbaNetplayOutcome::Matched
+    );
     assert!(driver.take_confirmed().is_none());
-    assert_eq!(driver.receive(0, &[keys(4)]).unwrap(), GbaNetplayOutcome::RolledBack { fields: 2 });
+    assert_eq!(
+        driver.receive(0, &[keys(4)]).unwrap(),
+        GbaNetplayOutcome::RolledBack { fields: 2 }
+    );
     assert_eq!(driver.take_confirmed().unwrap().cut.edge(), STARTUP);
     assert_eq!(driver.take_confirmed().unwrap().cut.edge(), STARTUP + FIELD);
     let mut receiver = GbaNetplay::new(launch(2), &peer, GbaNetplayPolicy::default()).unwrap();
@@ -125,5 +198,8 @@ fn rollback_only_releases_contiguous_actual_fields_and_resyncs() {
     receiver.install_resync(driver.resync_snapshot()).unwrap();
     assert_eq!(receiver.confirmed_frontier(), 2);
     receiver.advance(&[keys(8)], true).unwrap();
-    assert_eq!(receiver.take_confirmed().unwrap().cut.edge(), STARTUP + 2 * FIELD);
+    assert_eq!(
+        receiver.take_confirmed().unwrap().cut.edge(),
+        STARTUP + 2 * FIELD
+    );
 }

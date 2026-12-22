@@ -33,7 +33,7 @@ const BOARD: [u8; 4] = *b"GBAB";
 const BOARD_VERSION: u16 = 5;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
-const CHEATS: [u8; 4] = *b"GBAP";
+const CHEATS: [u8; 4] = *b"GBAR";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 const FIRMWARE: [u8; 4] = *b"GBAF";
 

@@ -69,9 +69,10 @@ pub fn load(
     choice: FamilyChoice,
     patch: Option<ContentPatch<'_>>,
 ) -> Result<(Payload, Source), LoadError> {
-    let (bytes, source, resolution) = source
-        .read_family(choice, None)
-        .map_err(LoadError::Source)?;
+    let (bytes, source) = source.read_gba(choice).map_err(LoadError::Source)?;
+    let resolution = crate::identify_family(Some(source.game_path()), &bytes, bytes.len() as u64, None)
+        .and_then(|candidate| candidate.resolve(choice))
+        .map_err(|_| LoadError::Family)?;
     if resolution.family != Family::GameBoyAdvance {
         return Err(LoadError::Family);
     }

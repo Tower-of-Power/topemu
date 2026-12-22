@@ -209,7 +209,6 @@ impl GbaMovie {
                     if input.seat != SeatId(0)
                         || input.at < admission
                         || input.at.edge() == u64::MAX
-                        || matches!(input.input, GbaInput::ExternalSio(_))
                         || last_input.is_some_and(|(at, seq)| input.at < at || input.seq <= seq)
                     {
                         return Err(GbaMovieError::Invalid);

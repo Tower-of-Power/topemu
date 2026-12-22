@@ -106,6 +106,9 @@ impl CoreSession for GbaSession {
             }
             !failed && self.adopt_field().is_some()
         };
+        if complete && ctl.phase == ExecutionPhase::Retained && self.replay.is_none() {
+            self.retained_cut = self.cut();
+        }
         if !failed && ctl.audio && complete && !self.capture.pcm.is_empty() {
             out.audio.push(PcmBatch {
                 first: self.capture.first_pcm,
