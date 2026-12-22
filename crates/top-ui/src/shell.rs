@@ -189,7 +189,10 @@ impl ShellModel<'_> {
             && self.status.cd.is_none_or(|disc| {
                 matches!(
                     disc.kind,
-                    DiscKind::X32Cd { .. } | DiscKind::NeoGeoCd | DiscKind::Fds
+                    DiscKind::X32Cd { .. }
+                        | DiscKind::NeoGeoCd
+                        | DiscKind::PcFx { .. }
+                        | DiscKind::Fds
                 )
             })
             && self.status.linked_gg.is_none()
@@ -219,7 +222,7 @@ impl ShellModel<'_> {
             && self
                 .status
                 .cd
-                .is_none_or(|disc| disc.kind != DiscKind::MegaLd)
+                .is_none_or(|disc| !matches!(disc.kind, DiscKind::MegaLd | DiscKind::PcFx { .. }))
             && self.status.linked_gg.is_none()
     }
 
@@ -345,8 +348,10 @@ pub enum ShellCommand {
     CdDisc(u32),
     ImportCdBram,
     ExportCdBram,
+    ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
+    OpenPcfx,
     OpenMegaLd {
         japan: bool,
     },
@@ -2259,7 +2264,10 @@ impl Shell {
                     if model.status.cd.is_some_and(|disc| {
                         !matches!(
                             disc.kind,
-                            DiscKind::NeoGeoCd | DiscKind::Tdo | DiscKind::Fds
+                            DiscKind::NeoGeoCd
+                                | DiscKind::Tdo
+                                | DiscKind::PcFx { .. }
+                                | DiscKind::Fds
                         )
                     }) {
                         menu_item(
@@ -2289,6 +2297,24 @@ impl Shell {
                             ShellCommand::ExportCdBram,
                             out,
                         );
+                    }
+                    if let Some(DiscKind::PcFx { fxbmp }) = model.status.cd.map(|disc| disc.kind) {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-export-backup-ram"),
+                            true,
+                            ShellCommand::ExportCdBram,
+                            out,
+                        );
+                        if fxbmp {
+                            menu_item(
+                                ui,
+                                &t!("shell-menu-export-pcfx-card"),
+                                true,
+                                ShellCommand::ExportPcfxCard,
+                                out,
+                            );
+                        }
                     }
                     ui.separator();
                     achievements_item(ui, model, out);
@@ -3201,6 +3227,7 @@ const fn console_command(boot: ConsoleBoot) -> ShellCommand {
         ConsoleBoot::MegaLdJapan => ShellCommand::OpenMegaLd { japan: true },
         ConsoleBoot::NeoGeoCd => ShellCommand::OpenNeoGeoCd,
         ConsoleBoot::Tdo => ShellCommand::OpenTdo,
+        ConsoleBoot::PcFx => ShellCommand::OpenPcfx,
     }
 }
 

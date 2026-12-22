@@ -263,6 +263,8 @@ shell-menu-companion-disc = 組み合わせるディスク
 shell-menu-import-backup-ram = バックアップ RAM を読み込む…
 # Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = バックアップ RAM を書き出す…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = 開発者ツール
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -985,6 +987,24 @@ shell-chip-hosted-core-version-description = ホストされた libretro コア 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING CD
+shell-pcfx-data-out = データ出力
+shell-pcfx-message-out = メッセージ出力
+shell-pcfx-scanning = スキャン中
+shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+shell-pcfx-adpcm-words = 読み出したADPCMワード数
+shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+shell-pcfx-cd-sample = CD-DAサンプル番号
+shell-pcfx-cdb = SCSIコマンドバイト
+shell-pcfx-king-registers = KINGのSCSIレジスター
+shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+shell-pcfx-scsi-status = SCSIステータス / センス情報
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = ミュートは再生音にのみ適用されます。
@@ -1051,6 +1071,28 @@ shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
 
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = ソースステップ
+shell-debugger-pce-step-source-help = 呼び出し先に入り、次のソース行まで実行
+shell-debugger-pce-console = PCエンジン デバッグコンソール
+shell-debugger-pce-break-hint = ファイル:行、ラベル、またはバンク:オフセット
+shell-debugger-pce-symbols = シンボル
+shell-debugger-pce-symbol-search = 名前、アドレス、ファイル
+shell-debugger-pce-symbol-empty = 一致するシンボルがありません。
+shell-debugger-pce-symbol-listing = 逆アセンブリに移動
+shell-debugger-pce-symbol-break = ブレークポイントを設定
+shell-debugger-pce-symbol-memory = メモリで開く
+shell-debugger-pce-copy = すべてコピー
+shell-debugger-pce-clear = 消去
+shell-debugger-pce-dropped = { $count } 行を破棄
+shell-debugger-pce-waiting = PCエンジンのデバッグ出力を待っています。
+shell-debugger-pce-print-address = 書き込みアドレス
+shell-debugger-pce-print-enable = 出力ルールを有効化
+shell-debugger-pce-print-disable = 無効化
+shell-debugger-pce-print-active = { $address } への書き込みを出力中
+shell-debugger-pce-print-invalid = 16進数のCPUアドレス、またはバンク:オフセットを入力してください。
+shell-debugger-pce-console-line = [PCE { $edge } ティック] { $text }
 ## PC Engine bus and IRQ timing.
 
 shell-pce-timing = バス / IRQ

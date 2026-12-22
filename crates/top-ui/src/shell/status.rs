@@ -131,10 +131,16 @@ impl ShellStatus<'_> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DiscKind {
     MegaCd,
-    X32Cd { exact: bool },
+    X32Cd {
+        exact: bool,
+    },
     MegaLd,
     NeoGeoCd,
     Tdo,
+    /// PC-FX, with whether an FX-BMP card is fitted.
+    PcFx {
+        fxbmp: bool,
+    },
     Fds,
 }
 
@@ -150,7 +156,7 @@ impl DiscKind {
             Self::X32Cd { exact: true } => "shell-debugger-notice-32x-cd",
             Self::X32Cd { exact: false } => "shell-debugger-notice-32x-cd-exact",
             Self::MegaLd => "shell-debugger-notice-mega-ld",
-            Self::NeoGeoCd | Self::Tdo | Self::Fds => return None,
+            Self::NeoGeoCd | Self::Tdo | Self::PcFx { .. } | Self::Fds => return None,
         };
         Some(t!(id))
     }
