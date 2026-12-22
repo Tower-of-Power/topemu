@@ -130,6 +130,21 @@ pub struct SioPins {
     pub so: bool,
 }
 
+impl SioPins {
+    pub(super) fn bits(self) -> u8 {
+        u8::from(self.sc) | u8::from(self.sd) << 1 | u8::from(self.si) << 2 | u8::from(self.so) << 3
+    }
+
+    pub(super) const fn from_bits(bits: u8) -> Self {
+        Self {
+            sc: bits & 1 != 0,
+            sd: bits & 2 != 0,
+            si: bits & 4 != 0,
+            so: bits & 8 != 0,
+        }
+    }
+}
+
 /// A seat's proposed levels and the corresponding driven pins.
 /// A true bit in the mask means the seat drives that pin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

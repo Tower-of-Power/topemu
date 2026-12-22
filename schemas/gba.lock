@@ -7,3 +7,6 @@
 # Real PPU pipeline and standalone board integration (#489, #492).
 47424142 2 c9659fc66bebeaec
 47424156 2 53ac056fa58aca2f
+# Firmware latches and oscillator STOP state (#498).
+47424142 3 bbd15ce034ce1fab
+47424146 1 4bb61c5256ce6818

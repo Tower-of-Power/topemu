@@ -15,20 +15,22 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, MasterCycle, System,
     board::{ARM, Board, Machine},
     devices::SilentSound,
     dma::Dma,
+    firmware::Firmware,
     sio::SerialBaseline,
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 2;
-const BOARD_VERSION: u16 = 2;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 3;
+const BOARD_VERSION: u16 = 3;
 const BOARD: [u8; 4] = *b"GBAB";
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
+const FIRMWARE: [u8; 4] = *b"GBAF";
 
 #[derive(Clone, Copy, Pod)]
 #[retired(2)]
@@ -53,11 +55,13 @@ pub struct Scalars {
     timers: Timers,
     #[id(5)]
     ppu: AgbPpuState,
+    #[id(6)]
+    firmware: Firmware,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 5] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 6] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -68,6 +72,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 5] {
             AgbPpu::VERSION,
             file::layout::<AgbPpuState>(),
         ),
+        (FIRMWARE, 1, file::layout::<Firmware>()),
     ]
 }
 
@@ -96,6 +101,7 @@ impl Machine {
             dma: self.dma,
             timers: self.timers,
             ppu,
+            firmware: self.firmware,
         }
     }
 }
@@ -126,15 +132,16 @@ fn file_identity<T>(
             len: 0,
         },
     ];
-    let count = if let GbaContent::Cartridge(media) = identity.content {
-        images[1] = file::Medium {
-            hash: media.sha256,
-            len: media.len,
+    let count =
+        if let GbaContent::Cartridge(media) | GbaContent::Multiboot(media) = identity.content {
+            images[1] = file::Medium {
+                hash: media.sha256,
+                len: media.len,
+            };
+            2
+        } else {
+            1
         };
-        2
-    } else {
-        1
-    };
     f(&Identity {
         major: 1,
         release: GBA_BEHAVIOR_EPOCH,
@@ -177,6 +184,7 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, src: &Scalars) {
         self.cpu.load_scalars(&src.cpu);
         self.board = src.board.board;
+        self.firmware = src.firmware;
         self.devices.ppu.load_scalars(&src.ppu);
         self.devices.sio = src.board.sio;
         self.devices.sound = src.board.sound;
@@ -203,6 +211,7 @@ impl Stateful for Machine {
         descriptor::<Dma, W>(DMA, 1, w);
         descriptor::<Timers, W>(TIMER, 1, w);
         top_state::describe_instance::<AgbPpu, W>(AgbPpu::CHUNK, w);
+        descriptor::<Firmware, W>(FIRMWARE, 1, w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -216,6 +225,11 @@ impl Stateful for Machine {
         f(TIMER, TIMER, scalar_hash(TIMER, TIMER, &s.timers));
         let video = AgbPpu::CHUNK;
         f(video, video, scalar_hash(video, video, &s.ppu));
+        f(
+            FIRMWARE,
+            FIRMWARE,
+            scalar_hash(FIRMWARE, FIRMWARE, &s.firmware),
+        );
     }
 
     fn validate(s: &Scalars, _: &GbaIdentity) -> Result<(), StateError> {
@@ -229,8 +243,7 @@ impl Stateful for Machine {
         let b = &s.board.board;
         let mut cpu = GbaCpu::new(ARM, 0);
         cpu.restore_state(&s.cpu)?;
-        if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
-            || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
+        if !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut, s.firmware.power)
             || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
             || s.ppu.capture_armed() != s.dma.capture_armed()
             || !s.board.sio.valid(b.tick)
@@ -255,7 +268,8 @@ impl FileMachine for Machine {
         instance(v, BOARD, BOARD_VERSION, &mut s.board)?;
         instance(v, DMA, 1, &mut s.dma)?;
         instance(v, TIMER, 1, &mut s.timers)?;
-        v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)
+        v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
+        instance(v, FIRMWARE, 1, &mut s.firmware)
     }
 }
 

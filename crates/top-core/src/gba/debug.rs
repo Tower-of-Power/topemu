@@ -6,7 +6,7 @@ use top_agb_ppu::ports::VideoSpace;
 use top_arm::gba::GbaSnapshot;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
-use super::{Gba, GbaCut, RunError, System, board::reference};
+use super::{Gba, GbaCut, RunError, System};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaRegion {
@@ -156,7 +156,11 @@ impl GbaEvent {
         }
     }
 
-    pub(super) fn arm(event: ProbeEvent, committed_here: bool) -> Option<Self> {
+    pub(super) fn arm(
+        event: ProbeEvent,
+        committed_here: bool,
+        power: super::power::Power,
+    ) -> Option<Self> {
         let (edge, committed, converted) = match event {
             ProbeEvent::Before {
                 master,
@@ -170,7 +174,7 @@ impl GbaEvent {
                     master,
                     addr,
                     kind,
-                    at: reference(at),
+                    at: power.edge(at),
                 },
             ),
             ProbeEvent::After {
@@ -191,7 +195,7 @@ impl GbaEvent {
                     kind,
                     pc,
                     data,
-                    at: reference(at),
+                    at: power.edge(at),
                 },
             ),
             ProbeEvent::Insn { master, pc, at } => (
@@ -200,7 +204,7 @@ impl GbaEvent {
                 ProbeEvent::Insn {
                     master,
                     pc,
-                    at: reference(at),
+                    at: power.edge(at),
                 },
             ),
             ProbeEvent::Accept { master, kind, at } => (
@@ -209,7 +213,7 @@ impl GbaEvent {
                 ProbeEvent::Accept {
                     master,
                     kind,
-                    at: reference(at),
+                    at: power.edge(at),
                 },
             ),
             ProbeEvent::HandlerEntry { master, pc, at } => (
@@ -218,13 +222,13 @@ impl GbaEvent {
                 ProbeEvent::HandlerEntry {
                     master,
                     pc,
-                    at: reference(at),
+                    at: power.edge(at),
                 },
             ),
             _ => return None,
         };
         Some(Self::Arm {
-            at: GbaCut::new(reference(edge)),
+            at: GbaCut::new(power.edge(edge)),
             event: converted,
             committed: committed || committed_here,
         })
@@ -264,7 +268,8 @@ impl System<Gba> {
     pub fn gba_cpu(&self) -> GbaSnapshot {
         let mut snapshot = self.machine.sys.cpu.snapshot();
         if let Some(request) = &mut snapshot.pending {
-            request.request = top_time::Time::gba(reference(request.request.edge));
+            request.request =
+                top_time::Time::gba(self.machine.sys.firmware.power.edge(request.request.edge));
         }
         snapshot
     }

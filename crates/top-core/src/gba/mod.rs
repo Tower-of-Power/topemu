@@ -13,13 +13,19 @@ pub mod firmware;
 mod frame;
 pub mod identity;
 pub mod irq;
+mod openbios;
 pub mod ports;
+mod power;
 mod prefetch;
 pub mod sio;
 pub mod sound;
 pub mod state;
 pub mod timers;
 
+pub use firmware::{
+    BIOS_LEN, DIRECT_PRESET_REV, GbaEntry, GbaFirmwareError, GbaFirmwareSource, OPEN_BIOS_SHA256,
+    STOCK_BIOS_SHA256, open_gba_bios, resolve_gba_firmware,
+};
 pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
@@ -223,21 +229,12 @@ impl System<Gba> {
         {
             return Err(InputError::OutOfOrder);
         }
-        let keys = match input.input {
-            GbaInput::Keys(keys) => Some(keys.bits()),
-            GbaInput::Reset => None,
-            _ => return Err(InputError::UnsupportedInput),
-        };
+        let event = board::Input::new(input)?;
         let next = b
             .inputs
             .iter_mut()
             .find(|entry| entry.is_none())
             .ok_or(InputError::QueueFull)?;
-        let event = board::Input {
-            edge,
-            seq: input.seq,
-            keys,
-        };
         *next = Some(event);
         b.last_input = Some(event);
         self.debug_admissions = self.debug_admissions.wrapping_add(1);

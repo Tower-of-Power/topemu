@@ -3,7 +3,7 @@
 //! notes 6 and 8–10, DMA notes 2–3, and ADR-0034's 375-edge clock.
 //! Each fixture has a fixed exclusive horizon and requires no stock media.
 
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use sha2::{Digest, Sha256};
@@ -18,19 +18,14 @@ use super::{
     board::reference, debug::GbaDebugView, layout_identity,
 };
 
-fn synthetic(program: &[u16]) -> System<Gba> {
-    let bios = vec![0; 0x4000].into_boxed_slice();
-    let rom = program
-        .iter()
-        .flat_map(|x| x.to_le_bytes())
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    let bios_hash = Sha256::digest(&bios).into();
+mod boot;
+
+fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
     let rom_hash = Sha256::digest(&rom).into();
-    System::new_gba(GbaConfig {
+    GbaConfig {
         identity: GbaIdentity {
             console: GbaConsole::Agb001,
-            boot: GbaBoot::OpenIntro(bios_hash),
+            boot,
             content: GbaContent::Cartridge(MediaId {
                 len: rom.len() as u64,
                 sha256: rom_hash,
@@ -48,8 +43,18 @@ fn synthetic(program: &[u16]) -> System<Gba> {
         instance: NonZeroU64::MIN,
         bios,
         rom,
-    })
-    .unwrap()
+    }
+}
+
+fn synthetic(program: &[u16]) -> System<Gba> {
+    let (boot, bios) =
+        super::resolve_gba_firmware(super::GbaFirmwareSource::Open, super::GbaEntry::Intro, None)
+            .unwrap();
+    let rom = program.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut system = System::new_gba(fixture_config(rom, boot, bios)).unwrap();
+    // These board fixtures exercise the startup grid with inert BIOS code.
+    system.machine.sys.bios.fill(0);
+    system
 }
 
 fn rom_cpu(program: &[u16], thumb: bool, prefetch: bool) -> System<Gba> {
