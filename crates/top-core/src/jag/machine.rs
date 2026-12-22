@@ -183,7 +183,9 @@ impl Board {
     ) {
         if !D::ENABLED {
             self.blitter.effects(at, signals);
-            bus.effect_observed(at, self, run, debug);
+            if X::OBSERVED || bus.effect_deadline() == Some(at) {
+                bus.effect_observed(at, self, run, debug);
+            }
             self.blitter.finish_bus(bus, signals);
             return;
         }
@@ -215,6 +217,21 @@ impl Board {
 }
 
 impl JagMachine {
+    fn peripheral_deadline(&self) -> u64 {
+        let board = &self.board;
+        [
+            board.state.reset,
+            Some(board.jerry.deadline(self.params.grid.audio_48k_period())),
+            board.ports.deadline(),
+            board.cart.deadline(),
+            board.cd.as_ref().and_then(Device::deadline),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(u64::MAX)
+    }
+
     pub(super) fn next(&self, from: u64, target: u64) -> Option<u64> {
         let board = &self.board;
         let mut d = Deadline::new(target);
@@ -239,9 +256,23 @@ impl JagMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) {
-        self.board
-            .jerry
-            .close_audio(at, self.params.grid.audio_48k_period(), &mut self.av.audio);
+        self.step_with_peripherals(at, run, debug, true);
+    }
+
+    fn step_with_peripherals<X: Exec, D: Capture>(
+        &mut self,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        debug: &mut D,
+        peripherals_due: bool,
+    ) {
+        if peripherals_due {
+            self.board.jerry.close_audio(
+                at,
+                self.params.grid.audio_48k_period(),
+                &mut self.av.audio,
+            );
+        }
         if self.board.state.reset == Some(at) {
             if D::ENABLED {
                 debug.push(DebugEvent::Reset);
@@ -257,11 +288,13 @@ impl JagMachine {
             );
         }
         let board = &mut self.board;
-        if let Some(cd) = &mut board.cd {
-            cd.host_cut(at);
+        if peripherals_due {
+            if let Some(cd) = &mut board.cd {
+                cd.host_cut(at);
+            }
+            board.ports.host_cut(at);
+            board.cart.host_cut(at);
         }
-        board.ports.host_cut(at);
-        board.cart.host_cut(at);
         let inputs = Inputs {
             ipl: board.state.ipl,
             ..Inputs::default()
@@ -274,14 +307,16 @@ impl JagMachine {
                 .op
                 .sample_video(at, &board.tom.raster, &mut self.bus, debug);
         }
-        if let Some(cd) = &mut board.cd {
-            cd.sample_observed(at, &mut signals, debug);
+        if peripherals_due {
+            if let Some(cd) = &mut board.cd {
+                cd.sample_observed(at, &mut signals, debug);
+            }
+            signals.jerry |= board
+                .jerry
+                .sample(at, self.bus.period, signals.jerry_serial, debug);
+            board.cart.sample(at, &mut signals);
+            board.ports.sample(at, &mut signals);
         }
-        signals.jerry |= board
-            .jerry
-            .sample(at, self.bus.period, signals.jerry_serial, debug);
-        board.cart.sample(at, &mut signals);
-        board.ports.sample(at, &mut signals);
 
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
@@ -551,9 +586,32 @@ impl Composition for Jag {
     fn run<X: Exec>(machine: &mut JagMachine, run: &mut Execution<'_, X>, from: u64) {
         machine.av.begin_pass();
         let mut cursor = from;
-        while let Some(at) = machine.next(cursor, run.target) {
-            machine.step(at, run, &mut ());
-            cursor = at + 1;
+        if X::OBSERVED || X::STEPPED {
+            while let Some(at) = machine.next(cursor, run.target) {
+                machine.step(at, run, &mut ());
+                cursor = at + 1;
+            }
+        } else {
+            // Scoped to this pass so restore, host writes and topology
+            // changes between calls always start from the device state.
+            let mut peripherals = machine.peripheral_deadline();
+            loop {
+                let mut next = Deadline::new(run.target);
+                next.include(Some(machine.board.state.next_system.min(peripherals)));
+                next.include(machine.bus.effect_deadline());
+                next.include(machine.bus.refresh_deadline());
+                next.include(machine.board.blitter.deadline());
+                let Some(at) = next.next_at(cursor) else {
+                    break;
+                };
+                let due = at >= peripherals;
+                let reschedule = due || machine.bus.peripheral_effect_at(at);
+                machine.step_with_peripherals(at, run, &mut (), due);
+                if reschedule {
+                    peripherals = machine.peripheral_deadline();
+                }
+                cursor = at + 1;
+            }
         }
         machine.board.jerry.audio.advance(run.target);
     }

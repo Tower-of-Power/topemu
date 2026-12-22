@@ -608,6 +608,18 @@ impl Arbiter {
         self.state.active.map(|g| g.effect)
     }
 
+    /// These targets can change a peripheral deadline even on reads, e.g.
+    /// cartridge EEPROM clocks and Butch reply acknowledgement.
+    pub fn peripheral_effect_at(&self, at: u64) -> bool {
+        self.state.active.is_some_and(|grant| {
+            grant.effect == at
+                && matches!(
+                    grant.beat.target,
+                    Target::Asic | Target::Butch | Target::Cart
+                )
+        })
+    }
+
     pub fn refresh_deadline(&self) -> Option<u64> {
         self.state.refresh_at
     }
