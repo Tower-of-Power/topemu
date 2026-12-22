@@ -226,6 +226,11 @@ impl Sound {
         debug_assert!(applied.is_ok(), "output is closed before a CD-DA update");
     }
 
+    pub fn set_adpcm(&mut self, at: u64, predictor: u16) {
+        let applied = self.mix.set_adpcm(at, Some(predictor), published);
+        debug_assert!(applied.is_ok(), "the board runs forward");
+    }
+
     pub fn write_fader(&mut self, at: u64, value: u8) {
         let applied = self.mix.write_fader(at, value, published);
         debug_assert!(applied.is_ok(), "output is closed before a fader write");

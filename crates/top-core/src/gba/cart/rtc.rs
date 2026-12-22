@@ -115,3 +115,406 @@
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
+
+use top_state::Pod;
+use top_time::{GbaCut, GbaTimebase};
+
+const SECONDS_PER_DAY: u64 = 86_400;
+/// Days in 2000 through 2099, after which the two-digit year repeats.
+const CENTURY_DAYS: u64 = 36_525;
+/// 2000-01-01 00:00:00 as a Unix time.
+const UNIX_2000: u64 = 946_684_800;
+const MASTER_PER_SECOND: u32 = 16_777_216;
+const CONTROL_WRITABLE: u8 = 0x6a;
+const CONTROL_24_HOUR: u8 = 0x40;
+
+const SCK: u8 = 1;
+const SIO: u8 = 2;
+const CS: u8 = 4;
+
+/// Calendar, control and subsecond phase at power-on. A session captures this
+/// from the host before construction; the core never reads a clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RtcSeed {
+    /// Years since 2000.
+    pub year: u8,
+    pub month: u8,
+    pub day: u8,
+    /// Sunday is zero.
+    pub weekday: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+    /// Writable control bits 1, 3, 5 and 6.
+    pub control: u8,
+    /// Master cycles already elapsed in the current second.
+    pub subsecond: u32,
+}
+
+impl Default for RtcSeed {
+    fn default() -> Self {
+        Self {
+            year: 0,
+            month: 1,
+            day: 1,
+            weekday: 6,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            control: CONTROL_24_HOUR,
+            subsecond: 0,
+        }
+    }
+}
+
+const fn month_days(year: u64, month: u64) -> u64 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 => 29,
+        2 => 28,
+        _ => 31,
+    }
+}
+
+fn low_byte(value: u64) -> u8 {
+    value.to_le_bytes()[0]
+}
+
+const fn bcd(value: u8) -> u8 {
+    ((value / 10) << 4) | (value % 10)
+}
+
+const fn from_bcd(value: u8) -> Option<u8> {
+    if value >> 4 < 10 && value & 0x0f < 10 {
+        Some((value >> 4) * 10 + (value & 0x0f))
+    } else {
+        None
+    }
+}
+
+impl RtcSeed {
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.year < 100
+            && (1..=12).contains(&self.month)
+            && self.day >= 1
+            && u64::from(self.day) <= month_days(u64::from(self.year), u64::from(self.month))
+            && self.weekday < 7
+            && self.hour < 24
+            && self.minute < 60
+            && self.second < 60
+            && self.control & !CONTROL_WRITABLE == 0
+            && self.subsecond < MASTER_PER_SECOND
+    }
+
+    /// Seed from a local time expressed as Unix seconds. Times before 2000
+    /// clamp to the start of the calendar.
+    #[must_use]
+    pub fn from_unix(local_seconds: u64) -> Self {
+        Self::default().advanced_by(local_seconds.saturating_sub(UNIX_2000))
+    }
+
+    /// Seconds since 2000-01-01 00:00:00 in this calendar.
+    fn seconds(&self) -> u64 {
+        let year = u64::from(self.year);
+        let months: u64 = (1..u64::from(self.month))
+            .map(|month| month_days(year, month))
+            .sum();
+        let days = year * 365 + year.div_ceil(4) + months + u64::from(self.day) - 1;
+        days * SECONDS_PER_DAY
+            + u64::from(self.hour) * 3600
+            + u64::from(self.minute) * 60
+            + u64::from(self.second)
+    }
+
+    /// Replace the calendar with the one at `total` seconds since 2000. The
+    /// weekday is supplied because it counts independently of the date.
+    fn at_seconds(self, total: u64, weekday: u8) -> Self {
+        let days = total / SECONDS_PER_DAY % CENTURY_DAYS;
+        let time = total % SECONDS_PER_DAY;
+        let mut year = days / 1461 * 4;
+        let mut rest = days % 1461;
+        if rest >= 366 {
+            rest -= 366;
+            year += 1 + rest / 365;
+            rest %= 365;
+        }
+        let mut month = 1;
+        while rest >= month_days(year, month) {
+            rest -= month_days(year, month);
+            month += 1;
+        }
+        Self {
+            year: low_byte(year),
+            month: low_byte(month),
+            day: low_byte(rest + 1),
+            weekday,
+            hour: low_byte(time / 3600),
+            minute: low_byte(time / 60 % 60),
+            second: low_byte(time % 60),
+            ..self
+        }
+    }
+
+    /// The calendar after `seconds` of battery time.
+    #[must_use]
+    pub fn advanced_by(self, seconds: u64) -> Self {
+        let from = self.seconds();
+        let total = from.saturating_add(seconds);
+        let days = total / SECONDS_PER_DAY - from / SECONDS_PER_DAY;
+        self.at_seconds(total, low_byte((u64::from(self.weekday) + days % 7) % 7))
+    }
+
+    /// The seven BCD bytes of a date/time read, in the selected hour mode.
+    #[must_use]
+    pub fn calendar_bytes(&self) -> [u8; 7] {
+        let hour = if self.control & CONTROL_24_HOUR != 0 {
+            self.hour
+        } else {
+            (self.hour % 12) | if self.hour >= 12 { 64 } else { 0 }
+        };
+        [
+            bcd(self.year),
+            bcd(self.month),
+            bcd(self.day),
+            bcd(self.weekday),
+            bcd(hour),
+            bcd(self.minute),
+            bcd(self.second),
+        ]
+    }
+
+    /// Decode saved date/time bytes. Returns `None` for an impossible calendar.
+    #[must_use]
+    pub fn from_calendar_bytes(bytes: [u8; 7], control: u8) -> Option<Self> {
+        let [year, month, day, weekday, hour, minute, second] = bytes;
+        let control = control & CONTROL_WRITABLE;
+        let hour = if control & CONTROL_24_HOUR != 0 {
+            from_bcd(hour & 0x3f)?
+        } else {
+            // Accept the documented bit 7 PM flag and the added-64 form.
+            let (value, pm) = if hour & 0x80 != 0 {
+                (from_bcd(hour & 0x3f)?, true)
+            } else {
+                let value = from_bcd(hour)?;
+                (value % 64, value >= 64)
+            };
+            if value >= 12 {
+                return None;
+            }
+            value + if pm { 12 } else { 0 }
+        };
+        let seed = Self {
+            year: from_bcd(year)?,
+            month: from_bcd(month)?,
+            day: from_bcd(day)?,
+            weekday: from_bcd(weekday)?,
+            hour,
+            minute: from_bcd(minute)?,
+            second: from_bcd(second & 0x7f)?,
+            control,
+            subsecond: 0,
+        };
+        seed.is_valid().then_some(seed)
+    }
+}
+
+/// Serial packet position.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub enum RtcStage {
+    #[default]
+    Command = 0,
+    Write = 1,
+    Read = 2,
+    /// Selected with nothing to send: SIO idles high.
+    Float = 3,
+    /// A finished write or strobe: the chip drives nothing.
+    Ignore = 4,
+}
+
+/// Battery calendar and serial interface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Rtc {
+    /// Seconds since 2000 at power-on.
+    #[id(1)]
+    origin: u64,
+    /// Master cycles into that second.
+    #[id(2)]
+    phase: u32,
+    #[id(3)]
+    weekday_bias: u8,
+    #[id(4)]
+    control: u8,
+    #[id(5)]
+    stage: RtcStage,
+    #[id(6)]
+    selected: bool,
+    #[id(7)]
+    clock: bool,
+    #[id(8)]
+    output: bool,
+    #[id(9)]
+    command: u8,
+    #[id(10)]
+    bits: u8,
+    #[id(11)]
+    data: [u8; 7],
+}
+
+const fn payload_bytes(command: u8) -> u8 {
+    match command >> 1 & 7 {
+        2 => 7,
+        4 => 1,
+        6 => 3,
+        _ => 0,
+    }
+}
+
+impl Rtc {
+    pub(super) fn new(seed: RtcSeed) -> Self {
+        let origin = seed.seconds();
+        let days = origin / SECONDS_PER_DAY;
+        Self {
+            origin,
+            phase: seed.subsecond,
+            weekday_bias: low_byte((u64::from(seed.weekday) + 7 - days % 7) % 7),
+            control: seed.control,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        let bits = match self.stage {
+            RtcStage::Command => self.bits < 8,
+            RtcStage::Write | RtcStage::Read => self.bits < payload_bytes(self.command) * 8,
+            RtcStage::Float | RtcStage::Ignore => true,
+        };
+        bits && self.phase < MASTER_PER_SECOND
+            && self.weekday_bias < 7
+            && self.control & !CONTROL_WRITABLE == 0
+    }
+
+    fn elapsed_edges(&self, at: GbaCut) -> u64 {
+        at.edge()
+            .saturating_add(u64::from(self.phase) * GbaTimebase::MASTER_CYCLE)
+    }
+
+    /// The running calendar at a cut.
+    pub(super) fn now(&self, at: GbaCut) -> RtcSeed {
+        let edges = self.elapsed_edges(at);
+        let total = self.origin + edges / GbaTimebase::TICKS_PER_SECOND;
+        let weekday = (total / SECONDS_PER_DAY + u64::from(self.weekday_bias)) % 7;
+        let subsecond = edges % GbaTimebase::TICKS_PER_SECOND / GbaTimebase::MASTER_CYCLE;
+        let [a, b, c, d, ..] = subsecond.to_le_bytes();
+        RtcSeed {
+            control: self.control,
+            subsecond: u32::from_le_bytes([a, b, c, d]),
+            ..RtcSeed::default()
+        }
+        .at_seconds(total, low_byte(weekday))
+    }
+
+    /// Console reset releases CS. The battery calendar keeps running.
+    pub(super) fn deselect(&mut self) {
+        self.stage = RtcStage::Command;
+        self.selected = false;
+        self.clock = false;
+        self.output = false;
+        self.command = 0;
+        self.bits = 0;
+        self.data = [0; 7];
+    }
+
+    /// The GPIO levels this chip drives.
+    pub(super) const fn drive(&self) -> u8 {
+        if self.selected && self.output { SIO } else { 0 }
+    }
+
+    /// Sample new pin levels. Returns true for a Game Pak IRQ strobe.
+    pub(super) fn pins(&mut self, at: GbaCut, pins: u8) -> bool {
+        let clock = pins & SCK != 0;
+        if pins & CS == 0 {
+            self.deselect();
+            self.clock = clock;
+            return false;
+        }
+        if !self.selected {
+            self.deselect();
+            self.selected = true;
+            self.clock = clock;
+            return false;
+        }
+        let rising = clock && !self.clock;
+        self.clock = clock;
+        if !rising {
+            return false;
+        }
+        let input = pins & SIO != 0;
+        match self.stage {
+            RtcStage::Command => {
+                self.command = self.command << 1 | u8::from(input);
+                self.bits += 1;
+                if self.bits == 8 {
+                    return self.execute(at);
+                }
+            }
+            RtcStage::Write => {
+                self.data[usize::from(self.bits / 8)] |= u8::from(input) << (self.bits % 8);
+                self.bits += 1;
+                if self.bits == payload_bytes(self.command) * 8 {
+                    // Calendar writes are consumed without effect (U-2660).
+                    if self.command >> 1 & 7 == 4 {
+                        self.control = self.data[0] & CONTROL_WRITABLE;
+                    }
+                    self.stage = RtcStage::Ignore;
+                }
+            }
+            RtcStage::Read => {
+                let byte = self.data[usize::from(self.bits / 8)];
+                self.output = byte >> (self.bits % 8) & 1 != 0;
+                self.bits += 1;
+                if self.bits == payload_bytes(self.command) * 8 {
+                    self.stage = RtcStage::Float;
+                }
+            }
+            RtcStage::Float => self.output = true,
+            RtcStage::Ignore => {}
+        }
+        false
+    }
+
+    fn execute(&mut self, at: GbaCut) -> bool {
+        // A packet sent in reverse bit order is recognized by its low nibble.
+        if self.command & 0x0f == 6 {
+            self.command = self.command.reverse_bits();
+        }
+        self.bits = 0;
+        self.stage = RtcStage::Ignore;
+        if self.command >> 4 != 6 {
+            return false;
+        }
+        let register = self.command >> 1 & 7;
+        let read = self.command & 1 != 0;
+        match (register, read) {
+            (0, false) => self.control = 0,
+            (3, false) => return true,
+            (2 | 4 | 6, false) => self.stage = RtcStage::Write,
+            (2 | 4 | 6, true) => {
+                let calendar = self.now(at).calendar_bytes();
+                match register {
+                    2 => self.data = calendar,
+                    4 => self.data[0] = self.control,
+                    _ => self.data[..3].copy_from_slice(&calendar[4..]),
+                }
+                self.stage = RtcStage::Read;
+            }
+            (_, true) => {
+                self.stage = RtcStage::Float;
+                self.output = true;
+            }
+            (_, false) => {}
+        }
+        false
+    }
+}
