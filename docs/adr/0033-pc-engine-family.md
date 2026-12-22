@@ -53,6 +53,26 @@ two apertures. LD-ROM² uses a PAC profile and a separate transport cut.
 Audio/video transport and any additional clocks from that cut require a
 profile and grid proof before admission.
 
+Games Express blue and green boot from the linear HuCard slot on a Japanese
+PC Engine with IFU-30, a Super CD-ROM² add-on or a Japanese Duo. The card
+mirrors its ROM through bank 67. The unit owns CD work RAM and backup RAM.
+Super CD and Duo also retain the onboard 192 KiB aperture and its enable
+gate. TurboGrafx-CD, US base or strap, a non-linear mapper, an empty expansion
+bay and competing slot occupants are outside this profile. Synthetic
+witnesses cover both cards on each of the three units. Commercial boot
+compatibility remains U-1673.
+
+For desktop CD wiring (#570), use the PC Engine CD branch of
+`apps/top-app/src/launch.rs::stage_selected_disc` after family selection.
+Read `DiscEvidence::pce_cd` from `top_content::identify_disc` or
+`probe_disc_file` and pass it with the fitted `PceProfile` and `CdUnit`
+and the user's firmware bytes to `top_content::pce::resolve_games_express`. The
+resolver checks board support and selects the role by normalized length and
+SHA-1. It reports conflicting licensed and Games Express evidence. Pass the
+resulting board and ROM to `top_core::pce::cd::CdBoot` with the admitted disc
+manifest and optional BRAM, then construct the system with
+`System::new_pce_cd`.
+
 | Owner under `crates/top-core/src/pce/` | Contract and cut |
 | --- | --- |
 | `mod.rs`, `board.rs`, `profile.rs` | #514 composition exports, resolved parts, reset and fixed resource table. Keep the hardware spec in the `board.rs` header. Later profile additions use per-part constructors. |
