@@ -168,7 +168,6 @@ impl Options {
             } else {
                 Board::default()
             },
-            ..Profile::default()
         };
         let expansion = if self.developer {
             Expansion::Developer
