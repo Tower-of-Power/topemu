@@ -1418,7 +1418,8 @@
 
 use top_state::Pod;
 
-use super::cart::tape::TapeKey;
+use crate::cart::tape::TapeKey;
+use top_bus::av::VideoStandard;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
@@ -1435,13 +1436,13 @@ pub enum ConsoleSwitch {
     RightDifficulty = 7,
 }
 
-pub(super) const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) -> u8 {
+pub const fn set_switch(pins: u8, switch: ConsoleSwitch, active: bool) -> u8 {
     let high = active ^ matches!(switch, ConsoleSwitch::Reset | ConsoleSwitch::Select);
     let mask = 1 << (switch as u8);
     (pins & !mask) | if high { mask } else { 0 }
 }
 
-/// Device wired to a controller jack. [`Config::controllers`] names the
+/// Device wired to a controller jack. `Config::controllers` names the
 /// power-on device of each jack and part of the identity; an
 /// [`Input::Attach`] event changes the live device at its tick.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
@@ -1480,7 +1481,7 @@ pub enum Controller {
 }
 
 impl Controller {
-    pub(super) const fn has_eeprom(self) -> bool {
+    pub const fn has_eeprom(self) -> bool {
         matches!(self, Self::SaveKey | Self::AtariVox)
     }
 
@@ -1521,11 +1522,7 @@ impl Controller {
 /// The devices in the two jacks after plugging `device` into `port`. The
 /// `CompuMate` keyboard spans both jacks: plugging it in takes both, and
 /// replacing it frees the other jack as well.
-pub(super) fn plug(
-    mut devices: [Controller; 2],
-    port: usize,
-    device: Controller,
-) -> [Controller; 2] {
+pub fn plug(mut devices: [Controller; 2], port: usize, device: Controller) -> [Controller; 2] {
     if device == Controller::CompuMate {
         return [Controller::CompuMate; 2];
     }
@@ -1606,7 +1603,7 @@ pub enum Input {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
-pub(crate) enum InputKind {
+pub enum InputKind {
     Switch = 0,
     Switches = 1,
     Joypad = 2,
@@ -1622,7 +1619,7 @@ pub(crate) enum InputKind {
 }
 
 #[derive(Clone, Copy, Pod)]
-pub(crate) struct A2600InputChange {
+pub struct A2600InputChange {
     #[id(1)]
     pub at: Option<u64>,
     #[id(2)]
@@ -1955,7 +1952,7 @@ impl Capacitor {
 /// resolves it from both jacks, because the matrix, the column counter and
 /// the modifier keys live in different jacks' chunks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct Mate {
+pub struct Mate {
     /// 0 for the left jack, 1 for the right jack.
     side: u8,
     /// Pins 1 to 4 in bits 0 to 3, 0 while a pressed key pulls the line low.
@@ -1978,7 +1975,7 @@ impl Mate {
 }
 
 /// The keyboard's presentation on both jacks at the current column.
-pub(crate) fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
+pub fn mates(jacks: &[Jack; 2]) -> [Mate; 2] {
     let mut mates = [Mate::open(0), Mate::open(1)];
     if jacks[0].device != Controller::CompuMate || jacks[1].device != Controller::CompuMate {
         return mates;
@@ -2022,7 +2019,7 @@ const MINDLINK_PIN3_LOW: u8 = 0x20;
 const MINDLINK_PIN4_LOW: u8 = 0x40;
 
 #[derive(Clone, Copy, Pod)]
-pub(crate) struct Jack {
+pub struct Jack {
     /// The latest host sample. A pointer keeps only its fire level here, a
     /// `MindLink` its sensor word, and the `CompuMate` keyboard its key matrix
     /// (one nibble per column, rows in bits 0 to 3) in the left jack and its
@@ -2039,7 +2036,7 @@ pub(crate) struct Jack {
     capacitors: [Capacitor; 2],
     /// The device plugged in now. Power-on takes it from the configuration.
     #[id(4)]
-    pub(crate) device: Controller,
+    pub device: Controller,
 }
 
 impl Jack {
@@ -2294,10 +2291,10 @@ impl Jack {
         outputs: u8,
         dumped: bool,
         at: u64,
-        standard: super::VideoStandard,
+        standard: VideoStandard,
         mate: Mate,
     ) {
-        let rate = if standard == super::VideoStandard::Ntsc {
+        let rate = if standard == VideoStandard::Ntsc {
             NOMINAL_NTSC
         } else {
             NOMINAL_50HZ
@@ -2308,8 +2305,8 @@ impl Jack {
         }
     }
 
-    pub fn analog(self, index: usize, at: u64, standard: super::VideoStandard) -> bool {
-        let (rate, trip) = if standard == super::VideoStandard::Ntsc {
+    pub fn analog(self, index: usize, at: u64, standard: VideoStandard) -> bool {
+        let (rate, trip) = if standard == VideoStandard::Ntsc {
             (NOMINAL_NTSC, NTSC_TRIP)
         } else {
             (NOMINAL_50HZ, PAL_TRIP)

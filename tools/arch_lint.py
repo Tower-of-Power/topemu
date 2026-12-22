@@ -1407,9 +1407,9 @@ def check_hook_guards(root: Path, errors: list[str], *, rules: ArchitectureRules
 
     Textual approximation over balanced tokens: a call counts as guarded
     inside an `if` block whose condition is a positive OBSERVED / ENABLED /
-    ACCESS_PROBES path or requires one through `&&`, or in the remainder of an
-    enclosing block after an exact early-return guard
-    `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES)
+    ACCESS_PROBES / STEPPED path or requires one through `&&`, or in the
+    remainder of an enclosing block after an exact early-return guard
+    `if !<path>::(OBSERVED|ENABLED|ACCESS_PROBES|STEPPED)
     { ... return ...; }`. `ProbeEvent::` is suppressed only inside match-arm
     patterns (before `=>`) and the pattern argument of `matches!(...)`.
     """
