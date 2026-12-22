@@ -33,3 +33,8 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
 - Write everything in English. The single exception is `locales/<lang>/`,
   which holds product text in that language (ADR-0023); everything else stays
   English. If you find nothing, say so and list what you inspected.
+- Strings specific to one system family go in `locales/<lang>/<family>.ftl`
+  (slug as in `schemas/<family>.lock`; no registration needed). The surface
+  files (`shell.ftl`, `options.ftl`, ...) are for cross-system text only. After
+  editing strings, run `tools/i18n/sync.py lock` and `tools/i18n/sync.py lint`
+  (ADR-0023 §3).
