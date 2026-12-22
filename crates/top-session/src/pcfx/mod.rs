@@ -1,0 +1,832 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native PC-FX host session at the `HuC6261` field cut (ADR-0037).
+//!
+//! The board owns timing, the host input queue, the backup cells and the sample
+//! index. The session owns the A/V prefix, the picture, movies, rewind,
+//! run-ahead and integrity admission.
+//!
+//! A launch carries an ordered disc set with the first disc mounted. Eject and
+//! insert are timed board inputs; choosing a disc while the tray is open is a
+//! session selection that the insert then carries to the board.
+
+use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use top_core::{
+    CdMedia, Play, Slot, System,
+    pcfx::{
+        Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxField, PcfxHostEvent, PcfxMachine,
+        PcfxPortDevice, PcfxProfile, PcfxSaveStore, PcfxTimebase,
+    },
+    profile::{Callbacks, Hooks, Stage},
+};
+use top_host_api::{
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass,
+    EventError, ExecutionPhase, FrameOutputs, FrameRef, HostEvent, HostEventKind, IntegrityReport,
+    LayerTap, Level, MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef,
+    OptionSet, OptionValue, PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome,
+    SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken, StopReason, Time,
+    VideoOut,
+};
+
+use crate::{
+    FrameDigests, HostedRewindRing, IntegrityClaim, IntegrityGate, system::profiled_play,
+    system::stopped,
+};
+
+mod input;
+mod movie;
+mod present;
+mod state;
+#[cfg(test)]
+mod tests;
+
+pub use movie::{PcfxMovie, PcfxMovieEntry};
+pub use present::{PCFX_RGB_REVISION, PcfxPresentation};
+pub use state::PcfxCheckpoint;
+
+use movie::Playback;
+use present::{ASPECT, Capture};
+
+pub const PCFX_FXBMP_KEY: &str = "pcfx_fxbmp";
+
+/// Fields of 263 lines: the console's power-on timing.
+const NOMINAL_TICKS: u64 = 263 * PcfxTimebase::LINE;
+const TICKS_PER_SECOND: NonZeroU64 = NonZeroU64::new(PcfxTimebase::RATE).unwrap();
+
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: true,
+    determinism_claim: true,
+    preserves_state_on_load_failure: true,
+};
+
+/// What a launch resolves before it replaces anything.
+pub struct PcfxBoot {
+    pub bios: PcfxBios,
+    /// Whether the FX-BMP memory card is fitted.
+    pub fxbmp: bool,
+    /// The disc set in order, in the timeline shape every CD family imports.
+    /// The first is mounted at power-on; empty boots the console without one.
+    pub discs: Vec<CdMedia>,
+}
+
+/// Native PC-FX session for one resolved console profile.
+#[allow(clippy::struct_excessive_bools)] // Independent timeline flags.
+pub struct PcfxSession {
+    system: System<Pcfx>,
+    instance: NonZeroU64,
+    discs: Box<[CdMedia]>,
+    /// The disc an insert mounts: the last one mounted or chosen.
+    selected: u8,
+    info: CoreInfo,
+    devices: Vec<PortDevice>,
+    options: Vec<OptionDef>,
+    capture: Capture,
+    capture_open: bool,
+    picture: PcfxPresentation,
+    predicted: PcfxPresentation,
+    predictor: Option<Predictor>,
+    run_ahead: Option<NonZeroU8>,
+    digests: Option<FrameDigests>,
+    cadence: Option<(u64, bool)>,
+    period: u64,
+    states: Box<state::Tools>,
+    slots: BTreeMap<u64, PcfxCheckpoint>,
+    next_slot: u64,
+    history: HostedRewindRing,
+    rewind_enabled: bool,
+    recording: Option<PcfxMovie>,
+    playback: Option<Playback>,
+    /// The timeline advanced outside retained execution.
+    private: bool,
+    gate: IntegrityGate,
+    profiling: Option<Callbacks>,
+}
+
+struct Predictor {
+    slot: Slot<PcfxMachine>,
+    capture: Capture,
+}
+
+/// Build the board and plug in its port devices.
+fn power_on(
+    bios: PcfxBios,
+    fxbmp: bool,
+    discs: Box<[CdMedia]>,
+    instance: NonZeroU64,
+    ports: [PcfxPortDevice; 2],
+) -> Result<System<Pcfx>, PcfxBiosError> {
+    let mut system = System::pcfx_power_on_with_discs(
+        PcfxProfile::console(&bios, fxbmp),
+        bios,
+        instance,
+        discs,
+    )?;
+    for (port, device) in (0u8..).zip(ports) {
+        if device != PcfxPortDevice::None {
+            // A fresh queue at cut zero accepts both ports.
+            let admitted =
+                system.submit_pcfx(Time::pcfx(0), PcfxHostEvent::Device { port, device });
+            debug_assert!(admitted.is_ok());
+        }
+    }
+    Ok(system)
+}
+
+impl PcfxSession {
+    /// Cold boot a resolved console.
+    ///
+    /// # Errors
+    /// Refuses firmware the board does not admit and a malformed disc set.
+    pub fn boot(boot: PcfxBoot, instance: NonZeroU64) -> Result<Self, PcfxBiosError> {
+        let discs = boot.discs.into_boxed_slice();
+        let system = power_on(
+            boot.bios,
+            boot.fxbmp,
+            discs.clone(),
+            instance,
+            [PcfxPortDevice::Pad, PcfxPortDevice::None],
+        )?;
+        Ok(Self {
+            capture: Capture::new(system.pcfx_field(), system.pcfx_pcm_index()),
+            states: Box::new(state::Tools::new(&system)),
+            options: vec![fxbmp_option()],
+            system,
+            instance,
+            discs,
+            selected: 0,
+            info: CoreInfo {
+                name: "TopEmu PC-FX".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["pcfx".into()],
+                content_types: vec!["cue".into(), "chd".into()],
+            },
+            devices: input::devices(),
+            capture_open: false,
+            picture: PcfxPresentation::new(),
+            predicted: PcfxPresentation::new(),
+            predictor: None,
+            run_ahead: None,
+            digests: None,
+            cadence: None,
+            period: NOMINAL_TICKS,
+            slots: BTreeMap::new(),
+            next_slot: 0,
+            history: HostedRewindRing::new(0, 0),
+            rewind_enabled: false,
+            recording: None,
+            playback: None,
+            private: false,
+            gate: IntegrityGate::default(),
+            profiling: None,
+        })
+    }
+
+    /// Power cycle the console, keeping its ports, tray and backup memory.
+    fn reboot(&mut self) -> Result<(), EventError> {
+        let instance = self.instance.checked_add(1).ok_or(EventError::Refused)?;
+        let held = |port| {
+            self.system
+                .pcfx_port_device(port, self.cut())
+                .unwrap_or_default()
+        };
+        let ports = [held(0), held(1)];
+        let profile = self.system.pcfx_profile();
+        let image: Box<[u8]> = self.system.pcfx_bios().into();
+        let bios = if profile.bios() == PcfxBiosRevision::Synthetic {
+            PcfxBios::synthetic(image)
+        } else {
+            PcfxBios::resolve(Some(image))
+        }
+        .map_err(|_| EventError::Refused)?;
+        let disc = self.system.pcfx_disc(self.cut());
+        let mut system = power_on(bios, profile.fxbmp(), self.discs.clone(), instance, ports)
+            .map_err(|_| EventError::Refused)?;
+        system.pcfx_carry_backups(&self.system);
+        if !self.discs.is_empty() && disc != (Some(0), false) {
+            system
+                .submit_pcfx(Time::pcfx(0), PcfxHostEvent::Disc(disc.0))
+                .map_err(|_| EventError::Refused)?;
+        }
+        self.system = system;
+        self.instance = instance;
+        *self.states = state::Tools::new(&self.system);
+        self.slots.clear();
+        self.history.clear();
+        self.predictor = None;
+        self.private = false;
+        self.period = NOMINAL_TICKS;
+        self.gate = IntegrityGate::default();
+        self.clear_output();
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        TICKS_PER_SECOND
+    }
+
+    /// Ticks of the last complete field, 262 or 263 lines.
+    #[must_use]
+    pub const fn fixed_field_ticks(&self) -> u64 {
+        self.period
+    }
+
+    /// Two fields closer than this have the same number of lines.
+    #[must_use]
+    pub const fn cadence_tolerance() -> u64 {
+        PcfxTimebase::LINE / 2
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> PcfxProfile {
+        self.system.pcfx_profile()
+    }
+
+    #[must_use]
+    pub const fn behaviour_epoch(&self) -> u32 {
+        self.system.behaviour_epoch()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    /// Whether the cut is a field boundary, where slots and movies start.
+    #[must_use]
+    pub fn slot_ready(&self) -> bool {
+        !self.capture_open && self.system.pcfx_field().aligned()
+    }
+
+    pub fn take_field_cadence(&mut self) -> Option<(u64, bool)> {
+        self.cadence.take()
+    }
+
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.picture.info.is_some().then(|| self.picture.frame())
+    }
+
+    /// The picture restored by rewind, which has no field of its own.
+    #[must_use]
+    pub fn restored_picture(&self) -> Option<FrameRef<'_>> {
+        Some(self.picture.frame())
+    }
+
+    /// Borrow a fitted backup store and its write generation.
+    #[must_use]
+    pub fn backup(&self, store: PcfxSaveStore) -> Option<(&[u8], u64)> {
+        self.system.pcfx_backup(store)
+    }
+
+    /// Arms host-side accounting at scheduler and output boundaries.
+    pub fn set_profiling(&mut self, hooks: Option<Callbacks>) {
+        self.profiling = hooks;
+    }
+
+    /// Predict up to `depth` fields ahead of each shown field.
+    ///
+    /// # Errors
+    /// Refuses prediction under a claim or during movie playback.
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) -> Result<(), DebugError> {
+        if depth.is_some() && (self.integrity_mode() || self.playback.is_some()) {
+            return Err(DebugError::IntegrityOption(
+                "PC-FX run-ahead requires a live, unclaimed timeline.",
+            ));
+        }
+        self.run_ahead = depth;
+        if depth.is_none() {
+            self.predictor = None;
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.gate.forced
+    }
+
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.gate.active_claim()
+    }
+
+    /// Start a stock integrity claim at an eligible cold boot (ADR-0005,
+    /// ADR-0037 §10).
+    ///
+    /// # Errors
+    /// Refuses fixture firmware, a profile not yet accepted, run-ahead, movies,
+    /// a private timeline and a warm cut.
+    pub fn enter_integrity_claim(&mut self, claim: IntegrityClaim) -> Result<(), DebugError> {
+        if let Some(reason) = self.claim_refusal() {
+            return Err(DebugError::IntegrityOption(reason));
+        }
+        self.gate.check_entry(self.cut().edge)?;
+        self.disable_rewind();
+        self.gate.enter(claim);
+        Ok(())
+    }
+
+    fn claim_refusal(&self) -> Option<&'static str> {
+        if self.profile().bios() == PcfxBiosRevision::Synthetic {
+            Some("PC-FX integrity claims require a stock console BIOS.")
+        } else if !accepted_profile(self.profile()) {
+            Some("No PC-FX profile is accepted for integrity claims yet.")
+        } else if self.run_ahead.is_some()
+            || self.recording.is_some()
+            || self.playback.is_some()
+            || self.private
+        {
+            Some("Turn off PC-FX run-ahead and movies and power on again.")
+        } else {
+            None
+        }
+    }
+
+    pub fn leave_integrity_claim(&mut self) {
+        self.gate.leave();
+    }
+
+    fn open_capture(&mut self) {
+        if !self.capture_open {
+            self.capture
+                .reset(self.system.pcfx_field(), self.system.pcfx_pcm_index());
+            self.capture_open = true;
+        }
+    }
+
+    /// Advance to an exclusive cut inside the current field and keep its A/V
+    /// prefix for the field's delivery or a checkpoint.
+    ///
+    /// # Errors
+    /// Refuses claims, playback and a cut outside the current field.
+    pub fn run_to_cut(&mut self, target: Time) -> Result<(), StateError> {
+        if self.playback.is_some() || self.integrity_mode() {
+            return Err(StateError::Refused);
+        }
+        let end = if self.capture_open {
+            self.capture.field.target
+        } else {
+            self.system.next_frame_cut()
+        };
+        if !PcfxTimebase.is_live(target) || target.edge < self.cut().edge || target.edge >= end.edge
+        {
+            return Err(StateError::Invalid);
+        }
+        if target != self.cut() {
+            self.open_capture();
+            self.advance(target)?;
+        }
+        Ok(())
+    }
+
+    /// Run towards `target`, admitting movie inputs at the cuts that accepted
+    /// them. A guest reset can end the field earlier.
+    fn advance(&mut self, target: Time) -> Result<(), StateError> {
+        let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        loop {
+            let queued = self
+                .playback
+                .as_ref()
+                .and_then(Playback::next)
+                .filter(|entry| entry.accepted_at.edge < target.edge);
+            let stop = queued.map_or(target, |entry| entry.accepted_at);
+            let cut = self.cut();
+            if stop.edge < cut.edge {
+                return Err(StateError::Invalid);
+            }
+            if stop != cut {
+                let mut part: PcfxField = self.capture.field;
+                part.target = stop;
+                let (mut video, pcm) = self.capture.sinks();
+                let mut sink = top_core::av::AvSink {
+                    video: &mut video,
+                    audio: pcm,
+                };
+                let outcome = if let Some(hooks) = self.profiling {
+                    profiled_play!(hooks, |exec| self
+                        .system
+                        .run_pcfx_field(exec, part, &mut sink))
+                } else {
+                    self.system.run_pcfx_field(&mut Play, part, &mut sink)
+                };
+                let top_core::RunOutcome::Reached(reached) = outcome else {
+                    return Err(StateError::Invalid);
+                };
+                self.capture.prefix = Some(video.prefix());
+                if reached.edge < stop.edge {
+                    return Ok(());
+                }
+            }
+            let Some(entry) = queued else {
+                return Ok(());
+            };
+            self.admit(entry.at, entry.event)
+                .map_err(|_| StateError::Invalid)?;
+            if let Some(playback) = &mut self.playback {
+                playback.cursor += 1;
+            }
+        }
+    }
+
+    fn finish_field(&mut self, show: bool) -> Result<(), StateError> {
+        self.open_capture();
+        let field = self.capture.field;
+        if self.system.pcfx_field_info(field).is_none() {
+            self.advance(field.target)?;
+        }
+        let info = self
+            .system
+            .pcfx_field_info(field)
+            .ok_or(StateError::Invalid)?;
+        self.capture_open = false;
+        let _scope = self.profiling.map(|hooks| hooks.scope(Stage::Video));
+        let (writer, pcm) = self.capture.sinks();
+        let mut video = writer.finish(info);
+        video.source = top_core::av::SourceId::PcfxMixer;
+        let complete = video.info.complete && video.info.aligned;
+        let ticks = video.info.end - video.info.start;
+        self.cadence = Some((ticks, complete));
+        if complete {
+            self.period = ticks;
+        }
+        self.digests = video
+            .info
+            .complete
+            .then(|| present::digests(&video, pcm))
+            .flatten();
+        if show {
+            self.picture.render(&video, present::project(video.info));
+        }
+        Ok(())
+    }
+
+    /// Run `depth` private fields, keep the last picture, and roll back.
+    fn predict(&mut self, depth: NonZeroU8) -> Result<bool, StateError> {
+        let mut predictor = self.predictor.take().unwrap_or_else(|| Predictor {
+            slot: self.system.slot(),
+            capture: Capture::new(self.system.pcfx_field(), self.system.pcfx_pcm_index()),
+        });
+        if self.system.save(&mut predictor.slot).is_err() {
+            self.predictor = Some(predictor);
+            return Ok(false);
+        }
+        let (cadence, digests, period) = (self.cadence, self.digests, self.period);
+        core::mem::swap(&mut self.capture, &mut predictor.capture);
+        // The prediction weaves over the retained field.
+        self.predicted.clone_from(&self.picture);
+        core::mem::swap(&mut self.picture, &mut self.predicted);
+        let predicted =
+            (0..depth.get()).all(|index| self.finish_field(index + 1 == depth.get()).is_ok());
+        let restored = self
+            .system
+            .load(&mut predictor.slot)
+            .map_err(crate::state::positional_error);
+        core::mem::swap(&mut self.capture, &mut predictor.capture);
+        core::mem::swap(&mut self.picture, &mut self.predicted);
+        self.predictor = Some(predictor);
+        (self.cadence, self.digests, self.period) = (cadence, digests, period);
+        self.capture_open = false;
+        restored.map(|()| predicted)
+    }
+
+    fn clear_output(&mut self) {
+        self.capture_open = false;
+        self.picture = PcfxPresentation::new();
+        self.digests = None;
+        self.cadence = None;
+    }
+
+    fn stop(&self, target: Time) -> RunOutcome {
+        let reason: StopReason = stopped(self.cut(), target);
+        RunOutcome::Stopped(reason)
+    }
+}
+
+/// Profiles that passed the acceptance cuts of ADR-0037 §13. Add one only with
+/// the evidence that section asks for.
+const fn accepted_profile(_: PcfxProfile) -> bool {
+    false
+}
+
+fn fxbmp_option() -> OptionDef {
+    OptionDef {
+        key: PCFX_FXBMP_KEY.into(),
+        label: "FX-BMP memory card".into(),
+        description: "Fit the 128 KiB backup memory card.".into(),
+        category: None,
+        values: [("off", "Not fitted"), ("on", "Fitted")]
+            .into_iter()
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "off".into(),
+        takes_effect_on_load: true,
+        enhancement: None,
+    }
+}
+
+impl CoreSession for PcfxSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            width: self.picture.image.width,
+            height: self.picture.image.height,
+            max_width: present::WIDTH,
+            max_height: present::WOVEN_HEIGHT,
+            aspect: ASPECT,
+            fps: Ratio {
+                numerator: PcfxTimebase::RATE,
+                denominator: NonZeroU64::new(self.period).unwrap_or(NonZeroU64::MIN),
+            },
+            sample_rate: present::SAMPLE_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        if self.discs.is_empty() {
+            None
+        } else {
+            Some(self)
+        }
+    }
+
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+
+    fn levels(&self) -> Option<&[Level]> {
+        None
+    }
+
+    fn push_event(&mut self, event: HostEvent) -> Result<(), EventError> {
+        let cut = self.cut();
+        let at = event.at.unwrap_or(cut);
+        if !PcfxTimebase.is_live(at) {
+            return Err(EventError::Unsupported);
+        }
+        if at.edge < cut.edge {
+            return Err(EventError::Past);
+        }
+        if let HostEventKind::DiscIndex(index) = event.kind {
+            return self.select_disc(at, index);
+        }
+        if let HostEventKind::Reset(kind) = event.kind {
+            return match kind {
+                // The console button is a timed input like any other.
+                ResetKind::Soft => self.submit_input(at, PcfxHostEvent::Reset),
+                ResetKind::PowerOn if at == cut => self.reset(kind),
+                ResetKind::PowerOn => Err(EventError::Unsupported),
+            };
+        }
+        match self.host_input(at, &event.kind)? {
+            Some(input) => self.submit_input(at, input),
+            None => Ok(()),
+        }
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        self.digests = None;
+        self.cadence = None;
+        if self.playback_finished() {
+            self.playback = None;
+        }
+        let target = if self.capture_open {
+            self.capture.field.target
+        } else {
+            self.system.next_frame_cut()
+        };
+        let retained = ctl.phase == ExecutionPhase::Retained;
+        if !PcfxTimebase.is_live(target)
+            || target.edge <= self.cut().edge
+            || (!retained && (self.integrity_mode() || self.recording.is_some()))
+        {
+            return self.stop(target);
+        }
+        // Advancement on a caller's private timeline stays private until a
+        // checkpoint is restored. Prediction below rolls back its own branch.
+        self.private |= !retained;
+        if self.finish_field(ctl.video).is_err() {
+            return self.stop(target);
+        }
+        if ctl.audio && !self.capture.pcm.frames.is_empty() {
+            out.audio.push(self.capture.pcm.batch());
+        }
+        let mut predicted = false;
+        if let Some(depth) = self.run_ahead.filter(|_| ctl.video && !self.private) {
+            // The batch above borrows the retained capture, which prediction
+            // swaps out and back untouched.
+            let Ok(rendered) = self.predict(depth) else {
+                return self.stop(target);
+            };
+            predicted = rendered;
+        }
+        if ctl.video {
+            let picture = if predicted {
+                &self.predicted
+            } else {
+                &self.picture
+            };
+            out.video = VideoOut::Software(picture.frame());
+        }
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        if ctx == StateContext::SameInstanceManaged {
+            return self.save_managed();
+        }
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        match (ctx, src) {
+            (StateContext::SameInstanceManaged, StateSource::Managed(token)) => {
+                self.load_managed(token)
+            }
+            (ctx, StateSource::Bytes(bytes)) => self.load_bytes(ctx, bytes),
+            _ => Err(StateError::Unsupported),
+        }
+    }
+
+    fn release_state(&mut self, token: StateToken) {
+        if let StateToken::Managed(token) = token {
+            self.release_managed(token);
+        }
+    }
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        match kind {
+            ResetKind::Soft => self.submit_input(self.cut(), PcfxHostEvent::Reset),
+            ResetKind::PowerOn => {
+                self.gate.check()?;
+                if self.recording.is_some() || self.playback.is_some() {
+                    return Err(EventError::Refused);
+                }
+                self.reboot()
+            }
+        }
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let mut report = IntegrityReport::default();
+        if let Some(value) = self.value(PCFX_FXBMP_KEY) {
+            report.options.push((PCFX_FXBMP_KEY.into(), value.into()));
+        }
+        if self.run_ahead.is_some() {
+            report
+                .options
+                .push(("pcfx_run_ahead".into(), "enabled".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
+    }
+
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        Vec::new()
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl MediaControl for PcfxSession {
+    fn ejected(&self) -> bool {
+        self.system.pcfx_disc(self.cut()).1
+    }
+
+    fn image_count(&self) -> u32 {
+        u32::try_from(self.discs.len()).unwrap_or(u32::MAX)
+    }
+
+    fn image_index(&self) -> u32 {
+        let mounted = self.system.pcfx_disc(self.cut()).0;
+        u32::from(mounted.unwrap_or(self.selected))
+    }
+
+    fn set_ejected(&mut self, ejected: bool) -> Result<(), ControlError> {
+        let at = self.cut();
+        match self
+            .host_input(at, &HostEventKind::DiscEjected(ejected))
+            .map_err(input::control_error)?
+        {
+            Some(event) => self.submit_input(at, event).map_err(input::control_error),
+            None => Ok(()),
+        }
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        self.select_disc(self.cut(), index)
+            .map_err(input::control_error)
+    }
+}
+
+impl PortSet for PcfxSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if input::port(port).is_ok() {
+            &self.devices
+        } else {
+            &[]
+        }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        self.system
+            .pcfx_port_device(input::port(port).ok()?, self.cut())
+            .map(input::device_id)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        let port = input::port(port).map_err(input::control_error)?;
+        let device = input::device_from_id(device).ok_or(ControlError::Unsupported)?;
+        self.submit_input(self.cut(), PcfxHostEvent::Device { port, device })
+            .map_err(input::control_error)
+    }
+}
+
+impl OptionSet for PcfxSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+
+    fn schema(&self) -> &[OptionDef] {
+        &self.options
+    }
+
+    fn value(&self, key: &str) -> Option<&str> {
+        (key == PCFX_FXBMP_KEY).then(|| if self.profile().fxbmp() { "on" } else { "off" })
+    }
+}
+
+impl MemoryMap for PcfxSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        const MAP: [MemoryDescriptor; 3] = [
+            region(0, top_core::pcfx::board::PCFX_RAM_SIZE),
+            region(1, top_core::pcfx::board::PCFX_BACKUP_SIZE),
+            region(2, top_core::pcfx::board::PCFX_FXBMP_SIZE),
+        ];
+        // The card region exists only on a fitted console.
+        &MAP[..if self.profile().fxbmp() { 3 } else { 2 }]
+    }
+
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        match region {
+            0 => Some(self.system.pcfx_dram()),
+            1 => self.backup(PcfxSaveStore::Internal).map(|(cells, _)| cells),
+            2 => self.backup(PcfxSaveStore::FxBmp).map(|(cells, _)| cells),
+            _ => None,
+        }
+    }
+}
+
+/// Main RAM and the compact backup images, one address space each.
+const fn region(space: u32, len: usize) -> MemoryDescriptor {
+    MemoryDescriptor {
+        space: AddressSpace(space),
+        start: 0,
+        len: len as u64,
+        read_only: true,
+        big_endian: false,
+    }
+}
