@@ -473,7 +473,7 @@ use alloc::boxed::Box;
 use core::num::NonZeroU64;
 
 use top_huc6280::{Cpu, Lines};
-use top_state::{MemBlock, MemClass, MemId, StateError, Synced};
+use top_state::{MemBlock, MemClass, MemId, Synced};
 use top_time::{PceTimeError, PceTimebase as Grid, Time};
 
 use super::{
