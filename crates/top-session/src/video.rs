@@ -312,8 +312,7 @@ impl Surface {
             };
             // A stop inside the 24-tick portion of a normal H40 tail can
             // arrive before its stretched dots distinguish it from fast H40.
-            if period >= FINE
-                && period <= usize::MAX / 2
+            if (FINE..=usize::MAX / 2).contains(&period)
                 && !opening_cut_line(field).is_some_and(|(_, cut)| {
                     cut.line_ticks != (self.grid_width(period) * period) as u64
                 })
@@ -464,7 +463,7 @@ impl Surface {
         Some((head_ticks, tail))
     }
 
-    pub(crate) fn resolve_grid(&mut self, field: &Field<'_>, profile: DacProfile, period: usize) {
+    fn select_field_profile(&mut self, field: &Field<'_>, profile: DacProfile) -> bool {
         let jaguar = field
             .lines
             .first()
@@ -478,8 +477,12 @@ impl Surface {
             self.clear();
             self.profile = id;
         }
+        jaguar || !profile.tables.is_empty()
+    }
+
+    pub(crate) fn resolve_grid(&mut self, field: &Field<'_>, profile: DacProfile, period: usize) {
         let width = self.grid_width(period);
-        if profile.tables.is_empty() && !jaguar {
+        if !self.select_field_profile(field, profile) {
             self.width = width;
             self.period = period;
             return;
