@@ -12,7 +12,7 @@
 //! | XM expansion module: RAM, POKEY, YM2151 | cartridge slot, passes a game cartridge through | `expansion` |
 //! | Joysticks, `ProLine` pads and the Atari 2600 devices | the two controller jacks | `ports` |
 //! | XG-1 light gun | a controller jack | `gun` |
-//! | SaveKey or `AtariVox` EEPROM | the right controller jack | `eeprom` |
+//! | `SaveKey` or `AtariVox` EEPROM | the right controller jack | `eeprom` |
 //!
 //! `mod`, `slots` and `state` hold the composition: execution, scheduling and
 //! savestates. `debug`, `guest`, `mutation` and `session` are observers and
