@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # ADR-0041 — Pluggable physical connections for the Mega Drive family
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-22
-- Deciders: owner, delegated to the architecture guardian
+- Deciders: owner, delegated to the architecture guardian, who approved the
+  direction and accepted this text after one read-only review
 - Inputs: [ADR-0002](0002-timebase-and-scheduling.md), [ADR-0003](0003-state-model.md),
   [ADR-0004](0004-cpu-core-form.md) §8, [ADR-0012](0012-32x-composition-amendments.md),
   [ADR-0017](0017-mega-ld-composition.md), the owner's direction of 2026-12-22
@@ -15,11 +16,18 @@
   invariant (§2.3.1), clocked passive units (§2.1), external connectors of a
   unit (D6), the crate name `top-machine-md`, the ordering with the kernel
   programme (§5) and the four decisions (§8).
+- Revision 3 (2026-12-22): the seven blocking findings of the read-only
+  review (gpt-6.3-astra) and its cheap nits. ROM hooks and `advance_private`
+  are merged hooks; `adapter_effect` and the read/write orders join the
+  cross-term list; the `CD`, `COMBINED` and `INLINE` parameters are described
+  in full; §2.7 separates combined master ids from session ids and adds the
+  cross-domain hit filter; Microwire is not a Mega Drive part.
 
 Code references are repository-relative and were read at `67ef0d9d3`.
 `core/` abbreviates `crates/top-core/src/`. Nothing here was compiled or run:
 every proposed signature and every expected cost is **UNVERIFIED** until its
-step lands with the listed checks.
+step lands with the listed checks. Accepted means the direction and the
+rules are decided; it does not mean any of this is implemented.
 
 ## 0. Decision in brief
 
@@ -129,11 +137,11 @@ arbitrates. What exists today:
 
 | Unit | In the code | How it is advanced | Master in the table |
 |---|---|---|---|
-| SVP DSP (Virtua Racing) | `top-svp`, held in the console's chip block (`core/md/chips.rs:446`) | `clock_svp` runs it to its own `next_edge` (`core/md/chips.rs:1188-1229`); the edge is folded into `next_change` (`core/md/chips.rs:2052-2067`) and `change` (`core/md/chips.rs:2160-2164`) | None. Its contention with the 68000 over the cartridge ROM and DRAM is two private arbiters in the board state (`svp_buses`, `core/md/board.rs:1652`; `svp_available`, `core/md/scheduler.rs:757-765`). It also switches the Play ROM slice off (`core/md/scheduler.rs:3585-3587`) |
+| SVP DSP (Virtua Racing) | `top-svp`, held in the console's chip block (`core/md/chips.rs:446`) | `clock_svp` runs it to its own `next_edge` (`core/md/chips.rs:1188-1229`). Three hooks reach it: `next_change`, which leaves its edge out when deferred and not strict (`core/md/chips.rs:2052-2067`); `advance_private`, which clocks it directly when not strict (`core/md/chips.rs:2110-2115`); and `semantic_deadline` and `change` (`core/md/chips.rs:2117-2123,2160-2164`) | None. Its contention with the 68000 over the cartridge ROM and DRAM is two private arbiters in the board state (`svp_buses`, `core/md/board.rs:1652`; `svp_available`, `core/md/scheduler.rs:757-765`). It also switches the Play ROM slice off (`core/md/scheduler.rs:3585-3587`) |
 | XBAND modem | `crates/top-cart/src/xband.rs` | Not advanced: no modem processor, data pump or telephone line is modelled. The modem status is register state (header quirk 12, lines 345-361; U-0601) | None |
-| MegaSD controller and PCM | `crates/top-cart/src/megasd.rs:838,911` | `Cartridge::advance_megasd_pcm` (`crates/top-cart/src/lib.rs:754-759`), called by the chip block before samples (`core/md/chips.rs:765,1060`); deadline through `next_output_change` (`core/md/chips.rs:1157,2172`) | None |
+| MegaSD controller and PCM | `crates/top-cart/src/megasd.rs:838,911` | Two paths. The PCM cursor is caught up at samples and cuts by `Cartridge::advance_megasd_pcm` (`crates/top-cart/src/lib.rs:754-759`, `core/md/chips.rs:765,1060`). Command completion runs in `Cartridge::advance_to` (`crates/top-cart/src/lib.rs:1759-1774`). Deadline through `next_output_change` (`core/md/chips.rs:1157,2172`) | None |
 | Mega EverDrive PRO (32X and 32X CD, emulator-only profile) | `core/x32/pro.rs`, held in the console's chip block (`core/md/chips.rs:444`) | Time enters as the `at` of each access and of `vblank` (`core/x32/pro.rs:772,818,898,922`); no free-running processor | None. Its accelerator boards refuse every table but Fast (`core/x32/pro.rs:683`, `core/x32/mod.rs:545-551`) |
-| Serial EEPROM, Microwire | `crates/top-cart/src/eeprom.rs:295`, `crates/top-cart/src/microwire.rs:374` | `Cartridge::advance_to` (`crates/top-cart/src/lib.rs:1759-1764`) | None |
+| Serial I²C EEPROM | `crates/top-cart/src/eeprom.rs:295` | `Cartridge::advance_to`, which also advances the XBAND's child cartridge (`crates/top-cart/src/lib.rs:1759-1774`) | None |
 
 In the model these stay passive. The SVP and its two arbiters move from the
 console's chip block and board state into the cartridge unit and the slot's
@@ -286,11 +294,17 @@ gives three classes:
 
 | Class | Hooks and constants | Rule in `Attached` |
 |---|---|---|
-| Console only | `now`, `skip`, `run`, `advance_private`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` | Forwarded to `BoardHooks` |
-| One connector only | Slot: `linear_rom`, `inline_cart`, `play_rom`, `local_decode`, `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL`. Expansion: `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` | Forwarded to that group. Four of the slot hooks take one expansion **signal** as an argument (the boot window base), because today the disc BIOS answers at cartridge addresses (`core/mcd/adapter.rs:212-252`, `core/md/adapter.rs:938-963`) |
-| Merged | `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change` (and its bench twin), `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` | Every group has its half; `Attached` combines them by one stated rule: decode in physical order (slot, then expansion, then console); the answering group samples and applies; deadlines take the minimum; settlement hooks run in D1 order; a crossing belongs to the first edge that selects it |
+| Console only | `now`, `skip`, `run`, `take_dma`, `put_dma`, `interrupts`, `irq_sources`, `sound_reset`, `stopped`, `observation`, `observe_open_main`, `observe_sound_denial`, `cache_device_deadline`, `fifo_wait`, `extra_route`, `extra_response`, `play_dma_request`; `RECEIVERS`, `OWN_MASTER`, `HAS_CHANGES`, `HOST_RESET_EXTRAS`, `RESET_SOURCE_IS_BOARD_ONLY`, `FOREIGN_STORAGE` | Forwarded to `BoardHooks` |
+| One connector only | Slot: `selects_cartridge_save`, `snoop_main_write`, `adapter_effect`, `md_wait`, `advance_tail`, `pbc_peek`, `pbc_strobe`, `pbc_media`, `pbc_pause`; `SNOOPS_MAIN_WRITES`, `DEFER_TAIL`. Expansion: `play_word_ram_ready`, `play_word_ram_access`; `HAS_CD_WORD_RAM` | Forwarded to that group. `adapter_effect` takes the slot's own content tag, which the plain 32X wrapper fixes to `Inserted` and the combined one passes as is (item 11 below) |
+| Merged | `linear_rom`, `play_rom`, `inline_cart`, `local_decode`, `advance_private`, `route`, `sample`, `apply`, `response`, `crossing_route`, `crossing_posted`, `post_adapter`, `post_adapter_at`, `window_end`, `next_change` (and its bench twin), `semantic_deadline`, `change`, `advance`, `before_samples`, `host_reset`, `system_reset_level`, `host_input`, `play_closed_cycle`; `LIVE_CROSSINGS`, `PLAY_CENSUS` | Every group has its half; `Attached` combines them by one stated rule: decode in physical order (slot, then expansion, then console); the answering group samples and applies; deadlines take the minimum; settlement hooks run in D1 order; a crossing belongs to the first edge that selects it. The four ROM hooks are merged because the expansion edge can supply the linear ROM of a Play window: the CD port hands out the BIOS as shared bytes with a mask and as a borrowed view (`core/mcd/adapter.rs:46-54,212-250`), and the wrappers choose between that and the cartridge (`core/md/adapter.rs:938-963`). A signal alone cannot carry that, so each edge offers its candidate and `Attached` selects by the boot signal and the slot content. `advance_private` is merged because the chip block's implementation clocks the SVP, which becomes part of the cartridge unit (§2.1) |
 
-`storage_backdoor` is test-only. This classification is from reading, not
+`storage_backdoor` is test-only. `MdExt` adds `post_crossing` and `reset_pin`
+(`core/md/mod.rs:272-279`), which stay with the console. One behaviour must
+be kept exactly: the forwarding macro of the add-on wrappers does not forward
+`irq_sources`, `observe_open_main` and `observe_sound_denial`
+(`core/md/adapter.rs:20-89`), so with a unit attached these three use the
+trait defaults today; and `sound_reset` consults the converter
+(`core/md/chips.rs:2715-2721`). This classification is from reading, not
 from a compiled split; step 4 commits it as a table next to the trait, and a
 hook that fits no class is a finding against this ADR.
 
@@ -300,8 +314,8 @@ window (`core/mcd/mod.rs:496-503`); RV and ADEN gate the cartridge windows;
 two drivers on one bus resolve by the driven masks
 (`core/md/adapter.rs:855-866`).
 
-The acceptance list for the signal set is every place where today's combined
-wrapper differs from "32X wrapper plus CD wrapper" (`core/md/adapter.rs:
+The acceptance list for the connector contract (signals, plus the ROM
+candidates above) is every place where today's combined wrapper differs from "32X wrapper plus CD wrapper" (`core/md/adapter.rs:
 832-1112`):
 
 1. `selects_cd`, `pro_floats` (840-853): a mounted flash cart that is not
@@ -322,8 +336,12 @@ wrapper differs from "32X wrapper plus CD wrapper" (`core/md/adapter.rs:
    when a cartridge is inserted.
 7. `crossing_route`, `post_adapter_at`, `crossing_posted` (1011-1023):
    first edge that selects the cycle.
-8. `sample`, `apply` (1024-1106): the order flash cart, CD crossing, disc
-   BIOS, RAM cartridge, 32X window; RAM-cartridge writes and writes to
+8. `sample`, `apply` (1024-1106): two different orders. A **read** checks
+   the floating flash-cart window first, then the CD crossing, then the disc
+   BIOS (both with flash-cart contention), and only then the flash cart's
+   own sample, the RAM cartridge and the 32X window. A **write** offers the
+   flash cart first (`pro_apply`), then the CD crossing, the BIOS, the RAM
+   cartridge and the 32X window. RAM-cartridge writes and writes to
    `$A15100`/`$A15106` catch the SH-2 side up first.
 9. `advance` (1107-1111): PWM is staged late in the combined machine, until
    the 32X tail arrives.
@@ -334,6 +352,19 @@ wrapper differs from "32X wrapper plus CD wrapper" (`core/md/adapter.rs:
     32X wrapper sets to `!DIRECT` (747); and it never wraps the profile hooks
     for LaserDisc line zero, which the CD wrapper does under `PAC`
     (`core/mcd/adapter.rs:196-202,315-329`).
+
+11. `adapter_effect` (964-970 against 723-731): the plain 32X wrapper
+    reports with the slot fixed to `Inserted`; the combined wrapper passes
+    the real slot content, which decides whether an RV hole can be reported
+    (205-230).
+12. Smaller differences of the same kind: `md_wait` is unconditional in the
+    combined wrapper and guarded by `DIRECT` in the 32X one (740-744, 907-909);
+    `play_dma_request` gains the `PLAY` guard of the CD side (910-912);
+    `play_word_ram_ready` drops that guard and relies on item 4 (913-917);
+    the combined wrapper overrides `post_adapter_at` and inherits the
+    default `post_adapter` and `advance_tail`; its `system_reset_level`
+    covers both the flash cart and the RAM cartridge through `ram_board()`
+    (901-906, `core/x32/map.rs:240-243`).
 
 A term that cannot be written with signals is recorded as a gap, never
 solved by naming the other unit. The list is a floor: step 4d commits a
@@ -356,18 +387,20 @@ four compositions and the three drivers, read at `67ef0d9d3`:
 | `Devices<N>`, `MdIsland<N>`, `Runtime<_, _, N, _>` (`core/md/scheduler.rs:261,2179`) | Masters of the MD group: 68000, Z80 and, with `N = 3`, the VDP DMA | Type; every tower machine uses 3 (`core/md/machine.rs:225-229`) | Unchanged |
 | `Runtime<_, _, _, PBC>` (`core/md/scheduler.rs:2179`) | The converter's response set; also switches the Play slice off (`3577-3587`) | Value `board.pbc`, once per run (`core/md/mod.rs:242-252`) | Scheduler parameter, named by the `Md` shape's entry from `MdSlot::PowerBase`. No other shape names `true` |
 | `run_window<LOOKAHEAD>` (`core/md/scheduler.rs:3577`) | Whether the Play slice may be tried | Call sites: `true` for the plain console (`3547-3549`), `false` for the 32X fixture board (`core/md/machine.rs:1722-1725`), equal to `DIRECT`/`PLAY` in the three add-on wrappers (`core/md/machine.rs:1684`, `core/mcd/adapter.rs:345`, `core/md/adapter.rs:1139`) | Equal to `PLAY`; named by the shape's entry |
-| `AdapterWindow<DIRECT>`, `Devices32x<DIRECT, _>` (`core/md/adapter.rs:103,119`) | Cooperative Play window, which owns the SH-2 catch-up, against the serial window | `cooperative.active`, once per run (`core/x32/driver.rs:573-599`) | `PLAY` of `S32xUnit::Window` |
+| `AdapterWindow<DIRECT>`, `Devices32x<DIRECT, _>` (`core/md/adapter.rs:103,119`) | Cooperative Play window, which owns the SH-2 catch-up, against the serial window | Read from `cooperative.active` on every entry (`core/x32/driver.rs:573-599`). That flag is established once, at cold power, from the configuration and `!exec.table.global` (`core/x32/driver.rs:567-571`); eligibility also depends on the profile parameters, the firmware boot and strictness (`core/x32/mod.rs:2007-2010`) | `PLAY` of `S32xUnit::Window` |
 | `CdPort<PLAY>`, `DevicesCd<PLAY, _>`, `Devices32xCd<PLAY, _>` (`core/mcd/adapter.rs:18,183`, `core/md/adapter.rs:832`) | Play census, Word RAM shortcut and linear ROM against the serial window | Standalone: the execution type and `config.strict` (`core/mcd/mod.rs:1679-1699`). Combined: `config.profile` (`core/x32cd/driver.rs:37`) | `PLAY` of `MegaCdUnit::Port`. One MD window has one `PLAY` for both edges, as the combined wrapper already requires |
 | `Devices32x<_, PRO>`, `Devices32xCd<_, PRO>`, `run_cooperative<_, PRO>`, `old_reset_tail<PRO>`, `cooperative_tail<PRO>` | Flash cart in the 32X slot: snoops main writes, no linear ROM, no closed-cycle slice | `match` on the slot tag, once per run (`core/x32/driver.rs:571-599`, `core/x32cd/driver.rs:15-20`) | `V` of `S32xUnit::Window`: `S32xSlot::Flash` |
 | `Devices32xCd.slot: CartridgeSlot` (`core/md/adapter.rs:836`) | Inserted, RAM cartridge or flash cart, for route, sample and apply | Value, tested per access today | Value inside the 32X window, as today |
-| `Host::CARTRIDGE_SLOT`, `DiscSlot<_, SLOT>` (`core/x32/cooperative.rs:60,72-78`) | What the SH-2 side sees in its slot: empty, RAM cartridge, flash cart | `match`, once per catch-up (`core/x32/cooperative.rs:402-408`) | Unchanged, inside `S32xUnit` |
+| `Host::CARTRIDGE_SLOT`, `DiscSlot<_, SLOT>` (`core/x32/cooperative.rs:60,72-78`) | What the SH-2 side sees in its slot: an inserted cartridge (the default), empty, RAM cartridge, flash cart | `match`, once per catch-up (`core/x32/cooperative.rs:402-408`) | Unchanged, inside `S32xUnit` |
 | `DevicesCd<_, PAC>` and the `PAC` parameter of the CD driver functions | Sega PAC board: LaserDisc line-zero hooks around board samples, PAC sub-CPU addressing, PAC drive clock | `match config.board`, once per run (`core/mcd/mod.rs:1667-1677`) | `V` of `MegaCdUnit::Port` and of the unit's own driver functions |
 | `S32xProfile<SCI_LINK, GRID, PEER>` (`core/x32/mod.rs:443`) | SCI cross-connection, receiver contract or legacy identity, serial peer contract: tables, `SINGLE_STEP`, epoch (`471-507`, `2047-2057`) | Type of the composition, chosen by the host | Parameters of `S32xUnit`; they reach the tables through `Shape` |
 | `Serial<GRID, PEER, SPLIT, PRO>` (`core/x32/driver.rs:1265-1283`) | `SPLIT`: split cartridge read for a RAM cartridge or flash cart (`1872-1883`); `PRO` as above | Same `match` as `PRO` | Unchanged; parameters of the slot side's driver, not of the scheduler |
-| `run_adapter<CD>` (`core/x32/driver.rs:2693,3174-3183`) | Whether the serial 32X driver lends a CD port to the MD window | Call sites (`core/x32/driver.rs:579-599`, `core/x32cd/driver.rs:110`) | Removed as a flag: it is the type `E` |
-| `advance_slices<PAC, COMBINED>` (`core/mcd/play.rs:781,822`) | `COMBINED`: a slot side with masters runs inside the CD slice | Call site (`core/x32cd/driver.rs:38`) | Removed as a flag: an associated constant of `S` |
-| `SubPlayBus<PAC, LOOKAHEAD, _>` (`core/mcd/play.rs:1722`) | The sub-CPU's Play bus | Inside the CD driver | Unchanged, inside `MegaCdUnit` |
-| Execution type `X` and its constants `OBSERVED`, `STEPPED`, `COUNTED`, `MEASURE`, `STRUCTURAL` (`core/exec.rs:487`); `exec.exact()`, `exec.audit()` | Play or serial driver; observation paths | `Composition::admits` and the driver entries (`core/x32/mod.rs:545-551`, `core/mcd/mod.rs:1679-1699`, `core/x32cd/mod.rs:1092-1105`, `core/md/scheduler.rs:3577-3587`) | Unchanged; `Shape::enter` and the shape's `admits` |
+| `run_adapter<CD>`, `deliver_inputs<CD>`, `deliver_board::<CD>` (`core/x32/driver.rs:1366-1377,2693`, `core/x32/input.rs:601-613`) | "The serial 32X driver runs under a CD slice." It lends the CD port to the MD window (`3174-3183`) and also gates serial initialization (`2705`), input delivery with the receiver reset and DREQ handling, eligibility for private owner windows and empty prefixes (`2756-2770`), the SH interrupt reset (`3379`) and the reconciliation of open grants (`3404`) | Call sites (`core/x32/driver.rs:579-599`, `core/x32cd/driver.rs:110`) | Not a free flag any more: an associated constant of the expansion side (`E::SLICES_TIME`). Every behaviour listed is kept under that constant; none is dropped with the parameter |
+| `advance_slices<PAC, COMBINED>` (`core/mcd/play.rs:781`) | `COMBINED`: after forced sub-CPU execution the slice bounds are recomputed, without promoting inline grants or discarding receipts (`815-828`). The slot driver itself arrives as the closure | Call site (`core/x32cd/driver.rs:38`) | An associated constant of the slot side (`S::ADDS_MASTERS`); the recomputation is kept under it |
+| `CdPlayView::grant<INLINE>` (`core/mcd/mod.rs:1320`) | Whether a grant must account for an occupied graphics engine: `true` on the inline path, `false` on the posted path. Both exist in Play, so it is independent of `PLAY` | Call sites inside the CD driver (`core/mcd/play.rs:184-206,846-847`) | Unchanged, inside `MegaCdUnit`. It adds no scheduler combination |
+| `SubPlayBus<PAC, LOOKAHEAD, _>` (`core/mcd/play.rs:1722`) | The sub-CPU's Play bus; `LOOKAHEAD` is speculative execution of private program-RAM reads, selected only with `PAC = false` | Inside the CD driver | Unchanged, inside `MegaCdUnit` |
+| Repeated sites of the parameters above: `OwnerTargets<GRID, PRO>`, `rephase_serial<GRID>`, `advance_slot<SPLIT, PRO>`, `SubPeripherals<PAC>`; `PRO` also specialises PCM mixing and vertical-blank delivery in the chip block (`core/md/chips.rs:709-725,1476-1482`); the combined serial driver fixes `GRID = true`, `PEER = false` (`core/x32cd/driver.rs:97`) | No new axis | — | Unchanged |
+| Execution type `X` and its constants `OBSERVED`, `STEPPED`, `COUNTED`, `MEASURE`, `STRUCTURAL` (`core/exec.rs:487`); `exec.exact()`, `exec.audit()` | Play or serial driver; observation paths. Exact execution also refuses the SVP clock-multiplier hack and the fast cartridge ROM hack (`core/md/mod.rs:230-240`, `core/x32/mod.rs:557-568`) | `Composition::admits` and the driver entries (`core/x32/mod.rs:545-551`, `core/mcd/mod.rs:1679-1699`, `core/x32cd/mod.rs:1092-1105`, `core/md/scheduler.rs:3577-3587`) | Unchanged; `Shape::enter` and the shape's `admits` |
 | Wrapper constants derived from the above: `PLAY_CENSUS`, `HAS_CD_WORD_RAM`, `SNOOPS_MAIN_WRITES`, `DEFER_TAIL`, `LIVE_CROSSINGS` | Scheduler fast paths | Per wrapper | Computed in the one `Attached` implementation from the two groups' constants. Two are cross terms (items 4 and 10 of §2.3) |
 
 **Flash cart and RAM cartridge without a per-access branch.** Neither is a
@@ -393,6 +426,13 @@ combinations of `Devices` implementor, `LOOKAHEAD` and `PBC`:
 | `Devices32x<DIRECT, PRO>` | 4, `LOOKAHEAD = DIRECT` | `Attached<S32xUnit::Window<PLAY, V>, NoExpansion::Port>`, 4 |
 | `DevicesCd<PLAY, PAC>` | 4, `LOOKAHEAD = PLAY` | `Attached<MdSlot::Window, MegaCdUnit::Port<PLAY, V>>`, 4 |
 | `Devices32xCd<PLAY, PRO>` | 4, `LOOKAHEAD = PLAY` | `Attached<S32xUnit::Window<PLAY, V>, MegaCdUnit::Port<PLAY, false>>`, 4 |
+
+The third `Chips` combination is named by non-test code but reached only
+with `fixture_endpoints`, which only tests enable at this commit
+(`core/x32/driver.rs:566`, `core/x32/mod.rs:2019`). The benchmark
+compositions of `md-bench` use two more implementors, `DormantMaster` and
+`()` (`core/md/benchmark.rs:60-81,109-143`); they are outside the fifteen
+and stay inside the binary baseline.
 
 Each is compiled once per execution type that reaches it, and that product is
 what the build budget counts (`CONTRIBUTING.md:18-32`). Fifteen is UNVERIFIED
@@ -508,11 +548,19 @@ wide. In this model that is a property of **an active unit in another clock
 domain on a connector**.
 
 - The kernel keeps mechanism only: a generic `ObservationBank<N>` and
-  `Receipts<N>` for one local namespace, and probe delivery that takes the
-  id translation and the time projection as arguments.
-- The Mega CD unit owns everything else: all of `x32cd::ids`, the session-id
-  assignment (through `Shape::SESSION_IDS`), `DomainId::Cd` and its projection
-  onto Mega Drive cuts, reverse rank and Word RAM byte order.
+  `Receipts<N>` for one local namespace, and delivery that takes two things
+  from the unit as arguments: the id translation and the domain comparison.
+- There are **two** id mappings and they stay separate. A local slot maps to
+  a combined master id (`MX_IDS`, `MC_IDS`, `core/x32cd/ids.rs:11-12,39-46`);
+  events, reservations, applications, probes and the PC-register filter all
+  use combined ids. A combined id maps to a session source by a different
+  table (`SESSION_IDS`, `core/x32cd/ids.rs:13`): CD-local slot 3 is combined
+  id 7, whose session source is 8. Passing session ids where combined ids
+  are used today would change observable behaviour, so the unit hands the
+  kernel the first mapping and keeps the second.
+- The Mega CD unit owns everything else: all of `x32cd::ids`, both mappings
+  (the session one through `Shape::SESSION_IDS`), `DomainId::Cd` and its
+  comparison against Mega Drive cuts, reverse rank and Word RAM byte order.
 - The bank and its accepted receipts live in a sidecar of the unit, outside
   `Stateful` traversal. The tower lends it to `Execution` at the start of each
   run, the call shape that exists at `core/x32cd/driver.rs:30-32`, and reseeds
@@ -531,10 +579,16 @@ will move):
 | `Execution::install_cd`, `ensure_cd` (1779-1791), `CdObservations::new` (2641-2656) | `ids::tables(kind).1`, the CD timebase, reverse rank | The unit constructs the generic bank with its own table and lends it |
 | `Execution::seed_cd`, `seed_cd_for::<C>` (1793-1806) | `C::cd_observation_clock` | The pass-begin hook; the unit reseeds its sidecar |
 | `combined_boundary_horizon`, `cd_wants_pc_registers`, `cd_boundary_horizon` (1812-1840) | "A CD bank is present" | Methods of the generic bank |
-| `CdEvents::{event, grant, count, device_beat, combined}` (2661-2705) | `LocalMaster`, `CD_SLOTS`, `ids::cd_reservation` | Generic receipts; the unit passes the slot-to-session-id translation |
+| `Execution::cd_events` (1808), `CdEvents::{observed, event, grant, count, device_beat, combined}` (2661-2705) | `LocalMaster`, `CD_SLOTS` (three: the CD-local slots beyond the shared Mega Drive ones), `ids::cd_reservation` | Generic receipts; the unit passes the slot-to-combined-id translation |
 | `CdEvents::{word_write, apply}` (2707-2746) | `ids::cd_application` and the Word RAM byte order | The unit translates before it reports |
-| `CdEvents::{pc_registers, committed, interrupt_at, probe}` (from 2747) | `LocalMaster::Mc(slot).cd_index()`, `ids::cd_probe`, the projection of a CD edge onto a Mega Drive cut | Probe delivery takes two arguments from the unit: the id translation and the time projection |
-| Recovery (2923-2924, 3102) and the arming test (2528) | `cd.history` | Fields of the generic bank |
+| `CdEvents::{committed, interrupt_at, probe}` (from 2755) | `LocalMaster::Mc(slot).cd_index()`, `ids::cd_probe` with a combined id | Probe delivery takes the slot-to-combined-id translation from the unit. `pc_registers` (2747-2753) takes nothing from `ids` |
+| `Execution::collect_hit` (2508-2516) | The cross-domain hit filter: a hit is compared with the domain-qualified entry cut through `cd.timebase.cmp`, and the debugger seeds that cut (`core/x32cd/debugger.rs:512-518`) | The generic bank carries the entry cut and a comparison the unit supplies |
+| The arming guard in `collect_hit` (2528) | "No CD bank is present" | A separate use: a query on the generic bank |
+| `BoundaryHistory::{new, retain_exact}`, receipt invalidation, the initial and recovery `seed_cd_for` calls (2875-2928, 2987-2991, 3066, 3133, 3162, 3213-3217) | `cd.history`; `retain_exact` filters both banks by domain comparison and keeps equal-cut handler boundaries | Fields and methods of the generic bank, with the same comparison |
+
+The rows from 2875 on were reported by the review and spot-checked, not read
+in full for this ADR. The tests that pin this behaviour start at
+`core/exec.rs:3698` and `3775`.
 
 This agrees with the three-way split proposed in the kernel API design and
 chooses its sidecar variant. After S5, the standalone Mega CD may use the same
@@ -659,7 +713,8 @@ of a Mega Drive game under an idle 32X; cartridge-slot signals not present in
 our headers; expansion-port interrupt and reset lines; whether the Power Base
 Converter and the SVP cartridge fit the 32X on real hardware; whether a 32X
 fits a LaserActive PAC; the count of fifteen wrapper combinations against a
-binary; the three-class split of the hooks against a compiled split; the
+binary; the completeness of the kernel inventory of §2.7 beyond what one
+review read; the three-class split of the hooks against a compiled split; the
 kernel interface names of §5, which were not on main at `67ef0d9d3`.
 
 ## 8. Decisions taken (the owner may override)
