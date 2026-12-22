@@ -370,7 +370,7 @@ struct Renderer {
     sum_info: u16,
 }
 
-pub(super) struct Board {
+pub struct Board {
     active: bool,
     key: usize,
     scene: Scene,
@@ -399,17 +399,17 @@ impl Default for Board {
 }
 
 impl Board {
-    pub(super) fn write(&mut self, offset: u32, data: u16, at_us: u64, banks: [u8; 8]) {
+    pub fn write(&mut self, offset: u32, data: u16, at_us: u64, banks: [u8; 8]) {
         self.monitor.access(offset, banks, Some(data), at_us);
     }
 
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.key = 0;
         self.active = false;
         self.monitor.reset();
     }
 
-    pub(super) fn read(
+    pub fn read(
         &mut self,
         offset: u32,
         ram: &[u8],
@@ -476,7 +476,8 @@ impl Board {
         r.busy_until = self.now.saturating_add(duration);
     }
 
-    pub(super) fn peek(&self, offset: u32) -> Option<u16> {
+    #[must_use]
+    pub fn peek(&self, offset: u32) -> Option<u16> {
         if (0x3e_0000..=0x3e_ffff).contains(&offset) {
             return self
                 .monitor

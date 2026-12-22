@@ -182,6 +182,7 @@ mod profiles;
 pub mod sms;
 pub mod snes;
 mod transport;
+pub mod x32;
 mod xband;
 pub mod xband_asic;
 

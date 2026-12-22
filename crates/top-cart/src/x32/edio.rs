@@ -185,7 +185,7 @@ struct Reply {
 pod_struct!(Reply { 1 => bytes: u32, 2 => zeros: u32 });
 
 #[derive(Clone, Copy)]
-pub(super) struct State {
+pub struct State {
     timer: u16,
     status: u8,
     request: [u8; REQUEST],
@@ -228,14 +228,14 @@ impl Default for State {
 }
 
 #[derive(Clone)]
-pub(super) struct Config {
+pub struct Config {
     present: bool,
     capacity: usize,
     rom_path: String,
 }
 
 impl Config {
-    pub(super) fn identity(&self, bytes: &MemBlock, hash: &mut Sha256) {
+    pub fn identity(&self, bytes: &MemBlock, hash: &mut Sha256) {
         hash.update([u8::from(self.present)]);
         hash.update((self.capacity as u64).to_le_bytes());
         hash.update((self.rom_path.len() as u64).to_le_bytes());
@@ -266,7 +266,14 @@ fn path(bytes: &[u8]) -> Option<&[u8]> {
     .then_some(bytes)
 }
 
-pub(super) fn prepare(sd: Option<VirtualSd>) -> Result<(Config, MemBlock, State), ProLoadError> {
+/// Lay the prepared card out in one memory block.
+///
+/// # Errors
+/// Refuses a card over its size, file-count or path limits.
+///
+/// # Panics
+/// Never: every size is checked against the card limits first.
+pub fn prepare(sd: Option<VirtualSd>) -> Result<(Config, MemBlock, State), ProLoadError> {
     let present = sd.is_some();
     let mut sd = sd.unwrap_or_else(|| VirtualSd {
         capacity: 0,
@@ -317,7 +324,7 @@ pub(super) fn prepare(sd: Option<VirtualSd>) -> Result<(Config, MemBlock, State)
 }
 
 impl State {
-    pub(super) fn identity(&self, mem: &MemBlock, hash: &mut Sha256) {
+    pub fn identity(&self, mem: &MemBlock, hash: &mut Sha256) {
         for (i, entry) in self
             .entries
             .iter()
@@ -335,7 +342,8 @@ impl State {
         &mem.bytes()[start..start + usize::from(self.entries[i].path_len)]
     }
 
-    pub(super) fn valid(&self, config: &Config) -> bool {
+    #[must_use]
+    pub fn valid(&self, config: &Config) -> bool {
         if usize::from(self.request_len) >= REQUEST
             || usize::from(self.reply_count) > REPLIES
             || usize::from(self.reply_head) >= REPLIES
@@ -397,7 +405,9 @@ impl State {
             .map(|n| &self.replies[(usize::from(self.reply_head) + n) % REPLIES])
     }
 
-    pub(super) fn read(&mut self, addr: u32, mem: &MemBlock, config: &Config) -> Option<u16> {
+    /// # Panics
+    /// Never on a state that passes [`State::valid`].
+    pub fn read(&mut self, addr: u32, mem: &MemBlock, config: &Config) -> Option<u16> {
         let word = match addr & !1 {
             0xa1_30d0 => {
                 let mut byte = 0;
@@ -467,7 +477,9 @@ impl State {
         self.reply_count += 1;
     }
 
-    pub(super) fn send(&mut self, byte: u8, mem: &mut MemBlock, config: &Config) {
+    /// # Panics
+    /// Never on a state that passes [`State::valid`].
+    pub fn send(&mut self, byte: u8, mem: &mut MemBlock, config: &Config) {
         if let Some(mut write) = self.write {
             let len = write.remaining.min(BLOCK);
             assert!(mem.set(config.capacity + usize::from(write.buffered), byte));
@@ -734,7 +746,7 @@ mod tests {
         state.read(0xa1_30d0, mem, cfg).unwrap().to_le_bytes()[0]
     }
 
-    // Single-source F plus the Tower capacity policy in crates/top-core/src/x32/pro/edio.rs.
+    // Single-source F plus the Tower capacity policy in crates/top-cart/src/x32/edio.rs.
     #[test]
     fn edio_grants_two_blocks_on_exact_fit_and_refuses_growth_atomically() {
         for free in [1024_usize, 1025] {

@@ -2,7 +2,7 @@
 //! Single-source test vectors and arithmetic predictions from the kit 14 module header.
 
 use super::{Board, ENABLE};
-use crate::x32::pro::IDENTITY_MAP;
+use crate::x32::IDENTITY_MAP;
 
 const SYNC: u32 = 0x3d_3c00;
 const STATUS: u32 = 0x3d_3004;

@@ -45,7 +45,7 @@ use top_state::pod_struct;
 use top_time::SH2_TICKS;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Fifo {
+pub struct Fifo {
     metadata: [u16; 4],
     count: u16,
     armed: bool,
@@ -76,6 +76,7 @@ impl Fifo {
         sample: None,
     };
 
+    #[must_use]
     pub fn valid(&self, edge: u64) -> bool {
         self.write < 8
             && self.read < 8
@@ -95,24 +96,30 @@ impl Fifo {
                 .is_none_or(|t| t >= edge && t % u64::from(SH2_TICKS) == 0)
     }
 
+    #[must_use]
     pub fn md(req: &CycleReq) -> bool {
         (0xa1_5106..=0xa1_5113).contains(&req.addr)
     }
+    #[must_use]
     pub fn sh(req: &CycleReq) -> bool {
         (0x4006..=0x4013).contains(&(req.addr & !0x2000_0000))
     }
-    pub(super) fn full(&self) -> bool {
+    #[must_use]
+    pub fn full(&self) -> bool {
         self.ready & (1 << (self.write / 4)) != 0
     }
     fn readable(&self) -> bool {
         self.ready & (1 << (self.read / 4)) != 0
     }
-    pub(super) fn request_state(&self) -> (u8, u8, Option<u64>) {
+    #[must_use]
+    pub fn request_state(&self) -> (u8, u8, Option<u64>) {
         (self.ready, self.read, self.sample)
     }
-    pub(super) fn level(&self) -> bool {
+    #[must_use]
+    pub fn level(&self) -> bool {
         self.pin
     }
+    #[must_use]
     pub fn deadline(&self) -> Option<u64> {
         self.sample
     }
@@ -394,7 +401,8 @@ pub struct DreqView {
     pub sample: Option<u64>,
 }
 impl Fifo {
-    pub(super) fn inspect(&self) -> DreqView {
+    #[must_use]
+    pub fn inspect(&self) -> DreqView {
         DreqView {
             metadata: self.metadata,
             count: self.count,

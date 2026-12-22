@@ -45,7 +45,7 @@
 //!    bank translation. On a write, the command decoder can see a word
 //!    even with W off or the slot locked, and an ordinary forwarded write
 //!    can **also** update the underlying bank if writable, including the
-//!    direct port exception in `crate::x32cd::ram_cart` \[1]
+//!    direct port exception in `crates/top-core/src/x32cd/ram_cart.rs` \[1]
 //!    (`mega-32x.cpp:74–91`, `everdrive-pro.cpp:1359–1360,1521–1536,1572–1579`).
 //! 2. **Command processing.** At each `VBlank` assertion, process at most one
 //!    command before emitting audio; promote the waiting command without an
@@ -169,7 +169,8 @@ impl MusicPack {
         })
     }
 
-    pub(super) const fn identity(&self) -> [u8; 32] {
+    #[must_use]
+    pub const fn identity(&self) -> [u8; 32] {
         self.identity
     }
 
@@ -199,7 +200,7 @@ struct Block {
 pod_struct!(Block { 1 => start: u64, 2 => track: u8, 3 => from: u32, 4 => count: u16 });
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct State {
+pub struct State {
     open: bool,
     queue: [Option<u16>; 2],
     active: Option<Cursor>,
@@ -216,7 +217,10 @@ pod_struct!(State {
 });
 
 impl State {
-    pub(super) fn valid(self, pack: Option<&MusicPack>) -> bool {
+    /// # Panics
+    /// Never: a missing pack returns early.
+    #[must_use]
+    pub fn valid(self, pack: Option<&MusicPack>) -> bool {
         if pack.is_none() {
             return !self.open
                 && self.queue == [None; 2]
@@ -247,14 +251,15 @@ impl State {
                 })
     }
 
-    pub(super) fn reset(&mut self) {
+    pub fn reset(&mut self) {
         *self = Self {
             paused: self.paused,
             ..Self::default()
         };
     }
 
-    pub(super) fn read(self, offset: u32) -> Option<u16> {
+    #[must_use]
+    pub fn read(self, offset: u32) -> Option<u16> {
         if !self.open {
             return None;
         }
@@ -267,7 +272,7 @@ impl State {
         }
     }
 
-    pub(super) fn write(&mut self, offset: u32, value: u16) {
+    pub fn write(&mut self, offset: u32, value: u16) {
         if offset == 0x03_f7fa {
             self.open = value == 0xcd54;
         } else if offset == 0x03_f7fe
@@ -278,7 +283,9 @@ impl State {
         }
     }
 
-    pub(super) fn vblank(&mut self, pack: &MusicPack, pal: bool, at: u64) {
+    /// # Panics
+    /// Panics if the active cursor names a track that `pack` does not hold.
+    pub fn vblank(&mut self, pack: &MusicPack, pal: bool, at: u64) {
         if let Some(command) = self.queue[0] {
             self.queue = [self.queue[1], None];
             let [op, track] = command.to_be_bytes();
@@ -330,14 +337,17 @@ impl State {
         }
     }
 
-    pub(super) fn sample(self, pack: &MusicPack, pal: bool, at: u64) -> [i16; 2] {
+    /// # Panics
+    /// Never on a 64-bit host: the sample index is bounded by the block length.
+    #[must_use]
+    pub fn sample(self, pack: &MusicPack, pal: bool, at: u64) -> [i16; 2] {
         let block = if at >= self.boundary {
             self.block
         } else {
             self.prior_block
         };
         let Some(block) = block else { return [0; 2] };
-        let hz = super::master_hz(pal);
+        let hz = top_time::md_ticks_per_second(pal);
         let sample = at.saturating_sub(block.start).saturating_mul(SAMPLE_RATE) / hz;
         if at < block.start || sample >= u64::from(block.count) {
             return [0; 2];

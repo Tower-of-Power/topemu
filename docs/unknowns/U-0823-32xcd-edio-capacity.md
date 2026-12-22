@@ -11,7 +11,7 @@ filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and 
 
 - System — `32x` and `32xcd`
 - Impact — high, silent save loss or a stalled FIFO
-- Pins and contract — [RAM carts §§1 and 6](../../crates/top-core/src/x32/pro/edio.rs)
+- Pins and contract — [RAM carts §§1 and 6](../../crates/top-cart/src/x32/edio.rs)
 
 ## Question
 
@@ -43,6 +43,6 @@ close and reopen to check length and contents. Repeat in append mode.
 
 ## Current implementation choice
 
-C9b is pending. The [§6 proposal](../../crates/top-core/src/x32/pro/edio.rs)
+C9b is pending. The [§6 proposal](../../crates/top-cart/src/x32/edio.rs)
 would refuse the entire request before any payload with reply and status
 `$04`. This virtual-card policy awaits orchestrator approval.
