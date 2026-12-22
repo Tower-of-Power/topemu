@@ -208,6 +208,12 @@ impl Cpu {
         self.st.ctrl & GO != 0 && (self.st.ctrl & STEP == 0 || self.st.step_go)
     }
 
+    /// The external instruction reservation exposed to the board arbiter.
+    #[must_use]
+    pub fn holds_external_fetch(&self) -> bool {
+        self.running() && self.st.ctrl & (1 << 11) != 0 && !self.own_sram(self.pc())
+    }
+
     fn clock_idle(&self) -> bool {
         !self.running()
             && self.st.local.is_none()

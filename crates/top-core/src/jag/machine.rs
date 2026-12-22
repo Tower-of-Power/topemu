@@ -714,17 +714,19 @@ impl JagMachine {
             return false;
         }
         let gpu_dma = board.gpu.flags() & 0x8000 != 0;
-        // DMAEN can change only on a fenced FLAGS write. A speculative
-        // core beyond this edge was executing from SRAM here and could not
-        // hold the external instruction bus at this earlier point.
-        let gpu_local = windows.is_some_and(|windows| windows.gpu.covers(board.state.next_system));
-        let dsp_local = windows.is_some_and(|windows| windows.dsp.covers(board.state.next_system));
+        let after = board.state.next_system;
+        let (gpu_rank, dsp_rank) = if let Some(windows) = windows {
+            (
+                windows.gpu.rank_at(after, &board.gpu),
+                windows.dsp.rank_at(after, &board.jerry.dsp),
+            )
+        } else {
+            (super::gpu::held_rank(&board.gpu), board.jerry.held_rank())
+        };
         let hold = [
             board.op.held_rank(),
-            (!dsp_local).then(|| board.jerry.held_rank()).flatten(),
-            (!gpu_local)
-                .then(|| super::gpu::held_rank(&board.gpu))
-                .flatten(),
+            dsp_rank,
+            gpu_rank,
             board.blitter.held_rank(),
         ]
         .into_iter()

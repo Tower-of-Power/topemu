@@ -268,7 +268,7 @@ impl Cpu {
         undo.registers_seen = 0;
         if self.now() < until
             && self.local_entry_stop().is_none()
-            && self.local_boundary::<true>().is_none()
+            && self.local_boundary(None).is_none()
         {
             undo.scalars = Some(LocalScalars::capture(&self.st));
         }
@@ -301,18 +301,16 @@ impl Cpu {
     }
 
     fn gateway_waiting(&self) -> bool {
-        self.variant() == Variant::Gpu
-            && self
-                .st
-                .gateway
-                .is_some_and(|gateway| gateway.response.is_none() && gateway.operand.is_some())
+        self.st
+            .gateway
+            .is_some_and(|gateway| gateway.response.is_none())
     }
 
     fn gateway_quiet(&self) -> bool {
         self.gateway_waiting()
             && self.pipeline.count == 0
             && self.pipeline.units & (LOCAL | DIVIDER | LATE) == 0
-            && self.st.refill == 0
+            && (!self.running() || self.st.refill == 0)
     }
 
     fn run_local_inner<const FENCE: bool, const REVERSIBLE: bool>(
@@ -324,6 +322,7 @@ impl Cpu {
         {
             self.local_instructions = 0;
         }
+        let initial_region = FENCE.then(|| self.own_sram(self.pc()));
         let mut dirty = DirtySram::new();
         let stop = if self.now() >= until {
             LocalStop::Deadline
@@ -331,7 +330,7 @@ impl Cpu {
             stop
         } else {
             loop {
-                match self.local_frontier::<FENCE, REVERSIBLE>(&mut dirty, undo) {
+                match self.local_frontier::<REVERSIBLE>(initial_region, &mut dirty, undo) {
                     Err(stop) => break stop,
                     Ok(changed) => {
                         self.st.now += 1;
@@ -367,7 +366,7 @@ impl Cpu {
         if self.st.ctrl & STEP != 0 {
             return Some(LocalStop::SingleStep);
         }
-        if !self.running() {
+        if !self.running() && !self.gateway_waiting() {
             return Some(LocalStop::Stopped);
         }
         // FLAGS writes fence the window. ALU and control reads cannot enable
@@ -383,13 +382,13 @@ impl Cpu {
         (!self.pipeline.prepare(&self.st)).then_some(LocalStop::Pipeline)
     }
 
-    fn local_boundary<const FENCE: bool>(&self) -> Option<LocalStop> {
+    fn local_boundary(&self, initial_region: Option<bool>) -> Option<LocalStop> {
         if self.st.matrix.is_some() {
             return Some(LocalStop::Matrix);
         }
         let requesting = self.st.gateway.is_none();
         if (!requesting && !self.gateway_waiting())
-            || ((FENCE || self.st.words_ready != 0) && !self.own_sram(self.pc()))
+            || initial_region.is_some_and(|sram| sram != self.own_sram(self.pc()))
             || (requesting
                 && ((self.pipeline.units & EXTERNAL != 0
                     && self.st.external[0].is_some_and(|memory| self.operand_ready(memory)))
@@ -412,12 +411,13 @@ impl Cpu {
         None
     }
 
-    fn local_frontier<const FENCE: bool, const REVERSIBLE: bool>(
+    fn local_frontier<const REVERSIBLE: bool>(
         &mut self,
+        initial_region: Option<bool>,
         dirty: &mut DirtySram,
         undo: &mut LocalUndo,
     ) -> Result<bool, LocalStop> {
-        if let Some(stop) = self.local_boundary::<FENCE>() {
+        if let Some(stop) = self.local_boundary(initial_region) {
             return Err(stop);
         }
         let local = if self.pipeline.units & LOCAL == 0 {
@@ -449,7 +449,10 @@ impl Cpu {
             register
         });
         let late_operand = self.pipeline.units & LATE != 0 && self.read_indexed_store(None);
-        let progressed = if self.pipeline.units & LOCAL != 0 && self.flags_store_pending() {
+        let running = self.running();
+        let progressed = if !running {
+            false
+        } else if self.pipeline.units & LOCAL != 0 && self.flags_store_pending() {
             // A pending FLAGS store holds issue before its transfer edge.
             false
         } else if self.st.refill != 0 {
@@ -472,7 +475,11 @@ impl Cpu {
             let word = self.st.words[0];
             let address = self.debug_fetch_address(self.pc());
             let variant = self.variant();
-            let inst = self.decoded.instruction(variant, address, word);
+            let inst = if self.own_sram(address) {
+                self.decoded.instruction(variant, address, word)
+            } else {
+                decode(variant, word)
+            };
             let issued = self.can_issue::<true>(inst, bank, retiring_reg)
                 && self.issue::<false>(inst, bank, word, None, None);
             #[cfg(feature = "jag-play-stats")]
@@ -486,7 +493,8 @@ impl Cpu {
 
         // A data transfer owns the same port that would replenish prefetch.
         let mut fetched = false;
-        if local.is_none()
+        if running
+            && local.is_none()
             && let Some(address) = self.fetch_address_unblocked()
             && self.own_sram(address)
         {
@@ -528,7 +536,7 @@ impl Cpu {
     fn skip_blocked_clocks(&mut self, until: u64) {
         let now = self.now();
         let mut wake = until;
-        let refilling = self.st.refill != 0 && !self.flags_store_pending();
+        let refilling = self.running() && self.st.refill != 0 && !self.flags_store_pending();
         if refilling {
             // The final decrement can fetch immediately, in the same tick.
             wake = wake.min(now + u64::from(self.st.refill - 1));

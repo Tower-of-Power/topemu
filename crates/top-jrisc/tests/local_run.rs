@@ -386,41 +386,69 @@ fn reversible_window_restores_first_value_and_prefetch() {
 }
 
 #[test]
-fn a_posted_gpu_operand_allows_independent_issue_then_parks() {
-    let v = Variant::Gpu;
-    let mut batch = program(
-        v,
-        &[
-            ins(41, 1, 2),
-            ins(35, 7, 7),
-            ins(35, 8, 8),
-            ins(0, 2, 3),
-            NOP,
-        ],
-        false,
-    );
-    batch.set_register(0, 1, 0x4000);
-    let mut scalar = Cpu::from_state(batch.state()).unwrap();
-    let mut plain_bus = TestBus::default();
-    let mut batch_bus = TestBus::default();
-    for _ in 0..3 {
+fn a_posted_operand_allows_independent_issue_then_parks() {
+    for v in [Variant::Gpu, Variant::Dsp] {
+        let mut batch = program(
+            v,
+            &[
+                ins(41, 1, 2),
+                ins(35, 7, 7),
+                ins(35, 8, 8),
+                ins(0, 2, 3),
+                NOP,
+            ],
+            false,
+        );
+        batch.set_register(0, 1, 0x4000);
+        let mut scalar = Cpu::from_state(batch.state()).unwrap();
+        let mut plain_bus = TestBus::default();
+        let mut batch_bus = TestBus::default();
+        for _ in 0..3 {
+            assert_eq!(
+                scalar.tick(&mut plain_bus, false),
+                batch.tick(&mut batch_bus, false)
+            );
+        }
+        let run = batch.run_local(10);
+        assert_eq!(run.stop, LocalStop::WaitingGateway);
+        assert_eq!(batch.registers(0)[8], 8);
+        assert_eq!(batch.registers(0)[3], 0);
+        batch.advance_gateway_wait_clocks(10 - batch.now());
+        while scalar.now() < batch.now() {
+            scalar.tick(&mut plain_bus, false);
+        }
+        assert_same(0, &scalar, &batch);
         assert_eq!(
             scalar.tick(&mut plain_bus, false),
             batch.tick(&mut batch_bus, false)
         );
+        assert_same(0, &scalar, &batch);
     }
-    let run = batch.run_local(10);
-    assert_eq!(run.stop, LocalStop::WaitingGateway);
-    assert_eq!(batch.registers(0)[8], 8);
-    assert_eq!(batch.registers(0)[3], 0);
-    batch.advance_gateway_wait_clocks(10 - batch.now());
-    while scalar.now() < batch.now() {
-        scalar.tick(&mut plain_bus, false);
+}
+
+#[test]
+fn an_external_prefetch_can_wait_through_multiple_clocks() {
+    for v in [Variant::Gpu, Variant::Dsp] {
+        let mut batch = program(v, &[ins(52, 1, 0), NOP], false);
+        batch.set_register(0, 1, 0x4000);
+        let mut scalar = Cpu::from_state(batch.state()).unwrap();
+        let mut plain_bus = TestBus::default();
+        let mut batch_bus = TestBus::default();
+        for _ in 0..6 {
+            scalar.tick(&mut plain_bus, false);
+            batch.tick(&mut batch_bus, false);
+        }
+        let wait = batch.run_local_fenced(10);
+        assert_eq!(wait.stop, LocalStop::WaitingGateway);
+        batch.advance_gateway_wait_clocks(10 - batch.now());
+        while scalar.now() < batch.now() {
+            scalar.tick(&mut plain_bus, false);
+        }
+        assert_same(0, &scalar, &batch);
+        assert_eq!(
+            scalar.tick(&mut plain_bus, false),
+            batch.tick(&mut batch_bus, false)
+        );
+        assert_same(0, &scalar, &batch);
     }
-    assert_same(0, &scalar, &batch);
-    assert_eq!(
-        scalar.tick(&mut plain_bus, false),
-        batch.tick(&mut batch_bus, false)
-    );
-    assert_same(0, &scalar, &batch);
 }

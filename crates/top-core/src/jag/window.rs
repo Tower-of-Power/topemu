@@ -27,6 +27,7 @@ struct Span {
     advanced: u64,
     stop: LocalStop,
     reversible: bool,
+    held_rank: Option<u8>,
     dirty: DirtySram,
 }
 
@@ -54,6 +55,23 @@ impl Window {
     /// This span includes the requested system edge.
     pub fn covers(&self, at: u64) -> bool {
         self.span.as_ref().is_some_and(|span| at < span.end)
+    }
+
+    // A window ends before any instruction tick in a different fetch
+    // region. At the transition edge itself the live state is authoritative.
+    pub fn rank_at(&self, after: u64, cpu: &Cpu) -> Option<u8> {
+        if let Some(span) = self.span.as_ref().filter(|span| after < span.end) {
+            span.held_rank
+        } else {
+            Self::held_rank(cpu)
+        }
+    }
+
+    fn held_rank(cpu: &Cpu) -> Option<u8> {
+        cpu.holds_external_fetch().then_some(match cpu.variant() {
+            Variant::Gpu => 9,
+            Variant::Dsp => 7,
+        })
     }
 
     fn mirror(cpu: &Cpu, ram: &mut MemBlock, dirty: &DirtySram) {
@@ -149,6 +167,7 @@ impl Window {
                 advanced,
                 stop: run.stop,
                 reversible,
+                held_rank,
                 dirty: run.dirty,
             });
         }
