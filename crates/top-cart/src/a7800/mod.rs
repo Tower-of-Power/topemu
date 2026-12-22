@@ -279,9 +279,14 @@ impl BoardConfig {
     #[must_use]
     pub const fn pokey_4000_write_only(self, bytes: usize) -> bool {
         matches!(self.pokey, Pokey::At4000)
-            && self.bankset
-            && matches!(self.mapper, Mapper::Linear)
-            && bytes / 2 >= 48 * 1024
+            && match self.mapper {
+                Mapper::Linear => self.bankset && bytes / 2 >= 48 * 1024,
+                Mapper::SuperGame => {
+                    matches!(self.window, Window::ExRom)
+                        || (self.bankset && matches!(self.window, Window::ExFix))
+                }
+                _ => false,
+            }
     }
 
     /// Validate the resolved hardware against the stripped payload length.
@@ -337,11 +342,10 @@ impl BoardConfig {
                 ))
             || (self.mapper == Mapper::Linear && window_end > linear_start)
             || (self.pokey == Pokey::At4000
+                && !self.pokey_4000_write_only(bytes)
                 && (intrinsic_window
                     || window_end != 0
-                    || (self.mapper == Mapper::Linear
-                        && linear_start <= 0x4000
-                        && !self.pokey_4000_write_only(bytes))))
+                    || (self.mapper == Mapper::Linear && linear_start <= 0x4000)))
             || (self.expansion == Expansion::HighScore
                 && self.mapper == Mapper::Linear
                 && linear_start == 0x3000)
