@@ -16,4 +16,4 @@ filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crat
 
 **How it could be settled** — Capture COMMAND and DATA IN on a real 820, 1025 and 1029.
 
-**Current implementation choice** — The reference behaviour: ACK at the end of the command frame, Complete 450 cycles after the previous slot, silence for other commands.
+**Current implementation choice** — The reference behaviour: ACK at the end of the command frame, Complete 450 cycles after the previous slot, silence for other commands. The captured line is handed to the host when its data frame passes the checksum, before the data `ACK`.
