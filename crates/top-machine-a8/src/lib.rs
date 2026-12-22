@@ -385,3 +385,20 @@
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+mod machine;
+mod state;
+
+pub use machine::{Config, Machine};
+pub use state::{Parameters, Scalars};
+pub use top_a8::{
+    MACHINE_TAG,
+    board::BusSample,
+    mmu::{BusMaster, RomImages},
+    profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
+};
+
+/// First XL/XE board behavior profile (ADR-0039 §6).
+pub const BEHAVIOUR_EPOCH: u16 = 1;
+/// Ordering of input, arbitration, bus effects and interrupt sampling.
+pub const TIE_REVISION: u16 = 1;

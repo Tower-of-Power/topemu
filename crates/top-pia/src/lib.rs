@@ -349,6 +349,24 @@ pod_struct!(PiaState {
     8 => releases: [u32; 8],
 });
 
+impl PiaState {
+    /// Cold registers, pulled-up control inputs and no pin releases yet.
+    /// Also suitable as a decode destination.
+    #[must_use]
+    pub const fn cold() -> Self {
+        Self {
+            control: [0; 2],
+            direction: [0; 2],
+            latch: [0; 2],
+            c1: [true; 2],
+            c2: [true; 2],
+            history: [false; 2],
+            deadline: [u64::MAX; 8],
+            releases: [0; 8],
+        }
+    }
+}
+
 /// One 6520 / 6821.
 #[derive(Clone, Debug)]
 pub struct Pia {
@@ -362,16 +380,7 @@ impl Pia {
     #[must_use]
     pub const fn new(config: Config) -> Self {
         Self {
-            state: PiaState {
-                control: [0; 2],
-                direction: [0; 2],
-                latch: [0; 2],
-                c1: [true; 2],
-                c2: [true; 2],
-                history: [false; 2],
-                deadline: [u64::MAX; 8],
-                releases: [0; 8],
-            },
+            state: PiaState::cold(),
             config,
         }
     }

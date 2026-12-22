@@ -49,6 +49,18 @@ pod_struct!(BoardState {
 });
 
 impl BoardState {
+    /// Validate the mapping levels without consulting the live drive state.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a low level on a bit outside the board's MMU mapping mask.
+    pub fn validate(self, profile: BoardProfile) -> Result<(), StateError> {
+        if self.portb | pia_wiring::mapping_mask(profile) != 0xff {
+            return Err(StateError::InvalidScalar);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub const fn portb(self) -> u8 {
         self.portb
@@ -165,9 +177,7 @@ impl Board {
     ///
     /// Refuses a low level on a bit outside the board's MMU mapping mask.
     pub fn restore_state(&mut self, state: BoardState) -> Result<(), StateError> {
-        if state.portb | pia_wiring::mapping_mask(self.profile) != 0xff {
-            return Err(StateError::InvalidScalar);
-        }
+        state.validate(self.profile)?;
         self.state = state;
         Ok(())
     }

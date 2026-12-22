@@ -28,6 +28,10 @@ pub struct ConsolePanel {
     closed: u8,
 }
 
+top_state::pod_struct!(ConsolePanel {
+    1 => closed: u8 => 0..16,
+});
+
 impl ConsolePanel {
     /// Change a switch and return true on a new Reset closure.
     pub fn set_key(&mut self, key: ConsoleKey, pressed: bool) -> bool {
