@@ -371,6 +371,7 @@ fn fxga_upload_states_rewind_movies_and_power_cycle_share_launch_identity() {
     let mut session = upload(1, 2);
     let initial = session.save_bytes(StateContext::File).unwrap();
     let mut different = upload(2, 1);
+    assert_ne!(session.launch_fingerprint(), different.launch_fingerprint());
     assert!(different.load_bytes(StateContext::File, &initial).is_err());
 
     session.begin_movie().unwrap();

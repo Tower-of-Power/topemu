@@ -369,6 +369,13 @@ impl PcfxSession {
         self.system.behaviour_epoch()
     }
 
+    /// Identity of the resolved launch, including ordered uploads and their
+    /// start policy. Hosts can use this to scope achievement state to a launch.
+    #[must_use]
+    pub fn launch_fingerprint(&self) -> [u8; 16] {
+        self.system.pcfx_replay_fingerprint()
+    }
+
     #[must_use]
     pub const fn digests(&self) -> Option<FrameDigests> {
         self.digests
