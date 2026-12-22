@@ -59,17 +59,14 @@
 //!    serial order. There is no separate erase command. The first cycle with
 //!    elapsed time at least 101,400 after the stop beat is ready. GBATEK
 //!    reports about 108,368 cycles (roughly 6.5 ms) and mGBA uses 115,000.
-//! 3. **Width detection (single-source NanoBoyAdvance, \[2]\[4]).**
-//!    Known EEPROM size fixes the address width. For unresolved EEPROM,
-//!    recognize the first DMA3 halfword command to the selected EEPROM
-//!    by transfer length: 9 (read request) or 73 (write) selects 6 bits,
-//!    while 17 or 81 selects 14 bits. Apply the hint before the first
-//!    command bit. A 68-beat readback or a CPU poll conveys no width.
-//!    NanoBoyAdvance's hint checks destination >= 0D000000h rather than
-//!    validating the aperture/width and may resize provisionally opened
-//!    backing. Qualify the hint as a valid EEPROM command transfer and
-//!    report inconsistent imported size before changing backing (loader
-//!    policy). Existing exact-sized saves supply the initial width.
+//! 3. **Width evidence (single-source NanoBoyAdvance, \[2]\[4]; TopEmu
+//!    policy, ADR-0034 D6).** Only explicit configuration or the catalog
+//!    fixes the address width. The length of a DMA3 command to the aperture
+//!    is diagnostic evidence: 9 (read request) or 73 (write) indicates 6
+//!    bits, 17 or 81 indicates 14 bits. A 68-beat readback or a CPU poll
+//!    conveys no width. NanoBoyAdvance applies the hint to resize
+//!    provisional backing. TopEmu never does: an unresolved device has no
+//!    backing, reads return 1 and writes are ignored.
 //!
 //! ## Independent test vectors
 //!
@@ -82,7 +79,7 @@
 //!    cycles yields 0 and one at stop+101,400 yields 1. Then send
 //!    11 101011 0. Read four zeros, then 10000000, 00000001, 10100101,
 //!    01011010, 00010010, 00110100, 00000000, 11111111. The next read is 1.
-//! 3. With an unresolved-size device, issue a 17-beat read request with
+//! 3. On the large chip, issue a 17-beat read request with
 //!    address bits 00000100000001. The first payload byte comes from
 //!    0808h. Seeding it with 96h yields 10010110 after the four dummy bits.
 //!    The same low ten bits with nonzero upper four alias the same block.
@@ -110,3 +107,175 @@
 //! [NanoBoyAdvance]: https://github.com/nba-emu/NanoBoyAdvance/tree/55b5cf0ae3d929582ac5bfd486558173502b8354
 //! [Mesen2]: https://github.com/SourMesen/Mesen2/tree/b9fa69ddc6d0a331fb103fdb5eef6904305703c2
 //! [mGBA]: https://github.com/mgba-emu/mgba/tree/c63a312f61a6e48ba3d10b63aa6e9344f0f7801c
+
+use top_state::{MemBlock, Pod};
+use top_time::{GbaCut, GbaTimebase};
+
+/// Write completion time in master cycles from the stop beat.
+const BUSY_CYCLES: u64 = 101_400;
+const DUMMY_BITS: u8 = 4;
+const PAYLOAD_BITS: u8 = 64;
+
+/// Position in the serial transaction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+pub enum EepromStage {
+    /// Waiting for the first command bit.
+    #[default]
+    Command = 0,
+    /// Waiting for the second command bit.
+    Select = 1,
+    Address = 2,
+    Payload = 3,
+    StopRead = 4,
+    StopWrite = 5,
+    Reply = 6,
+    Busy = 7,
+}
+
+/// Serial protocol state. The blocks live in the cartridge's backup block.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+pub struct Eeprom {
+    #[id(1)]
+    stage: EepromStage,
+    #[id(2)]
+    first: bool,
+    #[id(3)]
+    read_request: bool,
+    #[id(4)]
+    bits: u8,
+    #[id(5)]
+    address: u16,
+    #[id(6)]
+    busy_until: u64,
+}
+
+impl Eeprom {
+    pub(super) const COLD: Self = Self {
+        stage: EepromStage::Command,
+        first: false,
+        read_request: false,
+        bits: 0,
+        address: 0,
+        busy_until: 0,
+    };
+
+    pub(super) const fn valid(&self) -> bool {
+        let limit = match self.stage {
+            EepromStage::Address => 14,
+            EepromStage::Payload => PAYLOAD_BITS,
+            EepromStage::Reply => DUMMY_BITS + PAYLOAD_BITS,
+            _ => u8::MAX,
+        };
+        // The address keeps at most ten significant bits once complete.
+        self.bits < limit && self.address < 0x4000
+    }
+
+    pub(super) const fn deadline(&self) -> Option<GbaCut> {
+        match self.stage {
+            EepromStage::Busy => Some(GbaCut::new(self.busy_until)),
+            _ => None,
+        }
+    }
+
+    /// Finish a write whose busy window has elapsed.
+    pub(super) fn settle(&mut self, at: GbaCut) {
+        if self.stage == EepromStage::Busy && at.edge() >= self.busy_until {
+            *self = Self::COLD;
+        }
+    }
+
+    /// Abandon a transaction. A write already in progress keeps running.
+    pub(super) fn reset(&mut self) {
+        if self.stage != EepromStage::Busy {
+            *self = Self::COLD;
+        }
+    }
+
+    fn offset(&self, bit: u8) -> usize {
+        usize::from(self.address & 0x3ff) * 8 + usize::from(bit / 8)
+    }
+
+    /// The level a read would see, without consuming a reply bit.
+    pub(super) fn peek(&self, blocks: &MemBlock) -> u16 {
+        match self.stage {
+            EepromStage::Busy => 0,
+            EepromStage::Reply => match self.bits.checked_sub(DUMMY_BITS) {
+                Some(bit) => {
+                    let byte = blocks.get(self.offset(bit)).unwrap_or(0xff);
+                    u16::from(byte >> (7 - bit % 8) & 1)
+                }
+                None => 0,
+            },
+            _ => 1,
+        }
+    }
+
+    pub(super) fn read(&mut self, blocks: &MemBlock) -> u16 {
+        let level = self.peek(blocks);
+        if self.stage == EepromStage::Reply {
+            self.bits += 1;
+            if self.bits == DUMMY_BITS + PAYLOAD_BITS {
+                self.stage = EepromStage::Command;
+                self.bits = 0;
+            }
+        }
+        level
+    }
+
+    pub(super) fn write(&mut self, at: GbaCut, bit: bool, width: u8, blocks: &mut MemBlock) {
+        match self.stage {
+            EepromStage::Command => {
+                self.first = bit;
+                self.stage = EepromStage::Select;
+            }
+            EepromStage::Select => {
+                if self.first {
+                    self.read_request = bit;
+                    self.stage = EepromStage::Address;
+                    self.address = 0;
+                    self.bits = 0;
+                } else {
+                    self.stage = EepromStage::Command;
+                }
+            }
+            EepromStage::Address => {
+                self.address = self.address << 1 | u16::from(bit);
+                self.bits += 1;
+                if self.bits >= width {
+                    self.address &= 0x3ff;
+                    self.bits = 0;
+                    if self.read_request {
+                        self.stage = EepromStage::StopRead;
+                    } else {
+                        let _ = blocks.fill(self.offset(0), 8, 0);
+                        self.stage = EepromStage::Payload;
+                    }
+                }
+            }
+            EepromStage::Payload => {
+                let offset = self.offset(self.bits);
+                if bit && let Some(byte) = blocks.get(offset) {
+                    let _ = blocks.set(offset, byte | 0x80 >> (self.bits % 8));
+                }
+                self.bits += 1;
+                if self.bits == PAYLOAD_BITS {
+                    self.bits = 0;
+                    self.stage = EepromStage::StopWrite;
+                }
+            }
+            // Either stop bit is accepted.
+            EepromStage::StopRead => {
+                self.bits = 0;
+                self.stage = EepromStage::Reply;
+            }
+            EepromStage::StopWrite => {
+                self.busy_until = at
+                    .edge()
+                    .saturating_add(BUSY_CYCLES * GbaTimebase::MASTER_CYCLE);
+                self.stage = EepromStage::Busy;
+            }
+            EepromStage::Reply | EepromStage::Busy => {}
+        }
+    }
+}

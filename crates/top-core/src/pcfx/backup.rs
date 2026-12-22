@@ -6,7 +6,11 @@
 use top_state::{MemBlock, MemClass, MemId};
 use top_v810::Width;
 
-use super::board::{PCFX_BACKUP_SIZE, PCFX_FXBMP_SIZE};
+use super::{
+    Pcfx,
+    board::{PCFX_BACKUP_SIZE, PCFX_FXBMP_SIZE},
+};
+use crate::System;
 
 pub(super) const INTERNAL_PATH: [u8; 4] = *b"BKUP";
 pub(super) const CARD_PATH: [u8; 4] = *b"BMP0";
@@ -67,6 +71,11 @@ impl Backup {
         }
     }
 
+    fn carry(&mut self, previous: &Self) {
+        assert!(self.cells.write(0, previous.cells.bytes()));
+        self.generation = previous.generation;
+    }
+
     fn cell(&self, address: u32, width: Width) -> Option<usize> {
         if self.store == PcfxSaveStore::Internal && width == Width::Byte && address & 1 != 0 {
             return None;
@@ -87,6 +96,18 @@ impl Backup {
         {
             assert!(self.cells.set(i, value));
             self.generation += 1;
+        }
+    }
+}
+
+impl System<Pcfx> {
+    /// The backup memories are battery-backed: a power cycle copies their cells
+    /// and write generation from the console being switched off into this one.
+    pub fn pcfx_carry_backups(&mut self, previous: &Self) {
+        let (to, from) = (&mut self.machine.sys.bus, &previous.machine.sys.bus);
+        to.internal.carry(&from.internal);
+        if let (Some(to), Some(from)) = (&mut to.card, &from.card) {
+            to.carry(from);
         }
     }
 }

@@ -33,7 +33,7 @@ pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, 
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
 
-use top_time::PcfxTimebase;
+pub use top_time::PcfxTimebase;
 
 /// Reference ticks in one V810 master clock.
 pub const PCFX_CLOCK_TICKS: u64 = PcfxTimebase::CLOCK;

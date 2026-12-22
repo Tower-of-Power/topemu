@@ -75,6 +75,7 @@ mod effects;
 pub mod gb;
 pub mod gb_pair;
 pub mod gb_quad;
+pub mod gba;
 pub use gb::GbSession;
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
@@ -121,6 +122,7 @@ mod mdcd;
 pub mod mld;
 pub use mld::MldSession;
 pub mod nes;
+pub mod pcfx;
 pub use nes::{
     ApuDebugSnapshot, ApuDmcView, ApuEnvelopeView, ApuFrameCounterView, ApuNoiseView, ApuPulseView,
     ApuStems, ApuTriangleView, MAX_NES_A12_LOG, MAX_NES_DMC_FETCH_LOG, NES_3D_KEY, NES_ASPECT_KEY,
@@ -142,6 +144,14 @@ pub use nes::{
     NesStop, NesSunsoft5bAudioSnapshot, NesSunsoft5bChannelView, NesVrc6AudioSnapshot,
     NesVrc6PulseView, NesVrc6SawView, NesVrc7AudioSnapshot, NesVrc7ChannelView, encode_pal_hex,
     nes_option_schema, nes_port_device_from_option, nes_port_device_key,
+};
+pub use pcfx::{
+    PCFX_FXBMP_KEY, PCFX_RGB_REVISION, PcfxBoot, PcfxCheckpoint, PcfxMovie, PcfxMovieEntry,
+    PcfxPresentation, PcfxSession,
+};
+pub use top_core::pcfx::{
+    PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxHostEvent, PcfxPortDevice, PcfxProfile,
+    PcfxSaveStore,
 };
 mod neogeo;
 pub mod neogeo_persist;

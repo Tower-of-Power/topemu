@@ -3,6 +3,7 @@
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Sally, Snapshot, Timing as CpuTiming};
 use top_antic::{Antic, AnticState, Timing};
+use top_audio::a5200::{Mixer, PROFILE};
 use top_cart::a5200::{CartState, Cartridge, Introspect};
 use top_gtia::{Gtia, State as GtiaState};
 use top_pokey::{Pokey, PokeyState};
@@ -16,8 +17,10 @@ use top_state::{
 use top_time::Time;
 
 use super::board::{DRAM, NTSC_SYNC};
+use super::controller::{Device, PotDrive};
 use super::gtia::NTSC_GTIA;
-use super::run::TABLE;
+use super::run::{TABLE, previous};
+use super::video::GtiaVideoState;
 use super::{
     A5200, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, DOMAIN, Error, FirmwareRole, Input, MACHINE_TAG,
     Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
@@ -25,10 +28,10 @@ use super::{
 use crate::System;
 
 const CHUNK: [u8; 4] = *b"A5BD";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const QUEUE: u16 = 64;
 const COMPOSITION: &[u8] =
-    b"A520 CORE1 SALLY/ANTIC/GTIA/POKEY, linear cartridge, CX52, no native output";
+    b"A520 SALLY/ANTIC/GTIA/POKEY, linear cartridge, CX52/CX53 jacks, native video and PCM";
 
 pub struct Parameters {
     pub(super) config: Config,
@@ -47,7 +50,16 @@ impl Parameters {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
-            geometry: [config.model as u8, cart.scheme() as u8, role as u8, 1, 0], // CX52 profile, audio profile
+            geometry: [
+                config.model as u8,
+                cart.scheme() as u8,
+                role as u8,
+                // Two bits of device per jack, jack 1 lowest.
+                (0..4).fold(0, |packed, port| {
+                    packed | (config.device(port) as u8) << (2 * port)
+                }),
+                PROFILE, // audio profile
+            ],
             tables: TABLE.fingerprint(),
         }
     }
@@ -83,7 +95,7 @@ impl Parameters {
     fn with_file<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
-            release: 1,
+            release: u32::from(BEHAVIOUR_EPOCH),
             power: self.config.power,
             fields: &[
                 IdentityField {
@@ -125,6 +137,9 @@ pub(super) struct Pad {
     pub(super) lower_fire: bool,
     #[id(4)]
     pub(super) upper_fire: bool,
+    /// The latest CX53 motion report.
+    #[id(5)]
+    pub(super) motion: [i16; 2],
 }
 
 impl Pad {
@@ -133,6 +148,7 @@ impl Pad {
         keys: 0,
         lower_fire: false,
         upper_fire: false,
+        motion: [0; 2],
     };
 }
 
@@ -144,6 +160,9 @@ pub(super) struct StampedInput {
     port: u8,
     #[id(3)]
     pad: Pad,
+    /// A motion report, which replaces only `pad.motion`.
+    #[id(4)]
+    moved: bool,
 }
 
 impl StampedInput {
@@ -151,6 +170,7 @@ impl StampedInput {
         tick: 0,
         port: 4,
         pad: Pad::EMPTY,
+        moved: false,
     };
 
     pub(super) const fn new(tick: u64, input: Input) -> Self {
@@ -167,7 +187,18 @@ impl StampedInput {
                     keys: pad.keys,
                     lower_fire: pad.lower_fire,
                     upper_fire: pad.upper_fire,
+                    motion: [0; 2],
                 },
+                moved: false,
+            },
+            Input::Trackball { port, delta } => Self {
+                tick,
+                port,
+                pad: Pad {
+                    motion: delta,
+                    ..Pad::EMPTY
+                },
+                moved: true,
             },
         }
     }
@@ -177,8 +208,34 @@ impl StampedInput {
             board.reset_pending = true;
             false
         } else {
-            board.pads[usize::from(self.port)] = self.pad;
+            let pad = &mut board.pads[usize::from(self.port)];
+            if self.moved {
+                pad.motion = self.pad.motion;
+            } else {
+                *pad = Pad {
+                    motion: pad.motion,
+                    ..self.pad
+                };
+            }
             true
+        }
+    }
+
+    fn valid(&self, config: Config) -> bool {
+        if self.port == 4 {
+            return !self.moved && self.pad == Pad::EMPTY;
+        }
+        match config.device(usize::from(self.port)) {
+            Device::Disconnected => false,
+            device if self.moved => {
+                device == Device::Trackball
+                    && self.pad
+                        == Pad {
+                            motion: self.pad.motion,
+                            ..Pad::EMPTY
+                        }
+            }
+            _ => self.pad.keys < 0x8000 && self.pad.motion == [0; 2],
         }
     }
 }
@@ -223,6 +280,8 @@ pub(super) struct BoardState {
     pub(super) fields: u64,
     #[id(13)]
     pub(super) retime: u64,
+    #[id(14)]
+    pub(super) drive: PotDrive,
 }
 
 impl BoardState {
@@ -240,6 +299,7 @@ impl BoardState {
         queue: [StampedInput::VACANT; QUEUE as usize],
         fields: 0,
         retime: 0,
+        drive: PotDrive::OFF,
     };
 
     pub(super) fn push_input(&mut self, event: StampedInput) -> Result<(), Error> {
@@ -272,22 +332,24 @@ impl BoardState {
     }
 
     fn valid(&self, config: Config, cut: u64) -> bool {
-        let ports = config.model.ports();
         let Some((queue, padding)) = self.queue.split_at_checked(usize::from(self.queue_len))
         else {
             return false;
         };
         self.consol.is_none_or(|value| value < 16)
-            && self.pads[..ports].iter().all(|pad| pad.keys < 0x8000)
-            && self.pads[ports..].iter().all(|pad| *pad == Pad::EMPTY)
-            && queue.iter().all(|e| {
-                (cut..=u64::MAX - SLOT_TICKS).contains(&e.tick)
-                    && (if e.port == 4 {
-                        e.pad == Pad::EMPTY
-                    } else {
-                        usize::from(e.port) < ports && e.pad.keys < 0x8000
-                    })
-            })
+            && self
+                .pads
+                .iter()
+                .enumerate()
+                .all(|(port, pad)| match config.device(port) {
+                    Device::Disconnected => *pad == Pad::EMPTY,
+                    Device::Cx52 => pad.keys < 0x8000 && pad.motion == [0; 2],
+                    Device::Trackball => pad.keys < 0x8000,
+                })
+            && self.drive.valid(config, &self.pads, self.consol)
+            && queue
+                .iter()
+                .all(|e| (cut..=u64::MAX - SLOT_TICKS).contains(&e.tick) && e.valid(config))
             && queue.windows(2).all(|pair| pair[0].tick <= pair[1].tick)
             && padding.iter().all(|e| *e == StampedInput::VACANT)
     }
@@ -299,6 +361,14 @@ struct BoardScalars {
     wiring: BoardState,
     #[id(2)]
     cart: CartState,
+}
+
+#[derive(Clone, Copy, Pod)]
+struct AvScalars {
+    #[id(1)]
+    video: GtiaVideoState,
+    #[id(2)]
+    audio: Mixer,
 }
 
 /// Board, CPU receipt and chip continuations in instance order.
@@ -314,6 +384,8 @@ pub struct Scalars {
     pokey: PokeyState,
     #[id(5)]
     gtia: GtiaState,
+    #[id(6)]
+    av: AvScalars,
 }
 
 type SallyCpu = Cpu<Sally>;
@@ -343,6 +415,7 @@ macro_rules! instances {
             Pokey::VERSION
         );
         $visit!(gtia, GtiaState, [4, 0, 0, 0], Gtia::CHUNK, Gtia::VERSION);
+        $visit!(av, AvScalars, [5, 0, 0, 0], *b"A5AV", 1_u16);
     };
 }
 
@@ -361,6 +434,10 @@ impl Machine {
             antic,
             pokey,
             gtia: self.gtia.snapshot(),
+            av: AvScalars {
+                video: self.video,
+                audio: self.audio,
+            },
         }
     }
 }
@@ -388,6 +465,8 @@ impl Stateful for Machine {
         self.antic.load_scalars(&s.antic);
         self.pokey.load_scalars(&s.pokey);
         self.gtia.load_scalars(&s.gtia);
+        self.video = s.av.video;
+        self.audio = s.av.audio;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -406,6 +485,9 @@ impl Stateful for Machine {
         pokey.load_scalars(&s.pokey);
         let mut gtia = Gtia::power_on(NTSC_GTIA);
         gtia.load_scalars(&s.gtia);
+        let beam = s.antic.beam();
+        let last_beam = if open { beam } else { previous(beam) };
+        let last_x = 2 * last_beam.cycle + u8::from(!open);
         if cut.domain != DOMAIN
             || cut.edge > u64::MAX - SLOT_TICKS
             || board.next_half != cut.edge.div_ceil(COLOUR_TICKS) * COLOUR_TICKS
@@ -415,6 +497,11 @@ impl Stateful for Machine {
             || gtia.console_output() != board.consol.unwrap_or(15)
             || pokey.half_clock() != board.next_half / COLOUR_TICKS
             || !board.valid(config.config, cut.edge)
+            || !s
+                .av
+                .video
+                .valid_at(cut.edge, last_beam, last_x, gtia.held_clock())
+            || !s.av.audio.valid_at(cut.edge)
             || !s.valid_cpu_cut()
         {
             return Err(StateError::InvalidScalar);
