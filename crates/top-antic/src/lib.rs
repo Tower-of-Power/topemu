@@ -1425,6 +1425,7 @@ impl Antic {
     ///
     /// # Panics
     /// Panics unless called once after completing pre-CPU for this slot.
+    #[inline]
     pub fn odd_an(&mut self) -> u8 {
         assert_eq!(self.s.active.phase, Phase::Transfer);
         self.s.active.phase = Phase::Odd;
@@ -1435,6 +1436,7 @@ impl Antic {
     /// Query after completing pre-CPU and before closing the slot. C7 can
     /// issue this read after its high operand under the same HALT interval.
     #[must_use]
+    #[inline]
     pub fn playfield_address(&self) -> Option<u16> {
         let s = &self.s;
         let plan = s.active.playfield;
@@ -1450,6 +1452,22 @@ impl Antic {
         } else {
             s.playfield_mask(plan, s.cycle < 7)
         })
+    }
+
+    /// Close an ordinary slot without consuming DMA or rebuilding the line.
+    /// Returns false with the slot untouched when full completion is needed.
+    #[inline]
+    pub fn finish_plain_slot(&mut self) -> bool {
+        if self.dirty
+            || self.s.active.playfield != 0
+            || self.s.cycle == 113
+            || self.s.active.phase != Phase::Odd
+        {
+            return false;
+        }
+        self.s.cycle += 1;
+        self.s.active = Active::CLOSED;
+        true
     }
 
     /// Capture the post-transfer sample and advance to the next slot.

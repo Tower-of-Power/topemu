@@ -58,6 +58,17 @@ impl<'a> Output<'a> {
         self.clocks += 1;
     }
 
+    pub(super) fn pixels(&mut self, raster: u16, origin: u64, at: u64, words: &[PixelCode]) {
+        if !self.pixels || words.is_empty() {
+            return;
+        }
+        // Use the scalar entry point for the span boundary and first word.
+        self.pixel(raster, origin, at, words[0]);
+        let end = self.clocks + words.len() - 1;
+        self.words[self.clocks..end].copy_from_slice(&words[1..]);
+        self.clocks = end;
+    }
+
     fn pcm(&mut self, index: u64, pcm: [i16; 2]) {
         if self.samples == 0 {
             self.first = index;

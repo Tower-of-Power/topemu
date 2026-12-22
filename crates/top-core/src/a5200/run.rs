@@ -15,6 +15,7 @@ use top_time::Time;
 use super::board::{Select, select};
 use super::controller::since_input_clock;
 use super::debug::{ProbePhase, owner};
+use super::lazy_video::LazyVideo;
 use super::output::{A5200ArmedOutput, Output};
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
@@ -58,6 +59,7 @@ impl Composition for A5200 {
 impl Machine {
     fn run_output<X: Exec>(&mut self, run: &mut Execution<'_, X>, sink: &mut dyn FrameSink) {
         let mut output = Output::new(sink);
+        let mut video = LazyVideo::EMPTY;
         while self.board.next_half.min(self.board.next_input()) < run.stop_at {
             let at = self.board.next_half.min(self.board.next_input());
             if X::OBSERVED {
@@ -65,6 +67,9 @@ impl Machine {
             }
             let mut pot_inputs_changed = false;
             while self.board.next_input() == at {
+                if !X::OBSERVED {
+                    video.settle(self, &mut output);
+                }
                 if self.board.pop_input().apply(&mut self.board) {
                     self.update_triggers();
                     pot_inputs_changed = true;
@@ -72,13 +77,13 @@ impl Machine {
             }
             let clock_due = self.board.next_half == at;
             if clock_due && at % SLOT_TICKS != 0 {
-                self.transfer(run, at, pot_inputs_changed, &mut output);
+                self.transfer(run, at, pot_inputs_changed, &mut output, &mut video);
             } else {
                 if pot_inputs_changed {
                     self.drive_pots(since_input_clock(at));
                 }
                 if clock_due {
-                    self.open_slot(run, at, &mut output);
+                    self.open_slot(run, at, &mut output, &mut video);
                 }
             }
             if clock_due {
@@ -88,6 +93,9 @@ impl Machine {
                 self.audio_edge(at, &mut output);
                 self.board.next_half += COLOUR_TICKS;
             }
+        }
+        if !X::OBSERVED {
+            video.settle(self, &mut output);
         }
         self.finish_output(run.stop_at, &mut output);
     }
@@ -130,12 +138,21 @@ impl Machine {
         }
     }
 
-    fn open_slot<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: &mut Output<'_>) {
+    fn open_slot<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) {
         self.complete_cpu(run, at, self.antic.beam());
         let reset = self.board.reset_pending;
         if reset {
             if X::OBSERVED {
                 self.observe(run, at, self.antic.beam(), Detail::Reset);
+            }
+            if !X::OBSERVED {
+                video.settle(self, output);
             }
             self.antic.warm_reset();
             self.cpu.reset(true);
@@ -151,19 +168,29 @@ impl Machine {
         if X::OBSERVED {
             run.a5200_timing(self.debug_position(beam), false, at, reset);
         }
-        let start = self.antic.begin_slot(self.board.shared_bus);
-        let opening = if X::OBSERVED {
-            self.antic.opening_dma().map(owner)
+        let (start, pre, opening) = if !X::OBSERVED
+            && let Some((start, pre)) = self.antic.open_plain_slot(self.board.shared_bus)
+        {
+            (start, pre, None)
         } else {
-            None
+            let start = self.antic.begin_slot(self.board.shared_bus);
+            let opening = if X::OBSERVED {
+                self.antic.opening_dma().map(owner)
+            } else {
+                None
+            };
+            if X::OBSERVED {
+                self.observe_opening(run, at, beam, start.nmi, opening);
+            }
+            if let Some(address) = start.special_address {
+                if !X::OBSERVED && select(address) == Select::Gtia {
+                    video.settle(self, output);
+                }
+                self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle));
+            }
+            let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
+            (start, pre, opening)
         };
-        if X::OBSERVED {
-            self.observe_opening(run, at, beam, start.nmi, opening);
-        }
-        if let Some(address) = start.special_address {
-            self.dma_read(run, at, address, opening.unwrap_or(Owner::Idle));
-        }
-        let pre = self.antic.complete_pre_cpu(self.board.shared_bus);
         #[cfg(test)]
         {
             self.probe.slot = Some(start);
@@ -179,19 +206,27 @@ impl Machine {
                 .hold(request.id, self.lines())
                 .expect("SALLY holds writes under HALT");
         }
-        let mut seen = None;
-        self.gtia_clock(
-            beam,
-            false,
-            pre.even_an,
-            pre.pm,
-            output,
-            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
-                seen = Some(signals.pack());
-            }),
-        );
-        if let Some(signals) = seen {
-            Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
+        if X::OBSERVED {
+            let mut seen = None;
+            self.gtia_clock(
+                beam,
+                false,
+                pre.even_an,
+                pre.pm,
+                output,
+                Some(|signals: top_gtia::Signals| {
+                    seen = Some(signals.pack());
+                }),
+            );
+            if let Some(signals) = seen {
+                Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
+            }
+        } else {
+            if let Some(pm) = pre.pm {
+                video.settle(self, output);
+                self.gtia_dma(beam, pm);
+            }
+            video.clock(self, output, beam, false, pre.even_an);
         }
         self.clock_pokey();
         self.board.phase = match proposal {
@@ -290,6 +325,7 @@ impl Machine {
         at: u64,
         pot_inputs_changed: bool,
         output: &mut Output<'_>,
+        video: &mut LazyVideo,
     ) {
         let beam = self.antic.beam();
         if X::OBSERVED {
@@ -318,11 +354,14 @@ impl Machine {
                 ProbePhase::Other,
             );
         }
-        let gtia_read = grant.is_some_and(|request| {
-            request.direction == Direction::Read && select(request.pin_address) == Select::Gtia
-        });
+        let gtia_access = grant.is_some_and(|request| select(request.pin_address) == Select::Gtia);
+        let gtia_read =
+            gtia_access && grant.is_some_and(|request| request.direction == Direction::Read);
         if gtia_read {
-            self.odd_clock(run, output);
+            self.odd_clock(run, output, video);
+        }
+        if !X::OBSERVED && gtia_access {
+            video.settle(self, output);
         }
         let transfer = grant.map(|request| {
             let banks = if X::OBSERVED {
@@ -344,7 +383,7 @@ impl Machine {
                 .expect("SALLY effect follows grant once")
         });
         if !gtia_read {
-            self.odd_clock(run, output);
+            self.odd_clock(run, output, video);
         }
         if let Some(address) = self.antic.playfield_address() {
             let owner = if X::OBSERVED {
@@ -352,6 +391,9 @@ impl Machine {
             } else {
                 Owner::Idle
             };
+            if !X::OBSERVED && select(address) == Select::Gtia {
+                video.settle(self, output);
+            }
             self.dma_read(run, at, address, owner);
         } else if self.board.phase == SlotPhase::Rdy
             && let Some(request) = self.cpu.proposal()
@@ -359,6 +401,9 @@ impl Machine {
             // RDY leaves the address driven. Latch it once without asserting
             // the selected device's read strobe, even across intervening DMA.
             if self.board.held_read.is_none() {
+                if !X::OBSERVED && select(request.pin_address) == Select::Gtia {
+                    video.settle(self, output);
+                }
                 self.board.held_read = self.bus_peek(request.pin_address);
             }
             if let Some(byte) = self.board.held_read {
@@ -366,7 +411,9 @@ impl Machine {
             }
         }
         let lines = self.lines();
-        self.antic.finish_slot(self.board.shared_bus);
+        if X::OBSERVED || !self.antic.finish_plain_slot() {
+            self.antic.finish_slot(self.board.shared_bus);
+        }
         if self.antic.beam().frame_cut() {
             self.board.fields = self.board.fields.wrapping_add(1);
         }
@@ -385,9 +432,18 @@ impl Machine {
         self.board.phase = SlotPhase::Closed;
     }
 
-    fn odd_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, output: &mut Output<'_>) {
+    fn odd_clock<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        output: &mut Output<'_>,
+        video: &mut LazyVideo,
+    ) {
         let an = self.antic.odd_an();
         let beam = self.antic.beam();
+        if !X::OBSERVED {
+            video.clock(self, output, beam, true, an);
+            return;
+        }
         let mut seen = None;
         self.gtia_clock(
             beam,
@@ -395,7 +451,7 @@ impl Machine {
             an,
             None,
             output,
-            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
+            Some(|signals: top_gtia::Signals| {
                 seen = Some(signals.pack());
             }),
         );

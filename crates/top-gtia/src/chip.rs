@@ -557,6 +557,125 @@ impl Gtia {
         self.clock_tap(x, code, None::<fn(Signals)>)
     }
 
+    /// Advance consecutive clocks, converting completed colours into output words.
+    ///
+    /// The batch stays within one line and is limited to the shorter slice.
+    /// The final word stays untouched if its colour still needs the next AN
+    /// code. A colour held before the batch is returned separately.
+    pub fn clock_bulk<T>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        mut pack: impl FnMut(ColourClock) -> T,
+    ) -> Option<ColourClock> {
+        let x = x % LINE_CLOCKS;
+        let start = usize::from(x);
+        let len = codes
+            .len()
+            .min(words.len())
+            .min(usize::from(LINE_CLOCKS) - start);
+        let mut i = 0;
+        let mut preceding = None;
+        while i < len {
+            let at = x + i.to_le_bytes()[0];
+            let in_window = (WINDOW_FIRST..WINDOW_END).contains(&at);
+            if self.state.queued == 0
+                && self.state.mode_age == SETTLED
+                && self.state.held.kind == HeldKind::None
+                && self.objects.running == 0
+                && (!in_window || self.state.registers.mode() == OFF)
+            {
+                let edge = if at < WINDOW_FIRST {
+                    WINDOW_FIRST
+                } else if in_window {
+                    WINDOW_END
+                } else {
+                    LINE_CLOCKS
+                };
+                let limit = (len - i).min(usize::from(edge - at));
+                let triggers = &self.objects.triggers[start + i..][..limit];
+                let count = triggers.iter().position(|&mask| mask != 0).unwrap_or(limit);
+                if count != 0 {
+                    self.clock_plain(
+                        at,
+                        &codes[i..i + count],
+                        &mut words[i..i + count],
+                        in_window,
+                        &mut pack,
+                    );
+                    i += count;
+                    continue;
+                }
+            }
+
+            let result = self.clock(at, codes[i]);
+            if let Some(held) = result.held {
+                if i == 0 {
+                    preceding = Some(held);
+                } else {
+                    words[i - 1] = pack(held);
+                }
+            }
+            if let Some(current) = result.current {
+                words[i] = pack(current);
+            }
+            i += 1;
+        }
+        preceding
+    }
+
+    fn clock_plain<T>(
+        &mut self,
+        x: u8,
+        codes: &[u8],
+        words: &mut [T],
+        in_window: bool,
+        pack: &mut impl FnMut(ColourClock) -> T,
+    ) {
+        // The window samples the marker before decoding its first clock.
+        self.latch_resolution(x, codes[0] & 7);
+        let palette = &self.plain[usize::from(self.state.hires)];
+        let mut blank_hires = self.state.blank_hires;
+        let count = codes.len().to_le_bytes()[0];
+        let end = x + count;
+        for ((x, &code), word) in (x..end).zip(codes).zip(words) {
+            let code = code & 7;
+            let colour = if in_window && (code == 0 || code >= 4) {
+                let plain = palette[usize::from(code)];
+                lit(x, plain.hue, plain.luma)
+            } else {
+                if code == 2 || code == 3 {
+                    blank_hires = code == 3;
+                }
+                blank(x, code)
+            };
+            *word = pack(colour);
+        }
+        self.state.blank_hires = blank_hires;
+        self.state.codes = [
+            codes[codes.len() - 1] & 7,
+            if count == 1 {
+                self.state.codes[0]
+            } else {
+                codes[codes.len() - 2] & 7
+            },
+        ];
+        self.state.next_x = if end == LINE_CLOCKS { 0 } else { end };
+        if self.objects.sized != 0 {
+            for (object, size) in self.state.objects.iter_mut().zip(self.objects.size) {
+                // With a zero shifter only the counter runs. Mask 2 reaches
+                // a fixed point on the first step, unlike masks 1 and 3.
+                let first = (object.count + 1) & size;
+                object.count = if size == 2 {
+                    first
+                } else {
+                    first.wrapping_add(count - 1) & size
+                };
+            }
+        }
+    }
+
     /// [`Gtia::clock`], also handing the debug render the priority inputs of
     /// this colour clock. Without a tap they are not computed.
     #[inline]
@@ -584,13 +703,7 @@ impl Gtia {
             }
             self.colour(x, code, players, missiles)
         } else {
-            Some(ColourClock {
-                x,
-                hue: 0,
-                luma: [0; 2],
-                blank: true,
-                vsync: code == 1,
-            })
+            Some(blank(x, code))
         };
 
         self.state.codes = [code, self.state.codes[0]];
@@ -1125,6 +1238,16 @@ impl Gtia {
 /// The two data bits of a playfield code, 0 for any other code (note 19).
 const fn data(code: u8) -> u8 {
     code.saturating_sub(4)
+}
+
+const fn blank(x: u8, code: u8) -> ColourClock {
+    ColourClock {
+        x,
+        hue: 0,
+        luma: [0; 2],
+        blank: true,
+        vsync: code == 1,
+    }
 }
 
 const fn lit(x: u8, hue: u8, luma: [u8; 2]) -> ColourClock {

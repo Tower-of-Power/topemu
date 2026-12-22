@@ -43,6 +43,45 @@ static LINE_EDGES: [LineEdge; crate::SLOTS_PER_LINE as usize] = {
 };
 
 impl Antic {
+    /// Open an ordinary slot and emit even AN in one phase transition.
+    /// Returns `None` with no change when the split opening is required.
+    #[inline]
+    pub fn open_plain_slot(&mut self, bus: u8) -> Option<(crate::SlotStart, crate::PreCpu)> {
+        let s = &mut self.s;
+        let cycle = usize::from(s.cycle);
+        // C0–C7 can deliver phantom P/M or update opening-only latches.
+        if self.dirty
+            || cycle < 8
+            || self.slots[cycle] != 0
+            || LINE_EDGES[cycle] != LineEdge::None
+            || s.cycle >= self.next_capture
+            || s.font_writes != [None; 2]
+            || s.active.phase != crate::Phase::Closed
+        {
+            return None;
+        }
+        let rdy = s.wsync_line.is_none() || s.wsync_grace;
+        s.wsync_grace = false;
+        s.active = crate::Active {
+            phase: crate::Phase::Transfer,
+            previous_bus: bus,
+            special_byte: bus,
+            ..crate::Active::CLOSED
+        };
+        let start = crate::SlotStart {
+            halt: false,
+            rdy,
+            nmi: false,
+            refresh: false,
+            special_address: None,
+        };
+        let pre = crate::PreCpu {
+            even_an: self.an(false),
+            pm: None,
+        };
+        Some((start, pre))
+    }
+
     #[inline]
     pub(super) fn enter_slot(&mut self) {
         let s = &mut self.s;

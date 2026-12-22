@@ -561,3 +561,113 @@ fn a5200_debug_replay_commits_one_av_prefix() {
     };
     assert_eq!(run_field(true), run_field(false));
 }
+
+#[test]
+fn a5200_batched_video_matches_inspect_and_odd_run_lengths() {
+    use top_bus::av::{FrameSink, Span};
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Callback {
+        Raster(u64, u16, u64, u64, usize),
+        Pcm(u64, usize),
+    }
+
+    #[derive(Default)]
+    struct Capture {
+        pixels: Vec<(u64, u16, u64, PixelCode)>,
+        pcm: Pcm,
+        calls: Vec<Callback>,
+    }
+
+    impl FrameSink for Capture {
+        fn span(&mut self, span: Span, pixels: &[PixelCode]) {
+            self.raster_span(span.start, span, pixels);
+        }
+
+        fn raster_span(&mut self, origin: u64, span: Span, pixels: &[PixelCode]) {
+            self.calls.push(Callback::Raster(
+                origin,
+                span.raster,
+                span.start,
+                span.period,
+                pixels.len(),
+            ));
+            self.pixels.extend(
+                (span.start..)
+                    .step_by(usize::try_from(span.period).unwrap())
+                    .zip(pixels.iter().copied())
+                    .map(|(at, code)| (origin, span.raster, at, code)),
+            );
+        }
+
+        fn pcm(&mut self, batch: PcmBatch<'_>) {
+            self.calls
+                .push(Callback::Pcm(batch.first, batch.frames.len()));
+            self.pcm.push(batch);
+        }
+    }
+
+    let exercise = |split: bool, observed: bool| {
+        let mut sys = boot(Config::default());
+        mode_e(&mut sys, 0x3e); // Display list and single-line player/missile DMA
+        let machine = &mut sys.machine.sys;
+        machine.bus_write(0xd407, 0x20);
+        machine.bus_write(0xc000, 55);
+        machine.bus_write(0xc004, 59);
+        machine.bus_write(0xc012, 0x9a);
+        machine.bus_write(0xc01d, 3);
+        assert!(machine.dram.fill(0x2300, 0x500, 0xff));
+        program_at(
+            &mut sys,
+            &[
+                0xa9, 0x03, 0x8d, 0x0f, 0xe8, // Enable POKEY clocks
+                0xa9, 0x02, 0x8d, 0x00, 0xe8, // AUDF1
+                0xa9, 0xaf, 0x8d, 0x01, 0xe8, // AUDC1
+                0xa2, 0x00, // LDX #0
+                0x8a, 0x8d, 0x1b, 0xcf, // TXA / STA PRIOR mirror
+                0x8d, 0x1a, 0xc0, // STA COLBK
+                0xad, 0x04, 0xcf, 0x85, 0x80, // Read collision mirror / store result
+                0x8d, 0x1e, 0xc0, // Clear collision latches
+                0x8a, 0x18, 0x69, 0x40, 0xaa, // Advance PRIOR through all modes
+                0x4c, 0x11, 0x06, // JMP loop
+            ],
+        );
+        let mut output = Capture::default();
+        let mut trace = Inspect::trace(BusTrace::default(), TableKind::Exact);
+        let target = g(21, 54) + 7;
+        if split {
+            for edge in (373..target).step_by(373) {
+                capture(&mut sys, &mut Play, edge, &mut output);
+            }
+        }
+        if observed {
+            capture(&mut sys, &mut trace, target, &mut output);
+            assert!(trace.obs.events.iter().any(|event| matches!(
+                event,
+                ProbeEvent::After {
+                    addr: 0xcf04,
+                    kind: CycleKind::Read,
+                    ..
+                }
+            )));
+        } else {
+            capture(&mut sys, &mut Play, target, &mut output);
+        }
+        let mut saved = vec![0; sys.a5200_positional_len()];
+        sys.a5200_encode(&mut saved, &mut sys.state_scratch())
+            .unwrap();
+        (saved, output)
+    };
+
+    let (state, whole) = exercise(false, false);
+    let (observed_state, observed) = exercise(false, true);
+    assert_eq!(observed.calls, whole.calls);
+    assert!(whole.pcm.0.iter().any(|(_, frame)| frame[0] != 0));
+    let (split_state, split) = exercise(true, false);
+    assert_eq!(observed_state, state);
+    assert_eq!(split_state, state);
+    assert_eq!(observed.pixels, whole.pixels);
+    assert_eq!(split.pixels, whole.pixels);
+    assert_eq!(observed.pcm, whole.pcm);
+    assert_eq!(split.pcm, whole.pcm);
+}
