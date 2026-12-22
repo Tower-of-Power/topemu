@@ -12,6 +12,16 @@ const LONGEST_WAIT: u8 = 4;
 const LONGEST_DATA: u32 = 14;
 /// More clocks than any branch lasts.
 const LONGEST_BRANCH: u32 = 5;
+/// [`instruction_len`] by primary opcode.
+const LENGTHS: [u8; 64] = {
+    let mut lengths = [0; 64];
+    let mut primary = 0;
+    while primary < 64 {
+        lengths[primary as usize] = instruction_len(primary << 10);
+        primary += 1;
+    }
+    lengths
+};
 
 /// What [`Cpu::leap`] ran.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -62,7 +72,7 @@ impl Cpu {
             && let Some(first) = self.leap_fetch(bus, &mut run, limit, 0, cached)
         {
             let mut tail = 0;
-            if instruction_len(first) == 4 {
+            if LENGTHS[usize::from(first >> 10)] == 4 {
                 self.s.frame.first = first;
                 self.s.phase = Phase::Tail;
                 run.issued = true;
@@ -136,6 +146,7 @@ impl Cpu {
                 return None;
             }
             let (data, wait) = bus.access(address, Width::Half, None);
+            debug_assert!(wait <= LONGEST_WAIT);
             run.clocks += u32::from(wait) + offset; // The tail takes 2 more clocks.
             self.s.sequence = self.s.sequence.wrapping_add(1);
             return Some(halfword(data, 0));

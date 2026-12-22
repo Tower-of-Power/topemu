@@ -357,6 +357,18 @@ impl Render {
         first_from(now, [self.search_at, bg[0], bg[1]])
     }
 
+    /// First sprite search strobe at or after `now`.
+    pub(super) fn next_search_from(&self, now: u64) -> u64 {
+        first_from(now, [self.search_at])
+    }
+
+    /// The next background slot, if it comes in `now..stop` and before the
+    /// clock that closes the window.
+    pub(super) fn next_bg_slot(&self, now: u64, stop: u64) -> Option<u64> {
+        let at = self.bg.next;
+        (self.bg.live() && now <= at && at < stop.min(self.bg.end)).then_some(at)
+    }
+
     pub(super) const fn sprite_slot_reserved(&self, now: u64) -> bool {
         self.sprite_start <= now && now < self.sprite_reserved_until
     }
@@ -409,7 +421,7 @@ impl Vdc {
         }
     }
 
-    fn bg_slot(&mut self, tick: RasterTick) {
+    pub(super) fn bg_slot(&mut self, tick: RasterTick) {
         let bg = &self.s.render.bg;
         let mode = self.s.raster.mwr & 3;
         let pattern = (bg.word << 4) | u16::from(bg.pattern_row);

@@ -57,13 +57,32 @@ impl Vdc {
         };
         let mut now = first.master;
         while now < end {
+            let idle = !self.s.transfer.busy() && !self.s.transfer.dma();
+            if idle {
+                // Background slots only read VRAM. Take the ones before any
+                // other event without clocking the whole chip.
+                let stop = self
+                    .s
+                    .raster
+                    .next_event_from(now)
+                    .min(self.s.render.next_search_from(now))
+                    .min(end);
+                while let Some(at) = self.s.render.next_bg_slot(now, stop) {
+                    while *next_dot < at {
+                        emit(self.dot());
+                        *next_dot += d;
+                    }
+                    self.bg_slot(tick(at));
+                    now = at + 1;
+                }
+            }
             let event = self
                 .s
                 .raster
                 .next_event_from(now)
                 .min(self.s.render.next_event_from(now));
             // Dots with no memory service only shift pixels out.
-            if !self.s.transfer.busy() && !self.s.transfer.dma() {
+            if idle {
                 let stop = event.min(end);
                 while *next_dot < stop {
                     emit(self.dot());
@@ -92,7 +111,7 @@ impl Vdc {
             }
             now = next + 1;
         }
-        if now < end {
+        if self.s.raster.now() != end - 1 {
             self.transfer_count = 0;
             self.observe_reads = false;
             self.update_position(tick(end - 1));
