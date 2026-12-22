@@ -348,8 +348,8 @@ mod tests {
         first.finish_console().unwrap();
         assert_eq!(fs::read(path).unwrap(), newer);
 
-        for runtime in [first, stale, reopened] {
-            for store in runtime.stores {
+        for stores in [first.stores, stale.stores, reopened.stores] {
+            for store in stores {
                 store.worker.close().unwrap();
             }
         }
