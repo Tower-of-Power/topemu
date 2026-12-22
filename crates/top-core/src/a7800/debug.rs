@@ -338,7 +338,7 @@ impl System<A7800> {
     /// accounted for separately by `a7800_debug_region_byte`.
     #[must_use]
     pub fn a7800_debug_region_len(&self, region: super::MemoryRegion) -> Option<usize> {
-        use super::MemoryRegion::*;
+        use super::MemoryRegion::{Maria, RiotIo, TiaShadow};
         match region {
             Maria | RiotIo | TiaShadow => Some(32),
             _ => self.a7800_debug_storage(region).map(<[u8]>::len),
@@ -351,11 +351,13 @@ impl System<A7800> {
         region: super::MemoryRegion,
         offset: usize,
     ) -> Option<u8> {
-        use super::MemoryRegion::*;
+        use super::MemoryRegion::{Maria, RiotIo, TiaShadow};
         match region {
-            Maria if offset < 32 => self.a7800_device_byte(A7800Device::Maria, offset as u16),
+            Maria if offset < 32 => {
+                self.a7800_device_byte(A7800Device::Maria, u16::try_from(offset).ok()?)
+            }
             RiotIo if offset < 32 => {
-                self.a7800_device_byte(A7800Device::Riot, 0x280 + offset as u16)
+                self.a7800_device_byte(A7800Device::Riot, 0x280 + u16::try_from(offset).ok()?)
             }
             TiaShadow => {
                 let tia = &self.machine.sys.bus.tia;
@@ -381,7 +383,10 @@ impl System<A7800> {
     }
 
     fn a7800_debug_storage(&self, region: super::MemoryRegion) -> Option<&[u8]> {
-        use super::MemoryRegion::*;
+        use super::MemoryRegion::{
+            Bios, CartridgeRam, CartridgeRom, ConsoleRam, HscRom, HscSram, Maria, RiotIo, RiotRam,
+            TiaShadow, XmRam,
+        };
         let bus = &self.machine.sys.bus;
         match region {
             ConsoleRam => Some(bus.ram.bytes()),
