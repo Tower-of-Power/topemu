@@ -3332,6 +3332,7 @@ dependencies = [
  "top-huc6272",
  "top-huc6280",
  "top-io",
+ "top-jerry",
  "top-jrisc",
  "top-k2ge",
  "top-lspc",
@@ -3520,6 +3521,9 @@ dependencies = [
 [[package]]
 name = "top-jerry"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-jrisc"
