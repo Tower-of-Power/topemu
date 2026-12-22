@@ -23,7 +23,7 @@
 //! | NES/Famicom 7-pin controller ports, hardwired pad leads, DA-15 and bottom expansion wiring | `top_nes::{joy, profile}`, `machine`, `top_io::nes` | Board routing only |
 //! | Standard pads and RF Famicom pad 2 microphone | `top_nes::joy` | No |
 //! | Zapper, Four Score, Hori 4 Players, Vaus, Power Pad, Family Trainer, SNES Mouse and passive adapter | `top_io::nes`, `top_nes::joy` | No |
-//! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No; WAV import uses the Atari 2600 tape decoder |
+//! | HVC-007 Family BASIC keyboard and HVC-008 Data Recorder | `top_nes::family_basic`, `top_io::nes_famibasic`, `top_io::cassette` | No |
 //! | HVC-031 3D glasses and HVC-032 adapter | `shutter` | No; depends on Sega's shared eye type |
 //!
 //! # Overview
@@ -545,7 +545,6 @@ mod board_view;
 mod cheats;
 mod debug;
 mod dma;
-mod family_basic;
 mod fault_probe;
 mod machine;
 mod nrom;
@@ -662,7 +661,6 @@ pub use dma::{
     NES_MASTER_DMC_DMA, NES_MASTER_OAM_DMA, ScriptedDmcAction, ScriptedDmcEvent,
     ScriptedDmcRequester, contiguous_controller_oe, next_dmc_addr,
 };
-pub use family_basic::{FamilyBasicState, NesTapeImage};
 pub use fault_probe::NesFaultProbe;
 pub use machine::{NesMachine, NesPowerOnError, NesRasterPosition};
 pub use nrom::{Mirroring, NromCart, NromLoadError, NromPrgRamPolicy};
@@ -678,6 +676,7 @@ pub use top_io::{
     cassette::{CassetteKey, CassetteRate},
     nes_famibasic::FamilyBasicKey,
 };
+pub use top_nes::family_basic::{FamilyBasicState, NesTapeImage};
 pub use top_nes::joy::{JoyButton, JoyPortsState};
 pub use top_nes::nsf::{
     Nsf2FeatureMask, NsfBoardCadence, NsfBoardConfig, NsfBoardError, NsfExpansionMask,

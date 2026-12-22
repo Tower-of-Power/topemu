@@ -16,6 +16,7 @@ use top_io::nes::{
     ZAPPER_APERTURE_HEIGHT, ZapperState, ZapperTrigger,
 };
 use top_nes::{
+    family_basic::{self, FamilyBasicState, NesTapeImage},
     joy::JoyPortsState,
     vrc7_audio::{NVRC_CHUNK, NVRC_VERSION, Vrc7AudioState},
 };
@@ -34,7 +35,6 @@ use super::{
     CassetteKey, FamilyBasicKey, FdsBoard, FdsDiskEvent, NESC_CHUNK, NESC_VERSION, Nes, NesBoard,
     NesBoardTrait, NesCartState, RicohCpu, apu_stub,
     dma::DmaState,
-    family_basic::{self, FamilyBasicState, NesTapeImage},
     machine::{NesBoardScalars, NesMachine, NesPowerOnError},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},
