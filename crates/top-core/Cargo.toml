@@ -78,6 +78,7 @@ top-sm83 = { path = "../top-sm83" }
 top-agb-ppu = { path = "../top-agb-ppu" }
 top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
+top-huc6271 = { path = "../top-huc6271" }
 top-huc6272 = { path = "../top-huc6272" }
 top-v810 = { path = "../top-v810" }
 top-vdp = { path = "../top-vdp" }
