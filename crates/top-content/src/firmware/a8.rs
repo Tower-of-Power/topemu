@@ -371,17 +371,14 @@ mod tests {
 
     #[test]
     fn combined_image_maps_game_basic_then_os() {
-        let bytes = vec![0; COMBINED_LEN];
+        let mut bytes = vec![0; COMBINED_LEN];
+        bytes[..GAME_LEN].fill(1);
+        bytes[GAME_LEN..GAME_LEN + BASIC_LEN].fill(2);
+        bytes[GAME_LEN + BASIC_LEN..].fill(3);
         let firmware = mapped(ImageKind::Combined, &bytes);
-        assert!(core::ptr::eq(
-            firmware.built_in_game.unwrap(),
-            &bytes[..GAME_LEN]
-        ));
-        assert!(core::ptr::eq(
-            firmware.basic.unwrap(),
-            &bytes[GAME_LEN..GAME_LEN + BASIC_LEN]
-        ));
-        assert!(core::ptr::eq(firmware.os, &bytes[GAME_LEN + BASIC_LEN..]));
+        assert_eq!(firmware.built_in_game, Some(&bytes[..GAME_LEN]));
+        assert_eq!(firmware.basic, Some(&bytes[GAME_LEN..GAME_LEN + BASIC_LEN]));
+        assert_eq!(firmware.os, &bytes[GAME_LEN + BASIC_LEN..]);
     }
 
     #[test]
