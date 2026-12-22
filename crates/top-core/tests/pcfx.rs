@@ -914,10 +914,9 @@ fn fxga_upload_runs_the_last_image_and_fills_unbacked_ram() {
     let mut asm = fixture::Asm::new();
     asm.op32(0x35, 3, 3, 0); // Store the startup SP at [SP].
     asm.op16(0x1a, 0, 0);
-    let code = asm.finish();
-    let code = fixture::huexe_image(0x8000, 8, &code);
-    let first = HuExeProgram::parse([&data, &bss, &code]).unwrap();
-    let second = HuExeProgram::parse([&bss, &data, &code]).unwrap();
+    let executable = fixture::huexe_image(0x8000, 8, &asm.finish());
+    let first = HuExeProgram::parse([&data, &bss, &executable]).unwrap();
+    let second = HuExeProgram::parse([&bss, &data, &executable]).unwrap();
     let load = |program| {
         let bios = PcfxBios::synthetic(fixture::mailbox_image().into_boxed_slice()).unwrap();
         System::pcfx_power_on_with_program(
