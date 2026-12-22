@@ -627,6 +627,26 @@ fn a5200_gtia_odd_clock_collision_read_sees_real_player_dma() {
 }
 
 #[test]
+fn a5200_gtia_held_colour_survives_positional_restore() {
+    let mut sys = boot(Config::default());
+    mode_e(&mut sys, 0x22);
+    sys.machine.sys.bus_write(0xc01b, 0x40); // GTIA mode 9
+    let edge = g(8, 24);
+    run(&mut sys, edge + 1);
+    assert_eq!(sys.machine.sys.gtia.held_clock(), Some(48));
+    let mut encoded = vec![0; sys.a5200_positional_len()];
+    let mut scratch = sys.state_scratch();
+    sys.a5200_encode(&mut encoded, &mut scratch).unwrap();
+    let end = g(8, 28);
+    run(&mut sys, end);
+    let mut restored = boot(Config::default());
+    restored.a5200_decode(&encoded, &mut scratch).unwrap();
+    assert_eq!(restored.machine.sys.gtia.held_clock(), Some(48));
+    run(&mut restored, end);
+    assert_eq!(hash(&mut restored), hash(&mut sys));
+}
+
+#[test]
 fn a5200_split_and_restore_at_grant_effect_completion_and_held_read() {
     for (line, cycle, hold) in [(4, 7, false), (8, 104, true), (8, 105, true)] {
         let setup = || {
@@ -683,6 +703,11 @@ fn a5200_split_and_restore_at_grant_effect_completion_and_held_read() {
             assert_eq!(
                 wrong.a5200_decode(&portable, &mut scratch),
                 Err(StateError::Identity)
+            );
+            assert!(
+                wrong
+                    .a5200_load_file(&file[..len], &mut file_tools)
+                    .is_err()
             );
             assert_eq!(hash(&mut wrong), before);
         }

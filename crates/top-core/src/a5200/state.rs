@@ -19,8 +19,8 @@ use super::board::{DRAM, NTSC_SYNC};
 use super::gtia::NTSC_GTIA;
 use super::run::TABLE;
 use super::{
-    A5200, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, Controller, DOMAIN, Error, FirmwareRole, Input,
-    MACHINE_TAG, Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
+    A5200, BEHAVIOUR_EPOCH, COLOUR_TICKS, Config, DOMAIN, Error, FirmwareRole, Input, MACHINE_TAG,
+    Machine, POSITIONAL_REVISION, SLOT_TICKS, TICKS_PER_SECOND, TIE_REVISION,
 };
 use crate::System;
 
