@@ -1438,6 +1438,48 @@ pub enum CycleRole {
     Dummy,
 }
 
+/// A borrowed view of the V810 at a PC-FX probe site. Peeks sample the same
+/// scheduler edge as the event and leave device state untouched.
+pub struct PcfxProbeContext<'a> {
+    pub pc: u32,
+    pub registers: &'a [u32; 32],
+    pub system_register: &'a dyn Fn(u8) -> u32,
+    pub peek: &'a dyn Fn(bool, u32) -> Option<u8>,
+    pub size: Option<Size>,
+    pub value: Option<u32>,
+}
+
+/// A completed V810 instruction, including the actual words used by the CPU.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PcfxRetirement {
+    pub pc: u32,
+    pub next_pc: u32,
+    pub first: u16,
+    pub extension: Option<u16>,
+    pub sp: u32,
+    pub at: Time,
+}
+
+/// Byte-addressable PC-FX storage writable on the console.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxStorage {
+    Dram,
+    InternalBackup,
+    FxBmp,
+}
+
+/// A completed physical write, including a split bus beat or the low byte
+/// written to a backup cell. `pc` is absent for timed host writes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PcfxStorageWrite {
+    pub storage: PcfxStorage,
+    pub offset: u32,
+    pub size: Size,
+    pub value: u32,
+    pub pc: Option<u32>,
+    pub at: Time,
+}
+
 pub trait Observer {
     type Reason;
     const ENABLED: bool;
@@ -1564,6 +1606,17 @@ pub trait Observer {
     fn pcfx_application(&mut self, _: ResourceId, _: &Apply) -> Flow<Self::Reason> {
         Flow::Continue
     }
+    fn wants_pcfx_probe_context(&self) -> bool {
+        false
+    }
+    /// Delivered immediately before the corresponding `probe` callback.
+    fn pcfx_probe_context(&mut self, _: &ProbeEvent, _: PcfxProbeContext<'_>) {}
+    /// Delivered immediately before the corresponding `InsnEnd` probe.
+    fn pcfx_retired(&mut self, _: PcfxRetirement) {}
+    fn wants_pcfx_storage_writes(&self) -> bool {
+        false
+    }
+    fn pcfx_storage_write(&mut self, _: PcfxStorageWrite) {}
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
