@@ -3,7 +3,7 @@
 use alloc::{boxed::Box, vec};
 use core::num::NonZeroU64;
 
-use top_bus::av::{FrameSink, PcmBatch};
+use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
 use top_huc6280::Read;
 use top_state::{MemBlock, MemClass};
 use top_time::{PceTimebase as Grid, Time};
@@ -374,6 +374,8 @@ fn bram_gate_peeks_format_and_state_roundtrip_with_pending_tray() {
 struct Pcm(alloc::vec::Vec<[i16; 2]>);
 
 impl FrameSink for Pcm {
+    fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.0.extend_from_slice(batch.frames);
     }
