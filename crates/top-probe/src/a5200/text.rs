@@ -133,10 +133,10 @@ fn table_rows<'a>(
         let digits = value.strip_prefix('-').unwrap_or(value);
         let number = hex(digits).ok_or_else(|| Fault::at(index, "invalid value"))?;
         let bank = match bank {
-            None => 0,
+            // No bank, or an array, structured data or procedure.
+            None | Some(0xfffa | 0xfffb | 0xffff) => 0,
             // Parameter, SpartaDOS X symbol, macro and structure: no address.
             Some(0xfff9 | 0xfffc..=0xfffe) => continue,
-            Some(0xfffa | 0xfffb | 0xffff) => 0,
             Some(bank) => u16::try_from(bank).map_err(|_| Fault::at(index, "invalid bank"))?,
         };
         match u16::try_from(number) {

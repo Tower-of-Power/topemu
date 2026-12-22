@@ -132,7 +132,7 @@ impl Listing {
     ///
     /// Returns the placed symbols, the rows, and the number of cartridge
     /// symbols the listing did not mention.
-    pub fn place(self, named: Vec<Named>) -> (Vec<(String, Place)>, Vec<RawRow>, usize) {
+    pub(super) fn place(self, named: Vec<Named>) -> (Vec<(String, Place)>, Vec<RawRow>, usize) {
         let paired = self.pair(named, A2600);
         let symbols = paired
             .symbols

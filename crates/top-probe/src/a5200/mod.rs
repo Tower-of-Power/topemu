@@ -2,7 +2,7 @@
 //! Atari 5200 debugger symbols and source lines (SALLY, cartridge banks).
 //!
 //! Used in: the Atari 5200 debugger (M-A52 DBG-7). The importers read the text
-//! sidecars of MADS, xasm, ATasm, DASM and ca65/ld65 (cc65). Nothing here
+//! sidecars of MADS, xasm, `ATasm`, DASM and ca65/ld65 (cc65). Nothing here
 //! touches an emulated bus. Source-level stepping and the session wiring are
 //! not part of this module.
 //!
@@ -31,7 +31,7 @@
 //!    (`PROC.LABEL`) and a label of a macro expansion ends in `::n`. Bank
 //!    values `$FFF9..=$FFFF` mark the kind of a label \[2]: `$FFFA` (array),
 //!    `$FFFB` (structured data) and `$FFFF` (procedure) are addresses and are
-//!    imported in bank 0; `$FFF9` (parameter), `$FFFC` (SpartaDOS X symbol),
+//!    imported in bank 0; `$FFF9` (parameter), `$FFFC` (`SpartaDOS` X symbol),
 //!    `$FFFD` (macro) and `$FFFE` (structure) are not and are left out. The
 //!    column separator is unconfirmed; any blank is accepted. Confidence:
 //!    documented for MADS 1.9.5, unconfirmed for 2.x.
@@ -47,9 +47,9 @@
 //!    specify either file \[3]. Unconfirmed: the label table starts with
 //!    `Label table:`, may close a listing, and its rows end in `value name`,
 //!    with one-letter flags before them.
-//! 8. ATasm `-g` listing: its change log says the file starts with `mads ` so
+//! 8. `ATasm` `-g` listing: its change log says the file starts with `mads ` so
 //!    that debuggers can read it \[4]; item 6 reads it (unconfirmed beyond
-//!    that). ATasm `-l` symbol export: the layout is unconfirmed. Lines of the
+//!    that). `ATasm` `-l` symbol export: the layout is unconfirmed. Lines of the
 //!    form `name = $hhhh`, `name =hhhh` or `name: hhhh` are read, and lines
 //!    ending in `:` are headings.
 //! 9. ld65 `--dbgfile`, including cc65's `atari5200` target and its C lines:
@@ -83,7 +83,7 @@ use crate::{
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     format,
-    string::{String, ToString},
+    string::String,
     vec::Vec,
 };
 use core::fmt;
@@ -542,7 +542,7 @@ impl A5200Symbols {
             id
         } else {
             let id = self.files.len();
-            self.file_ids.insert(row.file.to_string(), id);
+            self.file_ids.insert(row.file.clone(), id);
             self.files.push(row.file);
             id
         };
