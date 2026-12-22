@@ -17,10 +17,10 @@ use top_state::{
         Medium, PowerOn, Schema, Visitor,
     },
 };
+use top_tdo::audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState};
 use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
-    audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState},
     bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
