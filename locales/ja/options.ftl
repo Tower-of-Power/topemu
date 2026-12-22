@@ -400,10 +400,14 @@ option-shader-for-gb = LCD 表示
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = 起動 BIOS
     .help = 自動では、純正 BIOS が利用できる場合にそれを使用します。オープン BIOS は通常プレイ用です。
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = 自動
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = 純正 BIOS
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = オープン BIOS
 
 ## Atari Lynx settings.
