@@ -5,8 +5,8 @@
 //!
 //! Atari 400, 800, 600XL, 800XL, 65XE, 800XE, 130XE and XEGS, NTSC and PAL.
 //! The tags name the implementation phase; every device is specified here or
-//! with the unit that implements it. Recorder: Atari 410/1010, reading
-//! (writing is unspecified, U-3336). Printer: capture of what the computer
+//! with the unit that implements it. Recorder: Atari 410/1010 transport,
+//! data recording and playback, and audio playback. Printer: capture of what the computer
 //! sends to `P1:`. This header owns the wire protocol and the behaviour and timing of
 //! the recorder and printer. The disk drives (their status, profiles, quirks
 //! 10-35 and vectors) are specified in `top_a8::drive`, which implements
@@ -18,9 +18,9 @@
 //!
 //! SIO is an asynchronous serial bus driven by the computer's POKEY. Frames
 //! are 8N1, least significant bit first, nominally 19,200 baud \[1 p.217]
-//! (official). A device never shares a clock with the computer: it times its
-//! own bits and samples `DATA OUT` itself, so a rate mismatch fails as it does
-//! on hardware.
+//! (official). A serial device times its own bits and samples `DATA OUT`
+//! itself. The cassette data track carries the separate FSK signal in
+//! quirks 39 and 47.
 //!
 //! All times are in slot units, using the same profile counts on NTSC and
 //! PAL (U-3320). "Cycle" in the tables means one slot. The connector
@@ -40,6 +40,7 @@
 //! MOTOR       PIA CA2                          recorder motor on while CA2 is 0
 //! PROCEED     PIA CA1                          no in-scope device; held 1
 //! INTERRUPT   PIA CB1                          no in-scope device; held 1
+//! AUDIO IN    analogue board mix               recorder program audio (quirk 51)
 //! ```
 //!
 //! The wiring is official \[1 p.217]. CB2 or CA2 configured as an input leaves
@@ -130,8 +131,9 @@
 //!
 //! ## Program recorder
 //!
-//! 36. **Passive device.** No commands; it only drives `DATA IN` and follows
-//!     `MOTOR` \[1 p.267] (official).
+//! 36. **Passive device.** No commands. It follows `MOTOR`, receives
+//!     `DATA OUT` in record, and supplies `DATA IN` and analogue audio
+//!     in play \[1 §9.17] \[8 §9 and Appendix K] (official).
 //! 37. **Transport.** The tape position advances only while play (or record) is
 //!     engaged, `MOTOR` is on, a tape is loaded and the end is not reached. It
 //!     starts and stops at once. A loaded or power-cycled recorder is rewound
@@ -180,6 +182,170 @@
 //!     status \[2 `printer.cpp:881-890`]. The model hands the line over when
 //!     the data frame passes its checksum (U-3330).
 //!
+//! ## Program recorder recording and audio (continued)
+//!
+//! 46. **Record engagement and pins.** The host Record action represents
+//!     latching RECORD and PLAY together. It selects record instead of
+//!     playback at the current position. It takes writable media and asserted
+//!     MOTOR to move and write. The ADR's logical MOTOR is active low
+//!     at CA2. The board inverts this for the physical motor-enable signal at
+//!     SIO pin 8. The recorder consumes POKEY SOD on pin 5 and ignores
+//!     COMMAND and the SIO clocks. While recording it releases DATA IN
+//!     (pin 3), including during mark and space. Other SIO devices can still
+//!     pull SID low. The OS cannot sense the mechanical key positions and
+//!     the recorder gives no command acknowledgement. Play, Stop and seeks
+//!     leave record mode. So does ejecting or changing the tape, and a
+//!     newly mounted tape never starts out recording. The same-tick order
+//!     in ADR-0039 §4 applies (official for wires/keys \[8], single-source
+//!     Altirra for SID and transport \[5]; writable-media gating, seek and
+//!     eject behavior are project choices).
+//! 47. **From SOD to tape level.** In SKCTL two-tone mode the shifter bit
+//!     selects a tone, and Force BREAK selects space. At the stock timer
+//!     settings in quirk 39, SOD toggles every 168 slots for mark or 224
+//!     for space. The recorder's data head writes the waveform. The
+//!     playback discriminator recovers the logical level by comparing
+//!     the two tone bands. The transmitted byte uses 8N1 with nominal
+//!     600 baud (2,982 slots per cell at the stock divisor,
+//!     2 × (1484 + 7)), independent
+//!     of the carrier frequency (official \[8], single-source manual
+//!     \[1 pp.115–116, §9.17, Appendix C]). Altirra's record path uses a
+//!     POKEY byte callback and the transmitted bit period to make nominal
+//!     baud byte spans; its motor-on time outside bytes produces mark
+//!     spans. This describes the reference's standard recording, with
+//!     custom waveforms and interrupted bytes outside that comparison
+//!     (single-source \[5]\[9]).
+//!
+//!     TopEmu's wire-level profile projects the waveform onto the same
+//!     tape level stream that playback consumes. Sample the final SOD at
+//!     +1 slot and then every 56 slots while recording. A scheduled sample
+//!     coincident with CPU MOTOR off consumes one more tape position;
+//!     for that sample use the SOD settled in the receiver phase. A
+//!     same-tick host Stop cancels it. Compare squared tone magnitudes
+//!     of the 24 samples at offsets −12 through +11 from the position:
+//!     bin 4 is mark, bin 3 is space. Treat low and high as −1 and +1;
+//!     use zero for absent samples outside the current contiguous record
+//!     interval. The kernel is a constant integer table, with no float or
+//!     trigonometry at run time: `C[n] = round(32768 × cos(2πn/24))`,
+//!     whose first quarter, n = 0…6, is 32768, 31651, 28378, 23170,
+//!     16384, 8481, 0; the rest follows by cosine symmetry. For each bin
+//!     k and sample j = 0…23, oldest first, the cosine coefficient is
+//!     `C[kj mod 24]` and the sine coefficient `C[(kj + 18) mod 24]`.
+//!     Sum the samples times each separately and compare the sums of
+//!     squared components using signed 64-bit arithmetic.
+//!     The stronger band wins and a tie holds the previous decision,
+//!     initially mark. Delay the decision by 11 samples and flush the
+//!     outstanding positions with zero padding when the interval ends.
+//!     Padding consumes no tape time. Clear the detector history before a
+//!     new interval. This is a project projection based on \[1 Appendix C]
+//!     (U-3338). Apply quirk 40 during subsequent playback.
+//! 48. **Leader and gaps.** Guest software controls the leader, record
+//!     framing and inter-record times. For the stock C: handler, expect a
+//!     roughly 20-second mark leader, then data records and EOF. A record
+//!     has two $55 sync bytes, a type, 128 payload bytes and a checksum.
+//!     The pre-record mark is about 3 s in stop/start mode and 0.25 s
+//!     in continuous mode. The post-record interval depends on motor and
+//!     guest timing and can contain an unspecified waveform. Capture the
+//!     actual motor-on signal, including any idle mark, and hold position
+//!     across motor-off time. A stopped motor adds no gap. The virtual
+//!     transport inserts no fresh leader on Record or MOTOR on (official
+//!     OS framing \[8 §5 and Appendix K], single-source for instantaneous
+//!     motor policy \[5], physical edge effects U-3338).
+//! 49. **Overwrite and growth.** Replace only positions traversed during
+//!     record. Preserve the prefix and any unwritten suffix at their old
+//!     offsets. Recording past the current logical end extends the
+//!     writable virtual tape until its fixed capacity. Any unwritten
+//!     extension before a write is mark. Full capacity stops writes and
+//!     holds the cursor, without wrap, a SIO error byte or a fabricated
+//!     acknowledgement. The reference similarly overwrites in place,
+//!     fills holes with mark and caps extension at $1FFFFFFF samples,
+//!     reserving headroom near the end for its byte writer
+//!     (single-source \[5]\[9]). Physical erase-head lead, run-on and
+//!     end-of-reel effects are U-3338. The project clips at the sample
+//!     boundary given in quirk 52.
+//! 50. **CAS export.** CAS is a host representation of the data track.
+//!     Altirra writes whole standard spans as `baud` and `data`, with
+//!     the preceding mark gap in milliseconds in the data header, and
+//!     exports irregular/trimmed spans as `fsk ` (single-source \[5]).
+//!     The project baseline can export the entire edited track as
+//!     `FUJI` followed by `fsk ` chunks. Here `fsk ` carries logical
+//!     levels, never SOD half-waves. Each chunk has an optional mark gap
+//!     in milliseconds (zero suffices) followed by alternating space
+//!     and mark durations in 100 µs units, little-endian u16, starting
+//!     with a zero space duration if the first run is mark. Quantize
+//!     cumulative edge times within each chunk at the media rate
+//!     3,579,545/112 samples/s (nearest unit, half up), then difference
+//!     those edge times. Use
+//!     zero-length opposite runs to continue long same-level runs and
+//!     split chunks before the u16 byte count overflows. Restore starting
+//!     polarity at each split. Use a cumulative time origin per chunk
+//!     as the reader does. Cap the final quantized endpoint so it decodes
+//!     to no more samples than that chunk covers; clamp earlier edges
+//!     to it as needed. This bounds decoded length even when the file
+//!     contains many chunks. CAS quantizes edges, so compare recovered
+//!     bytes and levels away from transitions after re-import. The
+//!     first `fsk ` chunk prevents the existing reader from applying its
+//!     10 s first-`data` minimum. On re-import it still appends its
+//!     two-second mark trailer. Reserve room for that trailer at export
+//!     (project choices based on `media/cas.rs` and U-3345).
+//! 51. **Audio track and mixer.** On each side the physical left track is
+//!     voice/music and the right track is FSK data. In playback the
+//!     amplified left channel returns over SIO pin 11 (computer AUDIO
+//!     IN). It is a mono board input independent of POKEY SID and bypasses
+//!     POKEY's channel registers. MOTOR off cuts audible playback
+//!     (official \[8], single-source \[1 §9.17] and \[10]). CAS has no
+//!     authentic audio track and is silent by default. Stereo waveform
+//!     imports (WAV, or FLAC/Vorbis in the reference) supply left for
+//!     audio and right for data. A mono data import has no separate
+//!     program audio. Altirra optionally monitors the data waveform
+//!     and uses a default cassette mix gain of 0.5. These rules apply
+//!     when an audio-capable tape is provided (single-source \[5]\[9]).
+//!
+//!     Route the signed sample at the playback position to the board
+//!     sum with POKEY and CONSOL before board coupling and mono-to-stereo
+//!     presentation (ADR-0039 §6). In the project profile use half the
+//!     normalized input level, with the same 56-slot tape clock, mono
+//!     and no monitoring by default. Output zero while stopped,
+//!     winding, recording, unmounted, or beyond the audio's length.
+//!     Close the previous mixer interval at each level/gate change.
+//!     Preserve audible synchronization across seeks, resume and
+//!     restore. Use silence over areas overwritten by recording when
+//!     a source has program audio. Altirra instead replaces those audio
+//!     spans with blank/standard data representations; exact hardware
+//!     erasure, gain, filtering and motor clicks are U-3339
+//!     (single-source \[5]\[9]; project mixer policy).
+//! 52. **Bounded mutable media and confirmation.** No writable tape is
+//!     longer than $1FFFFFFF − 63,921 = 536,806,990 positions. The
+//!     subtracted positions are the allowance for the reader's two-second
+//!     trailer (63,920 samples, rounded up here for the capacity
+//!     calculation). A longer source is playable read-only. A working
+//!     block that large is not allocated: fix the capacity at launch to
+//!     the larger of the source's logical length and 30 minutes, one side
+//!     of a C-60, ceil(1800 × 3,579,545 / 112) = 57,528,402 positions
+//!     (the 30 minutes are a project choice). Give each writable manifest
+//!     tape its own fixed-size media-backed block per ADR-0039 §§4 and 6,
+//!     keyed by manifest index + 1, at most 255, on a block path of its
+//!     own chosen by the machine. At 30 minutes one packed data bit per
+//!     position is 7,191,051 bytes. Only a source with program audio has
+//!     as many bytes again, one bit per position to mark overwritten
+//!     audio.
+//!     WAV/other source PCM stays immutable. Empty writable media starts
+//!     with zero logical length; initial writable contents come from the
+//!     mounted base plus any validated saved revision. Mount identity and
+//!     generation, logical end, write cursor, transport, sample/pending
+//!     detector state, mixer phase and held sample, and dirty generation
+//!     all participate in restoration. A pending sample or flush belongs
+//!     to its current mount generation. Record the capacity, format and
+//!     initial revision in identity. Store the working block and scalars
+//!     in the state layout. The recorder publishes edits to this working
+//!     revision; the session stages them at cuts and only the host
+//!     persists a confirmed revision, atomically and bound to the base
+//!     identity. Retain the dirty revision on eject, retry a failed write
+//!     by generation and detach persistence for a divergent rewind.
+//!     Serialize CAS for host export, without placing variable-length
+//!     CAS bytes in state or rewriting the base image. A durable revision
+//!     retains exact packed levels and any audio overwrite bits so that
+//!     reopening it does not accumulate CAS quantization (project policy).
+//!
 //! # Test vectors
 //!
 //! Checksums (command frames, then data):
@@ -201,6 +367,40 @@
 //! CPU motor-off on sample 120 sample 120 advances the transport, then DATA IN is released
 //! ```
 //!
+//! Recording and audio vectors:
+//!
+//! - At +1 and each +56 slots, feed square waves with half-periods 168
+//!   and 224 slots. Away from the start/end windows, recover all mark
+//!   and all space respectively for either starting polarity. If given
+//!   24 constant samples with a preceding mark decision, retain mark.
+//!   Check that a full recording leaves SID released.
+//! - Emit 20 s of nominal NTSC mark and then bytes $55, $00 and $FF
+//!   at 600 baud. Their cells (time order) are `0101010101`,
+//!   `0000000001`, `0111111111`. Record, stop, export and re-import.
+//!   Playback through quirk 40 and 8N1 must recover those three bytes
+//!   in order. A shorter first mark interval, e.g. 1 s, must remain
+//!   near 1 s on re-import, with no synthetic 10 s leader.
+//! - Parse an `fsk ` chunk with aux 0 and LE16 widths 0, 100, 17,
+//!   17. Expect mark through sample 319, space at 320–373 and mark
+//!   from 374 (including the appended trailer).
+//! - Starting with 200 marks, overwrite positions 50–99 with stable
+//!   space and preserve both untouched ranges. Then write starting
+//!   at 190 for 20 samples and check length 210. With a fixture
+//!   capacity of 204, check length and cursor saturate at 204. Test
+//!   the block separately from detector transients.
+//! - With a record sample due at `t`, sweep motor-off MMIO at
+//!   `t−1/t/t+1`. The latter two include the sample at `t`.
+//!   A host Stop at `t` excludes it. Restore with pending decisions
+//!   before Stop and compare final levels, cursor and exported CAS.
+//!   Rollback across a dirty unconfirmed cut emits no durable write;
+//!   confirming and then retrying the same generation commits it once.
+//! - With left PCM +8192 and right carrying $55, the tape adds +4096
+//!   in the same signed scale before coupling when playing, regardless
+//!   of the SID level. Flip Play to Record or drop MOTOR at a sample
+//!   boundary and check zero tape contribution from that tick. A CAS
+//!   with the same $55 is silent. Seek and restore the stereo source
+//!   and compare tape position and the subsequent mixer samples.
+//!
 //! Printer, `t0 = 0`:
 //!
 //! ```text
@@ -218,7 +418,8 @@
 //! - U-3329: which edge of the ACK byte the measured ACK delay refers to.
 //! - U-3330: printer response delays and unsupported commands.
 //! - U-3331: SIO sampling at coincident line and strobe boundaries.
-//! - U-3336: what `CSAVE` records, and the tape audio track.
+//! - U-3338: recording discriminator and transport boundary effects.
+//! - U-3339: physical audio gain, erasure and switching transients.
 //!
 //! # References
 //!
@@ -241,6 +442,19 @@
 //!    fixed serial delays and no rotation, retries or profiles. MAME also
 //!    runs 810 and 1050 firmware (`atari810.cpp`, `atari1050.cpp`); neither
 //!    was run for this header. Comparison only.
+//! 8. Atari, *Home Computer Technical Reference Notes*, C016555 (1982),
+//!    OS manual §5 (cassette file structure), §9 Fig. 9-4 and Appendix K.
+//!    <https://manuals.plus/m/aa6fa84297d59cb6c6e12ad18f39e1b170da9e843867a4a8a55502f30bb0cdf2>
+//! 9. Altirra 4.40, `src/Altirra/source/cassette.cpp:529-563,1171-1202,
+//!    1209-1287,1336-1395,1617-1688`; `src/ATAudio/source/pokey.cpp:1195-1202`;
+//!    `src/ATIO/source/cassetteimage.cpp:678-713,926-1245,1399-1443,
+//!    1568-1578,1620-1640,1659-1686,1790-2120`;
+//!    `src/ATIO/source/tapepiecetable.cpp:155-173,224-248,738-749`;
+//!    `src/h/at/atio/cassetteimage.h:35-66`;
+//!    `src/ATAudio/source/audiooutput.cpp:394`.
+//! 10. Atari, *1010 Cassette Recorder Field Service Manual*, FD 100223,
+//!     Rev. 02 (September 1983), Section One and 1010S/1010C schematics.
+//!     <https://atari8.com/hardware/atari-410-1010-recorder-service-manuals>
 #![no_std]
 #![forbid(unsafe_code)]
 #![deny(clippy::float_arithmetic)]
@@ -250,3 +464,4 @@ extern crate alloc;
 pub mod bus;
 pub mod delta;
 pub mod media;
+pub mod tape;

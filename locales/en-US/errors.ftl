@@ -206,8 +206,11 @@ error-libretro-no-core = No installed libretro core supports .{ $extension } fil
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = This libretro core is not compatible with { -product-name }. { $detail }
 
+# Context: System name in launch messages, saved games and the library. A product name.
 jaguar-console = Jaguar
+# Context: System name for a Jaguar with the CD unit. A product name.
 jaguar-cd-console = Jaguar CD
+# Context: Name of the console's own controller in the controller settings.
 jaguar-standard-pad = Jaguar Control Pad
 # Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
 jaguar-port-empty = Nothing connected
@@ -223,12 +226,19 @@ jaguar-mouse-st = Atari ST mouse
 jaguar-mouse-amiga = Amiga mouse
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
+# Context: Command-line usage printed when the Jaguar options are wrong. Keep every option name as it is.
 jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--sideload FILE --sideload-ready 0xPC]
+# Context: Launch error. $role is the file's purpose, $path its location and $error the system's reason.
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
+# Context: Launch error when the chosen console and expansion ROMs do not belong together. All three values are names.
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
+# Context: First sentence of the two firmware errors below. $role is the ROM's purpose, $image its name, $length its size.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
+# Context: Launch error when a required ROM was not chosen. $expected is the sentence above.
 jaguar-firmware-missing = { $expected }. The image was not supplied.
+# Context: Launch error when a ROM file is not the expected one. $expected is the sentence above, $hash a SHA-1.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
+# Context: Launch error for every other reason. $error is a technical text in English.
 jaguar-start-failed = Could not start Jaguar. { $error }
 # Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
 jaguar-sideload-session = { $console } · development sideload
@@ -251,6 +261,7 @@ jaguar-sideload-firmware = A development sideload needs a development boot ROM: 
 # Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
 jaguar-sideload-ready-pc = The --sideload-ready address must be an even 24-bit address.
 
+# Context: Launch error when the CD unit's EEPROM file has the wrong size.
 jaguar-cd-eeprom-size = The Jaguar CD EEPROM image must contain exactly 128 bytes.
 
 ## PC Engine CD.
@@ -304,13 +315,21 @@ ereader-card-invalid = This is not a usable e-Reader card file.
 ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hardcore mode or while a movie plays.
 # Context: Error when the e-Reader has no room for more card strips.
 ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
+# Context: Launch error for a fixed CD speed. Names the option CD data speed and its value Guest-controlled.
 jaguar-cd-speed-unqualified = A fixed CD speed needs a Jaguar CD firmware verified for it. Set CD data speed to Guest-controlled to continue.
+# Context: Message when a saved state belongs to another machine setup. $slot is the slot number.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
+# Context: Message when a saved state needs other save files. EEPROM and Memory Track are save devices.
 jaguar-state-save-mismatch = Slot { $slot } requires the EEPROM and Memory Track images from the start of the original session.
+# Context: Message when a saved state cannot be read. $slot is the slot number.
 jaguar-state-invalid = Slot { $slot } could not be loaded because the Jaguar state is invalid or damaged.
+# Context: Reason why a verified run cannot start: the CD data speed option is changed.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
+# Context: Reason why a verified run cannot start: the console clock option is changed.
 jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
+# Context: Reason why a verified run cannot start: the idle-loop skip option is on.
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
+# Context: Reason why a verified run cannot start with this firmware and game.
 jaguar-claim-unqualified = This Jaguar firmware and disc or cartridge combination has not been verified for integrity claims yet.
 
 ## Atari 7800 launch and run failures.

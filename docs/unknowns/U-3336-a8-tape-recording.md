@@ -2,8 +2,8 @@
 system: a8
 component: "Tape recording and audio track"
 question: "How does a 410 or 1010 store what CSAVE sends, and what does the tape audio track play?"
-impact: low
-impact_note: "CSAVE and tape music do not work"
+impact: resolved
+impact_note: "The recorder spec defines the CSAVE and program-audio contracts"
 filed_from: "[SIO specification](../../crates/top-sio/src/lib.rs) (issue #1836)"
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
@@ -15,22 +15,27 @@ What does the recorder put on tape while record is engaged, and what is heard fr
 
 ## Why it matters
 
-A `CSAVE` cannot read back, and tapes with voice or music are silent.
+A `CSAVE` needs a data track that `CLOAD` can read. Tapes with voice or music
+need a separate input to the board mixer.
 
 ## What the references say
 
-The SIO specification says the position advances while record is engaged (quirk 37) and that the computer records the two-tone signal (quirk 39). It does not say:
-
-- which signal the recorder samples from `DATA OUT` in two-tone mode, and how it turns tones into the stored level per sample;
-- what happens to the old contents, the leader and the motor start and stop edges;
-- what `DATA IN` carries while recording;
-- the host form of a recorded tape (CAS chunks or samples), its length limit and when it is saved;
-- anything about the audio track: its source in a CAS or other image, level and mix.
+Quirks 46–52 of the [recorder specification](../../crates/top-sio/src/lib.rs)
+give the sources, confidence levels and test vectors. Atari documents
+two-tone serial recording and separate data and audio tracks
+(official). Altirra 4.40 supplies the emulation baseline for releasing
+DATA IN during record, overwrite and extension, CAS export, stereo
+waveform imports, and the motor/transport gate on mixer output
+(single-source). The spec defines the project choices for wire-level
+capture, fixed-capacity state, audio routing and confirmed persistence.
 
 ## How it could be settled
 
-A research pass over the reference recorder model, written into the specification by someone who does not implement it.
+The implementation contract is specified. The remaining hardware questions
+are [U-3338](U-3338-a8-tape-record-boundaries.md) and
+[U-3339](U-3339-a8-tape-audio-analog.md).
 
 ## Current implementation choice
 
-The recorder only plays. No record transport event and no tape audio exist.
+Playback, recording and the recorder's audio output are implemented as in
+quirks 36–52. Fitting them into the machine is the rest of #1836.
