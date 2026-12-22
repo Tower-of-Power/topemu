@@ -736,7 +736,9 @@ fn local_risc_program(variant: Variant, words: &[u16], registers: &[(u8, u32)]) 
     fitted.console = Image::new(&fitted.console.bytes);
     let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
     let machine = &mut sys.machine.sys;
-    for (index, &word) in (0..).zip(words) {
+    // Host writes commit whole longs, so pad an odd program with a NOP.
+    let pad = (words.len() % 2 == 1).then_some(57 << 10);
+    for (index, word) in (0..).zip(words.iter().copied().chain(pad)) {
         mmio(
             &mut machine.board,
             &mut machine.bus,
