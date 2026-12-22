@@ -186,8 +186,8 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            // #669: cartridge writes, including writes under the read-only BIOS overlay.
-            Target::Cart | Target::Bios | Target::Open => {}
+            Target::Cart => self.bus.cart.write(decoded.address, data),
+            Target::Bios | Target::Open => {}
         }
         self.bus.publish_triggers();
     }

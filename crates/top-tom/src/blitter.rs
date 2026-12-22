@@ -143,6 +143,9 @@
 //!    a DMA write into its own `B_CMD`. In the VJ baseline those writes
 //!    still update programmed storage, while the running command uses
 //!    latched settings and active pointer writeback wins on completion.
+//!    Interpolation and fetched depth update the active working registers
+//!    across spans. The programmed data registers retain the guest's
+//!    writes when the operation completes.
 //!    Treat live changes to the running transfer as undefined pending
 //!    U-2842. `B_STOP` has its own live controls in note 10.
 //!
@@ -480,12 +483,12 @@
 //! Research provenance: public Atari documentation and pinned emulator
 //! source only. The original vendor implementation was not consulted.
 
-// #619 implements the colour path through address generation, alignment,
-// clipping and merge. Commands that request deferred data-path controls are
-// latched and reported to the host without starting a partial operation.
+// Expansion and bit/data-comparison commands are reported without launching
+// DMA. Collision stop and active register effects remain deferred to #630.
 
 mod address;
 mod colour;
+mod interpolate;
 mod registers;
 mod schedule;
 mod snapshot;

@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 4);
+    assert_eq!(BEHAVIOUR_EPOCH, 5);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -185,6 +185,7 @@ fn jaguar_core_state_identity() {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
+    assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
 }
 
 #[test]
@@ -1753,11 +1754,13 @@ fn pce_core1_identity() {
 }
 
 #[test]
-fn pce_cd1_identity() {
+fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
         cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
     };
+
+    use top_state::file;
 
     let rom = [0; 8192];
     let boot = CdBoot {
@@ -1773,8 +1776,8 @@ fn pce_cd1_identity() {
     assert_eq!(
         sys.pce_fingerprint(),
         [
-            0xc3, 0xf4, 0xba, 0x34, 0x27, 0x92, 0x4f, 0x4e, 0x1a, 0xc5, 0xeb, 0x6e, 0x34, 0xf9,
-            0x2e, 0x7d
+            0x3d, 0x4f, 0x18, 0x52, 0xc1, 0x02, 0x9e, 0xd2, 0x12, 0x6d, 0xf5, 0x66, 0x93, 0x04,
+            0x28, 0x21
         ]
     );
     let mut tools = sys.pce_file_tools().unwrap();
@@ -1782,6 +1785,7 @@ fn pce_cd1_identity() {
     let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
     let chunks = file_chunks(&file[..len]);
     for expected in [
+        (*b"PCAD", 1, 0x7d51_0249_35ff_4a3a),
         (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
         (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
         (*b"PCMX", 3, 0x1572_590b_359f_6fea),
@@ -1792,6 +1796,28 @@ fn pce_cd1_identity() {
             "missing PCE CD instance {expected:?}"
         );
     }
+    file::assert_locked_layout(*b"PCAD", 1, 0x7d51_0249_35ff_4a3a);
+    assert!(!chunks.iter().any(|&(tag, _, _)| tag == *b"PCSR"));
+
+    let super_cd = System::new_pce_cd(
+        PceProfile::default(),
+        CdBoot {
+            board: CdBoard {
+                unit: CdUnit::Duo,
+                firmware: FirmwareRole::IntegratedSystem3,
+            },
+            firmware: &vec![0; 0x4_0000],
+            discs: Box::default(),
+            bram: None,
+        },
+        INSTANCE,
+    )
+    .unwrap();
+    let mut tools = super_cd.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = super_cd.pce_save_file(&mut file, &mut tools).unwrap();
+    assert!(file_chunks(&file[..len]).contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
+    file::assert_locked_layout(*b"PCSR", 1, 0xbb07_c319_29b2_9a55);
 }
 
 #[test]
@@ -1903,7 +1929,8 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7TI", 1),
             (*b"A7RI", 1),
             (*b"A7IO", 1),
-            (*b"A7AU", 1)
+            (*b"A7AU", 1),
+            (*b"A7CT", 1)
         ]
     );
     for (tag, version, layout) in layouts {
