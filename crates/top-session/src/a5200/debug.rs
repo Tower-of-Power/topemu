@@ -8,11 +8,11 @@ use top_core::{
 };
 use top_host_api::{
     A5200_INTERRUPTS, A5200InterruptProfile, AddressSpace, BeamPosition, BeamTarget, CdlConfig,
-    CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry, LastWriter, ListingLine, Location,
-    MemorySearchPage, MemorySearchRefinement, MemorySearchRequest, MemorySearchRevision,
-    MemorySearchSummary, MutationOrigin, Probe, ProfilerView, Register, RegisterPoke, Rule,
-    RuleHit, RuleId, RuleStatus, RuleTrigger, SourceId, StepUnit, TraceConfig, TraceCpuMask,
-    TraceLogView, TranscriptView,
+    CdlFlags, CdlSummary, DebugCpu, DebugError, FreezeEntry, GtiaRenderFrame, GtiaRenderOptions,
+    GtiaView, LastWriter, ListingLine, Location, MemorySearchPage, MemorySearchRefinement,
+    MemorySearchRequest, MemorySearchRevision, MemorySearchSummary, MutationOrigin, PokeyMix,
+    PokeyView, Probe, ProfilerView, Register, RegisterPoke, Rule, RuleHit, RuleId, RuleStatus,
+    RuleTrigger, SourceId, StepUnit, TraceConfig, TraceCpuMask, TraceLogView, TranscriptView,
 };
 use top_probe::{
     expression::a5200::{A5200Expression, ExpressionContext},
@@ -562,6 +562,31 @@ impl Probe for A5200Session {
         self.source_excerpt(pc, interleaved)
     }
 
+    fn gtia_supported(&self) -> bool {
+        true
+    }
+    fn gtia_view(&self) -> Result<GtiaView, DebugError> {
+        self.gtia_snapshot()
+    }
+    fn gtia_render(&self) -> Option<GtiaRenderOptions> {
+        Some(self.gtia_render_options())
+    }
+    fn set_gtia_render(&mut self, options: GtiaRenderOptions) -> Result<(), DebugError> {
+        self.set_gtia_render_options(options)
+    }
+    fn gtia_render_frame(&self) -> Result<GtiaRenderFrame, DebugError> {
+        self.gtia_frame()
+    }
+    fn pokey_supported(&self) -> bool {
+        true
+    }
+    fn pokey_view(&self) -> Result<PokeyView, DebugError> {
+        self.pokey_snapshot()
+    }
+    fn set_pokey_mix(&mut self, mix: PokeyMix) -> Result<(), DebugError> {
+        self.set_pokey_presentation(mix)
+    }
+
     fn field(&self) -> Option<top_host_api::Field<'_>> {
         self.native_field()
     }
@@ -932,6 +957,8 @@ impl A5200Session {
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()
+            && inspect.obs.render.is_none()
+            && inspect.obs.monitor.is_none()
         {
             self.staging.inspect = None;
         }

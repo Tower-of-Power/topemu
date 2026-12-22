@@ -21,6 +21,7 @@ pub(super) struct RawRow {
 
 #[derive(Clone, Debug)]
 struct Row {
+    address: u16,
     len: u32,
     file: usize,
     line: u32,
@@ -29,6 +30,7 @@ struct Row {
 /// Source coordinates and breakpoint places for one program.
 #[derive(Clone, Debug, Default)]
 pub struct SourceMap {
+    pub(super) full_bus: bool,
     files: Vec<String>,
     paths: BTreeMap<String, usize>,
     rows: Vec<Row>,
@@ -64,9 +66,18 @@ impl SourceMap {
     fn row_for(&self, address: u32, image: Option<u32>) -> Option<usize> {
         if let Some(offset) = image {
             let (&start, &row) = self.image.range(..=offset).next_back()?;
-            (offset - start < self.rows[row].len).then_some(row)
+            let distance = offset - start;
+            let info = &self.rows[row];
+            (distance < info.len
+                && (!self.full_bus
+                    || u32::from(info.address).checked_add(distance) == Some(address)))
+            .then_some(row)
         } else {
-            let address = Place::new(address, None).address;
+            let address = if self.full_bus {
+                u16::try_from(address).ok()?
+            } else {
+                Place::new(address, None).address
+            };
             let (&start, &row) = self.bus.range(..=address).next_back()?;
             (u32::from(address - start) < self.rows[row].len).then_some(row)
         }
@@ -162,6 +173,7 @@ impl SourceMap {
                 .or_default()
                 .push(row.place);
             self.rows.push(Row {
+                address: row.place.address,
                 len: row.len.max(1),
                 file,
                 line: row.line,

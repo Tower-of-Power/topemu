@@ -132,7 +132,7 @@ impl PceStart {
     pub(super) fn disc_sha1(&self) -> Option<&str> {
         match &self.machine {
             Machine::Card(_) => None,
-            Machine::Disc(disc) => Some(&disc.sha1),
+            Machine::Disc(disc) => disc.prepared.ld().is_none().then_some(&disc.sha1),
         }
     }
 
@@ -166,7 +166,13 @@ impl PceStart {
         ];
         let names = std::array::from_fn(|i| {
             present[i].then(|| {
-                pce_save_filename(profile.base, profile.region, unit, PceSaveStore::ALL[i])
+                if i == 0
+                    && matches!(&self.machine, Machine::Disc(disc) if disc.prepared.ld().is_some())
+                {
+                    top_session::pce::pce_ld_bram_filename(profile.region)
+                } else {
+                    pce_save_filename(profile.base, profile.region, unit, PceSaveStore::ALL[i])
+                }
             })
         });
         (self.save_dir.clone(), names)
@@ -180,7 +186,11 @@ impl PceStart {
             return None;
         };
         Some(Media {
-            system: super::pcecd::NAME,
+            system: if disc.prepared.ld().is_some() {
+                super::pceld::NAME
+            } else {
+                super::pcecd::NAME
+            },
             region: Some(self.console().into()),
             firmware: vec![Firmware::Known(
                 disc.card_name.into(),
@@ -190,8 +200,11 @@ impl PceStart {
                 ),
             )],
             discs: vec![Disc::from_toc(disc.prepared.disc())],
+            mld: disc
+                .prepared
+                .ld()
+                .map(|media| crate::diagnostic_log::MldMedia::from_set(Some(media))),
             is_disc_boot: true,
-            ..Media::default()
         })
     }
 

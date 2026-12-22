@@ -505,8 +505,19 @@ impl<B: GfxBackend> Runner<'_, B> {
                 "open requires a script with no loaded cartridge",
             ));
         }
-        let (rom, source) = crate::launch::read(&top_content::Source::file(path))?;
         let defaults = top_runtime::config::Config::default();
+        if crate::launch::pcfx::is_huexe(path)
+            || crate::launch::ngcd::disc_extension(path)
+            || crate::disc_target::is_playlist(path)
+        {
+            if adapter.is_some() || m92.is_some() {
+                return Err(io::Error::other(
+                    "Adapter firmware and live M92 require a 32X cartridge.",
+                ));
+            }
+            return self.open_pcfx(config.unwrap_or(&defaults), path, symbols);
+        }
+        let (rom, source) = crate::launch::read(&top_content::Source::file(path))?;
         let key = crate::game_key(&rom);
         let resolution = crate::launch::resolve(&source, &rom, config.unwrap_or(&defaults), &key)
             .map_err(|error| {
@@ -530,15 +541,36 @@ impl<B: GfxBackend> Runner<'_, B> {
                 Some(&bios),
                 Some(&saves),
             )?;
-            self.game = Some(GameRuntime::new(
-                prepared.spawn(MonotonicClock::default(), RuntimeOptions::default())?,
-            ));
+            let (symbols, diagnostics) = if source.member.is_none() {
+                crate::launch::a7800_symbols::discover(&source.path)
+            } else {
+                Default::default()
+            };
+            for message in diagnostics {
+                eprintln!("{message}");
+            }
+            self.game = Some(GameRuntime::new(prepared.spawn_with_symbols(
+                MonotonicClock::default(),
+                RuntimeOptions::default(),
+                symbols,
+            )?));
             self.field_step_only = true;
             return Ok(());
         }
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
+        }
+        if resolution.payload.family == top_content::Family::GameBoyAdvance {
+            let config = config.unwrap_or(&defaults);
+            self.game = Some(GameRuntime::new(crate::launch::gba::headless(
+                config,
+                &key,
+                rom,
+                self.saves.as_deref(),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
         }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
@@ -689,6 +721,62 @@ impl<B: GfxBackend> Runner<'_, B> {
                 Ok(session)
             },
         )?));
+        Ok(())
+    }
+
+    /// A PC-FX disc or `HuEXE` program. A `symbols` file replaces the sidecar
+    /// search beside it.
+    fn open_pcfx(
+        &mut self,
+        config: &top_runtime::config::Config,
+        path: &Path,
+        symbols: Option<PathBuf>,
+    ) -> io::Result<()> {
+        use top_ui::settings::DataFolder;
+
+        let folders = crate::folders::headless_folders()?;
+        let mut staged = crate::launch::stage_game_traced(
+            config,
+            &folders,
+            &top_content::Source::file(path),
+            None,
+            &crate::load_trace::Trace::default(),
+        )
+        .map_err(|refusal| io::Error::other(refusal.problem.summary))?;
+        if staged.pcfx().is_none() {
+            return Err(io::Error::other(
+                "open takes a cartridge, a PC-FX disc or a HuEXE program.",
+            ));
+        }
+        if let Some(symbols) = symbols {
+            staged.name_pcfx_symbols(&[symbols]);
+        }
+        for message in staged
+            .pcfx_symbols()
+            .into_iter()
+            .flat_map(|s| &s.diagnostics)
+        {
+            eprintln!("topemu: {message}");
+        }
+        let saves = self
+            .saves
+            .clone()
+            .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
+        if let Some(name) = staged.files.save.file_name() {
+            staged.files.save = saves.join(name);
+        }
+        self.game = Some(
+            staged
+                .spawn(
+                    MonotonicClock::default(),
+                    RuntimeOptions {
+                        audio_device: Box::new(NullAudioDevice::default()),
+                        ..RuntimeOptions::default()
+                    },
+                )
+                .map_err(|refusal| io::Error::other(refusal.problem.summary))?,
+        );
+        self.field_step_only = true;
         Ok(())
     }
 
@@ -1079,7 +1167,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let (rom, source) = source.read(top_content::CartridgeKind::MegaDrive)?;
         if source.game_path().extension().is_some_and(|ext| {
             [
-                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb",
+                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb", "gba",
+                "agb",
             ]
             .into_iter()
             .any(|known| ext.eq_ignore_ascii_case(known))

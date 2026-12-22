@@ -392,6 +392,13 @@ pub trait RuntimeSession {
 
     fn acknowledge_snes_rtc(&mut self, _id: u64, _ack: WriteAck) {}
 
+    /// The cartridge clock record of a GBA board, written only at a commit.
+    fn gba_rtc_write(&mut self, _force: bool) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_gba_rtc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         None
     }
@@ -1128,6 +1135,10 @@ impl RuntimeRewind for top_session::A2600Session {
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

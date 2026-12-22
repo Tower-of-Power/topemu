@@ -34,13 +34,14 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod video;
+mod video_debug;
 
 pub use movie::{PceMovie, PceMovieEntry};
-pub use save::{PceSaveDetach, PceSaveDetachReason, pce_save_filename};
+pub use save::{PceSaveDetach, PceSaveDetachReason, pce_ld_bram_filename, pce_save_filename};
 pub use state::PceCheckpoint;
 pub use top_core::pce::PceSaveStore;
 pub use top_host_api::{PCE_CPU_SOURCE, PCE_LOGICAL_SPACE, PCE_PHYSICAL_SPACE, PCE_WRAM_SPACE};
-pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewport};
+pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceLdVideo, PceViewport};
 
 pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
 pub const PCE_RUN_AHEAD_KEY: &str = "pce.run_ahead";
@@ -133,6 +134,7 @@ const CAPS: SessionCaps = SessionCaps {
 
 pub struct PceSession {
     system: System<Pce>,
+    ld_video: Option<PceLdVideo>,
     lineage: Arc<()>,
     states: state::States,
     saves: [Option<save::Store>; 3],
@@ -198,6 +200,21 @@ impl PceSession {
             .map(Self::from_system)
     }
 
+    /// Boot a `LaserActive` NEC PAC with an optional host LD picture decoder.
+    ///
+    /// # Errors
+    /// Refuses missing or invalid firmware and media, or incompatible hardware.
+    pub fn boot_ld(
+        boot: top_core::pce::ld::LdBoot<'_>,
+        accessories: PceAccessories,
+        instance: NonZeroU64,
+        video: Option<PceLdVideo>,
+    ) -> Result<Self, PceError> {
+        let mut session = Self::from_system(System::new_pce_ld(boot, accessories, instance)?);
+        session.ld_video = video;
+        Ok(session)
+    }
+
     fn from_system(system: System<Pce>) -> Self {
         let saves =
             PceSaveStore::ALL.map(|store| system.pce_save_image(store).map(save::Store::new));
@@ -206,6 +223,7 @@ impl PceSession {
         let debugger = debug::Debugger::new(&system);
         Self {
             system,
+            ld_video: None,
             saves,
             save_confirmable: None,
             lineage: Arc::new(()),
@@ -599,7 +617,10 @@ impl PceSession {
                 let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
                 run_capture_step(system, &mut Play, None, &mut capture)?;
                 let field = capture.field(system.pce_field_info(start)?);
-                field.info.complete.then(|| Picture::render(&field))
+                field
+                    .info
+                    .complete
+                    .then(|| capture.render(&field, self.ld_video.as_ref()))
             })
         })?
     }
@@ -895,7 +916,7 @@ impl CoreSession for PceSession {
         }
         if ctl.video {
             let _guard = profiling.map(|hooks| hooks.scope(Stage::Presentation));
-            self.picture = Some(Arc::new(Picture::render(&field)));
+            self.picture = Some(Arc::new(capture.render(&field, self.ld_video.as_ref())));
         } else {
             self.picture = None;
         }

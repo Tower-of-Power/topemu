@@ -169,10 +169,13 @@ impl GbaSession {
         self.capture.pcm.clear();
         self.picture.layout = None;
         self.predicted.layout = None;
+        self.display.invalidate();
+        self.cadence = None;
         self.stats = GbaFieldEvidence::default();
         self.debug_state = None;
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
-            debugger.clear_history();
+            debugger.clear_history(cut);
         }
     }
 
@@ -194,6 +197,12 @@ impl GbaSession {
 
     pub fn disable_rewind(&mut self) {
         self.history = None;
+    }
+
+    /// Restore points, retained bytes and whether the byte limit bounds them.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.history.as_ref().map_or((0, 0, false), Ring::usage)
     }
 
     pub(super) fn clear_rewind(&mut self) {

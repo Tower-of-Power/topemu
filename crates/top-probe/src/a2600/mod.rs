@@ -151,6 +151,7 @@
 //!   scripts and `llvm-readelf` / `llvm-dwarfdump` output on our own sources;
 //!   fixtures in `crates/top-probe/tests/fixtures/a2600/llvm-mos`.
 
+pub mod a7800;
 mod acme;
 mod ca65;
 pub(crate) mod dasm;
@@ -511,10 +512,15 @@ impl A2600Symbols {
                 if !dasm::is_listing(text) {
                     return Err(format!("{name}: not a DASM listing"));
                 }
-                Some(dasm::listing(text).map_err(|error| format!("{name}: {error}"))?)
+                let parsed = if self.source.full_bus {
+                    dasm::a7800_listing(text)
+                } else {
+                    dasm::listing(text)
+                };
+                Some(parsed.map_err(|error| format!("{name}: {error}"))?)
             }
         };
-        if listed.as_ref().is_some_and(|listed| listed.basic) {
+        if !self.source.full_bus && listed.as_ref().is_some_and(|listed| listed.basic) {
             named.retain(|symbol| !dasm::is_statement_label(&symbol.name));
         }
         self.import(file, named, skipped, listed)
@@ -604,7 +610,11 @@ impl A2600Symbols {
         skipped_warning(&mut warnings, file, skipped);
         let (symbols, rows) = match listed {
             Some(listed) => {
-                let (symbols, rows, missing) = listed.place(named);
+                let (symbols, rows, missing) = if self.source.full_bus {
+                    a7800::place_listing(listed, named)
+                } else {
+                    listed.place(named)
+                };
                 if missing != 0 {
                     warnings.insert(format!(
                         "{file}: {missing} cartridge symbols are not in the listing and have no bank"
@@ -615,7 +625,14 @@ impl A2600Symbols {
             None => (
                 named
                     .into_iter()
-                    .map(|symbol| (symbol.name, Place::new(symbol.bus, None)))
+                    .map(|symbol| {
+                        let place = if self.source.full_bus {
+                            a7800::place(symbol.bus, None)
+                        } else {
+                            Place::new(symbol.bus, None)
+                        };
+                        (symbol.name, place)
+                    })
                     .collect(),
                 Vec::new(),
             ),

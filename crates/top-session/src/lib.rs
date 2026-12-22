@@ -35,7 +35,7 @@ pub use top_probe::{
     a2600 as a2600_symbols, a5200 as a5200_symbols,
     listing::Cpu as SymbolCpu,
     ngp as ngp_symbols, snes_symbols,
-    symbols::{Symbols, pce as pce_symbols, v810 as v810_symbols},
+    symbols::{Symbols, gba as gba_symbols, pce as pce_symbols, v810 as v810_symbols},
 };
 mod board_choice;
 mod debug;

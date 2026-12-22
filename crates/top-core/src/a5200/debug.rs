@@ -66,6 +66,24 @@ impl System<A5200> {
         self.machine.sys.cart.rom().len()
     }
 
+    /// The GTIA, for read-only inspection.
+    #[must_use]
+    pub fn a5200_gtia(&self) -> &top_gtia::Gtia {
+        &self.machine.sys.gtia
+    }
+
+    /// The POKEY, for read-only inspection.
+    #[must_use]
+    pub fn a5200_pokey(&self) -> &top_pokey::Pokey {
+        &self.machine.sys.pokey
+    }
+
+    /// The board audio coupling, which a presentation mixer starts from.
+    #[must_use]
+    pub fn a5200_mixer(&self) -> top_audio::a5200::Mixer {
+        self.machine.sys.audio
+    }
+
     /// Address ranges that the installed cartridge decodes as bank-select writes.
     #[must_use]
     pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
@@ -118,6 +136,28 @@ impl Machine {
                     position: self.debug_position(beam),
                     detail,
                 },
+            );
+        }
+    }
+
+    pub(super) fn observe_colour_clock<X: Exec>(
+        run: &mut Execution<'_, X>,
+        beam: Beam,
+        x: u8,
+        signals: u32,
+    ) {
+        if let Some(observer) = run.exec.observer() {
+            top_bus::Observer::a5200_colour_clock(observer, beam.line, x, signals);
+        }
+    }
+
+    pub(super) fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
+        if let Some(observer) = run.exec.observer() {
+            top_bus::Observer::a5200_audio(
+                observer,
+                Time::md(at),
+                self.pokey.audio().stems,
+                self.audio.speaker(),
             );
         }
     }

@@ -9,7 +9,8 @@ use top_bus::{
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
     pce_observe::{
-        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner,
+        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VdcLine,
+        VideoOwner,
     },
 };
 use top_huc6270::BusOwner;
@@ -137,6 +138,14 @@ impl Machine {
                 self.devices.sound.reset(at);
             } else if tray_changed {
                 self.devices.sound.set_cdda(at, [0; 2]);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
         }
         self.service_video(run, at, sink);
@@ -228,7 +237,11 @@ impl Machine {
             if due {
                 hooks.work(Stage::PceVideo, 1);
             }
-            self.devices.video.service_raster(at, sink, observe)
+            let pac = match &mut self.devices.expansion {
+                Expansion::Cd(cd) => cd.drive.pac.as_deref_mut(),
+                _ => None,
+            };
+            self.devices.video.service_raster(at, sink, observe, pac)
         };
         if due && observe {
             if let Some(chips) = self.devices.video.chips() {
@@ -283,6 +296,25 @@ impl Machine {
                     at,
                 });
             }
+            if pce_captures(run, Observer::wants_pce_capture)
+                && let Some(chips) = self.devices.video.chips()
+            {
+                for (chip, vdc) in (0u8..).zip(chips.vdcs()) {
+                    let Some(vdc) = vdc else { continue };
+                    let beam = vdc.beam();
+                    let register = |index| vdc.peek_register(index).unwrap_or_default();
+                    let line = VdcLine {
+                        relative: beam.relative_line,
+                        rcr: register(6),
+                        cr: register(5),
+                        bxr: register(7),
+                        byr: register(8),
+                        display: beam.vertical_display,
+                        burst: vdc.burst(),
+                    };
+                    capture(run, VIDEO, at, PceFact::VdcLine { chip, line });
+                }
+            }
         }
     }
 
@@ -314,6 +346,14 @@ impl Machine {
             }
             if let Some(sample) = cdda {
                 self.devices.sound.set_cdda(at, sample);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
             hooks.work(Stage::PceExpansion, 1);
             drop(guard);

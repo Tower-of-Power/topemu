@@ -1702,6 +1702,14 @@ pub trait Observer {
     /// Receive a physical Atari 5200 observation from the observed board loop.
     fn a5200_event(&mut self, _event: a5200::Event) {}
 
+    /// The GTIA priority inputs of one colour clock, packed by
+    /// `top_gtia::Signals`. Only the debug render listens.
+    fn a5200_colour_clock(&mut self, _line: u16, _x: u8, _signals: u32) {}
+
+    /// The POKEY DAC codes and the console speaker level at one audio edge,
+    /// for a presentation mixer. It never feeds the canonical output.
+    fn a5200_audio(&mut self, _at: Time, _stems: [u8; 4], _speaker: bool) {}
+
     /// Match an exclusive beam coordinate before its next colour clock.
     fn a5200_timing(
         &mut self,

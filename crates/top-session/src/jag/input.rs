@@ -5,9 +5,17 @@ use top_core::jag::Pad;
 /// row zero the directions too. The other row bits are the keypad.
 const BUTTON_BITS: [u8; 4] = [0x3f, 0x10, 0x10, 0x10];
 
-/// Replace the directions and buttons of `held`, keeping its keypad keys.
+/// Libretro X, L, R, L2 and R2 carry `ProController` X, Y, Z, L and R.
+const PRO_IDS: [u8; 5] = [9, 10, 11, 12, 13];
+
+/// Replace the directions and buttons of `held`, `ProController` controls
+/// included, keeping its keypad keys.
 pub(super) fn with_buttons(held: Pad, buttons: u16) -> Pad {
-    merge(held, standard_pad(buttons), BUTTON_BITS)
+    let sample = standard_pad(buttons);
+    Pad {
+        pro: sample.pro,
+        ..merge(held, sample, BUTTON_BITS)
+    }
 }
 
 /// Replace the keypad keys of `held`, keeping its directions and buttons.
@@ -31,6 +39,7 @@ fn merge(held: Pad, sample: Pad, mask: [u8; 4]) -> Pad {
         rows: core::array::from_fn(|row| {
             held.rows[row] & !mask[row] | sample.rows[row] & mask[row]
         }),
+        pro: held.pro,
     }
 }
 
@@ -58,6 +67,10 @@ fn standard_pad(buttons: u16) -> Pad {
             pressed(1) << 4,
             pressed(2) << 4,
         ],
+        pro: PRO_IDS
+            .iter()
+            .enumerate()
+            .fold(0, |pro, (bit, &id)| pro | pressed(id) << bit),
     }
 }
 
@@ -69,6 +82,10 @@ mod tests {
     fn libretro_standard_pad_buttons_map_to_jaguar_switch_rows() {
         let bits = (1 << 8) | (1 << 3) | (1 << 7) | (1 << 0) | (1 << 1) | (1 << 2);
         assert_eq!(standard_pad(bits).rows, [0x38, 0x10, 0x10, 0x10]);
+        assert_eq!(standard_pad(bits).pro, 0);
+        let extra = with_keypad(with_buttons(Pad::default(), 0x3e00), 0xfff);
+        assert_eq!(extra.pro, 0x1f);
+        assert_eq!(with_buttons(extra, 0).pro, 0);
     }
 
     #[test]
