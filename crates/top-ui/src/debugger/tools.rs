@@ -853,12 +853,7 @@ impl Tools {
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
-                (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
-            (Panel::PcfxCd, Data::PcfxCd(view)) => {
-                pcfx_audio_cd::cd(ui, view);
-                None
-            }
-            (Panel::PcfxTiming, "Bus / Cache / IRQ"),
+                (Panel::PcfxTiming, "Bus / Cache / IRQ"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
@@ -1134,6 +1129,11 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
+            (Panel::PcfxCd, Data::PcfxCd(view)) => {
+                pcfx_audio_cd::cd(ui, view);
+                None
             }
             (Panel::PcfxTiming, Data::PcfxTiming { on, view }) => {
                 let command = tracking(ui, *on, Action::PcfxTiming, Action::ClearPcfxTiming);
