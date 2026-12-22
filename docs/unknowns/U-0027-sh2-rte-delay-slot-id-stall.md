@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 pipeline"
+question: "Does RTE incur the one-cycle delay-slot ID stall drawn for BRA/JSR/RTS in figure 7.82, or not?"
+impact: low
+impact_note: single instruction in interrupt exits
+---
 # U-0027 — Whether RTE's delay slot stalls ID like other delayed branches
 
 - System: `32x`

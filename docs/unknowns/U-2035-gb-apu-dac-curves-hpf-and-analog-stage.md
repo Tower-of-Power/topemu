@@ -1,3 +1,11 @@
+---
+system: gb
+component: "DACs and analog filter stage"
+question: "What are the hardware-measured per-channel DAC transfer curves, discharge ramps, DMG all-DACs-off capacitor hold, VIN gain, and headphone/speaker HPF/LPF responses across DMG, MGB, CGB and AGB?"
+impact: medium
+impact_note: "board-accurate analog presentation presets and canonical HPF pole verification"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2035 — Per-channel DAC curves, discharge transients, and board analog filters
 

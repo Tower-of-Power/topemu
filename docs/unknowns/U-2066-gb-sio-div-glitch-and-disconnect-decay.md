@@ -1,3 +1,11 @@
+---
+system: gb
+component: "SIO link cable"
+question: "Does writing `DIV` (`$FF04`) trigger a serial master clock edge across all models, what does a mid-transfer `SB` write do, and what is the hot-disconnect `SIN` pull-up decay across models?"
+impact: low
+impact_note: "Cycle-exact serial timing tests and hot-unplug detection at 524,288 Hz"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2066 — SIO DIV-write clock glitch, mid-transfer SB writes and hot-disconnect pull-up decay
 

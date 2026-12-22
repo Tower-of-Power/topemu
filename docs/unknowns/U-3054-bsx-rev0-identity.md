@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X Rev 0 stock identity"
+question: "What are the verified BS-X Rev 0 digests and which board or startup differences matter for offline operation?"
+impact: low
+impact_note: "An unverified revision could bind the wrong firmware to a deterministic session and give misleading compatibility or state results."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3054 — BS-X Rev 0 stock identity
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: bus lock
+question: "At which edge does AGB acquire and release the SWP/SWPB bus lock when DMA becomes ready immediately around the read and write?"
+impact: unrated
+impact_note: "A split swap could expose partially committed memory to DMA."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2602 — SWP lock edge
 

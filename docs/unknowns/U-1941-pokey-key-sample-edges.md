@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Key sampling"
+question: "Which state is sampled on a coincident key-sense or debounce change?"
+impact: medium
+impact_note: duplicate codes and trigger timing
+---
 # U-1941 — POKEY keypad scan boundaries and simultaneous inputs
 
 **Question** — How are KR1/KR2 changes at the active scan edge sampled,

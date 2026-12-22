@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF address space and faults"
+question: "What are the real capacities of text, data, rodata and stack, what happens on a store to flash and on an access outside any region, and what do RAM bytes hold at power-on?"
+impact: low
+impact_note: "oversized or faulty programs."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3120 — ELF address space and faults
 

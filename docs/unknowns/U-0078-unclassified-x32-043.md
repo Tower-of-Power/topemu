@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-043)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Players freeze during CPU-vs-CPU ..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0078 — Undiagnosed divergence: FIFA Soccer 96 (32X) [32X-043]
 
 - System: `32x`

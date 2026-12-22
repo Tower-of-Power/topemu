@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "5200 CX53 motion transfer and conditioning"
+question: "What gain, time response and calibration voltage does the CX53 deliver under changing speed and direction, including supply toggles during a scan?"
+impact: unrated
+filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
+---
 # U-1949 — 5200 CX53 motion transfer and conditioning
 
 ## Question

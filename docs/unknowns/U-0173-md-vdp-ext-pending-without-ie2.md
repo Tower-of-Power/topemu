@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD VDP interrupts"
+question: "Does an HL falling edge with IE2 clear leave a pending level-2 interrupt that fires when IE2 is set?"
+impact: medium
+impact_note: spurious or missing interrupt at enable time
+---
 # U-0173 — External-interrupt pending with IE2 clear
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "SGB analog output"
+question: "What are the gain, filtering and mute response of the cartridge audio path?"
+impact: medium
+impact_note: "board-specific audio accuracy"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3074 — SNES cartridge audio gain and mute response
 

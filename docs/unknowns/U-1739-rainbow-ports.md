@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6271 (RAINBOW)"
+question: "Can the ports be read back, what does offset 0x14 do, and when does a write to scroll, control or the null colour take effect?"
+impact: low
+impact_note: "diagnostics and mid-frame writes"
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1739 — Rainbow port map and write timing
 

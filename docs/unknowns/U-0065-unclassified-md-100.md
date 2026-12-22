@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-100)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: PicoDrive ARM32 port crashes afte..."
+impact: low
+impact_note: "console-verified divergence, subsystem unknown"
+---
 # U-0065 — Undiagnosed divergence: Mortal Kombat Arcade Edition [MD-100]
 
 - System: `md`

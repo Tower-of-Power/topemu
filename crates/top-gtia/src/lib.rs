@@ -437,6 +437,39 @@
 //!     trimmer; the manual quotes a nominal step near 24° (\[1], p. 143).
 //!     Composite artifact colour is not part of this chip model.
 //!
+//! 31. **Computer PAL and console pins.** The part fitted determines the
+//!     PAL read at $D014 and its mirrors in the computer $D0xx page.
+//!     The documented field is bits 3:1 (%000 PAL, %111 NTSC). Use the
+//!     observed full values $01 and $0F respectively. PAL composite
+//!     alternates chroma phase by line. ANTIC field length and the chip's
+//!     digital colour codes are independent of this register.
+//!     (Consensus on the returned bytes, single-source for PAL encoding.
+//!     \[1], pp.61, 135–137, 144–145; \[2]; \[8]; \[9])
+//!
+//!     START, SELECT and OPTION drive CONSOL input bits 0–2 low. Bit 3
+//!     of the output latch is the console sound source. Use the
+//!     machine cycle of the write that changed bit 3, with a set latch bit
+//!     selecting the low pin level. Use [`Gtia::console_output`] to
+//!     recover the held level after restore. The board supplies speaker
+//!     mixing and each model's trigger signals, including sense inputs
+//!     (#1808). (Consensus on switch logic and sound source, single-source
+//!     for model-specific sense roles. \[1], p.158; \[2]; \[6]; \[8]; \[9])
+//!
+//!     **Witness.** Drive matched playfield, P/M and trigger inputs with
+//!     each [`Standard`]. Expect identical digital colour and collisions,
+//!     with $D014 and $D034 both $01 for PAL or $0F for NTSC. Cross ANTIC
+//!     and GTIA standards to verify that the register follows GTIA and
+//!     the field length follows ANTIC. Initialize CONSOL to $00. Hold
+//!     SELECT with all other inputs released and write $00, $08, $08,
+//!     $00 to CONSOL. Expect reads $0D, $05, $05, $0D and two speaker
+//!     edges after initialization. Save with bit 3 set and check the held
+//!     level after restore. (Derived from note 27 and the references above.)
+//!
+//!     **Interface changes for the computers: none.** Use [`Config`] to
+//!     select the fitted part, [`Gtia::set_console_inputs`] for the
+//!     switches, [`Gtia::set_triggers`] for trigger inputs, and the latch
+//!     change returned by [`Gtia::write`] for the speaker.
+//!
 //! # Interface
 //!
 //! What the board calls, and when. [`Gtia`] never touches a bus, keeps no
@@ -529,11 +562,12 @@
 //!    resolution, GTIA modes, transitions).
 //! 8. Atari800, commit `c85992c782f0ba04133e437e7d676b9f409c9936`,
 //!    <https://github.com/atari800/atari800/tree/c85992c782f0ba04133e437e7d676b9f409c9936>,
-//!    `src/gtia.c`, `src/antic.c` (comparison).
+//!    `src/gtia.c:558–577, 617–624` and `src/antic.c` (comparison).
 //! 9. MAME, commit `83e7f7b5b91124bb5ce351468b944e8415277726`,
 //!    <https://github.com/mamedev/mame/tree/83e7f7b5b91124bb5ce351468b944e8415277726>,
-//!    `src/mame/atari/gtia.cpp`, `src/mame/atari/atari400.cpp` (comparison,
-//!    5200 wiring).
+//!    `src/mame/atari/gtia.cpp:269–282, 360–380, 900–905` and
+//!    `src/mame/atari/atari400.cpp:1925–1938, 2050–2055, 2070–2095,
+//!    2310–2338` (comparison, input bindings and speaker).
 //! 10. Atari, *Model 5200 Field Service Manual* (CX5200), PDF page numbers,
 //!     SHA-256 `481b7e5ddedb79c7a099709339ccd5af3f8b6fce82b21e3397a855de773875e0`,
 //!     <https://www.atarimania.com/documents/Atari_5200_Field_Service_Manual.pdf>.

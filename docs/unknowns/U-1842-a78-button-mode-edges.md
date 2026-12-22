@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "ProLine button-mode edge cases"
+question: "Does the two-button mode follow the PB2/PB4 pin level (returning to one-button when the pin becomes an input), do INPT0–3 follow the buttons in one-button mode, and does the VBLANK D7 dump ground a ProLine button line?"
+impact: low
+filed_from: "[Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1842 — ProLine button-mode edge cases
 

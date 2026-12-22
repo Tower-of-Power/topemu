@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Paddle"
+question: "What nibble clock and duty cycle does the Japanese HPD-200 generate?"
+impact: medium
+impact_note: paddle polling
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0451 — Sega Paddle Control clock and export polling
 

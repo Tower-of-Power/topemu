@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "MMIO subword access and SlowBus lanes"
+question: "Which byte lanes and side effects are defined for byte reads of MADAM, CLIO, ROM and NVRAM, and which hardware writes respond to a byte strobe?"
+impact: medium
+impact_note: "a wrong lane or accidental FIFO access changes code and peripheral behavior"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1002 — MMIO subword access and SlowBus lanes
 

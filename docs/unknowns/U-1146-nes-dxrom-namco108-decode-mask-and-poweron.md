@@ -1,3 +1,11 @@
+---
+system: nes
+component: "DxROM / Namco 108 (Mapper 206)"
+question: "Do `$A000–$FFFF` writes alias `$8000–$8001` or decode strictly in `$8000–$9FFF` (`$E001`), and what are power-on `R0–R7` states?"
+impact: low
+impact_note: "Mapper 206 probes and uninitialized-bank boot assumptions"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1146 — DxROM / Namco 108 (Mapper 206) register decode mask and power-on state
 

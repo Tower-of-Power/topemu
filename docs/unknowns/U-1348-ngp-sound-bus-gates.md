@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Sound bus gates"
+question: "Which CPU writes reach the PSG and what state resets or freezes?"
+impact: high
+impact_note: boot and sample playback
+---
 # U-1348 — Neo Geo Pocket sound bus and gate control
 
 - System: `ngp`

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 prefetch queue"
+question: "After a status-register write, which refilled word does the queue keep?"
+impact: medium
+impact_note: "self-modifying copies of an instruction that writes SR or CCR"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0089 — Which word a status-register refill keeps in the prefetch queue
 
 - System: `md`

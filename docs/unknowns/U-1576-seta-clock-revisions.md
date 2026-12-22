@@ -1,3 +1,10 @@
+---
+system: snes
+component: "SETA clock revisions"
+question: "What are the measured ST011 and ST018 execution clocks relative to their board oscillators, and are there regional variants?"
+impact: medium
+impact_note: "Mailbox timing and CPU/coprocessor phase matter at exact cuts."
+---
 # U-1576 — SETA clock revisions
 
 ## Question

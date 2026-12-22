@@ -1,3 +1,10 @@
+---
+system: gba
+component: "What bus fetches and address truncation occur for clipped bitmap coordinates, and does BG2CNT wrap affect them"
+question: "What bus fetches and address truncation occur for clipped bitmap coordinates, and does BG2CNT wrap affect them?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2632 — What bus fetches and address truncation occur for clipped bitmap coordinates, and does BG2CNT wrap affect them
 
 - System: `gba`

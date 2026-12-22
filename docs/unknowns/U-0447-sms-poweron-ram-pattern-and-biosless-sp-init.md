@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Cold boot"
+question: "Which WRAM bits and CPU registers have reproducible values on cold SMS2 and VA0/early VA1 GG boards before software touches them?"
+impact: medium
+impact_note: "BIOS-less startup"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0447 — Cold WRAM and BIOS-less CPU state
 

@@ -1,3 +1,11 @@
+---
+system: md / pbc
+component: "Slot selection"
+question: "Which cartridge signal feeds PLA input I2 on 315-5342?"
+impact: medium
+impact_note: cartridge entry state
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0442 — Power Base Converter slot selection and cartridge entry
 

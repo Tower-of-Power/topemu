@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CD seek / access latency"
+question: "What are the minimum seek, command-transition and access latencies (and status-report timing) on each mechanism: MCD1, MCD2, CDX, X'Eye?"
+impact: high
+impact_note: titles freeze or skip scenes on wrong values
+---
 # U-0020 — CD seek and access latency per drive mechanism
 
 - System: `mcd`

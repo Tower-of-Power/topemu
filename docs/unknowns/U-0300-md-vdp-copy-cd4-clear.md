@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP DMA (copy)"
+question: "Does a VRAM copy armed with CD4 clear lock the VDP (Exodus, GPGX comment) or just not copy (die model)?"
+impact: medium
+impact_note: "copy armed with the VRAM-write code"
+filed_from: "VDP implementation questions (VDP-Q, prior discussion and reference 164) on 2026-11-30"
+---
 # U-0300 — VRAM copy armed with CD4 clear: lock-up or no-op?
 
 - System: `md`

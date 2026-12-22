@@ -1,3 +1,10 @@
+---
+system: md
+component: "Region timing"
+question: "Do VDP, interrupt and bus timings behave as the same slot sequences at 50 Hz (PAL) and 60 Hz (NTSC), or are there rate-dependent divergences?"
+impact: medium
+impact_note: "PAL-only timing sensitivity is proven"
+---
 # U-0015 — Whether MD timing behaviour scales identically at PAL and NTSC rates
 
 - System: `md`

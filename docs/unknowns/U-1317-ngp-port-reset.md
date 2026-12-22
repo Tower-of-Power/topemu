@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Port reset and spare I/O"
+question: "Which port latches, unmapped reads and power-control bits differ on the integrated part?"
+impact: medium
+impact_note: startup and power sequencing
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1317 · Port reset and spare I/O
 

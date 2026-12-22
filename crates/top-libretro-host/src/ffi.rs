@@ -1116,7 +1116,12 @@ unsafe extern "C" fn input_state(port: u32, device: u32, index: u32, id: u32) ->
                 .av
                 .map_or(0, |av| input.read(device, index, id, av, ctx.menacer[port]));
         }
-        if index != 0 || ctx.devices[port] & 0xff != abi::RETRO_DEVICE_JOYPAD {
+        if index != 0
+            || !matches!(
+                ctx.devices[port] & 0xff,
+                abi::RETRO_DEVICE_JOYPAD | abi::RETRO_DEVICE_ANALOG
+            )
+        {
             return 0;
         }
         if id == abi::RETRO_DEVICE_ID_JOYPAD_MASK {
@@ -1454,9 +1459,8 @@ impl LibretroSession {
             registration
                 .controllers
                 .iter()
-                .filter(|devices| !devices.is_empty())
-                .count()
-                .clamp(1, PORTS)
+                .rposition(|devices| !devices.is_empty())
+                .map_or(1, |last| last + 1)
         } else {
             2
         };
@@ -1693,6 +1697,72 @@ impl LibretroSession {
             .memory_map
             .clone()
             .unwrap_or_default()
+    }
+
+    /// Borrowed zero-copy view of the core's published `SET_MEMORY_MAPS`
+    /// descriptors plus raw `SYSTEM_RAM` and `SAVE_RAM` buffers between runs.
+    #[must_use]
+    pub fn hosted_memory_view(&mut self) -> crate::HostedMemoryView<'_> {
+        unsafe fn memory_bytes<'a>(data: *mut std::ffi::c_void, size: usize) -> &'a [u8] {
+            if data.is_null() || size == 0 || isize::try_from(size).is_err() {
+                &[]
+            } else {
+                // SAFETY: caller guarantees `data` names `size` initialised
+                // bytes valid for `'a`.
+                unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }
+            }
+        }
+        let (sys_ptr, sys_len, save_ptr, save_len) =
+            in_core(&self.callbacks, abi::Phase::Ready, || {
+                // SAFETY: content is loaded; all calls run between frames.
+                unsafe {
+                    (
+                        (self.functions.get_memory_data)(abi::RETRO_MEMORY_SYSTEM_RAM),
+                        (self.functions.get_memory_size)(abi::RETRO_MEMORY_SYSTEM_RAM),
+                        (self.functions.get_memory_data)(abi::RETRO_MEMORY_SAVE_RAM),
+                        (self.functions.get_memory_size)(abi::RETRO_MEMORY_SAVE_RAM),
+                    )
+                }
+            });
+        // SAFETY: the trusted core lends initialised bytes valid until unload;
+        // the exclusive `&mut self` borrow ends before the next call into it.
+        let system_ram = unsafe { memory_bytes(sys_ptr, sys_len) };
+        // SAFETY: same lifetime guarantee as `system_ram` above.
+        let save_ram = unsafe { memory_bytes(save_ptr, save_len) };
+        let regions = self
+            .callbacks
+            .get_mut()
+            .memory_map
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
+            .map(|raw| {
+                let data = if raw.ptr == 0 || raw.len == 0 || isize::try_from(raw.len).is_err() {
+                    &[][..]
+                } else if let Some(address) = raw.ptr.checked_add(raw.offset) {
+                    // SAFETY: a trusted core's descriptor names `len`
+                    // initialised bytes from `ptr + offset`, valid until unload.
+                    unsafe { std::slice::from_raw_parts(address as *const u8, raw.len) }
+                } else {
+                    &[][..]
+                };
+                crate::MemoryRegionView {
+                    flags: raw.flags,
+                    offset: 0,
+                    start: raw.start,
+                    select: raw.select,
+                    disconnect: raw.disconnect,
+                    len: data.len(),
+                    data,
+                    addrspace: raw.addrspace.as_str(),
+                }
+            })
+            .collect();
+        crate::HostedMemoryView {
+            regions,
+            system_ram,
+            save_ram,
+        }
     }
 
     /// Read-only snapshot of all registered core options and their active

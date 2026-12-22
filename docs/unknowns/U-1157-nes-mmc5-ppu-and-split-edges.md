@@ -1,3 +1,10 @@
+---
+system: nes
+component: "MMC5 PPU"
+question: "Which PPUMASK transitions, DMA writes and idle intervals clear detection, and exactly how do CL/SL handle initial scroll 240–255 and split-border prefetch?"
+impact: high
+impact_note: "The IRQ and in-frame flag control raster updates and ExRAM write gating. Border timing affects which fetches receive split or extended attributes."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1157 — MMC5 scanline detector and vertical-split edges
 

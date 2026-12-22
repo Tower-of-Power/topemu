@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 BSC / boot ROM"
+question: "What values does the 32X mask boot ROM actually write into the SH-2 BSC registers (BCR/WCR/MCR)?"
+impact: high
+impact_note: "all 32X wait costs inherit from it"
+---
 # U-0038 — BCR/WCR/MCR values written by the 32X boot ROM
 
 - System: `32x`

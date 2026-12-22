@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG attenuation"
+question: "What is the measured gain for each attenuation sum, where does it fall silent, and how do the 4-bit balance values map to 1.5 dB units?"
+impact: medium
+impact_note: envelope tails and relative loudness
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1619 — HuC6280 PSG attenuation curve and cut-off
 

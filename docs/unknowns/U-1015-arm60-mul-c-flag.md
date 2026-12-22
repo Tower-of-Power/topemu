@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 multiply flags"
+question: "What exact value does `CPSR.C` take after `MULS` and `MLAS` on ARM60 2-bit Booth silicon?"
+impact: low
+impact_note: "diagnostic or rare code testing `C` after multiply"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1015 — ARM60 C flag after MULS and MLAS
 

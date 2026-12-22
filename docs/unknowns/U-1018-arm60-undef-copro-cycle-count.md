@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 trap timing"
+question: "Does Undefined / absent-coprocessor trap cost `2S+1N+1I` (datasheet Table 21) or `2S+1N` (Table 23 and Opera)?"
+impact: low
+impact_note: exact cycle trace on undefined and emulated coprocessor traps
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1018 — Undefined instruction and absent-coprocessor trap cycle count
 

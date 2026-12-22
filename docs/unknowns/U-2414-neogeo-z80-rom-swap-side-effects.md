@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Z80 ROM source swap side effects"
+question: "Does the write that switches the Z80's low 32 KiB between the board SM1 and the cartridge M1 reset the Z80, clear the pending command or change the bank windows, and..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2414 — Z80 ROM source swap side effects
 

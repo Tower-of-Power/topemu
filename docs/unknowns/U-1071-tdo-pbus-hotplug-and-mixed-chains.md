@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Control Port (PBUS) topology"
+question: "How do real PBUS chains behave on mid-frame hot-plug, near the 250 mA / 196-byte limits, and why do ALG gun titles read Player 2 before Player 1?"
+impact: medium
+impact_note: "affects hot-plug debounce, splitters, and mixed-device chains"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1071 — PBUS hot-plug mid-shift, pull-up noise, and mixed-chain physical limits
 

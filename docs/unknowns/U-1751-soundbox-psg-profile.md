@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "HuC6230 PSG revision and noise/LFO edges"
+question: "Which A-profile PSG quirks carry over to HuC6230, including noise setting 31, LFO hold and zero periods?"
+impact: medium
+impact_note: "DDA bias, noise percussion and frequency modulation depend on these revision choices."
+---
 # U-1751 — HuC6230 PSG revision and noise/LFO edges
 
 - System: `pcfx`

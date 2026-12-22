@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 SCI on 32X"
+question: "Is the SH-2 SCI channel cross-connected between master and slave on the 32X (including the clock pin), as the manual states, and can software use i..."
+impact: medium
+impact_note: "Mars Check SCI startup variant needs it"
+---
 # U-0057 — SH-2 SCI master/slave cross-connection on 32X (conflicting sources)
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Serial timing"
+question: "What are the shift and IRQ phases across clock and reset changes?"
+impact: medium
+impact_note: "expansion pins and two-tone resync"
+---
 # U-1943 — POKEY serial phase at clock/reset boundaries
 
 **Question** — What are the exact pin/IRQ phases at an external-clock

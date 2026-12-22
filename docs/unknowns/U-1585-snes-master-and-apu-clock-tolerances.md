@@ -1,3 +1,11 @@
+---
+system: snes
+component: "Clocks / board rows"
+question: "Does any software distinguish exact `945/44 MHz` NTSC master clock from `21,477,270 Hz`, and what is the measured APU ceramic-resonator drift distribution across retail PCBs?"
+impact: medium
+impact_note: "CPU↔APU sync tests, audio pitch, and board-row clock configuration (D3, D4)."
+filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1585 — NTSC master clock rounding and ceramic-resonator APU clock drift
 

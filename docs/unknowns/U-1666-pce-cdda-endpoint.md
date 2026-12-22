@@ -1,3 +1,11 @@
+---
+system: pce
+component: "CD-DA completion"
+question: "Is the programmed CD-DA end sector inclusive on each mechanism, when does the command complete, and what filtering/muting applies?"
+impact: medium
+impact_note: "playback loops and end interrupts."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1666: CD-DA end sector, status and playback filtering
 
 ## Question

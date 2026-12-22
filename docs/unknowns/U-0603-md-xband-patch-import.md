@@ -1,3 +1,9 @@
+---
+system: md
+component: "XBAND patch import"
+question: "What patch import format does the USA XBAND image accept?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0603 — What patch import format does the USA XBAND image accept?
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "What status/data does Harmony expose for unsupported commands, failed transfers and a second poll at the exact completion time?"
+impact: medium
+impact_note: "Persistence and recovery routines use the busy handshake."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1443 — FA2 flash transaction faults
 

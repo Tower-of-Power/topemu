@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Undriven bus"
+question: "What is sampled in board holes and absent flash ranges on each byte lane?"
+impact: low
+impact_note: unmapped reads and cartridge probes
+---
 # U-1325 — Undriven bus
 
 ## Question

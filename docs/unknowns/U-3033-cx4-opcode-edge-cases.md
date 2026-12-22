@@ -1,3 +1,10 @@
+---
+system: snes
+component: "HG51B169 opcode, arithmetic and stack edge cases"
+question: "Which reserved encodings, width-boundary flags and return-stack rules are implemented on silicon?"
+impact: medium
+impact_note: "affects instruction results and branching."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3033 — HG51B169 opcode, arithmetic and stack edge cases
 

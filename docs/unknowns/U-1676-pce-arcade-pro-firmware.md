@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Arcade Card Pro ROM"
+question: "What are the size and SHA-1 of the Pro card ROM, and does it differ from the Super System Card 3.0 Japan image?"
+impact: low
+impact_note: "the 3.0 image serves as compatibility firmware."
+filed_from: "issue #574"
+---
 # U-1676: Arcade Card Pro ROM identity
 
 ## Question

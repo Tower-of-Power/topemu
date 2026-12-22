@@ -1,3 +1,10 @@
+---
+system: md
+component: "Paprium cartridge"
+question: "What are the retail command timings, as distinct from the public replacement?"
+impact: medium
+impact_note: the public model is not the retail board
+---
 # U-0169 — Paprium retail commands and revision map
 
 - System: `md`

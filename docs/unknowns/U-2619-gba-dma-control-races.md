@@ -1,3 +1,10 @@
+---
+system: gba
+component: "DMA control races"
+question: "What happens when a control byte is mirrored or a DMA is disabled during startup or its own write?"
+impact: medium
+impact_note: "DMA-to-MMIO programs can observe a missing or extra unit or an enable race."
+---
 # U-2619 — DMA control races
 
 **Question.** What happens when a control byte is mirrored or a DMA is disabled during

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Raster readback and counter reload"
+question: "What is the H counter reload phase and are paired raster reads coherent?"
+impact: medium
+impact_note: polling and rollover
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1339 · Raster readback and counter reload
 

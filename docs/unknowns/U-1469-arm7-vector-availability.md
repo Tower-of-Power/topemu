@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI conformance"
+question: "Which public ARM7TDMI instruction vectors exist, do they include Thumb and the cycle kind of every bus cycle, and which instructions do they exclude?"
+impact: medium
+impact_note: "decides the conformance gate of I-ARM1 (#418)."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1469 — ARM7TDMI instruction vectors
 

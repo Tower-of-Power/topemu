@@ -1,3 +1,10 @@
+---
+system: sms / gg / sg1000
+component: "TopSound VBlank playback on physical 8-bit Sega boards"
+question: "Do the engine's VBlank, bank-latch and sound strobe timings hold on named physical boards, including cartridges launched through export firmware?"
+impact: medium
+impact_note: physical qualification of the native cartridge
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0925 — TopSound VBlank playback on physical 8-bit Sega boards
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "PSG live period compare and rate-3 phase"
+question: "Which ASICs compare against the live period and clock rate-3 noise from Tone2's actual rising edge?"
+impact: medium
+impact_note: "sweep mid-cycle periods, noise reset phase and rate-3 selection"
+---
 # U-0132 — PSG live period compare and rate-3 phase
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 reset"
+question: "Which bytes land, and which architectural updates survive, when a normal reset is recognized after a Z80 write strobe has already been asserted?"
+impact: medium
+impact_note: "a Z80 store that overlaps $A11200"
+filed_from: "Z80 spec review (ZQ) on 2026-11-30"
+---
 # U-0240 — Z80 normal reset during an in-flight write
 
 - System: `md`

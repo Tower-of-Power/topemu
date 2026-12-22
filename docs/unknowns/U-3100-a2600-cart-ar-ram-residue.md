@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "Which Supercharger RAM bytes does the real loader leave outside the pages a load supplies (power-on test residue, star-field page)?"
+impact: medium
+impact_note: "A fast load that leaves different bytes lets a title that reads RAM it never loaded tell the difference."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3100 — Supercharger RAM the loader leaves outside the pages a load supplies
 

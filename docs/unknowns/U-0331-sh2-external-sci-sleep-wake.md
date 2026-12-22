@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 SCI"
+question: "Can an externally clocked RXI wake a sleeping CPU on the frame-completion clock?"
+impact: low
+impact_note: "one clock of interrupt-entry timing"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0331 — SH7604 sleep wake on an external synchronous SCI clock
 

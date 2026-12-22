@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "XBUS, media and DMA interrupt ordering"
+question: "What is the observable order of poll bits, media-change latches, transfer completion and primary/secondary FIQ for overlapping XBUS events?"
+impact: medium
+impact_note: the firmware driver can acknowledge one cause while a second becomes pending
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1011 — XBUS, media and DMA interrupt ordering
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 DMA / DREQ FIFO"
+question: "Under what conditions does the 32X DREQ path drop or stall data: FIFO pressure, transfer width, CPU owner, startup state, boot medium (cart vs CD)?"
+impact: high
+impact_note: "CD-to-SH-2 streaming stands on this path"
+---
 # U-0056 — 32X DREQ FIFO/DMAC failure conditions
 
 - System: `32x`

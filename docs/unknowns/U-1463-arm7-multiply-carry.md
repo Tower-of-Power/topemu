@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI multiply"
+question: "What value does the C flag take after MULS, MLAS and the long multiplies on ARMv4T, and is it deterministic from the operands?"
+impact: low
+impact_note: "only code that tests C after a multiply."
+filed_from: "the ARM core implementation (issue #418) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1463 — C flag after multiply
 

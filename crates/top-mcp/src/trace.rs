@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Instruction traces, and Mesen's `trace.start`/`trace.stop` time window.
+
+use serde_json::{Value, json};
+use top_host_api::{
+    DEFAULT_TRACE_CAPACITY, MAX_TRACE_CAPACITY, Probe, TraceConfig, TraceCpuMask, TraceEntry,
+};
+use top_probe::{
+    listing::{self, Cpu as Decoder},
+    mos6502,
+};
+
+use crate::{
+    Result, Server, ToolError,
+    args::Args,
+    catalog::{self, Cpu},
+    inspect::{hex, label, split},
+    server::Output,
+};
+
+/// The probe's selection bit for one processor, or for all of them.
+pub(crate) fn mask(probe: &dyn Probe, want: Option<&str>) -> Result<TraceCpuMask> {
+    let supported = probe.trace_cpus();
+    if supported.is_empty() {
+        return Err(ToolError::new(
+            "This system's debugger has no trace or code/data logger.",
+        ));
+    }
+    let Some(want) = want else {
+        return Ok(supported);
+    };
+    let cpu = catalog::find_cpu(probe, Some(want))?;
+    let choices = probe.trace_cpu_choices();
+    choices
+        .iter()
+        .find(|(_, name)| *name == cpu.name)
+        // The lone choice is that processor, whatever the probe calls it.
+        .or_else(|| {
+            choices
+                .first()
+                .filter(|_| choices.len() == 1 && probe.cpus().len() == 1)
+        })
+        .map(|(mask, _)| *mask)
+        .ok_or_else(|| {
+            ToolError(format!(
+                "The {} cannot be traced. Traced here: {}.",
+                cpu.name,
+                choices
+                    .iter()
+                    .map(|(_, name)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })
+}
+
+pub(crate) fn enable(server: &mut Server, args: &Args) -> Result<Output> {
+    let capacity = args.count(
+        "length",
+        DEFAULT_TRACE_CAPACITY as u64,
+        MAX_TRACE_CAPACITY as u64,
+    )?;
+    let capacity = usize::try_from(capacity).unwrap_or(MAX_TRACE_CAPACITY);
+    let capture_registers = args.flag("registers", false);
+    let want = args.text("cpu").map(str::to_owned);
+    server.session()?.probe(move |probe| {
+        let cpus = mask(probe, want.as_deref())?;
+        Ok(probe.set_trace_logging(Some(TraceConfig {
+            capacity,
+            cpus,
+            capture_registers,
+        }))?)
+    })?;
+    Ok(json!({"enabled": true, "length": capacity}).into())
+}
+
+pub(crate) fn disable(server: &mut Server, _: &Args) -> Result<Output> {
+    server
+        .session()?
+        .probe(|probe| Ok(probe.set_trace_logging(None)?))?;
+    Ok(json!({"enabled": false}).into())
+}
+
+pub(crate) fn clear(server: &mut Server, _: &Args) -> Result<Output> {
+    server
+        .session()?
+        .probe(|probe| Ok(probe.clear_trace_log()?))?;
+    Ok(json!({"cleared": true}).into())
+}
+
+fn decode(probe: &dyn Probe, cpu: Option<&Cpu>, entry: &TraceEntry) -> Option<String> {
+    if let Some(text) = probe.disassemble_trace(entry) {
+        return Some(text);
+    }
+    // The probes of these three leave decoding to the shared decoders.
+    let bytes = entry.instruction_bytes();
+    match cpu?.name {
+        "68000" | "Main 68000" | "Sub 68000" => {
+            listing::decode(Decoder::M68k, entry.pc, bytes).map(|row| row.instruction)
+        }
+        "Z80" => listing::decode(Decoder::Z80, entry.pc, bytes).map(|row| row.instruction),
+        "6507" => mos6502::decode(u16::try_from(entry.pc).ok()?, bytes).map(|row| row.text.clone()),
+        _ => None,
+    }
+}
+
+fn describe(probe: &dyn Probe, cpus: &[Cpu], entry: &TraceEntry) -> Value {
+    let cpu = cpus.iter().find(|cpu| cpu.source == entry.source);
+    let width = cpu.map_or(8, |cpu| cpu.digits);
+    let text = decode(probe, cpu, entry);
+    let (mnemonic, operands) = text.as_deref().map(split).unzip();
+    let id = cpu.map(|cpu| cpu.id.as_str());
+    let address = format!("0x{:0width$x}", entry.pc);
+    json!({
+        "seq": entry.seq,
+        "cpu": id,
+        "component": id,
+        "address": entry.pc,
+        "address_hex": address,
+        "pc": entry.pc,
+        "pc_hex": address,
+        "bank": entry.bank,
+        "opcode": hex(entry.instruction_bytes()),
+        "width": entry.len,
+        "mnemonic": mnemonic,
+        "operands": operands,
+        "text": text,
+        "cycle": entry.cut.edge,
+        "label": label(probe.symbol_at(entry.source, entry.pc, entry.bank).as_ref()),
+        "registers": entry.registers.map(|registers| format!("{registers:x?}")),
+    })
+}
+
+pub(crate) fn get(server: &mut Server, args: &Args) -> Result<Output> {
+    let limit = usize::try_from(args.count("limit", 100, 5000)?).unwrap_or(5000);
+    let from = args.int("from");
+    let want = args.text("cpu").map(str::to_owned);
+    let value = server.session()?.probe(move |probe| {
+        let log = probe.trace_log()?;
+        if log.config.is_none() {
+            return Err(ToolError::new(
+                "The trace is off. Call trace.enable, then run.",
+            ));
+        }
+        let cpus = catalog::cpus(probe);
+        let only = want
+            .map(|want| catalog::find_cpu(probe, Some(&want)))
+            .transpose()?;
+        let chosen: Vec<&TraceEntry> = log
+            .entries
+            .iter()
+            .filter(|entry| only.as_ref().is_none_or(|cpu| cpu.source == entry.source))
+            .collect();
+        // Without a start, the newest entries are the useful ones.
+        let start = from.map_or(chosen.len().saturating_sub(limit), |from| {
+            usize::try_from(from)
+                .unwrap_or(usize::MAX)
+                .min(chosen.len())
+        });
+        let entries: Vec<Value> = chosen[start..]
+            .iter()
+            .take(limit)
+            .map(|entry| describe(probe, &cpus, entry))
+            .collect();
+        Ok(json!({
+            "from": start,
+            "returned": entries.len(),
+            "retained": chosen.len(),
+            "total_recorded": log.total_recorded,
+            "dropped": log.dropped,
+            // The ares skill reads `lines`, the Exodus skill `entries`.
+            "lines": entries.clone(),
+            "entries": entries,
+        }))
+    })?;
+    Ok(value.into())
+}
+
+pub(crate) fn start_window(server: &mut Server, _: &Args) -> Result<Output> {
+    server.session()?;
+    let handle = server.next_handle("trace");
+    let session = server.session()?;
+    let cut = session.machine.cut();
+    session.window = Some((handle.clone(), session.frame, cut.edge));
+    Ok(json!({
+        "handle": handle,
+        "frame": session.frame,
+        "masterClock": cut.edge,
+    })
+    .into())
+}
+
+pub(crate) fn stop_window(server: &mut Server, args: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let (handle, frame, edge) = session
+        .window
+        .clone()
+        .ok_or_else(|| ToolError::new("No window is open. Call trace.start first."))?;
+    if let Some(want) = args.text("handle")
+        && want != handle
+    {
+        return Err(ToolError(format!("The open window is `{handle}`.")));
+    }
+    session.window = None;
+    let now = session.machine.cut().edge;
+    Ok(json!({
+        "handle": handle,
+        "frames": session.frame.saturating_sub(frame),
+        "masterClocks": now.saturating_sub(edge),
+        // The debugger contract has no per-processor cycle counter.
+        "cycles": null,
+    })
+    .into())
+}
+
+pub(crate) fn list_windows(server: &mut Server, _: &Args) -> Result<Output> {
+    let session = server.session()?;
+    let open: Vec<Value> = session
+        .window
+        .iter()
+        .map(|(handle, frame, _)| json!({"handle": handle, "startFrame": frame}))
+        .collect();
+    let config = session
+        .probe(|probe| Ok(probe.trace_config()))
+        .ok()
+        .flatten();
+    Ok(json!({
+        "traces": open,
+        "instruction_trace": config.map(|config| json!({
+            "length": config.capacity,
+            "registers": config.capture_registers,
+        })),
+    })
+    .into())
+}

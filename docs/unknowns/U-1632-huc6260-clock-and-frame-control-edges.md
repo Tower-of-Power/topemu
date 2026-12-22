@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VCE clock and frame control edges"
+question: "When do DCC, the 262/263 selector, and strip-colorburst take effect at the pin, and how do the frame and line phases change?"
+impact: medium
+impact_note: "split timing, frame length changes and composite accuracy."
+---
 # U-1632 — VCE clock and frame control edges
 
 ## Question

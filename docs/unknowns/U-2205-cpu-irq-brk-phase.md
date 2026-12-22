@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU IRQ and BRK"
+question: "At which CPU and master-clock phases can a line change select IRQ, including during a hold, an I-flag update, BRK, or a run of one-cycle reserved NOPs?"
+impact: high
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2205 — IRQ sample phase and BRK collision
 

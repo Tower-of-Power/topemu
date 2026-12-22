@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF hardware validation corpus"
+question: "Where is the evidence that ELF timing, bus stuffing and the start-up sequence match real hardware, given that no hardware capture is available to the project?"
+impact: medium
+impact_note: "every timing claim is unconfirmed."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3124 — ELF hardware validation corpus
 

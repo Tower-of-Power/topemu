@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6261"
+question: "At which point of a line or field does the HuC6261 take each register, including the dot clock, the VDC combine bits and the VDC palette offsets?"
+impact: medium
+impact_note: raster effects
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1741 — HuC6261 register latch points
 

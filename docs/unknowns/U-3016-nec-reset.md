@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC DSP reset retention and phase"
+question: "Which DSP latches, RAM words and clock phases persist through an SNES console reset?"
+impact: medium
+impact_note: "A reset in the middle of a handshake or shared-RAM command can change the next observed byte or completion time."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3016 — NEC DSP reset retention and phase
 

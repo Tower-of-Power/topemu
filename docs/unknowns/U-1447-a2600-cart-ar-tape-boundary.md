@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which 6 KiB headerless images have enough provenance to synthesize a header, and how much leader/gap variation can real firmware decode?"
+impact: high
+impact_note: "A plausible header can load the wrong entry point or wrong multiload slot."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1447 — Supercharger bare payload and transport
 

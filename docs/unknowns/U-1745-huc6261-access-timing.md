@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6261"
+question: "What does a palette access during the display period show on screen, and exactly when do the status raster number and display bit change?"
+impact: low
+impact_note: visible dots and tight polling loops
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1745 — HuC6261 palette access and status timing
 

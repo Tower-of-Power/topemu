@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA audio phases"
+question: "Which sub-cycle phases and output transfer curves apply to separate and tied sound pins?"
+impact: medium
+impact_note: phase and gain errors change the waveform of sample playback
+---
 # U-1416 — TIA audio phases
 
 **Question** — Which sub-cycle phases and output transfer curves apply to separate and tied sound pins?

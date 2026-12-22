@@ -1,3 +1,10 @@
+---
+system: sms
+component: "Game Genie codes"
+question: "What rule checks the cloak digit, and does the device reject a mismatch?"
+impact: low
+impact_note: "a typo'd compare group is accepted silently"
+---
 # U-0963 — Master System / Game Gear Game Genie cloak digit
 
 **Question.** What is the exact rule the 8-bit Game Genie uses to check

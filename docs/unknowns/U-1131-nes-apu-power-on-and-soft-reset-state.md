@@ -1,3 +1,10 @@
+---
+system: nes
+component: "APU power-on / reset"
+question: "What are the exact power-on and soft-reset states of triangle step, triangle length survival, DMC `$4012`/`$4013` latches, sweep divider init, and reset-to-start delay?"
+impact: medium
+impact_note: "affects `apu_reset` / `AccuracyCoin` and initial DC pedestal"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1131 — APU power-on and soft-reset state (triangle phase, soft-reset length survival, sweep divider, and reset delay)
 
