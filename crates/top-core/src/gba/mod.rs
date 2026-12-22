@@ -102,6 +102,9 @@ impl Composition for Gba {
 
     fn run<X: Exec>(m: &mut Self::Machine, exec: &mut Execution<'_, X>, _: u64) {
         loop {
+            if !X::OBSERVED {
+                m.run_quiet(exec.target, &mut ());
+            }
             let at = m.next();
             exec.check_frontier(at.min(exec.target));
             if at >= exec.target {

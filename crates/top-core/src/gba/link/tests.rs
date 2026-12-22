@@ -6,8 +6,13 @@ use alloc::{vec, vec::Vec};
 
 use super::*;
 use crate::gba::{
-    GbaContent, GbaEntry, GbaFirmwareSource, board::Mutation, resolve_gba_firmware,
-    tests::fixture_config,
+    GbaContent, GbaEntry, GbaFirmwareSource,
+    board::Mutation,
+    resolve_gba_firmware,
+    tests::{
+        fixture_config,
+        quiet::{Random, SERIAL_IO, program},
+    },
 };
 
 fn cut(cycle: u64) -> GbaCut {
@@ -333,7 +338,8 @@ fn single_pak_boots_downloaded_code_through_guest_bios() {
     assert!(sender.ewram.write(0x1000, &payload));
     assert!(sender.ewram.write(0x2000, &params));
 
-    run(&mut system, cut(cycle + 500_000));
+    // The sender first waits 1/16 s (README note 15), 1,048,576 cycles.
+    run(&mut system, cut(cycle + 1_500_000));
     let sender = system.machine.sys.seats[0].cpu.snapshot();
     let receiver = system.machine.sys.seats[1].cpu.snapshot();
     assert_eq!(sender.execute_address, 0x0800_0018);
@@ -418,5 +424,58 @@ fn stopped_multiplayer_child_reports_the_abort_after_resume() {
         assert_eq!(read(&system, 1, 0x128, Size::Byte) & 0xf0, 0x50);
         assert_eq!(read(&system, 1, 0x120, Size::Word), 0xffff);
         system.load_gba_link_slot(&mut slot).unwrap();
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct Pictures([Vec<(u16, u64, u32)>; MAX_SEATS]);
+
+impl GbaLinkOutput for Pictures {
+    fn span(&mut self, seat: SeatId, span: Span, codes: &[PixelCode]) {
+        self.0[usize::from(seat.0)]
+            .extend(codes.iter().map(|code| (span.raster, span.start, code.0)));
+    }
+}
+
+#[test]
+fn seats_that_run_ahead_leave_the_state_of_lockstep() {
+    for seed in 1..=8_u32 {
+        let count = 2 + seed as usize % 3;
+        let mounted = || {
+            let mut system = link(count);
+            for (i, seat) in (1..).zip(&mut system.machine.sys.seats) {
+                // Different programs, so that the seats drift apart.
+                let rom = program(seed.wrapping_mul(0x9e37_79b9) ^ i, SERIAL_IO);
+                let rom = rom.iter().flat_map(|half| half.to_le_bytes()).collect();
+                let config = fixture_config(rom, seat.identity.boot, seat.bios.clone());
+                *seat = Machine::mount(config, seat.fingerprint).unwrap();
+                seat.seed_rom_fixture(false, (seed ^ i) & 1 != 0);
+                // The IRQ vector returns at once: SUBS PC, LR, #4.
+                seat.bios[0x18..0x1c].copy_from_slice(&0xe25e_f004_u32.to_le_bytes());
+            }
+            system
+        };
+        let (mut ahead, mut lockstep) = (mounted(), mounted());
+        let mut random = Random(seed);
+        let mut pictures = [Pictures::default(), Pictures::default()];
+        let mut cycle = 0;
+        while cycle < 16_000 {
+            cycle += 1 + u64::from(random.next() % 3000);
+            let to = GbaCut::new(cut(cycle).edge() + u64::from(random.next() % 3));
+            ahead.run_gba_link(to, &mut pictures[0]).unwrap();
+            loop {
+                let edge = lockstep.machine.sys.next();
+                if edge >= to.edge() {
+                    break;
+                }
+                lockstep.machine.sys.step::<false>(edge, &mut pictures[1]);
+            }
+            lockstep.machine.set_cut(to.into());
+            assert!(
+                positional(&ahead) == positional(&lockstep),
+                "{seed}: {cycle}"
+            );
+        }
+        assert!(pictures[0] == pictures[1], "{seed}");
     }
 }

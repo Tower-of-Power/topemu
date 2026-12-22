@@ -385,6 +385,11 @@ impl Sio {
         true
     }
 
+    /// The next edge of the internal shift clock.
+    pub(super) fn next_clock(&self) -> u64 {
+        self.next.unwrap_or(u64::MAX)
+    }
+
     pub(super) fn drive(&self) -> SioDrive {
         let (mask, levels) = match self.mode() {
             Mode::Gpio => {

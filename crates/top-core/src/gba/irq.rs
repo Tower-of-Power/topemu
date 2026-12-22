@@ -194,6 +194,15 @@ impl Irq {
         self.publish |= bits != 0;
     }
 
+    /// Whether [`Self::step`] and the keypad compare have nothing to do.
+    pub(super) const fn settled(&self) -> bool {
+        !self.publish
+            && !self.key_request
+            && self.wake_due.is_none()
+            && self.pin_due[0].is_none()
+            && self.pin_due[1].is_none()
+    }
+
     pub(super) fn step(&mut self, at: u64) {
         if let Some(pin) = self.pin_due[0].take() {
             if pin != self.pin {

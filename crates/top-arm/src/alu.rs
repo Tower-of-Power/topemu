@@ -81,6 +81,11 @@ pub(crate) fn multiply_cycles(rs: u32, signed: bool) -> u32 {
 /// Compute the carry-save pair only: the architectural product can use the
 /// host multiply. The low two bits finalized by each compressor feed the
 /// eventual shifter while the other bits feed back into the array.
+///
+/// The array starts with the lowest multiplier bit already applied: when it is
+/// set the carry rail holds the inverted multiplicand. Both rails enter the
+/// first adder one place down, so digit `d` is the Booth chunk `Rs[2d+2:2d]`
+/// and the result bits sit one place lower than in the product.
 pub(crate) fn gba_multiply_carry(
     rm: u32,
     rs: u32,
@@ -100,14 +105,18 @@ pub(crate) fn gba_multiply_carry(
     } else {
         i64::from(rm)
     };
-    let stream = (if signed {
+    let stream = if signed {
         i64::from(rs as i32)
     } else {
         i64::from(rs)
-    }) << 1;
-    let mut sum = accumulator & LOW_33;
-    let mut upper = accumulator >> 33;
-    let mut carry = 0;
+    };
+    let mut sum = (accumulator >> 1) & LOW_33;
+    let mut upper = accumulator >> 34;
+    let mut carry = if rs & 1 == 0 {
+        0
+    } else {
+        (!multiplicand >> 1) as u64 & LOW_33
+    };
     let mut finished = 0;
     for digit in 0..(iterations * 4) {
         let chunk = ((stream >> (2 * digit)) & 7) as u8;
@@ -126,12 +135,12 @@ pub(crate) fn gba_multiply_carry(
 
         // Sign correction on the two highest slice bits. The accumulator
         // feeds two more high bits into the top of the array at each step.
-        let sign_column = (upper & 1) + (1 ^ ((shifted >> 34) & 1)) + (1 ^ ((row >> 33) & 1));
+        let sign_column = (upper & 1) + (1 ^ ((carry >> 32) & 1)) + (1 ^ ((row >> 33) & 1));
         sum = (partial >> 2) | (sign_column << 31);
         carry = (shifted >> 2) | ((1 ^ ((upper >> 1) & 1)) << 32);
         upper >>= 2;
     }
     let carry_path = finished | (carry << (8 * iterations));
-    let shifter_bit = if iterations == 4 { 63 } else { 31 };
+    let shifter_bit = if iterations == 4 { 62 } else { 30 };
     (carry_path >> shifter_bit) & 1 != 0
 }

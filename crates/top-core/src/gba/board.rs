@@ -384,7 +384,7 @@ use top_agb_ppu::{
     VideoReadMapping,
     ports::{CaptureControl, Mmio, MmioReply, PortGrant, PortOp, VideoBeat, VideoSpace},
 };
-use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
+use top_arm::gba::{GbaBusContext, GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs};
 use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
 use top_bus::av::{FrameSink, PcmBatch};
 use top_bus::{
@@ -396,6 +396,9 @@ use top_time::{DomainId, Time};
 
 #[path = "guest.rs"]
 mod guest;
+#[path = "quiet.rs"]
+mod quiet;
+pub(super) use quiet::{Lead, Overwritten};
 
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
@@ -411,9 +414,12 @@ use super::{
     frame::PixelOutput,
     irq::Irq,
     log_ports::{self, LogPorts},
-    ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
+    ports::{
+        ByteOp, CartAccess, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow,
+        RomOp,
+    },
     power::{GAME_PAK, Power, SIO},
-    prefetch::Prefetch,
+    prefetch::{Prefetch, PrefetchRead},
     timers::Timers,
 };
 
@@ -624,13 +630,13 @@ struct Context {
     thumb: bool,
 }
 
-impl From<GbaSnapshot> for Context {
-    fn from(snapshot: GbaSnapshot) -> Self {
+impl From<GbaBusContext> for Context {
+    fn from(cpu: GbaBusContext) -> Self {
         Self {
-            pc: snapshot.architecture.r[15],
-            execute: snapshot.execute_address,
-            pipe: snapshot.architecture.pipe,
-            thumb: snapshot.architecture.cpsr & 0x20 != 0,
+            pc: cpu.pc,
+            execute: cpu.execute,
+            pipe: cpu.pipe,
+            thumb: cpu.thumb,
         }
     }
 }
@@ -1111,6 +1117,16 @@ impl Board {
         }
     }
 
+    /// Start the opcode stream behind a completed Game Pak fetch.
+    fn arm_prefetch(&mut self, tx: &Transfer) {
+        if !tx.prefetch && tx.req.kind == CycleKind::Fetch && self.waitcnt & WAIT_PREFETCH != 0 {
+            if let Region::Rom(window) = tx.region() {
+                let duty = pak_wait(self.waitcnt, window, true) * tx.count;
+                self.prefetch.arm(tx.beat_addr() + 2, tx.req.size, duty);
+            }
+        }
+    }
+
     fn wait(&self, region: Region, n: bool, console: GbaConsole) -> u8 {
         match region {
             Region::Rom(window) => pak_wait(self.waitcnt, window, !n),
@@ -1184,7 +1200,7 @@ impl Machine {
         };
         let (firmware, cpu) = Firmware::boot(config.identity.boot, 0);
         let mut board = Board::cold(0);
-        board.context = cpu.snapshot().into();
+        board.context = cpu.bus_context().into();
         let mut machine = Self {
             identity: config.identity,
             fingerprint,
@@ -1286,7 +1302,7 @@ impl Machine {
             mutation: self.board.mutation,
             field_start: self.board.field_start,
             fields: self.board.fields,
-            context: self.cpu.snapshot().into(),
+            context: self.cpu.bus_context().into(),
             irq: self.board.irq.reset(),
             ..Board::cold(at)
         };
@@ -1501,7 +1517,7 @@ impl Machine {
             let signals = self
                 .devices
                 .ppu
-                .advance_edge(cycle, &mut PixelOutput::new(out, edge));
+                .advance_edge(cycle, &mut PixelOutput::new(out, self.firmware.power));
             if field {
                 self.board.fields += 1;
                 self.board.field_start = edge;
@@ -1897,72 +1913,20 @@ impl Machine {
     }
 
     fn prefetch_edge(&mut self, at: u64, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) -> u16 {
-        let held = self.board.held;
-        if held.is_some_and(|tx| !tx.prefetch && tx.region().cartridge()) {
+        if self.prefetch_blocked() {
             return 0;
         }
         let mut irq = 0;
+        let power = self.firmware.power;
         let cart = &mut self.devices.cart;
         let latch = &mut self.board.pak_latch;
-        self.board.prefetch.step(
-            self.board.waitcnt & WAIT_PREFETCH != 0,
-            |addr, width, index, clocks| {
-                let size = if width == 4 { Size::Long } else { Size::Word };
-                let raw_addr = addr.wrapping_add(u32::from(index) * 2);
-                let Region::Rom(window) = Region::at(raw_addr, 0) else {
-                    return 0;
-                };
-                *latch = (raw_addr >> 1) & 0x00ff_ffff;
-                let edge = GbaCut::new(self.firmware.power.edge(at));
-                let beat = GbaBeat {
-                    at: edge,
-                    grant: GbaCut::new(
-                        self.firmware
-                            .power
-                            .edge(at.saturating_sub(u64::from(clocks))),
-                    ),
-                    seat: SeatId(0),
-                    writer: GbaWriter::Prefetch,
-                    sequence: addr >> 1,
-                    address: raw_addr,
-                    ram: None,
-                    size: Size::Word,
-                    lanes: 3 << (raw_addr & 2),
-                    kind: CycleKind::Fetch,
-                    requested_sequential: true,
-                    effective_sequential: true,
-                    wait: GbaWait::Prefetch,
-                    data: 0,
-                };
-                emit(trace, || GbaEvent::BeforeBeat(beat));
-                let read = cart.rom_beat(
-                    edge,
-                    PakBeat {
-                        raw_addr,
-                        window,
-                        halfword_addr: *latch,
-                        sequence: PakSequence::Sequential,
-                        initiator: PakInitiator::Prefetch,
-                        logical_addr: addr,
-                        logical_size: size,
-                        logical_write: None,
-                        beat_index: index,
-                        beat_count: width / 2,
-                        dma: None,
-                    },
-                    RomOp::Read,
-                );
-                *latch = latch.wrapping_add(1) & 0x00ff_ffff;
-                irq |= u16::from(read.signals.game_pak_irq) << 13;
-                emit(trace, || {
-                    GbaEvent::Beat(GbaBeat {
-                        data: u32::from(read.data),
-                        ..beat
-                    })
-                });
-                read.data
-            },
-        );
+        self.board
+            .prefetch
+            .step(self.board.waitcnt & WAIT_PREFETCH != 0, |read| {
+                let access = prefetch_beat(cart, latch, power, at, read, trace);
+                irq |= u16::from(access.signals.game_pak_irq) << 13;
+                access.data
+            });
         irq
     }
 
@@ -2080,17 +2044,7 @@ impl Machine {
         if tx.req.kind == CycleKind::RmwWrite && tx.dma_channel.is_none() {
             self.board.lock = false;
         }
-        if !tx.prefetch
-            && tx.req.kind == CycleKind::Fetch
-            && self.board.waitcnt & WAIT_PREFETCH != 0
-        {
-            if let Region::Rom(window) = tx.region() {
-                let duty = pak_wait(self.board.waitcnt, window, true) * tx.count;
-                self.board
-                    .prefetch
-                    .arm(tx.beat_addr() + 2, tx.req.size, duty);
-            }
-        }
+        self.board.arm_prefetch(&tx);
         Some((tx, tx.data))
     }
 
@@ -2114,13 +2068,13 @@ impl Machine {
             return self.dma.channels[usize::from(channel)].data & mask(size);
         }
         match tx.region() {
-            Region::Bios if write.is_none() => {
-                if Region::at(tx.context.pc, tx.wram) == Region::Bios {
-                    self.firmware.protected_word =
-                        read_bytes(&self.bios, (addr & 0x3ffc) as usize, Size::Long);
-                }
-                extract(self.firmware.protected_word, addr, size)
-            }
+            Region::Bios if write.is_none() => read_bios(
+                &self.bios,
+                &mut self.firmware.protected_word,
+                tx,
+                addr,
+                size,
+            ),
             Region::Bios => 0,
             Region::Open => {
                 if write.is_some() {
@@ -2537,7 +2491,7 @@ impl Machine {
             .power
             .halt_at
             .is_some_and(|deadline| deadline <= at)
-            && self.cpu.snapshot().at_boundary
+            && self.cpu.at_boundary()
         {
             self.firmware.power.halt_at = None;
             self.firmware.power.halted = true;
@@ -2555,7 +2509,7 @@ impl Machine {
             debug_assert!(woke);
         }
         if !(self.firmware.power.halted
-            || self.firmware.power.halt_at.is_some() && self.cpu.snapshot().at_boundary)
+            || self.firmware.power.halt_at.is_some() && self.cpu.at_boundary())
         {
             self.arm_step(at, None, arm_committed, trace);
         }
@@ -2679,7 +2633,7 @@ impl Machine {
             trace,
         };
         if completion_only {
-            bus.board.context = self.cpu.snapshot().into();
+            bus.board.context = self.cpu.bus_context().into();
             self.cpu.run(
                 &mut bus,
                 &GbaInputs { irq },
@@ -2692,7 +2646,7 @@ impl Machine {
             // A CPU bus transaction starts once, but local micro-operations
             // on the same oscillator edge may precede it.
             loop {
-                bus.board.context = self.cpu.snapshot().into();
+                bus.board.context = self.cpu.bus_context().into();
                 self.cpu.run(
                     &mut bus,
                     &GbaInputs { irq },
@@ -2709,7 +2663,7 @@ impl Machine {
                 }
             }
         }
-        self.board.context = self.cpu.snapshot().into();
+        self.board.context = self.cpu.bus_context().into();
     }
 
     pub(super) fn valid_board(
@@ -2720,7 +2674,6 @@ impl Machine {
         cut: GbaCut,
         power: Power,
     ) -> bool {
-        let snapshot = cpu.snapshot();
         let next = b.tick;
         let edge = cut.edge();
         let phase_ok = power.valid(next, edge)
@@ -2741,7 +2694,7 @@ impl Machine {
             && (cpu.now() <= next
                 || b.held
                     .is_some_and(|tx| tx.dma_channel.is_none() && tx.end == Some(cpu.now())))
-            && b.context == Context::from(snapshot)
+            && b.context == Context::from(cpu.bus_context())
             && b.last_input.is_none_or(Input::valid)
             && b.inputs.iter().flatten().all(|i| {
                 i.edge >= edge
@@ -2758,7 +2711,7 @@ impl Machine {
             && power
                 .halt_wake_at
                 .is_none_or(|at| power.halted && at == next)
-            && (!power.halted || snapshot.at_boundary)
+            && (!power.halted || cpu.at_boundary())
             && b.posted.is_none_or(|posted| {
                 posted.req.master == ARM.master && valid_request(posted.req, next)
             })
@@ -2795,6 +2748,14 @@ impl Machine {
     }
 }
 
+/// The BIOS drives its word only while the CPU executes there.
+fn read_bios(bios: &[u8], protected: &mut u32, tx: &Transfer, addr: u32, size: Size) -> u32 {
+    if Region::at(tx.context.pc, tx.wram) == Region::Bios {
+        *protected = read_bytes(bios, (addr & 0x3ffc) as usize, Size::Long);
+    }
+    extract(*protected, addr, size)
+}
+
 fn peek_rom(cart: &Slot, at: GbaCut, addr: u32, size: Size) -> u32 {
     let halfword = addr >> 1;
     let low = cart.peek_rom(at, halfword);
@@ -2819,6 +2780,74 @@ fn valid_request(req: CycleReq, next: u64) -> bool {
         && req.fc <= 3
         && req.refresh.is_none()
         && req.extra_clocks == 0
+}
+
+/// One halfword of the opcode stream, answered by the cartridge.
+fn prefetch_beat(
+    cart: &mut Slot,
+    latch: &mut u32,
+    power: Power,
+    at: u64,
+    read: PrefetchRead,
+    trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+) -> CartAccess<u16> {
+    let raw_addr = read.addr.wrapping_add(u32::from(read.index) * 2);
+    let Region::Rom(window) = Region::at(raw_addr, 0) else {
+        return CartAccess::default();
+    };
+    *latch = (raw_addr >> 1) & 0x00ff_ffff;
+    if trace.is_none() {
+        if let Some(data) = cart.plain_read(*latch) {
+            *latch = latch.wrapping_add(1) & 0x00ff_ffff;
+            return CartAccess {
+                data,
+                ..CartAccess::default()
+            };
+        }
+    }
+    let edge = GbaCut::new(power.edge(at));
+    let beat = GbaBeat {
+        at: edge,
+        grant: GbaCut::new(power.edge(at.saturating_sub(u64::from(read.clocks)))),
+        seat: SeatId(0),
+        writer: GbaWriter::Prefetch,
+        sequence: read.addr >> 1,
+        address: raw_addr,
+        ram: None,
+        size: Size::Word,
+        lanes: 3 << (raw_addr & 2),
+        kind: CycleKind::Fetch,
+        requested_sequential: true,
+        effective_sequential: true,
+        wait: GbaWait::Prefetch,
+        data: 0,
+    };
+    emit(trace, || GbaEvent::BeforeBeat(beat));
+    let access = cart.rom_beat(
+        edge,
+        PakBeat {
+            raw_addr,
+            window,
+            halfword_addr: *latch,
+            sequence: PakSequence::Sequential,
+            initiator: PakInitiator::Prefetch,
+            logical_addr: read.addr,
+            logical_size: read.size,
+            logical_write: None,
+            beat_index: read.index,
+            beat_count: read.size as u8 / 2,
+            dma: None,
+        },
+        RomOp::Read,
+    );
+    *latch = latch.wrapping_add(1) & 0x00ff_ffff;
+    emit(trace, || {
+        GbaEvent::Beat(GbaBeat {
+            data: u32::from(access.data),
+            ..beat
+        })
+    });
+    access
 }
 
 struct ArmPort<'b, 't, 'p> {
@@ -2976,7 +3005,7 @@ impl Machine {
         regs.r[0] = 0x1234_5678;
         regs.r[1] = 1;
         self.cpu = GbaCpu::boot(ARM, 0, 0x0800_0000, regs);
-        self.board.context = self.cpu.snapshot().into();
+        self.board.context = self.cpu.bus_context().into();
         self.board.waitcnt = if prefetch { WAIT_PREFETCH } else { 0 };
     }
 
@@ -2989,6 +3018,9 @@ impl Machine {
 
     /// Stop the CPU so only devices and DMA use the bus.
     pub(super) fn seed_halt_fixture(&mut self) {
+        // HALT takes effect only between instructions.
+        self.cpu = GbaCpu::from_prefetched(ARM, 0, self.cpu.snapshot().architecture, true);
+        self.board.context = self.cpu.bus_context().into();
         self.firmware.power.halted = true;
     }
 

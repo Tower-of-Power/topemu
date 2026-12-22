@@ -350,7 +350,8 @@ fn native_audio_keeps_its_sample_grid_while_the_pwm_clock_stops() {
     m.seed_firmware_io(0x132, Size::Word, 0x4001);
     m.seed_firmware_io(0x084, Size::Byte, 0x80);
     m.seed_firmware_io(0x082, Size::Word, 0x0304);
-    for _ in 0..8 {
+    // An eighth word would empty the full FIFO.
+    for _ in 0..7 {
         m.seed_firmware_io(0x0a0, Size::Long, 0x4040_4040);
     }
     m.seed_firmware_io(0x100, Size::Long, 0x0080_fc00);
