@@ -443,3 +443,8 @@ living-room-search-count =
 living-room-search-key-help = Buscar: { $query }. { $count }.
 # Context: Living-room Search when no game matches. Room: ~90 characters.
 living-room-search-empty = Ningún nombre de juego contiene lo que escribiste. Borra una letra o prueba otra palabra.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Living-room quick menu action, Atari 5200 only: shows the on-screen keypad. Room: ~24 characters.
+living-room-quick-keypad = Teclado numérico

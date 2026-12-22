@@ -6,7 +6,7 @@ use std::{io, num::NonZeroU64, path::Path};
 
 use top_content::{PcfxBoard, ResidentDisc, firmware, pcfx};
 use top_core::pcfx::PcfxSaveStore;
-use top_host_api::{CoreSession, DebugError, FrameRef, PortSet, Time};
+use top_host_api::{CoreSession, DebugError, FrameRef, MediaControl, PortSet, Time};
 use top_session::{
     FrameDigests, IntegrityClaim, PcfxBoot, PcfxSession, WriteAck, pcfx_backup_filename,
 };
@@ -98,14 +98,33 @@ impl Runtime {
         options: RuntimeOptions,
         launch: PcfxLaunch,
     ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_pcfx_arranged(clock, save_dir, options, launch, |_| Ok(()))
+    }
+
+    /// [`Self::spawn_pcfx_with_backups`], with the seats and the tray arranged
+    /// before the first field. `arrange` acts through ordinary timed input, so
+    /// states and movies record it like any later change.
+    ///
+    /// # Errors
+    /// Returns audio, thread-start or machine boot errors, and `arrange`'s.
+    pub fn spawn_pcfx_arranged(
+        clock: impl Clock + Send + 'static,
+        save_dir: &Path,
+        options: RuntimeOptions,
+        launch: PcfxLaunch,
+        arrange: impl FnOnce(&mut PcfxSession) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
         Self::spawn_pcfx_backup_runtime(
             clock,
             save_dir,
             launch.boot.fxbmp,
             options,
             move |internal, card| {
-                PcfxSession::boot_with_backups(launch.boot, launch.instance, internal, card)
-                    .map_err(io::Error::other)
+                let mut session =
+                    PcfxSession::boot_with_backups(launch.boot, launch.instance, internal, card)
+                        .map_err(io::Error::other)?;
+                arrange(&mut session)?;
+                Ok(session)
             },
         )
     }
@@ -167,6 +186,10 @@ impl PcfxRuntimeSession {
 }
 
 impl RuntimeSession for PcfxRuntimeSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(&mut self.session)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         &mut self.session
     }
@@ -189,6 +212,27 @@ impl RuntimeSession for PcfxRuntimeSession {
 
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
+    }
+
+    fn cd_tray(&mut self) -> Option<crate::CdTrayStatus> {
+        let count = self.session.image_count();
+        (count > 0)
+            .then(|| {
+                crate::CdTrayStatus::new(self.session.ejected(), count, self.session.image_index())
+            })
+            .flatten()
+    }
+
+    fn export_cd_bram(&self) -> Option<&[u8]> {
+        self.session
+            .backup(PcfxSaveStore::Internal)
+            .map(|(image, _)| image)
+    }
+
+    fn export_pcfx_card(&self) -> Option<&[u8]> {
+        self.session
+            .backup(PcfxSaveStore::FxBmp)
+            .map(|(image, _)| image)
     }
 
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable debugger operands and typed observation delivery for the 5200 board.
 
-use top_6502::{Direction, Proposal};
+use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
-use top_bus::Size;
-use top_bus::a5200::{Chip, Context, Detail, Event, Interrupt, Owner, Position};
+use top_bus::a5200::{
+    AccessRole, BIOS_BACKING, Chip, Context, Detail, Event, Interrupt, Owner, Position,
+    RAM_BACKING, ROM_BACKING,
+};
+use top_bus::{CycleBacking, Size};
+use top_cart::a5200::{Introspect, Window};
 use top_time::Time;
 
-use super::board::{Select, select};
+use super::board::{BIOS_LEN, Select, select};
 use super::{
     A5200, Machine,
     run::{SALLY, cycle_kind},
@@ -15,7 +19,34 @@ use super::{
 };
 use crate::{Exec, ProbeEvent, System, exec::Execution};
 
+#[derive(Clone, Copy)]
+pub(super) enum ProbePhase {
+    Other,
+    Transfer(AccessKind, Option<CycleBacking>),
+    End { returning: bool },
+}
+
+fn access_role(kind: AccessKind) -> AccessRole {
+    match kind {
+        AccessKind::Opcode => AccessRole::Opcode,
+        AccessKind::Operand => AccessRole::Operand,
+        AccessKind::DataRead | AccessKind::DataWrite => AccessRole::Data,
+        AccessKind::DummyRead | AccessKind::DummyWrite | AccessKind::DiscardedOpcode => {
+            AccessRole::Dummy
+        }
+        AccessKind::StackPush => AccessRole::StackPush,
+        AccessKind::StackPull => AccessRole::StackPull,
+        AccessKind::Vector => AccessRole::Vector,
+    }
+}
+
 impl System<A5200> {
+    /// Raw character and player/missile storage selected by ANTIC.
+    #[must_use]
+    pub fn a5200_antic_memory_layout(&self) -> top_antic::MemoryLayout {
+        self.machine.sys.antic.debug_memory_layout()
+    }
+
     /// Physical ANTIC position at the exclusive cut.
     #[must_use]
     pub fn a5200_position(&self) -> Position {
@@ -33,6 +64,18 @@ impl System<A5200> {
     #[must_use]
     pub fn a5200_rom_len(&self) -> usize {
         self.machine.sys.cart.rom().len()
+    }
+
+    /// Address ranges that the installed cartridge decodes as bank-select writes.
+    #[must_use]
+    pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
+        use top_cart::a5200::Introspect;
+        self.machine
+            .sys
+            .cart
+            .hotspots()
+            .iter()
+            .filter_map(|hotspot| hotspot.on_write.then_some((hotspot.first, hotspot.last)))
     }
 
     /// Whether the next SALLY operation is an opcode fetch.
@@ -130,7 +173,7 @@ impl Machine {
         beam: Beam,
         request: Proposal,
         byte: u8,
-        banks: [u8; 2],
+        (banks, cart_window): ([u8; 2], Option<Window>),
     ) {
         if !X::OBSERVED {
             return;
@@ -163,8 +206,49 @@ impl Machine {
             },
             beam,
             None,
-            false,
+            ProbePhase::Transfer(request.kind, self.cycle_backing(request, cart_window)),
         );
+    }
+
+    pub(super) fn debug_cart_window(&self, request: Proposal) -> Option<Window> {
+        (request.direction == Direction::Read
+            && select(request.pin_address) == Select::Cart
+            && !self.cart.reads_from_switched_bank())
+        .then(|| self.cart.window(request.pin_address))
+        .flatten()
+    }
+
+    fn cycle_backing(
+        &self,
+        request: Proposal,
+        cart_window: Option<Window>,
+    ) -> Option<CycleBacking> {
+        let address = request.pin_address;
+        let (space, offset, bank) = match select(address) {
+            Select::Dram => (RAM_BACKING, u32::from(address), 0),
+            Select::Cart if request.direction == Direction::Read => {
+                let window = if self.cart.reads_from_switched_bank() {
+                    self.cart.window(address)
+                } else {
+                    cart_window
+                }?;
+                (
+                    ROM_BACKING,
+                    u32::try_from(window.offset).ok()?,
+                    u16::from(window.bank),
+                )
+            }
+            Select::Bios if request.direction == Direction::Read => {
+                let offset = usize::from(address) & (BIOS_LEN - 1);
+                (BIOS_BACKING, u32::try_from(offset).ok()?, 0)
+            }
+            _ => return None,
+        };
+        Some(CycleBacking {
+            space,
+            offset,
+            bank,
+        })
     }
 
     pub(super) fn observe_bank<X: Exec>(
@@ -196,7 +280,7 @@ impl Machine {
         event: ProbeEvent,
         beam: Beam,
         interrupt: Option<Interrupt>,
-        returning: bool,
+        phase: ProbePhase,
     ) {
         let r = self.cpu.registers();
         let window = match event {
@@ -227,7 +311,15 @@ impl Machine {
                     }
                 },
                 interrupt,
-                returning,
+                returning: matches!(phase, ProbePhase::End { returning: true }),
+                access_role: match phase {
+                    ProbePhase::Transfer(kind, _) => Some(access_role(kind)),
+                    _ => None,
+                },
+                backing: match phase {
+                    ProbePhase::Transfer(_, backing) => backing,
+                    _ => None,
+                },
                 window,
             },
         );

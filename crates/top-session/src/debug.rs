@@ -7,7 +7,7 @@ mod a2600_condition;
 pub(crate) mod a2600_edit;
 pub(crate) mod a2600_events;
 pub(crate) mod a2600_faults;
-mod a2600_profiler;
+pub(crate) mod a2600_profiler;
 mod access_observer;
 mod audio;
 mod bus_irq;
@@ -25,6 +25,7 @@ pub(crate) mod gb_ppu;
 pub(crate) mod gb_profiler;
 pub(crate) mod gb_symbols;
 pub(crate) mod gb_tools;
+pub(crate) mod huc6270;
 mod kdebug;
 pub(crate) mod lspc;
 pub(crate) mod lynx;
@@ -59,7 +60,10 @@ mod ngp_condition;
 mod ngp_profiler;
 mod ngp_views;
 pub(crate) mod pce_audio_cd;
+pub(crate) mod pce_code;
 pub(crate) mod pcfx;
+pub(crate) mod pcfx_audio_cd;
+pub(crate) mod pcfx_events;
 mod profiler;
 pub(crate) mod snes;
 mod snes_capture;
@@ -2076,7 +2080,9 @@ impl DebugSession {
                 id
             }
             RuleSelector::Field { .. } if rule.source == VDP => state.allocate()?,
-            RuleSelector::Field { .. } | RuleSelector::ConditionalAccess { .. } => {
+            RuleSelector::Field { .. }
+            | RuleSelector::ConditionalAccess { .. }
+            | RuleSelector::GbaWatch(_) => {
                 return Err(DebugError::Unsupported);
             }
         };

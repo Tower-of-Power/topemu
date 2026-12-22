@@ -8,8 +8,9 @@
 use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
-    Inspect, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead},
+    Inspect, Observer, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
+    pce::{Pce, PceRead, PceSpace},
+    profile::{Callbacks, Hooks, Stage},
 };
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
@@ -19,11 +20,14 @@ use top_host_api::{
 };
 use top_probe::{huc6280, listing::pce::physical_text};
 
-use super::PceSession;
+use super::{PceSession, inspection_pair};
 use crate::system::stopped;
 
+mod console;
 mod memory;
 mod rules;
+mod symbols;
+mod timing;
 
 use self::{
     memory::{MemoryTools, memory_space, register_rows},
@@ -45,6 +49,7 @@ pub(super) struct Debugger {
     next_id: RuleId,
     spaces: Vec<(AddressSpace, &'static str)>,
     memory: MemoryTools,
+    source_fields: u8,
 }
 
 impl Debugger {
@@ -62,10 +67,14 @@ impl Debugger {
             }
         }
         Box::new(Self {
-            exec: Inspect::trace(Watch::default(), TableKind::Fast),
+            exec: Inspect::trace(
+                Watch::new(system.pce_debug_storage_id(PceSpace::Card)),
+                TableKind::Fast,
+            ),
             next_id: 1,
             spaces,
             memory: MemoryTools::default(),
+            source_fields: 0,
         })
     }
 
@@ -77,6 +86,15 @@ impl Debugger {
             .any(|rule| !rule.status.disabled)
             || self.exec.obs.step.is_some()
             || self.exec.obs.writers.is_some()
+            || self.exec.obs.console.is_some()
+    }
+
+    pub(super) fn capturing(&self) -> bool {
+        self.exec.obs.wants_pce_capture()
+    }
+
+    pub(super) fn capture_gap(&mut self) {
+        self.exec.obs.capture_gap();
     }
 
     pub(super) fn has_freezes(&self) -> bool {
@@ -130,7 +148,7 @@ impl Debugger {
                 rule_id: hit.rule_id,
                 pending: hit.pending,
                 detail: hit.reason,
-                location: Some(location(system, pc)),
+                location: Some(location(system, &self.exec.obs.symbols, pc)),
                 activity: None,
             });
         }
@@ -138,11 +156,21 @@ impl Debugger {
     }
 
     fn field_step(&mut self, cut: Time) -> Option<DebugStop> {
-        let step = self
-            .exec
-            .obs
-            .step
-            .filter(|step| matches!(step.target, StepTarget::Field))?;
+        let step = self.exec.obs.step?;
+        let detail = match step.target {
+            StepTarget::Field => StopDetail::Step(step.unit),
+            StepTarget::Source(_) => {
+                self.source_fields = self.source_fields.saturating_sub(1);
+                if self.source_fields != 0 {
+                    return None;
+                }
+                StopDetail::StepLimit {
+                    unit: step.unit,
+                    fields: crate::debug::STEP_FIELDS,
+                }
+            }
+            _ => return None,
+        };
         self.exec.obs.step = None;
         Some(DebugStop {
             source: PCE_CPU_SOURCE,
@@ -150,7 +178,7 @@ impl Debugger {
             occurrence: 0,
             rule_id: step.id,
             pending: false,
-            detail: StopDetail::Step(step.unit),
+            detail,
             location: None,
             activity: None,
         })
@@ -167,62 +195,124 @@ fn byte(system: &System<Pce>, address: u16) -> u8 {
     read(system.pce_peek_logical(address).value)
 }
 
-fn row(system: &System<Pce>, address: PceCodeAddress) -> (ListingLine, u32) {
+fn row(
+    system: &System<Pce>,
+    symbols: &top_probe::symbols::pce::PceSymbols,
+    address: PceCodeAddress,
+) -> (ListingLine, u32) {
     let mut bytes = [0; LONGEST];
     let mpr = system.pce_cpu().registers.mpr;
-    let (pc, physical, max) = match address {
+    let (pc, max) = match address {
         PceCodeAddress::Logical(pc) => {
             for (offset, slot) in (0u16..).zip(&mut bytes) {
                 *slot = byte(system, pc.wrapping_add(offset));
             }
-            (pc, system.pce_resolve_address(pc).physical, LONGEST)
+            (pc, LONGEST)
         }
         PceCodeAddress::Physical(physical) => {
             let max = usize::from(0x2000 - physical.offset()).min(LONGEST);
             for (offset, slot) in (0u32..).zip(&mut bytes[..max]) {
                 *slot = read(system.pce_peek_physical(physical.physical() + offset).value);
             }
-            (physical.offset(), physical, max)
+            (physical.offset(), max)
+        }
+        PceCodeAddress::Rom(offset) => {
+            let pc = u16::try_from(offset & 0x1fff).unwrap_or_default();
+            let source = system
+                .pce_debug_bytes(PceSpace::Card)
+                .and_then(|bytes| bytes.get(offset as usize..))
+                .unwrap_or_default();
+            let max = source.len().min(LONGEST);
+            bytes[..max].copy_from_slice(&source[..max]);
+            (pc, max)
         }
     };
-    let (length, text) = huc6280::decode(pc, &bytes[..max], &mpr).map_or_else(
-        || (1, format!(".db ${:02X}", bytes[0])),
-        |row| {
-            let text = if matches!(address, PceCodeAddress::Physical(_)) {
-                physical_text(&row, physical)
-            } else {
-                row.text
+    let decoded = huc6280::decode(pc, &bytes[..max], &mpr);
+    let (length, text, target) = match decoded {
+        Some(row) => {
+            let target = match address {
+                PceCodeAddress::Logical(_) => row.target.map(PceCodeAddress::Logical),
+                _ => None,
             };
-            (row.bytes.len(), text)
-        },
-    );
-    let text = match address {
-        PceCodeAddress::Logical(_) => format!("{physical}  {text}"),
-        PceCodeAddress::Physical(_) => text,
+            let text = match address {
+                PceCodeAddress::Logical(pc) => {
+                    let physical = system.pce_resolve_address(pc).physical;
+                    format!("{physical}  {}", row.text)
+                }
+                PceCodeAddress::Physical(physical) => physical_text(&row, physical),
+                PceCodeAddress::Rom(offset) => top_probe::listing::pce::rom_text(&row, offset),
+            };
+            (row.bytes.len(), text, target)
+        }
+        None => (1, format!(".db ${:02X}", bytes[0]), None),
     };
     (
         ListingLine {
             pc: address.pc(),
             bytes: bytes[..length].to_vec(),
-            label: None,
+            label: symbols::label(system, symbols, address),
             text,
-            target: None,
+            target: target.and_then(|address| symbols::label(system, symbols, address)),
         },
         u32::try_from(length).expect("at most seven bytes"),
     )
 }
 
-fn location(system: &System<Pce>, pc: u16) -> Location {
-    let (line, _) = row(system, PceCodeAddress::Logical(pc));
+fn location(
+    system: &System<Pce>,
+    symbols: &top_probe::symbols::pce::PceSymbols,
+    pc: u16,
+) -> Location {
+    let (line, _) = row(system, symbols, PceCodeAddress::Logical(pc));
     Location {
         pc: line.pc,
         bytes: line.bytes,
         complete: true,
-        label: None,
+        label: line.label,
     }
 }
 
 impl PceSession {
+    /// Whether the runtime has locked debugger access.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity
+    }
+
+    /// Lock or unlock debugger access. A lock retires all previously armed
+    /// debugger rules, steps and freezes.
+    pub fn set_pce_integrity_mode(&mut self, enabled: bool) {
+        if enabled && !self.integrity {
+            for (id, _) in self.rules() {
+                let _ = self.clear_rule(id);
+            }
+            if let Some(step) = self.debugger.exec.obs.step {
+                let _ = self.clear_rule(step.id);
+            }
+            self.debugger.memory.freezes.clear();
+        }
+        self.integrity = enabled;
+    }
+
+    /// Install a dedicated rule so remote detach cannot remove a matching
+    /// desktop rule or a second remote request's rule.
+    ///
+    /// # Errors
+    /// Refuses a rule during integrity mode, or an invalid rule.
+    pub fn install_pce_debug_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        let entry = RuleEntry::compile(rule, &self.debugger.exec.obs.symbols)?;
+        self.install_pce_rule_entry(entry)
+    }
+
+    fn install_pce_rule_entry(&mut self, entry: RuleEntry) -> Result<RuleId, DebugError> {
+        if self.integrity {
+            return Err(DebugError::Refused);
+        }
+        let id = self.debugger.allocate()?;
+        self.debugger.exec.obs.rules.insert(id, entry);
+        Ok(id)
+    }
+
     /// The observed instruction that last wrote a byte, including its
     /// resolved store and MPR image at instruction start.
     #[must_use]
@@ -241,14 +331,46 @@ impl PceSession {
             .instruction(storage)
     }
 
+    fn pce_code(&mut self, enable: bool) -> Option<&mut crate::debug::pce_code::PceCode> {
+        let slot = &mut self.debugger.exec.obs.code;
+        if slot.is_none() && enable {
+            *slot = Some(Box::new(crate::debug::pce_code::PceCode::new(&self.system)));
+        }
+        slot.as_deref_mut()
+    }
+
+    /// Reuse the armed observer's scheduler instantiation for capture-only runs.
+    pub(super) fn run_observed(
+        &mut self,
+        target: Option<Time>,
+        profiling: Option<Callbacks>,
+    ) -> Option<Time> {
+        let mut capture = self.take_capture()?;
+        let exec = &mut self.debugger.exec;
+        exec.stopping = false;
+        exec.obs.capture_only = true;
+        let _scope = profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        let outcome = exec.with_pce_profiling(profiling, |exec| match target {
+            Some(target) => self.system.run_pce(exec, target, &mut capture),
+            None => self.system.run_pce_field(exec, &mut capture),
+        });
+        exec.obs.capture_only = false;
+        self.capture = Some(capture);
+        if let Core::Reached(cut) = outcome {
+            exec.obs.capture_retained(cut);
+            Some(cut)
+        } else {
+            self.debugger.capture_gap();
+            None
+        }
+    }
+
     /// Run the current field to its rollover with the debugger armed.
     /// `predicted` is the rollover expected at the start, for a stop reason.
     /// `Ok` holds the stop that lands on the rollover, if one does.
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
-    // The same boxed pair of slots as `inspect_to`.
-    #[allow(clippy::large_stack_arrays)]
     pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
             let from = self.cut();
@@ -257,7 +379,7 @@ impl PceSession {
             };
             let [recovery, endpoint] = self
                 .inspection_slots
-                .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+                .get_or_insert_with(|| inspection_pair(&self.system))
                 .as_mut();
             self.debugger.exec.stopping = true;
             let outcome = self.system.run_pce_field_stoppable(
@@ -270,7 +392,10 @@ impl PceSession {
             let (reached, hits) = match outcome {
                 Core::Reached(_) => (true, Vec::new()),
                 Core::Stopped { stops, .. } => (false, stops),
-                _ => return Err(stopped(self.cut(), predicted)),
+                _ => {
+                    self.debugger.capture_gap();
+                    return Err(stopped(self.cut(), predicted));
+                }
             };
             let cut = self.cut();
             let rolled = reached
@@ -307,6 +432,229 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn trace_cpus(&self) -> top_host_api::TraceCpuMask {
+        top_host_api::PCE_TRACE_CPU
+    }
+
+    fn trace_config(&self) -> Option<top_host_api::TraceConfig> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .and_then(|code| code.trace_config())
+    }
+
+    fn set_trace_logging(
+        &mut self,
+        config: Option<top_host_api::TraceConfig>,
+    ) -> Result<(), DebugError> {
+        if config.is_some_and(|cfg| !cfg.is_valid_for(top_host_api::PCE_TRACE_CPU)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if let Some(code) = self.pce_code(config.is_some()) {
+            code.set_trace(config);
+        }
+        Ok(())
+    }
+
+    fn trace_log(&self) -> Result<top_host_api::TraceLogView, DebugError> {
+        Ok(self
+            .debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .map_or_else(top_host_api::TraceLogView::default, |code| code.trace()))
+    }
+
+    fn clear_trace_log(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_trace()
+    }
+
+    fn disassemble_trace(&self, entry: &top_host_api::TraceEntry) -> Option<alloc::string::String> {
+        check_source(entry.source).ok()?;
+        let pc = u16::try_from(entry.pc).ok()?;
+        let mut mpr = match entry.registers {
+            Some(top_host_api::TraceRegisters::Huc6280 { mpr, .. }) => mpr,
+            _ => [0; 8],
+        };
+        mpr[usize::from(pc >> 13)] = entry.bank.unwrap_or_default().to_le_bytes()[0];
+        Some(huc6280::decode(pc, entry.instruction_bytes(), &mpr)?.text)
+    }
+
+    fn cdl_config(&self) -> Option<top_host_api::CdlConfig> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .and_then(|code| code.cdl_config())
+    }
+
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<top_host_api::CdlConfig>,
+    ) -> Result<(), DebugError> {
+        if config.is_some_and(|cfg| !cfg.cpus.is_valid_for(top_host_api::PCE_TRACE_CPU)) {
+            return Err(DebugError::InvalidTarget);
+        }
+        let slot = &mut self.debugger.exec.obs.code;
+        if config.is_some() && slot.is_none() {
+            *slot = Some(Box::new(crate::debug::pce_code::PceCode::new(&self.system)));
+        }
+        if let Some(code) = slot {
+            code.set_cdl(&self.system, config);
+        }
+        Ok(())
+    }
+
+    fn cdl_summary(&self) -> Result<top_host_api::CdlSummary, DebugError> {
+        Ok(self
+            .debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .map_or_else(top_host_api::CdlSummary::default, |code| code.cdl_summary()))
+    }
+
+    fn cdl_read(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> Result<Vec<top_host_api::CdlFlags>, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .cdl_read(space, offset, len)
+    }
+
+    fn clear_cdl(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_cdl()
+    }
+
+    fn cdl_export_source(&self) -> Result<alloc::string::String, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .export(&self.system)
+    }
+
+    fn profiler_enabled(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .code
+                .as_ref()
+                .is_some_and(|code| code.profiling()),
+        )
+    }
+
+    fn set_profiler(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if let Some(code) = self.pce_code(enabled) {
+            code.set_profiler(enabled);
+        }
+        Ok(())
+    }
+
+    fn profiler_view(&self) -> Result<top_host_api::ProfilerView, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .profile()
+    }
+
+    fn clear_profiler(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_profile()
+    }
+
+    fn pce_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .code
+                .as_ref()
+                .is_some_and(|code| code.finding_faults()),
+        )
+    }
+
+    fn set_pce_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if let Some(code) = self.pce_code(enabled) {
+            code.set_faults(enabled);
+        }
+        Ok(())
+    }
+
+    fn pce_faults_view(&self) -> Result<top_host_api::PceFaultsView, DebugError> {
+        self.debugger
+            .exec
+            .obs
+            .code
+            .as_ref()
+            .ok_or(DebugError::Unavailable)?
+            .faults()
+    }
+
+    fn clear_pce_faults(&mut self) -> Result<(), DebugError> {
+        self.pce_code(false)
+            .ok_or(DebugError::Unavailable)?
+            .clear_faults()
+    }
+
+    fn pce_timing_supported(&self) -> bool {
+        true
+    }
+
+    fn pce_timing(&self) -> Option<top_host_api::PceTimingView> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .timing
+                .as_ref()
+                .map_or_else(top_host_api::PceTimingView::default, |timing| timing.view()),
+        )
+    }
+
+    fn set_pce_timing(&mut self, enabled: bool) -> Result<(), DebugError> {
+        let slot = &mut self.debugger.exec.obs.timing;
+        if enabled {
+            slot.get_or_insert_with(Box::default).recording = true;
+        } else if let Some(timing) = slot
+            && timing.recording
+        {
+            timing.gap();
+            timing.recording = false;
+        }
+        Ok(())
+    }
+
+    fn clear_pce_timing(&mut self) -> Result<(), DebugError> {
+        if let Some(timing) = &mut self.debugger.exec.obs.timing {
+            timing.clear();
+        }
+        Ok(())
+    }
+
     fn pce_audio_supported(&self) -> bool {
         true
     }
@@ -365,7 +713,11 @@ impl Probe for PceSession {
 
     fn location(&self, master: SourceId) -> Result<Location, DebugError> {
         check_source(master)?;
-        Ok(location(&self.system, self.system.pce_cpu().registers.pc))
+        Ok(location(
+            &self.system,
+            &self.debugger.exec.obs.symbols,
+            self.system.pce_cpu().registers.pc,
+        ))
     }
 
     fn listing(
@@ -378,7 +730,13 @@ impl Probe for PceSession {
         let mut address = PceCodeAddress::from_pc(pc).ok_or(DebugError::InvalidTarget)?;
         let mut out = Vec::new();
         for _ in 0..rows {
-            let (line, length) = row(&self.system, address);
+            if symbols::check_rom(&self.system, address).is_err() {
+                if out.is_empty() {
+                    return Err(DebugError::InvalidTarget);
+                }
+                break;
+            }
+            let (line, length) = row(&self.system, &self.debugger.exec.obs.symbols, address);
             out.push(line);
             let next = match address {
                 PceCodeAddress::Logical(pc) => u16::try_from(u32::from(pc) + length)
@@ -388,6 +746,7 @@ impl Probe for PceSession {
                     PceBankAddress::from_physical(physical.physical() + length)
                         .map(PceCodeAddress::Physical)
                 }
+                PceCodeAddress::Rom(offset) => Some(PceCodeAddress::Rom(offset + length)),
             };
             let Some(next) = next else { break };
             address = next;
@@ -407,7 +766,107 @@ impl Probe for PceSession {
             PceCodeAddress::Logical(pc) => huc6280::decode(pc, bytes, &mpr).map(|row| row.text),
             PceCodeAddress::Physical(physical) => huc6280::decode(physical.offset(), bytes, &mpr)
                 .map(|row| physical_text(&row, physical)),
+            PceCodeAddress::Rom(offset) => huc6280::decode(
+                u16::try_from(offset & 0x1fff).unwrap_or_default(),
+                bytes,
+                &mpr,
+            )
+            .map(|row| top_probe::listing::pce::rom_text(&row, offset)),
         }
+    }
+
+    fn symbol_at(
+        &self,
+        master: SourceId,
+        pc: u32,
+        bank: Option<u16>,
+    ) -> Option<(alloc::string::String, u32)> {
+        check_source(master).ok()?;
+        let address = PceCodeAddress::from_pc(pc)?;
+        let symbols = &self.debugger.exec.obs.symbols;
+        if let (PceCodeAddress::Logical(pc), Some(bank)) = (address, bank) {
+            return symbols::recorded_label(&self.system, symbols, pc, bank);
+        }
+        symbols::label(&self.system, symbols, address)
+    }
+
+    fn space_symbol(
+        &self,
+        space: AddressSpace,
+        offset: u64,
+    ) -> Option<(alloc::string::String, u32)> {
+        if space.0 != PceSpace::Card as u32 {
+            return None;
+        }
+        let offset = u32::try_from(offset).ok()?;
+        self.debugger
+            .exec
+            .obs
+            .symbols
+            .resolve(PceCodeAddress::Rom(offset))
+            .map(|(name, distance)| (name.into(), distance))
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<top_host_api::SourceView> {
+        check_source(master).ok()?;
+        symbols::view(self, pc, interleaved)
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        let address = self
+            .debugger
+            .exec
+            .obs
+            .symbols
+            .named(name)
+            .ok_or(DebugError::InvalidTarget)?;
+        symbols::check_rom(&self.system, address)?;
+        self.set_rule(Rule {
+            source: PCE_CPU_SOURCE,
+            selector: top_host_api::RuleSelector::Instruction { pc: address.pc() },
+        })
+    }
+
+    fn pce_print_address(&self) -> Option<PceCodeAddress> {
+        self.debugger
+            .exec
+            .obs
+            .console
+            .as_ref()
+            .map(|console| console.address)
+    }
+
+    fn set_pce_print_address(&mut self, address: Option<PceCodeAddress>) -> Result<(), DebugError> {
+        if matches!(address, Some(PceCodeAddress::Rom(_))) {
+            return Err(DebugError::InvalidTarget);
+        }
+        if address != self.pce_print_address() {
+            self.debugger.exec.obs.console = address.map(console::Console::new);
+        }
+        Ok(())
+    }
+
+    fn kdebug_console(&self) -> Option<top_host_api::ConsoleView> {
+        Some(
+            self.debugger
+                .exec
+                .obs
+                .console
+                .as_ref()
+                .map_or_else(top_host_api::ConsoleView::default, console::Console::view),
+        )
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        if let Some(console) = &mut self.debugger.exec.obs.console {
+            console.clear();
+        }
+        Ok(())
     }
 
     fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
@@ -476,24 +935,22 @@ impl Probe for PceSession {
     }
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        let entry = RuleEntry::compile(rule, &self.debugger.exec.obs.symbols)?;
         if let Some((&id, _)) = self
             .debugger
             .exec
             .obs
             .rules
             .iter()
-            .find(|(_, entry)| entry.rule == rule && !entry.status.disabled)
+            .find(|(_, installed)| installed.rule == entry.rule && !installed.status.disabled)
         {
             return Ok(id);
         }
-        let entry = RuleEntry::compile(rule)?;
-        let id = self.debugger.allocate()?;
-        self.debugger.exec.obs.rules.insert(id, entry);
-        Ok(id)
+        self.install_pce_rule_entry(entry)
     }
 
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
-        let entry = RuleEntry::compile(rule)?;
+        let entry = RuleEntry::compile(rule, &self.debugger.exec.obs.symbols)?;
         if !self.debugger.exec.obs.rules.contains_key(&id) {
             return Err(DebugError::UnknownRule);
         }
@@ -545,7 +1002,16 @@ impl Probe for PceSession {
             }
             StepUnit::RunTo { master, pc } => {
                 check_source(master)?;
-                StepTarget::Address(PceCodeAddress::from_pc(pc).ok_or(DebugError::InvalidTarget)?)
+                let address = PceCodeAddress::from_pc(pc).ok_or(DebugError::InvalidTarget)?;
+                symbols::check_rom(&self.system, address)?;
+                StepTarget::Address(address)
+            }
+            StepUnit::Source { master } => {
+                check_source(master)?;
+                let table = &self.debugger.exec.obs.symbols;
+                let origin = self.system.pce_resolve_address(registers.pc);
+                symbols::logical_source(&self.system, table, origin)
+                    .map_or(StepTarget::Next, StepTarget::Source)
             }
             StepUnit::Line => StepTarget::Line,
             StepUnit::Field => StepTarget::Field,
@@ -553,6 +1019,7 @@ impl Probe for PceSession {
         };
         let id = self.debugger.allocate()?;
         let start = self.cut().edge;
+        self.debugger.source_fields = crate::debug::STEP_FIELDS;
         self.debugger.exec.obs.step = Some(Step {
             id,
             unit,

@@ -187,12 +187,16 @@ impl CdDrive {
         Ok(())
     }
 
-    pub(super) fn clock_read<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<(), D::Fault> {
+    pub(super) fn clock_read<D: CdDisc>(
+        &mut self,
+        disc: Option<&D>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
+    ) -> Result<(), D::Fault> {
         if self.phase() == ScsiPhase::MessageOut {
             return Ok(());
         }
         if self.state.header_pending {
-            return self.read_header(disc);
+            return self.read_header(disc, observe);
         }
         if self.state.read_left == 0 {
             return Ok(());
@@ -212,6 +216,9 @@ impl CdDrive {
         let mut raw = [0; RAW];
         let mut pw = [0; PW];
         let data = disc.read(lba, &mut raw, &mut pw)?;
+        if let Some(emit) = observe.as_mut() {
+            emit(super::SectorRead::Data(lba));
+        }
         self.cache_q(&pw);
         let mode = raw[15];
         if !data || !valid_sector(&raw, self.state.mode.block_len()) {
@@ -239,7 +246,11 @@ impl CdDrive {
         }
     }
 
-    fn read_header<D: CdDisc>(&mut self, disc: Option<&D>) -> Result<(), D::Fault> {
+    fn read_header<D: CdDisc>(
+        &mut self,
+        disc: Option<&D>,
+        observe: &mut Option<&mut impl FnMut(super::SectorRead)>,
+    ) -> Result<(), D::Fault> {
         let lba = self.state.read_lba;
         let Some(disc) = disc else {
             self.state.header_pending = false;
@@ -249,6 +260,9 @@ impl CdDrive {
         let mut raw = [0; RAW];
         let mut pw = [0; PW];
         let data = disc.read(lba, &mut raw, &mut pw)?;
+        if let Some(emit) = observe.as_mut() {
+            emit(super::SectorRead::Header(lba));
+        }
         self.state.header_pending = false;
         let header_lba = super::toc::bcd_frames([raw[12], raw[13], raw[14]])
             .and_then(|frame| frame.checked_sub(150));

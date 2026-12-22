@@ -351,6 +351,8 @@ pub enum Slot {
     A7800NtscBios,
     A7800PalBios,
     A7800HscRom,
+    A5200Stock,
+    A5200Open,
 }
 
 impl Slot {
@@ -363,7 +365,8 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 16] = [
+    /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
+    pub const ALL: [Self; 17] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -380,6 +383,7 @@ impl Slot {
         Self::A7800NtscBios,
         Self::A7800PalBios,
         Self::A7800HscRom,
+        Self::A5200Stock,
     ];
 
     #[must_use]
@@ -401,6 +405,8 @@ impl Slot {
             Self::A7800NtscBios => "a7800-ntsc-bios",
             Self::A7800PalBios => "a7800-pal-bios",
             Self::A7800HscRom => "a7800-hsc-rom",
+            Self::A5200Stock => "a5200-stock-bios",
+            Self::A5200Open => "a5200-open-bios",
         }
     }
 
@@ -413,7 +419,7 @@ impl Slot {
             Self::Mars68k => 256,
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
-            Self::Tmss | Self::MarsMaster | Self::Svp => 2048,
+            Self::Tmss | Self::MarsMaster | Self::Svp | Self::A5200Stock | Self::A5200Open => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
@@ -516,6 +522,24 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    Known {
+        slot: Slot::A5200Stock,
+        sha1: "6ad7a1e8c9fad486fbec9498cb48bf5bc3adc530",
+        revision: "C019156",
+        cd: None,
+    },
+    Known {
+        slot: Slot::A5200Stock,
+        sha1: "1d2a3f00109d75d2d79fecb565775eb95b7d04d5",
+        revision: "C019156A",
+        cd: None,
+    },
+    Known {
+        slot: Slot::A5200Open,
+        sha1: top_core::a5200::OPEN_BIOS_SHA1,
+        revision: "TopEmu Atari 5200 monitor",
+        cd: None,
+    },
     Known {
         slot: Slot::A7800NtscBios,
         sha1: A7800Firmware::NtscBios.sha1(),
@@ -887,7 +911,11 @@ impl Dump {
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if matches!(
             slot,
-            Slot::A7800NtscBios | Slot::A7800PalBios | Slot::A7800HscRom
+            Slot::A7800NtscBios
+                | Slot::A7800PalBios
+                | Slot::A7800HscRom
+                | Slot::A5200Stock
+                | Slot::A5200Open
         ) && self.known.is_none()
         {
             return Err(io::Error::new(
@@ -1022,6 +1050,8 @@ impl Folder {
                             | Slot::A7800NtscBios
                             | Slot::A7800PalBios
                             | Slot::A7800HscRom
+                            | Slot::A5200Stock
+                            | Slot::A5200Open
                     ),
                     |known| {
                         known.slot == slot

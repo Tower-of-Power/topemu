@@ -39,8 +39,10 @@ pub use ports::{
     TimerId,
 };
 pub use sound::{DirectFifo, PcmSample, Sound, SoundState, SoundStems};
+pub use top_arm::disasm::{Arm7Instruction, Thumb};
 pub use top_arm::gba::GbaSnapshot;
 pub use top_bus::Size;
+pub use top_bus::arm::{ArmDebugContext, ArmDebugEvent};
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 
 /// Canonical native LCD and PCM source tags.
@@ -65,8 +67,8 @@ pub use debug::{
     GbaStop, GbaWait, GbaWriter, MutationError, PeekError,
 };
 pub use state::{
-    GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_file_layouts,
-    gba_video_pak_layout, layout_identity,
+    GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
+    gba_file_layouts, gba_video_pak_layout, layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
@@ -204,6 +206,27 @@ fn queue_seat_input(
     if matches!(input.input, GbaInput::Cartridge(_)) && board.devices.cart.0.is_none() {
         return Err(InputError::UnsupportedInput);
     }
+    if let GbaInput::Cartridge(CartInput::CardScan(card)) = input.input {
+        let cart = board
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .ok_or(InputError::UnsupportedInput)?;
+        let reader = cart.reader.as_ref().ok_or(InputError::UnsupportedInput)?;
+        if cart.card(card).is_none() {
+            return Err(InputError::UnsupportedInput);
+        }
+        let scheduled = b
+            .inputs
+            .iter()
+            .flatten()
+            .filter(|input| input.record[0] == 3)
+            .count();
+        if scheduled + reader.queued() >= cart::ereader::QUEUE {
+            return Err(InputError::QueueFull);
+        }
+    }
     let event = board::Input {
         edge,
         seq: input.seq,
@@ -294,6 +317,46 @@ impl System<Gba> {
             reasons: Vec::new(),
             resume: None,
         }
+    }
+
+    #[must_use]
+    pub fn gba_has_ereader(&self) -> bool {
+        self.machine
+            .sys
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .is_some_and(|cart| cart.reader.is_some())
+    }
+
+    #[must_use]
+    pub fn gba_has_card(&self, id: CardId) -> bool {
+        self.machine
+            .sys
+            .devices
+            .cart
+            .0
+            .as_ref()
+            .is_some_and(|cart| cart.card(id).is_some())
+    }
+
+    /// Install verified immutable optical data for future input or restore.
+    ///
+    /// # Errors
+    /// Requires a mounted e-Reader.
+    pub fn attach_gba_card(&mut self, swipe: cart::ereader::Swipe) -> Result<(), InputError> {
+        let cart = self
+            .machine
+            .sys
+            .devices
+            .cart
+            .0
+            .as_mut()
+            .filter(|cart| cart.reader.is_some())
+            .ok_or(InputError::UnsupportedInput)?;
+        cart.attach_card(swipe);
+        Ok(())
     }
 
     /// # Errors

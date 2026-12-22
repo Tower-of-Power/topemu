@@ -10,7 +10,7 @@ use top_bus::{CycleKind, CycleStatus, Received};
 use top_jerry::{ChipSelect, chip_select};
 use top_jrisc::{Cpu, Variant};
 use top_state::{MemBlock, MemClass, MemId, Pod};
-use top_time::{JagStandard, JagTimebase, Ratio};
+use top_time::{JagStandard, JagTimebase};
 
 use super::{
     blitter::Blitter,
@@ -21,11 +21,19 @@ use super::{
     firmware::{Firmware, Image},
     gpu,
     jerry::Jerry,
-    machine::{CPU, GPU},
+    machine::{CPU, DSP, GPU},
     op::ObjectProcessor,
     ports::Ports,
     tom::Tom,
 };
+
+pub(super) fn risc_local(variant: Variant, addr: u32) -> bool {
+    let control = variant.control_base();
+    let control_len = if variant == Variant::Dsp { 0x24 } else { 0x20 };
+    let ram = variant.sram_base();
+    (control..control + control_len).contains(&addr)
+        || (ram..ram + variant.sram_size()).contains(&addr)
+}
 
 pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
 pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
@@ -34,8 +42,6 @@ pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
 pub(super) struct BoardState {
     #[id(1)]
     pub overlay_done: bool,
-    #[id(2)]
-    pub unlocked: bool,
     #[id(3)]
     pub next_system: u64,
     #[id(4)]
@@ -68,9 +74,13 @@ pub(super) struct Board {
 }
 
 impl Board {
-    pub fn new(firmware: Firmware, cart: Option<Cartridge>, discs: Arc<[CdMedia]>) -> Self {
-        let grid =
-            JagTimebase::new(firmware.profile.region, Ratio::IDENTITY).expect("stock Jaguar grid");
+    pub fn new(
+        firmware: Firmware,
+        cart: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        grid: JagTimebase,
+        cd_speed: super::CdSpeed,
+    ) -> Self {
         Self {
             state: BoardState::default(),
             dram: MemBlock::new(
@@ -91,8 +101,17 @@ impl Board {
             ),
             console: firmware.console,
             wave: firmware.wave,
-            cart: Cart::new(cart, grid),
-            cd: firmware.expansion.map(|rom| CdUnit::new(rom, discs, grid)),
+            cart: Cart::new(cart, grid, firmware.memory_track.is_some()),
+            cd: firmware.expansion.map(|rom| {
+                CdUnit::new(
+                    rom,
+                    discs,
+                    grid,
+                    cd_speed,
+                    firmware.memory_track,
+                    firmware.cd_eeprom_seed.as_ref(),
+                )
+            }),
             gpu: Cpu::new(Variant::Gpu),
             tom: Tom::new(firmware.profile.region, grid),
             op: ObjectProcessor::default(),
@@ -155,9 +174,6 @@ impl Board {
                 Target::Fault
             };
         }
-        if owner == GPU && !self.state.unlocked && (0xff_0000..=0xff_ffff).contains(&addr) {
-            return Target::Console;
-        }
         let offset = addr.wrapping_sub(self.rom0_base(addr, memcon1));
         if offset < 0x20_0000 {
             return match offset {
@@ -196,15 +212,29 @@ impl Board {
         }
     }
 
-    pub fn debug_byte(&self, addr: u32, gpu: bool, memcon1: u16) -> Option<u8> {
+    /// Recognize the prefetched BRA.S -2 in the fitted immutable console
+    /// socket. Check the entire two-word program window on the current map.
+    pub fn console_self_branch(&self, pc: u32, memcon1: u16) -> bool {
+        let offset = (pc & 0x1f_ffff) as usize;
+        self.console.bytes.get(offset..offset + 2) == Some(&[0x60, 0xfe])
+            && [pc, pc + 2]
+                .iter()
+                .all(|&addr| self.decode(addr, CPU, CycleKind::Read, 6, memcon1) == Target::Console)
+    }
+
+    pub fn debug_byte(&self, addr: u32, owner: u8, memcon1: u16) -> Option<u8> {
         if addr > 0xff_ffff {
             return None;
         }
-        if gpu && matches!(addr, 0xf0_2100..=0xf0_211f | 0xf0_3000..=0xf0_3fff) {
-            let word = self.gpu.read_local(addr & !3)?;
+        let local = match owner {
+            GPU => Some(&self.gpu),
+            DSP => Some(&self.jerry.dsp),
+            _ => None,
+        };
+        if let Some(cpu) = local.filter(|cpu| risc_local(cpu.variant(), addr)) {
+            let word = cpu.read_local(addr & !3)?;
             return Some(word.to_be_bytes()[(addr & 3) as usize]);
         }
-        let owner = if gpu { GPU } else { CPU };
         let target = self.decode(addr, owner, CycleKind::Read, 0, memcon1);
         let beat = Beat {
             target,
@@ -218,14 +248,7 @@ impl Board {
                 .bytes()
                 .get(addr as usize & (DRAM_LEN - 1))
                 .copied(),
-            Target::Console => {
-                let base = if addr & 0x1f_ffff >= 0x1f_0000 {
-                    addr & 0xe0_0000 | 0x1e_0000
-                } else {
-                    addr & 0xe0_0000
-                };
-                self.console.bytes.get((addr - base) as usize).copied()
-            }
+            Target::Console => self.console.bytes.get((addr & 0x1f_ffff) as usize).copied(),
             Target::Cart => Some(self.cart.read(beat, Self::rom1_base(memcon1)).to_le_bytes()[0]),
             Target::Expansion => self
                 .cd
@@ -233,11 +256,20 @@ impl Board {
                 .map(|cd| cd.read_rom(beat, Self::rom1_base(memcon1)).to_le_bytes()[0]),
             Target::Asic => {
                 let canonical = 0xe0_0000 | addr & 0x1f_ffff;
-                if !(0xf0_3000..=0xf0_3fff).contains(&canonical) || (!gpu && !self.state.unlocked) {
-                    return None;
+                if (0xf1_d000..=0xf1_dfff).contains(&canonical) {
+                    return self
+                        .wave
+                        .bytes
+                        .get((canonical - 0xf1_d000) as usize)
+                        .copied();
                 }
-                let row = self.gpu.read_local(canonical & !3)?;
-                let big_io = self.gpu.read_local(0xf0_210c)? & 1 != 0;
+                let cpu = match canonical {
+                    0xf0_3000..=0xf0_3fff => &self.gpu,
+                    0xf1_b000..=0xf1_cfff => &self.jerry.dsp,
+                    _ => return None,
+                };
+                let row = cpu.read_local(canonical & !3)?;
+                let big_io = cpu.read_local(cpu.variant().control_base() + 0xc)? & 1 != 0;
                 let ordered = if big_io { row } else { row.rotate_left(16) };
                 Some(ordered.to_be_bytes()[(canonical & 3) as usize])
             }
@@ -292,16 +324,23 @@ impl Board {
                 }
             }
             Target::Console if !write => {
-                let offset = beat.addr & 0x1f_ffff;
-                // Provisional console padding and GPU bootstrap socket alias.
-                let base = if offset >= 0x1f_0000 {
-                    beat.addr & 0xe0_0000 | 0x1e_0000
-                } else {
-                    beat.addr & 0xe0_0000
-                };
-                read_image(Some(&self.console), beat, base)
+                read_image(Some(&self.console), beat, beat.addr & 0xe0_0000)
             }
-            Target::Cart if !write => self.cart.read(beat, Self::rom1_base(arbiter.state.memcon1)),
+            Target::Cart => {
+                let memcon1 = arbiter.state.memcon1;
+                let base = Self::rom1_base(memcon1);
+                // Only the 16-bit pass-through cycles select Memory Track
+                // flash. The CD ROM select is handled above this target.
+                let flash = if memcon1 & 0x7 == 0x3 {
+                    self.cd.as_mut().and_then(|cd| {
+                        cd.nvm
+                            .flash_access(beat, beat.addr.wrapping_sub(base), write, at)
+                    })
+                } else {
+                    None
+                };
+                flash.unwrap_or_else(|| if write { 0 } else { self.cart.read(beat, base) })
+            }
             Target::Expansion if !write => self.cd.as_ref().map_or_else(
                 || undriven(beat.len),
                 |cd| cd.read_rom(beat, Self::rom1_base(arbiter.state.memcon1)),
@@ -320,7 +359,7 @@ impl Board {
             _ => 0,
         };
         if owner != GPU && beat.target == Target::Asic && gpu::selected(beat.addr) {
-            self.gpu_host_busy = self.state.unlocked;
+            self.gpu_host_busy = true;
         }
         (data, CycleStatus::Ok)
     }
@@ -365,8 +404,8 @@ impl Board {
                 None
             }
             a if gpu::selected(a) => {
-                let result = gpu::host(&mut self.gpu, !self.state.unlocked, beat, write);
-                if write && self.state.unlocked {
+                let result = gpu::host(&mut self.gpu, beat, write);
+                if write {
                     self.sync_gpu_word(a & !0x8000);
                 }
                 result
@@ -374,7 +413,7 @@ impl Board {
             0xf0_0010..=0xf0_0017 | 0xf0_0020..=0xf0_0023 | 0xf0_0026..=0xf0_0027 => {
                 self.op.mmio(beat, write, at)
             }
-            0xf0_2200..=0xf0_229f => self.blitter.access(beat, write, self.state.unlocked),
+            0xf0_2200..=0xf0_229f => self.blitter.access(beat, write),
             0xf0_0004..=0xf0_0059 | 0xf0_0400..=0xf0_1d9f | 0xf0_8800..=0xf0_9d9f => {
                 self.tom.mmio(beat, write, at)
             }
@@ -407,9 +446,6 @@ impl Board {
     }
 
     pub fn settle(&mut self, at: u64, signals: &mut Signals, bus: &mut Arbiter) {
-        // GO and MEMCON1 cannot clear the interlock. U-2806 tracks the
-        // missing retail producer for this separate startup signal.
-        self.state.unlocked |= signals.gpu_bootstrap_complete && self.gpu.running();
         let dint = self.jerry.settle(signals.jerry);
         if dint && !self.state.dint {
             signals.tom |= 1 << 4;

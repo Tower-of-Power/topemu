@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
+mod a5200;
+pub(super) use a5200::memory::shadow_label as a5200_shadow_label;
 mod beam;
 mod faults;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod guest_faults;
+mod huc6270;
 mod inspection;
+mod jag_metrics;
 mod lynx_audio;
 mod lynx_events;
 mod neo_bus;
@@ -16,7 +21,13 @@ mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
+mod pce_faults;
+mod pce_timing;
+mod pcfx_audio_cd;
+mod pcfx_aurora;
+mod pcfx_events;
 mod pcfx_timing;
+mod pcfx_video;
 mod profile;
 mod render;
 mod search;
@@ -51,6 +62,7 @@ pub(super) enum Panel {
     Bus,
     Raster,
     Profile,
+    JagLoad,
     Audio,
     Gdb,
     /// The Atari 2600 chip pages, one snapshot of both chips.
@@ -64,11 +76,18 @@ pub(super) enum Panel {
     GbEvents,
     /// The Atari Lynx line × time event viewer and 16 MHz frame budget.
     LynxEvents,
+    A5200DisplayList,
+    A5200Dma,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
+    PcfxAudio,
+    PcfxCd,
     PcfxTiming,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
+    PcfxVideo,
+    PcfxAurora,
+    PcfxEvents,
     /// The SNES line × dot event viewer.
     SnesEvents,
     /// The Neo Geo family LSPC viewer.
@@ -79,6 +98,8 @@ pub(super) enum Panel {
     LynxAudio,
     PceAudio,
     PceCd,
+    PceTiming,
+    PceFaults,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -95,6 +116,7 @@ pub(super) enum Panel {
     SnesAudio,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
+    GbaBios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
 }
@@ -104,6 +126,7 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(Option<AddressSpace>, u64)>,
+    pce_cdl_export: bool,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
@@ -112,6 +135,9 @@ pub(super) struct Request {
     snes_spc_download: bool,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    a5200_selected: Option<u16>,
+    pcfx_video: top_host_api::PcfxVideoRequest,
+    pcfx_aurora: top_host_api::PcfxAuroraRequest,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -124,12 +150,25 @@ pub(super) enum Data {
     Search(usize, Option<top_host_api::MemorySearchPage>),
     Edits(TranscriptView, Vec<FreezeEntry>),
     Trace(TraceLogView, TraceMeta),
-    Cdl(CdlSummary, Option<CdlPage>),
+    Cdl(
+        CdlSummary,
+        Option<CdlPage>,
+        Option<Result<String, DebugError>>,
+    ),
     Dma(Option<DmaFifoView>),
     Bus(Option<Box<BusIrqView>>),
     Raster(Option<VdpRasterView>),
     Profile(Option<Box<top_host_api::MdProfilerView>>),
-    GenericProfile(Option<Box<top_host_api::ProfilerView>>, ProfileSymbols),
+    JagProfile(Option<Box<top_host_api::ProfilerView>>),
+    JagLoad {
+        on: bool,
+        view: Option<Box<top_host_api::JagLoadView>>,
+    },
+    GenericProfile(
+        Option<Box<top_host_api::ProfilerView>>,
+        ProfileSymbols,
+        Option<Vec<top_host_api::A5200InterruptProfile>>,
+    ),
     A2600Profile(Option<Box<top_host_api::A2600ProfilerView>>),
     NgpProfile(Option<Box<top_host_api::NgpProfilerView>>),
     GbPpu(Result<Box<top_host_api::GbPpuView>, DebugError>),
@@ -137,6 +176,12 @@ pub(super) enum Data {
     SnesRegisters(Box<top_host_api::SnesRegisterView>),
     SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
+    GbaBios {
+        on: bool,
+        log: Option<Box<top_host_api::GbaSwiLog>>,
+        irq: bool,
+        exception: bool,
+    },
     NgpBios {
         on: bool,
         view: Option<Box<top_host_api::NgpBiosLogView>>,
@@ -144,6 +189,8 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    PcfxAudio(Box<top_host_api::PcfxAudioView>),
+    PcfxCd(Box<top_host_api::PcfxCdView>),
     PcfxTiming {
         on: bool,
         view: Option<Box<top_host_api::pcfx_timing::PcfxTimingView>>,
@@ -155,6 +202,12 @@ pub(super) enum Data {
     NeoEvents {
         on: bool,
         view: Option<Box<NeoEventsView>>,
+    },
+    PcfxVideo(Option<Box<top_host_api::PcfxVideoView>>),
+    PcfxAurora(Option<Box<top_host_api::PcfxAuroraView>>),
+    PcfxEvents {
+        on: bool,
+        view: Option<Box<top_host_api::PcfxEventsView>>,
     },
     SnesEvents {
         on: bool,
@@ -173,6 +226,8 @@ pub(super) enum Data {
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
+    PceTiming(Box<top_host_api::PceTimingView>),
+    PceFaults(Option<Box<top_host_api::PceFaultsView>>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -183,10 +238,20 @@ pub(super) enum Data {
         view: Option<Box<GbEventsView>>,
         selected: Option<Box<gb_events::SelectedSource>>,
     },
+    A5200DisplayList(Box<top_host_api::A5200DisplayListView>),
+    A5200Dma {
+        view: Box<top_host_api::A5200DmaView>,
+        selected: Option<Box<lynx_events::SelectedSource>>,
+    },
     LynxEvents {
         on: bool,
         view: Option<Box<LynxEventsView>>,
         selected: Option<Box<lynx_events::SelectedSource>>,
+    },
+    A5200Faults {
+        on: bool,
+        rows: Vec<a5200::faults::Row>,
+        ram_armed: bool,
     },
     A2600Faults {
         on: bool,
@@ -225,6 +290,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         ];
     }
     let mut panels = vec![Panel::Cpu];
+    if probe.gba_swi_tracking().is_some() {
+        panels.extend([Panel::GbaBios, Panel::Gdb]);
+    }
     if probe.mutation_transcript().is_some() {
         panels.push(Panel::Edits);
     }
@@ -245,6 +313,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.ngp_profiler_enabled().is_some()
     {
         panels.push(Panel::Profile);
+    }
+    if probe.jag_load_enabled().is_some() {
+        panels.push(Panel::JagLoad);
     }
     if probe.gb_ppu_supported() {
         panels.push(Panel::GbPpu);
@@ -270,6 +341,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_events_tracking().is_some() {
         panels.push(Panel::GbEvents);
     }
+    if probe.a5200_video_tracking().is_some() {
+        panels.extend([Panel::A5200DisplayList, Panel::A5200Dma]);
+    }
     if probe.lynx_events_tracking().is_some() {
         panels.push(Panel::LynxEvents);
     }
@@ -278,6 +352,18 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
+    }
+    if probe.pcfx_audio_cd_supported() {
+        panels.extend([Panel::PcfxAudio, Panel::PcfxCd]);
+    }
+    if probe.pcfx_video_supported() {
+        panels.push(Panel::PcfxVideo);
+    }
+    if probe.pcfx_aurora_supported() {
+        panels.push(Panel::PcfxAurora);
+    }
+    if probe.pcfx_events_tracking().is_some() {
+        panels.push(Panel::PcfxEvents);
     }
     if probe.neo_events_tracking().is_some() {
         panels.push(Panel::NeoEvents);
@@ -290,6 +376,12 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.pce_audio_supported() {
         panels.push(Panel::PceAudio);
+    }
+    if probe.pce_faults_tracking().is_some() {
+        panels.push(Panel::PceFaults);
+    }
+    if probe.pce_timing_supported() {
+        panels.push(Panel::PceTiming);
     }
     if probe.pce_cd_supported() {
         panels.push(Panel::PceCd);
@@ -306,7 +398,8 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.neogeo_system_supported() {
         panels.push(Panel::NeoSystem);
     }
-    if probe.a2600_faults_tracking().is_some()
+    if probe.a5200_faults_tracking().is_some()
+        || probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
@@ -323,6 +416,14 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    pub(super) fn a5200_video(&self) -> bool {
+        matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
+    }
+
+    pub(super) const fn pcfx_audio_cd_open(&self) -> bool {
+        matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
@@ -389,11 +490,19 @@ impl Request {
                         .collect();
                     Some((space, address, flags, symbols))
                 });
-                Data::Cdl(summary, page)
+                let export = self.pce_cdl_export.then(|| probe.cdl_export_source());
+                Data::Cdl(summary, page, export)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
             Panel::Bus => Data::Bus(probe.bus_irq_view().ok().map(Box::new)),
             Panel::Raster => Data::Raster(probe.vdp_raster_view().ok()),
+            Panel::JagLoad => Data::JagLoad {
+                on: probe.jag_load_enabled()?,
+                view: probe.jag_load_view().ok().map(Box::new),
+            },
+            Panel::Profile if probe.jag_load_enabled().is_some() => {
+                Data::JagProfile(probe.profiler_view().ok().map(Box::new))
+            }
             Panel::Profile if probe.profiler_enabled().is_some() => {
                 let view = probe.profiler_view().ok().map(Box::new);
                 let mut symbols = ProfileSymbols::new();
@@ -408,7 +517,7 @@ impl Request {
                         }
                     }
                 }
-                Data::GenericProfile(view, symbols)
+                Data::GenericProfile(view, symbols, probe.a5200_interrupt_profile().ok())
             }
             Panel::Profile if probe.ngp_profiler_enabled().is_some() => {
                 Data::NgpProfile(probe.ngp_profiler_view().ok().map(Box::new))
@@ -429,6 +538,17 @@ impl Request {
             })),
 
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::GbaBios => {
+                let on = probe.gba_swi_tracking()?;
+                let (irq, exception) = probe.gba_exception_stops()?;
+                let log = on.then(|| probe.gba_swi_log().ok().map(Box::new)).flatten();
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                }
+            }
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
                 let view = on
@@ -438,6 +558,8 @@ impl Request {
             }
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
+            Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
             Panel::PcfxTiming => Data::PcfxTiming {
                 on: probe.pcfx_timing_tracking()?,
                 view: probe.pcfx_timing_view().ok().map(Box::new),
@@ -449,6 +571,19 @@ impl Request {
                     .then(|| probe.neo_bus_view().ok().map(Box::new))
                     .flatten();
                 Data::NeoBus { on, view }
+            }
+            Panel::PcfxAurora => {
+                Data::PcfxAurora(probe.pcfx_aurora_view(self.pcfx_aurora).ok().map(Box::new))
+            }
+            Panel::PcfxVideo => {
+                Data::PcfxVideo(probe.pcfx_video_view(self.pcfx_video).ok().map(Box::new))
+            }
+            Panel::PcfxEvents => {
+                let on = probe.pcfx_events_tracking()?;
+                let view = on
+                    .then(|| probe.pcfx_events_view().ok().map(Box::new))
+                    .flatten();
+                Data::PcfxEvents { on, view }
             }
             Panel::NeoEvents => {
                 let on = probe.neo_events_tracking()?;
@@ -485,6 +620,8 @@ impl Request {
             }
             Panel::PceAudio => Data::PceAudio(Box::new(probe.pce_audio_view().ok()?)),
             Panel::PceCd => Data::PceCd(Box::new(probe.pce_cd_debug().ok()?)),
+            Panel::PceTiming => Data::PceTiming(Box::new(probe.pce_timing()?)),
+            Panel::PceFaults => Data::PceFaults(probe.pce_faults_view().ok().map(Box::new)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
@@ -516,6 +653,16 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::A5200DisplayList => {
+                Data::A5200DisplayList(Box::new(probe.a5200_display_list().ok()?))
+            }
+            Panel::A5200Dma => Data::A5200Dma {
+                view: Box::new(probe.a5200_dma().ok()?),
+                selected: self
+                    .a5200_selected
+                    .and_then(|pc| lynx_events::capture_selected(probe, pc))
+                    .map(Box::new),
+            },
             Panel::LynxEvents => {
                 let on = probe.lynx_events_tracking()?;
                 let view = on
@@ -528,7 +675,16 @@ impl Request {
                 Data::LynxEvents { on, view, selected }
             }
             Panel::Faults => {
-                if let Some(on) = probe.gb_faults_tracking() {
+                if let Some(on) = probe.a5200_faults_tracking() {
+                    let view = probe.a5200_faults_view().ok();
+                    let ram_armed = view.as_ref().is_some_and(|view| view.ram_armed);
+                    let rows = view.map_or_else(Vec::new, |view| a5200::faults::rows(probe, view));
+                    Data::A5200Faults {
+                        on,
+                        rows,
+                        ram_armed,
+                    }
+                } else if let Some(on) = probe.gb_faults_tracking() {
                     let view = probe.gb_faults_view().ok().map(Box::new);
                     Data::GuestFaults {
                         on,
@@ -574,7 +730,12 @@ pub(super) struct Tools {
     beam: beam::Beam,
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
+    a5200_display_list: a5200::display_list::DisplayList,
+    a5200_dma: a5200::dma::Dma,
     neo_events: neo_events::NeoEvents,
+    pcfx_events: pcfx_events::Events,
+    pcfx_video: pcfx_video::Video,
+    pcfx_aurora: pcfx_aurora::Aurora,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -609,6 +770,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Lspc, None),
             (Panel::GbPpu, None),
             (Panel::SnesPpu, None),
+            (Panel::PcfxVideo, None),
             (Panel::SnesRegisters, None),
             (Panel::Hardware, Some(ngp::Page::Graphics)),
             (Panel::Render, None),
@@ -617,6 +779,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
@@ -694,6 +857,7 @@ impl Tools {
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
+            pce_cdl_export: self.panel == Panel::Cdl && self.inspection.pce_cdl_export_requested(),
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
@@ -707,9 +871,14 @@ impl Tools {
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
                 .flatten(),
+            a5200_selected: (self.panel == Panel::A5200Dma)
+                .then_some(self.a5200_dma.selected_pc)
+                .flatten(),
             lynx_events_selected: (self.panel == Panel::LynxEvents)
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
+            pcfx_video: self.pcfx_video.request(),
+            pcfx_aurora: self.pcfx_aurora.request(),
         }
     }
 
@@ -721,6 +890,8 @@ impl Tools {
             self.panel = Panel::Cpu;
         }
         let before = self.panel;
+        let profiler = top_i18n::t!("shell-debugger-profiler");
+        let jag_load = top_i18n::t!("shell-debugger-jag-load");
         ui.horizontal_wrapped(|ui| {
             for (panel, name) in [
                 (Panel::Cpu, "CPU"),
@@ -737,6 +908,7 @@ impl Tools {
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
                 (Panel::PcfxTiming, "Bus / Cache / IRQ"),
+                (Panel::PcfxAurora, "HuC6273"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
@@ -747,16 +919,17 @@ impl Tools {
                 (Panel::Events, "Events"),
                 (Panel::GbEvents, "GB events"),
                 (Panel::LynxEvents, "Lynx events"),
-                (Panel::Faults, "Guest faults"),
                 (Panel::Render, "Debug render"),
                 (Panel::Audio, "Audio"),
-                (Panel::Profile, "Profiler"),
+                (Panel::Profile, profiler.as_str()),
+                (Panel::JagLoad, jag_load.as_str()),
                 (Panel::Hardware, "Hardware"),
                 (Panel::GbPpu, "PPU"),
                 (Panel::SnesPpu, "PPU"),
                 (Panel::SnesRegisters, "SNES registers"),
                 (Panel::SnesAudio, "SNES audio"),
                 (Panel::Bios, "BIOS calls"),
+                (Panel::GbaBios, "BIOS calls / exceptions"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
             ] {
@@ -764,15 +937,22 @@ impl Tools {
                     ui.selectable_value(&mut self.panel, panel, name);
                 }
             }
-            if self.panels.contains(&Panel::PceAudio) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::PceAudio,
-                    top_i18n::t!("shell-pce-audio"),
-                );
-            }
-            if self.panels.contains(&Panel::PceCd) {
-                ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
+            for (panel, id) in [
+                (Panel::Faults, "debug-guest-faults"),
+                (Panel::A5200DisplayList, "debug-a5200-dl"),
+                (Panel::A5200Dma, "debug-a5200-dma"),
+                (Panel::PcfxAudio, "shell-pcfx-audio"),
+                (Panel::PcfxCd, "shell-pcfx-cd"),
+                (Panel::PcfxVideo, "debug-fx-video"),
+                (Panel::PcfxEvents, "debug-fx-events"),
+                (Panel::PceAudio, "shell-pce-audio"),
+                (Panel::PceFaults, "shell-pce-faults"),
+                (Panel::PceTiming, "shell-pce-timing"),
+                (Panel::PceCd, "shell-pce-cd"),
+            ] {
+                if self.panels.contains(&panel) {
+                    ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
+                }
             }
         });
         if self.panel != before {
@@ -794,7 +974,9 @@ impl Tools {
             .beam
             .take_jump()
             .or_else(|| self.gb_events.take_jump())
-            .or_else(|| self.lynx_events.take_jump())?;
+            .or_else(|| self.lynx_events.take_jump())
+            .or_else(|| self.a5200_dma.jump.take())
+            .or_else(|| self.pcfx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some((source, pc))
     }
@@ -829,6 +1011,12 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::JagLoad, Data::JagLoad { on, view }) => {
+                jag_metrics::load(ui, *on, view.as_deref())
+            }
+            (Panel::Profile, Data::JagProfile(view)) => {
+                jag_metrics::profile(ui, cpu, view.as_deref())
+            }
             (Panel::Profile, Data::Profile(view)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
@@ -836,10 +1024,14 @@ impl Tools {
                 }
                 cmd
             }
-            (Panel::Profile, Data::GenericProfile(view, symbols)) => {
+            (Panel::Profile, Data::GenericProfile(view, symbols, handlers)) => {
                 let cmd = tracking(ui, view.is_some(), Action::Profiler, Action::ClearProfile);
                 if let Some(view) = view {
                     profile::show_generic(ui, probe, cpu, view, symbols, &mut self.hot_pcs);
+                    if let (Some(cpu), Some(handlers)) = (view.cpu(cpu.source), handlers.as_deref())
+                    {
+                        a5200::memory::profile(ui, cpu, handlers);
+                    }
                 }
                 cmd
             }
@@ -904,6 +1096,15 @@ impl Tools {
                 ui.label("The hardware viewers are unavailable at this cut.");
                 return None;
             }
+            (
+                Panel::GbaBios,
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                },
+            ) => gba::bios(ui, *on, *irq, *exception, log.as_deref()),
             (Panel::Bios, Data::NgpBios { on, view }) => {
                 let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
                 if let Some(view) = view {
@@ -920,10 +1121,13 @@ impl Tools {
                 self.inspection.edits(ui, probe, cpu, running, log, freezes)
             }
             (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
-            (Panel::Cdl, Data::Cdl(summary, page)) => {
+            (Panel::Cdl, Data::Cdl(summary, page, export)) => {
+                self.inspection.pce_cdl_export_result(ui, export.as_ref());
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
-            (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (Panel::Gdb, Data::Gdb) => {
+                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+            }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
                 if let Some(view) = view {
@@ -942,6 +1146,14 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
+                self.a5200_display_list.show(ui, view);
+                None
+            }
+            (Panel::A5200Dma, Data::A5200Dma { view, selected }) => {
+                self.a5200_dma.show(ui, view, selected.as_deref());
+                None
+            }
             (Panel::LynxEvents, Data::LynxEvents { on, view, selected }) => {
                 let cmd = tracking(ui, *on, Action::LynxEvents, Action::ClearLynxEvents);
                 if let Some(view) = view {
@@ -951,6 +1163,11 @@ impl Tools {
                 }
                 cmd
             }
+            (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
+            (Panel::PcfxCd, Data::PcfxCd(view)) => {
+                pcfx_audio_cd::cd(ui, view);
+                None
+            }
             (Panel::PcfxTiming, Data::PcfxTiming { on, view }) => {
                 let command = tracking(ui, *on, Action::PcfxTiming, Action::ClearPcfxTiming);
                 if let Some(view) = view {
@@ -959,6 +1176,15 @@ impl Tools {
                 command
             }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
+            (Panel::PcfxAurora, Data::PcfxAurora(view)) => {
+                return self.pcfx_aurora.show(ui, view.as_deref());
+            }
+            (Panel::PcfxVideo, Data::PcfxVideo(view)) => {
+                return self.pcfx_video.show(ui, view.as_deref());
+            }
+            (Panel::PcfxEvents, Data::PcfxEvents { on, view }) => {
+                self.pcfx_events.show(ui, *on, view.as_deref())
+            }
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {
                 self.neo_events.show(ui, *on, view.as_deref())
             }
@@ -984,6 +1210,8 @@ impl Tools {
             }
             (Panel::PceAudio, Data::PceAudio(view)) => pce_audio_cd::audio(ui, view),
             (Panel::PceCd, Data::PceCd(view)) => pce_audio_cd::cd(ui, view),
+            (Panel::PceTiming, Data::PceTiming(view)) => pce_timing::show(ui, view),
+            (Panel::PceFaults, Data::PceFaults(view)) => pce_faults::show(ui, view.as_deref()),
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {
@@ -1023,6 +1251,14 @@ impl Tools {
                 toggle.as_ref().clone(),
                 clear.as_ref().clone(),
             ),
+            (
+                Panel::Faults,
+                Data::A5200Faults {
+                    on,
+                    rows,
+                    ram_armed,
+                },
+            ) => a5200::faults::show(ui, *on, *ram_armed, rows),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }
@@ -1055,10 +1291,14 @@ impl Tools {
         action.map(Command::Workspace)
     }
 
-    fn gdb_panel(&mut self, ui: &mut Ui) -> Option<Command> {
+    fn gdb_panel(&mut self, ui: &mut Ui, arm: bool) -> Option<Command> {
         ui.heading("Remote debugger");
         if let Some(addr) = self.gdb {
-            ui.label("Connect with m68k-elf-gdb on this computer.");
+            ui.label(if arm {
+                "Connect with arm-none-eabi-gdb on this computer."
+            } else {
+                "Connect with m68k-elf-gdb on this computer."
+            });
             ui.monospace(format!("target remote {addr}"));
             return ui
                 .button("Stop GDB server")

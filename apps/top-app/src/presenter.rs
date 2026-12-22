@@ -639,12 +639,14 @@ pub(crate) fn shell_status<'a>(
     ShellStatus {
         mars_view: None,
         sms_vdp: false,
+        keypad: false,
         loose_cartridge: false,
         no_disc: false,
         can_link_gg: false,
         linked_gg: None,
         cd: None,
         mdplus: None,
+        pce_saves: [false; 3],
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,

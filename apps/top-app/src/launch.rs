@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub(crate) mod a2600;
+pub(crate) mod a5200;
 pub(crate) mod gb;
 pub(crate) mod jag;
 pub(crate) mod libretro;
@@ -45,6 +46,9 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
+pub(crate) mod pcecd;
+pub(crate) mod pcfx;
+mod pcfx_symbols;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;
@@ -60,6 +64,8 @@ pub(crate) struct Refusal {
     pub disc_choice: Option<Box<ngcd::Choice>>,
     pub lynx_geometry: Option<Box<lynx::GeometryChoice>>,
     pub libretro_choice: Option<Box<libretro::LibretroChoice>>,
+    /// An Atari 5200 file that fits two cartridge types.
+    pub a5200_scheme: Option<Box<a5200::SchemeChoice>>,
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
     pub pce_order: Option<String>,
@@ -75,6 +81,7 @@ impl Refusal {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(problem),
@@ -325,10 +332,12 @@ enum Launch {
     X32Cd(Box<X32CdLaunch>),
     Ngcd(Box<ngcd::Media>),
     Tdo(Box<tdo::Media>),
+    Pcfx(Box<pcfx::Media>),
     Mld(Box<mld::Media>),
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    A5200(Box<a5200::A5200Start>),
     Gb(Box<gb::GbStart>),
     Lynx(Box<lynx::LynxStart>),
     Jag(Box<top_runtime::launch::jag::JagLaunch>),
@@ -923,6 +932,7 @@ pub(crate) fn stage_game_traced(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
@@ -949,6 +959,7 @@ pub(crate) fn stage_game_traced(
     Ok(staged)
 }
 
+#[allow(clippy::too_many_lines)] // Route one opened disc to its system.
 pub(crate) fn stage_disc(
     config: &Config,
     folders: &crate::folders::Folders,
@@ -958,7 +969,33 @@ pub(crate) fn stage_disc(
 ) -> Result<Staged, Refusal> {
     use top_content::{DiscFamily, DiscIdentification};
     if crate::disc_target::is_playlist(&source.path) {
-        return stage_selected_disc(config, folders, source, None, DiscFamily::Sega, trace);
+        // A playlist is a Sega set unless its first disc is a PC-FX disc.
+        // An unreadable one keeps the Sega path's diagnosis.
+        let pcfx = top_content::read_disc_playlist(&source.path)
+            .ok()
+            .and_then(|members| members.into_iter().next())
+            .and_then(|member| {
+                ngcd::probe(
+                    &member,
+                    &top_content::ImportOptions::new(),
+                    &ngcd::stream_options(folders, config),
+                )
+                .ok()
+            })
+            .filter(|probe| {
+                probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+            });
+        let (choice, family) = match pcfx {
+            Some(probe) => (
+                Some(ngcd::Choice {
+                    path: source.path.clone(),
+                    probe,
+                }),
+                DiscFamily::PcFx,
+            ),
+            None => (None, DiscFamily::Sega),
+        };
+        return stage_selected_disc(config, folders, source, choice, family, trace);
     }
     let refuse = |error: String| Refusal {
         source: Box::new(source.clone()),
@@ -967,6 +1004,7 @@ pub(crate) fn stage_disc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(error, "Disc import")),
@@ -991,6 +1029,13 @@ pub(crate) fn stage_disc(
     {
         return Err(refuse(
             "This disc identifies as 3DO. Open it again to choose its system.".into(),
+        ));
+    }
+    if retry_mega_cd
+        && probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PcFx)
+    {
+        return Err(refuse(
+            "This disc identifies as PC-FX. Open it again to choose its system.".into(),
         ));
     }
     let explicit_sega = retry_mega_cd
@@ -1040,6 +1085,7 @@ pub(crate) fn stage_disc(
         disc_choice: Some(Box::new(choice)),
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(summary, detail)),
@@ -1125,35 +1171,8 @@ pub(crate) fn stage_selected_disc(
                 Problem::new(summary, "Disc launch"),
             ))
         }
-        top_content::DiscFamily::PceCd => {
-            let key = imported
-                .map(|choice| choice.probe.disc.pce_cd_sha1())
-                .transpose()
-                .map_err(|error| {
-                    Refusal::new(source, None, Problem::new(error.to_string(), "Disc import"))
-                })?
-                .map(|hash| format!("pcecd-{:x}", sha1::digest::Output::<sha1::Sha1>::from(hash)));
-            Err(Refusal::new(
-                source,
-                key,
-                Problem::new("PC Engine CD is not supported yet.", "Disc launch"),
-            ))
-        }
-        top_content::DiscFamily::PcFx => {
-            let fxga = imported
-                .and_then(|choice| choice.probe.evidence.pcfx)
-                .is_some_and(|disc| disc.board == top_content::PcfxBoard::Fxga);
-            let summary = if fxga {
-                "PC-FXGA discs are not supported."
-            } else {
-                "PC-FX is not supported yet."
-            };
-            Err(Refusal::new(
-                source,
-                None,
-                Problem::new(summary, "Disc launch"),
-            ))
-        }
+        top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
+        top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
     }
 }
 
@@ -1190,7 +1209,7 @@ fn stage_sega_disc_set(
         if !explicit && !probe.evidence.allows_sega_tray() {
             if probe.evidence.identification == DiscIdentification::Identified(DiscFamily::PceCd) {
                 return Err(refuse(io::Error::other(format!(
-                    "{}: PC Engine CD is not supported yet.",
+                    "{} is a PC Engine CD. Open it separately to play it.",
                     path.display(),
                 ))));
             }
@@ -1582,6 +1601,9 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
     }
+    if resolution.family == Family::Atari5200 {
+        return a5200::stage(config, folders, source, key, bytes, resolution);
+    }
     if resolution.family.is_pocket() {
         return ngp::stage(config, folders, source, key, bytes, resolution);
     }
@@ -1801,6 +1823,7 @@ fn stage_pbc(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
@@ -1879,6 +1902,7 @@ fn stage_sms(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         pce_order: None,
         problem: Box::new(problem),
@@ -1992,6 +2016,7 @@ fn stage_gg_seat(
                     disc_choice: None,
                     lynx_geometry: None,
                     libretro_choice: None,
+                    a5200_scheme: None,
                     nes_board: None,
                     pce_order: None,
                     problem: Box::new(load_error::unreadable(&error)),
@@ -2010,6 +2035,7 @@ fn stage_gg_seat(
                 disc_choice: None,
                 lynx_geometry: None,
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
                 problem: Box::new(problem),
@@ -2203,9 +2229,14 @@ impl Staged {
             }
             Launch::Ngcd(media) => return media.diagnostic_media(),
             Launch::Tdo(media) => return media.diagnostic_media(),
+            Launch::Pcfx(media) => return media.diagnostic_media(),
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::A5200(start) => {
+                info.region = Some("NTSC".into());
+                info.firmware.push(start.diagnostic_firmware());
+            }
             Launch::Gb(gb) => {
                 info.region = Some(gb.console().into());
                 info.firmware.extend(gb.diagnostic_firmwares());
@@ -2218,7 +2249,12 @@ impl Staged {
             Launch::NeoGeo(ng) => return ng.diagnostic_media(),
             Launch::Snes(snes) => return snes.diagnostic_media(),
             Launch::Nes(nes) => return nes.diagnostic_media(),
-            Launch::Pce(pce) => info.region = Some(pce.console().into()),
+            Launch::Pce(pce) => {
+                if let Some(disc) = pce.disc_diagnostics() {
+                    return disc;
+                }
+                info.region = Some(pce.console().into());
+            }
             Launch::Sms(sms) => {
                 info.region = Some(sms.settings.board().label().into());
                 info.firmware
@@ -2266,6 +2302,14 @@ impl Staged {
     pub(crate) fn tdo_titles(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::Tdo(media) => Some(&media.titles),
+            _ => None,
+        }
+    }
+
+    /// A PC-FX launch's disc titles, and whether its FX-BMP card is fitted.
+    pub(crate) fn pcfx(&self) -> Option<(&[String], bool)> {
+        match &self.launch {
+            Launch::Pcfx(media) => Some((&media.titles, media.fxbmp())),
             _ => None,
         }
     }
@@ -2352,8 +2396,12 @@ impl Staged {
         self.discovery = Some(Discovery { mdplus, cd });
     }
 
-    /// SHA-1 of the primary cartridge bytes the session starts with.
+    /// SHA-1 of the primary cartridge bytes the session starts with, or the
+    /// catalogue identity of a PC Engine disc.
     pub fn rom_sha1(&self) -> String {
+        if let Some(sha1) = self.pce_disc_sha1() {
+            return sha1.into();
+        }
         let bytes = match &self.launch {
             Launch::Linked(linked) => &*linked.seats[0].payload,
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
@@ -2369,9 +2417,58 @@ impl Staged {
         crate::games_index::rom_sha1(bytes)
     }
 
+    pub(crate) fn pce_disc_sha1(&self) -> Option<&str> {
+        match &self.launch {
+            Launch::Pce(pce) => pce.disc_sha1(),
+            _ => None,
+        }
+    }
+
+    /// The saves folder and installed memories of a PC Engine start.
+    pub(crate) fn pce_saves(&self) -> Option<(std::path::PathBuf, [Option<String>; 3])> {
+        match &self.launch {
+            Launch::Pce(pce) => Some(pce.saves()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
         match &self.launch {
             Launch::Libretro(hosted) => Some(hosted),
+            _ => None,
+        }
+    }
+
+    /// The catalogue's key names of a staged Atari 5200 game.
+    pub(crate) fn a5200_labels(&self) -> Option<&'static str> {
+        match &self.launch {
+            Launch::A5200(start) => start.labels(),
+            _ => None,
+        }
+    }
+
+    /// Why an Atari 5200 sidecar was not loaded.
+    pub(crate) fn a5200_symbol_diagnostics(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbol_diagnostics()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn a5200_bios_fallback(&self) -> bool {
+        matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
+    }
+
+    /// The Atari 5200 jacks and how the host drives them, for the input
+    /// sampler of this start.
+    pub(crate) fn a5200_jacks(
+        &self,
+    ) -> Option<(
+        [top_host_api::a5200::Profile; top_runtime::input::A5200_JACKS],
+        [top_runtime::input::A5200Stick; top_runtime::input::A5200_JACKS],
+    )> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.jacks()),
             _ => None,
         }
     }
@@ -2417,7 +2514,9 @@ impl Staged {
             | Launch::Lynx(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
-            | Launch::Tdo(_) => None,
+            | Launch::A5200(_)
+            | Launch::Tdo(_)
+            | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
                     AchievementConsole::Sega32x
@@ -2516,6 +2615,14 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// PC Engine sidecar names and import diagnostics.
+    pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
+        match &self.launch {
+            Launch::Pce(start) => Some((&start.symbols, &start.symbol_diagnostics)),
+            _ => None,
+        }
+    }
+
     /// Pocket sidecar names, and why a file beside the image was not loaded.
     pub fn ngp_symbols(&self) -> Option<(&top_session::ngp_symbols::NgpSymbols, &[String])> {
         match &self.launch {
@@ -2547,12 +2654,14 @@ impl Staged {
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
+            | Launch::Pcfx(_)
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2576,12 +2685,14 @@ impl Staged {
             | Launch::X32Cd(_)
             | Launch::Ngcd(_)
             | Launch::Tdo(_)
+            | Launch::Pcfx(_)
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
             | Launch::Gb(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
+            | Launch::A5200(_)
             | Launch::Ngp(_)
             | Launch::NeoGeo(_)
             | Launch::Snes(_)
@@ -2642,6 +2753,11 @@ impl Staged {
                 .spawn(clock, &self.files.save, options)
                 .map_err(|error| self.refusal(&error));
         }
+        if let Launch::Pcfx(media) = &self.launch {
+            return media
+                .spawn(clock, &self.files.save, options)
+                .map_err(|error| self.refusal(&error));
+        }
         if let Launch::Linked(linked) = &self.launch {
             fs::create_dir_all(&linked.saves).map_err(|error| self.refusal(&error))?;
             let owned = linked.as_ref().clone();
@@ -2684,6 +2800,17 @@ impl Staged {
                         error = error.to_string()
                     )))
                 });
+        }
+        if let Launch::A5200(start) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 5200 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return start
+                .spawn(clock, options, bytes)
+                .map(GameRuntime::new)
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::Lynx(lynx) = &self.launch {
             if media.is_some() {
@@ -2987,6 +3114,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(problem),
@@ -3001,6 +3129,7 @@ impl Staged {
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: None,
             pce_order: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),

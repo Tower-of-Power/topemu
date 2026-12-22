@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+a7800-bench = ["top-core/native-bench"]
 pac-test-fixtures = ["top-core/pac-test-fixtures"]
 md-bench = []
 x32-bench = ["top-core/native-bench"]
@@ -14,10 +15,11 @@ x32-structural = ["x32-bench", "top-core/x32-bench"]
 packet-allocation-count = []
 
 [dependencies]
+sha1 = { version = "0.10", default-features = false }
 sha2 = { version = "0.10", default-features = false }
 top-probe = { path = "../top-probe" }
 top-cheats = { path = "../top-cheats" }
-top-core = { path = "../top-core" }
+top-core = { path = "../top-core", features = ["identify"] }
 top-host-api = { path = "../top-host-api" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
@@ -26,4 +28,5 @@ top-time = { path = "../top-time" }
 workspace = true
 
 [dev-dependencies]
+top-core = { path = "../top-core", features = ["native-bench"] }
 top-mmi-synth = { path = "../top-mmi-synth" }

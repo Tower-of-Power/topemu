@@ -148,7 +148,9 @@ impl GbaCpu {
             }
             Class::LinkSuffix => {
                 let target = self.reg(14).wrapping_add((op & 0x7ff) << 1);
-                self.reg_write(14, pc.wrapping_sub(2) | 1);
+                let return_pc = pc.wrapping_sub(2);
+                self.observe_call(bus, edge, target, return_pc);
+                self.reg_write(14, return_pc | 1);
                 self.branch(target);
             }
             Class::Reserved => self.thumb_reserved(),

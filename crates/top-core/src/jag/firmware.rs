@@ -7,6 +7,8 @@ use sha2::Sha256;
 use top_state::file::Medium;
 use top_time::JagStandard;
 
+use super::MemoryTrack;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Board {
@@ -187,9 +189,28 @@ pub struct Firmware {
     pub(super) expansion: Option<Image>,
     pub(super) console_class: Console,
     pub(super) expansion_class: Expansion,
+    pub(super) memory_track: Option<MemoryTrack>,
+    pub(super) cd_eeprom_seed: Option<[u8; 128]>,
 }
 
 impl Firmware {
+    /// Select the chip fitted to the pass-through cartridge. Supply its
+    /// program ROM through the normal cartridge argument at power-on.
+    /// Power-on rejects this configuration without a CD board and a cartridge.
+    #[must_use]
+    pub const fn with_memory_track(mut self, part: MemoryTrack) -> Self {
+        self.memory_track = Some(part);
+        self
+    }
+
+    /// Supply the optional factory image used before loading a durable
+    /// CD-unit save. Bytes are 64 big-endian words in address order.
+    #[must_use]
+    pub const fn with_cd_eeprom_seed(mut self, bytes: [u8; 128]) -> Self {
+        self.cd_eeprom_seed = Some(bytes);
+        self
+    }
+
     /// An NTSC cartridge board with project-authored console bytes and a
     /// blank wave ROM, for benchmarks and fixtures. `console` is loaded at
     /// the start of the 128 KiB socket and the rest reads all ones. No
@@ -206,7 +227,22 @@ impl Firmware {
             expansion: None,
             console_class: Console::Open,
             expansion_class: Expansion::Retail,
+            memory_track: None,
+            cd_eeprom_seed: None,
         }
+    }
+
+    /// A synthetic CD board for project-authored fixtures. The expansion
+    /// image starts at ROM1 offset zero and is padded to the socket size.
+    #[must_use]
+    pub fn synthetic_cd(console: &[u8], expansion: &[u8]) -> Self {
+        let mut firmware = Self::synthetic(console);
+        let mut rom = alloc::vec![0xff; 0x4_0000];
+        let len = expansion.len().min(rom.len());
+        rom[..len].copy_from_slice(&expansion[..len]);
+        firmware.profile.board = Board::Cd;
+        firmware.expansion = Some(Image::new(&rom));
+        firmware
     }
 
     /// Resolve the explicitly selected image per socket. Callers with a
@@ -302,6 +338,8 @@ impl Firmware {
             expansion: cd_rom,
             console_class: console,
             expansion_class: expansion,
+            memory_track: None,
+            cd_eeprom_seed: None,
         })
     }
 }

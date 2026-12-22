@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
 ## Quick menu and background session (UX-A4).
 
@@ -259,10 +260,20 @@ shell-menu-power = 電源
 shell-menu-mega-cd-pairing = Mega CD の組み合わせ
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = 組み合わせるディスク
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = バックアップ RAM を読み込む…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = バックアップ RAM を書き出す…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = 天の声バンクを読み込む…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = 天の声バンクを書き出す…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = メモリーベース128を読み込む…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = メモリーベース128を書き出す…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = 開発者ツール
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -985,6 +996,24 @@ shell-chip-hosted-core-version-description = ホストされた libretro コア 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING CD
+shell-pcfx-data-out = データ出力
+shell-pcfx-message-out = メッセージ出力
+shell-pcfx-scanning = スキャン中
+shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+shell-pcfx-adpcm-words = 読み出したADPCMワード数
+shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+shell-pcfx-cd-sample = CD-DAサンプル番号
+shell-pcfx-cdb = SCSIコマンドバイト
+shell-pcfx-king-registers = KINGのSCSIレジスター
+shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+shell-pcfx-scsi-status = SCSIステータス / センス情報
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = ミュートは再生音にのみ適用されます。
@@ -1050,3 +1079,306 @@ shell-pce-message-in = メッセージ入力
 shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
+
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = ソースステップ
+shell-debugger-pce-step-source-help = 呼び出し先に入り、次のソース行まで実行
+shell-debugger-pce-console = PCエンジン デバッグコンソール
+shell-debugger-pce-break-hint = ファイル:行、ラベル、またはバンク:オフセット
+shell-debugger-pce-symbols = シンボル
+shell-debugger-pce-symbol-search = 名前、アドレス、ファイル
+shell-debugger-pce-symbol-empty = 一致するシンボルがありません。
+shell-debugger-pce-symbol-listing = 逆アセンブリに移動
+shell-debugger-pce-symbol-break = ブレークポイントを設定
+shell-debugger-pce-symbol-memory = メモリで開く
+shell-debugger-pce-copy = すべてコピー
+shell-debugger-pce-clear = 消去
+shell-debugger-pce-dropped = { $count } 行を破棄
+shell-debugger-pce-waiting = PCエンジンのデバッグ出力を待っています。
+shell-debugger-pce-print-address = 書き込みアドレス
+shell-debugger-pce-print-enable = 出力ルールを有効化
+shell-debugger-pce-print-disable = 無効化
+shell-debugger-pce-print-active = { $address } への書き込みを出力中
+shell-debugger-pce-print-invalid = 16進数のCPUアドレス、またはバンク:オフセットを入力してください。
+shell-debugger-pce-console-line = [PCE { $edge } ティック] { $text }
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = バス / IRQ
+shell-pce-timing-record = タイミングを記録
+shell-pce-timing-clear = 履歴を消去
+shell-pce-timing-counts = 記録の途切れ { $gaps } · 破棄した行: 待ち { $waits }、命令 { $instructions }、IRQ { $irqs }
+shell-pce-timing-unit = 時刻はマスタークロック単位です。新しい行から表示します。
+shell-pce-timing-waits = 映像バスの待ち時間
+shell-pce-timing-instructions = 速度切り替えとブロック転送
+shell-pce-timing-irqs = IRQ の遅延
+shell-pce-timing-access = アクセス
+shell-pce-timing-request = 要求
+shell-pce-timing-strobe = ストローブ
+shell-pce-timing-end = 完了
+shell-pce-timing-fixed = 固定待ち
+shell-pce-timing-contention = 競合待ち
+shell-pce-timing-read = 読み出し
+shell-pce-timing-write = 書き込み
+shell-pce-timing-start = 開始
+shell-pce-timing-duration = 所要時間
+shell-pce-timing-cycle = 初期サイクル
+shell-pce-timing-block-bytes = 読み出し / 書き込みバイト数
+shell-pce-timing-source = 発生元
+shell-pce-timing-asserted = アサート
+shell-pce-timing-eligible = 有効
+shell-pce-timing-accepted = 受理
+shell-pce-timing-handler = ハンドラー
+shell-pce-timing-timer = タイマー
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = ゲストの問題
+shell-pce-faults-record = 検出を有効にする
+shell-pce-faults-empty = 検出結果はまだありません。
+shell-pce-faults-pad = 選択から { $clocks } マスタークロックでパッドを読み出しました。通常は約 27 クロック待ちます。発生回数 { $count }。
+shell-pce-faults-palette = 表示中にパレットを書き換えました。実機では画面に乱れが出ることがあります。発生回数 { $count }。
+shell-pce-faults-block = ブロック転送中に { $irq } を検出し、その後解除されました。観測間隔は { $clocks } マスタークロックです。発生回数 { $count }。
+shell-pce-cdl-copy = ca65 ソースをコピー
+shell-pce-cdl-copied = バンク別のカバレッジを ca65 ソースとしてコピーしました。
+shell-pce-cdl-export-error = カバレッジをエクスポートできませんでした。
+
+## PC-FX debugger
+
+debug-fx-video = ビデオ
+debug-fx-events = イベント
+debug-fx-tiles = タイル
+debug-fx-tile-page = タイルページ
+debug-fx-palette = パレット
+debug-fx-sprite = スプライト
+debug-fx-beam = 走査線 { $line } · クロック { $clock }
+debug-fx-registers = レジスター
+debug-fx-register = レジスター
+debug-fx-save-png = PNG を保存…
+debug-fx-png-error = PNG をエンコードできませんでした。
+debug-fx-reading = セッションを読み取り中…
+debug-fx-mode = モード
+debug-fx-priority = 優先度
+debug-fx-scroll = スクロール X / Y
+debug-fx-main = メインマップ
+debug-fx-sub = サブマップ
+debug-fx-wrap = 座標の折り返し
+debug-fx-matrix = アフィン行列 (8.8)
+debug-fx-center = アフィン変換の中心
+debug-fx-program = KING マイクロプログラム
+debug-fx-king-preview = 全行のプレビューに現在の KRAM と走査線ラッチを使用します。
+debug-fx-word-address = ワードアドレス
+debug-fx-previous = 前のページ
+debug-fx-next = 次のページ
+debug-fx-kram-location = ページ { $page } · バンク { $bank }
+debug-fx-on = オン
+debug-fx-off = オフ
+debug-fx-idle = 待機
+debug-fx-search-marker = マーカーを検索中
+debug-fx-marker = ブロックマーカー
+debug-fx-block-size = ブロックサイズを読み取り中
+debug-fx-tables = テーブルを読み取り中
+debug-fx-complete = 完了
+debug-fx-malformed = 不正なブロック
+debug-fx-no-header = ヘッダーなし
+debug-fx-underrun = アンダーラン
+debug-fx-phase = デコーダーの状態
+debug-fx-window-row = ウィンドウ残量 / 出力行
+debug-fx-bytes = 残りバイト / スキャン済み
+debug-fx-rle-pixels = RLE ピクセル
+debug-fx-jpeg-position = JPEG 列 / ブロック / ビット
+debug-fx-marker-restart = マーカーによる再開
+debug-fx-no-strips = デコード済みの帯がありません。
+debug-fx-mixer-order = ラッチ済みの優先順 (奥から手前)。
+debug-fx-plane = プレーン
+debug-fx-enabled = 有効
+debug-fx-blend-pair = ブレンド係数ペア
+debug-fx-palette-offset = パレットオフセット
+debug-fx-vdc-bg = VDC 背景
+debug-fx-vdc-sprites = VDC スプライト
+debug-fx-live = 現在値
+debug-fx-latched = ラッチ値
+debug-fx-start = 記録を開始
+debug-fx-stop = 記録を停止
+debug-fx-clear = 履歴を消去
+debug-fx-capture-hint = 記録を開始してから実行またはステップ実行すると、イベントが記録されます。
+debug-fx-no-events = まだイベントが記録されていません。
+debug-fx-latest = 最新のフィールド
+debug-fx-field-picker = フィールド
+debug-fx-field = フィールド { $field } · ティック { $tick }
+debug-fx-dropped = 欠落したイベント: { $count }
+debug-fx-writes = チップへの書き込み
+debug-fx-sectors = CD セクター
+debug-fx-rainbow-blocks = Rainbow ブロック
+debug-fx-reset = リセット
+debug-fx-map = フィールドマップ
+debug-fx-axes = 走査線 ↓ · ラスター切り替えからのドット →
+debug-fx-event-count = 表示中のイベント: { $count }
+debug-fx-host = ホスト
+debug-fx-writer = バスアドレス { $address } · 発行元 { $actor }
+debug-fx-fetch-detail = KRAM ワード { $word } · バンク一致 { $accepted }
+debug-fx-listing = 逆アセンブリで表示
+debug-fx-partial = 部分記録
+debug-fx-open = 記録中
+debug-fx-write = { $chip } 書き込み { $port } ← { $value }
+debug-fx-irq = IRQ ライン { $lines } · V810 レベル { $level }
+debug-fx-irq-accept = V810 が IRQ { $code } を受理
+debug-fx-ack = { $initiator } ACK バイト { $lane } · { $address } ← { $value }
+debug-fx-unmapped = 未実装の書き込み先
+debug-fx-data = データ
+debug-fx-header = ヘッダー
+debug-fx-audio = 音声
+debug-fx-sector = CD セクター { $lba } · { $kind }
+debug-fx-slot = KING スロット { $slot } · { $instruction } · フェッチドット { $dot }
+debug-fx-block = Rainbow ブロック { $marker } · { $state }
+debug-fx-input = コントローラーポート
+debug-fx-system = システム制御
+debug-fx-timer = タイマー
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Atari 5200 を実行またはステップ実行して映像処理を記録します。
+debug-a5200-screen-memory = LMS 画面メモリ
+debug-a5200-charset = 文字セット
+debug-a5200-player-missile = プレイヤー／ミサイル
+debug-a5200-single-line = 単一走査線の解像度
+debug-a5200-double-line = 二重走査線の解像度
+debug-a5200-missiles = ミサイル
+debug-a5200-player = プレイヤー { $number }
+debug-a5200-blank = 空白行 × { $count }
+debug-a5200-mode = モード { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = メモリリフレッシュ
+debug-a5200-dl = 表示リスト
+debug-a5200-lms = LMS
+debug-a5200-name = 文字コード
+debug-a5200-data = 文字データ
+debug-a5200-name-data = 文字コードとデータ
+debug-a5200-playfield = プレイフィールド
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = 待機
+debug-a5200-unobserved = 未記録
+debug-a5200-register-write = レジスタ書き込み
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY IRQ
+debug-a5200-grid = DMA マップ
+debug-a5200-dma = ANTIC DMA
+debug-a5200-events = イベント
+debug-a5200-budget = サイクル配分
+debug-a5200-listing = 逆アセンブリで表示
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI エッジ
+debug-a5200-entry = 割り込みルーチン開始
+debug-a5200-screen = 画面
+debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
+debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
+
+## PC-FXGA debugger
+
+debug-fxga-buffer = 表示バッファー { $buffer }
+debug-fxga-depth = Z バッファー
+debug-fxga-texture = テクスチャー RAM
+debug-fxga-bank = テクスチャーバンク
+debug-fxga-beam = Aurora 走査線 { $line } · ドット { $dot }
+debug-fxga-front = 表示中のバッファー: { $buffer }
+debug-fxga-depth-preview = グレースケールは各 Z 値の上位バイトを表します。
+debug-fxga-texture-preview = グレースケールは { $bits } ビットのテクセル値を表します。
+debug-fxga-results = 変換結果
+debug-fxga-fifo = FIFO: { $used } / 32 ワード
+debug-fxga-packet = パケット { $header } · データ { $received } / { $target } ワード
+debug-fxga-recent = 最近のコマンド
+debug-fxga-no-commands = 記録中に完了したコマンドはありません。
+debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
+debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
+debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
+
+## Atari 5200 guest diagnostics
+
+debug-guest-faults = プログラムの不具合
+debug-a5200-fault-start = 検出を開始
+debug-a5200-fault-stop = 検出を停止
+debug-a5200-fault-clear = 検出結果を消去
+debug-a5200-fault-cold = 書き込み前のRAM読み出しを調べるには、電源投入時から検出を有効にしてください。
+debug-a5200-fault-empty = まだ何も検出されていません。
+debug-a5200-observation = 観察結果
+debug-a5200-fault = プログラムの不具合の可能性
+debug-a5200-copy-prompt = プロンプトをコピー
+debug-a5200-fault-list = ANTICは表示リストの1 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-screen = ANTICは画面データの4 KiBページの末尾に達し、次のバイトを同じページの先頭から読みました。意図した動作の場合もあります。
+debug-a5200-fault-base = PMBASEまたはCHBASEに書いた値には、このアドレス境界でANTICが無視するビットが含まれています。
+debug-a5200-fault-dli = 前の表示リスト割り込みの処理中に次の割り込みが発生しました。次の割り込みまでに処理から戻るか確認してください。
+debug-a5200-fault-vbi = 次の垂直帰線期間が始まったときも、前回の処理が続いていました。戻るまでに行う処理の量を確認してください。
+debug-a5200-fault-vector = 割り込み処理が、まだ書き込まれていないRAM上のベクターのバイトを読みました。割り込みを有効にする前に両方のバイトを書いてください。
+debug-a5200-fault-irq = 同じPOKEY割り込み要因が、割り込み処理に3回入っても保留されたままでした。処理のどこでその要因を解除するか確認してください。
+debug-a5200-fault-pot = ゲームが測定中にPOTレジスターを読みました。最終値が必要なら、ALLPOTの該当ビットが0になるまで待ってください。
+debug-a5200-fault-ram = CPUが、まだ書き込まれていないRAMのバイトを読みました。プログラムがそのバイトをどこで初期化するか確認してください。
+debug-a5200-fault-stack = スタック上で256バイトを超えるデータを保持しようとして、まだ必要なバイトが上書きされました。プッシュとプルの数や、戻らない呼び出しを確認してください。
+debug-a5200-fault-jam = SALLYがJAM命令を読み込み、実行を停止しました。その命令と、そこに至るまでの流れを確認してください。
+debug-a5200-fault-hotspot = カートリッジのバンク切り替えアドレスに書き込みが発生しました。切り替え範囲の外からのインデックス付き書き込みか、命令に伴う補助的な書き込みです。アドレスと、切り替えが意図したものかを確認してください。
+debug-a5200-fault-facts = アドレス { $address } · フレーム { $frame } · ライン { $line } · サイクル { $slot }
+debug-a5200-fault-value = 値 { $value }
+debug-a5200-fault-pc = CPU命令 { $pc }
+debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
+debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = テンキー
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = ジョイスティック調整…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = テンキー
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = スタート
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = ポーズ
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = リセット
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = ポート { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = このゲームのテンキー用の画像
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = ジョイスティック調整…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = 画像を選ぶ…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = 画像を外す
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して閉じます。右のボタンは閉じるだけです。
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = ジョイスティック調整（ポート { $port }）
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = スティックから指を離して「次へ」を選んでください。
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = スティックを端まで数回ぐるりと回して「保存」を選んでください。
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = 下のボタン：次へ／保存。右のボタン：キャンセル。
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = 次へ
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = 保存
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = やり直す
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = 初期値を使う
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = スティックの位置
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = GTIA 書き込みシャドー
+debug-a5200-antic-shadow = ANTIC 書き込みシャドー
+debug-a5200-pokey-shadow = POKEY 書き込みシャドー
+debug-a5200-profile-banks = カートリッジバンク別の集計
+debug-a5200-unbanked = バンクなし
+debug-a5200-profile-interrupts = 割り込みハンドラー
+debug-a5200-bank-cost = { $name } · { $instructions } 命令 · マスタークロック { $ticks } サイクル
+debug-a5200-handler-cost = { $source } ({ $address }) · { $entries } 回 · マスタークロック { $ticks } サイクル（呼び出し先を含む）
