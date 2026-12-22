@@ -117,7 +117,7 @@ schemes! {
     TurboSoft128 = 51, 128, 8, Primary;
     UltraCart = 52, 32, 8, Primary;
     MegaMax = 61, 2048, 16, Primary;
-    TheCart128 = 62, 131072, 8, Primary;
+    TheCart128 = 62, 131_072, 8, Primary;
     TheCart32 = 65, 32768, 8, Primary;
     TheCart64 = 66, 65536, 8, Primary;
     Corina1024 = 84, 1032, 16, Primary;

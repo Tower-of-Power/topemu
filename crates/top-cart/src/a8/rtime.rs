@@ -171,10 +171,10 @@ impl RTime8 {
     }
 
     fn register(&self) -> u8 {
+        const CYCLE_SECONDS: u64 = 146_097 * 86_400;
         if self.state.address >= 7 {
             return self.state.scratch[usize::from(self.state.address - 7)];
         }
-        const CYCLE_SECONDS: u64 = 146_097 * 86_400;
         let elapsed = self.state.elapsed_ticks / u64::from(self.seed.ticks_per_second.get());
         let seconds = (self.seed.seconds_since_2000 % CYCLE_SECONDS + elapsed % CYCLE_SECONDS)
             % CYCLE_SECONDS;

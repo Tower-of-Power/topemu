@@ -3,7 +3,7 @@
 
 use alloc::{collections::BTreeMap, sync::Arc};
 
-use top_state::{Pod, StateError};
+use top_state::{Get, Pod, StateError};
 
 use super::state::{self, StateBytes};
 use super::{Claims, Driven, Scheme, Select, cartridge::WINDOW};
@@ -59,7 +59,7 @@ impl Writable {
                 return Err(StateError::InvalidScalar);
             }
             previous = Some(key);
-            self.pages.insert(key, Arc::new(state::get(input)?));
+            self.pages.insert(key, Arc::new(input.get()?));
         }
         Ok(())
     }
@@ -68,6 +68,10 @@ impl Writable {
 /// Physical RAM-Cart switch and jumper settings supplied by the mount.
 /// Module is the A/B/C switch value with additional module bits above it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent physical switches and jumpers"
+)]
 pub struct RamCartOptions {
     pub write_protected: bool,
     pub half_select: bool,

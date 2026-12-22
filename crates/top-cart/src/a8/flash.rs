@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! AMD-style command state on MaxFlash, SIC! and The!Cart (quirks 7–8).
+//! AMD-style command state on `MaxFlash`, SIC! and The!Cart (quirks 7–8).
 //!
 //! Commands use physical chip addresses. Every die owns an independent
 //! command phase and erase deadline. Only real reads toggle status. See
@@ -53,7 +53,6 @@ impl FlashDelta {
         self.revision
     }
 
-    #[must_use]
     pub fn sectors(&self) -> impl Iterator<Item = (usize, &[u8])> + '_ {
         self.sectors
             .iter()
