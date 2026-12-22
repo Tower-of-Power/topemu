@@ -175,7 +175,8 @@ Each report names what was measured:
 - `state`: the final state hash compared by `--compare`; `pinned_state` is the
   value checked into the source.
 - `stages.jag-play`: ordinary Play only.
-- `stop_save`: mean host time of one state save, state load and state-file save.
+- `stop_save_ms`: mean host time of one state `save`, state `load` and
+  state-`file` save.
 - `bus`: per-master transfers, busy ticks and wait ticks, from a second run of
   the same interval with the `BusOccupancy` observer. That run must end in the
   same state as Play. Plain Play uses a disabled observer and counts nothing.

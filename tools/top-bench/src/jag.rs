@@ -216,9 +216,9 @@ impl<T> From<Option<T>> for Pin<T> {
 /// Costs of stopping to save, kept out of the Play row.
 #[derive(Serialize)]
 struct StopSave {
-    state_save_ms: f64,
-    state_load_ms: f64,
-    file_save_ms: f64,
+    save: f64,
+    load: f64,
+    file: f64,
 }
 
 #[derive(Serialize)]
@@ -239,7 +239,8 @@ struct JagReport {
     emulated_seconds: f64,
     pinned_state: Pin<u64>,
     max_instructions_per_second: Pin<u64>,
-    stop_save: StopSave,
+    /// Mean milliseconds per operation.
+    stop_save_ms: StopSave,
     bus: BTreeMap<&'static str, BusRow>,
 }
 
@@ -286,7 +287,7 @@ impl Machine {
         Ok(())
     }
 
-    fn state(&self) -> Result<u64, String> {
+    fn state(&mut self) -> Result<u64, String> {
         let (mut scratch, mut cache) = self.system.hash_tools();
         self.system
             .state_hash(&mut scratch, &mut cache)
@@ -327,11 +328,7 @@ impl Machine {
             black_box(&image[..len]);
         }
         let [save, load, file] = total.map(|time| time.as_secs_f64() * 1000.0 / f64::from(repeats));
-        Ok(StopSave {
-            state_save_ms: save,
-            state_load_ms: load,
-            file_save_ms: file,
-        })
+        Ok(StopSave { save, load, file })
     }
 }
 
@@ -449,15 +446,26 @@ pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Res
         emulated_seconds: ticks as f64 / hz as f64,
         pinned_state: pins.state.into(),
         max_instructions_per_second: pins.max_instructions_per_second.into(),
-        stop_save,
+        stop_save_ms: stop_save,
         bus: bus_rows(&counts, ticks),
     };
-    let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    let pins = pinned_protocol.then_some((pins, rate));
+    publish(&report, opts, pins)
+}
+
+/// Write the report, then check it against the pins and the baseline.
+fn publish(
+    report: &JagReport,
+    opts: &Options,
+    pins: Option<(Pins, Option<u64>)>,
+) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(report).map_err(|error| error.to_string())?;
     println!("{json}");
     if let Some(path) = &opts.json {
         fs::write(path, &json).map_err(|error| error.to_string())?;
     }
-    if pinned_protocol {
+    if let Some((pins, rate)) = pins {
+        let state = report.base.state;
         if pins.state.is_some_and(|pin| pin != state) {
             return Err(format!("state {state:016x} differs from the pinned digest"));
         }
