@@ -413,24 +413,36 @@ mod cartridge_sound {
         for (register, vector_expected) in [(0x5e, false), (0x50, true)] {
             let mut system = fitted(
                 Pokey::At0450,
-                Irq { pokey_1: true, ..Irq::default() },
+                Irq {
+                    pokey_1: true,
+                    ..Irq::default()
+                },
                 &[
                     0x58, // CLI
                     0xa9, 3, 0x8d, 0x5f, 4, // Start chip.
                     0xa9, 0x40, 0x8d, 0x58, 4, // Fast timer 1.
                     0xa9, 1, 0x8d, 0x5e, 4, // IRQEN.
                     0xa9, 0, 0x8d, 0x59, 4, // STIMER.
-                    0xea, 0xea,
-                    0x8d, register, 4, // Clear IRQEN on the pulse, or leave it set.
+                    0xea, 0xea, 0x8d, register,
+                    4, // Clear IRQEN on the pulse, or leave it set.
                     0x4c, 30, 0xf0,
                 ],
                 A7800TimingProfile::Ntsc,
             );
             let mut vector_read = false;
-            system.machine.sys.advance(0, 8000, None, Some(&mut |s| {
-                vector_read |= s.proposal.pin_address == 0xfffe
-                    && s.proposal.direction == Direction::Read;
-            })).unwrap();
+            system
+                .machine
+                .sys
+                .advance(
+                    0,
+                    8000,
+                    None,
+                    Some(&mut |s| {
+                        vector_read |= s.proposal.pin_address == 0xfffe
+                            && s.proposal.direction == Direction::Read;
+                    }),
+                )
+                .unwrap();
             assert_eq!(vector_read, vector_expected);
         }
     }
