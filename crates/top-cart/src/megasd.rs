@@ -16,7 +16,11 @@
 //!
 //! # Overview
 //!
-//! No emulator MD+/MegaSD source or FPGA implementation was read. Hack
+//! The vendor manual \[1] is the primary contract. Where it is silent, this
+//! device follows Genesis Plus GX \[7], compared with PicoDrive \[8]:
+//! `consensus` where the two agree, `single-source (GPGX)` where they
+//! differ or only \[7] models the point. Neither is a hardware
+//! measurement; U-0531 and U-0532 list what a cartridge must confirm. Hack
 //! driver source was read as the software under test; no source is
 //! reproduced here. `official` below means authoritative for Terraonion's
 //! own device. Driver observations are `single-source`, not measurements
@@ -27,9 +31,10 @@
 //!
 //! The default-disabled overlay occupies `$03F7F6–$03FFFF`; accesses
 //! otherwise reach ordinary game ROM. Enable it with **one word write** of
-//! `$CD54` to `$03F7FA`; two byte writes do not enable it. Any other value
+//! `$CD54` to `$03F7FA`; two byte writes do not enable it. Any other word
 //! written to that port closes it and restores ROM visibility (official
-//! \[1] p. 2). See `State::write`.
+//! \[1] p. 2). Byte writes to the port change nothing, open or closed
+//! (consensus \[7]\[8]). See `State::write`.
 //!
 //! # Register / port map
 //!
@@ -37,7 +42,7 @@
 //! Address           Open-overlay function ([1] p. 2, official)
 //! $03F7F6           ID word $4241 (ASCII BA)
 //! $03F7F8           ID word $5445 (ASCII TE)
-//! $03F7FA           Overlay key/control
+//! $03F7FA           Overlay key/control; reads $CD54 while open ([7][8])
 //! $03F7FC           Response to previous command, where defined
 //! $03F7FE           Command write / command-completion read
 //! $03F800-$03FFFF   2,048-byte shared parameter/result area
@@ -115,19 +120,37 @@
 //!    synthesized by the emulator.
 //! 3. **Commands and responses.** Commands require word writes. Response
 //!    data is at `$03F7FC` unless a shared-area output is specified
-//!    (official \[1] p. 2). This model's provisional command timing,
-//!    reset and error policy is HACK-0020 ([`COMMAND_MASTER_CYCLES`],
-//!    confidence `unknown`, not hardware evidence): one command takes 384
-//!    MD master cycles (1,152 reference ticks); busy reads `$0100`, ready
-//!    `$0000`; parameters are captured on submission; busy writes are
-//!    ignored and counted; unsupported and firmware-unavailable commands
-//!    set a sticky opcode diagnostic bit and preserve the shared area and
-//!    playback intent. Unsupported `$1C`–`$1F` return their documented
-//!    error value 0 so a stale playing response cannot masquerade as
-//!    success; other unsupported opcodes retain the previous response
-//!    because their response behaviour is unspecified. Disabling
-//!    HACK-0020 ([`Config::command_model`]) refuses construction before
-//!    guessing reset state. See `State::advance`.
+//!    (official \[1] p. 2).
+//!    - *Completion.* No source gives a processing time. \[7] completes
+//!      every command inside the write and always reads the command port as
+//!      `$0000`; \[8] does the same except that a play command stays busy
+//!      until its next 1/75-second update. This device follows \[7]
+//!      (single-source (GPGX)): the command takes effect at the next MD
+//!      reference tick, which orders it after the write and before any later
+//!      bus cycle, so software always reads ready. A real ARM is slower
+//!      (U-0532). A pending edge restored from an older savestate still
+//!      completes at its saved tick, reads busy as `$0100` until then, and
+//!      ignores and counts further command writes.
+//!    - *Parameters.* Shared u32 fields are big endian (consensus \[7]\[8]).
+//!    - *Reset.* Power-on and console reset close the overlay (official
+//!      \[1] p. 2), clear the response and stop playback (consensus
+//!      \[7]\[8]), clear the shared area and restore volume 255
+//!      (single-source (GPGX)). The volume is a register value, not the
+//!      manual's separate 80% menu option (note 8).
+//!    - *Unavailable commands.* `$1C`–`$21` are unsupported and answer 0
+//!      (single-source (GPGX); 0 is also the documented error for
+//!      `$1C`–`$1F`). `$17`–`$19` without a data track, and undefined
+//!      opcodes, change nothing, including the previous response
+//!      (single-source (GPGX); \[8] clears the response instead).
+//!      Firmware 1.03 treats `$16`, `$1A` and `$1B` as undefined
+//!      (official \[1] for their introduction in 1.04). All of these set a
+//!      sticky opcode diagnostic bit and leave the shared area and playback
+//!      untouched.
+//!    - *Invalid selection.* A play command for an absent track is ignored:
+//!      current playback and the response are kept and a diagnostic counts
+//!      it (single-source (GPGX); \[8] clears the response).
+//!
+//!    See `State::advance`.
 //! 4. **No stop opcode.** There is no separate stop opcode or track-select
 //!    latch documented: track selection is the parameter of a play
 //!    command. Drivers use `$1300` as stop (and as pause in Comix Zone),
@@ -137,14 +160,25 @@
 //!    inventory; single-source \[4] lines 32–57 and \[3] stop/fade
 //!    routines). 150/75 = 2 seconds; the 8-bit parameter allows at most
 //!    255/75 = 3.4 seconds in that encoding (official units; bounds are
-//!    arithmetic). The manual does not define volume gain law, initial
-//!    volume, fade curve, post-fade cursor/gain restoration, repeated-play
-//!    restart semantics, invalid tracks or missing media responses for
-//!    `$11/$12`; do not invent a fade-in command (U-0531, U-0532,
-//!    `unknown`, absence in \[1] pp. 2–7). HACK-0020 provisionally uses a
-//!    linear register/255 gain, a linear fade to a cursor-preserving
-//!    pause, retained register volume on resume, and makes `$14` resume
-//!    and `$15` volume cancel an in-progress fade. See [`State::pcm_level`].
+//!    arithmetic). There is no fade-in command. The manual does not define
+//!    the points below; they are single-source (GPGX) \[7], because \[8]
+//!    implements neither volume nor fades:
+//!    - `$13` acts only while playing. Parameter 0 pauses at once and
+//!      cancels a running fade. A nonzero parameter starts a fade of that
+//!      many sectors, or restarts a running one from the volume register.
+//!    - The fade is linear from the volume register to silence. At its end
+//!      playback is paused, the cursor stays where it was and the volume
+//!      register is unchanged, so `$14` resumes at full register volume.
+//!    - `$14` acts only while paused. It neither restarts a stopped or
+//!      ended track nor disturbs a running fade.
+//!    - `$15` during a fade keeps the fade running: the new volume scales
+//!      the rest of the envelope and is the volume left afterwards.
+//!    - Volume is linear, register/255.
+//!    - A play command cancels a fade and starts at the selection's first
+//!      sample, including when the same track is already playing. A track
+//!      that ends during a fade is ended and its fade cancelled.
+//!
+//!    See [`State::pcm_level`].
 //! 5. **Ready is different from playing.** After command submission the
 //!    ARM is busy; software must send no further command until it
 //!    completes. Read `$03F7FE`: **high byte zero** means command
@@ -152,13 +186,12 @@
 //!    not prescribe a `$FFFF` busy value or a particular low-byte value.
 //!    The overlay may be closed while a command runs, then reopened to poll
 //!    it (official \[1] p. 6). Command completion is not track completion:
-//!    use `$16` for the documented playing/not-playing response. Busy
-//!    duration in 68000 cycles, time to first sample, command-to-audio
-//!    ordering, result visibility during busy, writes while busy, and
-//!    whether a fade command remains busy through its duration are not
-//!    specified, and no cycle count or instantaneous-completion assumption
-//!    is licensed by the manual (official \[1] pp. 3, 6, for the separate
-//!    interfaces; remaining questions `unknown`, U-0532).
+//!    use `$16` for the documented playing/not-playing response, 0 or 1 in
+//!    the response word (official \[1] p. 3; \[8] places it in the high
+//!    byte). A fading track is still playing. The manual gives no busy
+//!    duration, time to first sample, result visibility during busy or
+//!    effect of a write while busy; note 3 states the adopted contract and
+//!    U-0532 keeps the hardware question open.
 //! 6. **Data and file commands.** These are part of the vendor interface
 //!    (register map above), even though no use of them was found in the
 //!    inspected music command paths; do not silently advertise them as
@@ -173,7 +206,7 @@
 //!    semantics. It also documents `$03F808 = $00` as "Transfer to ROM",
 //!    implying a destination-type selector whose other values it never
 //!    defines; treat every other value as undefined (U-0531). Multi-byte
-//!    field endianness, short reads and bus ownership timing also need
+//!    file fields, short reads and bus ownership timing also need
 //!    confirmation (U-0531, `unknown`). This device marks these opcodes
 //!    unsupported (note 3) and never invents successful empty results;
 //!    future file support must bind guest paths to an immutable prepared
@@ -202,10 +235,26 @@
 //!    looping, `REM LOOP n` restarts `n` sectors from track start, and
 //!    `REM NOLOOP` forces no loop (official \[1] pp. 6–7). Do not convert
 //!    sample-offset `$1F` loop fields into sector offsets without
-//!    preserving their units. Conflicting repeated comments, parsing
-//!    case/spacing, invalid offsets, INDEX/pregap interactions and whether
-//!    comments override sector-range `$1B` playback are unspecified
-//!    (`unknown`, U-0532). A soundpack can pair a CUE with audio files,
+//!    preserving their units. A loop offset at or past the end of its track
+//!    loops from the track start (single-source (GPGX)). For `$1B`
+//!    (single-source (GPGX) unless noted; \[8] applies no CUE override):
+//!    - Bit 0 of the parameter selects looping; other bits are ignored.
+//!    - The start track is the first one that ends after the start sector.
+//!      Without one the command is ignored like an absent track. A start
+//!      sector before that track moves to its first sector.
+//!    - The end sector is exclusive. One past the last track is clamped to
+//!      that track's end. One at or before the start sector selects the end
+//!      of the start track.
+//!    - The start track's CUE comment replaces the command's loop mode and
+//!      loop sector, with its offset counted from the track start.
+//!    - The loop sector must lie from the start track's first sector up to
+//!      the effective end, otherwise the start track's first sector is
+//!      used. That sector can precede the start sector. \[7] also refuses a
+//!      loop sector in a later track; the manual states no such limit, so
+//!      it is accepted here (official \[1] pp. 2–5; \[8] accepts it too).
+//!
+//!    Conflicting repeated comments, parsing case/spacing and
+//!    INDEX/pregap interactions are unspecified (`unknown`, U-0532). A soundpack can pair a CUE with audio files,
 //!    leaving the ROM/patch separate; CUE filenames are lookup metadata,
 //!    not a firmware identity test. The host import subset, its fail-closed
 //!    boundaries and the pack fingerprint are in
@@ -223,7 +272,10 @@
 //!    (official \[2]). `$15` affects CDDA/WAV, with no documented command
 //!    controlling console FM/PSG (official \[1] p. 3). 44.1 kHz/16-bit/
 //!    stereo is explicitly specified for direct WAV playback (official
-//!    \[1] p. 5). The permitted references do not provide `MegaSD` DAC rate,
+//!    \[1] p. 5). The mixer applies the documented 80% default as linear
+//!    amplitude, the law \[7] uses for its own CD-DA percentage
+//!    (single-source (GPGX); its default is 100%). The references do not
+//!    provide `MegaSD` DAC rate,
 //!    filtering, gain in dB relative to FM/PSG, clipping arithmetic, output
 //!    delay, seek latency, gapless-loop sample boundaries or PAL/NTSC
 //!    timing effects (U-0532, `unknown`). The 2023 WAV/SFX experiment \[6]
@@ -287,15 +339,16 @@
 //!     Phase is a remainder over the exact MD reference tick frequency.
 //!     End, loop and fade transitions are device deadlines, independent of
 //!     the host mix grid. The source is projected onto the mixer as
-//!     expansion PCM under the HACK-0020 gain/hold policy; no native FM/PSG
-//!     timing is changed. CART File chunk v3 appended the command state and
+//!     expansion PCM with the gain of note 8, each output sample holding the
+//!     latest source pair as Mode 1 CD-DA does; no native FM/PSG timing is
+//!     changed. A play command's first pair sounds when the command takes
+//!     effect, and a loop continues without a gap (single-source (GPGX)). CART File chunk v3 appended the command state and
 //!     v4 appends the clocked cursor; the frozen v2 layout and its migration
 //!     (MD+ absent) are retained, the enclosing MD/CD/32X File chunks remain
 //!     separate and retain their versions, and positional images still
 //!     require an exact matching schema. A v3 save with a fade in progress
 //!     restarts the full requested fade duration at the load cut; elapsed
-//!     fade progress is unavailable. Provisional behaviour is HACK-0020,
-//!     not additional hardware evidence. See [`State`], [`Cursor`] and
+//!     fade progress is unavailable. See [`State`], [`Cursor`] and
 //!     `Cartridge::install_megasd_tracks`.
 //! 11. **Verified media identities.** Metadata observation only; no hardware
 //!     authority. Columns, `ArcadeTV` v20230330 (the smaller of two Columns
@@ -328,11 +381,12 @@
 //!
 //! # Known unknowns
 //!
-//! - [U-0531] — Per-hack FM fallback; identification/reset/lane behaviour,
-//!   serial byte order, the malformed serial endpoint, `$1D` destination
+//! - [U-0531] — Per-hack FM fallback; hardware confirmation of the reset,
+//!   readback and error contract; serial byte order, the malformed serial endpoint, `$1D` destination
 //!   byte-range text and destination-type values, error/field gaps.
-//! - [U-0532] — Command latency, audio transitions, fade/volume/DAC/mix,
-//!   simultaneous streams, CUE edge cases and `$1B`/`$1F` override rules.
+//! - [U-0532] — Real command latency, hardware confirmation of the audio
+//!   transitions, DAC and mix level, simultaneous streams, CUE edge cases
+//!   and `$1F` override rules.
 //! - [U-0533] — Bounded corpus coverage (IPS presence, other audio
 //!   formats), per-hack extra-device requirements.
 //! - [U-0167] — Flash-cart command matrix for other vendors and shipping
@@ -368,11 +422,20 @@
 //!    reads against emulated timestamps, one-shot/loop/range/volume/fade
 //!    exercises compared by sample hash and transition timestamp, replay
 //!    under different host buffer sizes, and per-hack acceptance against
-//!    recorded hardware runs. Only the vendor PDF attachment was fetched
-//!    from the emulator repository; no linked emulator implementation was
-//!    opened. The `msuplus-tracker` API lookup returned 404, and the
+//!    recorded hardware runs. The `msuplus-tracker` API lookup returned 404, and the
 //!    accessible `msu-md-sonic`/`msu-md-sonic2` repositories are MSU-MD, so
 //!    they were not substituted as MD+ driver evidence.
+//! 7. Genesis Plus GX (GPGX), commit `6f6d34f43e4bb691588361f99f0733b78424c698`
+//!    (`single-source`, the only complete MD+ model found):
+//!    `core/cart_hw/megasd.c:79-101` reset, `:355-474` playback, loop and
+//!    fade progress, `:479-890` overlay writes and commands, `:892-973`
+//!    overlay reads, `core/cd_hw/cdd.c:212-234` CD reset, `:1500-1590`
+//!    volume and mix percentage. Its own comment says that command
+//!    processing time is not emulated.
+//! 8. `PicoDrive`, commit `acf78313371b412fb021c849298ad7b03b9e8d95`,
+//!    `pico/cd/megasd.c:38-272` (`single-source`; its author states that it
+//!    was written from \[1] without the device). It returns `RATE` instead
+//!    of the manual's numeric ID; note 1 stands.
 //!
 //! [U-0167]: archived source
 //! [U-0531]: archived source
