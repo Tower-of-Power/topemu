@@ -896,3 +896,4 @@ tdo-control-fire = 発射
 tdo-control-coin = コイン
 
 settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。

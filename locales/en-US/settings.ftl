@@ -893,3 +893,4 @@ tdo-control-fire = Fire
 tdo-control-coin = Coin
 
 settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS
+settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integrity claims.

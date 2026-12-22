@@ -68,6 +68,34 @@ impl BiosChoice {
         }
     }
 
+    #[must_use]
+    pub fn option_def() -> top_host_api::OptionDef {
+        use top_host_api::{EnhancementClass, OptionDef, OptionValue};
+
+        OptionDef {
+            key: Self::KEY.into(),
+            label: "Boot BIOS".into(),
+            description:
+                "Automatic uses the stock BIOS when available. The open BIOS is for casual play."
+                    .into(),
+            category: Some("general".into()),
+            values: [
+                ("auto", "Automatic"),
+                ("stock", "Stock BIOS"),
+                ("open", "Open BIOS"),
+            ]
+            .into_iter()
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+            default: "auto".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        }
+    }
+
     /// Resolve the selected firmware before starting the machine.
     ///
     /// # Errors
@@ -101,7 +129,7 @@ impl BiosChoice {
 }
 
 /// Firmware ready to pass to the cold-start path.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum SelectedBios {
     Stock { bytes: Vec<u8>, path: PathBuf },
     Open { fallback: bool },

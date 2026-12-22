@@ -896,3 +896,4 @@ tdo-control-fire = Disparo
 tdo-control-coin = Ficha
 
 settings-bios-slot-a5200-stock-bios = BIOS original do Atari 5200
+settings-bios-detail-a5200-stock-bios = Necessária para o modo BIOS original e os modos de integridade.
