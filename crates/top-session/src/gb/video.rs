@@ -45,6 +45,22 @@ pub enum GbLcdCorrection {
     Agb,
 }
 
+/// Where the picture sits when the cartridge runs on a GBA (ADR-0025 §5).
+///
+/// `Native` is the Game Boy's own 160×144 panel. The other two are the GBA's
+/// 240×160 panel with the same picture centred at its native size, or stretched
+/// to the full width. The player switches between them with `L` or `R`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum GbScreen {
+    #[default]
+    Native,
+    Centred,
+    Stretched,
+}
+
+/// The GBA panel used by [`GbScreen::Centred`] and [`GbScreen::Stretched`].
+const PANEL: (usize, usize) = (240, 160);
+
 /// Integer presentation controls downstream of the canonical A/V digests.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct GbPresentation {
@@ -52,13 +68,30 @@ pub struct GbPresentation {
     pub correction: GbLcdCorrection,
     /// Previous-frame weight in Q8, from 0 to 255.
     pub blend: u8,
-    /// Pixels to remove from the left, top, right and bottom.
+    /// Pixels to remove from the left, top, right and bottom. Ignored on the
+    /// GBA panel, which frames the whole picture.
     pub crop: [u8; 4],
+    pub screen: GbScreen,
 }
 
 impl GbPresentation {
+    fn source_crop(self) -> [usize; 4] {
+        match self.screen {
+            GbScreen::Native => self.crop.map(usize::from),
+            GbScreen::Centred | GbScreen::Stretched => [0; 4],
+        }
+    }
+
+    /// Size of the shown frame.
+    pub(super) fn output_size(self) -> Option<(usize, usize)> {
+        match self.screen {
+            GbScreen::Native => self.bounds(),
+            GbScreen::Centred | GbScreen::Stretched => Some(PANEL),
+        }
+    }
+
     pub(super) fn bounds(self) -> Option<(usize, usize)> {
-        let [left, top, right, bottom] = self.crop.map(usize::from);
+        let [left, top, right, bottom] = self.source_crop();
         let width = WIDTH.checked_sub(left + right)?;
         let height = HEIGHT.checked_sub(top + bottom)?;
         (width != 0 && height != 0).then_some((width, height))
@@ -245,6 +278,8 @@ impl Picture {
 pub(super) struct Display {
     history: Vec<[u8; 3]>,
     pixels: Vec<u8>,
+    /// The GBA panel around `pixels`, when the picture is shown on one.
+    panel: Vec<u8>,
     info: Option<FieldInfo>,
 }
 
@@ -255,7 +290,7 @@ impl Display {
     }
 
     pub(super) fn compose(&mut self, picture: &Picture, settings: GbPresentation, remember: bool) {
-        let [left, top, _, _] = settings.crop.map(usize::from);
+        let [left, top, _, _] = settings.source_crop();
         let Some((width, height)) = settings.bounds() else {
             return;
         };
@@ -322,13 +357,46 @@ impl Display {
             );
         }
         self.info = picture.info;
+        self.frame_panel(settings.screen);
+    }
+
+    /// Place the composed 160×144 picture on the black GBA panel. Stretching
+    /// repeats every other column (nearest neighbour, 160 to 240). The
+    /// hardware's own column pattern is not measured (U-2643).
+    fn frame_panel(&mut self, screen: GbScreen) {
+        let width = match screen {
+            GbScreen::Native => return,
+            GbScreen::Centred => WIDTH,
+            GbScreen::Stretched => PANEL.0,
+        };
+        let (panel_width, panel_height) = PANEL;
+        let (left, top) = ((panel_width - width) / 2, (panel_height - HEIGHT) / 2);
+        self.panel.clear();
+        self.panel.resize(panel_width * panel_height * 4, 0);
+        for (y, source) in self.pixels.chunks_exact(WIDTH * 4).enumerate() {
+            let start = ((top + y) * panel_width + left) * 4;
+            let row = &mut self.panel[start..start + width * 4];
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                let from = x * WIDTH / width * 4;
+                pixel.copy_from_slice(&source[from..from + 4]);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    fn pixels_panel(&self, at: usize) -> [u8; 4] {
+        core::array::from_fn(|i| self.panel[at + i])
     }
 
     pub(super) fn frame(&self, settings: GbPresentation) -> Option<FrameRef<'_>> {
         let info = self.info.as_ref()?;
-        let (width, height) = settings.bounds()?;
+        let (width, height) = settings.output_size()?;
+        let pixels = match settings.screen {
+            GbScreen::Native => &self.pixels,
+            GbScreen::Centred | GbScreen::Stretched => &self.panel,
+        };
         Some(FrameRef {
-            pixels: &self.pixels,
+            pixels,
             width: u32::try_from(width).ok()?,
             height: u32::try_from(height).ok()?,
             pitch: u32::try_from(width * 4).ok()?,
@@ -404,5 +472,40 @@ mod tests {
         display.invalidate();
         display.compose(&picture, settings, true);
         assert_eq!(&display.pixels[..4], &[0; 4]);
+    }
+
+    #[test]
+    fn gba_panel_centres_or_stretches_the_whole_picture() {
+        let mut picture = Picture::new();
+        // Column 0 is white (blank), column 1 is the darkest custom shade.
+        for y in 0..HEIGHT {
+            picture.codes[y * WIDTH + 1] = top_core::gb::dmg_shade_pixel(3);
+        }
+        let mut settings = GbPresentation {
+            palette: GbPalette::Custom([[9; 3], [9; 3], [9; 3], [7; 3]]),
+            screen: GbScreen::Centred,
+            crop: [8; 4],
+            ..GbPresentation::default()
+        };
+        assert_eq!(settings.output_size(), Some((240, 160)));
+        let at = |display: &Display, x: usize, y: usize| {
+            let i = (y * 240 + x) * 4;
+            u32::from_ne_bytes(display.pixels_panel(i))
+        };
+        let mut display = Display::default();
+        display.compose(&picture, settings, false);
+        // 40 columns and 8 rows of black border around 160×144.
+        assert_eq!(at(&display, 39, 8), 0);
+        assert_eq!(at(&display, 40, 7), 0);
+        assert_eq!(at(&display, 40, 8), 0x00ff_ffff);
+        assert_eq!(at(&display, 41, 8), 0x0007_0707);
+        assert_eq!(at(&display, 200, 151), 0);
+        settings.screen = GbScreen::Stretched;
+        display.compose(&picture, settings, false);
+        // Output columns 0 and 1 read source column 0, column 2 reads 1.
+        assert_eq!(at(&display, 1, 8), 0x00ff_ffff);
+        assert_eq!(at(&display, 2, 8), 0x0007_0707);
+        assert_eq!(at(&display, 239, 151), 0x00ff_ffff);
+        assert_eq!(at(&display, 0, 152), 0);
     }
 }
