@@ -34,12 +34,13 @@ pub enum Profile {
     NesFourScore,
     NesHori4p,
     PcePad,
+    PceMultitap,
     PcfxPad,
     PcfxMouse,
 }
 
 impl Profile {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 32] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -69,6 +70,7 @@ impl Profile {
         Self::NesFourScore,
         Self::NesHori4p,
         Self::PcePad,
+        Self::PceMultitap,
         Self::PcfxPad,
         Self::PcfxMouse,
     ];
@@ -105,6 +107,7 @@ impl Profile {
             Self::NesFourScore => "Four Score (Players 1–4)",
             Self::NesHori4p => "Hori 4 Players Adapter (Players 3–6)",
             Self::PcePad => "PC Engine Controller",
+            Self::PceMultitap => "TurboTap (Players 2–5)",
             Self::PcfxPad => "PC-FX pad",
             Self::PcfxMouse => "PC-FX mouse",
         }
@@ -142,6 +145,7 @@ impl Profile {
             Self::NesFourScore => "nes-four-score",
             Self::NesHori4p => "nes-hori-4p",
             Self::PcePad => "pce-pad",
+            Self::PceMultitap => "pce-multitap",
             Self::PcfxPad => "pcfx-pad",
             Self::PcfxMouse => "pcfx-mouse",
         }
@@ -184,7 +188,8 @@ impl Profile {
             (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
             (Layout::Nes, Some(top_session::NES_FOUR_SCORE)) => Some(Self::NesFourScore),
             (Layout::Nes, Some(top_session::NES_HORI_4P)) => Some(Self::NesHori4p),
-            (Layout::PcEngine, Some(top_session::pce::PCE_JOYPAD)) => Some(Self::PcePad),
+            // Player 1 maps the same pad rows whatever is in the socket.
+            (Layout::PcEngine, Some(_)) => Some(Self::PcePad),
             (Layout::PcFx, Some(top_session::PCFX_PAD)) => Some(Self::PcfxPad),
             (Layout::PcFx, Some(top_session::PCFX_MOUSE)) => Some(Self::PcfxMouse),
             _ => None,
@@ -278,9 +283,14 @@ impl Profile {
                     pad(Button::A, "I"),
                     pad(Button::Select, "Select"),
                     pad(Start, "Run"),
+                    pad(Button::Y, "III"),
+                    pad(Button::L, "IV"),
+                    pad(Button::X, "V"),
+                    pad(Button::R, "VI"),
                 ]);
                 rows
             }
+            Self::PceMultitap => Self::multitap_actions(Self::PcePad, None),
             Self::NesFourScore | Self::NesHori4p => {
                 Self::multitap_actions(Self::NesPad, Some(Button::X as u16))
             }

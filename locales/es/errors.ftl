@@ -248,6 +248,21 @@ pce-save-export-live = Ese es el archivo en el que guarda el juego en marcha. El
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = El archivo tiene { $actual } bytes; esta memoria tiene { $expected } bytes.
 
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = No se ha encontrado { $slot }. Elige tu copia en Ajustes → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } no ha podido usar { $slot }. Revisa el archivo en Ajustes → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = Este archivo está incompleto. Consigue una copia completa del juego.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = El tipo de cartucho elegido para este juego no encaja con el archivo. En los ajustes del juego, pon Tipo de cartucho en Auto.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = Este archivo ocupa { $bytes } bytes, que no es el tamaño de un cartucho de Atari 5200.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = Este archivo encaja en dos tipos de cartucho. Elige el tipo en los ajustes del juego.
+
 ## Game Boy Advance BIOS failures.
 
 # Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.

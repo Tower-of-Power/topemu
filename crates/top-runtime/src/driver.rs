@@ -843,7 +843,9 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)?;
         if enabled {
             self.stepping = None;
-            if let Some(gdb) = &mut self.live_gdb {
+            if self.session.pce_session().is_some() {
+                self.stop_gdb(true);
+            } else if let Some(gdb) = &mut self.live_gdb {
                 gdb.on_rules_detached();
             }
         }
@@ -968,6 +970,12 @@ impl Driver<'_> {
             Command::Input(event) => self.input(event)?,
             Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
+            Command::A5200Keypad { port, keys } => {
+                self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::A5200Sticks(sticks) => {
+                self.update_input(|input| input.set_a5200_sticks(sticks));
+            }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
@@ -1099,8 +1107,12 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.session.gdb_target().is_none() {
-            return Err(CommandError::Debug(DebugError::Unsupported));
+        let target = self
+            .session
+            .gdb_target()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))?;
+        if !target.permits_gdb() {
+            return Err(CommandError::Debug(DebugError::Refused));
         }
         let gdb = crate::gdb::LiveGdb::bind(addr, config).map_err(CommandError::Io)?;
         let bound = gdb.local_addr().map_err(CommandError::Io)?;

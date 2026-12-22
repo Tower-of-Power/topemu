@@ -700,6 +700,10 @@ impl RuntimeRewind for GbaDesktop {
 }
 
 impl RuntimeSession for GbaDesktop {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self.session_mut())
+    }
+
     fn diagnostic_epoch(&self) -> Option<u32> {
         Some(GBA_BEHAVIOR_EPOCH)
     }

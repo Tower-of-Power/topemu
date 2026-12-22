@@ -463,12 +463,12 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
     });
 }
 
-fn memory_label(name: &'static str) -> egui::WidgetText {
+pub(super) fn memory_label(name: &str) -> egui::WidgetText {
     use top_probe::symbols::pce::{ARCADE_PORTS, ARCADE_RAM};
     match name {
         ARCADE_RAM => top_i18n::t!("shell-pce-arcade-ram").into(),
         ARCADE_PORTS => top_i18n::t!("shell-pce-arcade-ports").into(),
-        _ => name.into(),
+        _ => super::tools::a5200_shadow_label(name).map_or_else(|| name.into(), Into::into),
     }
 }
 

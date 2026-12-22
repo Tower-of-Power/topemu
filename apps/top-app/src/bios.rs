@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The desktop's global BIOS settings and the paths used at the next start.
 use std::{
+    borrow::Cow,
     fs, io,
     io::Read,
     path::{Path, PathBuf},
@@ -661,6 +662,7 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::PcFx => key == pcfx::BIOS,
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
         System::Gba => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
@@ -717,6 +719,11 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Needed to run Japanese Mega CD games.",
         ),
         Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+        Slot::A5200Stock => (
+            "Atari 5200 stock BIOS",
+            "Required for Stock BIOS mode and integrity claims.",
+        ),
+        Slot::A5200Open => ("Atari 5200 open BIOS", "Built-in Atari 5200 monitor."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
@@ -805,12 +812,17 @@ fn page_with_sms_rows(
         .into_iter()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
+            let detail = if slot == Slot::A5200Stock {
+                Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
+            } else {
+                Cow::Borrowed(detail)
+            };
             let key = slot.key();
             let mut row = BiosRow {
                 key,
                 label,
                 status: format!("Missing · {detail}"),
-                detail: detail.into(),
+                detail: detail.as_ref().into(),
                 overridden: config.bios.contains_key(key),
                 warning: false,
                 alternative_boot: None,

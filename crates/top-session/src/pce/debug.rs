@@ -273,6 +273,46 @@ fn location(
 }
 
 impl PceSession {
+    /// Whether the runtime has locked debugger access.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        self.integrity
+    }
+
+    /// Lock or unlock debugger access. A lock retires all previously armed
+    /// debugger rules, steps and freezes.
+    pub fn set_pce_integrity_mode(&mut self, enabled: bool) {
+        if enabled && !self.integrity {
+            for (id, _) in self.rules() {
+                let _ = self.clear_rule(id);
+            }
+            if let Some(step) = self.debugger.exec.obs.step {
+                let _ = self.clear_rule(step.id);
+            }
+            self.debugger.memory.freezes.clear();
+        }
+        self.integrity = enabled;
+    }
+
+    /// Install a dedicated rule so remote detach cannot remove a matching
+    /// desktop rule or a second remote request's rule.
+    ///
+    /// # Errors
+    /// Refuses a rule during integrity mode, or an invalid rule.
+    pub fn install_pce_debug_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        let entry = RuleEntry::compile(rule, &self.debugger.exec.obs.symbols)?;
+        self.install_pce_rule_entry(entry)
+    }
+
+    fn install_pce_rule_entry(&mut self, entry: RuleEntry) -> Result<RuleId, DebugError> {
+        if self.integrity {
+            return Err(DebugError::Refused);
+        }
+        let id = self.debugger.allocate()?;
+        self.debugger.exec.obs.rules.insert(id, entry);
+        Ok(id)
+    }
+
     /// The observed instruction that last wrote a byte, including its
     /// resolved store and MPR image at instruction start.
     #[must_use]
@@ -906,9 +946,7 @@ impl Probe for PceSession {
         {
             return Ok(id);
         }
-        let id = self.debugger.allocate()?;
-        self.debugger.exec.obs.rules.insert(id, entry);
-        Ok(id)
+        self.install_pce_rule_entry(entry)
     }
 
     fn replace_rule(&mut self, id: RuleId, rule: Rule) -> Result<RuleId, DebugError> {

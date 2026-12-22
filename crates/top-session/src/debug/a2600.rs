@@ -661,7 +661,7 @@ impl A2600Debugger {
         if !continuous {
             self.exec.obs.pc = None;
         }
-        self.collected.begin(&mut self.exec.obs, continuous);
+        self.collected.begin(&mut self.exec.obs.collect, continuous);
         Faults::begin(&mut self.exec.obs);
         if let Some(journal) = &mut self.exec.obs.writes {
             journal.clear();
@@ -672,7 +672,8 @@ impl A2600Debugger {
     /// writes into the last-writer table. Any other pass leaves nothing behind.
     pub(crate) fn end_run(&mut self, cut: Time, kept: bool) {
         self.observed_until = kept.then_some(cut);
-        self.collected.end(&mut self.exec.obs, cut, kept);
+        self.collected
+            .end(&mut self.exec.obs.collect, cut, kept, M6507);
         self.faults.end(&mut self.exec.obs, cut.edge, kept);
         if let Some(journal) = &mut self.exec.obs.writes {
             if kept {
@@ -716,7 +717,7 @@ impl A2600Debugger {
         if self.events_on {
             self.restart_events();
         }
-        self.collected.timeline_changed(&mut self.exec.obs);
+        self.collected.timeline_changed(&mut self.exec.obs.collect);
         self.faults.timeline_changed(&mut self.exec.obs);
         self.observed_until = None;
         self.exec.invalidate_history();
@@ -734,7 +735,7 @@ impl A2600Debugger {
         self.set_events(false);
         self.cancel_step();
         self.edit.clear();
-        self.collected.clear(&mut self.exec.obs);
+        self.collected.clear(&mut self.exec.obs.collect);
         self.faults.disable(&mut self.exec.obs);
         self.exec.obs.writes = None;
         self.observed_until = None;

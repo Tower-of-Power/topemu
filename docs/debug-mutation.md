@@ -986,6 +986,24 @@ logical field boundaries, never inside a mid-frame stop. Last-writer tracking is
 opt-in over `DRAM`, `CART_NVRAM` and `EEPROM`, recording 65SC02 instructions,
 Suzy DMA writes (`WriterOrigin::Dma`) and admitted debug mutations.
 
+### 4.6 Atari 5200 (SALLY)
+
+Physical DRAM and the logical bus range `$0000..=$3FFF` address the same
+16 KiB block. Validate a whole request before writing through its page
+barrier. Refuse ranges touching ROM, BIOS, chip ports or undriven addresses.
+The physical ROM image uses payload offsets, and BIOS and chip shadows
+collapse their bus mirrors. Shadow bytes are known after the corresponding
+guest write is observed. Memory search and freezes target physical DRAM.
+
+Use the [shared 6502 register boundary and status mask](../crates/top-6502/src/cpu.rs)
+from §4.4. A changed transaction
+uses one epoch, one outside-write count and the shared transcript. It ends
+a cold-boot recording and cancels outstanding resume receipts and steps.
+Freezes reassert at a retained field start and preserve an armed step.
+State loads clear freezes, while rewind retains them. Claim admission clears freezes, and debugger
+mutation under a claim is refused at dispatch as specified by
+[ADR-0036 §8](adr/0036-atari-5200-family.md#8-integrity-and-acceptance).
+
 ## 5. Bounded transcript & undo/redo model
 
 Every changing transaction (§2) appends one transcript entry. The

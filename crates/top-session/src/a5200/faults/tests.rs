@@ -50,6 +50,7 @@ fn context(role: Option<AccessRole>, irqst: u8, allpot: u8) -> Context<impl Fn(u
         interrupt: None,
         returning: false,
         access_role: role,
+        backing: None,
     }
 }
 
