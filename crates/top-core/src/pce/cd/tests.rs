@@ -391,20 +391,20 @@ fn board_fader_write_restarts_selected_stem() {
     let mut pcm = Pcm::default();
     let later = 25 * Grid::MILLISECOND;
     // The test samples output through the board mixer, without spinning the drive.
-    for at in (Grid::PCM..=later).step_by(Grid::PCM as usize) {
+    for at in (Grid::PCM..=later).step_by(usize::try_from(Grid::PCM).unwrap()) {
         dev.sound.close_output(at, &mut pcm);
     }
     assert_eq!(pcm.0.first(), Some(&[5000, -5000]));
-    let before = match &dev.sound {
-        crate::pce::sound::Sound::Cd(mixer) => mixer.cdda_stem(),
-        _ => unreachable!(),
+    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
+        unreachable!();
     };
+    let before = mixer.cdda_stem();
     assert!(before[0] < 10000);
     dev.write(0x1f_f80f, 0x0c, later);
-    let after = match &dev.sound {
-        crate::pce::sound::Sound::Cd(mixer) => mixer.cdda_stem(),
-        _ => unreachable!(),
+    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
+        unreachable!();
     };
+    let after = mixer.cdda_stem();
     assert_eq!(after, [10000, -10000]);
     assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
 }

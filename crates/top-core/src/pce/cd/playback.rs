@@ -416,7 +416,7 @@ pub(super) fn seek_ticks(from: u32, to: u32) -> u64 {
     let high = from.max(to);
     let start = band(low);
     let end = band(high);
-    let sectors_per_turn = |i: usize| i as u32 + 10;
+    let sectors_per_turn = |i: usize| u32::try_from(i).expect("seek band index") + 10;
     // Keep hundredths of a turn so the 1606.48 full-band contribution
     // survives the fit. Partial-band turn counts truncate first.
     let turns = if start < end {
@@ -429,7 +429,7 @@ pub(super) fn seek_ticks(from: u32, to: u32) -> u64 {
     // Units below are ten-thousandths of a millisecond.
     let time = match turns {
         ..=8_000 => 3_000_000 + half_turn,
-        ..=16_000 => 3_660_000 + half_turn,
+        8_001..=16_000 => 3_660_000 + half_turn,
         ..=64_400 => (3_660_000 + half_turn).saturating_add_signed(
             (i64::try_from(turns).expect("bounded turn count") - 16_100) * 1666 / 80,
         ),

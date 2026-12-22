@@ -230,7 +230,9 @@ impl Expansion {
 
     pub const fn dma_edge(&self, _channel: DmaChannel<cd::Channel>) -> Option<u64> {
         // The ADPCM transfer channel is connected by #560.
-        None
+        match self {
+            Self::Absent | Self::Cd(_) => None,
+        }
     }
 
     pub fn claims_slot_page(&self, address: u32) -> bool {
@@ -240,7 +242,11 @@ impl Expansion {
         }
     }
 
-    pub fn service_dma(&mut self, _channel: DmaChannel<cd::Channel>, _at: u64) {}
+    pub fn service_dma(&mut self, _channel: DmaChannel<cd::Channel>, _at: u64) {
+        match self {
+            Self::Absent | Self::Cd(_) => {}
+        }
+    }
 
     pub fn peek(&self, address: u32) -> PortRead {
         match self {

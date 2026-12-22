@@ -712,7 +712,7 @@ impl System<Pce> {
             .devices
             .expansion
             .installed_cd()
-            .map(|cd| cd.view())
+            .map(super::expansion::CdExpansion::view)
     }
 
     #[must_use]

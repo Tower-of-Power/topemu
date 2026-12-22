@@ -97,7 +97,7 @@ impl Sound {
                             first,
                             rate: 48_000,
                             frames: &[frame],
-                        })
+                        });
                     })
                     .expect("ordered PCE mixer edges");
             }
@@ -106,7 +106,11 @@ impl Sound {
         due
     }
 
-    pub fn service_sources(&mut self, _at: u64) {}
+    pub fn service_sources(&mut self, _at: u64) {
+        match self {
+            Self::Silent(_) | Self::Cd(_) => {}
+        }
+    }
 
     pub fn advance_cut(&mut self, cut: u64) {
         if let Self::Silent(state) = self {
