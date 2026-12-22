@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
 use top_audio::pce::{OutputPath, PceMixer};
+use top_huc6270::{Vdc, vce::Vce};
 use top_huc6280::{Cpu, Phase, Snapshot};
 use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
@@ -31,7 +32,7 @@ use super::{
     mapper::{self, CardState},
     profile::PceProfile,
     sound::{self, SoundState},
-    video::{self, Raster, Video},
+    video::{self, Clock, Raster, Saved, VceImage, VdcImage, Video},
 };
 use crate::System;
 
@@ -41,12 +42,15 @@ const VERSION: u16 = 1;
 const EPOCH: u32 = 1;
 const CD_EPOCH: u32 = 2;
 const CD_POLICY: &[u8] = b"PCE CD data and audio v2";
+const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
+const LIVE_VIDEO_VERSION: u16 = 2;
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
 const CPU_CONTRACT: u64 = 0xf7d3_bc49_7674_f6e7;
 
 pub struct Parameters {
     pub(super) profile: PceProfile,
+    single_video: bool,
     media: Vec<Medium>,
     pub(super) cd: Option<CdBoard>,
     pub(super) accessories: PceAccessories,
@@ -54,9 +58,15 @@ pub struct Parameters {
 }
 
 impl Parameters {
-    pub(super) fn new(profile: PceProfile, bytes: &[u8], accessories: PceAccessories) -> Self {
+    pub(super) fn new(
+        profile: PceProfile,
+        bytes: &[u8],
+        accessories: PceAccessories,
+        single_video: bool,
+    ) -> Self {
         Self {
             profile,
+            single_video,
             media: alloc::vec![Medium {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
@@ -64,6 +74,14 @@ impl Parameters {
             cd: None,
             accessories,
             table: board::TABLE.fingerprint().to_be_bytes(),
+        }
+    }
+
+    const fn policy(&self) -> &'static [u8] {
+        if self.single_video {
+            SINGLE_POLICY
+        } else {
+            board::POLICY
         }
     }
 
@@ -115,7 +133,7 @@ impl Parameters {
     fn fingerprint(&self) -> [u8; 16] {
         let medium = &self.media[0];
         let mut digest = Sha256::new();
-        digest.update(board::POLICY);
+        digest.update(self.policy());
         digest.update(sound::POLICY);
         digest.update(self.table);
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
@@ -137,9 +155,10 @@ impl Parameters {
     }
 
     pub(super) fn machine_identity(&self) -> MachineIdentity<'static> {
+        let epoch = if self.cd.is_some() { CD_EPOCH } else { EPOCH };
         MachineIdentity {
             fingerprint: self.fingerprint(),
-            behaviour_epoch: if self.cd.is_some() { CD_EPOCH } else { EPOCH },
+            behaviour_epoch: epoch + u32::from(self.single_video),
             tables: u64::from_be_bytes(self.table),
             continuations: &[CPU_CONTRACT],
             host_event_capacity: QUEUE,
@@ -157,7 +176,7 @@ impl Parameters {
             fields: &[
                 IdentityField {
                     name: "composition",
-                    bytes: board::POLICY,
+                    bytes: self.policy(),
                 },
                 IdentityField {
                     name: "parts and decode",
@@ -191,6 +210,7 @@ impl Parameters {
     fn duplicate(&self) -> Self {
         Self {
             profile: self.profile,
+            single_video: self.single_video,
             media: self
                 .media
                 .iter()
@@ -331,9 +351,8 @@ impl BoardState {
     }
 }
 
-/// Whole-board scalar snapshot. Device instances keep their own codecs.
 #[derive(Clone, Copy, Pod)]
-pub struct PceScalars {
+struct CoreScalars {
     #[id(1)]
     card: CardState,
     #[id(2)]
@@ -416,6 +435,15 @@ impl Parameters {
     }
 }
 
+/// Whole-board scalar snapshot. Device instances keep their own codecs.
+#[derive(Clone, Copy, Pod)]
+pub struct PceScalars {
+    #[id(1)]
+    core: CoreScalars,
+    #[id(2)]
+    single: Option<Saved>,
+}
+
 macro_rules! instances {
     ($visit:ident, $layout:expr) => {
         let layout = $layout;
@@ -440,20 +468,25 @@ macro_rules! instances {
         if matches!(layout.expansion, ExpansionLayout::SuperCd) {
             $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
         }
-        $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
+    };
+}
+
+macro_rules! append_video {
+    ($visit:ident, $single:expr) => {
+        if $single {
+            $visit!(live vce, VceImage, video::VCE_PATH, Vce::CHUNK_ID, Vce::CHUNK_VERSION);
+            $visit!(live vdc, VdcImage, video::VDC_PATH, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
+            $visit!(live clock, Clock, video::PATH, video::CHUNK, LIVE_VIDEO_VERSION);
+        } else {
+            $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
+        }
     };
 }
 
 impl Machine {
     pub(super) fn scalars(&self) -> PceScalars {
         let cd = self.devices.expansion.installed_cd();
-        PceScalars {
-            cd: cd.map(super::expansion::CdExpansion::save),
-            adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
-            super_ram: cd
-                .and_then(|cd| cd.super_ram.as_ref())
-                .map_or_else(SuperState::default, |ram| ram.state),
-            bram: self.devices.expansion.bram().map(|(_, gate)| gate),
+        let core = CoreScalars {
             memory_base: self.devices.memory_base.as_ref().map(|base| base.state),
             card: self.devices.card.save(),
             cpu: self.cpu.snapshot(),
@@ -461,7 +494,17 @@ impl Machine {
             mix: self.devices.sound.save(),
             board: self.board,
             video: self.devices.video.save(),
+            cd: cd.map(super::expansion::CdExpansion::save),
+            bram: self.devices.expansion.bram().map(|(_, gate)| gate),
+            adpcm: cd.map_or_else(AdpcmView::default, |cd| cd.adpcm.state),
+            super_ram: cd
+                .and_then(|cd| cd.super_ram.as_ref())
+                .map_or_else(SuperState::default, |ram| ram.state),
             psg: self.devices.sound.save_psg(),
+        };
+        PceScalars {
+            core,
+            single: self.devices.video.chips().map(video::Single::save),
         }
     }
 }
@@ -481,43 +524,61 @@ impl Stateful for Machine {
     }
 
     fn load_scalars(&mut self, s: &PceScalars) {
-        self.devices.card.load(s.card);
-        self.cpu.load_scalars(&s.cpu);
-        self.devices.input = Input::Pad(s.input);
-        self.devices.sound.load(s.mix, &s.psg);
+        let core = &s.core;
+        self.devices.card.load(core.card);
+        self.cpu.load_scalars(&core.cpu);
+        self.devices.input = Input::Pad(core.input);
+        self.devices.sound.load(core.mix, &core.psg);
         match &mut self.devices.expansion {
             Expansion::Cd(cd) => cd.restore(
-                s.cd.as_ref().expect("validated CD state"),
-                s.bram.expect("validated CD BRAM state"),
-                s.adpcm,
-                s.super_ram,
+                core.cd.as_ref().expect("validated CD state"),
+                core.bram.expect("validated CD BRAM state"),
+                core.adpcm,
+                core.super_ram,
             ),
             Expansion::Tennokoe2(backup) => {
-                backup.gate = s.bram.expect("validated backup state");
+                backup.gate = core.bram.expect("validated backup state");
             }
             Expansion::Absent => {}
         }
         if let Some(base) = &mut self.devices.memory_base {
-            base.state = s.memory_base.expect("validated Memory Base state");
+            base.state = core.memory_base.expect("validated Memory Base state");
         }
-        self.devices.video = Video::Blank(s.video);
-        self.board = s.board;
+        if let (Some(chips), Some(saved)) = (self.devices.video.chips_mut(), &s.single) {
+            chips.load(saved);
+        } else {
+            self.devices.video = Video::Blank(core.video);
+        }
+        self.board = core.board;
     }
 
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
-        Cpu::validate(&s.cpu, &())?;
-        s.mix.validate(&s.psg, config.profile, config.mixer())?;
-        if !s.card.fits(config.profile.mapper)
-            || s.input.pins > 3
-            || s.cd.is_some() != config.cd.is_some()
-            || !s.super_ram.valid(config.cd)
-            || s.bram.is_some() != config.layout().expansion.has_bram()
-            || s.memory_base.is_some() != config.accessories.memory_base
-            || s.memory_base.is_some_and(|base| !base.valid(s.input.pins))
-            || s.board.irq > 1
-            || s.cd.is_none() && (s.board.irq != 0 || s.board.irq_since != 0)
+        let core = &s.core;
+        Cpu::validate(&core.cpu, &())?;
+        core.mix
+            .validate(&core.psg, config.profile, config.mixer())?;
+        if !core.card.fits(config.profile.mapper)
+            || core.input.pins > 3
+            || s.single.is_some() != config.single_video
+            || core.cd.is_some() != config.cd.is_some()
+            || !core.super_ram.valid(config.cd)
+            || core.bram.is_some() != config.layout().expansion.has_bram()
+            || core.memory_base.is_some() != config.accessories.memory_base
+            || core
+                .memory_base
+                .is_some_and(|base| !base.valid(core.input.pins))
         {
             return Err(StateError::InvalidScalar);
+        }
+        let irq_mask = u8::from(config.cd.is_some()) | (u8::from(config.single_video) << 1);
+        if core.board.irq & !irq_mask != 0 || (irq_mask == 0 && core.board.irq_since != 0) {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(live) = &s.single {
+            if core.video != Raster::default() {
+                return Err(StateError::InvalidScalar);
+            }
+            live.validate(core.board.next_master, core.board.irq)?;
         }
         Ok(())
     }
@@ -525,14 +586,17 @@ impl Stateful for Machine {
     fn validate_cut(s: &PceScalars, config: &Parameters, cut: Time) -> Result<(), StateError> {
         Self::validate(s, config)?;
         let edge = Grid::edge(cut).map_err(|_| StateError::InvalidScalar)?;
-        let board = &s.board;
+        let board = &s.core.board;
         if !Machine::live_cut(edge)
             || Grid::align(edge, MASTER, 0) != Some(board.next_master)
             || board.cpu_edge != board.next_master.checked_sub(Grid::MASTER)
-            || !s.video.valid(edge)
+            || (s.single.is_none() && !s.core.video.valid(edge))
+            || (edge == 0 && board.irq_since != 0)
+            || (edge != 0 && board.irq_since >= edge)
             || !s
+                .core
                 .mix
-                .valid_cut(&s.psg, config.profile, config.mixer(), edge)
+                .valid_cut(&s.core.psg, config.profile, config.mixer(), edge)
             || !board.valid_queue(edge)
             || !s.valid_expansion(config, edge)
             || !s.valid_cpu_cut(edge)
@@ -555,6 +619,9 @@ impl Stateful for Machine {
                 board::WRAM,
                 sound::WAVE,
                 SUPER_RAM,
+                video::PALETTE,
+                video::VRAM,
+                video::SATB,
             ]),
             "unordered memory block IDs"
         );
@@ -584,6 +651,9 @@ impl Stateful for Machine {
         {
             f(&ram.ram);
         }
+        if let Some(video) = self.devices.video.chips() {
+            video.blocks(f);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -610,6 +680,9 @@ impl Stateful for Machine {
         {
             f(&mut ram.ram);
         }
+        if let Some(video) = self.devices.video.chips_mut() {
+            video.blocks_mut(f);
+        }
     }
 
     fn validate_block_wire(
@@ -623,19 +696,21 @@ impl Stateful for Machine {
             self.devices
                 .sound
                 .psg()
-                .validate_block_wire(id, wire, &s.psg, cut)
+                .validate_block_wire(id, wire, &s.core.psg, cut)
+        } else if id == video::PALETTE && !wire.chunks_exact(2).all(|word| word[1] <= 1) {
+            Err(StateError::InvalidScalar)
         } else {
             Ok(())
         }
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe_instances(w, Layout::BASE);
+        describe_instances(w, Layout::BASE, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
         w.put(b"PCEP");
-        describe_instances(w, self.params.layout());
+        describe_instances(w, self.params.layout(), self.params.single_video);
     }
 
     fn positional_scalar_len(&self) -> usize {
@@ -646,35 +721,62 @@ impl Stateful for Machine {
             };
         }
         instances!(count, self.params.layout());
+        append_video!(count, self.params.single_video);
         len
     }
 
     fn put_positional<W: Put>(&self, s: &PceScalars, w: &mut W) {
         macro_rules! put {
             (optional $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.$field.as_ref().expect("installed device state").put(w);
+                s.core
+                    .$field
+                    .as_ref()
+                    .expect("installed device state")
+                    .put(w);
+            };
+            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.single
+                    .as_ref()
+                    .expect("installed video state")
+                    .$field
+                    .put(w);
             };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.$field.put(w);
+                s.core.$field.put(w);
             };
         }
         instances!(put, self.params.layout());
+        append_video!(put, self.params.single_video);
     }
 
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
         let layout = self.params.layout();
-        s.cd = layout.expansion.has_cd().then(CdState::default);
-        s.bram = layout.expansion.has_bram().then(BramState::default);
-        s.memory_base = layout.memory_base.then(MemoryBaseState::default);
+        s.core.cd = layout.expansion.has_cd().then(CdState::default);
+        s.core.bram = layout.expansion.has_bram().then(BramState::default);
+        s.core.memory_base = layout.memory_base.then(MemoryBaseState::default);
+        s.single = self.params.single_video.then(Saved::default);
+        s.core.video = Raster::default();
         macro_rules! get {
             (optional $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.$field.as_mut().expect("installed device state").get(r)?;
+                s.core
+                    .$field
+                    .as_mut()
+                    .expect("installed device state")
+                    .get(r)?;
+            };
+            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                s.single
+                    .as_mut()
+                    .expect("installed video state")
+                    .$field
+                    .get(r)?;
             };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                s.$field.get(r)?;
+                s.core.$field.get(r)?;
             };
         }
         instances!(get, self.params.layout());
+        append_video!(get, self.params.single_video);
         Ok(())
     }
 
@@ -687,30 +789,46 @@ impl Stateful for Machine {
                     top_state::scalar_hash(
                         $path,
                         $tag,
-                        s.$field.as_ref().expect("installed device state"),
+                        s.core.$field.as_ref().expect("installed device state"),
                     ),
                 );
             };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-                f($path, $tag, top_state::scalar_hash($path, $tag, &s.$field));
+                f(
+                    $path,
+                    $tag,
+                    top_state::scalar_hash($path, $tag, &s.core.$field),
+                );
+            };
+            (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                f(
+                    $path,
+                    $tag,
+                    top_state::scalar_hash(
+                        $path,
+                        $tag,
+                        &s.single.as_ref().expect("installed video state").$field,
+                    ),
+                );
             };
         }
         instances!(
             hash,
             Layout {
                 expansion: ExpansionLayout::new(
-                    s.bram.is_some(),
-                    s.cd.is_some(),
-                    s.super_ram.present()
+                    s.core.bram.is_some(),
+                    s.core.cd.is_some(),
+                    s.core.super_ram.present()
                 ),
-                memory_base: s.memory_base.is_some(),
+                memory_base: s.core.memory_base.is_some(),
                 card_version: mapper::VERSION,
             }
         );
+        append_video!(hash, s.single.is_some());
     }
 }
 
-fn describe_instances<W: Put>(w: &mut W, layout: Layout) {
+fn describe_instances<W: Put>(w: &mut W, layout: Layout, single_video: bool) {
     macro_rules! describe {
         ($($prefix:ident)+, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             w.put(&$path);
@@ -720,15 +838,16 @@ fn describe_instances<W: Put>(w: &mut W, layout: Layout) {
         };
     }
     instances!(describe, layout);
+    append_video!(describe, single_video);
 }
 
 impl PceScalars {
     fn valid_expansion(&self, config: &Parameters, edge: u64) -> bool {
-        let Some(cd) = &self.cd else {
+        let Some(cd) = &self.core.cd else {
             return true;
         };
-        let board = &self.board;
-        self.adpcm.valid(edge)
+        let board = &self.core.board;
+        self.core.adpcm.valid(edge)
             && cd.valid(edge, config.disc_count(), board.ordinal)
             && cd.queued().len() + board.queued() <= usize::from(QUEUE)
             && cd.queued().iter().all(|e| {
@@ -744,33 +863,34 @@ impl PceScalars {
     }
 
     fn valid_cpu_cut(&self, cut: u64) -> bool {
-        let board = &self.board;
+        let board = &self.core.board;
         if cut == 0 {
-            return self.cpu == Snapshot::default()
+            return self.core.cpu == Snapshot::default()
                 && board.request.is_none()
                 && board.seq == 0
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
-                && self.card.latch == 0
-                && self.input.pins == 0
-                && self.input.pressed == 0
+                && self.core.card.latch == 0
+                && self.core.input.pins == 0
+                && self.core.input.pressed == 0
                 && self
+                    .core
                     .memory_base
                     .is_none_or(|base| base == MemoryBaseState::default());
         }
         let mut cpu = Cpu::default();
-        cpu.load_scalars(&self.cpu);
+        cpu.load_scalars(&self.core.cpu);
         let Some(last) = board.cpu_edge else {
             return false;
         };
         if !matches!(
             cpu.phase(),
-            Phase::Nominal | Phase::ReadWait | Phase::WriteWait
+            Phase::Nominal | Phase::ReadWait | Phase::WriteWait | Phase::Contention
         ) || board.pending_reset && cut <= last + 1
         {
             return false;
         }
-        let (remaining, post_wait, interrupt) = cpu_timing(&self.cpu);
+        let (remaining, post_wait, interrupt) = cpu_timing(&self.core.cpu);
         let request_ok = match (board.request, cpu.pending_access()) {
             (Some(start), Some(access)) if start <= last && start % Grid::MASTER == 0 => {
                 let elapsed = (last - start) / Grid::MASTER;
@@ -782,15 +902,37 @@ impl PceScalars {
                         let wait = u64::from(access.video_wait(cpu.speed()));
                         wait != 0 && clocks == nominal + wait
                     }
+                    Phase::Contention => {
+                        let wait = u64::from(access.video_wait(cpu.speed()));
+                        let initial = nominal
+                            + if matches!(access.direction, top_huc6280::Direction::Read) {
+                                wait
+                            } else {
+                                0
+                            };
+                        self.single.is_some()
+                            && wait != 0
+                            && (1..=3).contains(&remaining)
+                            && clocks
+                                .checked_sub(initial)
+                                .is_some_and(|retry| retry != 0 && retry % 3 == 0)
+                    }
                     _ => false,
                 }
             }
             (None, None) => true,
             _ => false,
         };
+        let deferred_wait = cpu
+            .pending_access()
+            .filter(|access| {
+                cpu.phase() == Phase::Contention
+                    && matches!(access.direction, top_huc6280::Direction::Write(_))
+            })
+            .map_or(0, |access| access.video_wait(cpu.speed()));
         request_ok
             && remaining <= u32::from(cpu.speed().ticks())
-            && post_wait == 0
+            && post_wait == deferred_wait
             && board.accepted_irq.is_some() == interrupt
             && board
                 .accepted_irq
@@ -799,12 +941,8 @@ impl PceScalars {
 }
 
 impl FileMachine for Machine {
-    fn needs_block_wire(&self, id: MemId) -> bool {
-        id == sound::WAVE
-    }
-
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
-        visit_instances(s, visitor, Layout::BASE)
+        visit_instances(s, visitor, Layout::BASE, false)
     }
 
     fn visit_configured<V: Visitor>(
@@ -812,7 +950,11 @@ impl FileMachine for Machine {
         s: &mut PceScalars,
         visitor: &mut V,
     ) -> Result<(), Error> {
-        visit_instances(s, visitor, self.params.layout())
+        visit_instances(s, visitor, self.params.layout(), self.params.single_video)
+    }
+
+    fn needs_block_wire(&self, id: MemId) -> bool {
+        id == sound::WAVE || id == video::PALETTE
     }
 }
 
@@ -820,10 +962,11 @@ fn visit_instances<V: Visitor>(
     s: &mut PceScalars,
     visitor: &mut V,
     layout: Layout,
+    single_video: bool,
 ) -> Result<(), Error> {
     macro_rules! visit {
         (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
-            visitor.instance($path, &mapper::file_schema($version), &mut s.card)?;
+            visitor.instance($path, &mapper::file_schema($version), &mut s.core.card)?;
         };
         (optional $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
             visitor.instance(
@@ -833,9 +976,25 @@ fn visit_instances<V: Visitor>(
                     version: $version,
                     previous: None,
                 },
-                s.$field
+                s.core
+                    .$field
                     .as_mut()
                     .ok_or(Error::Scalar(StateError::InvalidScalar))?,
+            )?;
+        };
+        (live $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            visitor.instance(
+                $path,
+                &Schema::<$ty> {
+                    tag: $tag,
+                    version: $version,
+                    previous: None,
+                },
+                &mut s
+                    .single
+                    .as_mut()
+                    .ok_or(Error::Scalar(StateError::InvalidScalar))?
+                    .$field,
             )?;
         };
         ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -846,11 +1005,12 @@ fn visit_instances<V: Visitor>(
                     version: $version,
                     previous: None,
                 },
-                &mut s.$field,
+                &mut s.core.$field,
             )?;
         };
     }
     instances!(visit, layout);
+    append_video!(visit, single_video);
     Ok(())
 }
 

@@ -15,4 +15,7 @@ Trigger each comparator on the first, middle and last pixel with and without Z w
 
 ## Current implementation choice
 
-Use the documented collision gate and provisional resume/abort rules in note 10.
+Use the documented collision gate and provisional resume/abort rules in note
+10. The stopped operation has no bus request or deadline. Resume schedules
+retirement of the held slot on the next Tom tick. Abort publishes the
+current pointers, discards the operation and does not signal completion.

@@ -258,6 +258,23 @@ pub struct Edge {
     pub vsync_low: bool,
 }
 
+/// Read-only timing view, including the next unserviced master edge.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Position {
+    /// Next reset-relative master clock.
+    pub next_master: u64,
+    /// Master clock within the most recent external line.
+    pub h: u16,
+    /// Line number within the field.
+    pub line: u16,
+    /// Reset-relative field ordinal.
+    pub field: u64,
+    /// Current selection for the next field rollover.
+    pub frame_lines: u16,
+    /// True between advancing to a dot and latching its color.
+    pub pending_dot: bool,
+}
+
 struct Scalar {
     control: u8,
     address: u16,
@@ -305,6 +322,17 @@ impl Default for Scalar {
 }
 
 impl Scalar {
+    const fn position(&self) -> Position {
+        Position {
+            next_master: self.next_master,
+            h: self.h,
+            line: self.line,
+            field: self.field,
+            frame_lines: FRAME_LINES[((self.control >> 2) & 1) as usize],
+            pending_dot: self.pending_period != 0,
+        }
+    }
+
     fn valid(&self) -> bool {
         self.control & !CONTROL_MASK == 0
             && self.address <= PALETTE_MASK
@@ -384,6 +412,20 @@ impl Vce {
     #[must_use]
     pub const fn next_master(&self) -> u64 {
         self.s.next_master
+    }
+
+    /// Inspect the current timing without clocking the encoder.
+    #[must_use]
+    pub const fn position(&self) -> Position {
+        self.s.position()
+    }
+
+    /// Validate the saved image and return its timing.
+    ///
+    /// # Errors
+    /// Rejects malformed scalar data.
+    pub fn inspect_scalar(input: &[u8]) -> Result<Position, StateError> {
+        Self::decode_scalar(input).map(|s| s.position())
     }
 
     /// Inspect the write-only control register.
