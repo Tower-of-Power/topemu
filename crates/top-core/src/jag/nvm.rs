@@ -64,8 +64,8 @@ use super::{SaveImage, SaveKind, bus::Beat, cdunit::NVM_CHUNK};
 const FLASH_LEN: usize = 0x2_0000;
 const PAGE_LEN: usize = 128;
 const SECTOR_LEN: usize = 0x4000;
-const UNLOCK1: usize = 0x5555;
-const UNLOCK2: usize = 0x2aaa;
+const UNLOCK1: u32 = 0x5555;
+const UNLOCK2: u32 = 0x2aaa;
 const CS_N: u8 = 1;
 const SK: u8 = 2;
 const DI: u8 = 4;
@@ -181,7 +181,7 @@ impl FlashState {
 
 fn ticks(rate: u64, micros: u64) -> u64 {
     // All intervals are at most one second on the stock Jaguar grid.
-    ((u128::from(rate) * u128::from(micros)).div_ceil(1_000_000)) as u64
+    u64::try_from((u128::from(rate) * u128::from(micros)).div_ceil(1_000_000)).unwrap_or(u64::MAX)
 }
 
 struct Flash {
@@ -293,14 +293,16 @@ impl Flash {
         }
     }
 
-    fn write(&mut self, address: usize, data: u8, at: u64) {
+    fn write(&mut self, address: u32, data: u8, at: u64) {
         use Phase::*;
         let atmel = self.part == MemoryTrack::At29c010;
         let phase = self.state.phase;
         if phase == LoadPage || (phase == Program && atmel) {
-            if phase == Program || address / PAGE_LEN == self.state.address as usize / PAGE_LEN {
-                self.state.page[address % PAGE_LEN] = data;
-                self.state.address = address as u32;
+            if phase == Program
+                || address as usize / PAGE_LEN == self.state.address as usize / PAGE_LEN
+            {
+                self.state.page[address as usize % PAGE_LEN] = data;
+                self.state.address = address;
                 self.state.data = data;
                 self.schedule(LoadPage, at, 150);
             }
@@ -310,7 +312,7 @@ impl Flash {
             return;
         }
         if phase == Program {
-            self.state.address = address as u32;
+            self.state.address = address;
             self.state.data = data;
             self.schedule(ProgramByte, at, 14);
             return;
@@ -338,7 +340,7 @@ impl Flash {
             (EraseUnlock2, UNLOCK2, 0x55) => EraseCommand,
             (EraseCommand, UNLOCK1, 0x10) | (EraseCommand, _, 0x30) => {
                 let phase = if data == 0x10 { EraseChip } else { EraseSector };
-                self.state.address = address as u32;
+                self.state.address = address;
                 self.schedule(phase, at, 1_000_000);
                 return;
             }
@@ -349,17 +351,17 @@ impl Flash {
     fn access(&mut self, beat: Beat, offset: u32, write: bool, at: u64) -> u64 {
         self.advance(at);
         let mut packed = 0;
-        for i in 0..usize::from(beat.len) {
-            let byte = offset as usize + i;
+        for i in 0..beat.len {
+            let byte = offset + u32::from(i);
             let data_lane = byte & 3 == 1;
             if write {
                 if data_lane && beat.byte_enable & (0x80 >> i) != 0 {
-                    self.write(byte / 4, beat.data[i], at);
+                    self.write(byte / 4, beat.data[usize::from(i)], at);
                 }
             } else {
                 let value = match byte & 3 {
                     0 => 0,
-                    1 => self.read(byte / 4),
+                    1 => self.read((byte / 4) as usize),
                     _ => 0xff,
                 };
                 packed = (packed << 8) | u64::from(value);
@@ -471,7 +473,7 @@ impl Nvm {
 
     pub fn flash_access(&mut self, beat: Beat, offset: u32, write: bool, at: u64) -> Option<u64> {
         let flash = self.flash.as_mut()?;
-        ((offset as usize + usize::from(beat.len)) <= FLASH_LEN * 4)
+        ((offset.checked_add(u32::from(beat.len))? as usize) <= FLASH_LEN * 4)
             .then(|| flash.access(beat, offset, write, at))
     }
 
