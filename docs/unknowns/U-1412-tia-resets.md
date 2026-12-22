@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA object start"
+question: "Which reset and scale changes cancel a pending copy at the blank boundary?"
+impact: medium
+impact_note: a reset near blank release can add or remove a sprite copy
+---
 # U-1412 — TIA object start
 
 **Question** — Which reset and scale changes cancel a pending copy at the blank boundary?

@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey register decode"
+question: "What exact values does Mikey drive on Lynx I and II when software reads write-only registers, `MAGRDY0/1`, `AUDIN`, `$FD40–$FD50` on Lynx I, `$FD98`, and unmapped holes in `$FD00–$FDFF`?"
+impact: low
+impact_note: "Diagnostic probes and Lynx I/II stereo probing"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2211 — Undocumented and write-only Mikey register readback values
 

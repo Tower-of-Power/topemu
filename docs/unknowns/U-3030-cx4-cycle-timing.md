@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Cx4 instruction, bus and DMA cycle timing"
+question: "How many oscillator cycles do instructions, refills, DMA and delayed external byte accesses take?"
+impact: high
+impact_note: "controls result visibility and latency."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3030 — Cx4 instruction, bus and DMA cycle timing
 

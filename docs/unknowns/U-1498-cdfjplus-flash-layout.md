@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "Where do the banks of a CDFJ+ image sit in flash, and what does the larger flash cost?"
+impact: medium
+impact_note: "bank bytes and ARM time of large images."
+filed_from: "the ARM cartridge implementation (issue #420)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1498 — CDFJ+ bank placement and larger-flash timing
 

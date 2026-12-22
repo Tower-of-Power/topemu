@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI unpredictable corners"
+question: "Which of the note-18 behaviours (R15 as base or destination outside a branch, write-back into R15, S-bit write-back, invalid mode patterns, MSR writing T) are what the real ARM7TDMI does?"
+impact: low
+impact_note: "unreachable from compiled cartridge code."
+filed_from: "the ARM core implementation (issue #418) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1464 — Unpredictable corners fixed by the public vectors
 

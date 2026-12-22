@@ -1,3 +1,10 @@
+---
+system: md
+component: "XBAND ASIC and modem"
+question: "What drives the offline register window and bit 3 at $3BC1BD?"
+impact: high
+impact_note: modem initialization
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0601 — XBAND ASIC decode and modem status on retail hardware
 

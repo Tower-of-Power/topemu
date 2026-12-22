@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Drive receiver rate tolerance"
+question: "Which bit rates does each drive decode?"
+impact: medium
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3321 — Accepted bit rate of a drive receiver
 

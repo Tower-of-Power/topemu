@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-DSP DAC / analog"
+question: "What is the exact ~37-sample FLG.6 mute DAC transient and per-board analog frequency response across SHVC-SOUND, GPM/RGB, 1CHIP, and SNS-101?"
+impact: low
+impact_note: "host presentation (top-enhance) analog filters only."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1557 — S-DSP FLG.6 mute DAC transient and per-board analog audio filtering
 

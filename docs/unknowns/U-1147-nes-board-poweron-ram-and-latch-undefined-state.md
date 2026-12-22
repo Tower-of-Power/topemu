@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Tier-1 NES boards"
+question: "What cold power-on latch and RAM patterns occur across tier-1 boards, and which cartridge latches survive soft console reset (`M2`-only)?"
+impact: medium
+impact_note: "deterministic cold-boot policy vs retail/homebrew boot assumptions"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1147 — Tier-1 board power-on latch, RAM fill, and soft-reset retention policy
 

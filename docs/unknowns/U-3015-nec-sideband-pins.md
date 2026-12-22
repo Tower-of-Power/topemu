@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC sideband pin routing and acknowledgements"
+question: "Which serial, interrupt and general-purpose pins are electrically usable on the cartridge PCBs?"
+impact: low
+impact_note: "Software that branches on serial acknowledgement or uses sideband signals can reveal different input state."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3015 — NEC sideband pin routing and acknowledgements
 

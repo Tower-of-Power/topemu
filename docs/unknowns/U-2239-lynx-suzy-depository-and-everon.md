@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite depository"
+question: "Which in-window outputs qualify EVERON on silicon, and how long do the depository store and optional bit update occupy the bus?"
+impact: medium
+impact_note: "Depository and EVERON eligibility and write cost"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2239 — Depository and EVERON eligibility and write cost
 

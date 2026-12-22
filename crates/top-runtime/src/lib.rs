@@ -489,6 +489,8 @@ pub enum NeoGeoCabinetAction {
 
 type MldOperation = Box<dyn FnOnce(Option<&mut top_session::mld::MldSession>) + Send>;
 
+type DebugOperation = Box<dyn FnOnce(Result<&mut dyn top_host_api::Probe, CommandError>) + Send>;
+
 type Inspection =
     Box<dyn FnOnce(Option<&dyn top_host_api::Probe>, top_host_api::IntegrityReport) + Send>;
 
@@ -499,6 +501,7 @@ enum Message {
     Command(u64, Command),
     Inspect(Inspection),
     Mld(MldOperation),
+    Debug(DebugOperation),
     ReadEvents(mpsc::Sender<Option<EventPacket>>),
     HostedSnapshot(mpsc::Sender<Option<libretro::HostedCoreSnapshot>>),
     SetVsync(Option<top_host_api::Ratio>),
@@ -1044,6 +1047,26 @@ impl Runtime {
         let (send, receive) = mpsc::channel();
         self.send_message(Message::Mld(Box::new(move |session| {
             let _ = send.send(session.map(operation));
+        })))?;
+        Ok(receive)
+    }
+
+    /// Run a debugger operation on a paused session, for a host that drives
+    /// the whole probe contract (`topemu --mcp`). No emulated time passes
+    /// inside it.
+    ///
+    /// The reply is `MustBePaused` while the core runs or rewinds, and
+    /// `Debug(Unsupported)` for a session with no probe.
+    ///
+    /// # Errors
+    /// Returns an error if the core thread has exited.
+    pub fn with_probe<T: Send + 'static>(
+        &self,
+        operation: impl FnOnce(&mut dyn top_host_api::Probe) -> T + Send + 'static,
+    ) -> io::Result<mpsc::Receiver<Result<T, CommandError>>> {
+        let (send, receive) = mpsc::channel();
+        self.send_message(Message::Debug(Box::new(move |probe| {
+            let _ = send.send(probe.map(operation));
         })))?;
         Ok(receive)
     }

@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Tape demodulator delay and jitter"
+question: "How does the recorder turn tape signal into DATA IN?"
+impact: medium
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3324 — Recorder demodulator response
 

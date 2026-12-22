@@ -1,3 +1,11 @@
+---
+system: gb
+component: "DI timing"
+question: "Is DI delayed by one instruction on CGB and AGB, as the author of Mooneye `di_timing-GS` states, or immediate on every model, as SameBoy states?"
+impact: low
+impact_note: "A handler or boot code that executes DI with an interrupt becoming pending in the same cycle runs..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2006 — DI delay on CGB and AGB and EI/DI edge sequences
 

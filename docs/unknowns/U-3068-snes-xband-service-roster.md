@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND service roster"
+question: "Which regions and revisions had original playable patches, including disputed title IDs?"
+impact: medium
+impact_note: "compatibility reporting and title-specific validation"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3068 — Which SNES XBAND game revisions received playable service patches?
 

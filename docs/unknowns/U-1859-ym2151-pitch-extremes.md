@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "Pitch extremes"
+question: "How do unused KC values, detune and PM interact at range limits?"
+impact: low
+impact_note: "Extreme register sweeps."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1859 — YM2151 extreme key codes and detune
 

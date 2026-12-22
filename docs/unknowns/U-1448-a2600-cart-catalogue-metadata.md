@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which physical devices and TV standards apply to tentative rows, and which scanline window is stable per image?"
+impact: medium
+impact_note: "A correct mapper can boot with unusable input, incorrect colors, or a clipped display."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1448 — Unverified catalogue presentation and controllers
 

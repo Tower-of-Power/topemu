@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy Mikey/Suzy handshake"
+question: "How do nonzero CPUSLEEP, ACK at completion, terminal first links and stop-on-skip interact with the sleep and done latches?"
+impact: high
+impact_note: "Sleep, permission, stop and completion latch edge cases"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2240 — Sleep, permission, stop and completion latch edge cases
 

@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "Assembler sidecar details"
+question: "What exactly do MADS 2.x, xasm and ATasm write in their label, listing and symbol files?"
+impact: low
+impact_note: debugger names and lines only
+filed_from: "[5200 symbol importers](../../crates/top-probe/src/a5200/mod.rs) (#556)"
+---
 # U-1958 — assembler sidecar details the documentation leaves open
 
 ## Question

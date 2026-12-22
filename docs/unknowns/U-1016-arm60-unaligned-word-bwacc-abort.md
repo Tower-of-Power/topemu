@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 / MADAM alignment"
+question: "Do retail MADAM and ANVIL assert `ABORT` (`BWACC`) on unaligned word accesses or allow ARM60 big-endian `LDR` rotation?"
+impact: high
+impact_note: "halfword `LDR [Rn, #2]` idioms versus fault handling"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1016 — Unaligned word accesses: MADAM BWACC abort versus ARM60 rotation
 

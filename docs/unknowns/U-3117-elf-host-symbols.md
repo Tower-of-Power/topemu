@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF host symbols"
+question: "Which host symbols must exist beyond the hardware table, what do `ColorLookup`, `vcsNop3`, `vcsPokeRomByte`, `vcsSetNextAddress` and `__aeabi_memcpy` do, which random range does `randint` return, and which type does PAL60 map to in `ColorLookup`?"
+impact: medium
+impact_note: "which images link."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3117 — ELF host symbols
 

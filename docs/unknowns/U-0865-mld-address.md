@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Video and digital addresses"
+question: "Where do chapters, digital tracks, CLV time and picture numbering diverge at boundaries?"
+impact: high
+impact_note: seeks can select the wrong chapter or picture
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0865 — Mega LD Video and digital addresses
 

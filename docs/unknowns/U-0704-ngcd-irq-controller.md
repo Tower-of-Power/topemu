@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Neo Geo CD IRQ masks, priority and extra vectors"
+question: "Which board latch clears at CPU acknowledge, do disabled events latch, and what causes the extra CD vector $17 and early setup mask bit 0?"
+impact: high
+impact_note: "IRQ ordering at boot"
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0704 — Neo Geo CD IRQ masks, priority and extra vectors
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprites"
+question: "Does the phase-1 sprite scan start at Kabuto's 34-sprite split or ares's 38?"
+impact: medium
+impact_note: "mid-scan sprite-table rewrites"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0129 — Where the phase-1 sprite scan starts
 
 - System: `md`

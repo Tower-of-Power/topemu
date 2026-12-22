@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD VDP status"
+question: "What VBlank/status-bit transitions does the MD VDP actually produce while the display is disabled, on the same board and boot sequence?"
+impact: high
+impact_note: "boot-critical poll loops on MD and 32X"
+---
 # U-0001 — VDP status transitions with display disabled
 
 - System: `md`

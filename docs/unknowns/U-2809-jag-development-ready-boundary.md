@@ -1,3 +1,10 @@
+---
+system: jag
+component: executable loading
+question: "At which PC has each development boot ROM finished its setup?"
+impact: medium
+impact_note: development uploads only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2809 — Development-ready boundary of the boot ROMs
 

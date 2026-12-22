@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO timers"
+question: "What does timer control bit 3 (`FLABLODE`) do, does cascade carry cross disabled slots or seed timer 0, and what are `SLACK`'s exact width (10 vs 11 bits) and power-on default?"
+impact: medium
+impact_note: kernel tick and microsecond timer accuracy
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1045 — CLIO timer FLABLODE flag, cascade carry, and SLACK width/default
 

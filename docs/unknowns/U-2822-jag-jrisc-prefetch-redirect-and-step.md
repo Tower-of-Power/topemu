@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "Prefetch, branch redirect and single-step"
+question: "Which prefetch phases corrupt external branches and MOVEI single-stepping, and how long is a local refill?"
+impact: high
+impact_note: "External overlays, debugger single-step and delayed branch scheduling depend on these boundaries."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2822 — Jaguar RISC prefetch, branch redirect and single-step
 
 **Question.** Which prefetch phases corrupt external branches and MOVEI single-stepping, and how long is a local refill?

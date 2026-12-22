@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Chip selects"
+question: "How are CS2/CS3, CSX and WAIT wired, and what happens on overlaps or non-default profiles?"
+impact: medium
+impact_note: "direct bus-controller programming"
+---
 # U-1326 — Chip selects
 
 ## Question

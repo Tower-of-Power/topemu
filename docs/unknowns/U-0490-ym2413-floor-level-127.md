@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 envelope floor"
+question: "Does a non-attack envelope at the floor write raw level 127, or hold the level the scope reads as constant at 124?"
+impact: medium
+impact_note: the sample on which a note becomes raw silence
+filed_from: "round-3 rework of the YM2413 spec (S-SMS-FM) on 2026-12-07"
+---
 # U-0490 — YM2413 envelope floor write
 
 - System: `sms`

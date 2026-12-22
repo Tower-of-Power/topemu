@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-SMP TEST ($F0)"
+question: "How does TEST bit 2 (ramDisable: $5A vs $FF) behave across board revisions, what causes wait codes 2/3 to lock silicon, and can software observe DSP steps under wait states?"
+impact: low
+impact_note: "hardware test suites and diagnostic probes."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1552 — S-SMP TEST ($00F0) bit 2 (ramDisable), wait-state glitches, and DSP cadence
 

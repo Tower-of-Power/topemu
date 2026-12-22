@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache / 32X SDRAM"
+question: "On a cache miss not at a line start, which address does the 32X SDRAM controller see first: the Hitachi rotated fill order (A+4, A+8, A+12, A) or '..."
+impact: high
+impact_note: bus observers and timing both see the order
+---
 # U-0037 — First bus address of an SH-2 cache miss vs the 32X SDRAM burst
 
 - System: `32x`

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge adapter"
+question: "Does either edge of a privileged 68000 RESET instruction reach adapter reset logic, and which state or outputs respond on each board revision?"
+impact: medium
+impact_note: "a wrong default injects a spurious VRES into both SH-2s, or misses an adapter reset"
+---
 # U-0322 — 68000 RESET instruction at the adapter
 
 - System: `32x`

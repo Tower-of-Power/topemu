@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: "PCB paging"
+question: "Which /TIME writes reach the latches around RV changes, with ADEN set?"
+impact: high
+impact_note: wrong page overwritten
+filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0820 — Paged PCB register delivery through the 32X
 

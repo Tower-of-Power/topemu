@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "How are SETMODE values other than $00 and $FF decoded (Stella: nibble equals zero; Gopher2600: nibble differs from $F)?"
+impact: medium
+impact_note: "a program that writes $01 gets a different mode."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1491 — SETMODE decoding
 

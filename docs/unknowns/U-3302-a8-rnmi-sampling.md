@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Reset NMI"
+question: "How does ANTIC qualify the physical 400/800 reset button around vertical blank?"
+impact: medium
+impact_note: "affects warm-start timing"
+---
 # U-3302 — Physical RNMI sampling and pulse timing on the 400/800
 
 **Question** — Which ANTIC cycle samples a physical Reset assertion,

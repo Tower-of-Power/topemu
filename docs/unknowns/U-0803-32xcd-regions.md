@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: firmware acceptance
+question: "Which regional BIOS, board and media combinations reach each boot milestone in both modes?"
+impact: high
+impact_note: launch diagnostics
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0803 — 32X CD firmware acceptance
 

@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite timing"
+question: "How much header, optional-field and control-record work overlaps on silicon for a first, linked or skipped SCB?"
+impact: high
+impact_note: "Per-SCB startup, link and setup costs"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2242 — Per-SCB startup, link and setup costs
 

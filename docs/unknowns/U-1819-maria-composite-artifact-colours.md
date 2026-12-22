@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA composite artifact colours"
+question: "What colour do unequal dots of one NTSC colour clock add?"
+impact: low
+impact_note: optional presentation filter
+filed_from: "desktop app implementation (issue #699)"
+---
 # U-1819 — MARIA composite artifact colours
 
 **Question** — What colour does an NTSC 7800 add when the two dots of one colour clock differ in luminance: how strong is it, at which phase against the palette hues, and do the other luminance steps add the same amount each?

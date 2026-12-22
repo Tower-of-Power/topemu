@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU extra cycles"
+question: "Where does each decimal adjustment or RMW modify cycle drive the bus, and does it assert a read strobe when its address selects a side-effecting register?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2203 — Decimal and read-modify-write extra cycles
 

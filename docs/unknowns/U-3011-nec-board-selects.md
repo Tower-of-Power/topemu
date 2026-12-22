@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC DSP board decode boundaries"
+question: "Which chip-select and mirror boundaries do the LoROM, MAD-2 HiROM and SETA PCBs decode?"
+impact: medium
+impact_note: "An extra alias can shadow program ROM or SRAM. A missing alias changes which bus cycles reach a DR transfer."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3011 — NEC DSP board decode boundaries
 

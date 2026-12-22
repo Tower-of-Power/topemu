@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "CMC C scramble coverage"
+question: "Is the CMC address-scramble table of step 1 complete for every index a cartridge can reach, and how does the CMC address a C region of 1.5 times a power of two (48 MiB)?"
+impact: medium
+impact_note: "sprite data of every CMC cartridge; MAME's tables and 48 MiB rule"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2430 — CMC C scramble coverage
 

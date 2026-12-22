@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "K2GE mode privilege"
+question: "Which signal authenticates a MODE write, and how do foreign BIOS pairings behave?"
+impact: medium
+impact_note: "accurate K1GE compatibility mode"
+---
 # U-1334 — K2GE mode privilege
 
 ## Question

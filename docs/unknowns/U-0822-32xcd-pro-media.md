@@ -1,3 +1,11 @@
+---
+system: 32x, 32xcd
+component: "PRO music and SD"
+question: "Which MD+ timings, queue rules and SD effects apply to each firmware and FPGA configuration?"
+impact: medium
+impact_note: music and saves
+filed_from: "[32X CD RAM carts](../../crates/top-core/src/x32cd/ram_cart.rs and ../../crates/top-core/src/x32/pro.rs) (reference 798, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0822 — PRO MD+ and SD behavior on the 32X
 

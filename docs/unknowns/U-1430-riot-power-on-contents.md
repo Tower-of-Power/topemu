@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "RIOT power-on state"
+question: "What do the 128 RAM cells and the timer's initial counter contain at power-on on real silicon, per chip and power cycle?"
+impact: high
+impact_note: "uninitialised RAM reads are a top homebrew bug class; session-seeded meanwhile"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1430 — RIOT power-on RAM and timer counter contents
 

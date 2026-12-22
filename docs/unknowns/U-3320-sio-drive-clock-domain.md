@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Drive timing on a PAL computer"
+question: "Are drive delays fixed in time rather than in computer cycles?"
+impact: low
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3320 — Drive mechanics measured on the computer's clock
 

@@ -1,3 +1,10 @@
+---
+system: a8
+component: "ATR write-protect byte and high size fields"
+question: "Should header byte 15 write-protect the disk, and do bytes 6-7 count towards the size?"
+impact: low
+impact_note: software that probes write protection
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3341 — ATR write-protect byte and high size fields
 

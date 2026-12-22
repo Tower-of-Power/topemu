@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Controller status byte per condition"
+question: "Which status values are right where manual and reference differ?"
+impact: medium
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3323 — Controller status values where sources differ
 

@@ -1,3 +1,9 @@
+---
+system: jaguar
+component: "Counter sign transitions and hung transfers"
+question: "What count transitions end an inner loop, and what writes and recovery are visible during a persistent phrase hang?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2849 — Counter sign transitions and hung transfers
 

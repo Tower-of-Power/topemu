@@ -10,7 +10,7 @@
 
 A monochrome cartridge can show eight greys on a Pocket and a BIOS-selected colour palette on a Pocket Color. Changing games on either console preserves its clock and setup. Moving a cartridge to the other console takes the game's flash save with it. Loading an old state must reproduce both sets of bytes without undoing a later save by either machine.
 
-This record fixes the software contracts. The six specs below own the hardware evidence, confidence and divergences. Use ares at `99a40a48677075c4b6b120ef69c656fe48fbed98` as the reference and Mednafen, MAME and RACE as comparisons under the [clean-room policy](../process/CLEAN-ROOM.md). Implement from those specs and independently authored tests. Keep single-source results labelled. The [unknowns index](../unknowns/INDEX.md) reserves U-1300–1359. A workaround requires [registration](../process/HACKS.md) before use.
+This record fixes the software contracts. The six specs below own the hardware evidence, confidence and divergences. Use ares at `99a40a48677075c4b6b120ef69c656fe48fbed98` as the reference and Mednafen, MAME and RACE as comparisons under the [clean-room policy](../process/CLEAN-ROOM.md). Implement from those specs and independently authored tests. Keep single-source results labelled. The [unknown ranges](../unknowns/RANGES.md) reserves U-1300–1359. A workaround requires [registration](../process/HACKS.md) before use.
 
 ## Decision
 

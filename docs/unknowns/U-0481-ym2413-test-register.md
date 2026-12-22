@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 test register"
+question: "What format and timing does the documented D0/D1 test output use, and which `$0F` masks are confirmed on a YM2413?"
+impact: low
+impact_note: diagnostic, no known title programs it
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0481 — YM2413 test readout, and confirmation of the test masks
 
 - System: `sms`

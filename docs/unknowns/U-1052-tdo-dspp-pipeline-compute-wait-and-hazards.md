@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP pipeline timing"
+question: "Do Green/Anvil DSPP cores keep the exact `WO 94/16383` Red 3-FSM `COMPUTE_WAIT` (1/2/3 ticks), indirection, and `MOVE`/write-back stalls?"
+impact: high
+impact_note: "audio frame headroom (`DSPPCNT`) and overrun boundaries"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1052 — DSPP pipeline COMPUTE_WAIT stalls, MOVE/write-back hazards, and Green/Anvil silicon fixes
 

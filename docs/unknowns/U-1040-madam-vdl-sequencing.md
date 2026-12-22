@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "VDL DMA"
+question: "Which VDL entry and palette bank are active at each force, link and count boundary?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1040 — VDL zero persistence, fetch phase and control latches
 
 - **Question** — Which VDL entry and palette bank are active at each force, link and count boundary?

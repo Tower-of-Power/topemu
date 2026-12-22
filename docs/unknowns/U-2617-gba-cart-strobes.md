@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Game Pak strobes"
+question: "Which lanes and cartridge strobes are driven by byte/word writes to ROM and DMA writes to the backup area?"
+impact: medium
+impact_note: "Flash command and EEPROM transaction decode may depend on the exact strobe."
+---
 # U-2617 — Game Pak strobes
 
 **Question.** Which lanes and cartridge strobes are driven by byte/word writes to ROM and

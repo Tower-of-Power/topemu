@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-DSP ARAM bus"
+question: "Within one 1.024 MHz step (3 ARAM slots), does the S-SMP access fall before, between, or after the two S-DSP accesses, and when does a $F3 write become visible?"
+impact: medium
+impact_note: "self-modifying BRR streaming and echo-buffer races."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1558 — Sub-step 3-slot ARAM bus ordering between S-SMP and S-DSP within one step
 
