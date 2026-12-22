@@ -1582,6 +1582,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
     fn native_md_hides_converter_options_until_unload() {
         let mut core = Core {
             initialized: true,
@@ -1773,6 +1777,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
     fn xband_keyboard_is_accepted_only_on_port_two() {
         let mut core = Core::new();
         let original = core.devices[0];
@@ -1783,6 +1791,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
     fn full_restored_queue_defers_device_change_without_refusing_or_stalling() {
         let mut core = Core {
             initialized: true,
@@ -1841,6 +1853,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        any(feature = "tower-nes", feature = "tower-pcfx"),
+        ignore = "this core serves another system"
+    )]
     fn frontend_device_wins_when_rewinding_across_set_device() {
         let mut core = Core {
             initialized: true,

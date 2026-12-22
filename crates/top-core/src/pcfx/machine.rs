@@ -178,8 +178,12 @@ impl PcfxBios {
     pub fn resolve_fxga(bytes: Option<Box<[u8]>>) -> Result<Self, PcfxBiosError> {
         let bytes = bytes.ok_or(PcfxBiosError::Missing)?;
         let hash = Self::digest(&bytes)?;
-        if alloc::format!("{hash:x}") != PCFX_FXGA_BIOS_SHA1 {
+        let text = alloc::format!("{hash:x}");
+        if PCFX_BIOS_SHA1.contains(&text.as_str()) {
             return Err(PcfxBiosError::ProfileMismatch);
+        }
+        if text != PCFX_FXGA_BIOS_SHA1 {
+            return Err(PcfxBiosError::Unknown);
         }
         Ok(Self {
             bytes,

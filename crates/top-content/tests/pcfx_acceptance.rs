@@ -151,7 +151,7 @@ fn copyright_sector() -> Option<[u8; 2048]> {
 }
 
 /// An audio disc, or a bootable data disc for the given first sector.
-fn synthetic_disc(record: Option<[u8; 2048]>) -> CdMedia {
+fn synthetic_disc(record: Option<&[u8; 2048]>) -> CdMedia {
     let audio = record.is_none();
     let count = if audio { 150 } else { 3 };
     let mut sectors = vec![
@@ -171,7 +171,7 @@ fn synthetic_disc(record: Option<[u8; 2048]>) -> CdMedia {
         }
     }
     if let Some(record) = record {
-        let mut user = [record, [0; 2048], [0; 2048]];
+        let mut user = [*record, [0; 2048], [0; 2048]];
         user[1][..6].copy_from_slice(b"TopEmu");
         for (index, value) in [2u32, 1, LOAD, LOAD].into_iter().enumerate() {
             user[1][0x20 + index * 4..0x24 + index * 4].copy_from_slice(&value.to_le_bytes());
@@ -207,7 +207,7 @@ fn disc(mode: Mode) -> Option<(Box<[CdMedia]>, PcfxBoard)> {
         Mode::Menu => return Some((Box::default(), board)),
         Mode::HuExe => return Some((Box::default(), PcfxBoard::Fxga)),
         Mode::Audio => synthetic_disc(None),
-        Mode::Synthetic => synthetic_disc(Some(copyright_sector()?)),
+        Mode::Synthetic => synthetic_disc(Some(&copyright_sector()?)),
         Mode::Disc | Mode::FxgaDisc => {
             let path = env::var_os("PCFX_DISC")
                 .map(PathBuf::from)
