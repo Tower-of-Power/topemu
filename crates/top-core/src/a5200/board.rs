@@ -57,13 +57,14 @@ impl Model {
     }
 }
 
-/// Firmware role selected by the caller.
+/// Firmware role selected by the caller. The tags are stable in boot identities
+/// and movie headers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FirmwareRole {
-    Stock,
-    Testboot,
-    Open,
+    Stock = 0,
+    Testboot = 1,
+    Open = 2,
 }
 
 /// Cold-entry options.
