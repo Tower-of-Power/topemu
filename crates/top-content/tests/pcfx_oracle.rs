@@ -99,10 +99,12 @@ fn check_capture(directory: &Path, run: &Run) {
     assert_eq!(ram.len(), 0x20_0000);
     let start = usize::try_from(MAILBOX_ADDR).unwrap();
     for (bytes, expected) in ram[start..start + 12]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(run.observations.mailbox)
     {
-        assert_eq!(u32::from_le_bytes(bytes.try_into().unwrap()), expected);
+        assert_eq!(u32::from_le_bytes(*bytes), expected);
     }
     assert_eq!(
         format!("{:x}", Sha256::digest(ram)),

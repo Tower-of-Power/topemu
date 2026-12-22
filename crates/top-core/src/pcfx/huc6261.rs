@@ -134,7 +134,12 @@
 //! `CPO1` byte of its class, and it takes the priority, enable bit and `BLE` field of
 //! its class. A disabled class does not reveal the pixel the VDCs hid behind it.
 //!
-//! At 5 MHz the line is the first 256 dots after clock 0; at 7 MHz it is 341 and a part,
+//! A VDC enters its HDS period eight dots after `HSYNC` is released, so the picture starts
+//! at `release + (8 + 8 * (HDS + 1)) * divider`. The usual `HSR = 0202` at 5 MHz gives
+//! 1237 + 32 * 4 = 1365, which is KING dot 0. `HSR = 0402` at 7 MHz gives 1371, VDC dot 2
+//! of the line (ref).
+//!
+//! At 5 MHz the line is the first 256 dots from clock 0; at 7 MHz it is 341 and a part,
 //! sampled as described under Output.
 //!
 //! ## KING
@@ -288,8 +293,8 @@
 //!
 //! Choices this module makes where the text above is silent:
 //!
-//! - A dot at clock 0 belongs to the line that ends there, a dot at clock 1024 to the
-//!   line composed there.
+//! - A dot at clock 0 belongs to the line that starts there. A dot at clock 1024 is in
+//!   the blanking.
 //! - A change of dot clock keeps the clocks left to the next dot; the new divider
 //!   applies from the reload after it.
 //! - At 7 MHz the last samples can fall on a dot that arrives after clock 1024; they
@@ -873,6 +878,34 @@ impl Huc6261 {
         Edges { clocks, dot, line }
     }
 
+    /// Master clocks to the next line event, at least 1.
+    #[must_use]
+    pub fn clocks_to_line_event(&self) -> u32 {
+        self.next_line_edge() - self.line_clock()
+    }
+
+    /// Take `lower.len()` dots before the next line event, as one
+    /// [`Huc6261::step`] and [`Huc6261::vdc_dot`] each would. Returns the
+    /// master clocks up to the last of them.
+    pub fn run_dots(&mut self, lower: &[VdcPixel], upper: &[VdcPixel]) -> u32 {
+        // A line holds at most 455 dots.
+        #[allow(clippy::cast_possible_truncation)]
+        let dots = lower.len() as u32;
+        if dots == 0 {
+            return 0;
+        }
+        let divider = self.dot_divider();
+        let clocks = u32::from(self.s.dot_countdown) + (dots - 1) * divider;
+        debug_assert!(clocks < self.clocks_to_line_event());
+        let [low, high, ..] = (self.line_clock() + clocks).to_le_bytes();
+        self.s.line_clock = u16::from_le_bytes([low, high]);
+        self.s.dot_countdown = divider.to_le_bytes()[0];
+        for (&lower, &upper) in lower.iter().zip(upper) {
+            self.vdc_dot(lower, upper);
+        }
+        clocks
+    }
+
     fn line_event(&mut self, edge: u32) -> LineEvent {
         match edge {
             LINE_CLOCKS => {
@@ -932,14 +965,17 @@ impl Huc6261 {
         king: &[KingPixel; KING_LINE_PIXELS],
         rainbow: &[RainbowPixel; RAINBOW_LINE_PIXELS],
     ) {
-        for (x, &pixel) in king.iter().enumerate() {
-            let word = self.resolve_king(pixel);
-            self.put_line(KING_OFFSET + x * 4, word.to_be_bytes());
+        const _: () = assert!(RAINBOW_OFFSET == KING_OFFSET + KING_LINE_PIXELS * 4);
+        let mut words = [[0; 4]; KING_LINE_PIXELS + RAINBOW_LINE_PIXELS];
+        let (left, right) = words.split_at_mut(KING_LINE_PIXELS);
+        for (word, &pixel) in left.iter_mut().zip(king) {
+            *word = self.resolve_king(pixel).to_be_bytes();
         }
-        for (x, &pixel) in rainbow.iter().enumerate() {
-            let word = self.resolve_rainbow(pixel);
-            self.put_line(RAINBOW_OFFSET + x * 4, word.to_be_bytes());
+        for (word, &pixel) in right.iter_mut().zip(rainbow) {
+            *word = self.resolve_rainbow(pixel).to_be_bytes();
         }
+        let ok = self.line.write(KING_OFFSET, words.as_flattened());
+        debug_assert!(ok);
     }
 
     fn lookup(&self, colour: u8, offset: u8) -> Yuv {
@@ -975,10 +1011,10 @@ impl Huc6261 {
     }
 
     /// One VDC dot: `lower` from the chip VDC-A's input, `upper` from VDC-B's.
-    /// Dots after clock 1024 of a line are not shown and are dropped.
+    /// Dots at clock 1024 of a line and after it are not shown and are dropped.
     pub fn vdc_dot(&mut self, lower: VdcPixel, upper: VdcPixel) {
         let n = usize::from(self.s.vdc_dots);
-        if !(1..=ACTIVE_CLOCKS).contains(&self.line_clock()) || n >= MAX_VDC_DOTS {
+        if self.line_clock() >= ACTIVE_CLOCKS || n >= MAX_VDC_DOTS {
             return;
         }
         let [lower, upper] = [lower, upper].map(|pixel| pixel.bits().to_be_bytes());

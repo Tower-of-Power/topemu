@@ -36,6 +36,13 @@ Z to the first representable point above −1 through zero. Lighting uses
 positive normal/light dots, the optional eighth-power half-vector specular
 term, and material intensity multiplied by the accumulated contributions.
 The view-directed model applies the same arithmetic to all commands.
+A texel modulated by a lit vertex uses the reference's capture-fitted
+response instead, `0.34 + 0.86 × level` bounded to 0.34–1.16, without the
+default color's intensity. The plain product drew the letters of Same Game FX
+clearly darker than the reference and its S-Video captures. The reference
+also applies the response to untextured primitives, with an exception for
+bright neutral colors. That part is not adopted because the exception shows
+the fit is not the hardware rule there.
 Matrix-to-light copies take the first three destination-vector words.
 
 The drawing engine uses Q8 window coordinates, inclusive pixel-center triangle coverage, affine screen-space UVs, and inclusive line endpoints. Effects use six-bit saturated I, unsigned destination dither, and the upper six bits of inverted depth for fog. Shadow preserves Z. Sprite clips use half-open intervals, sample coordinates wrap within a bank, and depth rejection suppresses collision. Per-line parameter offsets use packed words.

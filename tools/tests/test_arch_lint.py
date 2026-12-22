@@ -645,6 +645,50 @@ class CrateRegistrationTests(FixtureCase):
         self.assertEqual(self.errors_of(arch_lint.check_crates), [])
         self.assertTrue(self.errors_of(arch_lint.check_locks))
 
+    def test_machine_declaration_registers_edges_and_core_membership(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate("top-family", top_arch("family"))
+        for dep in ("top-core", "top-audio", "top-sio", "top-time"):
+            self.add_crate(dep)
+        machine_deps = ["top-core", "top-device", "top-family", "top-audio", "top-sio"]
+        self.add_crate(
+            "top-machine-test",
+            "[dependencies]\n"
+            + "".join(f'{dep} = {{ path = "../{dep}" }}\n' for dep in machine_deps + ["top-time"])
+            + top_arch("machine", "deps = [" + ", ".join(f'"{dep}"' for dep in machine_deps) + "]\n"),
+        )
+        self.add_crate(
+            "top-systems",
+            '[dependencies]\ntop-core = { path = "../top-core" }\n'
+            'top-machine-test = { path = "../top-machine-test" }\n',
+        )
+        errors = []
+        rules = arch_lint.architecture_rules(self.root, errors)
+        self.assertEqual(errors, [])
+        self.assertTrue({"top-systems", "top-machine-test"} <= rules.core_layer)
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_machine_declaration_rejects_host_and_other_machine(self) -> None:
+        self.add_crate("top-session")
+        self.add_crate("top-machine-other", top_arch("machine"))
+        for dep in ("top-session", "top-machine-other"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-machine-test", top_arch("machine", f'deps = ["{dep}"]\n'))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"machine crate 'top-machine-test' top-arch deps edge '{dep}' is forbidden",
+                              errors[0])
+
+    def test_core_may_not_depend_on_machine_or_facade(self) -> None:
+        self.add_crate("top-machine-test", top_arch("machine"))
+        self.add_crate("top-systems")
+        for dep in ("top-machine-test", "top-systems"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-core", f'[dependencies]\n{dep} = {{ path = "../{dep}" }}\n')
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"'top-core' may not depend on '{dep}'", errors[0])
+
     def test_family_declaration_rejects_forbidden_edges_without_dependencies(self) -> None:
         self.add_crate("top-core")
         self.add_crate("top-other-family", top_arch("family"))

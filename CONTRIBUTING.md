@@ -41,6 +41,21 @@ foundation crates, chip crates, `top-audio` and `top-sio`, and never
 another family. Use the optional `foundation` list if the family needs fewer
 than the default four foundation crates. Chips may name only foundation crates.
 
+## Machine assemblies and consumer imports
+
+A `top-machine-<family>` crate declares `layer = "machine"` under
+`[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
+and any hardware dependencies beyond the default foundation. Machines may
+name chip and family crates, `top-audio` and `top-sio`.
+
+Consumers migrating to the assembly facade use the Cargo dependency alias
+below. The key preserves Rust imports such as `top_core::System` and feature
+references such as `top-core/identify`.
+
+```toml
+top-core = { package = "top-systems", path = "../top-systems" }
+```
+
 ## Family debugger extensions
 
 Debugger methods and commands that belong to one system family, or to one chip

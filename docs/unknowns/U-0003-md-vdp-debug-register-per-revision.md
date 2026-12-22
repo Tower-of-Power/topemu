@@ -62,6 +62,12 @@ omission it requires; it does not measure the effects of those bits on silicon.
   and the VDP spec) supplied MD1 debug behaviour but no per-revision matrix.
   No emulator source was opened in the 2026-12-07 pass.
 
+- **Forced layer over the backdrop, 2026-12-22 (issue #188)** — ares, BlastEm and
+  the Nuked-MD netlist agree that the backdrop is not part of the AND: a forced
+  layer shows alone where the backdrop would win. Confidence: `consensus`; the
+  rule is in `crates/top-vdp/src/ports.rs`. Still divergent: with register `$01`
+  bit 6 clear, the netlist selects the forced layer and ares shows the backdrop.
+
 ## How it could be settled
 
 On identified MD1/MD2/Genesis-3 dies, run an original bit/selector sweep with
@@ -69,7 +75,8 @@ raw writes, writer PC, timing, slot counts, video, audio and CRAM checksums
 recorded. Exercise DMA, boot, data-port access and addressing for bits 1,3,5;
 visible raster alone cannot prove harmlessness. For PSG use unequal fixed
 channel attenuations and exercise all four selections with bit 9 on/off.
-For sprite freezes set/clear during producer and consumer phases separately.
+For the display-disabled case, force each layer with `$01` bit 6 clear and
+capture the active area. For sprite freezes set/clear during producer and consumer phases separately.
 Repeat neutral writes while changing external bus residue. Store only program
 hashes and synthetic-test observations in the repository. No such test was
 executed in this research task.

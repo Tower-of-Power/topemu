@@ -28,7 +28,9 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   or pull requests. Refer to media by hash.
 - Savestate identity is append-only. Bump the chunk version or epoch, append
   layouts to `schemas/<family>.lock` (shared chips use `schemas/shared.lock`),
-  and refresh `crates/top-core/tests/standalone_ids.rs` when an identity changes.
+  and refresh `crates/top-systems/tests/standalone_ids/<family>.rs` for families
+  whose identity tests already live there. Other families keep using
+  `crates/top-core/tests/standalone_ids.rs`.
 - Before a pull request: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
   for what you touched.
