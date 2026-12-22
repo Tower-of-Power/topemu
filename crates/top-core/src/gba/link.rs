@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Local GBA link cable (ADR-0034 D14).
 //!
-//! Serial timing and electrical behavior are specified in [super::sio].
+//! Serial timing and electrical behavior are specified in [`super::sio`].
 //! The ordered seats have a shared SC and SD, with a crossed or daisy-chained
 //! Normal data path. Multiplayer uses the ordered token chain in both cases.
 
@@ -443,7 +443,7 @@ impl GbaLinkMachine {
         let round = self.bus_wires(edge);
         let writes = self.resolve::<REVERSE>(false);
         for i in indices::<REVERSE>(count) {
-            if let Some(phase) = phases[i].take() {
+            if let Some(phase) = phases[i].as_ref() {
                 let seat = &mut self.seats[i];
                 seat.post_sio(edge, combine(round[i], writes[i]), phase.oscillator);
                 seat.finish_edge(phase, &mut None);

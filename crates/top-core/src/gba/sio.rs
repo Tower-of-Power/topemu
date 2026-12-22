@@ -592,7 +592,7 @@ impl Sio {
                 self.half_period == 0
             }
             && !self.multi_start
-            && self.multi_status & 0x07 == 0
+            && self.multi_status.trailing_zeros() >= 3
             && (!self.multi_busy() || self.mode() == Mode::Multi)
     }
 }
