@@ -1287,3 +1287,13 @@ debug-a7800-objects = オブジェクト
 
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = ソースステップ
+shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = シンボルとソース
+debug-a7800-fetch-address = SALLY アドレス
+debug-a7800-fetch-offset = ROM オフセット
+debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。

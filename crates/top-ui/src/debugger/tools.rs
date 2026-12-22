@@ -115,6 +115,7 @@ pub(super) enum Panel {
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
     A7800DisplayList,
+    A7800Symbols,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -143,6 +144,7 @@ pub(super) type ProfileSymbols =
 
 pub(super) enum Data {
     A7800DisplayList(Option<Box<top_host_api::A7800DisplayListView>>),
+    A7800Symbols(Vec<(u16, Option<usize>)>),
     Cpu,
     Search(usize, Option<top_host_api::MemorySearchPage>),
     Edits(TranscriptView, Vec<FreezeEntry>),
@@ -393,11 +395,16 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.a7800().is_some() {
         panels.push(Panel::A7800DisplayList);
+        panels.push(Panel::A7800Symbols);
     }
     panels
 }
 
 impl Request {
+    pub(super) fn a7800_symbols(&self) -> bool {
+        self.panel == Panel::A7800Symbols
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -625,6 +632,7 @@ impl Request {
             Panel::A7800DisplayList => {
                 Data::A7800DisplayList(probe.a7800_display_list().map(Box::new))
             }
+            Panel::A7800Symbols => Data::A7800Symbols(super::a7800_source::capture(probe)),
             Panel::A5200DisplayList => {
                 Data::A5200DisplayList(Box::new(probe.a5200_display_list().ok()?))
             }
@@ -705,6 +713,7 @@ pub(super) struct Tools {
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
     a7800_display_list: a7800::display_list::DisplayList,
+    a7800_source: super::source::Pane,
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
@@ -854,6 +863,10 @@ impl Tools {
         }
     }
 
+    pub(super) fn source_interleaved(&self) -> Option<bool> {
+        (self.panel == Panel::A7800Symbols).then_some(self.a7800_source.interleaved)
+    }
+
     pub(super) fn select(&mut self, ui: &mut Ui) -> bool {
         if self.data.is_none() {
             return false;
@@ -913,6 +926,7 @@ impl Tools {
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800DisplayList, "debug-a7800-dl"),
+                (Panel::A7800Symbols, "debug-a7800-symbols"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1136,6 +1150,9 @@ impl Tools {
             (Panel::A7800DisplayList, Data::A7800DisplayList(view)) => {
                 self.a7800_display_list.show(ui, view.as_deref());
                 None
+            }
+            (Panel::A7800Symbols, Data::A7800Symbols(fetches)) => {
+                super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches)
             }
             (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
                 self.a5200_display_list.show(ui, view);

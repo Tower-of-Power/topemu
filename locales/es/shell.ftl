@@ -1290,3 +1290,13 @@ debug-a7800-objects = Objetos
 
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = Vista previa del objeto (índices de paleta)
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Paso de código fuente
+shell-debugger-step-source-help = Avanzar a la siguiente línea de código y entrar en las llamadas
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Símbolos y código fuente
+debug-a7800-fetch-address = Dirección SALLY
+debug-a7800-fetch-offset = Desplazamiento en ROM
+debug-a7800-fetch-empty = No se capturaron lecturas de códigos de operación en este campo.

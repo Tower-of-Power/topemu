@@ -39,6 +39,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_display_list)
     }
 
+    /// Whether the SALLY symbols and source page is requesting fetch history.
+    #[must_use]
+    pub fn a7800_symbols(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_symbols)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {

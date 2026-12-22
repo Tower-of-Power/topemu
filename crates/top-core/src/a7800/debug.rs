@@ -276,6 +276,26 @@ impl System<A7800> {
         }
     }
 
+    /// The SALLY opcode boundary, including an opcode granted but not yet strobed.
+    #[must_use]
+    pub fn a7800_opcode_boundary(&self) -> Option<(u16, bool)> {
+        let cpu = &self.machine.sys.cpu;
+        cpu.debug_between_instructions()
+            .then(|| (cpu.registers().pc, cpu.at_instruction_boundary()))
+    }
+
+    /// The stripped cartridge byte currently visible to SALLY at this address.
+    #[must_use]
+    pub fn a7800_rom_offset(&self, address: u16) -> Option<usize> {
+        let bus = &self.machine.sys.bus;
+        let decode = super::Decode::new(bus.control, address, super::BusMaster::Sally, true);
+        if decode.target == super::BoardTarget::Cart {
+            bus.debug_cart_rom(super::BusMaster::Sally, decode.address)
+        } else {
+            None
+        }
+    }
+
     /// Device addresses are register offsets for MARIA and TIA, RIOT-local
     /// offsets for RIOT, and logical bus addresses for Sally, cart and POKEY.
     #[must_use]

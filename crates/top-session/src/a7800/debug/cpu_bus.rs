@@ -32,18 +32,19 @@ impl Collect for Event {
     }
 }
 
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 use top_core::{
     CycleKind, CycleStatus, Time,
     a7800::{BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
-    DebugError, FreezeEntry, LastWriter, MutationOrigin, Probe, Register, RegisterPoke, Rule,
-    RuleAction, RuleId, RuleSelector, SourceId, StepUnit, StopDetail, TranscriptView,
+    DebugError, FreezeEntry, LastWriter, ListingLine, Location, MutationOrigin, Probe, Register,
+    RegisterPoke, Rule, RuleAction, RuleId, RuleSelector, SourceId, SourceView, StepUnit, StopDetail,
+    TranscriptView,
 };
 
-use super::{A7800Session, RuleCapture, Step, mutation};
+use super::{A7800Session, RuleCapture, Step, mutation, symbols};
 
 pub(super) const SALLY: SourceId = SourceId(0);
 pub(super) const BUS: AddressSpace = AddressSpace(0);
@@ -75,11 +76,11 @@ pub(super) fn activity(event: BoardEvent, pending: bool) -> Option<CpuActivity> 
     })
 }
 
-fn rule_capture(rule: Rule) -> Result<RuleCapture, DebugError> {
+fn rule_capture(session: &A7800Session, mut rule: Rule) -> Result<RuleCapture, DebugError> {
     if rule.source != SALLY {
         return Err(DebugError::InvalidTarget);
     }
-    let matcher: Box<super::Predicate> = match &rule.selector {
+    let matcher: Box<super::Predicate> = match &mut rule.selector {
         RuleSelector::Instruction { pc } => {
             let pc = u16::try_from(*pc).map_err(|_| DebugError::InvalidTarget)?;
             Box::new(move |event| match event {
@@ -93,6 +94,36 @@ fn rule_capture(rule: Rule) -> Result<RuleCapture, DebugError> {
                     ))
                 }
                 _ => None,
+            })
+        }
+        RuleSelector::SourceLine {
+            file,
+            line,
+            bound_line,
+        } => {
+            let source = session
+                .debug_symbols()
+                .ok_or(DebugError::InvalidTarget)?
+                .source();
+            let path = source.resolve_file(file).ok_or(DebugError::InvalidTarget)?;
+            let (actual, places) = source
+                .code_at_or_after(path, *line)
+                .ok_or(DebugError::InvalidTarget)?;
+            let places = places.to_vec();
+            *file = path.into();
+            *bound_line = Some(actual);
+            Box::new(move |event| {
+                let (pc, image) = symbols::opcode(event)?;
+                places
+                    .iter()
+                    .any(|place| {
+                        place.address == pc
+                            && place.image.is_none_or(|offset| image == Some(offset))
+                    })
+                    .then_some((
+                        DebugPhase::Before,
+                        StopDetail::Instruction { pc: u32::from(pc) },
+                    ))
             })
         }
         RuleSelector::Access {
@@ -220,7 +251,7 @@ impl Probe for A7800Session {
 
     fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        let capture = rule_capture(rule)?;
+        let capture = rule_capture(self, rule)?;
         let debugger = self.debugger();
         let id = debugger.new_id()?;
         debugger.observer.rules.insert(id, capture);
@@ -229,7 +260,7 @@ impl Probe for A7800Session {
 
     fn replace_rule(&mut self, old: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        let capture = rule_capture(rule)?;
+        let capture = rule_capture(self, rule)?;
         let debugger = self.debugger.as_mut().ok_or(DebugError::UnknownRule)?;
         if !debugger.observer.rules.contains_key(&old) {
             return Err(DebugError::UnknownRule);
@@ -276,6 +307,25 @@ impl Probe for A7800Session {
                 Step::Field {
                     id: self.debugger().new_id()?,
                     target,
+                }
+            }
+            StepUnit::Source { master } | StepUnit::Instruction { master } if master == SALLY => {
+                let boundary = self.system.a7800_opcode_boundary();
+                let line = match unit {
+                    StepUnit::Source { .. } => boundary.and_then(|(pc, _)| {
+                        symbols::line_key(
+                            self.debug_symbols()?,
+                            pc,
+                            symbols::image_at(&self.system, pc),
+                        )
+                    }),
+                    _ => None,
+                };
+                Step::Opcode {
+                    id: self.debugger().new_id()?,
+                    unit,
+                    skip: boundary.and_then(|(pc, ungranted)| ungranted.then_some(pc)),
+                    line,
                 }
             }
             StepUnit::Line | StepUnit::MariaZone | StepUnit::MariaDli => Step::Event {
@@ -424,6 +474,65 @@ impl Probe for A7800Session {
             debugger.clear_freezes();
         }
         Ok(())
+    }
+
+    fn location(&self, master: SourceId) -> Result<Location, DebugError> {
+        self.admit_debug()?;
+        if master != SALLY {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.opcode_location()
+    }
+
+    fn listing(
+        &self,
+        master: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> Result<Vec<ListingLine>, DebugError> {
+        self.admit_debug()?;
+        if master != SALLY {
+            return Err(DebugError::InvalidTarget);
+        }
+        let pc = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
+        Ok(self.opcode_listing(pc, rows))
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        self.admit_debug().ok()?;
+        if master != SALLY {
+            return None;
+        }
+        let pc = u16::try_from(pc).ok()?;
+        let image = match bank {
+            None => symbols::image_at(&self.system, pc),
+            Some(bank) => {
+                let event = symbols::capture(self)?
+                    .events()
+                    .iter()
+                    .rev()
+                    .find(|event| {
+                        matches!(
+                            event.0,
+                            BoardEvent::CpuIssue { proposal, selected_bank: Some(selected), .. }
+                                if proposal.logical_address == pc && u16::from(selected) == bank
+                        )
+                    })?;
+                symbols::opcode(event.0)?.1
+            }
+        };
+        self.name_at(pc, image)
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<SourceView> {
+        self.admit_debug().ok()?;
+        (master == SALLY).then_some(())?;
+        self.source_excerpt(pc, interleaved)
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
