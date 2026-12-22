@@ -367,7 +367,7 @@ impl HighScore {
     }
 }
 
-pub(super) const XM_PATH: [u8; 4] = [7, 1, 0, 0];
+pub(super) const XM_PATH: [u8; 4] = [7, 2, 0, 0];
 const PAGE: usize = 0x2000;
 const CRYSTAL_NUMERATOR: u128 = 315_000_000;
 const CRYSTAL_DENOMINATOR: u128 = 88;

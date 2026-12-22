@@ -7,12 +7,14 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{BiosRole, HscMedia, PowerOnError, cartridge_battery_key},
-    cartridge::a7800::{Expansion, Region, resolve_with_expansion},
+    a7800::{
+        A7800TimingProfile, BiosRole, HscMedia, PowerOnError, SaveMedia, cartridge_battery_key,
+    },
+    cartridge::a7800::{Controller, Expansion, Region, resolve_with_expansion},
 };
 use top_session::{
     A7800Session,
-    a7800::{LaunchError, PowerOn, battery_filename, hsc_filename},
+    a7800::{LaunchError, PowerOn, battery_filename, eeprom_filename, hsc_filename},
 };
 
 pub use top_core::cartridge::a7800::BoardChoice;
@@ -160,6 +162,7 @@ pub struct Prepared {
     board: BoardChoice,
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
+    eeprom_path: Option<PathBuf>,
     hsc: HscChoice,
     hsc_rom: Option<Vec<u8>>,
     hsc_path: Option<PathBuf>,
@@ -211,6 +214,15 @@ impl Prepared {
             cartridge_battery_key(*resolved.board(), resolved.image.payload)
                 .map(|key| folder.join(battery_filename(key)))
         });
+        let eeprom_path = saves
+            .filter(|_| resolved.board().controllers[1] == Controller::AtariVox)
+            .map(|folder| {
+                let profile = match region {
+                    Region::Ntsc => A7800TimingProfile::Ntsc,
+                    Region::Pal => A7800TimingProfile::Pal,
+                };
+                folder.join(eeprom_filename(profile))
+            });
         let expansion = resolved.board().expansion;
         let (hsc_rom, hsc_path) = if expansion == Expansion::None {
             (None, None)
@@ -229,6 +241,7 @@ impl Prepared {
             board,
             bios,
             save_path,
+            eeprom_path,
             hsc,
             hsc_rom,
             hsc_path,
@@ -242,12 +255,16 @@ impl Prepared {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
-        Runtime::spawn_with_auxiliary(
+        Runtime::spawn_with_auxiliaries(
             clock,
             self.save_path.map(SavePath::A7800Battery),
-            self.hsc_path.map(|path| (path, AuxiliarySave::A7800Hsc)),
+            [
+                self.hsc_path.map(|path| (path, AuxiliarySave::A7800Hsc)),
+                self.eeprom_path
+                    .map(|path| (path, AuxiliarySave::A7800Eeprom)),
+            ],
             options,
-            move |initial, hsc_sram| {
+            move |initial, [hsc_sram, eeprom]| {
                 let resolved =
                     resolve_with_expansion(&self.image, self.board, self.hsc.expansion()).map_err(
                         |error| {
@@ -257,14 +274,17 @@ impl Prepared {
                             )
                         },
                     )?;
-                A7800Session::boot_with_hsc(
+                A7800Session::boot_with_saves(
                     &resolved,
                     PowerOn::default(),
                     Some(&self.bios),
                     initial,
-                    HscMedia {
-                        rom: self.hsc_rom.as_deref(),
-                        sram: hsc_sram,
+                    SaveMedia {
+                        hsc: HscMedia {
+                            rom: self.hsc_rom.as_deref(),
+                            sram: hsc_sram,
+                        },
+                        eeprom,
                     },
                     top_cheats::Patches::new(),
                     std::num::NonZeroU64::MIN,

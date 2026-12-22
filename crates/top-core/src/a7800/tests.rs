@@ -687,7 +687,7 @@ mod cartridge_sound {
 }
 
 mod xm {
-    use top_cart::a7800::{Expansion, Pokey};
+    use top_cart::a7800::{Controller, Expansion, Pokey};
 
     use super::*;
     use crate::a7800::HscMedia;
@@ -699,6 +699,7 @@ mod xm {
     ) -> System<A7800> {
         let mut config = config(region);
         config.cartridge.expansion = expansion;
+        config.cartridge.controllers[1] = Controller::AtariVox;
         config.cartridge.pokey = Pokey::At0450;
         let hsc = crate::a7800::expansion::HighScore::with_sram(media).unwrap();
         let mut firmware = vec![0xea; BiosRole::for_region(region).len()];
@@ -729,6 +730,7 @@ mod xm {
             INSTANCE,
             None,
             Some(hsc),
+            None,
         )
         .unwrap();
         run(&mut system, 2000);
@@ -840,6 +842,7 @@ mod xm {
     fn crystal_phase_and_fm_timer_survive_a_file_cut_on_both_timebases() {
         for region in [A7800TimingProfile::Ntsc, A7800TimingProfile::Pal] {
             let mut system = boot(region, Expansion::Xm, HscMedia::default());
+            assert!(system.a7800_eeprom().is_some());
             let hz = A7800Timebase::new(region).ticks_per_second();
             let elapsed = (system.cut().edge - 1) * 315_000_000 / (hz * 88);
             let edge = |n: u64| (n * hz * 88).div_ceil(315_000_000);

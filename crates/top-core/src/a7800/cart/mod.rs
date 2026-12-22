@@ -393,6 +393,18 @@ impl Slot {
             .or_else(|| self.rom.read(master, address))
     }
 
+    pub(super) fn mapped_rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if self.ram.as_ref().is_some_and(|(decode, block)| {
+            self.rom
+                .ram_read_offset(*decode, master, address)
+                .is_some_and(|offset| block.get(offset).is_some())
+        }) {
+            None
+        } else {
+            self.rom.rom_offset(master, address)
+        }
+    }
+
     pub(super) fn write(&mut self, address: u16, data: u8) {
         if let Some((decode, block)) = &mut self.ram {
             if let Some(offset) = self.rom.ram_write_offset(*decode, address) {

@@ -49,7 +49,7 @@ impl Control {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 #[repr(u8)]
-pub(super) enum Target {
+pub enum Target {
     Tia = 0,
     Maria = 1,
     Sram = 2,
@@ -136,15 +136,9 @@ impl Bus {
             }
             Target::Riot => self
                 .riot
-                .peek(decode.address, self.ports.swcha(), self.ports.switches),
+                .peek(decode.address, self.swcha(), self.ports.switches),
             Target::Cart => self
-                .hsc
-                .as_ref()
-                .filter(|_| self.control.maria())
-                .and_then(|hsc| match &self.xm {
-                    Some(xm) => xm.read(hsc, decode.address, master),
-                    None => hsc.read(decode.address),
-                })
+                .read_expansion(master, decode.address)
                 .or_else(|| self.sound.read(decode.address))
                 .or_else(|| self.cart.read(master, decode.address))
                 .unwrap_or(self.residue),
@@ -152,7 +146,23 @@ impl Bus {
         }
     }
 
-    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> impl DmaMemory + '_ {
+    pub(super) fn read_expansion(&self, master: BusMaster, address: u16) -> Option<u8> {
+        let hsc = self.hsc.as_ref().filter(|_| self.control.maria())?;
+        match &self.xm {
+            Some(xm) => xm.read(hsc, address, master),
+            None => hsc.read(address),
+        }
+    }
+
+    pub(super) fn debug_cart_rom(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if self.read_expansion(master, address).is_some() || self.sound.read(address).is_some() {
+            None
+        } else {
+            self.cart.mapped_rom_offset(master, address)
+        }
+    }
+
+    pub(super) fn dma_memory(&mut self, maria_status: u8, at: u64) -> MariaMemory<'_> {
         MariaMemory {
             bus: self,
             maria_status,
@@ -161,10 +171,27 @@ impl Bus {
     }
 }
 
-struct MariaMemory<'a> {
+pub(super) struct MariaMemory<'a> {
     bus: &'a mut Bus,
     maria_status: u8,
     at: u64,
+}
+
+impl MariaMemory<'_> {
+    pub(super) fn target(&self, access: DmaAccess) -> Option<super::DmaTarget> {
+        if access.forced_zero() {
+            return None;
+        }
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        let cart_rom = (decode.target == Target::Cart)
+            .then(|| self.bus.debug_cart_rom(BusMaster::Maria, decode.address))
+            .flatten();
+        Some(super::DmaTarget {
+            device: decode.target,
+            device_address: decode.address,
+            cart_rom,
+        })
+    }
 }
 
 impl DmaMemory for MariaMemory<'_> {
@@ -198,7 +225,7 @@ impl Machine {
             Direction::Read if decoded.target == Target::Riot => {
                 let bus = &mut self.bus;
                 bus.riot
-                    .read(decoded.address, bus.ports.swcha(), bus.ports.switches)
+                    .read(decoded.address, bus.swcha(), bus.ports.switches)
             }
             Direction::Read => self.peek(decoded, address, BusMaster::Sally, at),
             Direction::Write(data) => {
@@ -231,7 +258,12 @@ impl Machine {
                 assert!(self.bus.ram.set(usize::from(decoded.address), data));
             }
             Target::Maria => self.maria.write_register(decoded.address, data),
-            Target::Riot => self.bus.riot.write(decoded.address, data),
+            Target::Riot => {
+                let before = self.bus.riot.port_a_outputs();
+                self.bus.riot.write(decoded.address, data);
+                self.bus
+                    .port_a_changed(before, at, self.parameters.timebase);
+            }
             Target::Tia => {
                 let register = u8::try_from(decoded.address).expect("decoded TIA register");
                 if register == 1

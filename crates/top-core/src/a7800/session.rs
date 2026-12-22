@@ -81,6 +81,7 @@ impl System<A7800> {
             instance,
             None,
             hsc,
+            None,
         )
     }
 }
