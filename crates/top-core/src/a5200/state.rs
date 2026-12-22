@@ -2,7 +2,7 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Sally, Snapshot, Timing as CpuTiming};
-use top_a5200::controller::{Device, Pad, PotDrive};
+use top_a5200::controller::Pad;
 use top_antic::{Antic, AnticState, Timing};
 use top_audio::a5200::{Mixer, PROFILE};
 use top_cart::a5200::{CartState, Cartridge, Introspect};
@@ -18,6 +18,7 @@ use top_state::{
 use top_time::Time;
 
 use super::board::{DRAM, NTSC_SYNC};
+use super::controller::{Device, PotDrive};
 use super::gtia::NTSC_GTIA;
 use super::run::{TABLE, previous};
 use super::video::GtiaVideoState;
