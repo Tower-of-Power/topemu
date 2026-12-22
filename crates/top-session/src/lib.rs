@@ -155,8 +155,8 @@ pub use nes::{
 };
 pub use pcfx::{
     PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_FXBMP_KEY, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
-    PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
-    PcfxMovieEntry, PcfxPresentation, PcfxSession,
+    PCFX_MOUSE, PCFX_PAD, PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot,
+    PcfxCheckpoint, PcfxMovie, PcfxMovieEntry, PcfxPresentation, PcfxSession,
 };
 pub use top_core::pcfx::{
     PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxHostEvent, PcfxPortDevice, PcfxProfile,
