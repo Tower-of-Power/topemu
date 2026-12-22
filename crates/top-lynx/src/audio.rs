@@ -21,8 +21,7 @@ pub fn boundary(n: u64) -> u64 {
 }
 
 /// Exact rational remainder `((index + 1) * 1_000) % 3` in `{0, 1, 2}`.
-#[must_use]
-pub fn expected_phase_rem(index: u64) -> u16 {
+fn expected_phase_rem(index: u64) -> u16 {
     u16::try_from(((u128::from(index) + 1) * 1_000) % 3).expect("mod 3 fits in u16")
 }
 
@@ -92,8 +91,7 @@ impl LynxMixer {
     }
 
     /// Instantaneous signed integer ear levels (`4 * sum_c(stem[c] * w_ear[c])`).
-    #[must_use]
-    pub fn ear_levels(&self) -> [i64; 2] {
+    fn ear_levels(&self) -> [i64; 2] {
         core::array::from_fn(|ear| {
             let sum: i64 = self
                 .stems
@@ -125,6 +123,10 @@ impl LynxMixer {
     }
 
     /// Integrate held stems over `[self.at, to)` using caller-cached ear levels.
+    ///
+    /// # Panics
+    /// Panics if the powered span exceeds `i64::MAX` ticks. Debug builds
+    /// also panic if `to` precedes the integration cursor.
     #[inline]
     pub fn integrate_to_cached(&mut self, to: u64, powered: bool, levels: [i64; 2]) {
         debug_assert!(to >= self.at);
@@ -139,7 +141,7 @@ impl LynxMixer {
 
     /// Phase 1 lazy close: returns `None` immediately when `at != *next_edge`.
     #[inline]
-    pub fn close_due_cached(
+    fn close_due_cached(
         &mut self,
         at: u64,
         next_edge: &mut u64,
@@ -186,12 +188,7 @@ impl LynxMixer {
     }
 
     /// Phase 1: integrate up to `at` and close the due sample if `B(index + 1) == at`.
-    pub fn close_due(
-        &mut self,
-        at: u64,
-        next_edge: &mut u64,
-        powered: bool,
-    ) -> Option<[i16; 2]> {
+    fn close_due(&mut self, at: u64, next_edge: &mut u64, powered: bool) -> Option<[i16; 2]> {
         if self.at < at {
             self.integrate_to(at, powered);
         }
@@ -269,6 +266,7 @@ pub struct PcmCapture {
 }
 
 impl PcmCapture {
+    #[must_use]
     pub fn new(mixer: &LynxMixer) -> Self {
         Self {
             next_edge: mixer.next_edge(),
@@ -294,11 +292,13 @@ impl PcmCapture {
     }
 
     #[inline]
+    #[must_use]
     pub const fn next_edge(&self) -> u64 {
         self.next_edge
     }
 
     #[inline]
+    #[must_use]
     pub const fn levels(&self) -> [i64; 2] {
         self.levels
     }
