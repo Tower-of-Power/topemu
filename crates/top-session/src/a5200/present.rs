@@ -45,6 +45,48 @@ pub enum A5200Aspect {
     SquarePixels,
 }
 
+/// Setting keys the session takes while it runs, as `HostEventKind::Option`.
+pub const A5200_PALETTE_KEY: &str = "a5200.palette";
+pub const A5200_ARTIFACT_KEY: &str = "a5200.artifact";
+pub const A5200_CROP_KEY: &str = "a5200.crop";
+pub const A5200_ASPECT_KEY: &str = "a5200.aspect";
+
+impl A5200Presentation {
+    /// Change one picture setting. An unknown key returns false; an unknown
+    /// value selects the default.
+    pub fn set_option(&mut self, key: &str, value: &str) -> bool {
+        match key {
+            A5200_PALETTE_KEY => {
+                self.palette = match value {
+                    "reference" => A5200Palette::Reference,
+                    _ => A5200Palette::Measured,
+                };
+            }
+            A5200_ARTIFACT_KEY => {
+                self.artifact = match value {
+                    "normal" => A5200Artifact::Normal,
+                    "reversed" => A5200Artifact::Reversed,
+                    _ => A5200Artifact::Off,
+                };
+            }
+            A5200_CROP_KEY => {
+                self.crop = match value {
+                    "full" => A5200Crop::FullRaster,
+                    _ => A5200Crop::Active,
+                };
+            }
+            A5200_ASPECT_KEY => {
+                self.aspect = match value {
+                    "square" => A5200Aspect::SquarePixels,
+                    _ => A5200Aspect::Television,
+                };
+            }
+            _ => return false,
+        }
+        true
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct A5200Presentation {
     pub palette: A5200Palette,
@@ -227,4 +269,20 @@ fn rgb(components: [i32; 3]) -> u32 {
     let [r, g, b] =
         components.map(|channel| u8::try_from(channel.clamp(0, 255)).unwrap_or_default());
     u32::from_be_bytes([0, r, g, b])
+}
+
+#[cfg(test)]
+mod option_tests {
+    use super::*;
+
+    #[test]
+    fn a_video_setting_changes_only_its_own_field() {
+        let mut presentation = A5200Presentation::default();
+        assert!(presentation.set_option(A5200_CROP_KEY, "full"));
+        assert_eq!(presentation.crop, A5200Crop::FullRaster);
+        assert_eq!(presentation.palette, A5200Presentation::default().palette);
+        assert!(presentation.set_option(A5200_CROP_KEY, "active"));
+        assert_eq!(presentation, A5200Presentation::default());
+        assert!(!presentation.set_option("a5200.unknown", "full"));
+    }
 }

@@ -10,8 +10,9 @@ mod a2600;
 mod a2600_input;
 mod a5200;
 pub use a5200::{
-    A5200_FRAME_CUT, A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity,
-    A5200Movie, A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
+    A5200_ARTIFACT_KEY, A5200_ASPECT_KEY, A5200_CROP_KEY, A5200_FRAME_CUT, A5200_PALETTE_KEY,
+    A5200Artifact, A5200Aspect, A5200Checkpoint, A5200Crop, A5200Identity, A5200Movie,
+    A5200Palette, A5200Presentation, A5200Seed, A5200Session, A5200SharedObserver,
 };
 mod achievements;
 pub use a2600::{
@@ -31,8 +32,10 @@ pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600T
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{
-    a2600 as a2600_symbols, listing::Cpu as SymbolCpu, ngp as ngp_symbols, snes_symbols,
-    symbols::Symbols, symbols::v810 as v810_symbols,
+    a2600 as a2600_symbols,
+    listing::Cpu as SymbolCpu,
+    ngp as ngp_symbols, snes_symbols,
+    symbols::{Symbols, pce as pce_symbols, v810 as v810_symbols},
 };
 mod board_choice;
 mod debug;
@@ -155,8 +158,8 @@ pub use nes::{
 };
 pub use pcfx::{
     PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_FXBMP_KEY, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
-    PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
-    PcfxMovieEntry, PcfxPresentation, PcfxSession,
+    PCFX_MOUSE, PCFX_PAD, PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot,
+    PcfxCheckpoint, PcfxMovie, PcfxMovieEntry, PcfxPresentation, PcfxSession,
 };
 pub use top_core::pcfx::{
     PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxHostEvent, PcfxPortDevice, PcfxProfile,
@@ -245,7 +248,7 @@ pub mod pce;
 mod persistence;
 pub use pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceCheckpoint, PceMovie, PceMovieEntry,
-    PceSession, PceViewport, pce_option_schema,
+    PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 mod rewind;
 mod sms;
