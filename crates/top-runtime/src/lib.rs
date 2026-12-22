@@ -180,6 +180,10 @@ pub enum Command {
     ExportPceSave(top_session::pce::PceSaveStore),
     /// Copy the fitted PC-FX external backup card (FX-BMP).
     ExportPcfxCard,
+    /// Replace the GBA cheat list, device codes included.
+    SetGbaCheats(Box<top_cheats::gba::Program>),
+    /// Present card strips to the GBA e-Reader, one per scan, in order.
+    SwipeGbaCards(Vec<top_session::gba::cards::Swipe>),
     Rewind {
         fields: usize,
     },

@@ -131,12 +131,24 @@ impl ObjectProcessor {
                     let hc = raster.read(4).unwrap_or_default();
                     // Judged before the header moves the list on.
                     let taken = D::ENABLED && self.engine.branch_taken(data, hc);
+                    let fault_vc =
+                        (D::ENABLED && debug.faults_enabled()).then(|| self.engine.latched_vc());
                     match self.engine.complete(data, hc) {
                         Some(Interrupt::Gpu) => signals.gpu |= 1 << 3,
                         Some(Interrupt::Host) => signals.tom |= 1 << 2,
                         None => {}
                     }
                     if let Some((stage, transfer)) = beat {
+                        if let Some(vc) = fault_vc {
+                            super::faults::object(
+                                debug,
+                                stage,
+                                transfer.address,
+                                data,
+                                vc,
+                                self.engine.pass().is_none(),
+                            );
+                        }
                         let next = self
                             .engine
                             .transfer()

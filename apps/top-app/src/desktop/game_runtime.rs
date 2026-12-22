@@ -245,6 +245,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let jag = request.as_ref().and_then(ViewRequest::jag_device_capture);
+        if !status.rewinding && jag != game.jag_device_capture {
+            let action = top_host_api::WorkspaceCommand::JagDeviceCapture(jag);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.jag_device_capture = jag,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         let jag_bus_timeline = request.as_ref().is_some_and(ViewRequest::jag_bus_timeline);
         if !status.rewinding && jag_bus_timeline != game.jag_bus_timeline_capture {
             let action = top_host_api::WorkspaceCommand::JagBusTimeline(jag_bus_timeline);
@@ -468,6 +476,30 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                                 t!("pce-save-import-integrity")
                             }
                             _ => t!("pce-save-import-refused"),
+                        };
+                        self.report(message);
+                    }
+                    (Some(Pending::GbaCheats), Err(error)) => {
+                        let reason = match error {
+                            CommandError::Debug(DebugError::RefusedBecause(reason)) => {
+                                reason.to_owned()
+                            }
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("cheats-gba-too-many")
+                            }
+                            _ => t!("cheats-gba-session"),
+                        };
+                        self.report(t!("cheats-gba-refused", reason = reason));
+                    }
+                    (Some(Pending::SwipeCard(count)), Ok(_)) => {
+                        self.notify(t!("ereader-card-queued", count = count), 4.);
+                    }
+                    (Some(Pending::SwipeCard(_)), Err(error)) => {
+                        let message = match error {
+                            CommandError::Debug(DebugError::QueueFull) => {
+                                t!("ereader-card-queue-full")
+                            }
+                            _ => t!("ereader-card-refused"),
                         };
                         self.report(message);
                     }

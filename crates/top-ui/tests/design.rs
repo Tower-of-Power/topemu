@@ -5731,6 +5731,29 @@ fn joystick_calibration_saves_only_a_full_circle() {
     );
 }
 
+/// A shaded copy into the sample bitmap's rows.
+fn jag_blit() -> top_host_api::JagBlit {
+    use top_host_api::{JagBlit, JagBlitEnd};
+
+    let mut registers = [0; top_host_api::JAG_BLIT_REGISTERS];
+    registers[0] = 0x3000;
+    registers[1] = 4 << 3 | 1 << 9 | 8 << 11;
+    registers[9] = 0x4000;
+    registers[10] = registers[1];
+    registers[14] = 1 | 1 << 12;
+    registers[15] = 8 << 16 | 32;
+    JagBlit {
+        vc: 500,
+        registers,
+        end: JagBlitEnd::Finished,
+        ticks: 120,
+        reads: 64,
+        writes: 64,
+        spans: vec![(0x3000, 64)],
+        ..JagBlit::default()
+    }
+}
+
 /// Two passes: a bitmap and a taken branch, one of them cut off.
 fn jag_sample() -> top_host_api::JagVideoView {
     use std::sync::Arc;
@@ -5794,6 +5817,11 @@ fn jag_sample() -> top_host_api::JagVideoView {
             hc: 0,
             vc: 507,
         }],
+        blits: top_host_api::JagBlitFrame {
+            blits: vec![Arc::new(jag_blit())],
+            omitted: 3,
+            whole: true,
+        },
         bitmap: Some(JagBitmap {
             width: 32,
             height: 8,
@@ -5844,12 +5872,144 @@ fn jag_clut_page_decodes_the_selected_entry() {
 }
 
 #[test]
+fn jag_blit_page_lists_commands_and_says_when_the_log_was_cut() {
+    // GOLDEN: `design-jag-blits.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Blits);
+    state.node(Role::Label, "Commands: 1 · 120 ticks");
+    state.node(Role::Label, "Log cut: 3 more commands not kept.");
+    state.node(Role::Label, "Gouraud: on · Z: off");
+    state.dump("jag-blits");
+}
+
+#[test]
 fn jag_timing_page_names_beam_and_interrupts() {
     // GOLDEN: `design-jag-timing.png` via TOP_UI_DUMP. Not stored in the repo.
     let state = jag_page(top_ui::debugger::JagPage::Timing);
     state.node(Role::Label, "Beam: HC 256 (half 2) · VC 41 (field 1)");
     state.node(Role::Label, "INT1 pending: Video, PIT");
     state.dump("jag-timing");
+}
+
+fn jag_device_page(mut show: impl FnMut(&mut egui::Ui)) -> State {
+    let mut gallery = gallery();
+    gallery.page([], &mut show);
+    gallery.see().page([], show)
+}
+
+#[test]
+fn jag_audio_page_shows_clock_and_both_streams() {
+    use top_host_api::{JagAudioView, JagHistory};
+    let view = JagAudioView {
+        divider: 8,
+        mode: 5,
+        sclk_millihz: Some(1_477_550_000),
+        output: JagHistory {
+            entries: vec![[5000, -6000]; 256],
+            omitted: 42,
+        },
+        cd_input: JagHistory {
+            entries: vec![[0, 1000]; 256],
+            omitted: 0,
+        },
+        ..JagAudioView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_audio(ui, &view));
+    state.node(Role::Label, "Effective SCLK");
+    state.node(Role::Label, "I²S output");
+    state.node(Role::Label, "CD-DA input");
+    state.node(Role::Label, "42 older entries dropped");
+    state.dump("jag-audio");
+}
+
+#[test]
+fn jag_cd_page_shows_fifo_and_dsa() {
+    use top_host_api::{JagCdSession, JagCdView, JagDsaWord, JagHistory, JagSector, PceCdTrack};
+    let view = JagCdView {
+        disc: Some(0),
+        fifo: vec![0x0102_0304],
+        latched_low: Some(0x0304),
+        sessions: vec![
+            JagCdSession {
+                first_track: 1,
+                lead_out: 450,
+                tracks: vec![PceCdTrack {
+                    data: false,
+                    index_one: 150,
+                }],
+            },
+            JagCdSession {
+                first_track: 2,
+                lead_out: 850,
+                tracks: vec![PceCdTrack {
+                    data: true,
+                    index_one: 550,
+                }],
+            },
+        ],
+        dsa: JagHistory {
+            entries: vec![
+                (90, JagDsaWord::Command(0x0301)),
+                (180, JagDsaWord::Response(0x2002)),
+            ],
+            omitted: 0,
+        },
+        sectors: JagHistory {
+            entries: vec![JagSector {
+                at: 200,
+                disc: Some(0),
+                frame: 550,
+                readable: true,
+            }],
+            omitted: 0,
+        },
+        ..JagCdView::default()
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_cd(ui, &view));
+    state.node(Role::Label, "FIFO (32-bit words)");
+    state.node(Role::Label, "01020304");
+    state.node(Role::DisclosureTriangle, "DSA command and response log");
+    state.node(Role::DisclosureTriangle, "Session 2 TOC");
+    state.dump("jag-cd");
+}
+
+#[test]
+fn jag_save_page_browses_the_private_image() {
+    use top_host_api::{JagSaveDevice, JagSaveView};
+    let view = JagSaveView {
+        generation: 1,
+        bytes: vec![0xab; 128],
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let state = jag_device_page(|ui| viewers.show_save(ui, JagSaveDevice::Cartridge, Some(&view)));
+    state.node(Role::Label, "Save devices");
+    state.node(Role::Label, "128 bytes · generation 1");
+    state.dump("jag-saves");
+}
+
+#[test]
+fn jag_ports_page_shows_live_registers_and_ports() {
+    use top_host_api::{JagController, JagControllerPort, JagPortsView};
+    let view = JagPortsView {
+        latch: 0x800e,
+        words: [0xfffe, 0xff7f],
+        ports: [
+            JagControllerPort {
+                device: JagController::TeamTap,
+                sockets: 3,
+                ..JagControllerPort::default()
+            },
+            JagControllerPort {
+                device: JagController::MouseAmiga,
+                phase: [2, 1],
+                ..JagControllerPort::default()
+            },
+        ],
+    };
+    let state = jag_device_page(|ui| top_ui::debugger::JagViewers::show_ports(ui, &view));
+    state.node(Role::Label, "Controller ports");
+    state.node(Role::Label, "Team Tap");
+    state.node(Role::Label, "Amiga mouse");
+    state.dump("jag-ports");
 }
 
 #[test]

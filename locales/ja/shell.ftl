@@ -272,6 +272,8 @@ shell-menu-export-tennokoe-bank = 天の声バンクを書き出す…
 shell-menu-import-memory-base = メモリーベース128を読み込む…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = メモリーベース128を書き出す…
+# Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
+shell-menu-scan-ereader-card = カードeのカードを読み込む…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -869,6 +871,22 @@ shell-cheats-kind-game-genie = Game Genie
 shell-cheats-kind-par = Pro Action Replay
 # Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
 shell-cheats-kind-ram = RAM コード
+# Context: Cheats panel code format for Game Boy Advance: the device is detected from the code. Room: ~32 characters.
+shell-cheats-kind-gba-auto = GameShark / CodeBreaker (自動)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-code-breaker = CodeBreaker
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1 = Action Replay v1/v2
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3 = Action Replay v3
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1-raw = Action Replay v1/v2 (生コード)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3-raw = Action Replay v3 (生コード)
+# Context: Cheats panel code format: a raw cartridge patch. Room: ~24 characters.
+shell-cheats-kind-rom = ROM パッチ
+# Context: Placeholder of the multi-line code box for Game Boy Advance. Room: ~32 characters.
+shell-cheats-list-hint = 1 行に 1 コード
 # Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
 shell-cheats-add = コードを追加
 # Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.
@@ -1410,6 +1428,9 @@ debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワ�
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = プログラムの不具合
+shell-a5200-cdl-copy-mads = MADS ソースをコピー
+shell-a5200-cdl-copied = カートリッジのソースをクリップボードにコピーしました。
+
 debug-a5200-fault-start = 検出を開始
 debug-a5200-fault-stop = 検出を停止
 debug-a5200-fault-clear = 検出結果を消去
@@ -1848,6 +1869,47 @@ debug-a7800-unfreeze = 固定を解除
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Jaguar オーディオ
+debug-jag-cd = Jaguar CD
+debug-jag-saves = セーブデバイス
+debug-jag-ports = コントローラーポート
+debug-jag-device-unavailable = 現在の時点ではこのデバイスを利用できません。
+debug-jag-sclk = 実効 SCLK
+debug-jag-sclk-idle = 停止中
+debug-jag-sclk-internal = Jerry クロック
+debug-jag-sclk-external = 外部クロック
+debug-jag-i2s-output = I²S 出力
+debug-jag-cdda-input = CD-DA 入力
+debug-jag-no-audio = オーディオサンプルを待機中
+debug-jag-history-cut = 古い項目を { $count } 件破棄
+debug-jag-disc = ディスク
+debug-jag-fifo = FIFO（32 ビットワード）
+debug-jag-fifo-low = ラッチ済み下位ワード
+debug-jag-toc-session = セッション { $session } の TOC
+debug-jag-dsa = DSA コマンドと応答のログ
+debug-jag-dsa-command = コマンド
+debug-jag-dsa-response = 応答
+debug-jag-sector-disc = ディスク { $disc }
+debug-jag-cart-eeprom = カートリッジ EEPROM
+debug-jag-cd-eeprom = CD EEPROM
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = このセーブデバイスは装着されていません。
+debug-jag-save-size = { $bytes } バイト · 世代 { $generation }
+debug-jag-save-offset = 16 進オフセット
+debug-jag-port-latch = 行ラッチ
+debug-jag-port = ポート { $port }
+debug-jag-port-empty = 未接続
+debug-jag-port-pad = Jaguar パッド
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = ロータリーコントローラー
+debug-jag-port-rotary-id = 識別ダイオード付きロータリーコントローラー
+debug-jag-port-mouse-st = ST マウス
+debug-jag-port-mouse-amiga = Amiga マウス
+debug-jag-port-mouse-amiga-st = ST アダプター接続の Amiga マウス
+debug-jag-port-encoder = X/Y 位相 { $x }/{ $y } · 保留 { $dx }/{ $dy } · ボタン { $buttons }
+debug-jag-port-matrix = スイッチマトリックスの行 0–3 · Pro ボタン
+debug-jag-port-socket = ソケット { $socket }
+
 debug-jag-video-objects = オブジェクト
 debug-jag-video-line-buffers = ラインバッファ
 debug-jag-video-clut = CLUT
@@ -1900,6 +1962,30 @@ debug-jag-video-none = なし
 debug-jag-video-irqs = 発生した割り込み（新しい順）
 debug-jag-video-irqs-empty = 記録はありません。
 debug-jag-video-irqs-start = 記録するにはキャプチャを開始してください。
+debug-jag-blit-log = ブリッターログ
+debug-jag-blit-last-field = 直近の完全なフィールド
+debug-jag-blit-running-field = 進行中のフィールド
+debug-jag-blit-status = コマンド { $blits } 件 · { $ticks } ティック
+debug-jag-blit-partial = フィールドの途中で記録を開始したため、それ以前のコマンドはありません。
+debug-jag-blit-omitted = ログは打ち切られました：さらに { $count } 件のコマンドは保存されていません。
+debug-jag-blit-empty = このフィールドにブリッターコマンドはありません。
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ティック
+debug-jag-blit-aborted = 中止
+debug-jag-blit-mode = コマンド ${ $command } · { $bits }
+debug-jag-blit-shading = グーロー: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = オン
+debug-jag-blit-off = オフ
+debug-jag-blit-source = 転送元 A{ $generator }: ベース ${ $base } · ピクセル ({ $x }, { $y }) · { $bpp } bpp · 幅 { $width } · X ステップ { $step }
+debug-jag-blit-destination = 転送先 A{ $generator }: ベース ${ $base } · ピクセル ({ $x }, { $y }) · { $bpp } bpp · 幅 { $width } · X ステップ { $step }
+debug-jag-blit-step-phrase = フレーズ
+debug-jag-blit-step-pixel = ピクセル
+debug-jag-blit-step-hold = 固定
+debug-jag-blit-step-increment = 増分
+debug-jag-blit-cost = システムティック { $ticks } · 読み出し { $reads } 回 · 書き込み { $writes } 回 · 開始位置 HC { $hc } VC { $vc }
+debug-jag-blit-registers = 開始時のレジスタ
+debug-jag-blit-overlay = 記録された画面ライン。印の付いたピクセルは、このコマンドが書き込んだバイトを表示しています。フレーズ書き込みは 8 バイトすべてを数えます。
+debug-jag-blit-not-visible = 書き込まれたバイトを表示する画面ラインは記録されていません。
+debug-jag-blit-spans-cut = 書き込み範囲が記録の上限を超えたため、印は不完全です。
 
 ## PC Engine event viewer (#603).
 
@@ -1987,3 +2073,23 @@ debug-jag-bus-writer-missing = ティック { $from } 以降、このバイト�
 
 debug-a7800-ym-status = ステータス
 debug-a7800-ym-key-on = キーオン
+
+debug-jag-fault-start = 検出を開始
+debug-jag-fault-stop = 検出を停止
+debug-jag-fault-again = 再検出を許可
+debug-jag-fault-coverage = ルールごとに最大4件を表示します。検出を停止すると結果が消去されます。
+debug-jag-fault-empty = まだ検出されていません。
+debug-jag-fault-at = { $cpu } のアドレス { $address }。
+debug-jag-fault-pc = 命令のアドレスは { $pc } です。
+debug-jag-fault-jag-external-branch = 外部メモリからの分岐で先読みした命令が壊れる可能性があります。分岐命令をローカル SRAM に移してください。
+debug-jag-fault-jag-slot-branch = 成立した分岐の遅延スロットに分岐命令があります。2番目の分岐をスロットの外に移してください。
+debug-jag-fault-jag-slot-move = 成立した分岐の遅延スロットに MOVEI または MOVE PC があります。命令をスロットの外に移してください。
+debug-jag-fault-jag-step-movei = 外部メモリの MOVEI をシングルステップすると先読みキューが空になることがあります。ローカル SRAM にコピーして実行してください。
+debug-jag-fault-jag-operand-alignment = RISC オペランドが境界に揃っていません。オペランドのサイズに合わせて配置してください。
+debug-jag-fault-jag-indexed-store = インデックス付きストアが未確定の結果を読みました。先に読み取り依存関係を作ってください。
+debug-jag-fault-jag-load-overwrite = 保留中の外部ロードが同じレジスターを更新します。上書きの前に読み取り依存関係を作ってください。
+debug-jag-fault-jag-dsp-dma-store = DSP が DMAEN を有効にしたまま DRAM にロングワードを書き込みました。外部アクセスの前に DMAEN を無効にしてください。
+debug-jag-fault-jag-active-blitter-write = 転送中にブリッターのレジスターが変更されました。設定する前に IDLE を待ってください。
+debug-jag-fault-jag-object-alignment = 処理対象のビットマップヘッダーが境界に揃っていません。固定ヘッダーは16バイト、拡縮ヘッダーは32バイト境界に揃えてください。
+debug-jag-fault-jag-object-no-stop = オブジェクトリストが STOP なしで終了しました。走査経路の末尾にタイプ4の STOP オブジェクトを置いてください。
+debug-jag-fault-jag-eeprom-protected = 書き込み保護中の EEPROM にプログラム命令が送られました。先に EWEN を送ってください。

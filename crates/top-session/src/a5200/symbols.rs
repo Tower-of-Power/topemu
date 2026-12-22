@@ -189,15 +189,28 @@ impl A5200Session {
             })
         });
         if let Some(first) = found.next() {
-            let first = self.code(first);
-            return found
-                .all(|place| self.code(place) == first)
-                .then_some(first);
+            let code = |place: Place| {
+                let mut code = self.code(place);
+                if let Some(bank) = bank
+                    && code.image.is_none()
+                    && self
+                        .system
+                        .a5200_window(code.address)
+                        .is_some_and(|window| window.banks > 1)
+                {
+                    code.bank = Some(bank);
+                }
+                code
+            };
+            let first = code(first);
+            return found.all(|place| code(place) == first).then_some(first);
         }
         // A bank-qualified address.
         let bank = bank.filter(|_| name.len() == 4 && table.places(name).next().is_none())?;
-        Some(Code {
-            address: u16::from_str_radix(name, 16).ok()?,
+        let address = u16::from_str_radix(name, 16).ok()?;
+        let window = self.system.a5200_window(address)?;
+        (bank < window.banks).then_some(Code {
+            address,
             image: None,
             bank: Some(bank),
         })

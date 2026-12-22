@@ -497,7 +497,7 @@ fn ports(ui: &mut Ui, view: &SnesAudioView) -> Option<Command> {
     action
 }
 
-fn waveform(ui: &mut Ui, pcm: &[i16]) {
+pub(super) fn waveform(ui: &mut Ui, pcm: &[i16]) {
     const COLUMNS: u16 = 256;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 90.0), Sense::hover());
     let painter = ui.painter_at(rect);

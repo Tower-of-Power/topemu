@@ -60,6 +60,12 @@ impl System<A5200> {
         self.machine.sys.cart.window(address)
     }
 
+    /// The mounted cartridge and its immutable debug mapping.
+    #[must_use]
+    pub fn a5200_cartridge(&self) -> &top_cart::a5200::Cartridge {
+        &self.machine.sys.cart
+    }
+
     /// Length of the cartridge payload.
     #[must_use]
     pub fn a5200_rom_len(&self) -> usize {

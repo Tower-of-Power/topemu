@@ -37,6 +37,7 @@ use top_time::JagTimebase;
 use crate::{CdMedia, CdRawStatus, CdSession, Frame, SectorKind};
 
 use super::cdunit::DRIVE_CHUNK;
+use super::debug::{Capture, DebugEvent};
 
 const PAIRS: u16 = 588;
 const HALF_EDGES: u8 = 64;
@@ -234,14 +235,14 @@ impl Drive {
             .min()
     }
 
-    fn media(&self) -> Option<&CdMedia> {
+    pub(super) fn media(&self) -> Option<&CdMedia> {
         if self.state.open || self.state.ready_at.is_some() {
             return None;
         }
         self.media.get(usize::from(self.state.disc?))
     }
 
-    fn session(media: &CdMedia, index: u8) -> Option<CdSession> {
+    pub(super) fn session(media: &CdMedia, index: u8) -> Option<CdSession> {
         if let Some(layout) = media.layout() {
             return layout.sessions().get(usize::from(index)).copied();
         }
@@ -422,7 +423,12 @@ impl Drive {
         debug_assert!(written);
     }
 
-    pub fn sample(&mut self, at: u64, chip: &mut Butch) -> Option<SerialInput> {
+    pub fn sample(
+        &mut self,
+        at: u64,
+        chip: &mut Butch,
+        debug: &mut impl Capture,
+    ) -> Option<SerialInput> {
         if self.state.ready_at == Some(at) {
             self.state.ready_at = None;
         }
@@ -436,9 +442,15 @@ impl Drive {
             }
         }
         if self.state.next == Some(at) {
-            return self.serial_edge(at, chip).filter(|_| chip.route_serial());
+            return self
+                .serial_edge(at, chip, debug)
+                .filter(|_| chip.route_serial());
         }
         None
+    }
+
+    pub fn active_half_period(&self) -> Option<u64> {
+        self.state.next.map(|_| self.half_period())
     }
 
     fn half_period(&self) -> u64 {
@@ -446,13 +458,26 @@ impl Drive {
             .external_half_period(self.speed.double_data(self.state.sector_mode))
     }
 
-    fn serial_edge(&mut self, at: u64, chip: &mut Butch) -> Option<SerialInput> {
+    fn serial_edge(
+        &mut self,
+        at: u64,
+        chip: &mut Butch,
+        debug: &mut impl Capture,
+    ) -> Option<SerialInput> {
         let phase = self.state.phase;
         if phase == 0 {
             self.state.tail = self.state.words[1] & 1 != 0;
             if self.state.frame < self.state.end {
                 if self.state.pair == 0 {
-                    if self.stage(chip) {
+                    let readable = self.stage(chip);
+                    if debug.cd_enabled() {
+                        debug.push(DebugEvent::CdSector {
+                            disc: self.state.disc,
+                            frame: self.state.frame,
+                            readable,
+                        });
+                    }
+                    if readable {
                         self.state.sector_mode = self.state.mode;
                     } else {
                         chip.media_error();
@@ -467,6 +492,16 @@ impl Drive {
                 }
                 if self.state.frame < self.state.end {
                     self.publish_pair(chip);
+                    if debug.audio_enabled()
+                        && chip.route_serial()
+                        && self.state.sector_mode & 8 == 0
+                    {
+                        debug.push(DebugEvent::CdAudio(
+                            self.state
+                                .words
+                                .map(|word| i16::from_be_bytes(word.to_be_bytes())),
+                        ));
+                    }
                 }
             }
         }
