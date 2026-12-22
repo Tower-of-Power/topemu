@@ -227,6 +227,11 @@ impl JagMachine {
         if !system_edge {
             return;
         }
+        self.tick_cpu(at, &inputs);
+        self.post_and_grant(at);
+    }
+
+    fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
         let until = at.saturating_add(1);
         if self.cpu.now() <= at {
             let mut port = Port {
@@ -235,7 +240,7 @@ impl JagMachine {
             };
             let stop = self.cpu.run(
                 &mut port,
-                &inputs,
+                inputs,
                 Limit {
                     until,
                     steps: u32::MAX,
@@ -252,8 +257,6 @@ impl JagMachine {
                 }
             }
         }
-
-        self.post_and_grant(at);
     }
 
     fn post_and_grant(&mut self, at: u64) {
