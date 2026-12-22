@@ -22,8 +22,8 @@ use top_state::{MemBlock, Stateful};
 use top_time::gba::MasterCycle;
 
 use super::{
-    Board, BusPhase, CYCLE, Context, Dma, Machine, PixelOutput, Power, Region, Slot, Transfer,
-    WAIT_PREFETCH, aligned, prefetch_beat, ram_access, read_bios,
+    Board, BusPhase, CYCLE, Context, Dma, Machine, PakWindow, PixelOutput, Power, Region, Slot,
+    Transfer, WAIT_PREFETCH, aligned, pak_wait, prefetch_beat, ram_access, read_bios,
 };
 use crate::gba::{GbaConsole, GbaCut, cart::CartScalars, prefetch::Prefetch};
 
@@ -298,6 +298,7 @@ impl Machine {
         let held = self.board.held.take();
         let mut port = MemoryPort {
             end,
+            direct: false,
             result: None,
             undo,
             prefetched: self.board.tick - 1,
@@ -325,8 +326,20 @@ impl Machine {
             self.cpu.run(&mut port, &inputs, step);
         }
         while self.cpu.now() < end && port.board.held.is_none() {
-            port.board.context = self.cpu.bus_context().into();
-            self.cpu.run(&mut port, &inputs, step);
+            port.direct = true;
+            self.cpu.run(
+                &mut port,
+                &inputs,
+                Limit {
+                    until: end,
+                    steps: u32::MAX,
+                },
+            );
+            if !port.direct {
+                // The access waits for the whole bus decode.
+                port.board.context = self.cpu.bus_context().into();
+                self.cpu.run(&mut port, &inputs, step);
+            }
         }
         let tick = port.board.held.map_or(end, |tx| tx.grant + 1);
         port.prefetch_to(tick - 1);
@@ -382,6 +395,9 @@ impl Machine {
 /// completes in the call that grants it.
 struct MemoryPort<'a> {
     end: u64,
+    /// Only [`Self::shortcut`] may answer. Cleared when it cannot, and the
+    /// CPU then asks again with the bus context of that access.
+    direct: bool,
     /// The transfer that was held when the CPU's turn began.
     result: Option<(u32, Cycle)>,
     /// Collects overwritten RAM for a seat that may have to fall back.
@@ -437,13 +453,58 @@ impl MemoryPort<'_> {
         ram_access(ram, addr, size, write)
     }
 
-    /// Answer the common accesses without a [`Transfer`]: a prefetched opcode
-    /// and the CPU's own RAM.
+    /// An opcode fetch that the prefetch unit does not have, as in
+    /// [`Board::begin`] and [`Self::complete`]. Returns its clocks and data.
+    fn fetch_rom(&mut self, req: &CycleReq, window: PakWindow, at: u64) -> Option<(u8, u32)> {
+        let board = &mut *self.board;
+        let addr = aligned(req.addr, req.size);
+        if board.prefetch.force_n {
+            return None;
+        }
+        let n = req.fc & 1 == 0 || addr & 0x1fffe == 0 || board.last_dma;
+        let sequential = pak_wait(board.waitcnt, window, true);
+        let mut clocks = pak_wait(board.waitcnt, window, !n);
+        let count = if req.size == Size::Long { 2 } else { 1 };
+        if count == 2 {
+            clocks += sequential;
+        }
+        let end = at + u64::from(clocks);
+        if end >= self.end {
+            return None;
+        }
+        let first = if n {
+            (addr >> 1) & 0x00ff_ffff
+        } else {
+            board.pak_latch
+        };
+        let mut data = u32::from(self.cart.plain_read(first)?);
+        if count == 2 {
+            let second = self.cart.plain_read((first + 1) & 0x00ff_ffff)?;
+            data |= u32::from(second) << 16;
+        }
+        board.pak_latch = (first + u32::from(count)) & 0x00ff_ffff;
+        if board.waitcnt & WAIT_PREFETCH != 0 {
+            board.prefetch.arm(
+                addr.wrapping_add(req.size as u32),
+                req.size,
+                sequential * count,
+            );
+        } else {
+            board.prefetch.stop(false, false);
+        }
+        self.prefetched = end;
+        Some((clocks, data))
+    }
+
+    /// Answer the common accesses without a [`Transfer`]: opcodes from the
+    /// Game Pak and the CPU's RAM.
     fn shortcut(&mut self, req: &CycleReq, at: u64) -> Option<Cycle> {
         let (size, addr) = (req.size, aligned(req.addr, req.size));
         let (clocks, data) = match Region::at(req.addr, self.board.wram) {
-            Region::Rom(_) if req.kind == CycleKind::Fetch => {
-                let clocks = self.board.prefetch.wait(addr, size)?;
+            Region::Rom(window) if req.kind == CycleKind::Fetch => 'fetch: {
+                let Some(clocks) = self.board.prefetch.wait(addr, size) else {
+                    break 'fetch self.fetch_rom(req, window, at)?;
+                };
                 let end = at + u64::from(clocks);
                 if end >= self.end {
                     return None;
@@ -463,6 +524,19 @@ impl MemoryPort<'_> {
             {
                 let write = req.kind.is_write().then_some(req.data);
                 (1, self.ram(true, addr, size, write))
+            }
+            Region::Ewram if !matches!(req.kind, CycleKind::RmwRead | CycleKind::RmwWrite) => {
+                let clocks = self.board.wait(Region::Ewram, false, self.console);
+                let clocks = if size == Size::Long {
+                    2 * clocks
+                } else {
+                    clocks
+                };
+                if clocks == 0 || at + u64::from(clocks) >= self.end {
+                    return None;
+                }
+                let write = req.kind.is_write().then_some(req.data);
+                (clocks, self.ram(false, addr, size, write))
             }
             _ => return None,
         };
@@ -544,8 +618,12 @@ impl Bus for MemoryPort<'_> {
     fn cycle(&mut self, req: &CycleReq) -> Access {
         let at = req.request.edge;
         self.prefetch_to(at);
-        if let Some(cycle) = self.shortcut(req, at) {
-            return Access::Done(cycle);
+        if self.direct {
+            if let Some(cycle) = self.shortcut(req, at) {
+                return Access::Done(cycle);
+            }
+            self.direct = false;
+            return Access::Posted;
         }
         let context = self.board.context;
         let tx = self
@@ -586,10 +664,5 @@ impl Bus for MemoryPort<'_> {
 
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal)
-    }
-
-    fn arm_execute(&mut self, _: MasterId, _: u64, execute: u32, pc: u32) {
-        self.board.context.execute = execute;
-        self.board.context.pc = pc;
     }
 }

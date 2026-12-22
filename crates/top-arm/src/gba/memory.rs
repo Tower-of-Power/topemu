@@ -49,9 +49,10 @@ impl GbaCpu {
                     let reg = c.list.trailing_zeros() as u8;
                     let value = match reg {
                         // A base written back to R15 is stored as written.
-                        15 => self.s.pc_writeback.unwrap_or_else(|| {
-                            self.s.regs.r[15].wrapping_add(self.width())
-                        }),
+                        15 => self
+                            .s
+                            .pc_writeback
+                            .unwrap_or_else(|| self.s.regs.r[15].wrapping_add(self.width())),
                         _ if c.block & USER != 0 => self.user_read(reg),
                         _ => self.reg(reg),
                     };

@@ -285,8 +285,8 @@ fn debug_stop(session: &mut GbaSession) -> top_host_api::StopReason {
 #[test]
 fn arm_watch_matches_the_logical_range_payload_and_width() {
     use top_host_api::{
-        AccessKind, CdlConfig, CdlFlags, GBA_ARM, GBA_ARM_BUS, GBA_CDL_ARM, GbaWatch, Probe, Rule, RuleSelector,
-        StopDetail,
+        AccessKind, CdlConfig, CdlFlags, GBA_ARM, GBA_ARM_BUS, GBA_CDL_ARM, GbaWatch, Probe, Rule,
+        RuleSelector, StopDetail,
     };
     let mut session = debugger_fixture(&[
         0xe3a0_0402, // mov r0, #0x02000000

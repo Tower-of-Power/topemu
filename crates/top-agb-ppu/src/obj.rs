@@ -341,23 +341,23 @@ impl AgbPpu {
         }
 
         // The transform is linear in the box position.
-        let (w, h) = sprite.texture_size();
-        let (bw, bh) = sprite.bounds();
-        let y = sprite.local_y(line, self.state.compose.obj_sample_y);
-        let dx = i32::from(draw.pos) - i32::from(bw / 2);
-        let dy = i32::from(y) - i32::from(bh / 2);
+        let (width, height) = sprite.texture_size();
+        let (box_width, box_height) = sprite.bounds();
+        let row = sprite.local_y(line, self.state.compose.obj_sample_y);
+        let dx = i32::from(draw.pos) - i32::from(box_width / 2);
+        let dy = i32::from(row) - i32::from(box_height / 2);
         let [pa, pb, pc, pd] = sprite.matrix.map(i32::from);
-        let mut u = 128 * i32::from(w) + pa * dx + pb * dy;
-        let mut v = 128 * i32::from(h) + pc * dx + pd * dy;
+        let mut across = 128 * i32::from(width) + pa * dx + pb * dy;
+        let mut down = 128 * i32::from(height) + pc * dx + pd * dy;
         let linear = self.state.base.regs[0] & 0x40 != 0;
         let depth8 = sprite.depth8();
-        let end = bw.min(
+        let end = box_width.min(
             draw.pos
                 .saturating_add(u8::try_from(slots).unwrap_or(u8::MAX)),
         );
         for pos in draw.pos..end {
-            if let (Ok(x), Ok(y)) = (u8::try_from(u >> 8), u8::try_from(v >> 8)) {
-                if x < w && y < h {
+            if let (Ok(x), Ok(y)) = (u8::try_from(across >> 8), u8::try_from(down >> 8)) {
+                if x < width && y < height {
                     let addr = sprite.pattern_address(x, y, linear);
                     let [byte, _] = self.sample_obj_pattern(addr, false).to_le_bytes();
                     let raw = if depth8 {
@@ -368,11 +368,11 @@ impl AgbPpu {
                     self.plot_object(sprite, pos, raw);
                 }
             }
-            u += pa;
-            v += pc;
+            across += pa;
+            down += pc;
         }
         draw.pos = end;
-        (end < bw).then_some(draw)
+        (end < box_width).then_some(draw)
     }
 
     fn evaluate_slot(&self, engine: &mut ObjEngine) -> bool {
