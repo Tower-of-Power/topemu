@@ -151,6 +151,7 @@
 //! | `UnsupportedPwm` | CAS `pwms`, `pwmc`, `pwml` or `pwmd` before #1836 |
 //! | `BadPwmParameter` | CAS rate 0, edge field 0 or 3, or a `pwmd` width of 0 |
 //! | `NotAtariExecutable` | XEX that is a `SpartaDOS` X relocatable or an MS-DOS/Windows program |
+//! | `XexAddressLimit` | XEX segment targets an address outside the virtual disk loader's supported RAM |
 //! | `NoSegments` | XEX without one loadable segment (ours) |
 //!
 //! `TooLarge` for tapes follows Altirra's limit, counted at 1,789,772.5 / 56
@@ -378,8 +379,10 @@
 //! 11. Atari800 `src/binload.c:57-220`.
 
 pub mod cas;
+pub mod xex;
 
 pub use cas::TapeImage;
+pub use xex::{XexProgram, parse_xex};
 
 use alloc::{vec, vec::Vec};
 use core::fmt;
@@ -426,9 +429,13 @@ pub enum MediaError {
     UnsupportedPwm([u8; 4]),
     NotAtariExecutable,
     NoSegments,
+    XexAddressLimit {
+        start: u16,
+        end: u16,
+    },
     /// A supported kind whose parser is not implemented yet.
     Pending(MediaKind),
-    /// A tape, which belongs to the program recorder.
+    /// Media for another launch path, such as a tape or an XEX program.
     NotADisk(MediaKind),
 }
 
@@ -474,8 +481,8 @@ pub fn parse_disk(bytes: &[u8], extension: Option<&str>) -> Result<DiskImage, Me
     match detect(bytes, extension)? {
         MediaKind::Atr => parse_atr(bytes),
         MediaKind::Xfd => parse_xfd(bytes),
-        kind @ (MediaKind::Atx | MediaKind::Xex) => Err(MediaError::Pending(kind)),
-        kind @ MediaKind::Cas => Err(MediaError::NotADisk(kind)),
+        kind @ MediaKind::Atx => Err(MediaError::Pending(kind)),
+        kind @ (MediaKind::Cas | MediaKind::Xex) => Err(MediaError::NotADisk(kind)),
     }
 }
 
