@@ -1135,6 +1135,10 @@ impl RuntimeRewind for top_session::A2600Session {
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

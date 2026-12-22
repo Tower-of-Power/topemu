@@ -1677,3 +1677,21 @@ shell-debugger-pce-save-png = Save PNG…
 shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU and bus
+debug-a7800-step-zone = Step zone
+debug-a7800-next-dli = Next DLI
+debug-a7800-bus-events = Bus events
+debug-a7800-instructions = Instructions
+debug-a7800-cpu-bus-waiting = Run to capture CPU and bus activity.
+debug-a7800-bus-coverage = Capture from tick { $since } · { $dropped } dropped
+debug-a7800-bytes-unavailable = Instruction bytes unavailable
+debug-a7800-grant = grant
+debug-a7800-hold = { $pin } holds ${ $address } until tick { $until }
+debug-a7800-bus-release = MARIA releases the bus
+debug-a7800-dli-delivered = DLI delivered
+debug-a7800-interrupt-latency = { $pin } entry · { $ticks } ticks
+debug-a7800-interrupt-unavailable = { $pin } entry · latency unavailable
+debug-a7800-gdb-client = Connect with a local GDB client that supports MOS 6502.

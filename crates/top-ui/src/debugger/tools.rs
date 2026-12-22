@@ -129,6 +129,7 @@ pub(super) enum Panel {
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
     A7800DisplayList,
+    A7800CpuBus,
     A7800Symbols,
     /// Atari 7800 graphics viewers (`#763`).
     A7800Graphics,
@@ -166,6 +167,7 @@ pub(super) type ProfileSymbols =
     std::collections::BTreeMap<(u32, top_host_api::ProfileAddress), (String, u32)>;
 
 pub(super) enum Data {
+    A7800CpuBus(Option<Box<top_host_api::A7800CpuBusView>>),
     A7800DisplayList(Option<Box<top_host_api::A7800DisplayListView>>),
     A7800Symbols(Vec<(u16, Option<usize>)>),
     Cpu,
@@ -455,6 +457,8 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.a7800().is_some() {
         panels.push(Panel::A7800DisplayList);
+        panels.push(Panel::A7800CpuBus);
+        panels.push(Panel::Gdb);
         panels.push(Panel::A7800Symbols);
         panels.push(Panel::A7800Graphics);
         panels.push(Panel::A7800Memory);
@@ -487,6 +491,10 @@ impl Request {
 
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
+    }
+
+    pub(super) fn a7800_cpu_bus(&self) -> bool {
+        self.panel == Panel::A7800CpuBus
     }
 
     pub(super) fn a7800_display_list(&self) -> bool {
@@ -735,6 +743,7 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::A7800CpuBus => Data::A7800CpuBus(probe.a7800_cpu_bus().map(Box::new)),
             Panel::A7800DisplayList => {
                 Data::A7800DisplayList(probe.a7800_display_list().map(Box::new))
             }
@@ -835,6 +844,7 @@ pub(super) struct Tools {
     lynx_events: lynx_events::LynxEvents,
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
+    a7800_cpu_bus: a7800::cpu_bus::CpuBus,
     a7800_display_list: a7800::display_list::DisplayList,
     a7800_source: super::source::Pane,
     a7800_memory: a7800_memory::Page,
@@ -1065,6 +1075,7 @@ impl Tools {
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800DisplayList, "debug-a7800-dl"),
+                (Panel::A7800CpuBus, "debug-a7800-cpu-bus"),
                 (Panel::A7800Symbols, "debug-a7800-symbols"),
                 (Panel::A7800Memory, "debug-a7800-memory"),
                 (Panel::A7800DmaBudget, "debug-a7800-dma-budget"),
@@ -1287,7 +1298,11 @@ impl Tools {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => {
-                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+                return self.gdb_panel(
+                    ui,
+                    super::a7800_source::is_sally(cpu),
+                    cpu.source == top_host_api::GBA_ARM,
+                );
             }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
@@ -1306,6 +1321,9 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::A7800CpuBus, Data::A7800CpuBus(view)) => {
+                return self.a7800_cpu_bus.show(ui, view.as_deref(), !running);
             }
             (Panel::A7800DisplayList, Data::A7800DisplayList(view)) => {
                 self.a7800_display_list.show(ui, view.as_deref());
@@ -1480,14 +1498,17 @@ impl Tools {
         action.map(Command::Workspace)
     }
 
-    fn gdb_panel(&mut self, ui: &mut Ui, arm: bool) -> Option<Command> {
+    fn gdb_panel(&mut self, ui: &mut Ui, sally: bool, arm: bool) -> Option<Command> {
         ui.heading("Remote debugger");
         if let Some(addr) = self.gdb {
-            ui.label(if arm {
-                "Connect with arm-none-eabi-gdb on this computer."
+            let client = if sally {
+                top_i18n::t!("debug-a7800-gdb-client")
+            } else if arm {
+                "Connect with arm-none-eabi-gdb on this computer.".into()
             } else {
-                "Connect with m68k-elf-gdb on this computer."
-            });
+                "Connect with m68k-elf-gdb on this computer.".into()
+            };
+            ui.label(client);
             ui.monospace(format!("target remote {addr}"));
             return ui
                 .button("Stop GDB server")

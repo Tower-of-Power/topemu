@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_cpu;
 mod a7800_display_list;
 mod a7800_dma;
 mod a7800_graphics;
@@ -57,6 +58,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_cpu::*;
 pub use a7800_display_list::*;
 pub use a7800_dma::*;
 pub use a7800_graphics::*;
@@ -1526,14 +1528,21 @@ impl From<A7800Device> for SourceId {
 
 pub trait Probe {
     /// Passive audio snapshot at the current cut.
+    ///
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Refuses unsupported or inaccessible sessions.
     fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -1644,6 +1653,11 @@ pub trait Probe {
     /// Recent SALLY opcode addresses with their physical cartridge offsets.
     fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
         Vec::new()
+    }
+
+    /// Retained SALLY instructions and bus activity, if subscribed.
+    fn a7800_cpu_bus(&self) -> Option<A7800CpuBusView> {
+        None
     }
 
     /// The retained MARIA frame and display lists, when the page is subscribed.
