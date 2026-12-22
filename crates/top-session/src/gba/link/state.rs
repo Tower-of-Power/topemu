@@ -50,7 +50,7 @@ impl GbaLinkSession {
     }
 
     /// Save the machine as a keyed File or native Positional image. Use
-    /// [Self::checkpoint] to retain the picture prefix and confirmed panels.
+    /// [`Self::checkpoint`] to retain the picture prefix and confirmed panels.
     ///
     /// # Errors
     /// Refuses unsupported contexts and provisional cuts.
