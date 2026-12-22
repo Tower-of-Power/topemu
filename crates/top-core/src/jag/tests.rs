@@ -443,30 +443,169 @@ fn mmio(
         .0
 }
 
-#[test]
-fn gpu_interlock_independent_of_memcon_and_go() {
-    let (mut board, mut bus) = effects();
-    mmio(&mut board, &mut bus, 0xf0_3000, 0x1234, CycleKind::Write, 0);
-    assert_eq!(
-        mmio(&mut board, &mut bus, 0xf0_3000, 0, CycleKind::Read, 0),
-        0xffff
-    );
-    let mut complete = Signals {
-        gpu_bootstrap_complete: true,
-        ..Signals::default()
+const STARTUP_BLIT: usize = 0x4000;
+const STARTUP_GPU: usize = 0x5000;
+const STARTUP_LIST: usize = 0x2000;
+const STARTUP_HEADER: u64 = (0x3000 / 8) << 43 | (0x2010 / 8) << 24 | 100 << 14;
+
+/// A console program that starts the GPU, blitter and Object Processor with
+/// 68000 writes alone, straight out of reset.
+fn startup_firmware() -> Firmware {
+    let mut fitted = firmware(Profile::default());
+    let mut code = Vec::new();
+    let halves = |value: u32| {
+        let bytes = value.to_be_bytes();
+        [
+            u16::from_be_bytes([bytes[0], bytes[1]]),
+            u16::from_be_bytes([bytes[2], bytes[3]]),
+        ]
     };
-    board.settle(0, &mut complete, &mut bus);
-    assert!(!board.state.unlocked);
-    mmio(&mut board, &mut bus, 0xf0_2116, 1, CycleKind::Write, 1);
-    assert_eq!(board.gpu.pc(), 0xff_0008);
-    assert!(board.gpu.running());
-    assert!(!board.state.unlocked);
-    board.settle(2, &mut complete, &mut bus);
-    assert!(board.state.unlocked);
+    let word = |code: &mut Vec<u16>, value: u16, address: u32| {
+        code.extend([0x33fc, value]);
+        code.extend(halves(address));
+    };
+    let long = |code: &mut Vec<u16>, value: u32, address: u32| {
+        code.push(0x23fc);
+        code.extend(halves(value));
+        code.extend(halves(address));
+    };
+    word(&mut code, 0x0019, 0x00f0_0000); // MEMCON1: ROMHI.
+    word(&mut code, 0x100c, 0x00f0_0002); // MEMCON2.
+    long(&mut code, 0, 0x4000);
+    long(&mut code, 0, 0x5000);
+    // MOVEI #$5000,r0; MOVEI #$5807A55A,r1; STORE r1,(r0); JR self; NOP.
+    let gpu = [
+        38 << 10,
+        0x5000,
+        0,
+        38 << 10 | 1,
+        0xa55a,
+        0x5807,
+        47 << 10 | 1,
+        53 << 10 | 31 << 5,
+        57 << 10,
+        57 << 10, // Completes the last longword.
+    ];
+    for (address, value) in (0..).map(|n| 0x00f0_3000 + 2 * n).zip(gpu) {
+        word(&mut code, value, address);
+    }
+    // The control longword latches its high half first.
+    word(&mut code, 0, 0x00f0_2114);
+    word(&mut code, 1, 0x00f0_2116);
+    // One four-pixel pattern fill at $4000.
+    for (register, value) in [
+        (0x00, 0x4000),
+        (0x04, 0x4220),
+        (0x0c, 0),
+        (0x3c, 0x0001_0004),
+        (0x68, 0x5807_5807),
+        (0x6c, 0x5807_5807),
+        (0x38, 0x0001_0000),
+    ] {
+        long(&mut code, value, 0x00f0_2200 + register);
+    }
+    // One bitmap and a stop object, then OLP and a short video timing.
+    let header = STARTUP_HEADER.to_be_bytes();
+    let (high, low) = header.split_at(4);
+    for (half, address) in [(high, 0x2000), (low, 0x2004)] {
+        let value = half.try_into().expect("four bytes");
+        long(&mut code, u32::from_be_bytes(value), address);
+    }
+    long(&mut code, 0, 0x2008);
+    long(&mut code, 1 << 28 | 1 << 18 | 1 << 15 | 4 << 12, 0x200c);
+    long(&mut code, 0, 0x2010);
+    long(&mut code, 4, 0x2014);
+    for (value, offset) in [
+        (0x2000, 0x20),
+        (0, 0x22),
+        (255, 0x2e),
+        (48, 0x3c),
+        (0, 0x46),
+        (0x7ff, 0x48),
+        (0x7ff, 0x4e),
+        (1, 0x28),
+    ] {
+        word(&mut code, value, 0x00f0_0000 + offset);
+    }
+    code.push(0x60fe);
+    for (dst, word) in fitted.console.bytes[0x100..].chunks_exact_mut(2).zip(code) {
+        dst.copy_from_slice(&word.to_be_bytes());
+    }
+    fitted.console = Image::new(&fitted.console.bytes);
+    fitted
+}
+
+fn startup() -> System<Jag> {
+    System::jag_power_on(startup_firmware(), None, 0, NonZeroU64::MIN).unwrap()
+}
+
+fn assert_started(sys: &System<Jag>) {
+    let dram = sys.jag_dram();
     assert_eq!(
-        mmio(&mut board, &mut bus, 0xf0_3000, 0, CycleKind::Read, 2),
-        0
+        &dram[STARTUP_GPU..STARTUP_GPU + 4],
+        &[0x58, 0x07, 0xa5, 0x5a]
     );
+    assert_eq!(
+        &dram[STARTUP_BLIT..STARTUP_BLIT + 8],
+        &[0x58, 0x07, 0x58, 0x07, 0x58, 0x07, 0x58, 0x07]
+    );
+    // The Object Processor wrote the bitmap header back.
+    assert_ne!(
+        &dram[STARTUP_LIST..STARTUP_LIST + 8],
+        &STARTUP_HEADER.to_be_bytes()
+    );
+}
+
+#[test]
+fn guest_starts_gpu_op_and_blitter_from_cold_reset() {
+    let mut dense = startup();
+    assert!(!dense.machine.sys.board.gpu.running());
+    assert_eq!(dense.machine.sys.board.gpu.pc(), 0xf0_3000);
+    let s = dense.jag_timebase().system_period().get();
+    let end = 8192 * s;
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut dense, &mut exact, end);
+    assert_started(&dense);
+    for master in [GPU, BLITTER, OP] {
+        assert!(
+            exact
+                .obs
+                .0
+                .iter()
+                .any(|&(m, event)| m == master && matches!(event, Event::Cycle { .. }))
+        );
+    }
+
+    let mut play = startup();
+    run(&mut play, &mut Play, end);
+    assert_eq!(position(&play), position(&dense));
+
+    for split in [300 * s + 1, 1200 * s, 2500 * s - 1] {
+        let mut sliced = startup();
+        run(&mut sliced, &mut Play, split);
+        let bytes = position(&sliced);
+        let mut restored = startup();
+        let mut scratch = restored.state_scratch();
+        restored.jag_decode(&bytes, &mut scratch).unwrap();
+        run(&mut restored, &mut Play, end);
+        assert_eq!(position(&restored), position(&dense), "split {split}");
+    }
+}
+
+#[test]
+fn soft_reset_returns_to_the_same_start_up_state() {
+    let mut sys = startup();
+    let s = sys.jag_timebase().system_period().get();
+    let reset = 8192 * s;
+    assert!(sys.jag_schedule_reset(Time::jag(reset)));
+    run(&mut sys, &mut Play, reset);
+    assert_started(&sys);
+    run(&mut sys, &mut Play, reset + 1);
+    assert!(!sys.machine.sys.board.gpu.running());
+    assert_eq!(sys.machine.sys.board.gpu.pc(), 0xf0_3000);
+    // The program clears its outputs and rebuilds the list, then repeats.
+    run(&mut sys, &mut Play, 2 * reset);
+    assert_started(&sys);
 }
 
 #[test]
@@ -833,11 +972,7 @@ fn blitter_program(registers: &[(u32, u32)]) -> System<Jag> {
     }
     fitted.console.bytes[offset..offset + 2].copy_from_slice(&[0x60, 0xfe]);
     fitted.console = Image::new(&fitted.console.bytes);
-    let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
-    let board = &mut sys.machine.sys.board;
-    // The retail GPU bootstrap signal is outside this synthetic CPU fixture.
-    board.state.unlocked = true;
-    sys
+    System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
 }
 
 #[test]
@@ -1121,7 +1256,6 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
 
     let (mut board, mut bus) = effects();
     bus.state.memcon2 = 0x1004; // 16-bit DRAM, big-endian lane order.
-    board.state.unlocked = true;
     assert!(board.dram.write(0x1701, &[0x81, 2, 3, 4, 5, 6, 7, 8]));
     assert!(board.dram.write(0x1800, &[0xbb; 8]));
     for (offset, data) in [
@@ -1144,7 +1278,7 @@ fn blitter_font_phrase_services_unaligned_beats_and_latches_priority() {
                 byte_enable: u8::MAX,
                 ..Beat::default()
             };
-            board.blitter.access(beat, true, true);
+            board.blitter.access(beat, true);
         }
     }
 
@@ -1332,7 +1466,6 @@ impl super::debug::Debugger for DebugCapture {
 
 fn debug_gpu_program(sys: &mut System<Jag>) {
     let board = &mut sys.machine.sys.board;
-    board.state.unlocked = true;
     board.gpu.write_local(0xf0_210c, 7);
     // JR +2; MOVEQ #7,R2; NOP (skipped); STORE R2,(R1); JR -1; NOP.
     for (addr, first, second) in [

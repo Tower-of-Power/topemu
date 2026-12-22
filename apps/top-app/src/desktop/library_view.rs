@@ -236,6 +236,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Sc3000), false) => System::Sc3000,
         (Some(Family::Atari2600), false) => System::Atari2600,
         (Some(Family::Atari7800), false) => System::Atari7800,
+        (Some(Family::Atari5200), false) => System::Atari5200,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
@@ -248,7 +249,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Lynx), false) => System::Lynx,
         (Some(Family::PcEngine), false) => System::PcEngine,
         (Some(Family::SuperGrafx), false) => System::SuperGrafx,
-        (None | Some(Family::GameBoyAdvance | Family::Atari5200), false) => System::Unidentified,
+        (None | Some(Family::GameBoyAdvance), false) => System::Unidentified,
     }
 }
 

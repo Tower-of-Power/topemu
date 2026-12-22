@@ -209,6 +209,8 @@ pub struct CartridgePage {
     pub a2600_scheme: bool,
     /// The Atari 7800 layouts, whose sound chip row sits above the board.
     pub a7800: bool,
+    /// An Atari 5200 cartridge: the choice is the cartridge type.
+    pub a5200_cartridge: bool,
     /// A Neo Geo AES/MVS cartridge: the choice is a board variant row (I-NG-VARIANTS).
     pub neogeo_board: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
@@ -2083,7 +2085,7 @@ impl OpenSettings {
         model
             .options
             .visible_when(&option.key)
-            .is_none_or(|(parent, value)| {
+            .is_none_or(|(parent, values)| {
                 model
                     .options
                     .schema()
@@ -2091,9 +2093,11 @@ impl OpenSettings {
                     .find(|def| def.key == parent)
                     .is_some_and(|def| {
                         let local = overrides.and_then(|m| m.get(parent)).map(String::as_str);
-                        choice(def, local)
-                            .or_else(|| global_choice(model, def))
-                            .is_some_and(|v| v.key == value)
+                        // A row under a hidden parent is hidden too.
+                        self.option_visible(model, def, overrides)
+                            && choice(def, local)
+                                .or_else(|| global_choice(model, def))
+                                .is_some_and(|v| values.split('|').any(|value| v.key == value))
                     })
             })
     }
@@ -2569,6 +2573,8 @@ fn cartridge_page(
             t!("settings-cartridge-help-a2600")
         } else if page.a7800 {
             t!("settings-cartridge-help-a7800")
+        } else if page.a5200_cartridge {
+            t!("settings-cartridge-help-a5200")
         } else if page.sms_family {
             t!("settings-cartridge-help-sms")
         } else {
@@ -2617,6 +2623,8 @@ fn cartridge_page(
                     "neogeo"
                 } else if page.a2600_scheme {
                     "a2600"
+                } else if page.a5200_cartridge {
+                    "a5200"
                 } else {
                     "cartridge"
                 }

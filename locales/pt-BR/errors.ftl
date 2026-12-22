@@ -274,3 +274,18 @@ pce-save-import-integrity = Não é possível importar a memória de save no mod
 pce-save-export-live = Esse é o arquivo em que o jogo em execução salva. Escolha outro nome ou pasta.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = O arquivo tem { $actual } bytes; esta memória de save tem { $expected } bytes.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } não foi encontrada. Escolha a sua cópia em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = O { -product-name } não conseguiu usar { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = Este arquivo está incompleto. Consiga uma cópia completa do jogo.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = O tipo de cartucho escolhido para este jogo não serve para o arquivo. Nas configurações do jogo, coloque Tipo de cartucho em Automático.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = Este arquivo tem { $bytes } bytes, que não é o tamanho de um cartucho de Atari 5200.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = Este arquivo serve em dois tipos de cartucho. Escolha o tipo nas configurações do jogo.

@@ -124,3 +124,22 @@ dialog-pce-order-body = Este arquivo pode ter sido copiado do cartão de duas fo
 dialog-pce-order-standard = Padrão (a maioria)
 # Context: Second button of that dialog, the flipped file order. Room: ~36 characters.
 dialog-pce-order-flipped = Invertida (algumas cópias dos EUA)
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Title of the dialog asking which kind of Atari 5200 cartridge a file is; $title is the game's title. Room: one line.
+dialog-a5200-type-title = Escolha o tipo de cartucho de { $title }
+# Context: Body of the Atari 5200 cartridge type dialog. Room: three lines.
+dialog-a5200-type-body = Este arquivo serve em dois tipos de cartucho. Se o jogo não iniciar ou ficar estranho, mude o tipo nas configurações dele.
+# Context: Atari 5200 cartridge type; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-plain = { $size } KB
+# Context: Atari 5200 cartridge type: a board with one memory chip; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-one-chip = { $size } KB, um chip
+# Context: Atari 5200 cartridge type: a board with two memory chips; $size is in KB. Room: ~32 characters.
+dialog-a5200-type-two-chip = { $size } KB, dois chips
+# Context: Atari 5200 cartridge type made for the game Bounty Bob (a game name, not translated). Room: ~32 characters.
+dialog-a5200-type-bounty-bob = Bounty Bob
+# Context: The second arrangement of the Bounty Bob cartridge type. Room: ~32 characters.
+dialog-a5200-type-bounty-bob-alt = Bounty Bob (outra ordem)
+# Context: Atari 5200 cartridge type for large modern cartridges; Super Cart is a product name, $size is in KB. Room: ~32 characters.
+dialog-a5200-type-super-cart = Super Cart { $size } KB
