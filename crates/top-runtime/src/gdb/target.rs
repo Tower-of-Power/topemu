@@ -15,7 +15,7 @@ use std::ops::RangeInclusive;
 use top_host_api::{
     AccessKind, AddressSpace, DebugError, Probe, Register, RegisterPoke, Rule, SourceId, Time,
 };
-use top_session::{DebugSession, NeoGeoSession, NeoMapAccess, NgcdSession};
+use top_session::{DebugSession, NeoGeoSession, NeoMapAccess, NgcdSession, jag::JagSession};
 
 use super::{
     m68k::DEFAULT_M68K,
@@ -268,6 +268,16 @@ pub trait GdbTarget: Probe {
 impl GdbTarget for DebugSession {
     fn cut(&self) -> Time {
         Self::cut(self)
+    }
+}
+
+impl GdbTarget for JagSession {
+    fn cut(&self) -> Time {
+        Self::cut(self)
+    }
+
+    fn permits_writes(&self) -> bool {
+        false
     }
 }
 

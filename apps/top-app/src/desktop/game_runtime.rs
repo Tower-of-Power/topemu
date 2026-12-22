@@ -612,6 +612,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Snes
                             | top_content::Family::Nes
                             | top_content::Family::Fds
+                            | top_content::Family::PcEngine
                     ) =>
             {
                 (Command::RunField, None)
@@ -623,6 +624,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let default = match game.family {
                     top_content::Family::S32x => top_session::SH_MASTER,
                     top_content::Family::MegaDrive => M68K,
+                    top_content::Family::PcEngine => top_session::pce::PCE_CPU_SOURCE,
                     _ => top_session::Z80,
                 };
                 let master = self.debugger.selected_cpu(&game.view).unwrap_or(default);

@@ -650,6 +650,7 @@ impl Probe for crate::SmsSession {
                     | StepUnit::Source { .. }
                     | StepUnit::MariaZone
                     | StepUnit::MariaDli
+                    | StepUnit::BranchAndDelaySlot { .. }
             )
         {
             return Err(DebugError::Unsupported);

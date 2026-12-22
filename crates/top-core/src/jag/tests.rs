@@ -9,6 +9,7 @@ use super::{
     Board, Console, Expansion, Firmware, Jag, Profile,
     board::Board as FittedBoard,
     bus::{Arbiter, Beat, Target, arbiter::Request},
+    debug::{DebugEvent, Variant},
     device::Signals,
     firmware::Image,
     machine::{BLITTER, CPU, DSP, GPU, OP, REFRESH},
@@ -1274,6 +1275,151 @@ fn authored_cartridge_runs_through_the_retained_av_entry_after_a_cut() {
         RunOutcome::Reached(cut) if cut == resumed
     ));
     assert_eq!(&system.jag_dram()[MAILBOX..MAILBOX + 2], &RESULT);
+}
+
+#[derive(Default)]
+struct DebugCapture {
+    start: bool,
+    slot: bool,
+    stop_on_gpu_write: bool,
+    retained: Vec<(u64, DebugEvent)>,
+}
+impl super::debug::Debugger for DebugCapture {
+    fn check(&mut self, at: u64, events: &[DebugEvent]) -> Option<u64> {
+        if self.start
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    DebugEvent::RiscStart {
+                        variant: Variant::Gpu,
+                        pc: 0xf0_3000,
+                        ..
+                    }
+                )
+            })
+        {
+            return Some(at);
+        }
+        if self.slot
+            && events.iter().any(|event| {
+                matches!(
+                    event,
+                    DebugEvent::RiscRetire {
+                        variant: Variant::Gpu,
+                        pc: 0xf0_3002,
+                        ..
+                    }
+                )
+            })
+        {
+            return Some(at + 1);
+        }
+        if self.stop_on_gpu_write && events.iter().any(|event| matches!(event,
+            DebugEvent::DramWrite { access, .. } if access.master == GPU && access.address == 0x1008
+        )) {
+            return Some(at);
+        }
+        None
+    }
+
+    fn retain(&mut self, at: u64, events: &[DebugEvent]) {
+        self.retained
+            .extend(events.iter().copied().map(|event| (at, event)));
+    }
+}
+
+fn debug_gpu_program(sys: &mut System<Jag>) {
+    let board = &mut sys.machine.sys.board;
+    board.state.unlocked = true;
+    board.gpu.write_local(0xf0_210c, 7);
+    // JR +2; MOVEQ #7,R2; NOP (skipped); STORE R2,(R1); JR -1; NOP.
+    for (addr, first, second) in [
+        (
+            0xf0_3000,
+            (53_u32 << 10) | (2 << 5),
+            (35 << 10) | (7 << 5) | 2,
+        ),
+        (0xf0_3004, 57 << 10, (47 << 10) | (1 << 5) | 2),
+        (0xf0_3008, (53 << 10) | (31 << 5), 57 << 10),
+    ] {
+        board.gpu.write_local(addr, first << 16 | second);
+        board.sync_gpu_word(addr);
+    }
+    board.gpu.set_register(0, 1, 0x1008);
+    board.gpu.write_local(0xf0_2110, 0xf0_3000);
+    board.gpu.write_local(0xf0_2114, 1);
+}
+
+#[test]
+fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
+    let mut observed = system(0);
+    let mut reference = system(0);
+    let period = observed.jag_timebase().system_period().get();
+    let mut capture = DebugCapture::default();
+    let mut recovery = observed.slot();
+    let boot = 512 * period;
+    observed
+        .jag_run_debug_until_av(
+            Time::jag(boot),
+            &mut recovery,
+            &mut capture,
+            &mut (),
+            &mut (),
+        )
+        .unwrap();
+    run(&mut reference, &mut Play, boot);
+    assert!(capture.retained.iter().any(|&(_, event)| matches!(event,
+        DebugEvent::DramWrite { access, .. } if access.master == CPU && access.address == 0x1000
+    )));
+
+    debug_gpu_program(&mut observed);
+    debug_gpu_program(&mut reference);
+    capture.start = true;
+    let end = Time::jag(1024 * period);
+    let cut = observed
+        .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(cut.edge < end.edge);
+    assert_eq!(observed.jag_debug_gpu().pc(), 0xf0_3000);
+    assert_eq!(observed.jag_debug_gpu().registers(0)[2], 0);
+    run(&mut reference, &mut Play, cut.edge);
+    assert_eq!(position(&observed), position(&reference));
+
+    capture.start = false;
+    capture.slot = true;
+    let cut = observed
+        .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(cut.edge < end.edge);
+    assert_eq!(observed.jag_debug_gpu().registers(0)[2], 7);
+    assert!(capture.retained.iter().any(|&(_, event)| matches!(
+        event,
+        DebugEvent::RiscRetire {
+            variant: Variant::Gpu,
+            pc: 0xf0_3000,
+            branch: true
+        }
+    )));
+    capture.slot = false;
+    capture.stop_on_gpu_write = true;
+    let before_write = observed
+        .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
+        .unwrap();
+    assert!(before_write.edge < end.edge);
+    assert_eq!(&observed.jag_dram()[0x1008..0x100c], &[0; 4]);
+    assert!(!capture.retained.iter().any(|&(_, event)| matches!(event,
+        DebugEvent::DramWrite { access, .. } if access.master == GPU
+    )));
+    capture.stop_on_gpu_write = false;
+    observed
+        .jag_run_debug_until_av(end, &mut recovery, &mut capture, &mut (), &mut ())
+        .unwrap();
+    run(&mut reference, &mut Play, end.edge);
+    assert_eq!(position(&observed), position(&reference));
+    assert!(capture.retained.iter().any(|&(_, event)| matches!(event,
+        DebugEvent::DramWrite { access, .. } if access.master == GPU && access.address == 0x1008
+            && access.pc == Some(0xf0_3006) && access.data == 7
+    )));
 }
 
 #[test]

@@ -549,6 +549,22 @@ impl M68000 {
         }
     }
 
+    /// Originating opcode of the instruction whose microprogram is active.
+    #[must_use]
+    pub const fn debug_instruction_pc(&self) -> Option<u32> {
+        if self.st.retiring {
+            Some(self.st.instr_pc & 0xff_ffff)
+        } else {
+            None
+        }
+    }
+
+    /// True during the asynchronous interrupt microprogram.
+    #[must_use]
+    pub const fn debug_interrupt_pending(&self) -> bool {
+        self.st.exception && self.st.entry == EXCEPTIONS.interrupt
+    }
+
     /// The running boundary PC (`au - 4`, 24-bit) when the engine stands
     /// at a prefilled `Boundary` x `Running` cut, for debugger prefetch
     /// re-derivation. Never called during Play.

@@ -1927,6 +1927,42 @@ fn pce_cd2_identity() {
 }
 
 #[test]
+fn pce_arcade_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+    use top_state::file;
+
+    let boot = |firmware| {
+        System::new_pce_cd(
+            PceProfile::default(),
+            CdBoot {
+                board: CdBoard {
+                    unit: CdUnit::Duo,
+                    firmware,
+                },
+                firmware: &vec![0; 0x4_0000],
+                discs: Box::default(),
+                bram: None,
+            },
+            INSTANCE,
+        )
+        .unwrap()
+    };
+    let arcade = boot(FirmwareRole::ArcadeDuo);
+    assert_ne!(
+        arcade.pce_fingerprint(),
+        boot(FirmwareRole::IntegratedSystem3).pce_fingerprint()
+    );
+    let mut tools = arcade.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = arcade.pce_save_file(&mut file, &mut tools).unwrap();
+    assert!(file_chunks(&file[..len]).contains(&(*b"PCAE", 1, 0x29ee_841c_ff42_4e24)));
+    file::assert_locked_layout(*b"PCAE", 1, 0x29ee_841c_ff42_4e24);
+}
+
+#[test]
 fn pcfx_cd_target_chunk_identity() {
     use top_huc6272::scsi::{BUFFER_ID, DriveState, SCHEMA};
     use top_state::file;

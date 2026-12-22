@@ -32,6 +32,7 @@ enum System {
     Nes,
     Lynx,
     Pcfx,
+    PcEngine,
 }
 
 impl System {
@@ -66,6 +67,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
+                Family::PcEngine => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -83,6 +85,10 @@ impl System {
         };
         if matches!(self, Self::Pcfx) {
             return top_runtime::performance::PCFX_STAGES.contains(&stage);
+        }
+        if matches!(self, Self::PcEngine) {
+            return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel)
+                || top_runtime::performance::PCE_STAGES.contains(&stage);
         }
         if matches!(self, Self::Tdo | Self::GameBoyAdvance | Self::Atari5200) {
             return matches!(stage, Presentation | Scheduler | Idle | Ui | Panel);
@@ -524,6 +530,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Nes, _) => "nes",
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
+                (Family::PcEngine, _) => "pce",
                 (Family::Atari5200, _) => "a52",
             }
         };
