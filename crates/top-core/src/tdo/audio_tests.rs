@@ -17,8 +17,9 @@ use top_time::Time;
 
 use super::{
     AUDIO_DMA_MASTER_ID, AUDIO_RATE, RESAMPLER_DEN, ROM_LEN, Tdo, TdoConfig, TdoFirmware,
-    TdoProfile,
-    tests::{boot_synthetic, file_bytes, positional_bytes, run_to},
+    TdoMachine, TdoProfile,
+    prelude::*,
+    tests::{boot_synthetic, file_bytes, positional_bytes, run_to, tamper},
 };
 use crate::{Inspect, Play, Rewind, RunOutcome, System, TableKind};
 
@@ -198,19 +199,16 @@ fn run_audio_to(sys: &mut System<Tdo>, edge: u64, sink: &mut PcmCollector) {
 pub(super) fn load_dspp_program(sys: &mut System<Tdo>, words: &[u16]) {
     for (idx, &word) in words.iter().enumerate() {
         let addr = u16::try_from(idx).unwrap();
-        sys.machine.sys.bus.dspp.write_n(addr, word);
+        tamper(sys, |m| m.bus.dspp.write_n(addr, word));
     }
-    sys.machine.sys.bus.sync_dspp_to_clio();
+    tamper(sys, |m| m.bus.sync_dspp_to_clio());
 }
 
 fn write_dram_word(sys: &mut System<Tdo>, addr: u32, word: u32) {
-    assert!(
-        sys.machine
-            .sys
-            .bus
-            .dram
-            .write(addr as usize, &word.to_be_bytes())
-    );
+    assert!(tamper(sys, |m| m
+        .bus
+        .dram
+        .write(addr as usize, &word.to_be_bytes())));
 }
 
 fn read_dram_word(sys: &System<Tdo>, addr: u32) -> u32 {
@@ -223,8 +221,10 @@ fn digital_output_enable_gates_dac_samples() {
     // Digital output enable gating: AUDOUT=0 emits digital silence; enabling AUDOUT emits tone.
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut sys, DSPP_CONST_DAC);
-    sys.machine.sys.bus.dspp.set_running(true);
-    sys.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut sys, |m| {
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
     let dac_p = u64::from(sys.tdo_timebase().cdda_pair());
     let mut silent = PcmCollector::default();
     run_audio_to(&mut sys, 12 * dac_p, &mut silent);
@@ -232,7 +232,7 @@ fn digital_output_enable_gates_dac_samples() {
     assert!(silent.frames.iter().all(|&f| f == [0, 0]));
     assert_eq!(sys.tdo_dspp().peek_pcm(), [0x1000, -0x1000]);
 
-    let _ = sys.machine.sys.bus.clio.write_word(0x0024, 0xC002_0F0F);
+    let _ = tamper(&mut sys, |m| m.bus.clio.write_word(0x0024, 0xC002_0F0F));
     let mut active = PcmCollector::default();
     run_audio_to(&mut sys, 28 * dac_p, &mut active);
     assert_eq!(active.frames.last(), Some(&[0x1000, -0x1000]));
@@ -292,29 +292,35 @@ fn end_to_end_arm_dspp_ei_eo_dma_and_48khz_aud1_pcm() {
 fn dspp_underflow_overflow_overrun_flush_dmanfw_and_ei_modes() {
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut sys, DSPP_EI_POP_DAC);
-    sys.machine.sys.bus.dspp.write_ei(0x70, 0x1357);
-    sys.machine.sys.bus.dspp.set_running(true);
-    sys.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut sys, |m| {
+        m.bus.dspp.write_ei(0x70, 0x1357);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
     let dspp_p = u64::from(sys.tdo_timebase().dspp());
     run_to(&mut sys, 12 * dspp_p);
     assert_eq!(sys.tdo_peek_word(0x0340_3C00), 0x1357);
     assert_ne!(sys.tdo_clio().badbits() & 1, 0);
     assert_ne!(sys.tdo_clio().int1_pending_effective() & (1 << 9), 0);
     assert_eq!(sys.tdo_peek_word(0x0340_0380) & 0x10, 0x10);
-    let _ = sys.machine.sys.bus.clio.write_word(0x0300, 1);
-    sys.machine.sys.bus.dspp.reset_ei(0);
-    sys.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut sys, |m| {
+        let _ = m.bus.clio.write_word(0x0300, 1);
+        m.bus.dspp.reset_ei(0);
+        m.bus.sync_dspp_to_clio();
+    });
     assert_eq!(sys.tdo_clio().badbits() & 1, 0);
 
     // EO FLUSH (0x3FD) drains 2 samples (< 6 watermark) and raises DDRINT0.
     let mut eo_sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut eo_sys, DSPP_EO_FLUSH);
     write_dram_word(&mut eo_sys, 0x0700, 0);
-    eo_sys.machine.sys.bus.madam.write_word(0x0500, 0x0700);
-    eo_sys.machine.sys.bus.madam.write_word(0x0504, 0);
-    let _ = eo_sys.machine.sys.bus.clio.write_word(0x0304, 1 << 16);
-    eo_sys.machine.sys.bus.dspp.set_running(true);
-    eo_sys.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut eo_sys, |m| {
+        m.bus.madam.write_word(0x0500, 0x0700);
+        m.bus.madam.write_word(0x0504, 0);
+        let _ = m.bus.clio.write_word(0x0304, 1 << 16);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
     run_to(&mut eo_sys, 40 * dspp_p);
     assert_eq!(read_dram_word(&eo_sys, 0x0700), 0x0333_0444);
     assert_ne!(eo_sys.tdo_clio().int0_pending_effective() & (1 << 12), 0);
@@ -322,17 +328,21 @@ fn dspp_underflow_overflow_overrun_flush_dmanfw_and_ei_modes() {
     // Frame overrun sets DSPPGW bit 4 (Error) and hard-restarts PC to 0.
     let mut ovr = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut ovr, DSPP_OVERRUN);
-    ovr.machine.sys.bus.dspp.set_reload(6);
-    ovr.machine.sys.bus.dspp.reset(false);
-    ovr.machine.sys.bus.dspp.set_running(true);
-    ovr.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut ovr, |m| {
+        m.bus.dspp.set_reload(6);
+        m.bus.dspp.reset(false);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
     run_to(&mut ovr, 12 * dspp_p);
     assert_ne!(ovr.tdo_clio().dspp_gw() & (1 << 4), 0);
 
     // DMANFW: enabling EI 1 with negative CurLen latches BADBITS[21], ch=1, disables EI 1.
     let mut nfw = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
-    nfw.machine.sys.bus.madam.write_word(0x0414, COLD_PBUS_LEN);
-    let _ = nfw.machine.sys.bus.clio.write_word(0x0304, 1 << 1);
+    tamper(&mut nfw, |m| {
+        m.bus.madam.write_word(0x0414, COLD_PBUS_LEN);
+        let _ = m.bus.clio.write_word(0x0304, 1 << 1);
+    });
     run_to(&mut nfw, 60 * dspp_p);
     let bad = nfw.tdo_clio().badbits();
     assert_ne!(bad & (1 << 21), 0);
@@ -345,16 +355,20 @@ fn dspp_underflow_overflow_overrun_flush_dmanfw_and_ei_modes() {
     let mut m0 = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     load_dspp_program(&mut m0, DSPP_EI_POP_DAC);
     write_dram_word(&mut m0, 0x0500, 0x1111_2222);
-    m0.machine.sys.bus.madam.write_word(0x0400, 0x0500);
-    m0.machine.sys.bus.madam.write_word(0x0404, 0);
-    let _ = m0.machine.sys.bus.clio.write_word(0x0304, 1);
+    tamper(&mut m0, |m| {
+        m.bus.madam.write_word(0x0400, 0x0500);
+        m.bus.madam.write_word(0x0404, 0);
+        let _ = m.bus.clio.write_word(0x0304, 1);
+    });
     run_to(&mut m0, 50 * dspp_p);
     assert_eq!(m0.tdo_clio().int0_pending_effective() & (1 << 16), 0);
     assert_eq!(m0.tdo_dspp().peek_ei_status(0).unwrap() & 0x2F, 0x22);
-    m0.machine.sys.bus.dspp.set_reload(12);
-    m0.machine.sys.bus.dspp.reset(false);
-    m0.machine.sys.bus.dspp.set_running(true);
-    m0.machine.sys.bus.sync_dspp_to_clio();
+    tamper(&mut m0, |m| {
+        m.bus.dspp.set_reload(12);
+        m.bus.dspp.reset(false);
+        m.bus.dspp.set_running(true);
+        m.bus.sync_dspp_to_clio();
+    });
     run_to(&mut m0, 90 * dspp_p);
     assert_ne!(m0.tdo_clio().int0_pending_effective() & (1 << 16), 0);
 }
@@ -367,13 +381,17 @@ fn adr0026_ei_dma_beat_vs_dspp_pop_and_head_promotion_ties() {
         let tie = 2 * dspp_p;
         load_dspp_program(&mut sys, DSPP_EI_POP_DAC);
         write_dram_word(&mut sys, 0x0400, 0x3456_789A);
-        sys.machine.sys.bus.dspp.write_ei(0x70, 0x0AAA);
-        sys.machine.sys.bus.dspp.set_running(true);
-        sys.machine.sys.bus.madam.write_word(0x0400, 0x0400);
-        sys.machine.sys.bus.madam.write_word(0x0404, 0);
+        tamper(&mut sys, |m| {
+            m.bus.dspp.write_ei(0x70, 0x0AAA);
+            m.bus.dspp.set_running(true);
+            m.bus.madam.write_word(0x0400, 0x0400);
+            m.bus.madam.write_word(0x0404, 0);
+        });
         let effect = tie.checked_add_signed(delta).unwrap();
-        assert!(sys.machine.sys.bus.madam.grant_audio_dma(0, 1, effect));
-        sys.machine.sys.bus.sync_dspp_to_clio();
+        tamper(&mut sys, |m| {
+            assert!(m.bus.madam.grant_audio_dma(0, 1, effect));
+            m.bus.sync_dspp_to_clio();
+        });
 
         run_to(&mut sys, tie + 1);
         let status = sys.tdo_dspp().peek_ei_status(0).unwrap();
@@ -410,24 +428,30 @@ fn adr0026_eo_dma_beat_vs_full_fifo_push_and_restart_ties() {
         let dspp_p = u64::from(sys.tdo_timebase().dspp());
         let tie = 3 * dspp_p;
         for i in 0u16..8 {
-            sys.machine.sys.bus.dspp.write_n(0, 0x9BF0);
-            sys.machine.sys.bus.dspp.write_n(1, 0xC000 | (i + 1));
-            sys.machine.sys.bus.dspp.write_n(2, 0x8380);
-            sys.machine.sys.bus.dspp.reset(false);
-            sys.machine.sys.bus.dspp.set_running(true);
+            tamper(&mut sys, |m| {
+                m.bus.dspp.write_n(0, 0x9BF0);
+                m.bus.dspp.write_n(1, 0xC000 | (i + 1));
+                m.bus.dspp.write_n(2, 0x8380);
+                m.bus.dspp.reset(false);
+                m.bus.dspp.set_running(true);
+            });
             for _ in 0..4 {
-                let _ = sys.machine.sys.bus.dspp.tick(false);
+                let _ = tamper(&mut sys, |m| m.bus.dspp.tick(false));
             }
         }
         assert_eq!(sys.tdo_dspp().peek_eo_status(0).unwrap() & 0x1F, 8);
         load_dspp_program(&mut sys, DSPP_EO_PUSH);
-        sys.machine.sys.bus.dspp.reset(false);
-        sys.machine.sys.bus.dspp.set_running(true);
-        sys.machine.sys.bus.madam.write_word(0x0500, 0x0600);
-        sys.machine.sys.bus.madam.write_word(0x0504, 0);
+        tamper(&mut sys, |m| {
+            m.bus.dspp.reset(false);
+            m.bus.dspp.set_running(true);
+            m.bus.madam.write_word(0x0500, 0x0600);
+            m.bus.madam.write_word(0x0504, 0);
+        });
         let effect = tie.checked_add_signed(delta).unwrap();
-        assert!(sys.machine.sys.bus.madam.grant_audio_dma(16, 1, effect));
-        sys.machine.sys.bus.sync_dspp_to_clio();
+        tamper(&mut sys, |m| {
+            assert!(m.bus.madam.grant_audio_dma(16, 1, effect));
+            m.bus.sync_dspp_to_clio();
+        });
 
         run_to(&mut sys, tie + 1);
         let status = sys.tdo_dspp().peek_eo_status(0).unwrap();
@@ -454,23 +478,34 @@ fn adr0026_eo_dma_beat_vs_full_fifo_push_and_restart_ties() {
             let dspp_p = u64::from(sys.tdo_timebase().dspp());
             let dac_p = u64::from(sys.tdo_timebase().cdda_pair());
             load_dspp_program(&mut sys, DSPP_CONST_DAC);
-            let _ = sys.machine.sys.bus.clio.write_word(0x0024, 0xC002_0F0F);
-            sys.machine.sys.bus.dspp.set_audlock(audlock);
+            tamper(&mut sys, |m| {
+                let _ = m.bus.clio.write_word(0x0024, 0xC002_0F0F);
+                m.bus.dspp.set_audlock(audlock);
+            });
             if !audlock {
-                sys.machine.sys.bus.dspp.set_reload(40);
-                sys.machine.sys.bus.dspp.reset(false);
+                tamper(&mut sys, |m| {
+                    m.bus.dspp.set_reload(40);
+                    m.bus.dspp.reset(false);
+                });
             }
-            sys.machine.sys.bus.dspp.set_running(true);
-            sys.machine.sys.bus.sync_dspp_to_clio();
+            tamper(&mut sys, |m| {
+                m.bus.dspp.set_running(true);
+                m.bus.sync_dspp_to_clio();
+            });
 
             let restart_tick = if audlock { dac_p } else { 44 * dspp_p };
             run_to(&mut sys, 8 * dspp_p);
             assert!(sys.tdo_dspp().peek_pipeline().sleeping());
             write_dram_word(&mut sys, 0x0400, 0x4321_8765);
-            sys.machine.sys.bus.madam.write_word(0x0400, 0x0400);
-            sys.machine.sys.bus.madam.write_word(0x0404, 0);
+            tamper(&mut sys, |m| {
+                m.bus.madam.write_word(0x0400, 0x0400);
+                m.bus.madam.write_word(0x0404, 0);
+            });
             let effect = restart_tick.checked_add_signed(delta).unwrap();
-            assert!(sys.machine.sys.bus.madam.grant_audio_dma(0, 1, effect));
+            assert!(tamper(&mut sys, |m| m
+                .bus
+                .madam
+                .grant_audio_dma(0, 1, effect)));
 
             run_to(&mut sys, restart_tick + 1);
             assert_eq!(sys.tdo_dspp().peek_pcm(), [0x1000, -0x1000]);
@@ -493,17 +528,19 @@ fn madam_arbitration_pbus_beats_audio_and_ascending_channel_gap() {
     let mut sys = boot_synthetic(TdoProfile::Fz1Usa, IDLE_ROM);
     let bus_p = u64::from(sys.tdo_timebase().dspp());
     run_to(&mut sys, 1);
-    let slot_at = sys.machine.sys.bus.board.in_flight_end;
+    let slot_at = sys.machine().bus.board.in_flight_end;
 
-    sys.machine.sys.bus.madam.write_word(0x0570, 0x0100);
-    sys.machine.sys.bus.madam.write_word(0x0574, 0);
-    sys.machine.sys.bus.madam.write_word(0x0578, 0x0200);
-    sys.machine.sys.bus.madam.write_word(0x0008, mctl::PBUS_DMA);
-    sys.machine.sys.bus.madam.write_word(0x0400, 0x0400);
-    sys.machine.sys.bus.madam.write_word(0x0404, 0);
-    sys.machine.sys.bus.madam.write_word(0x0420, 0x0500);
-    sys.machine.sys.bus.madam.write_word(0x0424, 0);
-    let _ = sys.machine.sys.bus.clio.write_word(0x0304, (1 << 2) | 1);
+    tamper(&mut sys, |m| {
+        m.bus.madam.write_word(0x0570, 0x0100);
+        m.bus.madam.write_word(0x0574, 0);
+        m.bus.madam.write_word(0x0578, 0x0200);
+        m.bus.madam.write_word(0x0008, mctl::PBUS_DMA);
+        m.bus.madam.write_word(0x0400, 0x0400);
+        m.bus.madam.write_word(0x0404, 0);
+        m.bus.madam.write_word(0x0420, 0x0500);
+        m.bus.madam.write_word(0x0424, 0);
+        let _ = m.bus.clio.write_word(0x0304, (1 << 2) | 1);
+    });
 
     run_to(&mut sys, slot_at + 1);
     assert_eq!(
@@ -608,17 +645,17 @@ fn malformed_audio_state_rejected_without_mutating_live_machine() {
     run_to(&mut live, mid_cut);
     let before = xxh64(0, &positional_bytes(&live));
 
-    let mutations: [fn(&mut System<Tdo>); 5] = [
-        |s| s.machine.sys.bus.audio.phase_num = RESAMPLER_DEN,
-        |s| s.machine.sys.bus.audio.held = [1, 2],
-        |s| s.machine.sys.bus.audio.last_dac_tick = s.machine.sys.bus.audio.next_dac_tick,
-        |s| s.machine.sys.bus.audio.output_index = 0,
-        |s| s.machine.sys.bus.audio.dspp_next_tick = u64::MAX,
+    let mutations: [fn(&mut TdoMachine); 5] = [
+        |m| m.bus.audio.phase_num = RESAMPLER_DEN,
+        |m| m.bus.audio.held = [1, 2],
+        |m| m.bus.audio.last_dac_tick = m.bus.audio.next_dac_tick,
+        |m| m.bus.audio.output_index = 0,
+        |m| m.bus.audio.dspp_next_tick = u64::MAX,
     ];
     for mutate in mutations {
         let mut broken = boot_synthetic(TdoProfile::Fz1Usa, ROM_END_TO_END_AUDIO);
         run_to(&mut broken, mid_cut);
-        mutate(&mut broken);
+        tamper(&mut broken, mutate);
         let mut slot = broken.slot();
         broken.save(&mut slot).unwrap();
         let pos = positional_bytes(&broken);
@@ -722,20 +759,25 @@ fn post_msysbits_write_and_audio_dma_commit_ties() {
         let effect = (1..=300)
             .find_map(|step| {
                 run_to(&mut sys, step * period);
-                let board = &sys.machine.sys.bus.board;
+                let board = &sys.machine().bus.board;
                 (board.in_flight_active && board.in_flight_addr == 0x0330_0004)
                     .then_some(board.in_flight_effect)
             })
             .expect("granted MSYSBits store");
 
-        let bus = &mut sys.machine.sys.bus;
-        assert!(bus.dram.write(0x0010_0100, &0x1111_2222_u32.to_be_bytes()));
-        assert!(bus.vram.write(0x0100, &0x3333_4444_u32.to_be_bytes()));
-        bus.madam.write_word(0x0400, 0x0010_0100);
-        bus.madam.write_word(0x0404, 0);
+        tamper(&mut sys, |m| {
+            let bus = &mut m.bus;
+            assert!(bus.dram.write(0x0010_0100, &0x1111_2222_u32.to_be_bytes()));
+            assert!(bus.vram.write(0x0100, &0x3333_4444_u32.to_be_bytes()));
+            bus.madam.write_word(0x0400, 0x0010_0100);
+            bus.madam.write_word(0x0404, 0);
+        });
         let transfer = effect.checked_add_signed(delta).unwrap();
         assert!(transfer >= sys.cut().edge);
-        assert!(sys.machine.sys.bus.madam.grant_audio_dma(0, 1, transfer));
+        assert!(tamper(&mut sys, |m| m
+            .bus
+            .madam
+            .grant_audio_dma(0, 1, transfer)));
         run_to(&mut sys, effect + 2);
 
         // At the tie the DMA reads the old DRAM target, before the CPU strobe
