@@ -1,9 +1,69 @@
 // SPDX-License-Identifier: MPL-2.0
 use super::{FamilyCommand, TestDoubleCommand, TestDoubleProbeExt};
-use crate::{DebugError, Probe, WorkspaceCommand};
+use crate::{
+    AddressSpace, DebugError, LastWriter, Probe, Register, Rule, RuleId, SourceId, StepUnit, Time,
+    WorkspaceCommand,
+};
+use alloc::vec::Vec;
+
+/// The methods [`Probe`] requires, all refused: these tests only use extensions.
+macro_rules! refuse_required_methods {
+    () => {
+        fn set_rule(&mut self, _rule: Rule) -> Result<RuleId, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn clear_rule(&mut self, _id: RuleId) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn step(&mut self, _unit: StepUnit) -> Result<RuleId, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn pause(&mut self) -> Result<Time, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn peek(
+            &self,
+            _space: AddressSpace,
+            _address: u64,
+            _out: &mut [u8],
+        ) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn registers(&self, _master: SourceId) -> Result<Vec<Register>, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn last_writer(
+            &self,
+            _storage: AddressSpace,
+            _offset: u64,
+        ) -> Result<LastWriter, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+
+        fn write(
+            &mut self,
+            _space: AddressSpace,
+            _address: u64,
+            _lanes: u8,
+            _value: u64,
+            _at: Time,
+        ) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+    };
+}
 
 struct Bare;
-impl Probe for Bare {}
+
+impl Probe for Bare {
+    refuse_required_methods!();
+}
 
 #[derive(Default)]
 struct Session {
@@ -11,6 +71,8 @@ struct Session {
 }
 
 impl Probe for Session {
+    refuse_required_methods!();
+
     fn test_double_ext(&self) -> Option<&dyn TestDoubleProbeExt> {
         Some(self)
     }
