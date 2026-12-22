@@ -155,6 +155,7 @@ struct Facts {
     irq: Option<Irq>,
     ports: [Option<Controller>; 2],
     expansion: Option<Expansion>,
+    ym2151: bool,
 }
 
 fn rows() -> impl Iterator<Item = (&'static str, u64, &'static str)> {
@@ -219,6 +220,8 @@ fn decode_recipe(recipe: &str) -> Option<(MediaRole, Facts)> {
     let window = match fields.next()? {
         "-" => None,
         "exrom" => Some(Window::ExRom),
+        "exfix" => Some(Window::ExFix),
+        "ram16" => Some(Window::Ram(Ram::new(16_384, RamDecode::Full))),
         "high8" => Some(Window::Ram(Ram::new(8192, RamDecode::HighHalf))),
         "mirror2" => Some(Window::Ram(Ram::new(2048, RamDecode::MirrorA8Low4K))),
         "full32" => Some(Window::Ram(Ram::new(32_768, RamDecode::Full))),
@@ -250,12 +253,20 @@ fn decode_recipe(recipe: &str) -> Option<(MediaRole, Facts)> {
             "-" => None,
             "snes2atari" => Some(Controller::Snes2Atari),
             "proline" => Some(Controller::ProLine),
+            "lightgun" => Some(Controller::LightGun),
+            "none" => Some(Controller::None),
             _ => return None,
         };
     }
+    let mut ym2151 = false;
     let expansion = match fields.next()? {
         "-" => None,
         "none" => Some(Expansion::None),
+        "xm" => Some(Expansion::Xm),
+        "xm-ym" => {
+            ym2151 = true;
+            Some(Expansion::Xm)
+        }
         _ => return None,
     };
     Some((
@@ -268,6 +279,7 @@ fn decode_recipe(recipe: &str) -> Option<(MediaRole, Facts)> {
             irq,
             ports,
             expansion,
+            ym2151,
         },
     ))
 }
@@ -503,7 +515,8 @@ fn merge_facts(
         expansion,
         controllers,
         region,
-        ym2151: config.is_some_and(|c| c.ym2151),
+        // The envelope states the sound device; the catalogue fills in for raw images.
+        ym2151: config.map_or(facts.ym2151, |c| c.ym2151),
     };
     (board, conflicts)
 }
@@ -655,6 +668,12 @@ mod tests {
         );
     }
 
+    /// Donkey Kong XM demos: the header puts POKEY at `$4000` over EXROM.
+    const UNEXPRESSIBLE: [&str; 2] = [
+        "65b723b470d287af51e9888813149c43fb11ac26",
+        "7825c1946e3c7492fa9bbfae33029cd68c0d1135",
+    ];
+
     #[test]
     fn all_catalogue_recipes_decode_and_validate_where_geometry_is_evidenced() {
         assert!(rows().next().is_some());
@@ -667,7 +686,12 @@ mod tests {
                     .validate(usize::try_from(bytes).unwrap())
                     .unwrap_or_else(|error| panic!("{hash}: {error:?}"));
             } else {
-                assert_ne!(role, MediaRole::Game, "{hash}");
+                // A game without a mapper claims no other board wiring either.
+                assert!(facts.window.is_none() && facts.pokey.is_none(), "{hash}");
+                assert!(
+                    role != MediaRole::Game || UNEXPRESSIBLE.contains(&hash),
+                    "{hash}"
+                );
             }
         }
     }

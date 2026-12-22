@@ -285,6 +285,18 @@ impl System<Pcfx> {
         Ok(Self::new(synced))
     }
 
+    /// The media available to the board in disc-set order.
+    #[must_use]
+    pub fn pcfx_disc_set(&self) -> &[crate::CdMedia] {
+        &self.machine.sys.bus.drive.discs
+    }
+
+    /// Identity of the running console for same-instance snapshots.
+    #[must_use]
+    pub const fn pcfx_instance(&self) -> u64 {
+        self.machine.instance()
+    }
+
     #[must_use]
     pub const fn pcfx_profile(&self) -> PcfxProfile {
         self.machine.sys.params.profile

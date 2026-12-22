@@ -1,143 +1,248 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PSG dispatch and the power-on anchored 48 kHz mixer timeline (ADR-0033 §5).
+//! PSG and board mixer dispatch (ADR-0033 §3 and §5).
+//!
+//! PSG tick `k` falls on reference tick `k × PSG` from power-on. A write at
+//! tick `T` applies after every PSG tick at or before `T`. The chip is only
+//! advanced when a counter reloads or a register is written, since nothing
+//! else can change its level. `ticks` is the number of PSG ticks applied, so
+//! the chip's counters trail emulated time by the quiet ticks since then.
+//! Every change of chip or mixer state happens at such an event or at a
+//! 48 kHz boundary, so split and restored runs save the same bytes.
+//!
+//! The fitted CD interface selects the mixer's output path and feeds CD-DA
+//! and the `$180F` fader. A card-only board has neither.
 
 use top_audio::pce::{PceMixState, PceMixer};
-use top_bus::av::{FrameSink, PcmBatch};
-use top_state::Pod;
+use top_bus::{
+    av::{FrameSink, PcmBatch},
+    pce_observe::StorageByte,
+};
+use top_hucpsg::{Psg, PsgScalars, Revision};
+use top_state::{MemId, Pod, StateError, Stateful};
 use top_time::PceTimebase as Grid;
 
-use super::decode::{PortRead, PortWrite};
+use super::{
+    decode::{PortRead, PortWrite},
+    profile::{PceProfile, PceRevision},
+};
 
 pub(super) const PATH: [u8; 4] = *b"MIX0";
 pub(super) const CHUNK: [u8; 4] = *b"PCMX";
+/// Version 1 was the silent CORE1 timeline, under another identity.
+pub(super) const VERSION: u16 = 3;
+/// The waveform block of the PSG instance.
+pub(super) const WAVE: MemId = MemId {
+    path: Psg::PATH,
+    key: 1,
+};
+/// Sound behaviour of the admitted profiles, bound into machine identity.
+pub(super) const POLICY: &[u8] = b"PSG 1; mixer 1; card output";
 
+/// Saved continuation of the board sound path besides the chip itself.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
-pub(super) struct MixState {
+pub(super) struct SoundState {
     #[id(1)]
-    pub next_index: u64,
+    mix: PceMixState,
     #[id(2)]
-    pub last_edge: u64,
-    #[id(3)]
-    pub area: [i64; 2],
-    #[id(4)]
-    pub held: [i64; 2],
-    #[id(5)]
-    pub previous_input: [i64; 2],
-    #[id(6)]
-    pub previous_output: [i64; 2],
+    ticks: u64,
 }
 
-impl MixState {
-    pub fn valid(self, cut: u64) -> bool {
-        self.last_edge == cut
-            && self.next_index == cut.saturating_sub(1) / Grid::PCM
-            && self.area == [0; 2]
-            && self.held == [0; 2]
-            && self.previous_input == [0; 2]
-            && self.previous_output == [0; 2]
+pub(super) const fn revision(profile: PceProfile) -> Revision {
+    match profile.revision {
+        PceRevision::Huc6280 => Revision::HuC6280,
+        PceRevision::Huc6280A => Revision::HuC6280A,
     }
 }
 
-pub(super) enum Sound {
-    Silent(MixState),
-    Cd(PceMixer),
+impl SoundState {
+    /// `board` is the configuration's power-on mixer.
+    pub fn validate(
+        self,
+        psg: &PsgScalars,
+        profile: PceProfile,
+        board: PceMixer,
+    ) -> Result<(), StateError> {
+        Psg::validate(psg, &revision(profile))?;
+        if board.valid(&self.mix) {
+            Ok(())
+        } else {
+            Err(StateError::InvalidScalar)
+        }
+    }
+
+    /// Whether no PSG reload or output pair before `cut` is still pending.
+    /// Call after [`SoundState::validate`].
+    pub fn valid_cut(
+        self,
+        psg: &PsgScalars,
+        profile: PceProfile,
+        mut board: PceMixer,
+        cut: u64,
+    ) -> bool {
+        let mut chip = Psg::new(revision(profile), Psg::PATH);
+        chip.load_scalars(psg);
+        if board.restore(self.mix).is_err() {
+            return false;
+        }
+        let elapsed = cut.div_ceil(Grid::PSG);
+        self.ticks <= elapsed
+            && self.ticks + u64::from(chip.ticks_to_event()) > elapsed
+            && (board.at() < cut || board.at() == 0 && cut == 0)
+            && board.next_deadline() >= cut
+    }
+}
+
+/// The mixer publishes only from [`Sound::close_output`], which runs first at
+/// every boundary.
+fn published(_: u64, _: [i16; 2]) {
+    debug_assert!(false, "a PCM boundary was passed without closing it");
+}
+
+pub(super) struct Sound {
+    psg: Psg,
+    mix: PceMixer,
+    ticks: u64,
+    /// Derived: index of the next PSG tick that reloads a counter.
+    due: u64,
 }
 
 impl Sound {
-    pub fn save(&self) -> MixState {
-        match self {
-            Self::Silent(state) => *state,
-            Self::Cd(_) => MixState::default(),
+    pub fn new(profile: PceProfile, mix: PceMixer) -> Self {
+        let psg = Psg::new(revision(profile), Psg::PATH);
+        let due = u64::from(psg.ticks_to_event()) - 1;
+        Self {
+            psg,
+            mix,
+            ticks: 0,
+            due,
         }
     }
 
-    pub const fn peek(&self, latch: u8) -> PortRead {
-        match self {
-            Self::Silent(_) | Self::Cd(_) => PortRead::driven(latch),
+    pub const fn psg(&self) -> &Psg {
+        &self.psg
+    }
+
+    pub fn psg_mut(&mut self) -> &mut Psg {
+        &mut self.psg
+    }
+
+    pub const fn mixer(&self) -> &PceMixer {
+        &self.mix
+    }
+
+    /// PSG ticks before `cut` which the chip has not applied yet.
+    pub const fn quiet_ticks(&self, cut: u64) -> u64 {
+        cut.div_ceil(Grid::PSG).saturating_sub(self.ticks)
+    }
+
+    pub const fn save(&self) -> SoundState {
+        SoundState {
+            mix: self.mix.state(),
+            ticks: self.ticks,
         }
     }
 
-    pub fn write(&mut self, _register: u8, _data: u8, _at: u64) -> PortWrite {
-        match self {
-            Self::Silent(_) | Self::Cd(_) => PortWrite::IGNORED,
+    pub const fn save_psg(&self) -> PsgScalars {
+        self.psg.scalars()
+    }
+
+    /// Install validated state.
+    pub fn load(&mut self, state: SoundState, psg: &PsgScalars) {
+        self.psg.load_scalars(psg);
+        let restored = self.mix.restore(state.mix);
+        debug_assert!(restored.is_ok(), "state is validated before loading");
+        self.ticks = state.ticks;
+        self.schedule();
+    }
+
+    fn schedule(&mut self) {
+        self.due = self.ticks + u64::from(self.psg.ticks_to_event()) - 1;
+    }
+
+    /// Apply every PSG tick below index `end`.
+    fn catch_up(&mut self, end: u64) {
+        if end > self.ticks {
+            self.psg.advance(end - self.ticks, |_, _| {});
+            self.ticks = end;
         }
     }
 
+    fn update_level(&mut self, at: u64) {
+        let applied = self.mix.set_psg(at, self.psg.level(), published);
+        debug_assert!(applied.is_ok(), "the board runs forward");
+    }
+
+    /// PSG registers are write only; reads return the CPU's I/O latch.
+    pub const fn peek(latch: u8) -> PortRead {
+        PortRead::driven(latch)
+    }
+
+    pub fn write(&mut self, register: u8, data: u8, at: u64) -> PortWrite {
+        self.catch_up(at / Grid::PSG + 1);
+        let stored = self.psg.write(register, data);
+        self.schedule();
+        self.update_level(at);
+        PortWrite {
+            storage: stored.map(|offset| StorageByte {
+                id: WAVE,
+                offset: u32::from(offset),
+                lane: 0,
+            }),
+            pins: None,
+        }
+    }
+
+    /// Guest reset: the PSG returns to power-on (U-1623). The PSG tick phase,
+    /// the 48 kHz grid and the filter history are kept.
     pub fn reset(&mut self, at: u64) {
-        if let Self::Cd(mixer) = self {
-            mixer.reset(at, |_, _| {}).expect("mixer at current edge");
-        }
+        self.psg.reset();
+        self.ticks = at.div_ceil(Grid::PSG);
+        self.schedule();
+        let applied = self.mix.reset(at, published);
+        debug_assert!(applied.is_ok(), "the board runs forward");
     }
 
-    pub fn next_edge(&self) -> u64 {
-        match self {
-            Self::Silent(s) => (s.next_index + 1) * Grid::PCM,
-            Self::Cd(mixer) => mixer.next_deadline(),
-        }
+    pub const fn next_edge(&self) -> u64 {
+        self.mix.next_deadline()
     }
 
     pub fn close_output(&mut self, at: u64, sink: &mut dyn FrameSink) -> bool {
         let due = self.next_edge() == at;
-        match self {
-            Self::Silent(state) => {
-                if due {
-                    sink.pcm(PcmBatch {
-                        first: state.next_index,
-                        rate: 48_000,
-                        frames: &[[0, 0]],
-                    });
-                    state.next_index += 1;
-                }
-                state.last_edge = at;
-            }
-            Self::Cd(mixer) if due => {
-                mixer
-                    .advance(at, |first, frame| {
-                        sink.pcm(PcmBatch {
-                            first,
-                            rate: 48_000,
-                            frames: &[frame],
-                        });
-                    })
-                    .expect("ordered PCE mixer edges");
-            }
-            Self::Cd(_) => {}
+        if due {
+            let applied = self.mix.advance(at, |first, frame| {
+                sink.pcm(PcmBatch {
+                    first,
+                    rate: 48_000,
+                    frames: &[frame],
+                });
+            });
+            debug_assert!(applied.is_ok(), "the board runs forward");
         }
         due
     }
 
-    pub fn service_sources(&mut self, _at: u64) {
-        match self {
-            Self::Silent(_) | Self::Cd(_) => {}
-        }
-    }
-
-    pub fn advance_cut(&mut self, cut: u64) {
-        if let Self::Silent(state) = self {
-            state.last_edge = cut;
-        }
-    }
-
     pub fn set_cdda(&mut self, at: u64, sample: [i16; 2]) {
-        if let Self::Cd(mixer) = self {
-            mixer
-                .set_cdda(at, sample, |_, _| {})
-                .expect("output closed before CD-DA update");
-        }
+        let applied = self.mix.set_cdda(at, sample, published);
+        debug_assert!(applied.is_ok(), "output is closed before a CD-DA update");
+    }
+
+    pub fn set_adpcm(&mut self, at: u64, predictor: u16) {
+        let applied = self.mix.set_adpcm(at, Some(predictor), published);
+        debug_assert!(applied.is_ok(), "the board runs forward");
     }
 
     pub fn write_fader(&mut self, at: u64, value: u8) {
-        if let Self::Cd(mixer) = self {
-            mixer
-                .write_fader(at, value, |_, _| {})
-                .expect("output closed before fader write");
-        }
+        let applied = self.mix.write_fader(at, value, published);
+        debug_assert!(applied.is_ok(), "output is closed before a fader write");
     }
 
-    pub fn cd_mix(&self) -> PceMixState {
-        match self {
-            Self::Silent(_) => PceMixState::default(),
-            Self::Cd(mixer) => mixer.state(),
+    /// Run the PSG at tick `at`, a multiple of the PSG period.
+    pub fn service_sources(&mut self, at: u64) {
+        let tick = at / Grid::PSG;
+        if tick >= self.due {
+            self.catch_up(tick + 1);
+            self.schedule();
+            self.update_level(at);
         }
     }
 }

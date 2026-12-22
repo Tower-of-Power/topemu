@@ -267,7 +267,7 @@ impl CdBoard {
     }
 
     pub(in crate::pce) const fn claims_slot_page(self, address: u32) -> bool {
-        // #560 installs the selected Super RAM provider at $68..$7F.
+        // #576 selects Games Express firmware. Its ROM ends before the Super aperture.
         matches!(
             self.firmware,
             FirmwareRole::GamesExpressBlue | FirmwareRole::GamesExpressGreen
@@ -352,5 +352,112 @@ fn storage(ram: &MemBlock, offset: u32) -> StorageByte {
         id: ram.id(),
         offset,
         lane: 0,
+    }
+}
+
+pub(in crate::pce) const SUPER_PATH: [u8; 4] = *b"SUPR";
+pub(in crate::pce) const SUPER_CHUNK: [u8; 4] = *b"PCSR";
+pub(in crate::pce) const SUPER_RAM: MemId = MemId {
+    path: SUPER_PATH,
+    key: 1,
+};
+pub(in crate::pce) const SUPER_START: u32 = 0x0d_0000;
+pub(in crate::pce) const SUPER_END: u32 = 0x0f_ffff;
+pub(in crate::pce) const SUPER_SIG: u32 = 0x1f_f8c0;
+const SUPER_LEN: usize = 0x3_0000;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Pod)]
+#[repr(u8)]
+enum SuperGate {
+    #[default]
+    Locked = 0,
+    Key = 1,
+    Enabled = 2,
+}
+
+#[derive(Clone, Copy, Default, Pod)]
+pub(in crate::pce) struct SuperState {
+    #[id(1)]
+    provider: u8,
+    #[id(2)]
+    gate: SuperGate,
+}
+
+impl SuperState {
+    pub const fn present(self) -> bool {
+        self.provider != 0
+    }
+
+    pub fn valid(self, board: Option<CdBoard>) -> bool {
+        match board.and_then(CdBoard::super_provider) {
+            None => !self.present() && self.gate == SuperGate::Locked,
+            Some(provider) => {
+                self.provider == provider_code(provider)
+                    && (provider == SuperProvider::Onboard || self.enabled())
+            }
+        }
+    }
+
+    pub fn enabled(self) -> bool {
+        self.gate == SuperGate::Enabled
+    }
+
+    pub fn write_key(&mut self, data: u8) {
+        if self.provider == provider_code(SuperProvider::Onboard) && !self.enabled() {
+            self.gate = match (self.gate, data) {
+                (SuperGate::Key, 0x55) => SuperGate::Enabled,
+                (_, 0xaa) => SuperGate::Key,
+                _ => SuperGate::Locked,
+            };
+        }
+    }
+}
+
+pub(in crate::pce) struct SuperRam {
+    pub state: SuperState,
+    pub ram: MemBlock,
+}
+
+impl SuperRam {
+    pub fn new(board: CdBoard) -> Option<Self> {
+        let provider = board.super_provider()?;
+        let gate = if provider == SuperProvider::Onboard {
+            SuperGate::Locked
+        } else {
+            SuperGate::Enabled
+        };
+        Some(Self {
+            state: SuperState {
+                provider: provider_code(provider),
+                gate,
+            },
+            ram: MemBlock::new(SUPER_RAM, MemClass::Volatile, SUPER_LEN),
+        })
+    }
+
+    pub fn signature(board: CdBoard, offset: u32) -> PortRead {
+        let (base, signature) = match board.super_provider() {
+            Some(SuperProvider::Onboard) => (0, [0, 0xaa, 0x55, 3]),
+            Some(SuperProvider::SystemCard) if board.firmware == FirmwareRole::System30Us => {
+                (4, [0, 0x55, 0xaa, 3])
+            }
+            // Arcade Card Pro shares the System 3 RAM/signature path. Its
+            // distinct 2 MiB store and ports are installed by #574.
+            Some(SuperProvider::SystemCard | SuperProvider::ArcadePro) => (4, [0, 0xaa, 0x55, 3]),
+            None => return PortRead::OPEN,
+        };
+        if (base..base + 4).contains(&offset) {
+            PortRead::driven(signature[(offset - base) as usize])
+        } else {
+            PortRead::OPEN
+        }
+    }
+}
+
+const fn provider_code(provider: SuperProvider) -> u8 {
+    match provider {
+        SuperProvider::Onboard => 1,
+        SuperProvider::SystemCard => 2,
+        SuperProvider::ArcadePro => 3,
     }
 }

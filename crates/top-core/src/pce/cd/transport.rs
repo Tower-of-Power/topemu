@@ -157,7 +157,7 @@ impl DriveState {
         let w = self.wire;
         let d = self.data;
         self.disc.is_none_or(|slot| usize::from(slot) < discs)
-            && w.flags & !IRQ_SOURCES == 0
+            && w.flags & !(DATA | STATUS | SUBCODE) == 0
             && w.mask < 128
             && w.reset < 16
             && w.reselect <= 8
@@ -191,8 +191,13 @@ impl DriveState {
             && self.audio.valid(cut)
     }
 
+    #[cfg(test)]
     pub const fn irq_level(&self) -> bool {
-        self.wire.flags & self.wire.mask & IRQ_SOURCES != 0
+        self.irq_level_with(0)
+    }
+
+    pub const fn irq_level_with(&self, flags: u8) -> bool {
+        (self.wire.flags | flags) & self.wire.mask & IRQ_SOURCES != 0
     }
 
     pub const fn sample(&self) -> [i16; 2] {
@@ -289,7 +294,13 @@ impl Drive {
         .min()
     }
 
+    #[cfg(test)]
     pub fn service(&mut self, at: u64) -> bool {
+        self.service_bus(at);
+        self.service_audio(at)
+    }
+
+    pub fn service_bus(&mut self, at: u64) {
         if self.state.wire.auto_ack == Some(at) {
             self.state.wire.auto_ack = None;
             self.ack(false, at);
@@ -306,6 +317,9 @@ impl Drive {
         if self.state.data.deadline == Some(at) {
             self.load_sector(at);
         }
+    }
+
+    pub fn service_audio(&mut self, at: u64) -> bool {
         if self.state.audio.next_edge() != at {
             return false;
         }
@@ -403,7 +417,6 @@ impl Drive {
             6 => self.state.audio.meter().to_le_bytes()[1],
             7 => self.state.audio.symbol(),
             15 => self.state.fader,
-            // #560 installs the ADPCM register file and DMA on this aperture.
             _ => 0,
         }
     }
@@ -439,7 +452,7 @@ impl Drive {
         }
     }
 
-    fn data_requested(&self) -> bool {
+    pub fn data_requested(&self) -> bool {
         let w = &self.state.wire;
         w.phase == BusPhase::DataIn && w.req && !w.ack
     }
@@ -687,7 +700,6 @@ impl Drive {
     }
 
     fn load_sector(&mut self, at: u64) {
-        // The DMA cut (#560) consumes the same latched byte as port $1808.
         // FIFO occupancy excludes the byte already offered on the wires.
         let d = self.state.data;
         if d.head != d.tail {
