@@ -1105,15 +1105,7 @@ impl Machine {
         let at = self.board.tick;
         let cycle = MasterCycle(at);
         let oscillator = edge == reference(at);
-        if self.devices.sound.next_sample_edge().edge() == edge {
-            if let Some(sample) = self.devices.sound.publish_sample(GbaCut::new(edge)) {
-                out.pcm(PcmBatch {
-                    first: sample.index,
-                    rate: 48_000,
-                    frames: &[sample.frame],
-                });
-            }
-        }
+        self.publish_audio(edge, out);
         while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[INPUT_SLOTS - 1] = None;
@@ -1216,6 +1208,21 @@ impl Machine {
             &mut trace,
         );
         self.board.tick += 1;
+    }
+
+    /// Row 1 of the same-edge table: close the audio window and publish the
+    /// sample due at `edge`.
+    fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
+        if self.devices.sound.next_sample_edge().edge() != edge {
+            return;
+        }
+        if let Some(sample) = self.devices.sound.publish_sample(GbaCut::new(edge)) {
+            out.pcm(PcmBatch {
+                first: sample.index,
+                rate: 48_000,
+                frames: &[sample.frame],
+            });
+        }
     }
 
     fn cart_edge(&mut self, edge: u64) -> u16 {
