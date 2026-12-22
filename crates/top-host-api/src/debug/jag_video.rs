@@ -109,7 +109,7 @@ impl JagOpObject {
     #[must_use]
     pub fn x(&self) -> Option<i16> {
         self.attributes
-            .map(|a| (((a & 0xfff) as u16) << 4).cast_signed() >> 4)
+            .map(|a| i16::from_ne_bytes((((a & 0xfff) as u16) << 4).to_ne_bytes()) >> 4)
     }
 
     /// Depth code 0 through 5, for 1 to 24 bits per pixel.

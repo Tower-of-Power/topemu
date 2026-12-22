@@ -9,6 +9,7 @@ use crate::lspc::Picture;
 
 const CELL: usize = 14;
 const SIDE: usize = 16 * CELL;
+const SPAN: f32 = 224.;
 
 pub(super) struct Viewer {
     rgb: bool,
@@ -45,22 +46,22 @@ impl Viewer {
                 clippy::cast_sign_loss,
                 reason = "bounds are checked before the cast"
             )]
-            if (0. ..SIDE as f32).contains(&local.x) && (0. ..SIDE as f32).contains(&local.y) {
+            if (0. ..SPAN).contains(&local.x) && (0. ..SPAN).contains(&local.y) {
                 self.index = (local.y as usize / CELL * 16 + local.x as usize / CELL) as u8;
             }
         }
         let index = usize::from(self.index);
         let word = view.clut.get(index).copied().unwrap_or(0);
-        let [c, y] = word.to_be_bytes();
+        let [chroma, intensity] = word.to_be_bytes();
         let hex = |colors: &[[u8; 3]]| {
-            let [r, g, b] = colors.get(index).copied().unwrap_or_default();
-            format!("#{r:02X}{g:02X}{b:02X}")
+            let [red, green, blue] = colors.get(index).copied().unwrap_or_default();
+            format!("#{red:02X}{green:02X}{blue:02X}")
         };
         ui.monospace(format!("Entry {index} · ${word:04X}"));
         ui.monospace(format!(
-            "CRY C {} R {} Y {y} → {}",
-            c >> 4,
-            c & 15,
+            "CRY C {} R {} Y {intensity} → {}",
+            chroma >> 4,
+            chroma & 15,
             hex(&view.clut_cry)
         ));
         ui.monospace(format!(

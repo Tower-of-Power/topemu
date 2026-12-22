@@ -60,7 +60,7 @@ pub(super) struct Request {
 }
 
 /// One viewer's snapshot, taken on the core thread.
-pub(super) enum Data {
+pub(in crate::debugger) enum Data {
     Video(Option<Box<JagVideoView>>),
 }
 

@@ -248,7 +248,7 @@ impl JagSession {
         let vmode = raster.register(0x28).unwrap_or_default();
         let (int1_pending, int1_enabled) = self.system.jag_debug_int1();
         let (olp, object_flag) = self.system.jag_debug_op();
-        let clut: Vec<u16> = (0..=u8::MAX).map(|index| raster.clut(index)).collect();
+        let table: Vec<u16> = (0..=u8::MAX).map(|index| raster.clut(index)).collect();
         let buffers = [Bank::A, Bank::B].map(|bank| raster.line_buffer(bank).to_vec());
         let recorder = self.debug.video.as_ref();
         let lines = recorder.map_or_else(Vec::new, |recorder| recorder.lines(cut));
@@ -268,15 +268,15 @@ impl JagSession {
                 .iter()
                 .map(|&(name, offset)| (name, raster.register(offset).unwrap_or_default()))
                 .collect(),
-            clut_cry: clut
+            clut_cry: table
                 .iter()
                 .map(|&word| colour::rgb8(JagSample::Cry16(word)))
                 .collect(),
-            clut_rgb: clut
+            clut_rgb: table
                 .iter()
                 .map(|&word| colour::rgb8(JagSample::Rgb16(word)))
                 .collect(),
-            clut,
+            clut: table,
             buffer_rgb: [
                 decode_line(&buffers[0], vmode),
                 decode_line(&buffers[1], vmode),

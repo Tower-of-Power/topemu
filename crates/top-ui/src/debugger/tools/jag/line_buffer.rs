@@ -65,7 +65,7 @@ impl Viewer {
 
 fn strip(rgb: &[[u8; 3]]) -> ColorImage {
     let mut image = ColorImage::filled([JAG_LINE_WORDS, STRIP], Color32::BLACK);
-    for row in image.pixels.chunks_exact_mut(JAG_LINE_WORDS) {
+    for row in image.pixels.as_chunks_mut::<JAG_LINE_WORDS>().0 {
         for (out, &pixel) in row.iter_mut().zip(rgb) {
             *out = color(pixel);
         }
