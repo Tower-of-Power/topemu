@@ -13,7 +13,7 @@ use top_core::{
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
-    A7800Session,
+    A2600Settings, A7800Session,
     a7800::{
         Presentation, battery_filename, debug::symbols::A7800Symbols, eeprom_filename, hsc_filename,
     },
@@ -566,6 +566,7 @@ pub struct Prepared {
     hsc: HscChoice,
     hsc_rom: Option<Vec<u8>>,
     hsc_path: Option<PathBuf>,
+    compat_cart: Option<(A2600Settings, bool)>,
 }
 
 impl Prepared {
@@ -642,6 +643,50 @@ impl Prepared {
             hsc,
             hsc_rom,
             hsc_path,
+            compat_cart: None,
+        })
+    }
+
+    /// Resolve the 7800 firmware and save location for an Atari 2600 cartridge.
+    ///
+    /// # Errors
+    /// Refuses an unsupported region and reports firmware selection errors.
+    pub fn new_2600_cart(
+        image: Vec<u8>,
+        settings: A2600Settings,
+        catalogued: bool,
+        mut explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
+        firmware: Option<&Path>,
+        saves: Option<&Path>,
+    ) -> io::Result<Self> {
+        use top_core::a2600::Controller as A26;
+
+        let region = A7800Session::compatibility_region(settings.config.standard)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let bios = resolve_bios(
+            region,
+            explicit_bios(firmware_slot(region)).as_deref(),
+            firmware,
+        )?;
+        let eeprom_path = saves
+            .filter(|_| matches!(settings.config.controllers[1], A26::SaveKey | A26::AtariVox))
+            .map(|folder| {
+                folder.join(eeprom_filename(match region {
+                    Region::Ntsc => A7800TimingProfile::Ntsc,
+                    Region::Pal => A7800TimingProfile::Pal,
+                }))
+            });
+        Ok(Self {
+            image,
+            board: BoardChoice::Auto,
+            bios,
+            save_path: None,
+            settings: Settings::default(),
+            eeprom_path,
+            hsc: HscChoice::Off,
+            hsc_rom: None,
+            hsc_path: None,
+            compat_cart: Some((settings, catalogued)),
         })
     }
 
@@ -764,24 +809,37 @@ fn boot(
     scores: Option<&[u8]>,
     eeprom: Option<&[u8]>,
 ) -> Result<A7800Session, PreflightError> {
-    let resolved =
-        resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
-            .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
-    let mut session = A7800Session::boot_with_saves(
-        &resolved,
-        prepared.settings.power,
-        Some(&prepared.bios),
-        battery,
-        SaveMedia {
-            hsc: HscMedia {
-                rom: prepared.hsc_rom.as_deref(),
-                sram: scores,
-            },
+    let mut session = if let Some((settings, catalogued)) = prepared.compat_cart {
+        A7800Session::boot_2600_cart(
+            settings,
+            &prepared.image,
+            &prepared.bios,
             eeprom,
-        },
-        top_cheats::Patches::new(),
-        std::num::NonZeroU64::MIN,
-    )
+            catalogued,
+            std::num::NonZeroU64::MIN,
+        )
+    } else {
+        let resolved =
+            resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
+                .map_err(|error| {
+                    PreflightError::Content(format!("Atari 7800 content: {error:?}"))
+                })?;
+        A7800Session::boot_with_saves(
+            &resolved,
+            prepared.settings.power,
+            Some(&prepared.bios),
+            battery,
+            SaveMedia {
+                hsc: HscMedia {
+                    rom: prepared.hsc_rom.as_deref(),
+                    sram: scores,
+                },
+                eeprom,
+            },
+            top_cheats::Patches::new(),
+            std::num::NonZeroU64::MIN,
+        )
+    }
     .map_err(PreflightError::Launch)?;
     session.set_presentation(prepared.settings.presentation.clone());
     session.set_run_ahead(prepared.settings.run_ahead);

@@ -654,6 +654,7 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    hardware_family: top_content::Family,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
@@ -752,7 +753,7 @@ impl Running {
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
-            controls::input_layout_or_default(Some(self.family))
+            controls::input_layout_or_default(Some(self.hardware_family))
         }
     }
 

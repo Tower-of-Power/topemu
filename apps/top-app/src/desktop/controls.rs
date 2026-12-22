@@ -344,7 +344,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
-            if game.family == top_content::Family::Atari7800 {
+            if game.hardware_family == top_content::Family::Atari7800 {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()
                     .flatten()
@@ -1355,7 +1355,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.game
             .as_ref()
             .filter(|running| game.is_none_or(|key| key == running.key))
-            .filter(|running| running.family == top_content::Family::Atari7800)
+            .filter(|running| running.hardware_family == top_content::Family::Atari7800)
             .and_then(|running| {
                 let status = running.core.runtime.status();
                 [status.port_one_device, status.port_two_device][port]

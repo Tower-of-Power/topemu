@@ -20,6 +20,11 @@ fn fixture(change: impl FnOnce(&mut Config)) -> A7800Session {
 }
 
 fn run(session: &mut A7800Session) -> FrameDigests {
+    step(session);
+    session.digests().unwrap()
+}
+
+fn step(session: &mut A7800Session) {
     let outcome = session.run_frame(
         RunControl {
             video: true,
@@ -34,7 +39,69 @@ fn run(session: &mut A7800Session) -> FrameDigests {
         },
     );
     assert_eq!(outcome, RunOutcome::FrameDone);
-    session.digests().unwrap()
+}
+
+#[test]
+fn compatibility_movie_replays_through_handoff_and_detected_tia_fields() {
+    use top_core::{a7800::FrameEnd, av::SourceId};
+
+    let launch = || {
+        let board = System::a7800_compatibility_fixture(NonZeroU64::MIN).unwrap();
+        A7800Session::from_system(board, [0; 32])
+    };
+    let mut recorded = launch();
+    recorded.begin_movie().unwrap();
+    step(&mut recorded);
+    let handoff = recorded.system.a7800_boundary().unwrap();
+    assert_eq!(handoff.reason, FrameEnd::Atari2600HandOff);
+    assert!(!handoff.aligned);
+    assert!(recorded.tia_regime());
+    assert_eq!(recorded.av_info().width, 160);
+    assert!(recorded.digests().is_none());
+
+    recorded
+        .push_event(HostEvent {
+            at: Some(recorded.cut()),
+            kind: HostEventKind::AtariPause { pressed: true },
+        })
+        .unwrap();
+    let first = run(&mut recorded);
+    assert_eq!(recorded.native_field().unwrap().source, SourceId::Tia);
+    let second = run(&mut recorded);
+    assert!(recorded.last_field.unwrap().aligned);
+    assert_eq!(
+        recorded
+            .system
+            .a7800_peek(top_core::a7800::BusMaster::Sally, 0x8f)
+            & 8,
+        0
+    );
+
+    let movie = A7800Movie::decode(&recorded.finish_movie().unwrap().encode().unwrap()).unwrap();
+    assert!(movie.restore_start(&mut fixture(|_| {})).is_err());
+    let mut replay = launch();
+    movie.restore_start(&mut replay).unwrap();
+    step(&mut replay);
+    assert_eq!(replay.system.a7800_boundary(), Some(handoff));
+    let mut cursor = 0;
+    movie.replay_due(&mut replay, &mut cursor).unwrap();
+    assert_eq!(cursor, 1);
+    assert_eq!(run(&mut replay), first);
+    assert_eq!(run(&mut replay), second);
+    assert_eq!(recorded.state_hash(), replay.state_hash());
+
+    let mut claim = launch();
+    claim.qualification.catalogued = true;
+    assert!(
+        claim
+            .enter_integrity_claim(IntegrityClaim::Hardcore, None)
+            .is_err()
+    );
+    claim
+        .enter_integrity_claim(IntegrityClaim::Ranked, Some(claim.claim_identity()))
+        .unwrap();
+    step(&mut claim);
+    assert!(claim.tia_regime());
 }
 
 #[test]

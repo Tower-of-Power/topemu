@@ -432,6 +432,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            hardware_family: staged.hardware_family(),
             a5200: staged
                 .a5200_jacks()
                 .map(|(profiles, _)| super::a5200::A5200Running {
@@ -560,7 +561,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx
         } else {
-            super::controls::input_layout_or_default(Some(staged.family))
+            super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);

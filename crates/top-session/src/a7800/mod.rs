@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 7800 mode host session (ADR-0038). Board receipts govern publication
+//! Atari 7800 host session (ADR-0038). Board receipts govern publication
 //! and only confirmed retained fields can advance the durable writer.
 
 use alloc::{boxed::Box, vec, vec::Vec};
@@ -11,7 +11,7 @@ use top_core::{
         A7800, A7800TimingProfile, Config, DebugRun, HscMedia, RunError, Stop,
         cartridge_battery_key,
     },
-    cartridge::a7800::{Conflicts, Resolution},
+    cartridge::a7800::{BoardConfig, Conflicts, Controller, Region, Resolution},
 };
 use top_host_api::{
     AddressSpace, AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
@@ -44,6 +44,8 @@ pub use presentation::{Crop, Presentation};
 pub use state::A7800Checkpoint;
 
 pub const FRAME_CUT: u8 = 3;
+/// Cold launch choice for games in the Atari 2600 library.
+pub const HARDWARE_KEY: &str = "a2600_hardware";
 const _: () = assert!(FRAME_CUT as u16 == top_core::a7800::FRAME_CUT_REVISION);
 
 const CAPABILITIES: SessionCaps = SessionCaps {
@@ -74,6 +76,7 @@ impl Default for PowerOn {
 pub enum LaunchError {
     Board(top_core::a7800::PowerOnError),
     Patches(top_cheats::DecodeError),
+    Compatibility(&'static str),
 }
 
 impl core::fmt::Display for LaunchError {
@@ -81,6 +84,7 @@ impl core::fmt::Display for LaunchError {
         match self {
             Self::Board(error) => error.fmt(f),
             Self::Patches(error) => error.fmt(f),
+            Self::Compatibility(reason) => f.write_str(reason),
         }
     }
 }
@@ -98,6 +102,7 @@ pub struct ConsoleState {
 
 struct Cold {
     config: Config,
+    scheme_2600: Option<top_core::a2600::Scheme>,
     payload: Box<[u8]>,
     bios: Box<[u8]>,
     hsc_rom: Option<Box<[u8]>>,
@@ -238,6 +243,7 @@ impl A7800Session {
         }
         let cold = Cold {
             config,
+            scheme_2600: None,
             payload,
             bios: Box::from(bios.unwrap_or_default()),
             hsc_rom: media.hsc.rom.map(Box::from),
@@ -257,6 +263,91 @@ impl A7800Session {
             .map(|(key, bytes)| Battery::new(key, bytes));
         session.hsc = session.system.a7800_hsc_sram().map(durable::HscStore::new);
         Ok(session)
+    }
+
+    /// Play a resolved Atari 2600 cartridge using the Atari 7800's stock BIOS.
+    ///
+    /// # Errors
+    /// Refuses a TV standard, controller or cartridge scheme unavailable on
+    /// the compatibility board, and invalid firmware, cartridge or EEPROM media.
+    pub fn boot_2600_cart(
+        settings: crate::A2600Settings,
+        payload: &[u8],
+        bios: &[u8],
+        eeprom: Option<&[u8]>,
+        catalogued: bool,
+        instance: NonZeroU64,
+    ) -> Result<Self, LaunchError> {
+        let config = Self::compatibility_config(settings)?;
+        let scheme = settings.config.scheme;
+        let system =
+            System::a7800_power_on_2600_cart(config, scheme, payload, &[bios], instance, eeprom)
+                .map_err(LaunchError::Board)?;
+        let mut session = Self::from_system(system, Sha256::digest(payload).into());
+        session.cold = Some(Cold {
+            config,
+            scheme_2600: Some(scheme),
+            payload: payload.into(),
+            bios: bios.into(),
+            hsc_rom: None,
+            instance,
+        });
+        session.qualification = claims::Qualification {
+            catalogued: catalogued && !settings.patched_rom,
+            forced_standard: settings.forced_standard,
+            stock_seed: claims::Qualification::stock_seed(settings.config.seed),
+        };
+        Ok(session)
+    }
+
+    /// The stock 7800 console region for a 2600 cartridge's television standard.
+    ///
+    /// # Errors
+    /// The available BIOS profiles cover NTSC and PAL.
+    pub fn compatibility_region(
+        standard: top_core::av::VideoStandard,
+    ) -> Result<Region, LaunchError> {
+        match standard {
+            top_core::av::VideoStandard::Ntsc => Ok(Region::Ntsc),
+            top_core::av::VideoStandard::Pal => Ok(Region::Pal),
+            top_core::av::VideoStandard::Secam => Err(LaunchError::Compatibility(
+                "Hardware 7800 needs an NTSC or PAL console profile.",
+            )),
+        }
+    }
+
+    fn compatibility_config(settings: crate::A2600Settings) -> Result<Config, LaunchError> {
+        use top_core::a2600::Controller as A26;
+        let mut controllers = [Controller::None; 2];
+        for (port, device) in controllers.iter_mut().zip(settings.config.controllers) {
+            *port = match device {
+                A26::Disconnected => Controller::None,
+                A26::Joystick => Controller::Joystick,
+                A26::Paddles => Controller::Paddles,
+                A26::Driving => Controller::Driving,
+                A26::Keypad => Controller::Keypad,
+                A26::Trackball => Controller::Trackball,
+                A26::AtariMouse => Controller::StMouse,
+                A26::AmigaMouse => Controller::AmigaMouse,
+                A26::SaveKey | A26::AtariVox => Controller::AtariVox,
+                _ => {
+                    return Err(LaunchError::Compatibility(
+                        "The selected Atari 2600 controller is unavailable on Hardware 7800.",
+                    ));
+                }
+            };
+        }
+        let config = settings.config;
+        Ok(Config {
+            cartridge: BoardConfig {
+                region: Self::compatibility_region(config.standard)?,
+                controllers,
+                ..BoardConfig::default()
+            },
+            seed: config.seed,
+            left_difficulty_a: config.left_difficulty_a,
+            right_difficulty_a: config.right_difficulty_a,
+        })
     }
 
     fn from_system(system: System<A7800>, content_identity: [u8; 32]) -> Self {
@@ -331,6 +422,21 @@ impl A7800Session {
         self.system.a7800_timebase().ticks_per_second()
     }
 
+    /// Whether publication follows the compatibility-mode TIA raster.
+    #[must_use]
+    pub const fn tia_regime(&self) -> bool {
+        self.system.a7800_inptctrl() & 3 == 1
+    }
+
+    #[must_use]
+    pub fn presentation_window(&self) -> (usize, usize, usize, usize) {
+        if self.tia_regime() {
+            presentation::tia_window(self.region())
+        } else {
+            self.presentation.window(self.region())
+        }
+    }
+
     #[must_use]
     pub const fn nominal_maria_field_ticks(&self) -> u64 {
         self.system.a7800_timebase().maria_field()
@@ -391,20 +497,31 @@ impl A7800Session {
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
         let instance = cold.instance.checked_add(1).ok_or(EventError::Refused)?;
-        let system = System::a7800_power_on_with_saves(
-            cold.config,
-            &cold.payload,
-            &[&cold.bios],
-            instance,
-            self.system.a7800_cartridge_battery(),
-            top_core::a7800::SaveMedia {
-                hsc: HscMedia {
-                    rom: cold.hsc_rom.as_deref(),
-                    sram: self.system.a7800_hsc_sram(),
+        let system = if let Some(scheme) = cold.scheme_2600 {
+            System::a7800_power_on_2600_cart(
+                cold.config,
+                scheme,
+                &cold.payload,
+                &[&cold.bios],
+                instance,
+                self.system.a7800_eeprom(),
+            )
+        } else {
+            System::a7800_power_on_with_saves(
+                cold.config,
+                &cold.payload,
+                &[&cold.bios],
+                instance,
+                self.system.a7800_cartridge_battery(),
+                top_core::a7800::SaveMedia {
+                    hsc: HscMedia {
+                        rom: cold.hsc_rom.as_deref(),
+                        sram: self.system.a7800_hsc_sram(),
+                    },
+                    eeprom: self.system.a7800_eeprom(),
                 },
-                eeprom: self.system.a7800_eeprom(),
-            },
-        )
+            )
+        }
         .map_err(|_| EventError::Refused)?;
         cold.instance = instance;
         self.system = system;
@@ -431,7 +548,11 @@ impl A7800Session {
             self.confirm_battery();
             self.confirm_hsc();
             // A compatibility handoff can end a partial field.
-            if info.aligned {
+            if self
+                .system
+                .a7800_boundary()
+                .is_some_and(|b| b.reason != top_core::a7800::FrameEnd::Atari2600HandOff)
+            {
                 self.confirm_eeprom();
             }
         }
@@ -478,16 +599,10 @@ impl A7800Session {
             return RunOutcome::Stopped(crate::system::stopped(cut, cut));
         }
         let Some(target) = self.system.a7800_next_frame_cut() else {
-            let reason = if self
-                .system
-                .a7800_boundary()
-                .is_some_and(|b| b.reason == top_core::a7800::FrameEnd::Atari2600HandOff)
-            {
-                Stop::Atari2600Mode
-            } else {
-                Stop::TimeExhausted
+            let error = RunError::Stopped {
+                cut,
+                reason: Stop::TimeExhausted,
             };
-            let error = RunError::Stopped { cut, reason };
             self.last_stop = Some(error);
             return RunOutcome::Stopped(debug::board_stop(error, cut, cut, false));
         };
@@ -497,28 +612,13 @@ impl A7800Session {
                 debugger.clear_field(cut);
             }
         }
-        if self.capture.prefix.is_none() && !self.capture.incomplete {
+        if !self.capture.started() && !self.capture.incomplete {
             Self::apply_ram(&mut self.system, &self.patches);
             if ctl.phase == ExecutionPhase::Retained {
                 self.apply_debug_freezes();
             }
         }
-        // Capture MARIA independently of delivery. A headless caller can run
-        // through a TIA selection with PCM only.
-        let mut run = self.advance_interval(target, true, debug);
-        if !ctl.video
-            && run.hits.is_empty()
-            && matches!(
-                run.board,
-                Err(RunError::Stopped {
-                    reason: Stop::TiaVideo,
-                    ..
-                })
-            )
-        {
-            self.capture.incomplete = true;
-            run = self.advance_interval(target, false, debug);
-        }
+        let run = self.advance_interval(target, true, debug);
         let region = self.region();
         let boundary = self
             .system
@@ -529,15 +629,19 @@ impl A7800Session {
                 self.apply_debug_freezes();
             }
             let mut info = field_info(boundary, region);
-            if let Some((codes, digests)) = self.capture.finish(boundary, region) {
-                self.picture.codes = codes;
-                self.picture.render(&self.presentation, region);
-                self.digests = Some(digests);
-            } else {
-                info.complete = false;
-                if self.picture.frame(&self.presentation, region).is_none() {
+            if let Some(finished) = self.capture.finish(boundary, region) {
+                if let Some((codes, source)) = finished.picture {
+                    self.picture.codes = codes;
+                    self.picture.tia = source == top_core::av::SourceId::Tia;
                     self.picture.render(&self.presentation, region);
                 }
+                self.digests = Some(finished.digests);
+            } else {
+                info.complete = false;
+            }
+            if self.picture.frame(&self.presentation, region).is_none() {
+                self.picture.tia = self.tia_regime();
+                self.picture.render(&self.presentation, region);
             }
             self.last_field = Some(info);
             self.publish(ctl, out, info);
@@ -589,8 +693,7 @@ impl CoreSession for A7800Session {
     }
     fn av_info(&self) -> AvInfo {
         let timebase = self.system.a7800_timebase();
-        let tia = self.system.a7800_inptctrl() & 3 == 1;
-        let (width, height, hz, ticks) = if tia {
+        let (width, height, hz, ticks) = if self.tia_regime() {
             let layout = match self.region() {
                 A7800TimingProfile::Ntsc => crate::Layout::Hz60,
                 A7800TimingProfile::Pal => crate::Layout::Hz50,
