@@ -19,6 +19,7 @@ use super::{
     firmware::{Firmware, Image},
     gpu, jerry,
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
+    op,
     ports::Ports,
     tom::Tom,
 };
@@ -160,6 +161,8 @@ pub struct JagScalars {
     audio: top_audio::StereoBox,
     #[id(10)]
     blitter: blitter::State,
+    #[id(11)]
+    op: op::ObjectProcessor,
 }
 
 impl JagMachine {
@@ -177,6 +180,7 @@ impl JagMachine {
             dsp: self.board.jerry.dsp.state().continuation(),
             audio: self.board.jerry.audio,
             blitter: self.board.blitter.state(),
+            op: self.board.op,
         }
     }
 }
@@ -208,6 +212,7 @@ impl Stateful for JagMachine {
         self.cpu.load_scalars(&s.cpu);
         self.board.tom = s.tom;
         self.board.ports = s.ports;
+        self.board.op = s.op;
         self.board.blitter =
             blitter::Blitter::from_state(&s.blitter).expect("validated blitter continuation");
         self.board.gpu_host_busy = false;
@@ -226,7 +231,8 @@ impl Stateful for JagMachine {
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
-        describe::<blitter::State>(w, blitter::CHUNK, 1);
+        describe::<op::ObjectProcessor>(w, op::CHUNK, op::VERSION);
+        describe::<blitter::State>(w, blitter::CHUNK, blitter::VERSION);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
         describe::<Ports>(w, super::ports::CHUNK, 1);
@@ -245,6 +251,7 @@ impl Stateful for JagMachine {
         hash!(CPU, s.cpu);
         hash!(super::tom::CHUNK, s.tom);
         hash!(gpu::CHUNK, s.gpu);
+        hash!(op::CHUNK, s.op);
         hash!(blitter::CHUNK, s.blitter);
         hash!(jerry::CHUNK, s.jerry);
         hash!(jerry::DSP_CHUNK, s.dsp);
@@ -259,6 +266,7 @@ impl Stateful for JagMachine {
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || s.dsp.variant() != top_jrisc::Variant::Dsp
             || !s.tom.valid(config.profile.region, config.grid)
+            || !s.op.engine.valid()
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
             || s.board.dint != s.jerry.dint()
@@ -285,6 +293,9 @@ impl Stateful for JagMachine {
             || !s.bus.matches_risc(DSP, s.dsp.pending())
             || !s.jerry.valid_at(cut.edge, period)
             || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
+            || !s
+                .op
+                .valid_at(&s.bus, &s.tom.raster, cut.edge, period, s.board.unlocked)
             || !blitter::Blitter::from_state(&s.blitter)
                 .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, s.board.unlocked))
         {
@@ -333,6 +344,7 @@ impl FileMachine for JagMachine {
         )?;
         visit(v, super::tom::CHUNK, super::tom::VERSION, &mut s.tom)?;
         visit(v, gpu::CHUNK, 1, &mut s.gpu)?;
+        visit(v, op::CHUNK, op::VERSION, &mut s.op)?;
         visit(v, blitter::CHUNK, blitter::VERSION, &mut s.blitter)?;
         visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
@@ -467,6 +479,7 @@ fn registered_file_layouts_match_descriptors() {
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
     assert_locked_layout(
         blitter::CHUNK.0,
