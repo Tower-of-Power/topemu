@@ -589,3 +589,9 @@ option-nes-port2-family-trainer-b = ファミリートレーナー（B 面）
 option-nes-port2-family-trainer-a = ファミリートレーナー（A 面）
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES マウス
+
+option-a5200-bios = 起動 BIOS
+    .help = 自動では、純正 BIOS が利用できる場合にそれを使用します。オープン BIOS は通常プレイ用です。
+option-a5200-bios-auto = 自動
+option-a5200-bios-stock = 純正 BIOS
+option-a5200-bios-open = オープン BIOS

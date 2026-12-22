@@ -695,6 +695,11 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Needed to run Japanese Mega CD games.",
         ),
         Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+        Slot::A5200Stock => (
+            "Atari 5200 stock BIOS",
+            "Optional Atari 5200 stock monitor.",
+        ),
+        Slot::A5200Open => ("Atari 5200 open BIOS", "Built-in Atari 5200 monitor."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",

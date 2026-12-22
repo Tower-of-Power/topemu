@@ -891,3 +891,5 @@ tdo-nvram-export-profile = Choose a different destination for the working copy. 
 tdo-control-fire = Fire
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Coin
+
+settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS

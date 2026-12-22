@@ -984,3 +984,5 @@ shell-chip-hosted-core-description = Running via hosted libretro core { $name }.
 shell-chip-hosted-core-version-description = Running via hosted libretro core { $name } { $version }.
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+shell-notice-a5200-open-bios = Stock BIOS unavailable. Using the built-in Atari 5200 open BIOS.

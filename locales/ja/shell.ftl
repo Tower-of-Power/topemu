@@ -982,3 +982,5 @@ shell-chip-hosted-core-description = ホストされた libretro コア { $name 
 shell-chip-hosted-core-version-description = ホストされた libretro コア { $name } { $version } で実行中。
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
+
+shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
