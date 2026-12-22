@@ -57,6 +57,14 @@ struct Raster {
 }
 
 impl Raster {
+    fn clear(&mut self) {
+        self.lines.clear();
+        self.spans.clear();
+        self.codes.clear();
+        self.ticks = 0;
+        self.incomplete = false;
+    }
+
     fn push(&mut self, span: av::Span, codes: &[av::PixelCode], clock: u64) -> Option<()> {
         if span.raster >= u16::try_from(MAX).ok()? || codes.is_empty() || clock == 0 {
             return None;
@@ -108,6 +116,7 @@ pub(super) struct Video {
     enabled: bool,
     clock: u64,
     open: Raster,
+    spare: Raster,
     completed: Option<(Raster, u64)>,
     surface: Option<(NonZeroU16, NonZeroU16, Surface)>,
     info: Option<FieldInfo>,
@@ -128,10 +137,23 @@ impl Video {
     }
 
     pub fn finish(&mut self, field: FieldRun, cut: Time, complete: bool, region: JagStandard) {
-        let (raster, end) = self
-            .completed
-            .take()
-            .unwrap_or_else(|| (core::mem::take(&mut self.open), cut.edge));
+        let (mut raster, end) = self.completed.take().unwrap_or_else(|| {
+            let open = core::mem::replace(&mut self.open, core::mem::take(&mut self.spare));
+            (open, cut.edge)
+        });
+        self.render(&raster, field, end, complete, region);
+        raster.clear();
+        self.spare = raster;
+    }
+
+    fn render(
+        &mut self,
+        raster: &Raster,
+        field: FieldRun,
+        end: u64,
+        complete: bool,
+        region: JagStandard,
+    ) {
         self.info = None;
         let Some(height) = raster
             .lines
@@ -214,7 +236,7 @@ impl av::FrameSink for Video {
             .last()
             .is_some_and(|line| span.raster < line.raster)
         {
-            let finished = core::mem::take(&mut self.open);
+            let finished = core::mem::replace(&mut self.open, core::mem::take(&mut self.spare));
             if self.completed.is_none() {
                 self.completed = Some((finished, span.start));
             } else {

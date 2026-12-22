@@ -249,7 +249,9 @@ impl JagSession {
                 self.video
                     .finish(field, end, complete, self.system.jag_profile().region);
                 let _ = self.pause.take_field_pause();
-                self.finish_saves(ctl.phase);
+                if complete {
+                    self.finish_saves(ctl.phase);
+                }
                 self.field = None;
                 return RunOutcome::FrameDone;
             }
