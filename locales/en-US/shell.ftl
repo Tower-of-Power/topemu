@@ -1784,6 +1784,83 @@ shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
 
+# Game Boy Advance debugger panels
+debug-gba-active = Active
+debug-gba-apply = Apply
+debug-gba-audio = GBA audio
+debug-gba-bitmap = Bitmap pages
+debug-gba-charblock = Character block
+debug-gba-clear = Clear history
+debug-gba-dma = DMA
+debug-gba-dropped = Events dropped
+debug-gba-envelope = Envelope
+debug-gba-events = GBA events
+debug-gba-field = Field
+debug-gba-fifo-request = FIFO refill request
+debug-gba-hblank = HBlank
+debug-gba-io = GBA I/O
+debug-gba-io-write = I/O write
+debug-gba-irq = IRQ request
+debug-gba-latest = Latest field
+debug-gba-layers = Layers
+debug-gba-line = Line
+debug-gba-line-preview = Recompose the current visible line
+debug-gba-map = Tile map
+debug-gba-mute = Mute in host playback
+debug-gba-no-events = Run or step to collect events.
+debug-gba-no-image = This image is unavailable in the current mode.
+debug-gba-oam = Objects
+debug-gba-obj-cost = OAM line demand / budget (cycles)
+debug-gba-open-engine = Open engine
+debug-gba-open-instruction = Open instruction
+debug-gba-palette = Palette
+debug-gba-palette-banks = BG above, OBJ below
+debug-gba-period = Period
+debug-gba-pipe-bytes = bytes in playback pipe
+debug-gba-ppu = GBA PPU
+debug-gba-prefetch = Game Pak prefetch
+debug-gba-raster-axis = Line ↓ · Dot → · D+cycle in details
+debug-gba-ready = Ready at oscillator cycle
+debug-gba-reload = Reload
+debug-gba-remaining = Remaining
+debug-gba-runnable = Runnable
+debug-gba-save = Save PNG…
+debug-gba-sequencer = Sequencer step
+debug-gba-solo = Solo in host playback
+debug-gba-start = Start capture
+debug-gba-stop = Stop capture
+debug-gba-tiles = Tiles
+debug-gba-timer = Timer overflow
+debug-gba-wave = Wave RAM
+debug-gba-window-preview = Window rectangles and sampled OBJ window on the current line
+debug-gba-windows = Windows and blending
+debug-gba-mode = Mode
+debug-gba-page = Page
+debug-gba-hblank-obj = HBlank OBJ access
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Forced blank
+debug-gba-vcount-match = VCOUNT match
+debug-gba-priority = Priority
+debug-gba-mosaic = Mosaic
+debug-gba-screenblock = Screen block
+debug-gba-wrap = Wrap
+debug-gba-size = Size
+debug-gba-dst-mode = Destination mode
+debug-gba-src-mode = Source mode
+debug-gba-repeat = Repeat
+debug-gba-start-timing = Start timing
+debug-gba-enable = Enable
+debug-gba-prescaler = Prescaler
+debug-gba-cascade = Cascade
+debug-gba-pak-type = Game Pak type
+debug-gba-fifo-refill = FIFO DMA refill
+debug-gba-blend-none = No color effect
+debug-gba-blend-alpha = Alpha blend
+debug-gba-blend-light = Brighten
+debug-gba-blend-dark = Darken
+debug-gba-edit = Edit
+debug-gba-offset = Byte offset (hex)
+debug-gba-word = Halfword (hex)
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU and bus
@@ -1815,3 +1892,127 @@ debug-a7800-write-bytes = Write bytes
 debug-a7800-freeze-length = Bytes to freeze
 debug-a7800-freeze-bytes = Freeze current bytes
 debug-a7800-unfreeze = Remove freeze
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objects
+debug-jag-video-line-buffers = Line buffers
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Video timing
+debug-jag-video-unavailable = The video viewers are unavailable at this cut.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } lines recorded
+debug-jag-video-no-pass = No object pass yet. Run or step the game.
+debug-jag-video-start-frame = Start capture, then run a frame.
+debug-jag-video-click-pixel = Click a pixel to find the object that drew it. One row per recorded line.
+debug-jag-video-save-png = Save PNG…
+debug-jag-video-line-cost = Cost per line (system ticks)
+debug-jag-video-line-row = VC { $vc } · { $objects } objects · { $phrases } phrases · { $ticks } ticks
+debug-jag-video-line-running = running
+debug-jag-video-line-cut-off = cut off
+debug-jag-video-list-at = Object list at VC { $vc }
+debug-jag-video-omitted = { $count } more objects not listed.
+debug-jag-video-col-address = Address
+debug-jag-video-col-type = Type
+debug-jag-video-col-height = Height
+debug-jag-video-col-depth = Depth
+debug-jag-video-col-scale = Scale
+debug-jag-video-col-flags = Flags
+debug-jag-video-col-words = Words
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Branch
+debug-jag-video-second-half = 2nd half
+debug-jag-video-never = never
+debug-jag-video-taken = { $condition } → ${ $target } taken
+debug-jag-video-not-taken = { $condition } → ${ $target } not taken
+debug-jag-video-object-head = { $kind } at ${ $address } · header ${ $header } · link ${ $link }
+debug-jag-video-object-data = Data ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = The OP did not reach this object's rows.
+debug-jag-video-no-bitmap = No bitmap preview.
+debug-jag-video-bitmap = Bitmap { $width }×{ $height } from memory now
+debug-jag-video-pick-object = VC { $vc } word { $word }: object { $index }, { $kind } at ${ $address }
+debug-jag-video-pick-past = VC { $vc } word { $word }: drawn by an object past the list bound
+debug-jag-video-pick-none = VC { $vc } word { $word }: no object stored it
+debug-jag-video-lines-help = 720 words each, decoded under the current VMODE. Click a word.
+debug-jag-video-buffer-scan = Buffer { $name } · scanning out
+debug-jag-video-buffer-write = Buffer { $name } · OP write buffer
+debug-jag-video-word = Word { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entry { $index } · ${ $value }
+debug-jag-video-beam = Beam: HC { $hc } (half { $half }) · VC { $vc } (field { $field })
+debug-jag-video-irq-at = at: HC { $hc } (half { $half }) · VC { $vc } (field { $field })
+debug-jag-video-int-enabled = INT1 enabled: { $sources }
+debug-jag-video-int-pending = INT1 pending: { $sources }
+debug-jag-video-source-video = Video
+debug-jag-video-source-op-stop = OP stop
+debug-jag-video-none = none
+debug-jag-video-irqs = Interrupts raised, newest first
+debug-jag-video-irqs-empty = None recorded.
+debug-jag-video-irqs-start = Start capture to record them.
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = PCE events
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Start capture
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Stop capture
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Clear history
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Start the capture, then run or step the game to collect events.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Reading session…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = No events yet. Run or step the game.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Latest complete field
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Field
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Field { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Partial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } events exceeded the field limit
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } events shown
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = PC Engine field event grid
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Line ↓ · Master clock →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = During the instruction at { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Show in listing
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = VDC writes
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = VCE writes
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = PSG writes
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupts
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = CD sectors
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = ADPCM nibbles
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = { $chip } status { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } asserted
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } released
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Timer request set
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Timer request cleared
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Interrupt vector { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Data sector { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = CD-DA sector { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = ADPCM nibble { $value } from { $address }

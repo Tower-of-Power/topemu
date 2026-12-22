@@ -120,13 +120,13 @@ use super::{board::merge_bytes, ports::TimerId};
 const DIVIDER: [u64; 4] = [1, 64, 256, 1024];
 
 #[derive(Clone, Copy, Default, Pod)]
-struct Timer {
+pub(super) struct Timer {
     #[id(1)]
     count: u16,
     #[id(2)]
-    reload: u16,
+    pub(super) reload: u16,
     #[id(3)]
-    control: u8,
+    pub(super) control: u8,
     #[id(4)]
     increment: Option<u64>,
     #[id(5)]
@@ -153,7 +153,7 @@ impl Timer {
             .map(|first| first + u64::from(u16::MAX - self.count) * self.period())
     }
 
-    fn sample(self, at: u64) -> u16 {
+    pub(super) fn sample(self, at: u64) -> u16 {
         let ticks = self
             .increment
             .filter(|&first| first <= at)
@@ -195,7 +195,7 @@ impl Timer {
 #[derive(Clone, Copy, Default, Pod)]
 pub(super) struct Timers {
     #[id(1)]
-    channels: [Timer; 4],
+    pub(super) channels: [Timer; 4],
 }
 
 impl Timers {

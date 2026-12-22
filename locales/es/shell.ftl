@@ -1732,6 +1732,83 @@ shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
 
+# Game Boy Advance debugger panels
+debug-gba-active = Activo
+debug-gba-apply = Aplicar
+debug-gba-audio = Audio de GBA
+debug-gba-bitmap = Páginas de mapa de bits
+debug-gba-charblock = Bloque de caracteres
+debug-gba-clear = Borrar historial
+debug-gba-dma = DMA
+debug-gba-dropped = Eventos descartados
+debug-gba-envelope = Envolvente
+debug-gba-events = Eventos de GBA
+debug-gba-field = Campo
+debug-gba-fifo-request = Solicitud de recarga FIFO
+debug-gba-hblank = HBlank
+debug-gba-io = E/S de GBA
+debug-gba-io-write = Escritura de E/S
+debug-gba-irq = Solicitud IRQ
+debug-gba-latest = Último campo
+debug-gba-layers = Capas
+debug-gba-line = Línea
+debug-gba-line-preview = Recomponer la línea visible actual
+debug-gba-map = Mapa de mosaicos
+debug-gba-mute = Silenciar en la reproducción
+debug-gba-no-events = Ejecuta o avanza un paso para capturar eventos.
+debug-gba-no-image = Esta imagen no está disponible en el modo actual.
+debug-gba-oam = Objetos
+debug-gba-obj-cost = Demanda / presupuesto de OAM por línea (ciclos)
+debug-gba-open-engine = Abrir unidad
+debug-gba-open-instruction = Abrir instrucción
+debug-gba-palette = Paleta
+debug-gba-palette-banks = BG arriba, OBJ abajo
+debug-gba-period = Período
+debug-gba-pipe-bytes = bytes en el búfer de reproducción
+debug-gba-ppu = PPU de GBA
+debug-gba-prefetch = Precarga de Game Pak
+debug-gba-raster-axis = Línea ↓ · Punto → · D+ciclo en los detalles
+debug-gba-ready = Disponible en el ciclo del oscilador
+debug-gba-reload = Recarga
+debug-gba-remaining = Restante
+debug-gba-runnable = Listo para ejecutar
+debug-gba-save = Guardar PNG…
+debug-gba-sequencer = Paso del secuenciador
+debug-gba-solo = Solo en la reproducción
+debug-gba-start = Iniciar captura
+debug-gba-stop = Detener captura
+debug-gba-tiles = Mosaicos
+debug-gba-timer = Desbordamiento del temporizador
+debug-gba-wave = RAM de onda
+debug-gba-window-preview = Rectángulos de ventana y ventana OBJ muestreada en la línea actual
+debug-gba-windows = Ventanas y mezcla de color
+debug-gba-mode = Modo
+debug-gba-page = Página
+debug-gba-hblank-obj = Acceso OBJ durante HBlank
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Pantalla en blanco forzada
+debug-gba-vcount-match = Coincidencia VCOUNT
+debug-gba-priority = Prioridad
+debug-gba-mosaic = Mosaico
+debug-gba-screenblock = Bloque de pantalla
+debug-gba-wrap = Repetición
+debug-gba-size = Tamaño
+debug-gba-dst-mode = Modo de destino
+debug-gba-src-mode = Modo de origen
+debug-gba-repeat = Repetición
+debug-gba-start-timing = Disparo
+debug-gba-enable = Habilitación
+debug-gba-prescaler = Preescalador
+debug-gba-cascade = Cascada
+debug-gba-pak-type = Tipo de Game Pak
+debug-gba-fifo-refill = Recarga FIFO por DMA
+debug-gba-blend-none = Sin efecto de color
+debug-gba-blend-alpha = Mezcla alfa
+debug-gba-blend-light = Aclarar
+debug-gba-blend-dark = Oscurecer
+debug-gba-edit = Editar
+debug-gba-offset = Desplazamiento en bytes (hex)
+debug-gba-word = Media palabra (hex)
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU y bus
@@ -1763,3 +1840,127 @@ debug-a7800-write-bytes = Escribir bytes
 debug-a7800-freeze-length = Bytes para congelar
 debug-a7800-freeze-bytes = Congelar bytes actuales
 debug-a7800-unfreeze = Descongelar
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objetos
+debug-jag-video-line-buffers = Búferes de línea
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Temporización de vídeo
+debug-jag-video-unavailable = Los visores de vídeo no están disponibles en este punto.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } líneas grabadas
+debug-jag-video-no-pass = Aún no hay ninguna pasada de objetos. Ejecuta el juego o avanza paso a paso.
+debug-jag-video-start-frame = Inicia la captura y ejecuta un fotograma.
+debug-jag-video-click-pixel = Haz clic en un píxel para encontrar el objeto que lo dibujó. Una fila por línea grabada.
+debug-jag-video-save-png = Guardar PNG…
+debug-jag-video-line-cost = Coste por línea (ticks del sistema)
+debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+debug-jag-video-line-running = en curso
+debug-jag-video-line-cut-off = interrumpida
+debug-jag-video-list-at = Lista de objetos en VC { $vc }
+debug-jag-video-omitted = { $count } objetos más sin mostrar.
+debug-jag-video-col-address = Dirección
+debug-jag-video-col-type = Tipo
+debug-jag-video-col-height = Altura
+debug-jag-video-col-depth = Profundidad
+debug-jag-video-col-scale = Escala
+debug-jag-video-col-flags = Indicadores
+debug-jag-video-col-words = Palabras
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Salto
+debug-jag-video-second-half = 2.ª mitad
+debug-jag-video-never = nunca
+debug-jag-video-taken = { $condition } → ${ $target } tomado
+debug-jag-video-not-taken = { $condition } → ${ $target } no tomado
+debug-jag-video-object-head = { $kind } en ${ $address } · cabecera ${ $header } · enlace ${ $link }
+debug-jag-video-object-data = Datos ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = El OP no llegó a las filas de este objeto.
+debug-jag-video-no-bitmap = Sin vista previa del mapa de bits.
+debug-jag-video-bitmap = Mapa de bits { $width }×{ $height } de la memoria actual
+debug-jag-video-pick-object = VC { $vc } palabra { $word }: objeto { $index }, { $kind } en ${ $address }
+debug-jag-video-pick-past = VC { $vc } palabra { $word }: dibujada por un objeto fuera del límite de la lista
+debug-jag-video-pick-none = VC { $vc } palabra { $word }: ningún objeto la escribió
+debug-jag-video-lines-help = 720 palabras cada uno, decodificadas con el VMODE actual. Haz clic en una palabra.
+debug-jag-video-buffer-scan = Búfer { $name } · en barrido
+debug-jag-video-buffer-write = Búfer { $name } · búfer de escritura del OP
+debug-jag-video-word = Palabra { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entrada { $index } · ${ $value }
+debug-jag-video-beam = Haz: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-irq-at = en: HC { $hc } (mitad { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+debug-jag-video-int-pending = INT1 pendientes: { $sources }
+debug-jag-video-source-video = Vídeo
+debug-jag-video-source-op-stop = Parada del OP
+debug-jag-video-none = ninguna
+debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
+debug-jag-video-irqs-empty = Ninguna grabada.
+debug-jag-video-irqs-start = Inicia la captura para grabarlas.
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = Eventos PCE
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Iniciar captura
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Detener captura
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Borrar historial
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Inicia la captura y ejecuta o avanza el juego para reunir eventos.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Leyendo la sesión…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = Aún no hay eventos. Ejecuta o avanza el juego.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Último campo completo
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Campo
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Campo { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Parcial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } eventos superaron el límite del campo
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } eventos mostrados
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = Cuadrícula de eventos del campo de PC Engine
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Línea ↓ · Reloj maestro →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = Durante la instrucción en { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Ver en el listado
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = Escrituras VDC
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = Escrituras VCE
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = Escrituras PSG
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupciones
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = Sectores de CD
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = Nibbles ADPCM
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = Estado de { $chip } { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } activada
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } liberada
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Petición del temporizador activa
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Petición del temporizador borrada
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Vector de interrupción { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Sector de datos { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = Sector CD-DA { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
