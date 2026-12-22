@@ -62,7 +62,7 @@ impl SoundState {
         profile: PceProfile,
         board: PceMixer,
     ) -> Result<(), StateError> {
-        Psg::validate(psg, &revision(profile))?;
+        Psg::validate(psg, &revision(profile).into())?;
         if board.valid(&self.mix) {
             Ok(())
         } else {

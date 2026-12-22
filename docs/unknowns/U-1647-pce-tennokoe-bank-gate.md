@@ -19,3 +19,6 @@ Observe SRAM chip enable and writes during the original menu copy operations, th
 ## Current implementation choice
 
 Start from MAME, including restore of a closed gate on reset. Run the card program to perform the copies.
+
+A short image explicitly fitted as Tennokoe Bank has no complete seed block
+at $8800–8FFF. Its blank SRAM stays all FF.
