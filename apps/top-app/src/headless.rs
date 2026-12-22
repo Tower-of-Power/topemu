@@ -541,9 +541,19 @@ impl<B: GfxBackend> Runner<'_, B> {
                 Some(&bios),
                 Some(&saves),
             )?;
-            self.game = Some(GameRuntime::new(
-                prepared.spawn(MonotonicClock::default(), RuntimeOptions::default())?,
-            ));
+            let (symbols, diagnostics) = if source.member.is_none() {
+                crate::launch::a7800_symbols::discover(&source.path)
+            } else {
+                Default::default()
+            };
+            for message in diagnostics {
+                eprintln!("{message}");
+            }
+            self.game = Some(GameRuntime::new(prepared.spawn_with_symbols(
+                MonotonicClock::default(),
+                RuntimeOptions::default(),
+                symbols,
+            )?));
             self.field_step_only = true;
             return Ok(());
         }

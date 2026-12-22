@@ -343,6 +343,12 @@ impl Maria {
         (self.dma_bus() == DmaBus::Granted).then_some(self.dma.ordinal)
     }
 
+    /// Current write-mode latch, including inheritance across DMA passes.
+    #[must_use]
+    pub const fn write_mode(&self) -> bool {
+        self.wide_cells
+    }
+
     /// Whether the next step completes a DLL entry, updating the latched zone.
     #[must_use]
     pub const fn dma_next_read_enters_zone(&self) -> bool {

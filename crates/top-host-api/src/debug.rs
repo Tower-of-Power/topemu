@@ -12,6 +12,10 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_display_list;
+mod a7800_dma;
+mod a7800_graphics;
+mod a7800_memory;
 mod audio;
 mod gb_apu;
 mod gb_events;
@@ -53,6 +57,10 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_display_list::*;
+pub use a7800_dma::*;
+pub use a7800_graphics::*;
+pub use a7800_memory::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
@@ -90,6 +98,8 @@ pub use tdo_portfolio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
 pub use ym2610::*;
+mod a7800_audio;
+pub use a7800_audio::*;
 
 pub type RuleId = u64;
 
@@ -1506,7 +1516,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe, MemoryRegion as A7800MemoryRegion};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {
@@ -1515,6 +1525,19 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Passive audio snapshot at the current cut.
+    fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Game Boy Advance BIOS logging support and current capture state.
     fn gba_swi_tracking(&self) -> Option<bool> {
         None
@@ -1579,11 +1602,68 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Atari 7800 graphics viewers at the current cut. Unsupported on other
+    /// sessions.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_graphics(
+        &self,
+        _request: &A7800GraphicsRequest,
+    ) -> Result<A7800GraphicsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Enable or disable a single Atari 7800 page's retained capture.
     ///
     /// # Errors
     /// Refuses unsupported sessions and capture under an integrity claim.
     fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Last covered writer to a physical Atari 7800 byte.
+    fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
+        None
+    }
+
+    fn a7800_memory_trace(&self) -> Option<A7800MemoryEvidence<A7800MemoryTransfer>> {
+        None
+    }
+
+    fn a7800_memory_cdl(&self) -> Option<(A7800Cdl, usize)> {
+        None
+    }
+
+    fn a7800_memory_profile(
+        &self,
+    ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {
+        None
+    }
+
+    /// Recent SALLY opcode addresses with their physical cartridge offsets.
+    fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
+        Vec::new()
+    }
+
+    /// The retained MARIA frame and display lists, when the page is subscribed.
+    fn a7800_display_list(&self) -> Option<A7800DisplayListView> {
+        None
+    }
+
+    /// Passive observations from the Atari 7800 guest capture and resolver.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_guest_faults(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Re-arm the Atari 7800 report latch.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn clear_a7800_guest_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
