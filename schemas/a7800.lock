@@ -22,3 +22,7 @@
 # Atari 7800 IO2: SNES2Atari and right-jack 24LC256 continuation (#725).
 4137494f 3 9621c7da1faee3c0
 41374558 2 3be59809e1e23ceb
+# Atari 7800 compatibility mode: hand-off, TIA video and shared A2600 cart latches (#731).
+41374244 4 db5e9139b6a6cf27
+41375449 2 22c162d1e5b9107f
+41374143 1 b05c877838cb4358

@@ -7,7 +7,7 @@ use top_time::{A7800Timebase, Time};
 
 use super::{
     A7800, A7800TimingProfile, BiosRole, BoardConfig, BusMaster, Config, FrameEnd, PowerOnError,
-    RunError, Stop, System,
+    System,
     board::Bios,
     decode::{Control, Decode, Target},
 };
@@ -165,13 +165,7 @@ fn fallback_cuts_once_after_the_granted_effect() {
     run(&mut system, effect);
     assert_eq!(system.a7800_inptctrl(), 0);
     let cut = Time::a7800(effect + 1);
-    assert_eq!(
-        system.a7800_run_until_av(Time::a7800(effect + 10_000), &mut ()),
-        Err(RunError::Stopped {
-            cut,
-            reason: Stop::Atari2600Mode
-        })
-    );
+    assert_eq!(system.a7800_run_until(cut), Ok(cut));
     let receipt = system.a7800_boundary().unwrap();
     assert_eq!(
         (receipt.sequence, receipt.start, receipt.end, receipt.reason),
@@ -179,11 +173,56 @@ fn fallback_cuts_once_after_the_granted_effect() {
     );
     assert!(!receipt.field_info(A7800TimingProfile::Ntsc).aligned);
     assert_eq!(system.a7800_inptctrl(), 13);
-    assert_eq!(system.a7800_next_frame_cut(), None);
+    assert!(system.a7800_next_frame_cut().is_some());
     let mut slot = system.slot();
     system.save(&mut slot).unwrap();
     system.load(&mut slot).unwrap();
+    let after = Time::a7800(effect + 10_000);
+    assert_eq!(system.a7800_run_until(after), Ok(after));
     assert_eq!(system.a7800_boundary(), Some(receipt));
+    system.load(&mut slot).unwrap();
+    assert_eq!(system.a7800_boundary(), Some(receipt));
+}
+
+#[test]
+fn compatibility_mapper_snoops_tia_writes_and_masks_cartridge_addresses() {
+    // 3F's bank command is an A12-low transfer directed to the TIA as well.
+    let mut cart = [0; 8192];
+    for (value, bank) in cart.chunks_exact_mut(2048).enumerate() {
+        bank.fill(value as u8);
+    }
+    let mut system = System::<A7800>::assemble(
+        Config::default(),
+        &cart,
+        Bios::synthetic(&[0; 4096]),
+        INSTANCE,
+        None,
+        None,
+        None,
+        Some(top_cart::A2600Scheme::ThreeF),
+    )
+    .unwrap();
+    let machine = &mut system.machine.sys;
+    machine.bus.control = Control {
+        bits: 13,
+        writes: 2,
+    };
+    let mut proposal = machine.cpu.proposal().unwrap();
+    proposal.pin_address = 0xc03f;
+    proposal.direction = Direction::Write(2);
+    let decode = Decode::new(
+        machine.bus.control,
+        proposal.pin_address,
+        BusMaster::Sally,
+        false,
+    );
+    assert_eq!(decode.target, Target::Tia);
+    assert_eq!(decode.period(machine.bus.control), A7800Timebase::CPU_SLOW);
+    machine.transfer_cpu(decode, proposal, 121);
+    for address in [0x1000, 0x7000, 0xf000] {
+        assert_eq!(system.a7800_peek(BusMaster::Sally, address), 2);
+    }
+    assert_eq!(system.a7800_peek(BusMaster::Sally, 0xf800), 3);
 }
 
 #[test]

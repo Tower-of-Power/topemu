@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Address priority and INPTCTRL routing for the map specified in `board.rs`.
 
-use top_6502::Direction;
+use top_6502::{Direction, Proposal};
+use top_a2600::cart::Cartridge;
 use top_bus::a7800::MemoryRegion;
 use top_maria::{DmaAccess, DmaMemory};
 use top_state::Pod;
@@ -144,6 +145,17 @@ impl Bus {
             Target::Riot => self
                 .riot
                 .peek(decode.address, self.swcha(), self.ports.switches),
+            Target::Cart if self.compat_cart.is_some() => {
+                let pins = decode.address & 0x1fff;
+                if pins & 0x1000 != 0 && !self.control.bios() {
+                    self.compat_cart
+                        .as_ref()
+                        .map_or(self.residue, |cart| cart.peek(pins, self.residue))
+                } else {
+                    self.residue
+                }
+            }
+            Target::Cart if self.control.fallback() => self.residue,
             Target::Cart => self
                 .hsc
                 .as_ref()
@@ -157,6 +169,14 @@ impl Bus {
     }
 
     pub(super) fn debug_cart_rom(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if self.compat_cart.is_some() {
+            return (!self.control.bios())
+                .then(|| self.rom_offset(master, address))
+                .flatten();
+        }
+        if self.control.fallback() {
+            return None;
+        }
         if self.control.maria()
             && self
                 .hsc
@@ -186,7 +206,8 @@ impl Bus {
             Target::Maria => (Maria, offset),
             Target::Tia
                 if !read
-                    && (address == 1
+                    && (self.control.fallback()
+                        || address == 1
                         || (self.control.locked()
                             && self.control.maria()
                             && top_tia::audio::Audio::decodes(address.to_le_bytes()[0]))) =>
@@ -218,6 +239,24 @@ impl Bus {
         read: bool,
     ) -> Option<MemoryLocation> {
         use MemoryRegion::{CartridgeRam, CartridgeRom};
+        if let Some(cart) = &self.compat_cart {
+            if self.control.bios() {
+                return None;
+            }
+            let backing = cart.backing(address & 0x1fff, !read)?;
+            let region = if backing.space == top_a2600::BACKING_ROM {
+                CartridgeRom
+            } else {
+                CartridgeRam
+            };
+            return Some(MemoryLocation {
+                region,
+                offset: backing.offset as usize,
+            });
+        }
+        if self.control.fallback() {
+            return None;
+        }
         let (region, offset) = if read {
             if self.sound.read(address).is_some() {
                 return None;
@@ -298,6 +337,30 @@ impl Machine {
             .peek(decode, master, self.maria.read_register(8), at)
     }
 
+    pub(super) fn transfer_cpu(&mut self, decoded: Decode, mut proposal: Proposal, at: u64) -> u8 {
+        if self.bus.compat_cart.is_none() || self.bus.control.bios() {
+            return self.transfer(decoded, proposal.pin_address, proposal.direction, at);
+        }
+        let address = proposal.pin_address;
+        proposal.pin_address &= 0x1fff;
+        let cart = self.bus.compat_cart.as_mut().expect("connected cartridge");
+        cart.clock(at, self.parameters.timebase.ticks_per_second());
+        cart.address(proposal);
+        let data = if decoded.target == Target::Cart
+            && proposal.pin_address & 0x1000 != 0
+            && proposal.direction == Direction::Read
+        {
+            cart.read(proposal.pin_address, self.bus.residue)
+        } else {
+            self.transfer(decoded, address, proposal.direction, at)
+        };
+        if let Some(cart) = &mut self.bus.compat_cart {
+            cart.data(proposal, data);
+        }
+        self.bus.residue = data;
+        data
+    }
+
     pub(super) fn transfer(
         &mut self,
         decoded: Decode,
@@ -330,11 +393,14 @@ impl Machine {
                 self.board.dma_grant = None;
                 self.board.nmi_edge = false;
             }
-            if self.bus.control.tia_video() {
-                self.board.tia_selected = true;
-            }
+            let tia = self.bus.control.tia_video();
+            self.board.tia_selected |= tia;
+            self.board.maria_selected |= !tia;
             if self.bus.control.fallback() {
-                self.board.end_frame(at + 1, FrameEnd::Atari2600HandOff);
+                self.board.handoff = Some(at + 1);
+                self.bus.tia.video.timing.restart_field_detection();
+                self.board
+                    .end_frame(at + 1, FrameEnd::Atari2600HandOff, false, tia);
             }
         }
         match decoded.target {
@@ -350,7 +416,8 @@ impl Machine {
             }
             Target::Tia => {
                 let register = u8::try_from(decoded.address).expect("decoded TIA register");
-                if register == 1
+                if control.fallback()
+                    || register == 1
                     || (control.locked()
                         && control.maria()
                         && top_tia::audio::Audio::decodes(register))
@@ -358,7 +425,7 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            Target::Cart => {
+            Target::Cart if self.bus.compat_cart.is_none() && !control.fallback() => {
                 let hsc_took_it = control.maria()
                     && self
                         .bus
@@ -375,7 +442,7 @@ impl Machine {
                     pokey.write(14, data);
                 }
             }
-            Target::Bios | Target::Open => {}
+            Target::Bios | Target::Open | Target::Cart => {}
         }
         self.bus.publish_triggers();
     }

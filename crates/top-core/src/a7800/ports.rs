@@ -447,6 +447,28 @@ impl Ports {
         }
     }
 
+    pub(super) fn see_tia(
+        &mut self,
+        x: u16,
+        line: u16,
+        code: top_bus::av::PixelCode,
+        selected: bool,
+    ) {
+        for (device, gun) in self.devices.into_iter().zip(&mut self.guns) {
+            if device == Device::LightGun {
+                gun.see_tia(x, line, code, selected);
+            }
+        }
+    }
+
+    pub(super) fn repeat_gun_sample(&mut self) {
+        for (device, gun) in self.devices.into_iter().zip(&mut self.guns) {
+            if device == Device::LightGun {
+                gun.repeat();
+            }
+        }
+    }
+
     pub(super) fn swcha(self) -> u8 {
         let mates = mates(&self.jacks);
         let [left, right] = [0, 1].map(|port| match self.devices[port] {

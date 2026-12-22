@@ -3,6 +3,9 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
+use top_a2600::cart::{
+    Geometry as CompatGeometry, Latches as CompatLatches, Scheme as CompatScheme,
+};
 use top_a7800::Latches;
 use top_cart::a7800::Window;
 use top_maria::{DmaBus, LINE_CELLS, Maria};
@@ -38,10 +41,17 @@ const TIA_PATH: [u8; 4] = [3, 0, 0, 0];
 pub(super) const RIOT_PATH: [u8; 4] = [4, 0, 0, 0];
 const EEPROM_PATH: [u8; 4] = eeprom::PATH;
 const IO_PATH: [u8; 4] = [6, 0, 0, 0];
+const COMPAT_PATH: [u8; 4] = [CART_PATH[0], 3, 0, 0];
 const AUDIO_PATH: [u8; 4] = [10, 0, 0, 0];
 const POKEY_PATHS: [[u8; 4]; 2] = [[CART_PATH[0], 1, 0, 0], [CART_PATH[0], 2, 0, 0]];
 const POKEY_SCHEMA: Schema<PokeyState> = Schema {
     tag: *b"A7PK",
+    version: 1,
+    previous: None,
+};
+
+const COMPAT_SCHEMA: Schema<CompatLatches> = Schema {
+    tag: *b"A7AC",
     version: 1,
     previous: None,
 };
@@ -64,6 +74,7 @@ pub struct Parameters {
     initial_hsc: Option<[u8; 40]>,
     initial_battery: [u8; 40],
     initial_eeprom: [u8; 40],
+    compat_cart: Option<(CompatScheme, CompatGeometry)>,
 }
 
 impl Parameters {
@@ -74,10 +85,12 @@ impl Parameters {
         battery: Option<&[u8]>,
         hsc: Option<&HighScore>,
         eeprom: Option<&[u8]>,
+        compat_cart: Option<(CompatScheme, CompatGeometry)>,
     ) -> Self {
         Self {
             timebase: A7800Timebase::new(config.timing()),
             config,
+            compat_cart,
             media: [
                 bios.bytes(),
                 payload,
@@ -105,7 +118,7 @@ impl Parameters {
         self.config.cartridge.controllers.map(Device::new)
     }
 
-    fn hardware(&self) -> [u8; 4] {
+    fn hardware(&self) -> [u8; 6] {
         let region = match self.config.timing() {
             A7800TimingProfile::Ntsc => 0,
             A7800TimingProfile::Pal => 1,
@@ -115,6 +128,8 @@ impl Parameters {
             region,
             u8::from(self.config.left_difficulty_a),
             u8::from(self.config.right_difficulty_a),
+            u8::from(self.compat_cart.is_some()),
+            self.compat_cart.map_or(0, |(scheme, _)| scheme as u8),
         ]
     }
 
@@ -230,6 +245,7 @@ impl Parameters {
         Self {
             timebase: self.timebase,
             config: self.config,
+            compat_cart: self.compat_cart,
             initial_battery: self.initial_battery,
             initial_eeprom: self.initial_eeprom,
             initial_hsc: self.initial_hsc,
@@ -282,6 +298,8 @@ pub struct Scalars {
     hsc: u8,
     #[id(11)]
     serial: Serial,
+    #[id(12)]
+    compat_cart: Option<CompatLatches>,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -290,10 +308,10 @@ macro_rules! instances {
     ($action:ident $(, $arg:ident)*) => {
         $action! {
             ($($arg),*);
-            board: Board, BOARD_PATH, b"A7BD", 3;
+            board: Board, BOARD_PATH, b"A7BD", 4;
             cpu: Snapshot, CPU_PATH, b"A7CP", 1;
             maria: Maria, MARIA_PATH, b"A7MA", 1;
-            tia: Tia, TIA_PATH, b"A7TI", 1;
+            tia: Tia, TIA_PATH, b"A7TI", 2;
             riot: top_riot::Registers, RIOT_PATH, b"A7RI", 1;
             ports: Ports, IO_PATH, b"A7IO", 3;
             mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
@@ -356,7 +374,7 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 11] {
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 12] {
     let [board, cpu, maria, tia, riot, io, audio, cart, serial] = instances!(layouts);
     [
         board,
@@ -368,6 +386,11 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 11] {
         audio,
         cart,
         serial,
+        (
+            COMPAT_SCHEMA.tag,
+            COMPAT_SCHEMA.version,
+            file::layout::<CompatLatches>(),
+        ),
         (
             POKEY_SCHEMA.tag,
             POKEY_SCHEMA.version,
@@ -394,6 +417,7 @@ impl Machine {
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
             serial: self.bus.serial,
+            compat_cart: self.bus.compat_cart.as_ref().map(|cart| cart.latches),
             hsc: u8::from(self.bus.hsc.is_some()),
         }
     }
@@ -403,7 +427,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = *b"A7BD";
-    const VERSION: u16 = 3;
+    const VERSION: u16 = 4;
 
     fn config(&self) -> &Parameters {
         &self.parameters
@@ -426,6 +450,9 @@ impl Stateful for Machine {
         self.mixer = s.mixer;
         self.bus.sound.restore(&s.pokeys);
         self.bus.cart.restore_latches(s.cart_latches);
+        if let (Some(cart), Some(latches)) = (&mut self.bus.compat_cart, &s.compat_cart) {
+            cart.restore(latches);
+        }
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -434,23 +461,32 @@ impl Stateful for Machine {
         let control = s.board.control;
         let mut maria = s.maria;
         maria.set_board_enabled(control.dma_allowed());
-        if s.hsc != u8::from(parameters.initial_hsc.is_some())
+        let valid_compat = match (s.compat_cart, parameters.compat_cart) {
+            (None, None) => true,
+            (Some(latches), Some((scheme, geometry))) => latches.valid(scheme, geometry),
+            _ => false,
+        };
+        if !valid_compat
+            || s.hsc != u8::from(parameters.initial_hsc.is_some())
             || !valid_control(control)
             || maria != s.maria
             || maria.region() != maria_region(parameters.config.timing())
             || !maria.valid(&[[0; LINE_CELLS]; 2])
             || !s.riot.valid()
             || !s.tia.audio.valid()
-            || !s.tia.timing.valid()
-            || !s.tia.trigger.valid(s.tia.timing.vblank_pins())
+            || !s.tia.video.valid_with_sync_origin(control.fallback())
+            || !s.tia.trigger.valid(s.tia.video.timing.vblank_pins())
             || s.tia.trigger.levels(0) != s.ports.trigger_pins(s.riot, control.tia_video())
             || s.tia.pending.is_some_and(|[register, _]| {
-                register != 1 && !top_tia::audio::Audio::decodes(register)
+                register > 0x3f
+                    || !control.fallback()
+                        && register != 1
+                        && !top_tia::audio::Audio::decodes(register)
             })
             || !s.ports.valid(
                 parameters.devices(),
                 s.riot.port_a_outputs(),
-                s.tia.timing.vblank_pins() & 0x80 != 0,
+                s.tia.video.timing.vblank_pins() & 0x80 != 0,
                 u64::MAX,
             )
             || !s.valid_serial(parameters, u64::MAX)
@@ -486,7 +522,7 @@ impl Stateful for Machine {
             || !s.ports.valid(
                 parameters.devices(),
                 s.riot.port_a_outputs(),
-                s.tia.timing.vblank_pins() & 0x80 != 0,
+                s.tia.video.timing.vblank_pins() & 0x80 != 0,
                 jack_time(consumed_through),
             )
             || !s.valid_serial(parameters, consumed_through)
@@ -503,7 +539,7 @@ impl Stateful for Machine {
         f(&self.bus.ram);
         f(&self.line_ram);
         f(&self.bus.riot.ram);
-        if let Some(ram) = self.bus.cart.memory() {
+        if let Some(ram) = self.bus.cart_memory() {
             f(ram);
         }
         if let Some(image) = self.bus.eeprom.as_ref() {
@@ -518,7 +554,7 @@ impl Stateful for Machine {
         f(&mut self.bus.ram);
         f(&mut self.line_ram);
         f(&mut self.bus.riot.ram);
-        if let Some(ram) = self.bus.cart.memory_mut() {
+        if let Some(ram) = self.bus.cart_memory_mut() {
             f(ram);
         }
         if let Some(image) = self.bus.eeprom.as_mut() {
@@ -550,6 +586,10 @@ impl Stateful for Machine {
             POKEY_SCHEMA.version.put(w);
             <Option<PokeyState>>::describe(w);
         }
+        w.put(&COMPAT_PATH);
+        w.put(&COMPAT_SCHEMA.tag);
+        COMPAT_SCHEMA.version.put(w);
+        <Option<CompatLatches>>::describe(w);
         w.put(&HSC_PATH);
         w.put(&HSC_SCHEMA.tag);
         HSC_SCHEMA.version.put(w);
@@ -566,6 +606,13 @@ impl Stateful for Machine {
                     top_state::scalar_hash(path, POKEY_SCHEMA.tag, state),
                 );
             }
+        }
+        if let Some(cart) = &s.compat_cart {
+            f(
+                COMPAT_PATH,
+                COMPAT_SCHEMA.tag,
+                top_state::scalar_hash(COMPAT_PATH, COMPAT_SCHEMA.tag, cart),
+            );
         }
         if s.hsc != 0 {
             f(
@@ -604,11 +651,23 @@ impl Scalars {
         let Some(slot) = self.board.calendar.slot else {
             return cut == 0 && half == 0;
         };
-        let elapsed = u64::from(slot.half_clock() < cut) + u64::from(slot.effect() < cut);
+        let elapsed = if slot.control.fallback() {
+            0
+        } else {
+            u64::from(slot.half_clock() < cut) + u64::from(slot.effect() < cut)
+        };
+        let last_grant = self
+            .board
+            .calendar
+            .handoff
+            .filter(|_| slot.control.fallback())
+            .map_or(slot.grant, |handoff| {
+                handoff.saturating_add(A7800Timebase::MASTER_PERIOD - 1)
+            });
         half.checked_sub(elapsed).is_some_and(|prior| {
             prior % 2 == 0
-                && prior / 2 >= slot.grant.div_ceil(A7800Timebase::CPU_SLOW)
-                && prior / 2 <= slot.grant / A7800Timebase::CPU_FAST
+                && prior / 2 >= last_grant.div_ceil(A7800Timebase::CPU_SLOW)
+                && prior / 2 <= last_grant / A7800Timebase::CPU_FAST
         })
     }
 
@@ -624,17 +683,44 @@ impl Scalars {
         let fallback = self.board.control.fallback();
         let valid_boundary = board.boundary.map_or(!fallback && cut < field, |b| {
             b.start < b.end
-                && b.start % field == 0
-                && b.sequence == b.start / field + 1
-                && b.end - b.start <= field
+                && b.end <= cut
+                && (!b.mixed || b.tia_selected)
                 && match b.reason {
                     FrameEnd::MariaField => {
-                        !fallback && b.end == cut - cut % field && b.end - b.start == field
+                        !fallback
+                            && b.aligned
+                            && b.start % field == 0
+                            && b.sequence == b.start / field + 1
+                            && b.end == cut - cut % field
+                            && b.end - b.start == field
                     }
                     FrameEnd::Atari2600HandOff => {
                         fallback
-                            && b.end == cut
-                            && (!self.board.control.tia_video() || b.tia_selected)
+                            && !b.aligned
+                            && b.start % field == 0
+                            && b.sequence == b.start / field + 1
+                            && b.end - b.start <= field
+                            && board.handoff == Some(b.end)
+                            && self.tia.video.timing.boundary().is_none()
+                    }
+                    FrameEnd::TiaVsync | FrameEnd::TiaWrapLimit => {
+                        let detector = if cut == b.end {
+                            self.tia.next_boundary(cut)
+                        } else {
+                            self.tia.video.timing.boundary()
+                        };
+                        fallback
+                            && board.handoff.is_some_and(|handoff| {
+                                handoff <= b.start && b.sequence > handoff.div_ceil(field)
+                            })
+                            && b.end - b.start
+                                <= u64::from(top_tia::FIELD_WRAP_LIMIT) * A7800Timebase::TIA_LINE
+                            && detector.is_some_and(|receipt| {
+                                receipt.at == b.end
+                                    && receipt.aligned == b.aligned
+                                    && (receipt.reason == top_tia::FieldEnd::QualifiedFall)
+                                        == (b.reason == FrameEnd::TiaVsync)
+                            })
                     }
                 }
         });
@@ -651,7 +737,8 @@ impl Scalars {
         });
         valid_boundary
             && ordered
-            && (fallback || !self.board.control.tia_video() || board.tia_selected)
+            && fallback == board.handoff.is_some()
+            && (!self.board.control.tia_video() || board.tia_selected)
     }
 
     fn valid_dma(&self, cut: u64) -> bool {
@@ -701,7 +788,9 @@ impl Scalars {
             let Some(proposal) = cpu.proposal() else {
                 return false;
             };
-            if (wait == CpuWait::Rdy && (!slot.control.maria() || !proposal.would_read_now()))
+            if (wait == CpuWait::Rdy
+                && (!(slot.control.maria() || slot.control.fallback())
+                    || !proposal.would_read_now()))
                 || (wait == CpuWait::Halt && !slot.control.dma_allowed())
                 || slot.captured.is_some()
                 || self.board.calendar.nmi_edge
@@ -739,15 +828,13 @@ impl Scalars {
             return false;
         }
         let Some((granted, timing)) = receipt else {
-            return !self.board.control.fallback();
+            return true;
         };
         if slot.grant != granted || slot.timing() != timing {
             return false;
         }
         let sampled = slot.effect() < cut;
-        if slot.captured.is_some() != sampled
-            || self.board.control.fallback() && slot.effect() + 1 != cut
-        {
+        if slot.captured.is_some() != sampled {
             return false;
         }
         if let Some(data) = slot.captured {
@@ -781,6 +868,9 @@ impl FileMachine for Machine {
             if let Some(state) = state {
                 v.instance(path, &POKEY_SCHEMA, state)?;
             }
+        }
+        if let Some(cart) = &mut s.compat_cart {
+            v.instance(COMPAT_PATH, &COMPAT_SCHEMA, cart)?;
         }
         if s.hsc != 0 {
             v.instance(HSC_PATH, &HSC_SCHEMA, &mut s.hsc)?;

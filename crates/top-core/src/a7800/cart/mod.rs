@@ -313,6 +313,46 @@ pub fn cartridge_battery_key(config: BoardConfig, payload: &[u8]) -> Option<[u8;
     Some(hash.finalize().into())
 }
 
+/// The tier-1 Atari 2600 cartridge schemes use the same physical bus protocol
+/// on either console. Coprocessor and tape launches have separate requirements.
+pub(super) fn compatibility_cart(
+    scheme: top_cart::A2600Scheme,
+    payload: &[u8],
+    power: PowerOn,
+) -> Result<top_a2600::cart::Mapper, PowerOnError> {
+    use top_cart::A2600Scheme::{
+        Cv, E0, E7, F4, F4Sc, F6, F6Sc, F8, F8Sc, Fa, Fe, Rom2K, Rom4K, Rom4KSc, S0840, ThreeF, Ua,
+        UaSw,
+    };
+    if !matches!(
+        scheme,
+        Rom2K
+            | Rom4K
+            | Rom4KSc
+            | F8
+            | F8Sc
+            | F6
+            | F6Sc
+            | F4
+            | F4Sc
+            | Fe
+            | E0
+            | E7
+            | ThreeF
+            | Fa
+            | Ua
+            | UaSw
+            | Cv
+            | S0840
+    ) {
+        return Err(PowerOnError::CompatibilityCart(
+            top_cart::A2600MapperError::UnsupportedScheme(scheme),
+        ));
+    }
+    top_a2600::cart::Mapper::new(scheme, payload.into(), CART_PATH, power, false)
+        .map_err(PowerOnError::CompatibilityCart)
+}
+
 pub(super) struct Slot {
     config: BoardConfig,
     rom: Rom,
@@ -491,6 +531,57 @@ impl CartridgeInspect for Slot {
 
     fn ram_bytes(&self) -> Option<&[u8]> {
         self.memory().map(MemBlock::bytes)
+    }
+}
+
+impl CartridgeInspect for super::board::Bus {
+    fn configuration(&self) -> BoardConfig {
+        self.cart.configuration()
+    }
+
+    fn selected_bank(&self) -> Option<u8> {
+        use top_a2600::cart::{Bank, Cartridge};
+        if let Some(cart) = &self.compat_cart {
+            if let Bank::Rom(bank) = cart.banks().into_iter().flatten().next()?.bank {
+                return Some(bank);
+            }
+            return None;
+        }
+        self.cart.selected_bank()
+    }
+
+    fn rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+        if let Some(cart) = &self.compat_cart {
+            let backing = cart.backing(address & 0x1fff, false)?;
+            return (backing.space == top_a2600::BACKING_ROM).then_some(backing.offset as usize);
+        }
+        self.cart.rom_offset(master, address)
+    }
+
+    fn ram_bytes(&self) -> Option<&[u8]> {
+        self.cart_memory().map(MemBlock::bytes)
+    }
+
+    fn rom_bytes(&self) -> &[u8] {
+        self.compat_cart
+            .as_ref()
+            .map_or_else(|| self.cart.rom_bytes(), top_a2600::cart::Mapper::rom)
+    }
+}
+
+impl super::board::Bus {
+    pub(super) fn cart_memory(&self) -> Option<&MemBlock> {
+        self.compat_cart
+            .as_ref()
+            .and_then(|cart| cart.ram.as_ref())
+            .or_else(|| self.cart.memory())
+    }
+
+    pub(super) fn cart_memory_mut(&mut self) -> Option<&mut MemBlock> {
+        self.compat_cart
+            .as_mut()
+            .and_then(|cart| cart.ram.as_mut())
+            .or_else(|| self.cart.memory_mut())
     }
 }
 

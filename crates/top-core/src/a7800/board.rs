@@ -271,14 +271,12 @@
 //!     table.
 //! 21. **Hand-off interval.** The hardware has no frame: the lock changes the
 //!     routing at the bus write and resets neither the TIA, the RIOT nor the
-//!     CPU. From that tick no MARIA frame edge may be waited for. In the
-//!     profile the interval open at the lock stays open and becomes a mixed
-//!     MARIA-then-TIA interval. The bounded `VSYNC` detector of ADR-0020
-//!     \[15] takes over, starting low and unarmed with a zero line count: it
-//!     cuts at the first qualified `VSYNC` fall, or by force at 675 lines, so
-//!     the interval stays bounded when a game never synchronises. Low: this
-//!     is an emulator contract that the family ADR may refine, for example by
-//!     closing a partial interval at the lock instead. See [U-1824].
+//!     CPU. At the exclusive cut one reference tick after the strobe,
+//!     close a short, unaligned interval. The bounded VSYNC detector starts
+//!     with the current pin level, unarmed and with zero wraps. Its first
+//!     qualified fall or 675th real wrap ends the next interval. This is
+//!     the deterministic publication convention in ADR-0038. See [U-1824].
+//!
 //! 22. **Picture and sound.** With bit 3 set the TIA drives the picture and
 //!     MARIA none (high, consensus \[1]\[6]). The TIA has been clocked since
 //!     power-on, so its beam position at the lock is whatever it reached.
@@ -427,7 +425,7 @@ use sha1::{Digest, Sha1};
 use top_bus::av::VideoStandard;
 use top_riot::Riot;
 use top_state::Pod;
-use top_tia::{TimingShell, TriggerInputs, audio::Audio};
+use top_tia::{Revision, TriggerInputs, audio::Audio};
 use top_time::A7800TimingProfile;
 
 use super::{BiosRole, PowerOnError, cart::Slot, decode::Control, ports::Ports};
@@ -478,7 +476,7 @@ impl Bios {
 #[derive(Clone, Copy, Pod)]
 pub(super) struct Tia {
     #[id(1)]
-    pub(super) timing: TimingShell,
+    pub(super) video: top_tia::Tia,
     #[id(2)]
     pub(super) audio: Audio,
     #[id(3)]
@@ -489,7 +487,7 @@ pub(super) struct Tia {
 
 impl Tia {
     pub(super) const COLD: Self = Self {
-        timing: TimingShell::COLD,
+        video: top_tia::Tia::COLD,
         audio: Audio::COLD,
         pending: None,
         trigger: {
@@ -499,19 +497,25 @@ impl Tia {
         },
     };
 
-    pub(super) fn clock(&mut self, at: u64) {
+    pub(super) fn next_boundary(self, at: u64) -> Option<top_tia::FieldBoundary> {
+        let mut timing = self.video.timing;
+        let write = self.pending.map(|[register, value]| (register, value));
+        timing.end_clock(at, write)
+    }
+
+    pub(super) fn clock(&mut self, at: u64) -> top_bus::av::PixelCode {
         let write = self
             .pending
             .take()
             .map(|[register, value]| (register, value));
         if at != 0 {
-            self.timing.end_clock(at, write);
+            self.video.timing.end_clock(at, write);
         }
         if let Some((1, value)) = write {
             self.trigger.vblank(value);
         }
-        self.timing.start_clock(write);
         self.audio.clock(write);
+        self.video.start_clock(write, Revision::default())
     }
 }
 
@@ -527,6 +531,7 @@ pub(super) struct Bus {
     /// Fixed by the cartridge region; times the paddle capacitors.
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
+    pub(super) compat_cart: Option<top_a2600::cart::Mapper>,
     pub(super) hsc: Option<super::expansion::HighScore>,
     pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
@@ -582,29 +587,33 @@ impl Bus {
         self.tia.trigger.publish(
             self.ports
                 .trigger_pins(self.riot.registers, self.control.tia_video()),
-            self.tia.timing.vblank_pins(),
+            self.tia.video.timing.vblank_pins(),
         );
     }
 
     /// One TIA colour clock, with the jacks following a VBLANK dump change.
-    pub(super) fn clock_tia(&mut self, at: u64) {
-        let blank = self.tia.timing.vblank_pins();
-        self.tia.clock(at);
-        if (blank ^ self.tia.timing.vblank_pins()) & 0x80 != 0 {
+    pub(super) fn clock_tia(&mut self, at: u64) -> top_bus::av::PixelCode {
+        let blank = self.tia.video.timing.vblank_pins();
+        let code = self.tia.clock(at);
+        if (blank ^ self.tia.video.timing.vblank_pins()) & 0x80 != 0 {
             self.publish_jacks(at);
         }
+        code
     }
 
     /// Follow a jack input or a VBLANK dump change.
     pub(super) fn publish_jacks(&mut self, at: u64) {
-        let dumped = self.tia.timing.vblank_pins() & 0x80 != 0;
+        let dumped = self.tia.video.timing.vblank_pins() & 0x80 != 0;
         self.ports
             .publish(self.riot.port_a_outputs(), dumped, at, self.standard);
     }
 
     pub(super) fn tia_read(&self, address: u16, at: u64) -> u8 {
         let register = address.to_le_bytes()[0] & 15;
-        let vblank = self.tia.timing.vblank_pins();
+        let vblank = self.tia.video.timing.vblank_pins();
+        if register < 8 {
+            return self.tia.video.read(address, self.residue);
+        }
         let high = match register {
             8..=11 => vblank & 0x80 == 0 && self.ports.analog(register - 8, at, self.standard),
             12..=13 => self.tia.trigger.levels(vblank) & (1 << (register - 12)) != 0,
