@@ -4,6 +4,7 @@
 mod capture;
 mod cdl;
 mod flow;
+mod panels;
 mod probe;
 mod symbols;
 
@@ -339,6 +340,8 @@ pub struct GbaDebugMux {
     cdl: cdl::Cdl,
     capture: capture::Capture,
     last_stop: Option<GbaStop>,
+    raster: panels::RasterCapture,
+    pub(super) monitor: panels::AudioMonitor,
 }
 
 impl GbaDebugMux {
@@ -379,6 +382,8 @@ impl GbaDebugMux {
         self.step = None;
         self.flow.clear();
         self.cdl.clear();
+        self.raster.clear();
+        self.monitor.clear();
         self.capture.clear(cut.into());
     }
 
@@ -462,6 +467,27 @@ impl GbaProbeSink for GbaDebugMux {
                 .iter()
                 .any(|rule| rule.selector.detail(event).is_some())
             || self.exception_detail(event).is_some()
+    }
+
+    fn raster_capture(&self) -> bool {
+        self.raster.enabled
+    }
+
+    fn raster_events(&mut self, field: u64, line: u8, cycle: u16, events: &[GbaEvent]) {
+        self.raster.observe(field, line, cycle, events);
+    }
+
+    fn audio_monitor(&self) -> bool {
+        self.monitor.active()
+    }
+
+    fn monitor_audio_edge(
+        &mut self,
+        at: GbaCut,
+        sound: &top_core::gba::Sound,
+        pwm: Option<top_core::gba::sound::MonitorPwm>,
+    ) {
+        self.monitor.advance(at, sound, pwm);
     }
 
     fn committed(&mut self, event: GbaEvent) {
@@ -557,6 +583,7 @@ impl GbaSession {
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
+        let cut = self.cut();
         let Some(mux) = &mut self.debugger else {
             return Err(GbaRunError::PastCut);
         };
@@ -564,6 +591,7 @@ impl GbaSession {
             .debug_state
             .get_or_insert_with(|| self.system.gba_run_state());
         mux.host_stops.clear();
+        mux.monitor.initialize(self.system.gba_sound(), cut);
         let mut sink = self.capture.sink();
         let freezes: Vec<_> = self
             .freezes
@@ -581,6 +609,7 @@ impl GbaSession {
         let stop = self
             .system
             .run_gba_field_with_freezes(field, target, state, &mut sink, mux, &freezes)?;
+        mux.monitor.retain(stop.cut);
         mux.capture.retain(stop.cut.into());
         if core::mem::take(&mut mux.capture.freeze_applied) {
             self.gate.record_outside_write();

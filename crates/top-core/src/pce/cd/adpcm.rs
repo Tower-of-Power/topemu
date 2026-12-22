@@ -197,6 +197,9 @@ impl AdpcmView {
 pub(in crate::pce) struct Adpcm {
     pub state: AdpcmView,
     pub ram: MemBlock,
+    /// Address and nibble the last service decoded, for passive capture.
+    /// Derived, not state.
+    pub consumed: Option<(u16, u8)>,
 }
 
 impl Adpcm {
@@ -204,6 +207,7 @@ impl Adpcm {
         Self {
             state: AdpcmView::default(),
             ram: MemBlock::new(RAM, MemClass::Volatile, LEN),
+            consumed: None,
         }
     }
 
@@ -273,6 +277,7 @@ impl Adpcm {
     }
 
     pub fn service(&mut self, at: u64) -> Option<u16> {
+        self.consumed = None;
         let sample = (self.state.next_sample() == Some(at)).then(|| self.sample(at));
         let s = &mut self.state;
         if s.read_at == Some(at) {
@@ -330,6 +335,7 @@ impl Adpcm {
         }
         let byte = self.ram.bytes()[usize::from(s.read_pointer)];
         let nibble = if s.low_nibble { byte & 15 } else { byte >> 4 };
+        self.consumed = Some((s.read_pointer, nibble));
         let sample = s.decode(nibble);
         if s.low_nibble {
             s.read_pointer = s.read_pointer.wrapping_add(1);
