@@ -1050,3 +1050,22 @@ shell-pce-message-in = メッセージ入力
 shell-pce-arcade = アーケードカード
 shell-pce-arcade-ram = アーケードカード RAM
 shell-pce-arcade-ports = アーケードカードのポート
+
+## PC-FX audio and CD debugger
+
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING CD
+shell-pcfx-data-out = データ出力
+shell-pcfx-message-out = メッセージ出力
+shell-pcfx-scanning = スキャン中
+shell-pcfx-adpcm-timing = ニブルまでの残り刻み / 次の基準刻み（半クロック）
+shell-pcfx-adpcm-words = 読み出したADPCMワード数
+shell-pcfx-adpcm-word-nibble = バッファ内のワード / 次のニブル
+shell-pcfx-adpcm-step = 保留中の増分 / 残り基準刻み数
+shell-pcfx-next-audio = 次の音声セクター（LBA / MSF）
+shell-pcfx-next-read = 次のデータセクター（LBA / MSF / 残りクロック）
+shell-pcfx-cd-sample = CD-DAサンプル番号
+shell-pcfx-cdb = SCSIコマンドバイト
+shell-pcfx-king-registers = KINGのSCSIレジスター
+shell-pcfx-cdda-pairs = CD-DAペア数 / 非ゼロのペア数
+shell-pcfx-scsi-status = SCSIステータス / センス情報

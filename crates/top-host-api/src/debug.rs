@@ -30,6 +30,7 @@ mod neo_system;
 mod ngp;
 mod pce;
 mod pce_audio_cd;
+mod pcfx_audio_cd;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -61,6 +62,7 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
+pub use pcfx_audio_cd::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1567,6 +1569,43 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether passive SoundBox and KING views are available.
+    fn pcfx_audio_cd_supported(&self) -> bool {
+        false
+    }
+
+    /// Inspect the SoundBox at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_audio_view(&self) -> Result<PcfxAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Inspect the KING CD interface and target at the current cut.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn pcfx_cd_view(&self) -> Result<PcfxCdView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Set which PSG voices are muted in PC-FX host playback.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_psg_mute(&mut self, _muted: [bool; 6]) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable PC-FX audio/CD counters for the lifetime of the visible panel.
+    ///
+    /// # Errors
+    /// Unsupported on other families. Refused in integrity mode.
+    fn set_pcfx_audio_cd_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

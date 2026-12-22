@@ -61,6 +61,8 @@ pub enum WorkspaceCommand {
     LynxAudioMix(super::LynxAudioMix),
     /// Set host-only PC Engine PSG mute.
     PcePsgMute([bool; 6]),
+    /// Select which SoundBox PSG voices are muted in host playback.
+    PcfxPsgMute([bool; 6]),
     /// Capture PC Engine CD bus phases and data sectors.
     PceCdTrace(bool),
     /// Send a sound command byte directly to the Z80 driver through the session gate.
@@ -203,6 +205,7 @@ impl WorkspaceCommand {
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
             Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
             Self::PcePsgMute(muted) => probe.set_pce_psg_mute(muted),
+            Self::PcfxPsgMute(muted) => probe.set_pcfx_psg_mute(muted),
             Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),

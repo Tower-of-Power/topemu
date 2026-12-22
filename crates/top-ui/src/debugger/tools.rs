@@ -16,6 +16,7 @@ mod neo_events;
 pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
+mod pcfx_audio_cd;
 mod pcfx_timing;
 mod profile;
 mod render;
@@ -79,6 +80,8 @@ pub(super) enum Panel {
     LynxAudio,
     PceAudio,
     PceCd,
+    PcfxAudio,
+    PcfxCd,
     /// The Neo Geo cartridge system panel (DIPs, backup RAM, RTC, card, banks/protection, debug DIPs).
     NeoSystem,
     /// Guest-fault detectors for Atari 2600 and Game Boy.
@@ -173,6 +176,8 @@ pub(super) enum Data {
     LynxAudio(Option<Box<top_host_api::LynxAudioView>>),
     PceAudio(Box<top_host_api::PceAudioView>),
     PceCd(Box<top_host_api::PceCdView>),
+    PcfxAudio(Box<top_host_api::PcfxAudioView>),
+    PcfxCd(Box<top_host_api::PcfxCdView>),
     NeoSystem(Option<Box<NeoSystemDebug>>),
     A2600Events {
         tracking: bool,
@@ -288,6 +293,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.lspc_supported() {
         panels.push(Panel::Lspc);
     }
+    if probe.pcfx_audio_cd_supported() {
+        panels.extend([Panel::PcfxAudio, Panel::PcfxCd]);
+    }
     if probe.pce_audio_supported() {
         panels.push(Panel::PceAudio);
     }
@@ -323,6 +331,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    pub(super) const fn pcfx_audio_cd_open(&self) -> bool {
+        matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
@@ -485,6 +497,8 @@ impl Request {
             }
             Panel::PceAudio => Data::PceAudio(Box::new(probe.pce_audio_view().ok()?)),
             Panel::PceCd => Data::PceCd(Box::new(probe.pce_cd_debug().ok()?)),
+            Panel::PcfxAudio => Data::PcfxAudio(Box::new(probe.pcfx_audio_view().ok()?)),
+            Panel::PcfxCd => Data::PcfxCd(Box::new(probe.pcfx_cd_view().ok()?)),
             Panel::LynxAudio => Data::LynxAudio(probe.lynx_audio_view().ok().map(Box::new)),
             Panel::GbApu => Data::GbApu(probe.gb_apu_view().ok().map(Box::new)),
             Panel::Ym2610 => {
@@ -617,6 +631,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
@@ -762,6 +777,14 @@ impl Tools {
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, name);
+                }
+            }
+            for (panel, label) in [
+                (Panel::PcfxAudio, top_i18n::t!("shell-pcfx-audio")),
+                (Panel::PcfxCd, top_i18n::t!("shell-pcfx-cd")),
+            ] {
+                if self.panels.contains(&panel) {
+                    ui.selectable_value(&mut self.panel, panel, label);
                 }
             }
             if self.panels.contains(&Panel::PceAudio) {
@@ -984,6 +1007,11 @@ impl Tools {
             }
             (Panel::PceAudio, Data::PceAudio(view)) => pce_audio_cd::audio(ui, view),
             (Panel::PceCd, Data::PceCd(view)) => pce_audio_cd::cd(ui, view),
+            (Panel::PcfxAudio, Data::PcfxAudio(view)) => pcfx_audio_cd::audio(ui, view),
+            (Panel::PcfxCd, Data::PcfxCd(view)) => {
+                pcfx_audio_cd::cd(ui, view);
+                None
+            }
             (Panel::LynxAudio, Data::LynxAudio(view)) => lynx_audio::show(ui, view.as_deref()),
             (Panel::GbApu, Data::GbApu(view)) => gb_apu::show(ui, view.as_deref()),
             (Panel::Ym2610, Data::Ym2610 { view, vgm }) => {

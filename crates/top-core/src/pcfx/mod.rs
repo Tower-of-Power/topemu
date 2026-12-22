@@ -38,6 +38,10 @@ pub use machine::{
 };
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_bus::{PcfxBusRegion, PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
+pub use top_huc6272::{
+    bus::ScsiPhase,
+    scsi::{DriveView, Playback},
+};
 pub use top_v810::{
     BusState as PcfxBusState, Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth,
 };

@@ -2,76 +2,82 @@
 
 use egui::{Grid, ScrollArea, Ui};
 use top_host_api::{
-    PceAdpcmView, PceAudioView, PceCdPhase, PceCdPlayback, PceCdView, WorkspaceCommand,
+    PceAdpcmView, PceAudioView, PceCdPhase, PceCdPlayback, PceCdTrack, PceCdView, WorkspaceCommand,
 };
 use top_i18n::t;
 
 pub(super) fn audio(ui: &mut Ui, view: &PceAudioView) -> Option<WorkspaceCommand> {
     let mut muted = view.muted;
     ScrollArea::vertical().show(ui, |ui| {
-        ui.weak(t!("shell-pce-listening"));
-        ui.monospace(format!(
-            "SEL {:X}  BAL {:02X}  LFOF {:02X}  LFOC {:02X}  L/R {}/{}",
-            view.selected,
-            view.global_volume,
-            view.lfo_frequency,
-            view.lfo_control,
-            view.stem[0],
-            view.stem[1]
-        ));
-        for (index, voice) in view.voices.iter().enumerate() {
-            ui.push_id(index, |ui| {
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.strong(t!("shell-pce-channel", n = index));
-                    ui.checkbox(&mut muted[index], t!("shell-pce-mute"));
-                    ui.label(t!(if !voice.enabled {
-                        "shell-pce-off"
-                    } else if voice.dda_mode {
-                        "shell-pce-dda"
-                    } else if voice.noise.is_some_and(|noise| noise.enabled) {
-                        "shell-pce-noise"
-                    } else {
-                        "shell-pce-wave"
-                    }));
-                });
-                ui.monospace(format!(
-                    "FREQ {:03X}  VOL {:02X}  BAL {:02X}  DDA {:02X}  DAC {:02X}  L/R {}/{}",
-                    voice.frequency,
-                    voice.volume,
-                    voice.balance,
-                    voice.dda_latch,
-                    voice.sample,
-                    voice.output[0],
-                    voice.output[1]
-                ));
-                ui.monospace(t!(
-                    "shell-pce-psg-counter",
-                    counter = voice.counter,
-                    period = voice.period
-                ));
-                if let Some(noise) = voice.noise {
-                    ui.monospace(format!(
-                        "NOISE {:02X}  LFSR {:05X}  DIV {}  OUT {}",
-                        noise.data,
-                        noise.lfsr,
-                        noise.counter,
-                        u8::from(noise.output)
-                    ));
-                }
-                let wave = hex(&voice.wave);
-                ui.monospace(t!(
-                    "shell-pce-wave-position",
-                    position = format!("{:02X}", voice.wave_address),
-                    wave = wave
-                ));
-            });
-        }
+        muted = psg(ui, view);
         if let Some(view) = &view.adpcm {
             adpcm(ui, view);
         }
     });
     (muted != view.muted).then_some(WorkspaceCommand::PcePsgMute(muted))
+}
+
+pub(super) fn psg(ui: &mut Ui, view: &PceAudioView) -> [bool; 6] {
+    let mut muted = view.muted;
+    ui.weak(t!("shell-pce-listening"));
+    ui.monospace(format!(
+        "SEL {:X}  BAL {:02X}  LFOF {:02X}  LFOC {:02X}  L/R {}/{}",
+        view.selected,
+        view.global_volume,
+        view.lfo_frequency,
+        view.lfo_control,
+        view.stem[0],
+        view.stem[1]
+    ));
+    for (index, voice) in view.voices.iter().enumerate() {
+        ui.push_id(index, |ui| {
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.strong(t!("shell-pce-channel", n = index));
+                ui.checkbox(&mut muted[index], t!("shell-pce-mute"));
+                ui.label(t!(if !voice.enabled {
+                    "shell-pce-off"
+                } else if voice.dda_mode {
+                    "shell-pce-dda"
+                } else if voice.noise.is_some_and(|noise| noise.enabled) {
+                    "shell-pce-noise"
+                } else {
+                    "shell-pce-wave"
+                }));
+            });
+            ui.monospace(format!(
+                "FREQ {:03X}  VOL {:02X}  BAL {:02X}  DDA {:02X}  DAC {:02X}  L/R {}/{}",
+                voice.frequency,
+                voice.volume,
+                voice.balance,
+                voice.dda_latch,
+                voice.sample,
+                voice.output[0],
+                voice.output[1]
+            ));
+            ui.monospace(t!(
+                "shell-pce-psg-counter",
+                counter = voice.counter,
+                period = voice.period
+            ));
+            if let Some(noise) = voice.noise {
+                ui.monospace(format!(
+                    "NOISE {:02X}  LFSR {:05X}  DIV {}  OUT {}",
+                    noise.data,
+                    noise.lfsr,
+                    noise.counter,
+                    u8::from(noise.output)
+                ));
+            }
+            let wave = hex(&voice.wave);
+            ui.monospace(t!(
+                "shell-pce-wave-position",
+                position = format!("{:02X}", voice.wave_address),
+                wave = wave
+            ));
+        });
+    }
+    muted
 }
 
 fn adpcm(ui: &mut Ui, view: &PceAdpcmView) {
@@ -143,16 +149,15 @@ pub(super) fn cd(ui: &mut Ui, view: &PceCdView) -> Option<WorkspaceCommand> {
     ui.checkbox(&mut tracing, t!("shell-pce-cd-trace"));
     ScrollArea::vertical().show(ui, |ui| {
         drive(ui, view);
-        ui.collapsing(t!("shell-pce-toc"), |ui| toc(ui, view));
+        ui.collapsing(t!("shell-pce-toc"), |ui| {
+            toc(ui, view.lead_out, &view.tracks)
+        });
         ui.collapsing(t!("shell-pce-commands"), |ui| {
             ui.weak(t!("shell-pce-tick"));
             for command in view.commands.iter().rev() {
-                let name = command
-                    .name
-                    .map_or_else(|| t!("shell-pce-unknown-command"), str::to_owned);
-                let bytes =
-                    hex(&command.bytes[..usize::from(command.len).min(command.bytes.len())]);
-                ui.monospace(format!("{:>14}  {bytes:<29}  {name}", command.at));
+                let bytes = &command.bytes[..usize::from(command.len).min(command.bytes.len())];
+                let prefix = format!("{:>14}  ", command.at);
+                cdb(ui, &prefix, bytes, command.name);
             }
         });
         if view.tracing {
@@ -217,16 +222,7 @@ fn drive(ui: &mut Ui, view: &PceCdView) {
     Grid::new("pce-cd").show(ui, |ui| {
         row(ui, t!("shell-pce-tick"), view.cut.edge);
         row(ui, t!("shell-pce-phase"), phase_name(view.phase));
-        row(
-            ui,
-            "CD-DA",
-            t!(match view.playback {
-                PceCdPlayback::Playing => "shell-pce-playing",
-                PceCdPlayback::Paused => "shell-pce-paused",
-                PceCdPlayback::Stopped => "shell-pce-stopped",
-                PceCdPlayback::Inactive => "shell-pce-inactive",
-            }),
-        );
+        row(ui, "CD-DA", playback_name(view.playback));
         row(
             ui,
             t!("shell-pce-position"),
@@ -240,14 +236,7 @@ fn drive(ui: &mut Ui, view: &PceCdView) {
         row(
             ui,
             t!("shell-pce-disc"),
-            if view.tray_open {
-                t!("shell-pce-tray-open")
-            } else {
-                view.disc.map_or_else(
-                    || t!("shell-pce-no-disc"),
-                    |disc| (u16::from(disc) + 1).to_string(),
-                )
-            },
+            disc_name(view.tray_open, view.disc),
         );
         row(
             ui,
@@ -280,8 +269,8 @@ fn drive(ui: &mut Ui, view: &PceCdView) {
     });
 }
 
-fn toc(ui: &mut Ui, view: &PceCdView) {
-    let Some(lead_out) = view.lead_out else {
+pub(super) fn toc(ui: &mut Ui, lead_out: Option<u32>, tracks: &[PceCdTrack]) {
+    let Some(lead_out) = lead_out else {
         ui.label(t!("shell-pce-no-disc"));
         return;
     };
@@ -295,7 +284,7 @@ fn toc(ui: &mut Ui, view: &PceCdView) {
             ui.strong(label);
         }
         ui.end_row();
-        for (index, track) in view.tracks.iter().enumerate() {
+        for (index, track) in tracks.iter().enumerate() {
             ui.label((index + 1).to_string());
             ui.label(t!(if track.data {
                 "shell-pce-data"
@@ -316,7 +305,7 @@ fn position(ui: &mut Ui, absolute: u32) {
     ui.end_row();
 }
 
-fn lba_msf(lba: u32) -> String {
+pub(super) fn lba_msf(lba: u32) -> String {
     msf(lba.saturating_add(150))
 }
 
@@ -329,7 +318,7 @@ fn msf(absolute: u32) -> String {
     )
 }
 
-fn phase_name(phase: PceCdPhase) -> String {
+pub(super) fn phase_name(phase: PceCdPhase) -> String {
     t!(match phase {
         PceCdPhase::BusFree => "shell-pce-bus-free",
         PceCdPhase::Command => "shell-pce-command",
@@ -337,20 +326,49 @@ fn phase_name(phase: PceCdPhase) -> String {
         PceCdPhase::DataIn => "shell-pce-data-in",
         PceCdPhase::Status => "shell-pce-status",
         PceCdPhase::MessageIn => "shell-pce-message-in",
+        PceCdPhase::DataOut => "shell-pcfx-data-out",
+        PceCdPhase::MessageOut => "shell-pcfx-message-out",
     })
+}
+
+pub(super) fn cdb(ui: &mut Ui, prefix: &str, bytes: &[u8], name: Option<&str>) {
+    let name = name.map_or_else(|| t!("shell-pce-unknown-command"), str::to_owned);
+    let bytes = hex(bytes);
+    ui.monospace(format!("{prefix}{bytes:<29}  {name}"));
+}
+
+pub(super) fn playback_name(playback: PceCdPlayback) -> String {
+    t!(match playback {
+        PceCdPlayback::Playing => "shell-pce-playing",
+        PceCdPlayback::Paused => "shell-pce-paused",
+        PceCdPlayback::Stopped => "shell-pce-stopped",
+        PceCdPlayback::Scanning => "shell-pcfx-scanning",
+        PceCdPlayback::Inactive => "shell-pce-inactive",
+    })
+}
+
+pub(super) fn disc_name(tray_open: bool, disc: Option<u8>) -> String {
+    if tray_open {
+        t!("shell-pce-tray-open")
+    } else {
+        disc.map_or_else(
+            || t!("shell-pce-no-disc"),
+            |disc| (u16::from(disc) + 1).to_string(),
+        )
+    }
 }
 
 fn tick(at: Option<u64>) -> String {
     at.map_or_else(|| "—".into(), |at| at.to_string())
 }
 
-fn row(ui: &mut Ui, label: impl Into<egui::WidgetText>, value: impl ToString) {
+pub(super) fn row(ui: &mut Ui, label: impl Into<egui::WidgetText>, value: impl ToString) {
     ui.label(label);
     ui.monospace(value.to_string());
     ui.end_row();
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut text = String::new();
     for byte in bytes {

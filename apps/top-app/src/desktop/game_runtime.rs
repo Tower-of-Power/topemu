@@ -156,6 +156,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
+            let was_monitoring = game
+                .request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            let monitoring = request
+                .as_ref()
+                .is_some_and(ViewRequest::pcfx_audio_cd_open);
+            if monitoring != was_monitoring
+                && let Err(error) = game.core.send(Command::CapturePcfxAudioCd(monitoring))
+            {
+                super::say(&error.to_string());
+                return (changed, ticket);
+            }
             game.request.clone_from(&request);
             game.reader = game
                 .core

@@ -118,6 +118,8 @@ pub enum Command {
     SetCheats(top_cheats::Patches),
     Palette(top_session::PaletteEdit),
     CapturePalettePixels(bool),
+    /// Collect PC-FX audio/CD activity while a monitor panel is visible.
+    CapturePcfxAudioCd(bool),
     CaptureEvents(Option<u64>),
     Performance(bool),
     RecordPerformance(Option<performance::recording::Sink>),

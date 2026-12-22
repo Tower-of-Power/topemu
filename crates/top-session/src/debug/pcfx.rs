@@ -552,6 +552,12 @@ impl Observer for PcfxObserver {
     }
 
     fn apply(&mut self, space: u16, effect: &Apply) {
+        if matches!(
+            space,
+            top_core::pcfx::debug::ADPCM_WORDS | top_core::pcfx::debug::CDDA_PAIR
+        ) {
+            self.capture.audio_cd_event(space, effect.sampled);
+        }
         if effect.source != BusSource::Master(PCFX_CPU_MASTER) {
             return;
         }
