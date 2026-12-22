@@ -79,6 +79,21 @@ pub struct Lines {
     pub so_low: bool,
 }
 
+/// Arbitration inputs at the start of a cycle, separate from the lines
+/// sampled during the cycle. HALT is connected on SALLY.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GrantPins {
+    pub rdy_low: bool,
+    pub halt_low: bool,
+}
+
+impl GrantPins {
+    pub const RELEASED: Self = Self {
+        rdy_low: false,
+        halt_low: false,
+    };
+}
+
 /// Absolute board ticks for a granted access. A `None` edge is still open.
 /// The board owns readiness publication and installs resolved edges via
 /// [`Cpu::reissue`] before consuming them.
@@ -277,10 +292,7 @@ impl<P: Profile> Cpu<P> {
         apply: impl FnOnce(Proposal) -> u8,
     ) -> Result<Transfer, BusError> {
         debug_assert_eq!(proposal, self.current_request());
-        let receipt = self.receipt_mut(proposal.id)?;
-        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
-            return Err(BusError::PhaseNotDue);
-        }
+        let receipt = self.effect_receipt(proposal.id, at)?;
         let read = apply(proposal);
         let data = match proposal.direction {
             Direction::Read => read,
@@ -288,6 +300,24 @@ impl<P: Profile> Cpu<P> {
         };
         receipt.data = Some(data);
         Ok(Transfer { proposal, data })
+    }
+
+    /// Record the byte from a strobe the board already decoded and applied.
+    /// For writes the caller passes the byte driven by the proposal.
+    ///
+    /// # Errors
+    /// The identified effect must be due and previously unconsumed.
+    pub fn capture_effect(&mut self, id: u64, at: u64, data: u8) -> Result<(), BusError> {
+        self.effect_receipt(id, at)?.data = Some(data);
+        Ok(())
+    }
+
+    fn effect_receipt(&mut self, id: u64, at: u64) -> Result<&mut Receipt, BusError> {
+        let receipt = self.receipt_mut(id)?;
+        if receipt.timing.effect != Some(at) || receipt.data.is_some() {
+            return Err(BusError::PhaseNotDue);
+        }
+        Ok(receipt)
     }
 
     /// Deliver the captured byte and lines once, returning elapsed board
@@ -310,6 +340,47 @@ impl<P: Profile> Cpu<P> {
         self.state.receipt = None;
         self.advance(data, lines);
         Ok(cost)
+    }
+
+    /// Deliver the sampled byte and lines of the current occupied cycle.
+    ///
+    /// # Errors
+    /// The board must have captured the effect and sample, and the cycle
+    /// must end at this tick.
+    #[inline]
+    pub fn complete_current(&mut self, at: u64) -> Result<u64, BusError> {
+        self.complete(self.state.id, at)
+    }
+
+    /// Complete a cycle whose board grant, strobe and line sample are settled.
+    /// Pass the sampled read byte or the byte driven by the write proposal.
+    /// The resulting CPU state is bit-identical to grant, sample, effect
+    /// and completion of the same cycle, including the empty receipt and
+    /// the next proposal. The board must keep the completion edge strictly
+    /// inside its current observation boundary.
+    ///
+    /// # Errors
+    /// Returns `WrongRequest` for reset, an occupied receipt, or a stale
+    /// proposal identity. Returns `PhaseNotDue` if RDY holds the read or
+    /// SALLY's HALT input is asserted. An error leaves the CPU unchanged.
+    #[inline]
+    pub fn complete_uninterrupted(
+        &mut self,
+        id: u64,
+        data: u8,
+        lines: Lines,
+        pins: GrantPins,
+    ) -> Result<(), BusError> {
+        if !self.offers(id) {
+            return Err(BusError::WrongRequest);
+        }
+        if (P::ID == Sally::ID && pins.halt_low)
+            || (pins.rdy_low && self.current_request().would_read_now())
+        {
+            return Err(BusError::PhaseNotDue);
+        }
+        self.advance(data, lines);
+        Ok(())
     }
 
     /// The id of an occupied cycle, without rebuilding its request.

@@ -164,7 +164,7 @@ impl super::collect::Collector for Collector {
 impl Collector {
     pub(super) fn reset_history(&mut self) {
         self.cdl.clear();
-        self.disassembly = Default::default();
+        self.disassembly = super::disassembly::Evidence::default();
         self.lost = 0;
     }
 }

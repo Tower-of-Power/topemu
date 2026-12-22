@@ -434,6 +434,22 @@ impl Slot {
             .or_else(|| self.rom.read(master, address))
     }
 
+    pub(super) fn sally_rom_windows(&self) -> Option<top_a7800::SallyRomWindows> {
+        self.ram
+            .is_none()
+            .then(|| self.rom.sally_rom_windows())
+            .flatten()
+    }
+
+    #[inline]
+    pub(super) fn read_sally_window(
+        &self,
+        windows: &top_a7800::SallyRomWindows,
+        address: u16,
+    ) -> Option<u8> {
+        self.rom.read_sally_window(windows, address)
+    }
+
     pub(super) fn mapped_rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
         if self.ram.as_ref().is_some_and(|(decode, block)| {
             self.rom

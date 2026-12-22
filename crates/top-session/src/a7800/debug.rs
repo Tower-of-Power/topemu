@@ -135,8 +135,8 @@ impl Step {
                     wait: top_core::a7800::CpuWait::Rdy,
                     ..
                 },
-            ) => DebugPhase::After,
-            (StepUnit::MariaZone, BoardEvent::DmaRead { zone: Some(_), .. })
+            )
+            | (StepUnit::MariaZone, BoardEvent::DmaRead { zone: Some(_), .. })
             | (StepUnit::MariaDli, BoardEvent::Dli { .. }) => DebugPhase::After,
             _ => return None,
         };

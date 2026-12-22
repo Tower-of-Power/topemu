@@ -217,6 +217,14 @@ pub trait FrameSink {
         }
     }
 
+    /// Whether the sink accepts longer raster spans. Each raster source and
+    /// each PCM stream keeps its own timestamp order, but calls from
+    /// different streams may interleave differently between source
+    /// selections. The Atari 7800 is the first user.
+    fn relaxed_stream_order(&self) -> bool {
+        false
+    }
+
     /// The video source selected from this board tick onward.
     fn a7800_select(&mut self, _at: u64, _source: SourceId) {}
 
@@ -308,6 +316,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
         self.video.a7800_raster(origin, span, codes, selected);
+    }
+    fn relaxed_stream_order(&self) -> bool {
+        self.video.relaxed_stream_order()
     }
     fn a7800_select(&mut self, at: u64, source: SourceId) {
         self.video.a7800_select(at, source);
