@@ -38,7 +38,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb", "j64", "jag",
+    "sgx", "gba", "agb", "mb", "j64", "jag",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -1450,7 +1450,7 @@ impl FamilyCandidates {
 }
 
 fn gba_extension(name: FileName<'_>) -> bool {
-    name.has_extension("gba") || name.has_extension("agb")
+    name.has_extension("gba") || name.has_extension("agb") || name.has_extension("mb")
 }
 
 fn a5200_extension(name: FileName<'_>) -> bool {

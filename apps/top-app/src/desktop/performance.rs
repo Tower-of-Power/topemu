@@ -529,6 +529,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
     }
 
     #[allow(clippy::cast_precision_loss)] // Display refresh metadata.
+    #[allow(clippy::too_many_lines)] // One report field per line.
     pub(super) fn toggle_recording(&mut self, window: &top_platform_sdl::Window) -> io::Result<()> {
         if self.recording.is_some() {
             self.stop_recording();

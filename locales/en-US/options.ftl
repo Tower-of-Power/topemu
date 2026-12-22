@@ -330,6 +330,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0, early)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, early)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = Run as on a GBA
+    .help = Play on a Game Boy Advance, whatever the hardware model. L or R switches between a centred and a stretched picture, and colours follow the GBA screen model.
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Prefer Game Boy Color
     .help = When Hardware model is Auto, run monochrome Game Boy games on Game Boy Color with DMG colourisation.
@@ -813,7 +817,7 @@ option-pce-avenue6-mode-two = 2 buttons
 
 option-category-jag-machine = Jaguar machine
 option-jag-cd-speed = CD data speed
-    .help = A fixed override requires a qualified CD row and applies only to data. CD audio stays at 44.1 kHz.
+    .help = A fixed speed needs a verified CD firmware and applies only to data. CD audio stays at 44.1 kHz.
 option-jag-cd-speed-native = Guest-controlled
 option-jag-cd-speed-1x = Fixed 1×
 option-jag-cd-speed-2x = Fixed 2×
@@ -872,7 +876,7 @@ option-a7800-port-1-none = Nothing
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Right jack
-    .help = What is plugged into this jack.
+    .help = What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = From the game
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -954,15 +958,17 @@ option-a7800-sound-pokey-0800 = POKEY at $0800
 # Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
 option-a7800-sound-pokey-4000 = POKEY at $4000
 
-# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
-option-a7800-hsc = High Score Cartridge
-    .help = Plug the High Score Cartridge under the game, so that games that support it keep their scores. From the game follows its header or the cartridge database. It needs the cartridge's ROM.
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Atari 7800 General tab, the expansion under the game cartridge. Room: ~24 characters.
+option-a7800-hsc = Cartridge expansion
+    .help = Choose the expansion plugged in under the game. From the game follows its header or the cartridge database.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-auto = From the game
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
-option-a7800-hsc-on = On
-# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-on = High Score Cartridge
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
 option-a7800-hsc-off = Off
+# Context: Choice of the Atari 7800 cartridge expansion option. XM is a product name. Room: ~28 characters.
+option-a7800-hsc-xm = XM
 
 # Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
 option-a7800-palette = Palette
@@ -973,6 +979,15 @@ option-a7800-palette-auto = Console standard
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Artifact colors
+    .help = Adds the extra colors some games relied on with an old TV. NTSC consoles only.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = Off
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = On
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = On, colors swapped
 
 ## PC-FX settings and Controls tab.
 
@@ -1201,6 +1216,13 @@ option-gba-rtc = Clock start time
 option-gba-rtc-host = Host time
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = Fixed (2000-01-01)
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = Homebrew debug log
+    .help = Adds the mGBA and no$gba log ports, which the console does not have; messages show in the debugger console. The game must restart to use it.
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = Off
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = On
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = Screen model
     .help = The panel the picture imitates. Every model shows unfiltered colours for now: measured panel profiles are not available yet.

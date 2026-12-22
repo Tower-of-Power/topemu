@@ -224,6 +224,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &staged.rom_sha1(),
             );
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+            self.achievements.block_hardcore(staged.hardcore_blocker());
             let ra_prep = self.achievements.prepare_launch(
                 &self.config.settings,
                 &staged.key,
@@ -412,6 +413,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
         let pce_saves = staged.pce_saves();
+        let ereader = staged.gba_ereader();
+        let gba_game_id = staged.gba_game_id();
         Running {
             gba_sensors: staged.gba_sensors(),
             live_m92,
@@ -432,6 +435,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            hardware_family: staged.hardware_family(),
+            gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
                 .map(|(profiles, _)| super::a5200::A5200Running {
@@ -459,6 +464,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
             pce_saves,
+            ereader,
+            gba_game_id,
             pause_intent: None,
             stop: None,
             queued_save: None,
@@ -474,7 +481,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_memory_capture: false,
             a7800_dma_budget_capture: false,
             a7800_guest_capture: false,
+            a7800_symbols_capture: false,
             a7800_audio_panel: false,
+            jag_device_capture: None,
             jag_bus_timeline_capture: false,
             event_feed: None,
             refresh: true,
@@ -524,6 +533,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some(symbols) = staged.a5200_symbols() {
+            self.debugger.clear_symbols();
+            self.debugger.set_a5200_symbols(symbols);
+            if let Some(messages) = staged.a5200_symbol_diagnostics() {
+                self.debugger.symbol_diagnostics = messages.to_vec();
+            }
         } else if let Some(sidecars) = staged.pcfx_symbols() {
             self.debugger
                 .set_v810_symbols(top_session::PCFX_V810, &sidecars.symbols);
@@ -537,7 +552,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&md.symbols.diagnostics);
         } else {
             self.debugger.clear_symbols();
-            if let Some(messages) = staged.a2600_symbol_diagnostics() {
+            if let Some(messages) = staged.atari_symbol_diagnostics() {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
@@ -561,7 +576,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx
         } else {
-            super::controls::input_layout_or_default(Some(staged.family))
+            super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);

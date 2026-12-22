@@ -25,7 +25,13 @@ pub(super) struct Inspection {
     start: String,
     /// What the last source export did.
     export_note: String,
-    pce_cdl_export: bool,
+    cdl_export: Option<CdlExport>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CdlExport {
+    Ca65,
+    Mads,
 }
 
 fn name(probe: &dyn Probe, space: AddressSpace) -> &'static str {
@@ -387,23 +393,28 @@ impl Inspection {
         action
     }
 
-    pub(super) const fn pce_cdl_export_requested(&self) -> bool {
-        self.pce_cdl_export
+    pub(super) const fn cdl_export_requested(&self) -> Option<CdlExport> {
+        self.cdl_export
     }
 
-    pub(super) fn pce_cdl_export_result(
+    pub(super) fn cdl_export_result(
         &mut self,
         ui: &Ui,
         result: Option<&Result<String, top_host_api::DebugError>>,
+        a5200: bool,
     ) {
-        if self.pce_cdl_export
+        if self.cdl_export.is_some()
             && let Some(result) = result
         {
-            self.pce_cdl_export = false;
+            self.cdl_export = None;
             self.export_note = match result {
                 Ok(source) => {
                     ui.ctx().copy_text(source.clone());
-                    top_i18n::t!("shell-pce-cdl-copied")
+                    if a5200 {
+                        top_i18n::t!("shell-a5200-cdl-copied")
+                    } else {
+                        top_i18n::t!("shell-pce-cdl-copied")
+                    }
                 }
                 Err(_) => top_i18n::t!("shell-pce-cdl-export-error"),
             };
@@ -448,19 +459,31 @@ impl Inspection {
                 if ui.button("Clear coverage").clicked() {
                     action = Some(Action::ClearCdl);
                 }
-                if probe
+                let a5200 = probe.a5200_video_tracking().is_some();
+                let pce = probe
                     .cpus()
                     .iter()
-                    .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
-                    && ui
-                        .add_enabled(
-                            !self.pce_cdl_export,
-                            egui::Button::new(top_i18n::t!("shell-pce-cdl-copy")),
-                        )
-                        .clicked()
-                {
-                    self.pce_cdl_export = true;
-                    self.export_note.clear();
+                    .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME);
+                for (visible, label, dialect) in [
+                    (
+                        a5200 || pce,
+                        top_i18n::t!("shell-pce-cdl-copy"),
+                        CdlExport::Ca65,
+                    ),
+                    (
+                        a5200,
+                        top_i18n::t!("shell-a5200-cdl-copy-mads"),
+                        CdlExport::Mads,
+                    ),
+                ] {
+                    if visible
+                        && ui
+                            .add_enabled(self.cdl_export.is_none(), egui::Button::new(label))
+                            .clicked()
+                    {
+                        self.cdl_export = Some(dialect);
+                        self.export_note.clear();
+                    }
                 }
                 // The Atari 2600 exports what it logged as assembler source.
                 if supported == TraceCpuMask::M6507 && ui.button("Copy DASM source").clicked() {

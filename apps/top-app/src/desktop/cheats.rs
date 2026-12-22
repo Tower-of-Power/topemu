@@ -8,8 +8,13 @@
 use std::{fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
-use top_cheats::{Kind, Patches, Support, System, UserCheat, decode, validate};
+use top_cheats::{
+    Kind, Patches, Support, System, UserCheat, decode,
+    gba::{self, DeviceFormat, ListError, Program},
+    validate,
+};
 use top_content::Family;
+use top_i18n::t;
 use top_runtime::Command;
 use top_ui::{
     game_list::GameCheat,
@@ -34,6 +39,7 @@ fn cheat_system(family: Family) -> Option<System> {
         Family::Atari5200 => Some(System::Atari5200),
         Family::Snes => Some(System::Snes),
         Family::PcEngine | Family::SuperGrafx => Some(System::PcEngine),
+        Family::GameBoyAdvance => Some(System::GameBoyAdvance),
         // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341; NES with #694.
         Family::NeoGeo
         | Family::NeoGeoCd
@@ -42,19 +48,31 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::NeoGeoPocketColor
         | Family::Nes
         | Family::Fds
-        | Family::GameBoyAdvance
         | Family::Atari7800
         | Family::Jaguar => None,
     }
 }
 
-fn kind_label(kind: Kind) -> &'static str {
+fn kind_label(system: Option<System>, kind: Kind) -> &'static str {
     match kind {
         Kind::GameGenie => "Game Genie",
+        Kind::Par if system == Some(System::GameBoyAdvance) => "GameShark / CodeBreaker (auto)",
         Kind::Par => "Pro Action Replay",
         Kind::Ram => "RAM code",
         Kind::Rom => "ROM patch",
+        Kind::Device(DeviceFormat::CodeBreaker) => "CodeBreaker",
+        Kind::Device(DeviceFormat::ActionReplayV1) => "Action Replay v1/v2",
+        Kind::Device(DeviceFormat::ActionReplayV3) => "Action Replay v3",
+        Kind::Device(DeviceFormat::RawV1) => "Action Replay v1/v2 (raw)",
+        Kind::Device(DeviceFormat::RawV3) => "Action Replay v3 (raw)",
     }
+}
+
+/// One GBA list, admitted against the running cartridge's game code.
+fn gba_list(kind: Kind, text: &str, game_id: Option<u32>) -> Result<Program, ListError> {
+    let program = gba::decode_list(kind, text)?;
+    program.check_game_id(game_id)?;
+    Ok(program)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -162,6 +180,8 @@ pub(super) struct State {
     /// The content SHA-1 this state belongs to.
     sha1: Option<String>,
     system: Option<System>,
+    /// The running GBA cartridge's game code, which device lists name.
+    game_id: Option<u32>,
     index: Vec<GameCheat>,
     index_enabled: Vec<bool>,
     user: Vec<UserCheat>,
@@ -200,11 +220,17 @@ impl State {
     /// cannot apply ROM patches.
     fn entry_error(&self, kind_key: &str, codes: &[&str]) -> Option<String> {
         let system = self.system?;
-        let Some(kind) = Kind::from_key(kind_key) else {
+        let Some(kind) = Kind::from_index_key(system, kind_key) else {
             return Some(format!("Unknown code type '{kind_key}'."));
         };
         if codes.is_empty() {
             return Some("This entry has no codes.".into());
+        }
+        // A GBA entry's codes are the lines of one list.
+        if system == System::GameBoyAdvance {
+            return gba_list(kind, &codes.join("\n"), self.game_id)
+                .err()
+                .map(|error| error.to_string());
         }
         for code in codes {
             match decode(system, kind, code).and_then(|patch| validate(system, patch)) {
@@ -226,20 +252,43 @@ impl State {
         None
     }
 
+    /// What the panel shows under an entry's name: its format and codes,
+    /// or, for a GBA list, its length and the lines that do nothing.
+    fn detail(&self, kind: Kind, codes: &[&str]) -> String {
+        let label = kind_label(self.system, kind);
+        if self.system != Some(System::GameBoyAdvance) {
+            return format!("{label} · {}", codes.join(", "));
+        }
+        let text = codes.join("\n");
+        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        let mut detail = format!("{label} · {}", t!("cheats-gba-lines", count = lines));
+        if let Ok(program) = gba::decode_list(kind, &text) {
+            for note in program.notes() {
+                detail.push('\n');
+                detail.push_str(&t!(
+                    "cheats-gba-note",
+                    line = note.line,
+                    note = note.message
+                ));
+            }
+        }
+        detail
+    }
+
     fn entries(&self) -> Vec<Entry> {
         let index = self
             .index
             .iter()
             .zip(&self.index_enabled)
             .map(|(cheat, on)| {
-                let kind = Kind::from_key(&cheat.kind);
+                let kind = self
+                    .system
+                    .and_then(|system| Kind::from_index_key(system, &cheat.kind));
                 let codes: Vec<&str> = cheat.codes.iter().map(String::as_str).collect();
                 Entry {
                     name: cheat.name.clone(),
-                    detail: kind.map_or_else(
-                        || cheat.kind.clone(),
-                        |kind| format!("{} · {}", kind_label(kind), cheat.codes.join(", ")),
-                    ),
+                    detail: kind
+                        .map_or_else(|| cheat.kind.clone(), |kind| self.detail(kind, &codes)),
                     enabled: *on,
                     user: false,
                     error: self.entry_error(&cheat.kind, &codes),
@@ -247,7 +296,7 @@ impl State {
             });
         let user = self.user.iter().map(|cheat| Entry {
             name: cheat.name.clone(),
-            detail: format!("{} · {}", kind_label(cheat.kind), cheat.code),
+            detail: self.detail(cheat.kind, &[&cheat.code]),
             enabled: cheat.enabled,
             user: true,
             error: self.entry_error(cheat.kind.key(), &[&cheat.code]),
@@ -270,6 +319,32 @@ impl State {
         if let Some(system) = self.system {
             self.panel.system = system;
         }
+    }
+
+    /// The one list the enabled GBA entries make, in panel order. An
+    /// entry the panel shows as invalid never contributes.
+    fn gba_program(&self) -> Program {
+        let index = self
+            .index
+            .iter()
+            .zip(&self.index_enabled)
+            .filter(|(_, on)| **on)
+            .filter_map(|(cheat, _)| {
+                let kind = Kind::from_index_key(System::GameBoyAdvance, &cheat.kind)?;
+                Some((kind, cheat.codes.join("\n")))
+            });
+        let user = self
+            .user
+            .iter()
+            .filter(|cheat| cheat.enabled)
+            .map(|cheat| (cheat.kind, cheat.code.clone()));
+        let mut program = Program::default();
+        for (kind, text) in index.chain(user) {
+            if let Ok(list) = gba_list(kind, &text, self.game_id) {
+                program.append(list);
+            }
+        }
+        program
     }
 
     /// The patches the enabled entries decode to. An entry the
@@ -341,6 +416,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let unsupported = game.linked || game.is_pcfx();
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
+        self.cheats.game_id = game.gba_game_id;
         self.cheats.sha1.clone_from(&sha1);
         self.cheats.system = if unsupported {
             None
@@ -404,14 +480,24 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     }
 
     fn send_cheats(&mut self) {
-        if self.cheats.system.is_none() {
+        let Some(system) = self.cheats.system else {
             return;
-        }
-        let patches = self.cheats.patches();
+        };
+        let (command, pending) = if system == System::GameBoyAdvance {
+            (
+                Command::SetGbaCheats(Box::new(self.cheats.gba_program())),
+                super::Pending::GbaCheats,
+            )
+        } else {
+            (
+                Command::SetCheats(self.cheats.patches()),
+                super::Pending::Cheats,
+            )
+        };
         if let Some(game) = &mut self.game {
-            match game.core.send(Command::SetCheats(patches)) {
+            match game.core.send(command) {
                 Ok(tag) => {
-                    game.pending.insert(tag, super::Pending::Cheats);
+                    game.pending.insert(tag, pending);
                 }
                 Err(error) => self.report(error),
             }
@@ -490,6 +576,48 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gba_lists_combine_and_name_the_failing_line() {
+        let user = |kind, code: &str, enabled| UserCheat {
+            name: "Synthetic".into(),
+            kind,
+            code: code.into(),
+            enabled,
+        };
+        let state = State {
+            system: Some(System::GameBoyAdvance),
+            user: vec![
+                user(Kind::Ram, "02000000:01\n02000001:02", true),
+                user(Kind::Ram, "02000002:03\nnot a code", true),
+                user(Kind::Ram, "02000004:04", false),
+                user(Kind::Rom, "08000000:0000", true),
+            ],
+            ..State::default()
+        };
+        let entries = state.entries();
+        assert_eq!(entries[0].error, None);
+        assert!(entries[1].error.as_ref().unwrap().starts_with("Line 2:"));
+        // The second entry is refused whole, so only three patches remain.
+        assert_eq!(state.gba_program().operations().len(), 3);
+    }
+
+    #[test]
+    fn a_gba_auto_index_entry_installs() {
+        let state = State {
+            system: Some(System::GameBoyAdvance),
+            index: vec![GameCheat {
+                name: "Synthetic".into(),
+                kind: "auto".into(),
+                // A plain 12-digit byte write, detected as CodeBreaker.
+                codes: vec!["32000000 0001".into()],
+            }],
+            index_enabled: vec![true],
+            ..State::default()
+        };
+        assert_eq!(state.entries()[0].error, None);
+        assert_eq!(state.gba_program().operations().len(), 1);
+    }
 
     #[test]
     fn user_codes_round_trip_through_the_config_file() {

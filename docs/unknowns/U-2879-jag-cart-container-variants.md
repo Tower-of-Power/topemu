@@ -23,4 +23,4 @@ Compare with the Atari linker and `JagServer` documentation and with files produ
 
 ## Current implementation choice
 
-Follow Virtual Jaguar and reject unusual COFF layouts.
+Follow Virtual Jaguar and reject unusual COFF layouts. Reject `JagServer` types other than 2 and 3, type 2 takes its length field, type 3 runs to the end of the file, and an entry outside the loaded text and data is refused.

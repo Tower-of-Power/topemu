@@ -111,6 +111,9 @@ pub struct Context<P> {
     /// Vector actually taken on a handler-entry probe. BRK/reset do not set it.
     pub interrupt: Option<Interrupt>,
     pub returning: bool,
+    /// Cartridge bank and payload offset mapped at the instruction an `Insn`
+    /// probe names. `None` for other probes and outside the cartridge.
+    pub window: Option<(u8, u32)>,
     pub access_role: Option<AccessRole>,
     /// Physical backing of a completed transfer, when the board supplies one.
     pub backing: Option<CycleBacking>,

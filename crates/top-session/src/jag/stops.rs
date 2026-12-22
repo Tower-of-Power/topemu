@@ -9,8 +9,8 @@ use top_core::{
     jag::debug::{self, DebugAccess, DebugEvent, Debugger, InputKind, Variant},
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AppliedWrite, DebugStop, Rule, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, Time, WriterOrigin,
+    AccessKind, AccessPhase, AccessSpace, AppliedWrite, DebugStop, JagDeviceCapture, Rule, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, Time, WriterOrigin,
 };
 
 use super::{
@@ -176,10 +176,13 @@ impl StopMatches {
 
 #[derive(Default)]
 pub(super) struct Debug {
+    pub faults: Option<Box<super::faults::Faults>>,
+    pub retain_faults: bool,
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
     pub track_writes: bool,
     pub video: Option<Recorder>,
+    pub devices: Option<(JagDeviceCapture, super::device_debug::Recorder)>,
     pub profile: Option<Box<Profile>>,
     pub load: Option<Box<Load>>,
     pub bus_timeline: Option<Box<Load>>,
@@ -200,6 +203,8 @@ impl Debug {
             || self.load.is_some()
             || self.bus_timeline.is_some()
             || self.video.is_some()
+            || self.devices.is_some()
+            || self.faults.is_some()
     }
 
     pub fn sync_writes(&mut self, cut: Time) {
@@ -259,6 +264,10 @@ impl Debug {
             **timeline = Load::new(cut, hold).with_timeline();
         }
         self.video = self.video.as_ref().map(|_| Recorder::default());
+        if let Some((_, recorder)) = &mut self.devices {
+            *recorder = super::device_debug::Recorder::default();
+        }
+        self.faults = self.faults.as_ref().map(|_| Box::default());
     }
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
@@ -462,6 +471,18 @@ impl Debug {
 }
 
 impl Debugger for Debug {
+    fn audio_enabled(&self) -> bool {
+        matches!(self.devices, Some((JagDeviceCapture::Audio, _)))
+    }
+
+    fn cd_enabled(&self) -> bool {
+        matches!(self.devices, Some((JagDeviceCapture::Cd, _)))
+    }
+
+    fn faults_enabled(&self) -> bool {
+        self.retain_faults && self.faults.is_some()
+    }
+
     fn load_enabled(&self) -> bool {
         self.load.is_some() || self.bus_timeline.is_some()
     }
@@ -537,6 +558,18 @@ impl Debugger for Debug {
         if let Some(video) = &mut self.video {
             for &event in events {
                 video.retain(at, event);
+            }
+        }
+        if let Some((_, recorder)) = &mut self.devices {
+            for &event in events {
+                recorder.retain(at, event);
+            }
+        }
+        if self.retain_faults
+            && let Some(faults) = &mut self.faults
+        {
+            for &event in events {
+                faults.retain(at, event);
             }
         }
         core::mem::swap(&mut self.progress, &mut self.trial);

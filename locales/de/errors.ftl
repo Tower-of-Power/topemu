@@ -274,6 +274,17 @@ pce-save-import-integrity = Im Hardcore-Modus kann kein Speicher importiert werd
 pce-save-export-live = In diese Datei speichert das laufende Spiel. Wähle einen anderen Namen oder Ordner.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = Die Datei hat { $actual } Bytes; dieser Speicher hat { $expected } Bytes.
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+    [one] Kartenstreifen bereit. Lies ihn im e-Reader ein.
+   *[other] { $count } Kartenstreifen bereit. Lies sie im e-Reader der Reihe nach ein.
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = Das ist keine verwendbare e-Reader-Kartendatei.
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = Die Karte wurde nicht eingelesen. Im Hardcore-Modus und während eines Films können keine Karten eingelesen werden.
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = Im e-Reader warten schon so viele Streifen wie möglich. Lies zuerst einige davon ein.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -300,6 +311,19 @@ error-gba-bios-wrong-length = Die für { $slot } gewählte Datei hat { $found } 
 error-gba-bios-unknown = Die für { $slot } gewählte Datei stimmt mit keinem bekannten SHA-1-Digest überein. Wählen Sie ein verifiziertes Abbild unter Einstellungen → BIOS.
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } konnte { $slot } nicht lesen. Prüfen Sie die Datei unter Einstellungen → BIOS. { $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+    [one] { $count } Zeile
+   *[other] { $count } Zeilen
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = Zeile { $line }: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = Die Codes wurden nicht angewendet: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = zu viele Codes sind aktiviert.
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = die laufende Sitzung nimmt keine Cheats an (Hardcore-Modus oder ein Film).
 
 ## Atari Jaguar and Jaguar CD (issue #718).
 
@@ -369,11 +393,24 @@ jaguar-firmware-missing = { $expected }. Das Abbild wurde nicht angegeben.
 jaguar-firmware-mismatch = { $expected }. Das angegebene Abbild hat { $length } Bytes und SHA-1 { $hash }.
 jaguar-start-failed = Jaguar konnte nicht gestartet werden. { $error }
 jaguar-cd-eeprom-size = Das EEPROM-Abbild des Jaguar CD muss genau 128 Bytes groß sein.
-jaguar-cd-speed-unqualified = Feste CD-Geschwindigkeiten setzen eine qualifizierte Jaguar-CD-Firmware voraus. Wähle die native CD-Geschwindigkeit, um fortzufahren.
+jaguar-cd-speed-unqualified = Eine feste CD-Geschwindigkeit setzt eine dafür geprüfte Jaguar-CD-Firmware voraus. Stelle CD-Datenrate auf Vom Spiel gesteuert, um fortzufahren.
 jaguar-state-machine-mismatch = Slot { $slot } braucht Jaguar-Platine, Firmware, Medium und Maschineneinstellungen wie beim Speichern.
 jaguar-state-save-mismatch = Slot { $slot } braucht die EEPROM- und Memory-Track-Abbilder vom Beginn der ursprünglichen Sitzung.
 jaguar-state-invalid = Slot { $slot } konnte nicht geladen werden: Der Jaguar-Zustand ist ungültig oder beschädigt.
 jaguar-claim-cd-speed = Integritätsnachweise setzen voraus, dass das Spiel die CD-Datenrate steuert.
 jaguar-claim-clock-scale = Integritätsnachweise setzen den Originaltakt des Jaguar voraus.
 jaguar-claim-idle-loop = Integritätsnachweise setzen voraus, dass das Überspringen der Leerlaufschleife beim Jaguar aus ist.
-jaguar-claim-unqualified = Diese Kombination aus Jaguar-Firmware und Medium ist für Integritätsnachweise noch nicht qualifiziert.
+jaguar-claim-unqualified = Diese Kombination aus Jaguar-Firmware und Disc oder Modul ist für Integritätsnachweise noch nicht geprüft.
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+jaguar-sideload-session = { $console } · Entwicklungsprogramm
+jaguar-sideload-integrity = Ein Entwicklungsprogramm kann im Hardcore-Modus von RetroAchievements nicht laufen. Schalte Hardcore aus, um es zu nutzen.
+jaguar-sideload-too-large = Die ausführbare Datei ist zu groß.
+jaguar-sideload-unrecognized = Die Datei ist kein ABS-, COFF- oder JagServer-Programm.
+jaguar-sideload-truncated = Die ausführbare Datei ist kürzer, als ihr Header angibt.
+jaguar-sideload-layout = Das Programm verwendet einen Aufbau, der nicht unterstützt wird.
+jaguar-sideload-range = Das Programm passt nicht in die 2 MiB DRAM der Konsole.
+jaguar-sideload-entry = Die Startadresse des Programms ist ungerade oder liegt außerhalb des geladenen Programms.
+jaguar-sideload-firmware = Ein Entwicklungsprogramm braucht ein Entwickler-Boot-ROM: --boot stub93, stub94 oder open.
+jaguar-sideload-ready-pc = Die Adresse bei --sideload-ready muss eine gerade 24-Bit-Adresse sein.

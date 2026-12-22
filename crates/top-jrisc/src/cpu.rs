@@ -60,6 +60,25 @@ pub struct DebugTick {
     pub transfer_pc: Option<u32>,
     pub handler: Option<u32>,
     pub matrix_read: Option<(u32, u32, u32)>,
+    pub faults: DebugFaults,
+    faults_enabled: bool,
+}
+
+/// A control-flow or prefetch restriction observed at instruction issue.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DebugFlowFault {
+    ExternalBranch,
+    SlotBranch,
+    SlotMove,
+    StepMovei,
+}
+
+/// Facts sampled at the actual issue or late operand read edge.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DebugFaults {
+    pub flow: Option<DebugFlowFault>,
+    pub load_overwrite: bool,
+    pub indexed_store: Option<(u32, u32)>,
 }
 
 pub struct Cpu {
@@ -532,6 +551,9 @@ impl Cpu {
             return;
         }
         if DEBUG && let Some(debug) = debug {
+            if debug.faults_enabled {
+                debug.faults = self.issue_faults(inst, result);
+            }
             debug.start = Some((pc, word));
             debug.operand = operand.map(|(m, logical)| (logical, m.address, m.kind, m.width));
             debug.immediate_retirement = matches!(
@@ -573,6 +595,55 @@ impl Cpu {
             self.execute_control(inst, result, s, d, slot.is_some());
         }
         self.finish_issue(pc, word, bank, None, slot, tick);
+    }
+
+    fn issue_faults(&self, inst: Decoded, result: ResultLatch) -> DebugFaults {
+        let local = self.own_sram(result.pc);
+        let slot = self.st.redirect.is_some();
+        // Notes 7 and 10. Only a taken outer redirect creates the hazardous
+        // slot. Restrict the external-load overwrite to the documented
+        // adjacent pair and the same physical destination.
+        let flow = match inst.op {
+            Op::Jump | Op::Jr if slot => Some(DebugFlowFault::SlotBranch),
+            Op::Jump | Op::Jr if !local && alu::condition(inst.b, self.flags()) => {
+                Some(DebugFlowFault::ExternalBranch)
+            }
+            Op::Movei | Op::Movepc if slot => Some(DebugFlowFault::SlotMove),
+            Op::Movei if !local && self.st.ctrl & STEP != 0 => Some(DebugFlowFault::StepMovei),
+            _ => None,
+        };
+        DebugFaults {
+            flow,
+            load_overwrite: local
+                && matches!(
+                    inst.op,
+                    Op::Resmac
+                        | Op::Move
+                        | Op::Moveq
+                        | Op::Movefa
+                        | Op::Movei
+                        | Op::Movepc
+                        | Op::Mtoi
+                        | Op::Normi
+                )
+                && !(matches!(inst.op, Op::Move | Op::Mtoi | Op::Normi) && inst.a == inst.b)
+                && self.external_load_pending(result.register, Some(result.pc)),
+            indexed_store: None,
+        }
+    }
+
+    fn external_load_pending(&self, register: u8, adjacent_to: Option<u32>) -> bool {
+        self.st
+            .external
+            .iter()
+            .flatten()
+            .copied()
+            .chain(self.st.gateway.and_then(|gateway| gateway.operand))
+            .any(|memory| {
+                memory.kind == Kind::Read
+                    && memory.register == register
+                    && adjacent_to.is_none_or(|pc| memory.pc.wrapping_add(2) & ADDRESS == pc)
+            })
     }
 
     #[expect(
@@ -755,7 +826,20 @@ impl Cpu {
 
     /// Advance with instruction start and retirement observations.
     pub fn tick_debug(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> (Tick, DebugTick) {
-        let mut debug = DebugTick::default();
+        self.tick_debug_faults(bus, host_local_busy, false)
+    }
+
+    /// Advance with optional guest-fault observations at the relevant edges.
+    pub fn tick_debug_faults(
+        &mut self,
+        bus: &mut impl Bus,
+        host_local_busy: bool,
+        faults_enabled: bool,
+    ) -> (Tick, DebugTick) {
+        let mut debug = DebugTick {
+            faults_enabled,
+            ..DebugTick::default()
+        };
         let tick = self.tick_inner::<true>(bus, host_local_busy, Some(&mut debug));
         (tick, debug)
     }
@@ -792,7 +876,7 @@ impl Cpu {
         if let Some(slot) = retiring {
             tick.commit = self.commit(slot);
         }
-        let late_operand = self.read_indexed_store();
+        let late_operand = self.read_indexed_store(if DEBUG { debug.as_deref_mut() } else { None });
         let write_collision = retiring.is_some() && self.ready_result().is_some();
         let flags_store_pending = self.st.local.is_some_and(|memory| {
             memory.kind == Kind::Write && memory.address & !3 == self.variant().control_base()
@@ -825,5 +909,133 @@ impl Cpu {
         }
         self.st.now += 1;
         tick
+    }
+}
+
+#[cfg(test)]
+mod fault_tests {
+    use super::*;
+
+    fn issue_faults(cpu: &Cpu, opcode: u16, a: u16, b: u16, pc: u32) -> DebugFaults {
+        let inst = decode(cpu.variant(), opcode << 10 | a << 5 | b);
+        cpu.issue_faults(
+            inst,
+            ResultLatch {
+                pc,
+                register: inst.b,
+                ..ResultLatch::default()
+            },
+        )
+    }
+
+    #[test]
+    fn external_branch_requires_taken_redirect() {
+        let cpu = Cpu::new(Variant::Gpu);
+        assert_eq!(
+            issue_faults(&cpu, 52, 0, 0, 0x4000).flow,
+            Some(DebugFlowFault::ExternalBranch)
+        );
+        assert_ne!(
+            issue_faults(&cpu, 52, 0, 3, 0x4000).flow,
+            Some(DebugFlowFault::ExternalBranch)
+        );
+        assert_ne!(
+            issue_faults(&cpu, 52, 0, 0, cpu.pc()).flow,
+            Some(DebugFlowFault::ExternalBranch)
+        );
+    }
+
+    #[test]
+    fn branch_and_immediate_in_taken_slot() {
+        let mut cpu = Cpu::new(Variant::Gpu);
+        let pc = cpu.pc();
+        assert_ne!(
+            issue_faults(&cpu, 52, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotBranch)
+        );
+        assert_ne!(
+            issue_faults(&cpu, 38, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotMove)
+        );
+        cpu.st.redirect = Some(Redirect::default());
+        assert_eq!(
+            issue_faults(&cpu, 52, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotBranch)
+        );
+        assert_eq!(
+            issue_faults(&cpu, 38, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotMove)
+        );
+        assert_eq!(
+            issue_faults(&cpu, 51, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotMove)
+        );
+        assert_ne!(
+            issue_faults(&cpu, 57, 0, 0, pc).flow,
+            Some(DebugFlowFault::SlotMove)
+        );
+    }
+
+    #[test]
+    fn external_movei_requires_single_step() {
+        let mut cpu = Cpu::new(Variant::Dsp);
+        assert_ne!(
+            issue_faults(&cpu, 38, 0, 0, 0x4000).flow,
+            Some(DebugFlowFault::StepMovei)
+        );
+        cpu.st.ctrl |= STEP;
+        assert_eq!(
+            issue_faults(&cpu, 38, 0, 0, 0x4000).flow,
+            Some(DebugFlowFault::StepMovei)
+        );
+        assert_ne!(
+            issue_faults(&cpu, 38, 0, 0, cpu.pc()).flow,
+            Some(DebugFlowFault::StepMovei)
+        );
+    }
+
+    #[test]
+    fn load_overwrite_requires_pending_load_and_no_self_read() {
+        let mut cpu = Cpu::new(Variant::Gpu);
+        let pc = cpu.pc();
+        cpu.st.external[0] = Some(Memory {
+            pc,
+            kind: Kind::Read,
+            register: 3,
+            ..Memory::default()
+        });
+        assert!(issue_faults(&cpu, 34, 0, 3, pc + 2).load_overwrite);
+        assert!(!issue_faults(&cpu, 34, 0, 3, pc + 4).load_overwrite);
+        assert!(!issue_faults(&cpu, 34, 3, 3, pc + 2).load_overwrite);
+    }
+
+    #[test]
+    fn indexed_store_reports_only_an_unfinished_producer_at_the_data_read() {
+        let mut cpu = Cpu::new(Variant::Dsp);
+        let pc = cpu.pc();
+        let store = Some(Memory {
+            pc,
+            address: pc,
+            register: 3,
+            late_read: true,
+            kind: Kind::Write,
+            ..Memory::default()
+        });
+        let mut debug = DebugTick {
+            faults_enabled: true,
+            ..DebugTick::default()
+        };
+        cpu.st.local = store;
+        assert!(cpu.read_indexed_store(Some(&mut debug)));
+        assert_eq!(debug.faults.indexed_store, None);
+
+        cpu.st.local = store;
+        cpu.st.external[0] = Some(Memory {
+            kind: Kind::Read,
+            register: 3,
+            ..Memory::default()
+        });
+        assert!(cpu.read_indexed_store(Some(&mut debug)));
+        assert_eq!(debug.faults.indexed_store, Some((pc, pc)));
     }
 }

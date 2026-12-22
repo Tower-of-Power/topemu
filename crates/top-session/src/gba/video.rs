@@ -11,6 +11,9 @@
 //! AGS-001, AGS-101, OXY and Game Boy Player output is not calibrated yet
 //! (U-2643).
 //!
+//! A Game Boy cartridge on a GBA (ADR-0025 §5) reads the same setting and uses
+//! [`GbaScreen::gb_correction`], the Game Boy family's integer GBA matrix.
+//!
 //! # Frame blending
 //!
 //! Each displayed channel is `(current * (256 - w) + previous * w + 128) >> 8`
@@ -28,6 +31,7 @@ use alloc::vec::Vec;
 use top_host_api::{FrameLayout, FrameRef};
 
 use super::Picture;
+use crate::gb::GbLcdCorrection;
 
 /// Panel the user wants the picture to look like.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -43,6 +47,22 @@ pub enum GbaScreen {
     Oxy,
     /// Game Boy Player on a television.
     GameBoyPlayer,
+}
+
+impl GbaScreen {
+    /// Colour correction of this screen for a Game Boy cartridge.
+    ///
+    /// The three handheld panels share one matrix until they are measured
+    /// (U-2643), and the Game Boy Player draws on a television. The Micro
+    /// cannot run Game Boy cartridges, so that choice reads as the first GBA's
+    /// screen (AGB).
+    #[must_use]
+    pub const fn gb_correction(self) -> GbLcdCorrection {
+        match self {
+            Self::Agb | Self::Ags001 | Self::Ags101 | Self::Oxy => GbLcdCorrection::Agb,
+            Self::GameBoyPlayer => GbLcdCorrection::Off,
+        }
+    }
 }
 
 /// Integer presentation controls downstream of the canonical A/V digests.

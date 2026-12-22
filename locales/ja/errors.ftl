@@ -274,6 +274,16 @@ pce-save-import-integrity = ハードコアモードではセーブメモリを�
 pce-save-export-live = そのファイルは実行中のゲームの保存先です。別の名前かフォルダーを選んでください。
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = ファイルは { $actual } バイトですが、このセーブメモリは { $expected } バイトです。
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+   *[other] ドットコード { $count } 本を用意しました。e-Reader で順にスキャンしてください。
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = 使用できるカードファイルではありません。
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = カードは読み込まれませんでした。ハードコアモード中やムービー再生中はカードを読み込めません。
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = e-Reader の待ち行列がいっぱいです。先にいくつかスキャンしてください。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -300,6 +310,18 @@ error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $fou
 error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+   *[other] { $count } 行
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = { $line } 行目: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = コードは適用されませんでした: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = 有効なコードが多すぎます。
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = 現在のセッションはチートを受け付けません (ハードコアモードまたはムービー)。
 
 ## Atari Jaguar and Jaguar CD (issue #718).
 
@@ -369,11 +391,24 @@ jaguar-firmware-missing = { $expected }。イメージが指定されていま�
 jaguar-firmware-mismatch = { $expected }。指定されたイメージは { $length } バイト、SHA-1 は { $hash } です。
 jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
 jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
-jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるにはネイティブ速度を選んでください。
+jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるには「CD データ速度」を「ゲーム制御」にしてください。
 jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
 jaguar-state-save-mismatch = スロット { $slot } には、元のセッション開始時の EEPROM と Memory Track のイメージが必要です。
 jaguar-state-invalid = スロット { $slot } を読み込めませんでした。Jaguar のステートが無効か破損しています。
 jaguar-claim-cd-speed = 整合性の証明には、CD データ速度がゲーム制御である必要があります。
 jaguar-claim-clock-scale = 整合性の証明には、Jaguar 本体の標準クロックが必要です。
 jaguar-claim-idle-loop = 整合性の証明には、Jaguar のアイドルループスキップがオフである必要があります。
-jaguar-claim-unqualified = この Jaguar のファームウェアとメディアの組み合わせは、整合性の証明の認定待ちです。
+jaguar-claim-unqualified = この Jaguar のファームウェアとディスクまたはカートリッジの組み合わせは、整合性の証明についてまだ検証されていません。
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+jaguar-sideload-session = { $console } · 開発用プログラム
+jaguar-sideload-integrity = 開発用プログラムは RetroAchievements の Hardcore モードでは実行できません。使うには Hardcore をオフにしてください。
+jaguar-sideload-too-large = 実行ファイルが大きすぎます。
+jaguar-sideload-unrecognized = このファイルは ABS、COFF、JagServer のいずれの実行ファイルでもありません。
+jaguar-sideload-truncated = 実行ファイルがヘッダーに書かれた長さより短くなっています。
+jaguar-sideload-layout = この実行ファイルの構成には対応していません。
+jaguar-sideload-range = プログラムが本体の 2 MiB の DRAM に収まりません。
+jaguar-sideload-entry = プログラムの開始アドレスが奇数か、読み込んだプログラムの外にあります。
+jaguar-sideload-firmware = 開発用プログラムには開発用のブートROMが必要です:--boot stub93、stub94、または open。
+jaguar-sideload-ready-pc = --sideload-ready のアドレスは偶数の 24 ビットアドレスである必要があります。

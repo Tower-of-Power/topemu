@@ -326,6 +326,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One row group per controller kind.
     pub(super) fn profile_section(
         &self,
         profile: Profile,

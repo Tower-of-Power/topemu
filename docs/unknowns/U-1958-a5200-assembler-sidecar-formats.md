@@ -30,3 +30,8 @@ See items 5 to 8 of the header of `crates/top-probe/src/a5200/mod.rs`: any blank
 separates label columns; an xasm row ends in `value name`; `Source: path` names the file
 that follows, else the rows belong to the listing's name with `.asm`; the ATasm symbol
 export is read as `name = $hhhh` or `name: hhhh` lines.
+
+The 5200 session also asks with the mapped cartridge bank as the assembler bank, which
+assumes that a program numbers its MADS banks like the cartridge; a label in bank 0 is
+found either way. The llvm-mos address layout (item 11 of the same header) was read from
+the SDK link script and no ELF file built for the 5200 has been imported yet.

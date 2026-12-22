@@ -223,13 +223,33 @@ jaguar-mouse-st = Atari ST mouse
 jaguar-mouse-amiga = Amiga mouse
 # Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
 jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--sideload FILE --sideload-ready 0xPC]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
 jaguar-firmware-missing = { $expected }. The image was not supplied.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
 jaguar-start-failed = Could not start Jaguar. { $error }
+# Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
+jaguar-sideload-session = { $console } · development sideload
+# Context: Launch-failure reason: RetroAchievements Hardcore mode is on. "Hardcore" is that service's mode name. Room: a paragraph.
+jaguar-sideload-integrity = A development sideload cannot run in RetroAchievements Hardcore mode. Turn Hardcore off to use it.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-too-large = The executable file is too large.
+# Context: Launch-failure reason. ABS, COFF and JagServer are file format names. Room: a paragraph.
+jaguar-sideload-unrecognized = The file is not an ABS, COFF or JagServer executable.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-truncated = The executable file is shorter than its header says.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-layout = The executable uses a layout that is not supported.
+# Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
+jaguar-sideload-range = The program does not fit in the console's 2 MiB of DRAM.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-entry = The program's start address is odd or outside the loaded program.
+# Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
+jaguar-sideload-firmware = A development sideload needs a development boot ROM: --boot stub93, stub94 or open.
+# Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
+jaguar-sideload-ready-pc = The --sideload-ready address must be an even 24-bit address.
 
 jaguar-cd-eeprom-size = The Jaguar CD EEPROM image must contain exactly 128 bytes.
 
@@ -273,14 +293,25 @@ pce-save-import-integrity = Save memory cannot be imported in Hardcore mode.
 pce-save-export-live = That is the file the running game saves to. Choose another name or folder.
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = The file is { $actual } bytes; this save memory is { $expected } bytes.
-jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+    [one] Card strip ready. Scan it in the e-Reader.
+   *[other] { $count } card strips ready. Scan them in order in the e-Reader.
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = This is not a usable e-Reader card file.
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = The card was not scanned. Cards cannot be scanned in Hardcore mode or while a movie plays.
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = The e-Reader already holds as many strips as it can. Scan some of them first.
+jaguar-cd-speed-unqualified = A fixed CD speed needs a Jaguar CD firmware verified for it. Set CD data speed to Guest-controlled to continue.
 jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar board, firmware, media and machine settings.
 jaguar-state-save-mismatch = Slot { $slot } requires the EEPROM and Memory Track images from the start of the original session.
 jaguar-state-invalid = Slot { $slot } could not be loaded because the Jaguar state is invalid or damaged.
 jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
 jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
 jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
-jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.
+jaguar-claim-unqualified = This Jaguar firmware and disc or cartridge combination has not been verified for integrity claims yet.
 
 ## Atari 7800 launch and run failures.
 
@@ -334,6 +365,19 @@ error-gba-bios-wrong-length = The file selected for { $slot } is { $found } byte
 error-gba-bios-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = Line { $line }: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = The codes were not applied: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = too many codes are enabled.
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = the running session does not accept cheats (Hardcore mode or a movie).
 
 ## Atari Jaguar and Jaguar CD (issue #718).
 

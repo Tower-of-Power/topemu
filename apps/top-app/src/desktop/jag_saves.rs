@@ -38,6 +38,9 @@ enum Pick {
     Import,
 }
 
+/// The native file chooser's answer, once the player gives one.
+type Choosing = mpsc::Receiver<io::Result<Option<PathBuf>>>;
+
 #[derive(Default)]
 pub(super) struct Manager {
     images: Vec<Image>,
@@ -46,7 +49,7 @@ pub(super) struct Manager {
     message: Option<(String, bool)>,
     confirm: Option<usize>,
     pick: Option<(Pick, usize)>,
-    chosen: Option<(Pick, usize, mpsc::Receiver<io::Result<Option<PathBuf>>>)>,
+    chosen: Option<(Pick, usize, Choosing)>,
 }
 
 /// The copy kept when an image is replaced or deleted.

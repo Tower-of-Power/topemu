@@ -95,6 +95,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_memory)
     }
 
+    /// The open Jaguar page that requires retained device events.
+    #[must_use]
+    pub fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        self.tools
+            .as_ref()
+            .and_then(super::tools::Request::jag_device_capture)
+    }
+
     /// Whether a `SoundBox` or KING CD panel is selected in this request.
     #[must_use]
     pub fn pcfx_audio_cd_open(&self) -> bool {
@@ -201,6 +209,7 @@ impl ViewRequest {
             .collect();
         View {
             tool_panels: super::tools::panels(probe),
+            a5200_video_tracking: probe.a5200_video_tracking(),
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
@@ -265,10 +274,15 @@ impl WriterView {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per probe capability"
+)]
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
     navigation: bool,
     conditional_access: bool,
+    labels: bool,
     interrupt_breaks: &'static [(&'static str, top_host_api::RuleTrigger)],
     io_mask: u64,
     listing_pc: Option<u32>,
@@ -302,6 +316,7 @@ impl CpuView {
             history,
             navigation,
             conditional_access: probe.supports_conditional_access(master),
+            labels: probe.supports_labels(master),
             interrupt_breaks: probe.interrupt_breaks(master),
             io_mask: probe.io_address_mask(master),
             listing_pc,
@@ -321,6 +336,7 @@ pub struct View {
     pub(super) tools: Option<super::tools::Data>,
     /// The tool panels the session supports.
     pub(super) tool_panels: Vec<super::tools::Panel>,
+    a5200_video_tracking: Option<bool>,
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
@@ -413,6 +429,10 @@ impl View {
 }
 
 impl Probe for View {
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        self.a5200_video_tracking
+    }
+
     fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
         self.cpu(source).ok()?.history.clone()
     }
@@ -424,6 +444,9 @@ impl Probe for View {
         source: SourceId,
     ) -> &'static [(&'static str, top_host_api::RuleTrigger)] {
         self.cpu(source).map_or(&[], |view| view.interrupt_breaks)
+    }
+    fn supports_labels(&self, source: SourceId) -> bool {
+        self.cpu(source).is_ok_and(|view| view.labels)
     }
     fn supports_conditional_access(&self, source: SourceId) -> bool {
         self.cpu(source).is_ok_and(|view| view.conditional_access)

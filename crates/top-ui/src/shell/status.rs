@@ -68,6 +68,8 @@ pub struct ShellStatus<'a> {
     pub cd: Option<&'a DiscReading>,
     /// Which save memories a running PC Engine has, in [`PceSave::ALL`] order.
     pub pce_saves: [bool; 3],
+    /// The running GBA cartridge is an e-Reader.
+    pub ereader: bool,
     pub mdplus: Option<(&'a DiscReading, bool)>,
     pub speed: Option<SpeedReading>,
     pub recording_seconds: Option<f64>,

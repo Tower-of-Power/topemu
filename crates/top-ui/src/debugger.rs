@@ -672,6 +672,11 @@ impl Debugger {
         self.symbols = symbols::Browser::pce(symbols);
     }
 
+    /// Populate the symbol browser from Atari 5200 sidecars.
+    pub fn set_a5200_symbols(&mut self, symbols: &top_probe::a5200::A5200Symbols) {
+        self.symbols = symbols::Browser::a5200(symbols);
+    }
+
     /// Populate the symbol browser from GBA sidecars.
     pub fn set_gba_symbols(&mut self, symbols: &top_probe::symbols::gba::GbaSymbols) {
         self.symbols = symbols::Browser::gba(symbols);
@@ -963,6 +968,9 @@ impl Debugger {
                             source: cpu.source,
                             selector: RuleSelector::Instruction { pc },
                         })));
+                    }
+                    Some(symbols::Action::BreakAtLabel(name)) => {
+                        cmd = cmd.take().or(Some(Command::BreakAtLabel(name)));
                     }
                     Some(symbols::Action::Memory(space, address)) => {
                         self.memory_windows.open_at(space, u64::from(address));
@@ -1641,22 +1649,8 @@ impl Debugger {
                         self.entered = false;
                         self.error = Some(format!("\"{target}\" is not a hexadecimal address."));
                     }
-                    None if probe.io_space(cpu.source).is_some() => {
-                        if let Some(pc) = parse_address(target).and_then(|v| u32::try_from(v).ok())
-                        {
-                            cmd = Some(Command::SetRule(Rule {
-                                source: cpu.source,
-                                selector: RuleSelector::Instruction { pc },
-                            }));
-                        }
-                    }
                     None => {
-                        cmd = Some(
-                            source_available
-                                .then(|| source::parse_rule(cpu.source, target))
-                                .flatten()
-                                .unwrap_or_else(|| Command::BreakAtLabel(target.into())),
-                        );
+                        cmd = named_breakpoint(probe, cpu.source, target, source_available);
                     }
                 }
             }
@@ -2034,6 +2028,42 @@ fn space_digits(probe: &dyn Probe, space: AddressSpace, address: u64) -> usize {
         (u64::BITS - end.leading_zeros()).div_ceil(4) as usize
     };
     digits.max(min_digits)
+}
+
+/// The breakpoint a typed entry that is no `$` address asks for. A probe with
+/// its own port space reads a bare number as an address.
+fn named_breakpoint(
+    probe: &dyn Probe,
+    source: SourceId,
+    target: &str,
+    source_available: bool,
+) -> Option<Command> {
+    if probe.io_space(source).is_some() {
+        if let Some(pc) = parse_address(target).and_then(|v| u32::try_from(v).ok()) {
+            return Some(Command::SetRule(Rule {
+                source,
+                selector: RuleSelector::Instruction { pc },
+            }));
+        }
+        let a5200_bank_address = probe.a5200_video_tracking().is_some()
+            && target.split_once(':').is_some_and(|(bank, address)| {
+                bank.len() == 2
+                    && address.len() == 4
+                    && bank
+                        .bytes()
+                        .chain(address.bytes())
+                        .all(|byte| byte.is_ascii_hexdigit())
+            });
+        if !a5200_bank_address && !source_available && !probe.supports_labels(source) {
+            return None;
+        }
+    }
+    Some(
+        source_available
+            .then(|| source::parse_rule(source, target))
+            .flatten()
+            .unwrap_or_else(|| Command::BreakAtLabel(target.into())),
+    )
 }
 
 fn parse_address(text: &str) -> Option<u64> {

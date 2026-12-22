@@ -375,11 +375,12 @@ impl A7800Session {
                 capture.run(system, target, step == depth.get()).ok()?;
             }
             let boundary = system.a7800_boundary()?;
-            capture.finish(boundary, region).map(|(codes, _)| codes)
+            capture.finish(boundary, region)?.picture
         });
-        if let Some(Some(codes)) = predicted {
+        if let Some(Some((codes, source))) = predicted {
             let mut picture = Picture::default();
             picture.codes = codes;
+            picture.tia = source == top_core::av::SourceId::Tia;
             picture.render(&self.presentation, region);
             picture.stamp(info);
             self.predicted = Some(picture);

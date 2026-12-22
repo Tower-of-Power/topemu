@@ -454,4 +454,4 @@
 
 mod controller;
 
-pub use controller::Butch;
+pub use controller::{Butch, FifoView};

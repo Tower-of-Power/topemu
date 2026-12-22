@@ -1194,19 +1194,18 @@ fn stage_jaguar_disc(
     use top_content::SessionDiagnostic;
     let refuse =
         |summary: String, detail: String| Refusal::new(source, None, Problem::new(summary, detail));
-    let imported = match imported {
-        Some(choice) => choice,
-        None => {
-            let path = top_runtime::mdcd::disc_image_path(&source.path)
-                .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
-            let probe = ngcd::probe(
-                &path,
-                &top_content::ImportOptions::new(),
-                &ngcd::stream_options(folders, config),
-            )
+    let imported = if let Some(choice) = imported {
+        choice
+    } else {
+        let path = top_runtime::mdcd::disc_image_path(&source.path)
             .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
-            ngcd::Choice { path, probe }
-        }
+        let probe = ngcd::probe(
+            &path,
+            &top_content::ImportOptions::new(),
+            &ngcd::stream_options(folders, config),
+        )
+        .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        ngcd::Choice { path, probe }
     };
     let layout = match imported.probe.evidence.session_diagnostic {
         SessionDiagnostic::None => None,
@@ -2416,6 +2415,14 @@ impl Staged {
     }
 
     /// The save stores an Atari 7800 locks while it runs.
+    pub(crate) fn hardware_family(&self) -> Family {
+        if matches!(self.launch, Launch::A7800(_)) {
+            Family::Atari7800
+        } else {
+            self.family
+        }
+    }
+
     pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
         match &self.launch {
             Launch::A7800(start) => start.stores().map(Path::to_path_buf).collect(),
@@ -2515,6 +2522,28 @@ impl Staged {
         }
     }
 
+    /// Whether a GBA start carries an e-Reader cartridge.
+    pub(crate) fn gba_ereader(&self) -> bool {
+        matches!(&self.launch, Launch::Gba(gba) if gba.has_ereader())
+    }
+
+    /// Why the staged machine can never hold Hardcore, when its family
+    /// knows before the start.
+    pub(crate) fn hardcore_blocker(&self) -> Option<&'static str> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.claim_refusal(),
+            _ => None,
+        }
+    }
+
+    /// The game code of a GBA cartridge's header.
+    pub(crate) fn gba_game_id(&self) -> Option<u32> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.game_id(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
         match &self.launch {
             Launch::Libretro(hosted) => Some(hosted),
@@ -2526,6 +2555,21 @@ impl Staged {
     pub(crate) fn a5200_labels(&self) -> Option<&'static str> {
         match &self.launch {
             Launch::A5200(start) => start.labels(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn a5200_symbols(&self) -> Option<&top_session::a5200_symbols::A5200Symbols> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbols()),
+            _ => None,
+        }
+    }
+
+    /// Why an Atari 5200 sidecar was not loaded.
+    pub(crate) fn a5200_symbol_diagnostics(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbol_diagnostics()),
             _ => None,
         }
     }
@@ -2585,11 +2629,9 @@ impl Staged {
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
-            // The GBA memory map is not wired to RA yet.
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
-            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
@@ -2634,6 +2676,12 @@ impl Staged {
             Launch::Linked(linked) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::GameGear,
                 bytes: &linked.seats[0].payload,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Gba(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::GameBoyAdvance,
+                bytes: &self.bytes,
                 path_hint,
                 is_patched,
             }),
@@ -2696,6 +2744,11 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// Whether this is a Game Boy cartridge running on a GBA.
+    pub fn gb_on_gba(&self) -> bool {
+        matches!(&self.launch, Launch::Gb(start) if start.on_gba())
+    }
+
     /// PC Engine sidecar names and import diagnostics.
     pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
         match &self.launch {
@@ -2720,11 +2773,11 @@ impl Staged {
         }
     }
 
-    /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing
-    /// for another system.
-    pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
+    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
+            Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
             _ => None,
         }
     }
