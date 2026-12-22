@@ -54,10 +54,10 @@ pub(super) fn dispatch(mut args: impl Iterator<Item = OsString>) -> Result<(), S
                 );
             }
             Some("--frame-out") if options.frame.is_none() => {
-                options.frame = Some(args.next().ok_or(USAGE)?.into())
+                options.frame = Some(args.next().ok_or(USAGE)?.into());
             }
             Some("--audio-out") if options.audio.is_none() => {
-                options.audio = Some(args.next().ok_or(USAGE)?.into())
+                options.audio = Some(args.next().ok_or(USAGE)?.into());
             }
             Some("--full-raster") => options.viewport = PceViewport::FullRaster,
             Some("--measure") => options.measure = true,
@@ -152,8 +152,11 @@ fn write_ppm(path: &Path, frame: FrameRef<'_>) -> Result<(), String> {
     let mut bytes = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
     for row in 0..frame.height as usize {
         let start = row * frame.pitch as usize;
-        for pixel in frame.pixels[start..start + frame.width as usize * 4].chunks_exact(4) {
-            let word = u32::from_ne_bytes(pixel.try_into().expect("XRGB8888 pixel"));
+        for &pixel in frame.pixels[start..start + frame.width as usize * 4]
+            .as_chunks::<4>()
+            .0
+        {
+            let word = u32::from_ne_bytes(pixel);
             bytes.extend_from_slice(&word.to_be_bytes()[1..]);
         }
     }
