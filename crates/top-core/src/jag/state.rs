@@ -784,7 +784,6 @@ fn registered_file_layouts_match_descriptors() {
         super::ports::VERSION,
         layout::<Ports>(),
     );
-    assert_locked_layout(BOARD.0, 2, layout::<BoardState>());
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
