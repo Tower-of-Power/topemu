@@ -652,3 +652,118 @@ option-pce-lcd = GT LCD Screen
 option-pce-lcd-off = Off
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = On
+
+## PC Engine controller port (#568).
+
+# Context: PC Engine settings, controller port device. Room: ~30 characters.
+option-pce-port = Controller port
+    .help = What is plugged into the console. A new choice starts the game again.
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-pad = Two-button pad
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-turbo-pad = Turbo pad
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue3 = Avenue Pad 3
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue6 = Avenue Pad 6
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-multitap = TurboTap
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-mouse = Mouse
+# Context: PC Engine settings, TurboTap socket 1 device. Room: ~30 characters.
+option-pce-tap1 = TurboTap socket 1
+    .help = What is plugged into this TurboTap socket. A new choice starts the game again.
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-pad = Pad
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-mouse = Mouse
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-empty = Empty
+# Context: PC Engine settings, TurboTap socket 2 device. Room: ~30 characters.
+option-pce-tap2 = TurboTap socket 2
+    .help = What is plugged into this TurboTap socket. A new choice starts the game again.
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-pad = Pad
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-mouse = Mouse
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-empty = Empty
+# Context: PC Engine settings, TurboTap socket 3 device. Room: ~30 characters.
+option-pce-tap3 = TurboTap socket 3
+    .help = What is plugged into this TurboTap socket. A new choice starts the game again.
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-pad = Pad
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-mouse = Mouse
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-empty = Empty
+# Context: PC Engine settings, TurboTap socket 4 device. Room: ~30 characters.
+option-pce-tap4 = TurboTap socket 4
+    .help = What is plugged into this TurboTap socket. A new choice starts the game again.
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-pad = Pad
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-mouse = Mouse
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-empty = Empty
+# Context: PC Engine settings, TurboTap socket 5 device. Room: ~30 characters.
+option-pce-tap5 = TurboTap socket 5
+    .help = What is plugged into this TurboTap socket. A new choice starts the game again.
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-pad = Pad
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-mouse = Mouse
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-empty = Empty
+# Context: PC Engine settings, turbo switch of button I. Room: ~30 characters.
+option-pce-turbo-i = Turbo I
+    .help = The turbo switch of button I, on every pad that has one.
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-off = Off
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-fast = Fast
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-slow = Slow
+# Context: PC Engine settings, turbo switch of button II. Room: ~30 characters.
+option-pce-turbo-ii = Turbo II
+    .help = The turbo switch of button II, on every pad that has one.
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-off = Off
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-fast = Fast
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-slow = Slow
+# Context: PC Engine settings, Avenue Pad 3 wiring. Room: ~30 characters.
+option-pce-avenue3-switch = Avenue Pad 3 button III
+    .help = Which button III presses.
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-select = Select
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-run = Run
+# Context: PC Engine settings, Avenue Pad 6 mode switch. Room: ~30 characters.
+option-pce-avenue6-mode = Avenue Pad 6 mode
+    .help = Six buttons for games that read them, two for games that do not.
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-six = 6 buttons
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-two = 2 buttons

@@ -455,6 +455,8 @@ pub struct PceLaunchOptions {
     /// The host's guess for a card the catalogue does not know, such as a
     /// region tag in the file name.
     pub region_hint: Option<top_core::pce::PceRegion>,
+    /// What is plugged into the controller port, a power-on choice.
+    pub controller: top_core::pce::PceController,
     /// Settings that change while the game runs, as it starts with them.
     pub live: PceLiveOptions,
 }
@@ -466,6 +468,7 @@ pub struct PceLiveOptions {
     pub run_ahead: Option<std::num::NonZeroU8>,
     /// The GT and `TurboExpress` screen blur.
     pub lcd: bool,
+    pub switches: top_session::PcePadSwitches,
 }
 
 /// Normalized `HuCard` media and the physical profile selected for launch.
@@ -508,6 +511,7 @@ impl PreparedPce {
             base,
             region,
             mapper: card.mapper(),
+            controller: options.controller,
             ..PceProfile::default()
         };
         Ok(Self {
@@ -576,6 +580,8 @@ impl PreparedPce {
         session.set_viewport(self.live.viewport);
         session.set_run_ahead(self.live.run_ahead);
         session.set_lcd(self.live.lcd);
+        // Queued at the first cut of an empty queue.
+        let _ = session.set_pad_switches(self.live.switches);
         Ok(session)
     }
 }

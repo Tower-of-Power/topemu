@@ -290,6 +290,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
             }
+            if game.family == top_content::Family::PcEngine {
+                return matches!(
+                    status.port_one_device,
+                    Some(top_session::pce::PCE_MOUSE | top_session::pce::PCE_MULTITAP_MOUSE)
+                );
+            }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
                     .into_iter()

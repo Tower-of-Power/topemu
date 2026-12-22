@@ -67,9 +67,10 @@ pub use pacing::vsync_interval;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::{PceAccessories, PceBase, PceRegion};
+pub use top_core::pce::{PceAccessories, PceBase, PceController, PceDevice, PceRegion};
 pub use top_session::pce::{
-    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
+    PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_TURBO_I_KEY,
+    PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PcePadSwitches, PceSaveDetach, PceSaveDetachReason,
     PceSaveStore, PceSession, PceViewport, pce_option_schema,
 };
 pub use top_session::{

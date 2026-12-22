@@ -33,7 +33,8 @@ impl PceDevice {
     }
 
     /// The buttons the device physically has.
-    pub(super) const fn buttons(self) -> u16 {
+    #[must_use]
+    pub const fn buttons(self) -> u16 {
         match self {
             Self::Empty => 0,
             Self::Pad => 0x00ff,
@@ -81,7 +82,8 @@ impl PceController {
     }
 
     /// The device in each addressable slot. A single socket is slot 0.
-    pub(crate) const fn slots(self) -> [PceDevice; 5] {
+    #[must_use]
+    pub const fn slots(self) -> [PceDevice; 5] {
         let none = PceDevice::Empty;
         match self {
             Self::Digital => [PceDevice::Pad, none, none, none, none],
