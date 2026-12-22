@@ -814,6 +814,7 @@ impl<O: Observer> Inspect<O> {
             resume: ResumeSet::new(),
             future: Vec::new(),
             history: None,
+            pce_profile: None,
             counters: Counters {
                 masters: [MasterCounters::EMPTY; MAX_MASTERS],
                 buses: [BusCounters {
