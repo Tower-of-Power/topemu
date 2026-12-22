@@ -262,7 +262,7 @@ impl StampedInput {
         if self.reset {
             PceHostInput::Reset
         } else {
-            PceHostInput::Pad(PceButtons(u16::from(self.buttons)))
+            PceHostInput::Pad(PceButtons(u16::from_le_bytes([self.buttons, 0])))
         }
     }
 }
