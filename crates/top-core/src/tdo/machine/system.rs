@@ -32,7 +32,7 @@ use crate::{
         TdoFileTools, TdoFirmware, TdoParameters, TdoPbusState,
         bus::TdoBus,
         debug::{
-            ArmMemory, SwiResolver, SwiTrace, Tap,
+            ArmMemory, Debugger, Error as DebugError, SwiResolver, SwiTrace, Tap,
             swi::{Capture, FaultsAndSwi},
         },
         video::{SinkOut, TdoField},
@@ -836,6 +836,17 @@ impl System<Tdo> {
         })?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(report)
+    }
+}
+
+impl Debugger {
+    pub(in crate::tdo) fn validate_target(&self, target: Time) -> Result<Time, DebugError> {
+        let from = self.cut();
+        if Tdo::reference_bounds(&self.system.machine.sys, from, target).is_none() {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.system.machine.canonical()?;
+        Ok(from)
     }
 }
 

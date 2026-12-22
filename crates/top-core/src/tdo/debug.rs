@@ -863,7 +863,7 @@ impl VideoJournal {
 /// Non-generic controller for an owned 3DO system. Integrity is fixed at
 /// attachment so every view, mutation and debugger command shares the gate.
 pub struct Debugger {
-    system: System<Tdo>,
+    pub(super) system: System<Tdo>,
     integrity: bool,
     recording: bool,
     rules: BTreeMap<u64, Rule>,
@@ -1240,15 +1240,6 @@ impl Debugger {
         let outcome = self.run(target, &mut journal, audio, Capture::Pcm)?;
         journal.publish(video);
         Ok(outcome)
-    }
-
-    fn validate_target(&self, target: Time) -> Result<Time, Error> {
-        let from = self.cut();
-        if Tdo::reference_bounds(&self.system.machine.sys, from, target).is_none() {
-            return Err(Error::InvalidTarget);
-        }
-        self.system.machine.canonical()?;
-        Ok(from)
     }
 
     fn play(
