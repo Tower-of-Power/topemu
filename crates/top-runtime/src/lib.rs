@@ -35,6 +35,7 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+pub mod pcfx;
 pub mod performance;
 pub mod pro;
 mod rewind_worker;
@@ -63,6 +64,7 @@ pub use ngp_desktop::{
 };
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
+pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
 pub use top_session::pce::{PceSession, PceViewport, pce_option_schema};

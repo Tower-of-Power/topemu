@@ -22,9 +22,10 @@ pub mod soundbox;
 mod state;
 mod timer;
 mod vdc;
+mod video;
 
 pub use backup::PcfxSaveStore;
-pub use debug::{PcfxTrace, PcfxTraceItem};
+pub use debug::{PcfxTrace, PcfxTraceItem, PcfxVdc, PcfxVdcSpace};
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
 pub use input::PcfxPortDevice;
@@ -32,7 +33,7 @@ pub use machine::{Pcfx, PcfxBios, PcfxBiosError, PcfxBiosRevision, PcfxMachine, 
 pub use state::{PcfxFileTools, PcfxScalars};
 pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
 
-use top_time::PcfxTimebase;
+pub use top_time::PcfxTimebase;
 
 const Q: u64 = PcfxTimebase::CLOCK;
 // Reserve the longest possible board deadline past an admitted tick. A run

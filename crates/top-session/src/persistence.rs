@@ -9,6 +9,10 @@ use top_state::PAGE;
 
 use crate::NativeSession;
 
+mod pcfx;
+pub(crate) use pcfx::PcfxBackups;
+pub use pcfx::pcfx_backup_filename;
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SavePage {
     pub offset: usize,

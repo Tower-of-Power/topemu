@@ -400,13 +400,20 @@ impl SoundState {
     /// Whether this state can sit at a board cut, where `tick` is the next
     /// oscillator cycle and `edge` the exclusive reference edge: every earlier
     /// sample and latch is done and none of the later ones.
-    pub(super) fn valid_at(&self, tick: u64, edge: u64) -> bool {
+    pub(super) fn valid_at(&self, tick: u64, edge: u64, power: super::power::Power) -> bool {
         let published = self.index.saturating_sub(u64::from(self.pending));
         let psg = tick.saturating_sub(1) / APU_TICK..=tick / APU_TICK;
         published == edge.saturating_sub(1) / GbaTimebase::AUDIO_SAMPLE
             && psg.contains(&self.psg_ticks)
             && (tick..=tick.saturating_add(FIRST_LATCH)).contains(&self.next_latch)
-            && self.at <= self.offset.saturating_add(tick)
+            // Debugger MMIO names the next oscillator period at a sub-cycle cut.
+            && self.at <= edge.div_ceil(GbaTimebase::MASTER_CYCLE)
+            && self.stopped == power.waiting()
+            && if self.stopped {
+                self.offset <= power.offset / GbaTimebase::MASTER_CYCLE
+            } else {
+                self.offset == power.offset / GbaTimebase::MASTER_CYCLE
+            }
     }
 }
 
@@ -524,7 +531,15 @@ impl Sound {
     /// In-run reset. The 48 kHz grid, the open window, pending sample and Wave
     /// RAM survive.
     pub fn reset(&mut self, at: MasterCycle) {
-        self.integrate(self.reference(at));
+        self.reset_period(at, self.reference(at));
+    }
+
+    pub(super) fn reset_at(&mut self, at: MasterCycle, cut: GbaCut) {
+        self.reset_period(at, cut.edge() / GbaTimebase::MASTER_CYCLE);
+    }
+
+    fn reset_period(&mut self, at: MasterCycle, period: u64) {
+        self.integrate(period);
         let banks = *self.psg.wave_banks();
         self.psg = AgbApu::power_on(banks);
         let old = self.state;
@@ -754,6 +769,20 @@ impl Sound {
         }
     }
 
+    pub(super) fn next_area_edge(&self) -> GbaCut {
+        GbaCut::new(if self.state.pending {
+            u64::MAX
+        } else {
+            super::board::reference(boundary(self.state.index + 1))
+        })
+    }
+
+    pub(super) fn close_area(&mut self, at: GbaCut) {
+        if self.next_area_edge() == at {
+            self.integrate(at.edge() / GbaTimebase::MASTER_CYCLE);
+        }
+    }
+
     /// Reference edge of the next sample to publish.
     #[must_use]
     pub const fn next_sample_edge(&self) -> GbaCut {
@@ -785,7 +814,15 @@ impl Sound {
     /// The oscillator stops at `at`: PSG and PWM freeze with it and the sample
     /// grid carries silence.
     pub fn enter_stop(&mut self, at: MasterCycle) {
-        self.integrate(self.reference(at));
+        self.stop_period(self.reference(at));
+    }
+
+    pub(super) fn enter_stop_at(&mut self, at: GbaCut) {
+        self.stop_period(at.edge() / GbaTimebase::MASTER_CYCLE);
+    }
+
+    fn stop_period(&mut self, period: u64) {
+        self.integrate(period);
         self.state.stopped = true;
     }
 

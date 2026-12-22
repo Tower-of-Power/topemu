@@ -336,6 +336,19 @@ impl Maria {
         }
     }
 
+    /// Ordinal of the next logical read while the bus grant is active.
+    /// At the end of the walk this is the number of reads already consumed.
+    #[must_use]
+    pub fn dma_next_ordinal(&self) -> Option<u16> {
+        (self.dma_bus() == DmaBus::Granted).then_some(self.dma.ordinal)
+    }
+
+    /// Whether the next step completes a DLL entry, updating the latched zone.
+    #[must_use]
+    pub const fn dma_next_read_enters_zone(&self) -> bool {
+        matches!(self.dma.phase, Phase::FirstDll | Phase::NextDll) && self.dma.bytes_read == 2
+    }
+
     /// Grants a requested pass after completion of any in-flight CPU access.
     /// Call at the board's grant timestamp, then consume logical reads
     /// in ordinal order before advancing to a later edge.
