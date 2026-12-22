@@ -274,3 +274,91 @@
 //! - \[9] `7800.8bitdev.org/index.php/7800_Software_Guide`, wiki revision 1355.
 //! - \[10] `ProSystem` (`github.com/libretro/prosystem-libretro`) at
 //!   `8a88014287c7a01cd568067e5a557d0a2b2a051f`: no HSC or XM code in `core/`.
+
+use alloc::boxed::Box;
+use top_cart::a7800::Firmware;
+use top_state::{MemBlock, MemClass, MemId};
+
+use super::PowerOnError;
+
+pub(super) const HSC_PATH: [u8; 4] = [7, 0, 0, 0];
+const SRAM_LEN: usize = 2048;
+
+/// Launch media for the High Score Cartridge.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HscMedia<'a> {
+    pub rom: Option<&'a [u8]>,
+    pub sram: Option<&'a [u8]>,
+}
+
+pub(super) struct HighScore {
+    rom: Option<Box<[u8]>>,
+    pub(super) sram: MemBlock,
+}
+
+impl HighScore {
+    pub(super) fn new(media: HscMedia<'_>, required: bool) -> Result<Self, PowerOnError> {
+        if let Some(rom) = media.rom {
+            if !Firmware::HighScore.matches(rom) {
+                return Err(PowerOnError::HscRomWrong);
+            }
+        } else if required {
+            return Err(PowerOnError::HscRomMissing);
+        }
+        Self::with_sram(media)
+    }
+
+    pub(super) fn with_sram(media: HscMedia<'_>) -> Result<Self, PowerOnError> {
+        let bytes = media.sram.unwrap_or(&[0xff; SRAM_LEN]);
+        if bytes.len() != SRAM_LEN {
+            return Err(PowerOnError::HscSramSize(bytes.len()));
+        }
+        let mut sram = MemBlock::new(
+            MemId {
+                path: HSC_PATH,
+                key: 1,
+            },
+            MemClass::Durable,
+            SRAM_LEN,
+        );
+        assert!(sram.write(0, bytes));
+        Ok(Self {
+            rom: media.rom.map(Box::from),
+            sram,
+        })
+    }
+
+    pub(super) fn rom(&self) -> Option<&[u8]> {
+        self.rom.as_deref()
+    }
+
+    pub(super) fn read_sram(&self, address: u16) -> u8 {
+        self.sram.bytes()[usize::from(address & 0x07ff)]
+    }
+
+    pub(super) fn read_rom(&self, address: u16) -> u8 {
+        self.rom()
+            .map_or(0xff, |rom| rom[usize::from(address & 0x0fff)])
+    }
+
+    pub(super) fn write_sram(&mut self, address: u16, data: u8) {
+        assert!(self.sram.set(usize::from(address & 0x07ff), data));
+    }
+
+    pub(super) fn read(&self, address: u16) -> Option<u8> {
+        match address {
+            0x1000..=0x17ff => Some(self.read_sram(address)),
+            0x3000..=0x3fff => Some(self.read_rom(address)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn write(&mut self, address: u16, data: u8) -> bool {
+        match address {
+            0x1000..=0x17ff => self.write_sram(address, data),
+            0x3000..=0x3fff => {}
+            _ => return false,
+        }
+        true
+    }
+}
