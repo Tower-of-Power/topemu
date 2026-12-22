@@ -337,10 +337,6 @@ fn run() -> io::Result<()> {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
             Ok(())
         }
-        [mode, options @ ..] if mode == "--mcp" => mcp::run(options),
-        [mode, script, options @ ..] if mode == "--mcp-script" => {
-            mcp::run_script(Path::new(script), options)
-        }
         [mode, option, path] if mode == "--headless" && option == "--script" => {
             headless::run(Path::new(path))
         }
@@ -423,11 +419,11 @@ fn run() -> io::Result<()> {
         [mode, xband, flag, game, rest @ ..] if mode == "--headless" && flag == "--xband-game" => {
             run_headless_xband_args(xband, game, rest)
         }
-        _ => run_desktop_mode(&args),
+        _ => run_other_mode(&args),
     }
 }
 
-fn run_desktop_mode(args: &[OsString]) -> io::Result<()> {
+fn run_other_mode(args: &[OsString]) -> io::Result<()> {
     match args {
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
@@ -435,6 +431,10 @@ fn run_desktop_mode(args: &[OsString]) -> io::Result<()> {
         }
         [mode, rest @ ..] if mode == "--jaguar" => {
             desktop::run_jaguar(launch::jag::Args::parse(rest)?)
+        }
+        [mode, options @ ..] if mode == "--mcp" => mcp::run(options),
+        [mode, script, options @ ..] if mode == "--mcp-script" => {
+            mcp::run_script(Path::new(script), options)
         }
         _ => desktop::run(parse_desktop_args(args)?),
     }
