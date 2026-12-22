@@ -3130,6 +3130,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-a5200"
+version = "0.1.0"
+dependencies = [
+ "top-pokey",
+ "top-state",
+]
+
+[[package]]
 name = "top-a7800"
 version = "0.1.0"
 
@@ -3335,6 +3343,7 @@ dependencies = [
  "tempfile",
  "top-6502",
  "top-a2600",
+ "top-a5200",
  "top-a7800",
  "top-a8",
  "top-agb-ppu",

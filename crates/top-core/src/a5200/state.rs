@@ -2,6 +2,7 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Sally, Snapshot, Timing as CpuTiming};
+use top_a5200::controller::{Device, Pad, PotDrive};
 use top_antic::{Antic, AnticState, Timing};
 use top_audio::a5200::{Mixer, PROFILE};
 use top_cart::a5200::{CartState, Cartridge, Introspect};
@@ -17,7 +18,6 @@ use top_state::{
 use top_time::Time;
 
 use super::board::{DRAM, NTSC_SYNC};
-use super::controller::{Device, PotDrive};
 use super::gtia::NTSC_GTIA;
 use super::run::{TABLE, previous};
 use super::video::GtiaVideoState;
@@ -132,31 +132,6 @@ impl Parameters {
             ..*self
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(super) struct Pad {
-    #[id(1)]
-    pub(super) axes: [u8; 2],
-    #[id(2)]
-    pub(super) keys: u16,
-    #[id(3)]
-    pub(super) lower_fire: bool,
-    #[id(4)]
-    pub(super) upper_fire: bool,
-    /// The latest CX53 motion report.
-    #[id(5)]
-    pub(super) motion: [i16; 2],
-}
-
-impl Pad {
-    const EMPTY: Self = Self {
-        axes: [128; 2],
-        keys: 0,
-        lower_fire: false,
-        upper_fire: false,
-        motion: [0; 2],
-    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]

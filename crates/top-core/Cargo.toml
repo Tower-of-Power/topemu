@@ -96,6 +96,7 @@ top-ngp = { path = "../top-ngp" }
 top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
 top-a2600 = { path = "../top-a2600" }
+top-a5200 = { path = "../top-a5200" }
 top-a8 = { path = "../top-a8" }
 top-tdo = { path = "../top-tdo" }
 top-a7800 = { path = "../top-a7800" }
