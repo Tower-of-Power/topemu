@@ -26,29 +26,49 @@ pub(crate) fn audio(system: &System<Pce>, muted: [bool; 6]) -> PceAudioView {
         adpcm: system.pce_adpcm_view().map(adpcm),
         voices: core::array::from_fn(|i| {
             let voice = psg.channels[i];
-            PcePsgVoice {
-                frequency: voice.frequency,
-                enabled: voice.enabled,
-                dda_mode: voice.dda_mode,
-                volume: voice.volume,
-                balance: voice.balance,
-                wave_address: voice.wave_address,
-                dda_latch: voice.dda_latch,
-                counter: voice.counter,
-                sample: voice.sample,
-                period: voice.period,
-                noise: voice.noise.map(|noise| PcePsgNoise {
-                    enabled: noise.enabled,
-                    data: noise.data,
-                    lfsr: noise.lfsr,
-                    counter: noise.counter,
-                    output: noise.output,
-                }),
-                wave: psg.waves[i],
-                output: psg.outputs[i],
-            }
+            psg_voice(voice, psg.waves[i], psg.outputs[i])
         }),
     }
+}
+
+pub(super) fn psg_voice(
+    voice: top_core::pce::PcePsgChannel,
+    wave: [u8; 32],
+    output: [i32; 2],
+) -> PcePsgVoice {
+    PcePsgVoice {
+        frequency: voice.frequency,
+        enabled: voice.enabled,
+        dda_mode: voice.dda_mode,
+        volume: voice.volume,
+        balance: voice.balance,
+        wave_address: voice.wave_address,
+        dda_latch: voice.dda_latch,
+        counter: voice.counter,
+        sample: voice.sample,
+        period: voice.period,
+        noise: voice.noise.map(|noise| PcePsgNoise {
+            enabled: noise.enabled,
+            data: noise.data,
+            lfsr: noise.lfsr,
+            counter: noise.counter,
+            output: noise.output,
+        }),
+        wave,
+        output,
+    }
+}
+
+pub(super) fn cd_tracks(toc: Option<&top_core::CdToc>) -> alloc::vec::Vec<PceCdTrack> {
+    toc.map_or_else(alloc::vec::Vec::new, |toc| {
+        toc.tracks()
+            .iter()
+            .map(|track| PceCdTrack {
+                index_one: track.index_one,
+                data: track.data,
+            })
+            .collect()
+    })
 }
 
 fn adpcm(view: AdpcmView) -> PceAdpcmView {
@@ -115,15 +135,7 @@ pub(crate) fn cd(system: &System<Pce>) -> Option<PceCdView> {
         fader,
         fade_left,
         lead_out: toc.map(top_core::CdToc::lead_out),
-        tracks: toc.map_or_else(alloc::vec::Vec::new, |toc| {
-            toc.tracks()
-                .iter()
-                .map(|track| PceCdTrack {
-                    index_one: track.index_one,
-                    data: track.data,
-                })
-                .collect()
-        }),
+        tracks: cd_tracks(toc),
         tracing: system.pce_cd_tracing(),
         commands: system
             .pce_cd_commands()

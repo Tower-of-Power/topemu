@@ -62,6 +62,7 @@ mod ngp_views;
 pub(crate) mod pce_audio_cd;
 pub(crate) mod pce_code;
 pub(crate) mod pcfx;
+pub(crate) mod pcfx_audio_cd;
 pub(crate) mod pcfx_events;
 mod profiler;
 pub(crate) mod snes;
