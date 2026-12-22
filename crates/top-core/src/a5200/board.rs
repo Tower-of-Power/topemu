@@ -109,6 +109,8 @@ pub struct Machine {
     pub(super) pokey: Pokey,
     pub(super) gtia: Gtia,
     pub(super) board: BoardState,
+    pub(super) video: super::video::GtiaVideoState,
+    pub(super) audio: top_audio::a5200::Mixer,
     pub(super) dram: MemBlock,
     pub(super) cart: Cartridge,
     bios: Box<[u8]>,
@@ -267,6 +269,8 @@ impl System<A5200> {
             pokey,
             gtia: Gtia::power_on(NTSC_GTIA),
             board,
+            video: super::video::GtiaVideoState::POWER_ON,
+            audio: top_audio::a5200::Mixer::POWER_ON,
             #[cfg(test)]
             probe: Pins::default(),
             cart,
