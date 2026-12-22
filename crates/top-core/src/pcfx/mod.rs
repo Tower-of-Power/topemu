@@ -22,9 +22,10 @@ pub mod soundbox;
 mod state;
 mod timer;
 mod vdc;
+mod video;
 
 pub use backup::PcfxSaveStore;
-pub use debug::{PcfxTrace, PcfxTraceItem};
+pub use debug::{PcfxTrace, PcfxTraceItem, PcfxVdc, PcfxVdcSpace};
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
 pub use input::PcfxPortDevice;
@@ -34,7 +35,9 @@ pub use top_v810::{Space as PcfxSpace, Width as PcfxWidth};
 
 use top_time::PcfxTimebase;
 
-const Q: u64 = PcfxTimebase::CLOCK;
+/// Reference ticks in one V810 master clock.
+pub const PCFX_CLOCK_TICKS: u64 = PcfxTimebase::CLOCK;
+const Q: u64 = PCFX_CLOCK_TICKS;
 // Reserve the longest possible board deadline past an admitted tick. A run
 // refused here has not admitted inputs, granted a beat or opened a field.
 const RUN_HORIZON: u64 = PcfxTimebase::HORIZON - timer::MAX_PERIOD;

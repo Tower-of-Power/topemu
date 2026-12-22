@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Encoder and VDC board clocks, and the per-dot input seam for a board part.
+
+use top_bus::av::{FrameSink, Parity, SourceId};
+use top_huc6270::RasterTick;
+use top_huc6272::BgPixel;
+use top_state::Pod;
+use top_time::PcfxTimebase;
+
+use super::{
+    Q,
+    bus::BoardBus,
+    devices::Device,
+    huc6261::{
+        ACTIVE_CLOCKS, Huc6261, Huc6261State, KingBg, KingPixel, LINE_CLOCKS, LONG_FIELD_LINES,
+        LineEvent, RASTER_STEP_CLOCK, RainbowPixel, SHORT_FIELD_LINES, VdcPixel, Yuv,
+    },
+};
+
+pub(super) const CLOCK_PATH: [u8; 4] = *b"VID0";
+pub(super) const CLOCK_CHUNK: [u8; 4] = *b"FXVC";
+const LINE: u64 = PcfxTimebase::LINE;
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct VideoClock {
+    #[id(1)]
+    pub reset: u64,
+    #[id(2)]
+    last_encoder: u64,
+    #[id(3)]
+    pub index: u64,
+    #[id(4)]
+    pub wrap: u64,
+    #[id(5)]
+    opened: u64,
+    #[id(6)]
+    pub dot: [u64; 2],
+}
+
+impl VideoClock {
+    pub fn new(at: u64, index: u64) -> Self {
+        Self {
+            reset: at,
+            last_encoder: at,
+            index,
+            wrap: at + u64::from(LONG_FIELD_LINES - 1) * LINE + Q,
+            opened: at,
+            dot: [at + 4 * Q; 2],
+        }
+    }
+
+    pub fn next_encoder(self, encoder: &Huc6261) -> u64 {
+        self.last_encoder + Q * u64::from(encoder.clocks_to_next_edge())
+    }
+
+    pub fn position(self, at: u64) -> u16 {
+        let clock = (at - self.reset) / Q;
+        narrow((clock + u64::from(RASTER_STEP_CLOCK - 1)) % u64::from(LINE_CLOCKS))
+    }
+
+    pub fn valid(self, cut: u64, encoder: &Huc6261State) -> bool {
+        if self.reset > self.last_encoder
+            || self.reset > self.opened
+            || self.opened > self.last_encoder
+            || self.last_encoder > cut
+            || (self.last_encoder == cut && self.reset != cut)
+            || self.reset % Q != 0
+            || self.last_encoder % Q != 0
+            || self.opened % Q != 0
+            || self.index > cut
+        {
+            return false;
+        }
+        let (position, raster, lines, next, dot) = encoder.board_phase();
+        let elapsed = (self.last_encoder - self.reset) / Q;
+        let raster_steps = if self.opened == self.reset {
+            elapsed.div_ceil(u64::from(LINE_CLOCKS))
+        } else {
+            if (self.opened - self.reset) % LINE != Q {
+                return false;
+            }
+            (self.last_encoder - self.opened) / LINE
+        };
+        let wrap = if self.opened == self.reset {
+            self.reset + Q + u64::from(LONG_FIELD_LINES - 1) * LINE
+        } else {
+            self.opened + u64::from(lines) * LINE
+        };
+        position == self.position(self.last_encoder)
+            && u64::from(raster) == raster_steps
+            && self.wrap == wrap
+            && self.wrap >= cut
+            && self.last_encoder + u64::from(next) * Q >= cut
+            && self.dot == [self.last_encoder + u64::from(dot) * Q; 2]
+    }
+}
+
+fn narrow(value: u64) -> u16 {
+    let [a, b, ..] = value.to_le_bytes();
+    u16::from_le_bytes([a, b])
+}
+
+pub(super) fn next_field(encoder: &Huc6261) -> (u64, Parity) {
+    let control = encoder.peek_register(0);
+    let interlace = control & 2 != 0;
+    let odd = if interlace {
+        !(encoder.interlaced() && encoder.odd_field())
+    } else {
+        control & 1 != 0
+    };
+    let lines = if odd {
+        SHORT_FIELD_LINES
+    } else {
+        LONG_FIELD_LINES
+    };
+    let parity = match (interlace, odd) {
+        (false, _) => Parity::Progressive,
+        (true, false) => Parity::Even,
+        (true, true) => Parity::Odd,
+    };
+    (u64::from(lines) * LINE, parity)
+}
+
+impl BoardBus {
+    // The VDC engines need whole-clock raster edges even between dots. A
+    // service quantum is due independently for each port's attached chip.
+    pub(super) fn video_edge(&mut self, at: u64, sink: &mut impl FrameSink) -> Option<LineEvent> {
+        let position = u64::from(self.video.position(at));
+        let divider = self.encoder.dot_divider().to_le_bytes()[0];
+        let hsync_end = u64::from(self.encoder.hsync_end());
+        let tick = RasterTick {
+            master: vdc_clock(at),
+            h: narrow((position + u64::from(LINE_CLOCKS - ACTIVE_CLOCKS)) % u64::from(LINE_CLOCKS)),
+            line: self.encoder.raster(),
+            line_clocks: narrow(u64::from(LINE_CLOCKS)),
+            frame_lines: narrow(u64::from(self.encoder.field_lines())),
+            divider,
+            sync_dots: 0,
+            frame_start: false,
+            vertical_sync: false,
+            fallback_vblank: false,
+            service: false,
+            dot: false,
+        };
+        let sync = position == u64::from(ACTIVE_CLOCKS) || position == hsync_end;
+        let dots = core::array::from_fn::<_, 2, _>(|i| {
+            let due = self.video.dot[i] == at;
+            if due {
+                self.video.dot[i] += u64::from(divider) * Q;
+            }
+            self.vdc[i]
+                .clock_pcfx(
+                    RasterTick {
+                        service: due,
+                        dot: due,
+                        ..tick
+                    },
+                    sync,
+                )
+                .map_or(VdcPixel::TRANSPARENT, |pixel| {
+                    VdcPixel::from_bits(pixel.index())
+                })
+        });
+        if self.video.next_encoder(&self.encoder) != at {
+            return None;
+        }
+        self.video.last_encoder = at;
+        let edges = self.encoder.step();
+        if edges.dot {
+            let lower = self.part.lower_vdc_dot(at).unwrap_or(dots[0]);
+            self.encoder.vdc_dot(lower, dots[1]);
+        }
+        match edges.line? {
+            LineEvent::Start => self.latch_video(),
+            LineEvent::HBlank => {
+                self.encoder.emit_line(
+                    SourceId::PcfxMixer.pixel_tag(),
+                    at - u64::from(ACTIVE_CLOCKS) * Q,
+                    Q,
+                    sink,
+                );
+                let clocks = narrow(hsync_end - u64::from(ACTIVE_CLOCKS));
+                for chip in &mut self.vdc {
+                    chip.pcfx_hsync(tick, clocks);
+                }
+            }
+            LineEvent::HsyncEnd => {
+                for chip in &mut self.vdc {
+                    chip.pcfx_hsync_end(tick);
+                }
+            }
+            LineEvent::Raster(raster) => {
+                self.king.board_raster(raster, !self.encoder.odd_field());
+                if raster == 0 {
+                    self.video.index += 1;
+                    self.video.opened = at;
+                    self.video.wrap = at + u64::from(self.encoder.field_lines()) * LINE;
+                    for chip in &mut self.vdc {
+                        chip.pcfx_vsync();
+                    }
+                }
+            }
+        }
+        edges.line
+    }
+
+    fn latch_video(&mut self) {
+        let raster = self.encoder.raster();
+        self.king.board_rainbow(raster, &mut self.rainbow);
+        self.king.board_latch_line();
+        let rainbow = if raster == 262 {
+            [RainbowPixel::Transparent; 256]
+        } else {
+            self.rainbow.0.take_line().map(|pixel| match pixel {
+                top_huc6271::Pixel::Transparent => RainbowPixel::Transparent,
+                top_huc6271::Pixel::Palette(index) => RainbowPixel::Indexed(index),
+                top_huc6271::Pixel::Yuv { y, u, v } => RainbowPixel::Direct(Yuv::new(y, u, v)),
+            })
+        };
+        let king = core::array::from_fn(|x| {
+            let Some((layer, _, pixel)) = self.king.front_pixel(x) else {
+                return KingPixel::Transparent;
+            };
+            let bg = [KingBg::Bg0, KingBg::Bg1, KingBg::Bg2, KingBg::Bg3][layer];
+            match pixel {
+                BgPixel::Transparent => KingPixel::Transparent,
+                BgPixel::Indexed(index) => KingPixel::Indexed { bg, index },
+                BgPixel::Yuv { y, u, v } => KingPixel::Direct {
+                    bg,
+                    color: Yuv::new(y, u, v),
+                },
+            }
+        });
+        self.encoder.load_layers(&king, &rainbow);
+    }
+}
+
+// The shared raster takes unsigned times and starts partway through a line.
+pub(super) fn vdc_clock(at: u64) -> u64 {
+    at / Q + u64::from(LINE_CLOCKS)
+}
+
+#[cfg(test)]
+mod tests;

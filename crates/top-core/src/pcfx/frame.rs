@@ -48,17 +48,14 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_field(&self) -> PcfxField {
         let start = self.cut();
-        let timing = self.machine.sys.bus.encoder;
+        let bus = &self.machine.sys.bus;
+        let timing = bus.video;
         let starts_at_wrap = start.edge == timing.wrap;
         let (target, index, parity) = if starts_at_wrap {
-            let parity = timing.parity_after_wrap();
-            (
-                start.edge + timing.next_field_ticks(),
-                timing.index + 1,
-                parity,
-            )
+            let (duration, parity) = super::video::next_field(&bus.encoder);
+            (start.edge + duration, timing.index + 1, parity)
         } else {
-            (timing.wrap, timing.index, timing.parity())
+            (timing.wrap, timing.index, bus.encoder.parity())
         };
         PcfxField {
             start,
@@ -66,7 +63,7 @@ impl System<Pcfx> {
             aligned: starts_at_wrap || start.edge == 0,
             index,
             parity,
-            reset: timing.reset_edge(),
+            reset: timing.reset,
         }
     }
 
@@ -83,13 +80,14 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_field_info(&self, field: PcfxField) -> Option<FieldInfo> {
         let end = self.cut().edge;
-        let timing = self.machine.sys.bus.encoder;
+        let bus = &self.machine.sys.bus;
+        let timing = bus.video;
         if end <= field.start.edge || (end != field.target.edge && end != timing.wrap) {
             return None;
         }
         let aligned = field.aligned
             && timing.wrap == end
-            && field.reset == timing.reset_edge()
+            && field.reset == timing.reset
             && field.index == timing.index;
         Some(FieldInfo {
             index: field.index,

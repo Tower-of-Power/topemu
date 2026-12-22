@@ -152,7 +152,8 @@ keeps every other family's goldens byte-identical:
 accounts for the HuC6261 and both VDCs, `King` for every KRAM, SCSI, drive
 and SoundBox transfer. Only the V810 masters the main bus, so no `SharedBus`
 projection or ADR-0032 grant arbitration applies to it. Video RAM and KRAM
-each have their own owner and never delay the CPU beyond the board's waits.
+each have their own owner. Their port handshakes can keep the CPU in WAIT
+after the fixed board wait.
 Each device supplies `next_edge` and ordered `service`; the scheduler scans
 the deadlines against live state and uses the minimum.
 
@@ -214,9 +215,9 @@ observable while accesses are untimed. Video and audio readers use synchronous K
 The line microprogram is evaluated at clock 0. Posted CPU writes and real SCSI
 DMA words use the KING slot on the four-clock grid from line clock 0.
 A same-bank real DMA write wins over a queued CPU request. A CPU access that
-meets KING WAIT retains its board receipt and retries on a later V810 clock
-without paying the external wait again. A native BC word write retains its
-remaining half if the first half posted a KRAM write. The full hardware
+meets KING or VDC WAIT retains its board receipt and retries on a later V810
+clock without paying the external wait again. A native B-window word write
+retains its high half if the low half posted a write that still owns the port. The full hardware
 slot timing and contention remain U-1726 and U-1727.
 
 ### 4.3 Witnesses
@@ -349,7 +350,8 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 | `CD00` v1 | `CD00` | Drive target: phase, buffer, timers, position, CD-DA and subcode. Key 1 staged sector buffer. Kept apart from `KING` so the target can be shared later. |
 | `6270` | `VDC0`, `VDC1` | Shared VDC layout. Key 1 VRAM, key 2 SATB. |
 | `FXVT` | `VCE0` | CORE1 timing-only encoder state and timing controls. |
-| `6261` | `VCE0` | HuC6261 registers, latches, line position, raster, field, dot remainder. Key 1 palette. |
+| `6261` v1 | `VCE0` | HuC6261 registers, latches, line position, raster, field, dot remainder. Key 1 palette, key 2 line inputs. |
+| `FXVC` v1 | `VID0` | Encoder deadline origin, VDC dot deadlines, reset phase and field cuts. |
 | `RBOW` v1 | `RBOW` | Registers, quantisers, schedule. Key 1 timed strips, key 2 decoded frame capture. |
 | `6230` v1 | `SND0` | ADPCM channels, gain filters and the held CD-DA pair. |
 | `PCPS` | `PSG0` | Shared PSG layout. |
@@ -361,16 +363,17 @@ TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 A chip crate supplies `Pod` scalars and stamped blocks; the board owns
 traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE1 profile without it
 has a separate behaviour identity. CORE1's `FXVT` chunk holds timing and
-its controls. Mounting the full #682 encoder replaces it with `6261` in a new
-composition identity;
+its controls. The full #682 encoder replaces it with `6261` and `FXVC`;
 the fixture `FXMX` v1 chunk carried the anchored silence sample ordinal. A device that is
 added must not be inserted silently into an older identity's manifest.
 
 Lock rows are append-only: `schemas/pcfx.lock` (new) for PC-FX chunks,
-`schemas/shared.lock` for `V810`, `6270` and `PCPS`. #680 adds the PC-FX
+`schemas/shared.lock` for `V810`, `6270`, `RBOW` and `PCPS`. #680 adds the PC-FX
 witness to `crates/top-core/tests/standalone_ids.rs`.
 
-**Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD composition uses epoch 2 and tie revision 2. The fingerprint covers
+**Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD
+composition uses epoch 2 and tie revision 2. VIDEO1 uses epoch 3 and video
+revision 2, keeping tie revision 2. The fingerprint covers
 board, BIOS SHA-1, FX-BMP fit, capacity and aperture, port count, disc-set
 manifest digests in order, patch digests, timing, tie, video-tap and mixer
 revisions, PSG profile, enhancements and cold-fill policy. The V810
