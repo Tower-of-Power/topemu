@@ -124,8 +124,8 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
 
     /// Apply a canonical edit. Return a change flag to record one debug epoch
     /// increment for the whole edit. For a batch of memory edits, validate
-    /// the batch first, use the machine's tracked block writes and combine
-    /// their change flags here.
+    /// all ranges first, use the machine's tracked block writes and report
+    /// whether any bytes changed.
     ///
     /// # Errors
     /// Refuses a provisional machine or propagates the callback's error.
@@ -244,6 +244,9 @@ impl<C: MachineOwner> MachineAccess<'_, C> {
     ///
     /// # Errors
     /// Rejects an empty, incompatible or invalid recovery slot.
+    ///
+    /// # Panics
+    /// A `Stateful` implementation must keep its instance and block layouts fixed.
     #[inline]
     pub fn restore_recovery(&mut self, slot: &mut Slot<C::Machine>) -> Result<(), StateError> {
         top_state::load(&mut self.system.machine, slot)
@@ -259,6 +262,7 @@ pub struct Provisional<'a, C: Composition> {
 
 impl<C: Composition> Provisional<'_, C> {
     #[inline]
+    #[must_use]
     pub fn machine_mut(&mut self) -> &mut C::Machine {
         &mut self.machine.sys
     }
@@ -332,7 +336,7 @@ mod tests {
         let mut inspect = Inspect::trace(HistoryObserver, TableKind::Exact);
         let hit = || Hit {
             site: StopSite::Observed { kind: 0 },
-            source: SourceId::DiscreteTiVdp,
+            source: SourceId::Device(0),
             at,
             cut: at,
             occurrence: 0,
@@ -350,10 +354,10 @@ mod tests {
         inspect.future.push(hit());
         inspect.prepare_history(HistoryStamp(admitted), |a, b| a.edge == b.edge);
         assert_eq!(inspect.future.len(), 1);
-        assert!(inspect.history.is_some_and(|history| history == initial));
+        assert!(inspect.history == Some(initial));
         inspect.accept_history(HistoryStamp(admitted), true);
         assert_eq!(inspect.future.len(), 1);
-        assert!(inspect.history.is_some_and(|history| history == admitted));
+        assert!(inspect.history == Some(admitted));
 
         for changed in [
             DebugHistory {
