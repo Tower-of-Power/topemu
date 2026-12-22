@@ -13,6 +13,8 @@ pub enum WorkspaceCommand {
     ClearRaster,
     PceRaster(bool),
     ClearPceRaster,
+    PceEvents(bool),
+    ClearPceEvents,
     NeoBus(bool),
     JagLoad(bool),
     StopJagCapture,
@@ -203,6 +205,8 @@ impl WorkspaceCommand {
             Self::ClearRaster => probe.clear_vdp_raster_history(),
             Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
             Self::ClearPceRaster => probe.clear_pce_raster_history(),
+            Self::PceEvents(on) => probe.set_pce_events(on),
+            Self::ClearPceEvents => probe.clear_pce_events(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
             Self::StopJagCapture => {

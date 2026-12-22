@@ -192,3 +192,11 @@ instruction is outside the profile.
 palette writes during active output, and eligible IRQ1 or IRQ2 pulses that
 were sampled and withdrew during a block transfer. These findings do not
 change guest execution.
+
+**PCE events** maps one field by line and master clock: CPU writes to the VDC,
+VCE and PSG ports, VDC status bits, interrupt inputs and vector fetches, SATB
+and VRAM DMA words, ADPCM RAM writes and, on CD units, sectors and the nibbles
+the ADPCM decoder reads. Pick a field, hide groups, and click a mark or a row
+to select it. When an instruction had started, **Show in listing** opens it.
+The capture keeps the last complete field and the open one, up to 32,768
+events each, and reads retained execution only.
