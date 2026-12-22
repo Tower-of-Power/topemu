@@ -237,12 +237,12 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            Target::Cart => {
+            Target::Cart | Target::Bios | Target::Open => {
                 // #669 installs the cartridge strobe, including writes under
                 // the read-only BIOS overlay. Exercise the same select with
                 // a test connector before the mapper and POKEY land.
                 #[cfg(test)]
-                {
+                if decoded.target == Target::Cart {
                     if let Some(bank) = &mut self.bus.test_bank
                         && decoded.address & 0xfff0 == 0xff80
                     {
@@ -255,7 +255,6 @@ impl Machine {
                     }
                 }
             }
-            Target::Bios | Target::Open => {}
         }
         self.bus.publish_triggers();
     }

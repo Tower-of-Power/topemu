@@ -606,8 +606,22 @@ fn positional(system: &System<A7800>) -> Vec<u8> {
 }
 
 fn replay_fixture() -> System<A7800> {
-    let mut system = with_list(0x81, 0x80);
+    let mut system = fixture(
+        A7800TimingProfile::Ntsc,
+        &[
+            0xa2, 0xff, 0x9a, // Set a stack in board SRAM before DLI.
+            0xa9, 2, 0x85, 8, 0xa9, 3, 0x85, 8, // Enable twice and lock.
+            0xa9, 0x0f, 0x85, 0x19, // TIA volume gives nonzero PCM.
+            0xee, 0x40, 0x18, 0x4c, 0x0f, 0xf0, // Retired effects in SRAM.
+            0x40, // RTI.
+        ],
+    );
     let m = &mut system.machine.sys;
+    let mut bios = m.bus.bios.bytes().to_vec();
+    bios[0xffa..0xffc].copy_from_slice(&0xf015u16.to_le_bytes());
+    m.bus.bios = super::super::Bios::synthetic(&bios);
+    m.maria.write_register(0x2c, 0x18);
+    assert!(m.bus.ram.write(0, &[0x81, 0x19, 0, 0x80, 0x19, 0]));
     m.maria.write_register(0x21, 0xd8);
     m.maria.write_register(0x34, 0x1c);
     m.maria.write_register(0x3c, 0x50); // A wide indirect character.
@@ -731,4 +745,65 @@ fn maria_timing_oracle_golden() {
         "replace with qualified oracle digest for the NTSC native crop: {:016x}",
         top_state::xxh64(0, &cropped)
     );
+}
+
+#[test]
+fn second_latch_write_enables_halt_at_dot_28_even_if_it_sets_lock() {
+    for effect in REQUEST - 1..=REQUEST + 1 {
+        let mut system = fixture(A7800TimingProfile::Ntsc, &[0xa9, 2, 0x85, 8, 0x4c, 4, 0xf0]);
+        let m = &mut system.machine.sys;
+        m.maria.write_register(0x2c, 0x18);
+        m.maria.write_register(0x3c, 0x40);
+        assert!(m.bus.ram.write(0, &[0, 0x19, 0, 0]));
+        assert!(m.bus.ram.write(0x100, &[0, 0]));
+        inject(&mut system, effect - 121, &[0x85, 8], 3);
+        let trace = collect(&mut system, REQUEST + 24);
+        assert_eq!(
+            trace
+                .iter()
+                .any(|e| matches!(e, BoardEvent::DmaRead { .. })),
+            effect <= REQUEST
+        );
+        assert_eq!(system.a7800_inptctrl(), 3);
+        let m = &mut system.machine.sys;
+        let locked = Decode::new(m.bus.control, 8, BusMaster::Sally, false);
+        assert!(!locked.inptctrl);
+        m.transfer(locked, 8, Direction::Write(8), REQUEST + 24);
+        assert_eq!(m.bus.control.bits, 3);
+    }
+}
+
+#[test]
+fn inptctrl_effect_suppresses_undelivered_dli_at_release() {
+    let release = REQUEST + 24 * DOT;
+    for effect in release - 1..=release + 1 {
+        let mut system = with_list(0x80, 0);
+        // Inject an already-issued receipt into the HALT window to exercise
+        // a strobe/edge tie that ordinary arbitration cannot schedule.
+        let grant = effect - 121;
+        advance(&mut system, grant);
+        let m = &mut system.machine.sys;
+        m.cpu = proposal(&[0x85, 8], 0);
+        let proposal = m.cpu.proposal().unwrap();
+        let slot = CpuSlot {
+            grant,
+            end: effect + 11,
+            control: m.bus.control,
+            decode: Decode::new(m.bus.control, 8, BusMaster::Sally, false),
+            captured: None,
+            wait: None,
+        };
+        m.cpu.grant(proposal.id, grant, slot.timing()).unwrap();
+        m.board.slot = Some(slot);
+        let trace = collect(&mut system, release + 13);
+        assert_eq!(
+            trace.contains(&BoardEvent::Dli { at: release }),
+            effect > release
+        );
+        assert!(
+            !trace
+                .iter()
+                .any(|e| matches!(e, BoardEvent::CpuSample { lines, .. } if lines.nmi_low))
+        );
+    }
 }

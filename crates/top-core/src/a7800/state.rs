@@ -177,7 +177,8 @@ macro_rules! describe {
         $(
             $w.put(&$path);
             $w.put($tag);
-            ($version as u16).put($w);
+            let version: u16 = $version;
+            version.put($w);
             <$ty>::describe($w);
         )*
     }};
@@ -396,11 +397,14 @@ impl Scalars {
                     .is_some_and(|slot| slot.wait == Some(CpuWait::Halt) && slot.grant == grant);
                 request <= grant
                     && grant - request < A7800Timebase::CPU_SLOW
-                    && grant % A7800Timebase::MASTER_PERIOD == 0
+                    && grant % A7800Timebase::TIA_COLOUR == 0
                     && if granted {
                         grant == cut && slot_matches
                     } else {
                         grant < cut
+                            && calendar.slot.is_some_and(|slot| {
+                                slot.wait == Some(CpuWait::Halt) && slot.grant >= grant
+                            })
                     }
             }
             _ => false,
@@ -421,7 +425,9 @@ impl Scalars {
                     return false;
                 };
                 if (wait == CpuWait::Rdy && (!slot.control.maria() || !proposal.would_read_now()))
+                    || (wait == CpuWait::Halt && !slot.control.dma_allowed())
                     || slot.captured.is_some()
+                    || self.board.calendar.nmi_edge
                     || self.board.control != slot.control
                 {
                     return false;
@@ -448,7 +454,7 @@ impl Scalars {
         };
         if !valid_control(slot.control)
             || slot.decode != expected
-            || slot.grant % A7800Timebase::MASTER_PERIOD != 0
+            || slot.grant % A7800Timebase::TIA_COLOUR != 0
             || slot.grant > cut
             || (!partial && slot.grant == cut)
             || slot.end < cut
