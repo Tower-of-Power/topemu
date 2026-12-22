@@ -16,3 +16,7 @@
 # Firmware latches and oscillator STOP state (#498).
 47424142 4 7fc80362430bd4e5
 47424146 1 4bb61c5256ce6818
+# Full SIO device and ordered local link cable (#518).
+47424142 5 4bd16d174710ed70
+47424149 1 faab6726152a5263
+47424c4b 1 746eb2346351e111
