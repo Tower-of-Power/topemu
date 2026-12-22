@@ -27,6 +27,10 @@ pub enum PceSpace {
     Satb1 = 15,
     VdcRegisters1 = 16,
     VpcRegisters = 17,
+    /// Arcade Card DRAM by linear offset.
+    ArcadeRam = 18,
+    /// Arcade Card registers, offset 0 at CPU page `FF` offset `$1A00`.
+    ArcadePorts = 19,
 }
 
 #[derive(Clone, Copy)]

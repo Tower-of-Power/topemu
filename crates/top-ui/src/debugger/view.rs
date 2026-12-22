@@ -190,6 +190,7 @@ struct CpuView {
     io_mask: u64,
     listing_pc: Option<u32>,
     source: Option<SourceView>,
+    branch_step: bool,
     ram_watch: Option<(std::ops::RangeInclusive<u64>, u8)>,
     location: Result<Location, DebugError>,
     listing: Result<Vec<ListingLine>, DebugError>,
@@ -222,6 +223,7 @@ impl CpuView {
             io_mask: probe.io_address_mask(master),
             listing_pc,
             source: probe.source_view(master, current_pc, interleaved),
+            branch_step: probe.steps_branch_delay_slot(master),
             ram_watch: probe.ram_write_watch(master),
             location,
             listing,
@@ -457,6 +459,10 @@ impl Probe for View {
     fn ngp_iterations(&self) -> Option<bool> {
         self.iterations
     }
+    fn steps_branch_delay_slot(&self, master: SourceId) -> bool {
+        self.cpu(master).is_ok_and(|cpu| cpu.branch_step)
+    }
+
     fn steps_fields(&self) -> bool {
         self.steps_fields
     }

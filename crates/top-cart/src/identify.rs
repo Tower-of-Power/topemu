@@ -22,9 +22,9 @@ pub enum Foreign {
     OtherSystem(&'static str),
 }
 
-/// [`Foreign::OtherSystem`] name of a `.pce` `HuCard`, which this module
-/// recognises and no cartridge family runs yet. Archive scans do not select
-/// the extension, and `.sgx` is not recognised.
+/// [`Foreign::OtherSystem`] name of a `.pce` `HuCard`, which the Sega checks
+/// of [`identify`] reject and the [`Family::PcEngine`] route accepts. `.sgx`
+/// is not recognised.
 pub const PC_ENGINE_LABEL: &str = "PC Engine";
 
 /// Ordinary identification prefix, covering the Master System check at
@@ -37,8 +37,8 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "gba",
-    "agb",
+    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
+    "gba", "agb",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -308,6 +308,9 @@ pub enum Family {
     Atari5200,
     /// Atari 7800 cartridge software (ADR-0038).
     Atari7800,
+    /// PC Engine and TurboGrafx-16 `HuCard` software (ADR-0033). One native
+    /// family: the console model is a launch choice, not a separate family.
+    PcEngine,
 }
 
 impl From<sms::System> for Family {
@@ -355,6 +358,7 @@ impl Family {
             Self::Fds => "Famicom Disk System",
             Self::GameBoyAdvance => "Game Boy Advance",
             Self::Atari7800 => "Atari 7800",
+            Self::PcEngine => PC_ENGINE_LABEL,
         }
     }
 
@@ -603,6 +607,7 @@ impl FamilyCandidates {
                                 | Family::Snes
                                 | Family::Nes
                                 | Family::Fds
+                                | Family::PcEngine
                         )
                     })
                     .map(Family::label)
@@ -807,6 +812,9 @@ impl FamilyCandidates {
             return Ok(resolution);
         }
         if let Some(resolution) = self.resolve_snes(choice)? {
+            return Ok(resolution);
+        }
+        if let Some(resolution) = self.resolve_pce(choice)? {
             return Ok(resolution);
         }
         let adapter_header = self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x));
@@ -1176,6 +1184,66 @@ impl FamilyCandidates {
         }))
     }
 
+    /// `HuCard` images have no header, so the file name, a manifest
+    /// declaration or an explicit choice is the only evidence. Positive
+    /// evidence of another system makes that a question, never a guess.
+    fn resolve_pce(self, choice: FamilyChoice) -> Result<Option<FamilyResolution>, FamilyError> {
+        let hard_foreign = matches!(
+            self.md_error,
+            Some(MdEvidenceError::Foreign(reason))
+                if reason != Foreign::S32x && reason != Foreign::OtherSystem(PC_ENGINE_LABEL)
+        );
+        if hard_foreign {
+            return Ok(None);
+        }
+        let other = (self.md_error == Some(MdEvidenceError::Foreign(Foreign::S32x)))
+            .then_some(Family::S32x)
+            .or_else(|| {
+                self.sega_header
+                    .and_then(sms::Header::system)
+                    .map(Family::from)
+            })
+            .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive))
+            .or_else(|| (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600));
+        let provenance = match choice {
+            FamilyChoice::Explicit(Family::PcEngine) => FamilyProvenance::Explicit,
+            FamilyChoice::Auto => {
+                let provenance = if self.extension == Some(Family::PcEngine) {
+                    FamilyProvenance::Extension
+                } else if self.declaration == Some(Family::PcEngine) {
+                    FamilyProvenance::Declaration
+                } else {
+                    return Ok(None);
+                };
+                if let Some(competing) = other {
+                    return Err(FamilyError::Ambiguous {
+                        first: Family::PcEngine,
+                        second: competing,
+                    });
+                }
+                if let Some(declared) = self.declaration
+                    && declared != Family::PcEngine
+                {
+                    return Err(FamilyError::Ambiguous {
+                        first: declared,
+                        second: Family::PcEngine,
+                    });
+                }
+                provenance
+            }
+            FamilyChoice::Explicit(_) => return Ok(None),
+        };
+        Ok(Some(FamilyResolution {
+            family: Family::PcEngine,
+            provenance,
+            conflicting_hints: other.is_some()
+                || [self.extension, self.declaration]
+                    .into_iter()
+                    .flatten()
+                    .any(|hint| hint != Family::PcEngine),
+        }))
+    }
+
     /// The Pocket families. A licensed header at offset zero selects the row
     /// its mode byte names; an explicit choice or a manifest declaration is
     /// validated later, when the cartridge is staged. A Sega-only payload
@@ -1353,6 +1421,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::Atari7800)
             } else if ext.eq_ignore_ascii_case("32x") {
                 Some(Family::S32x)
+            } else if ext.eq_ignore_ascii_case("pce") {
+                Some(Family::PcEngine)
             } else if ext.eq_ignore_ascii_case("sms") {
                 Some(Family::MasterSystem)
             } else if ext.eq_ignore_ascii_case("gg") {
@@ -1752,7 +1822,7 @@ mod tests {
 
     #[test]
     fn pce_name_is_recognised_without_taking_other_systems_files() {
-        use super::{FamilyChoice, FamilyError, FileName, Foreign, HEAD, identify_family};
+        use super::{FamilyChoice, FamilyError, FileName, HEAD, identify_family};
         let resolve = |extension, image: &[u8], choice| {
             let name = FileName {
                 base: None,
@@ -1761,7 +1831,10 @@ mod tests {
             identify_family(name, image, image.len() as u64, None)
                 .and_then(|found| found.resolve(choice))
         };
-        let pce = Err(FamilyError::Foreign(Foreign::OtherSystem("PC Engine")));
+        let pce = Ok(super::Family::PcEngine);
+        let resolve = |extension, image: &[u8], choice| {
+            resolve(extension, image, choice).map(|found| found.family)
+        };
         // Valid 68000 vectors would otherwise make this a Mega Drive image.
         let mut image = alloc::vec![0; HEAD];
         image[..4].copy_from_slice(&0x00ff_fe00_u32.to_be_bytes());
@@ -1778,9 +1851,25 @@ mod tests {
         let mut sms = image.clone();
         sms[0x1ff0..0x1ff8].copy_from_slice(b"TMR SEGA");
         assert_ne!(resolve("pce", &sms, FamilyChoice::Auto), pce);
+        assert_eq!(
+            resolve("pce", &md, FamilyChoice::Auto),
+            Err(FamilyError::Ambiguous {
+                first: super::Family::PcEngine,
+                second: super::Family::MegaDrive,
+            })
+        );
+        // A dump named otherwise runs when the player chooses the system.
+        assert_eq!(
+            resolve(
+                "bin",
+                &image,
+                FamilyChoice::Explicit(super::Family::PcEngine)
+            ),
+            pce
+        );
         image[..4].copy_from_slice(b"NES\x1a");
         assert_eq!(
-            resolve("pce", &image, FamilyChoice::Auto).map(|found| found.family),
+            resolve("pce", &image, FamilyChoice::Auto),
             Ok(super::Family::Nes)
         );
     }
