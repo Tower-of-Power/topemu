@@ -320,6 +320,34 @@ impl Arbiter {
         limit
     }
 
+    pub fn play_release_edge(&self, at: u64) -> u64 {
+        if self.state.active.is_none()
+            && (self.state.refresh_batch != 0 || self.state.pending.iter().any(Option::is_some))
+        {
+            self.state.release.max(at)
+        } else {
+            u64::MAX
+        }
+    }
+
+    pub fn charge_play(&mut self, at: u64, clocks: u64) {
+        if clocks != 0 {
+            self.state.release = deadline(at.max(self.state.release), clocks, self.period);
+        }
+    }
+
+    pub fn play_wait(&self, at: u64, rank: u8) -> u64 {
+        if rank > 6 {
+            self.state
+                .release
+                .saturating_sub(at)
+                .div_ceil(self.period)
+                .min(64)
+        } else {
+            0
+        }
+    }
+
     pub fn winner(
         &self,
         at: u64,
