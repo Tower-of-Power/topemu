@@ -4,6 +4,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a7800_audio;
+mod a7800_disassembly;
 mod a7800_graphics;
 mod a7800_guest;
 mod a7800_memory;

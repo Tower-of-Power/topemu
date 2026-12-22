@@ -853,3 +853,29 @@ fn atari7800_listening_mix_preserves_native_pcm_and_state() {
         .unwrap();
     assert_eq!(listen(&mut monitored), listen(&mut plain));
 }
+
+#[test]
+fn disassembly_export_reads_retained_cdl_and_maria_records() {
+    use top_host_api::{A7800Page, DebugError, Probe};
+
+    let mut session = fixture(|_| {});
+    assert_eq!(
+        session.a7800_disassembly_export(),
+        Err(DebugError::Unavailable)
+    );
+    session.set_a7800_capture(A7800Page::Memory, true).unwrap();
+    run(&mut session);
+    let hash = session.state_hash();
+    let export = session.a7800_disassembly_export().unwrap();
+    assert!(export.source.contains("MariaDll_01C000"));
+    assert!(export.source.contains("MariaDl_01C100"));
+    assert!(export.source.contains("DL $C100"));
+    assert_eq!(session.a7800_disassembly_export().unwrap(), export);
+    assert_eq!(session.state_hash(), hash);
+
+    session.set_a7800_capture(A7800Page::Memory, false).unwrap();
+    assert_eq!(
+        session.a7800_disassembly_export(),
+        Err(DebugError::Unavailable)
+    );
+}

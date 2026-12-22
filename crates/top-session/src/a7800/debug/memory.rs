@@ -36,6 +36,7 @@ pub(super) struct Collector {
     trace: Capture<Event>,
     cdl: Cdl,
     lost: usize,
+    pub(super) disassembly: super::disassembly::Evidence,
 }
 
 /// The ordered current-field trace, when capture is enabled.
@@ -119,6 +120,7 @@ impl Collect for Event {
 impl Collector {
     pub(super) fn finish_field(&mut self) {
         record_cdl(&mut self.cdl, self.trace.events());
+        self.disassembly.record(self.trace.events());
         self.lost = self.lost.saturating_add(self.trace.dropped());
     }
 }
@@ -162,6 +164,7 @@ impl super::collect::Collector for Collector {
 impl Collector {
     pub(super) fn reset_history(&mut self) {
         self.cdl.clear();
+        self.disassembly = Default::default();
         self.lost = 0;
     }
 }

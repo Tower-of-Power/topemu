@@ -1622,3 +1622,6 @@ shell-debugger-pce-save-png = PNG を保存…
 shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
+
+debug-a7800-dasm-copy = DASM ソースをコピー
+debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。

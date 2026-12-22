@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use super::a7800_disassembly;
 use egui::{ComboBox, DragValue, Ui};
 use top_host_api::{
     A7800Cdl, A7800MemoryAccess, A7800MemoryAddress, A7800MemoryRegion as Region,
@@ -50,6 +51,7 @@ enum Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Request {
     tab: Tab,
+    copy_dasm: bool,
     region: Region,
     bank: usize,
     selected: Option<usize>,
@@ -59,6 +61,7 @@ impl Default for Request {
     fn default() -> Self {
         Self {
             tab: Tab::Memory,
+            copy_dasm: false,
             region: Region::ConsoleRam,
             bank: 0,
             selected: None,
@@ -70,6 +73,7 @@ pub(super) struct Snapshot {
     request: Request,
     regions: Vec<(Region, usize)>,
     data: Data,
+    export: Option<a7800_disassembly::Result>,
 }
 
 enum Data {
@@ -124,6 +128,7 @@ impl Request {
             request: self,
             regions,
             data,
+            export: self.copy_dasm.then(|| probe.a7800_disassembly_export()),
         })
     }
 }
@@ -132,6 +137,7 @@ impl Request {
 pub(super) struct Page {
     request: Request,
     search: String,
+    disassembly: a7800_disassembly::Controls,
 }
 
 impl Page {
@@ -150,6 +156,9 @@ impl Page {
                 ui.selectable_value(&mut self.request.tab, tab, top_i18n::t!(id));
             }
         });
+        if self.request.tab != Tab::Cdl {
+            self.request.copy_dasm = false;
+        }
         if self.request.tab != snapshot.request.tab {
             return;
         }
@@ -170,6 +179,8 @@ impl Page {
                 );
             }
             Data::Cdl(cdl, lost) => {
+                self.disassembly
+                    .show(ui, &mut self.request.copy_dasm, snapshot.export.as_ref());
                 loss(ui, *lost);
                 ui.monospace(top_i18n::t!("debug-a7800-cdl-key"));
                 let last = cdl.last_key_value().map_or(0, |(&offset, _)| offset / PAGE);

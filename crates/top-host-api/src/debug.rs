@@ -1635,6 +1635,11 @@ pub trait Probe {
         None
     }
 
+    /// DASM source generated from the active Atari 7800 Memory capture.
+    fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     fn a7800_memory_profile(
         &self,
     ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {

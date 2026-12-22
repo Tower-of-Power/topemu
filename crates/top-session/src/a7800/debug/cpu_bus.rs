@@ -588,6 +588,10 @@ impl Probe for A7800Session {
         super::memory::cdl(self.a7800()?)
     }
 
+    fn a7800_disassembly_export(&self) -> Result<top_host_api::A7800DisassemblyExport, DebugError> {
+        super::disassembly::export(self)
+    }
+
     fn a7800_memory_profile(
         &self,
     ) -> Option<

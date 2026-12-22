@@ -1677,3 +1677,6 @@ shell-debugger-pce-save-png = Save PNG…
 shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
+
+debug-a7800-dasm-copy = Copy DASM source
+debug-a7800-dasm-copied = Copied the cartridge disassembly to the clipboard.

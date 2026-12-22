@@ -1625,3 +1625,6 @@ shell-debugger-pce-save-png = PNG speichern…
 shell-debugger-pce-copy-image = Bild kopieren
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Bild speichern…
+
+debug-a7800-dasm-copy = DASM-Quelltext kopieren
+debug-a7800-dasm-copied = Der disassemblierte Modulcode wurde in die Zwischenablage kopiert.
