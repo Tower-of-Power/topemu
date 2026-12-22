@@ -4,7 +4,7 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{av, jag::JagStandard};
 use top_host_api::{Field, FieldInfo, FrameRef, Line, PcmBatch, Ratio, SourceId, Time};
 
-use crate::video::{DacProfile, DacTable, Surface};
+use crate::video::{PLACEHOLDER, Surface};
 
 use super::FieldRun;
 
@@ -38,15 +38,6 @@ const SOURCE: SourceId = SourceId(av::SourceId::JagTom as u32);
 // pixel offsets and periods to that grid while leaving the canonical codes
 // and reference cut timestamps untouched.
 const UNIT: u64 = 6;
-const PROFILE: DacProfile = DacProfile {
-    id: "jaguar-native/1",
-    tables: &[DacTable {
-        source: SOURCE,
-        colour_bits: 0,
-        rgb: &[0],
-    }],
-};
-
 #[derive(Default)]
 struct Raster {
     lines: Vec<Line>,
@@ -208,7 +199,7 @@ impl Video {
                 codes: &raster.codes,
                 select: &[],
             },
-            PROFILE,
+            PLACEHOLDER,
             usize::try_from(period).unwrap_or(6),
         );
         self.info = Some(info);
