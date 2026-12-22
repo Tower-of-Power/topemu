@@ -25,6 +25,7 @@ mod saves;
 mod state;
 
 const INPUT_LIMIT: usize = 1024;
+type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
@@ -51,7 +52,7 @@ struct FieldRun {
 pub struct JagSession {
     system: System<Jag>,
     recovery: Slot<JagMachine>,
-    events: VecDeque<(Time, Input)>,
+    events: InputQueue,
     field: Option<FieldRun>,
     video: presentation::Video,
     pause: PauseHandle,
@@ -183,7 +184,7 @@ impl JagSession {
             self.events.pop_front();
             match input {
                 Input::Pad { port, buttons } => {
-                    self.system.jag_set_pad(port, input::standard_pad(buttons))
+                    self.system.jag_set_pad(port, input::standard_pad(buttons));
                 }
                 Input::Reset => {
                     let _ = self.system.jag_schedule_reset(at);

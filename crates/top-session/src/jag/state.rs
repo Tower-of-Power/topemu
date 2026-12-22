@@ -5,7 +5,7 @@ use top_core::jag::SaveKind;
 use top_host_api::{StateContext, StateError, StateSink, Time};
 use top_state::file::{self, Directory, Key, SessionChunk};
 
-use super::{INPUT_LIMIT, Input, JagSession};
+use super::{INPUT_LIMIT, Input, InputQueue, JagSession};
 use crate::state::{encode_slot, file_error, positional_error, thumbnail};
 
 const KEY: Key = Key {
@@ -178,10 +178,7 @@ impl JagSession {
         Ok(())
     }
 
-    fn read_journal<'a>(
-        &self,
-        bytes: &'a [u8],
-    ) -> Result<(VecDeque<(Time, Input)>, &'a [u8]), StateError> {
+    fn read_journal<'a>(&self, bytes: &'a [u8]) -> Result<(InputQueue, &'a [u8]), StateError> {
         let mut bytes = bytes.strip_prefix(MAGIC).ok_or(StateError::Incompatible)?;
         for save in &self.saves {
             let (digest, remaining) = bytes.split_first_chunk().ok_or(StateError::Invalid)?;
@@ -211,7 +208,7 @@ fn journal_chunk(payload: &[u8]) -> SessionChunk<'_> {
     }
 }
 
-fn decode_events(bytes: &[u8]) -> Result<VecDeque<(Time, Input)>, StateError> {
+fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
     let mut pending = VecDeque::new();
     for record in bytes.chunks_exact(EVENT_SIZE) {
         let (edge, rest) = record.split_first_chunk().ok_or(StateError::Invalid)?;
