@@ -108,6 +108,8 @@ fn field_run_reconsiders_d2_written_after_its_initial_prediction() {
     assert!(field.digest().is_some());
     assert_eq!(sys.pce_video().unwrap().raster.beam.line, 262);
     assert_eq!(sys.pce_field_end(), Some(Time::pce(526 * Grid::LINE)));
+    let next = sys.pce_field_info(end).unwrap();
+    assert_eq!((next.index, next.start, next.aligned), (1, end.edge, true));
 }
 
 #[test]

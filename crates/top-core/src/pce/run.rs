@@ -597,6 +597,13 @@ impl System<Pce> {
     pub fn pce_field_info(&self, prefix: Time) -> Option<FieldInfo> {
         let cut = Grid::edge(prefix).ok()?;
         let (index, start, end) = self.machine.sys.field_bounds(cut);
+        // At an exclusive rollover cut a new capture belongs to the
+        // pending field. An earlier prefix still addresses the completed field.
+        let (index, start, end) = if cut == end && self.cut().edge == end {
+            (index + 1, end, self.pce_field_end()?.edge)
+        } else {
+            (index, start, end)
+        };
         let local = cut.checked_sub(start)?;
         (cut <= self.cut().edge && self.cut().edge <= end).then_some(FieldInfo {
             index,
