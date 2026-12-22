@@ -37,6 +37,7 @@ mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
 mod pcfx;
+mod pcfx_aurora;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -75,6 +76,7 @@ pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
 pub use pcfx::*;
+pub use pcfx_aurora::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -2036,6 +2038,19 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether a PC-FXGA graphics accelerator can be inspected.
+    fn pcfx_aurora_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture one PC-FXGA graphics accelerator page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the requested page is unavailable.
+    fn pcfx_aurora_view(&self, _: PcfxAuroraRequest) -> Result<PcfxAuroraView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// The armed state, if the PC-FX event collector is available.
     fn pcfx_events_tracking(&self) -> Option<bool> {
         None
@@ -2478,6 +2493,29 @@ pub trait Probe {
     /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
     /// or `Unavailable` while capture is disabled.
     fn clear_snes_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether Atari 5200 guest detectors are supported and enabled.
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Unsupported on other families or refused by the current session.
+    fn set_a5200_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Unavailable while the detectors are off, or unsupported.
+    fn a5200_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::a5200_faults_view`].
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 

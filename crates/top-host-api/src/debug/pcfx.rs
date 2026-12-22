@@ -22,6 +22,7 @@ pub struct PcfxEventsView {
     pub epoch: u64,
     pub cut: Time,
     pub last_dot: u32,
+    pub aurora: bool,
     pub fields: Vec<PcfxEventField>,
 }
 

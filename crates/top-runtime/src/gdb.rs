@@ -5,7 +5,8 @@
 //! Protocol specification. It serves one loopback client at a time over
 //! [`std::net::TcpListener`] and drives any [`GdbTarget`] session (such as
 //! [`top_session::DebugSession`], [`top_session::NgcdSession`],
-//! [`top_session::NeoGeoSession`], or [`arm::ArmSession`])
+//! [`top_session::NeoGeoSession`], [`top_session::PcfxSession`] or
+//! [`arm::ArmSession`])
 //! through the probe contract. It supports register and memory
 //! inspection, instruction breakpoints, read/write/access watchpoints,
 //! and admitted register and memory writes (gated by [`GdbConfig`] and
@@ -19,6 +20,7 @@ pub mod m68k;
 pub mod protocol;
 mod server;
 pub mod target;
+pub mod v810;
 
 pub use live::LiveGdb;
 pub use server::{DEFAULT_ADDR, GdbConfig, GdbServer};

@@ -14,7 +14,7 @@ use top_time::Time;
 
 use super::board::{Select, select};
 use super::controller::since_input_clock;
-use super::debug::owner;
+use super::debug::{ProbePhase, owner};
 use super::output::{A5200ArmedOutput, Output};
 use super::state::{Scalars, SlotPhase};
 use super::{A5200, COLOUR_TICKS, DOMAIN, LINE_TICKS, Machine, SLOT_TICKS};
@@ -193,7 +193,7 @@ impl Machine {
                         },
                         beam,
                         None,
-                        false,
+                        ProbePhase::Other,
                     );
                 }
                 let effect = at + COLOUR_TICKS;
@@ -252,7 +252,7 @@ impl Machine {
                         },
                         beam,
                         Some(source),
-                        false,
+                        ProbePhase::Other,
                     );
                     self.observe(run, at, beam, Detail::InterruptEntry { source, pc });
                 } else if instruction && self.cpu.debug_at_dispatch() {
@@ -261,7 +261,7 @@ impl Machine {
                         ProbeEvent::InsnEnd { master: SALLY, at },
                         beam,
                         None,
-                        returning,
+                        ProbePhase::End { returning },
                     );
                 }
             }
@@ -299,7 +299,7 @@ impl Machine {
                 },
                 beam,
                 None,
-                false,
+                ProbePhase::Other,
             );
         }
         let gtia_read = grant.is_some_and(|request| {

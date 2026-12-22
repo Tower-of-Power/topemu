@@ -196,7 +196,7 @@ impl Probe for A7800Session {
     }
 
     fn field(&self) -> Option<top_host_api::Field<'_>> {
-        self.native_field()
+        self.capture.host_field()
     }
 
     fn steps_fields(&self) -> bool {
@@ -320,6 +320,10 @@ impl Probe for A7800Session {
         .into_iter()
         .map(|(name, bits, value)| Register { name, bits, value })
         .collect())
+    }
+
+    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
