@@ -675,7 +675,7 @@ option-a7800-port-1-lightgun = XG-1-Lichtpistole
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
 option-a7800-port-1-driving = Lenkrad-Controller
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
-option-a7800-port-1-keypad = Atari-Ziffernblock
+option-a7800-port-1-keypad = Atari-Keypad
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
 option-a7800-port-1-trackball = Trak-Ball
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
@@ -703,7 +703,7 @@ option-a7800-port-2-lightgun = XG-1-Lichtpistole
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-driving = Lenkrad-Controller
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
-option-a7800-port-2-keypad = Atari-Ziffernblock
+option-a7800-port-2-keypad = Atari-Keypad
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-trackball = Trak-Ball
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
