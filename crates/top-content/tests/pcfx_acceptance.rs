@@ -130,7 +130,7 @@ fn synthetic_disc(audio: bool) -> CdMedia {
     ];
     if audio {
         for sector in &mut sectors[150..] {
-            for (index, pair) in sector.raw.chunks_exact_mut(4).enumerate() {
+            for (index, pair) in sector.raw.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let sample = if index % 84 < 42 { 8192i16 } else { -8192 };
                 pair[..2].copy_from_slice(&sample.to_le_bytes());
                 pair[2..].copy_from_slice(&(-sample).to_le_bytes());
@@ -252,6 +252,7 @@ fn start_audio(core: &mut System<Pcfx>) {
 struct Trace {
     pc: BTreeSet<u32>,
     instructions: u64,
+    entered_payload: bool,
     io: BTreeMap<&'static str, [u64; 2]>,
     signals: BTreeMap<u16, u64>,
     exceptions: BTreeMap<u32, (u64, u32, u32)>,
@@ -322,7 +323,7 @@ impl Observer for Trace {
                 self.nonzero_cdda += u64::from(event.sampled);
             }
             debug::ADPCM_WORDS => {
-                *self.signals.entry(resource).or_default() += u64::from(event.sampled)
+                *self.signals.entry(resource).or_default() += u64::from(event.sampled);
             }
             _ => *self.signals.entry(resource).or_default() += 1,
         }
@@ -331,6 +332,7 @@ impl Observer for Trace {
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<()> {
         if let ProbeEvent::Insn { pc, .. } = *event {
             self.instructions += 1;
+            self.entered_payload |= pc == LOAD;
             if self.pc.len() <= LOOP_PCS {
                 self.pc.insert(pc);
             }
@@ -355,7 +357,13 @@ impl Capture {
             self.rgb.resize(size, 0);
             self.rgb.fill(0);
         }
-        for (row, pixels) in self.rgb.chunks_exact_mut(WIDTH * 3).enumerate() {
+        for (row, pixels) in self
+            .rgb
+            .as_chunks_mut::<{ WIDTH * 3 }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             if parity == Parity::Progressive || (row % 2 == 1) == (parity == Parity::Odd) {
                 pixels.fill(0);
             }
@@ -401,8 +409,8 @@ impl FrameSink for Capture {
                 Some(PcfxSample::Yuv([y, u, v])) => Yuv::new(y, u, v).to_rgb(),
                 _ => [0; 3],
             };
-            for dst in run.chunks_exact_mut(3) {
-                dst.copy_from_slice(&pixel);
+            for dst in run.as_chunks_mut::<3>().0 {
+                *dst = pixel;
             }
         }
     }
@@ -520,7 +528,7 @@ fn pcfx_acceptance() {
             break;
         }
         fields += 1;
-        if options.mode == Mode::Synthetic && mailbox(&core) == PASS {
+        if options.mode == Mode::Synthetic && exec.obs.entered_payload && mailbox(&core) == PASS {
             reason = "synthetic payload executed from DRAM";
             break;
         }
@@ -551,11 +559,17 @@ fn pcfx_acceptance() {
                 "the stereo mixer emitted silence"
             );
         }
-        Mode::Synthetic => assert_eq!(
-            mailbox(&core),
-            PASS,
-            "the BIOS did not execute the disc program"
-        ),
+        Mode::Synthetic => {
+            assert!(
+                exec.obs.entered_payload,
+                "the BIOS did not enter the disc program"
+            );
+            assert_eq!(
+                mailbox(&core),
+                PASS,
+                "the disc program did not write the DRAM mailbox"
+            );
+        }
         Mode::Menu | Mode::Disc => {}
     }
 }
