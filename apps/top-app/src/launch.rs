@@ -2497,6 +2497,14 @@ impl Staged {
         }
     }
 
+    /// Why an Atari 5200 sidecar was not loaded.
+    pub(crate) fn a5200_symbol_diagnostics(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbol_diagnostics()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
     }
