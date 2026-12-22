@@ -7,6 +7,9 @@ use top_probe::symbols::v810::{EM_PCFX_V810, V810Symbols, canonical};
 const TEXT: u32 = 0xfff0_0000;
 const RESET: u32 = 0xffff_fff0;
 
+/// Name, type, flags, address, data, link and entry size.
+type Section<'a> = (&'a str, u32, u32, u32, &'a [u8], u32, u32);
+
 struct Fixture {
     machine: u16,
     class: u8,
@@ -109,8 +112,7 @@ impl Fixture {
         symbols.extend(symbol(35, 0x1000, 0x10, 0xfff1)); // SHN_ABS
         let (abbrev, info) = debug_info(self.text);
         let lines = debug_line(self.line_version, self.text);
-        // name, type, flags, address, data, link, entry size
-        let sections: [(&str, u32, u32, u32, &[u8], u32, u32); 8] = [
+        let sections: [Section<'_>; 8] = [
             (".text", 1, 6, self.text, &[0; 12], 0, 0),
             (".reset", 1, 6, RESET, &[0; 10], 0, 0),
             (".symtab", 2, 0, 0, &symbols, 4, 16),
