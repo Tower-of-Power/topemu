@@ -178,6 +178,12 @@ impl PceMixer {
         self.s.index.saturating_add(1).saturating_mul(PAIR_TICKS)
     }
 
+    /// Fader control bits and reference ticks remaining at the last PCM boundary.
+    #[must_use]
+    pub const fn fader_view(&self) -> (u8, u64) {
+        (self.s.fader, self.s.fade_left)
+    }
+
     /// The held, normalized PSG stem.
     #[must_use]
     pub fn psg_stem(&self) -> [i16; 2] {

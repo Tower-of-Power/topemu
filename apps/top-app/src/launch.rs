@@ -699,6 +699,7 @@ pub(crate) fn sms_settings(
         | Family::Fds
         | Family::GameBoyAdvance
         | Family::PcEngine
+        | Family::SuperGrafx
         | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
@@ -1426,27 +1427,25 @@ pub(crate) fn stage_pce_patched(
     source: Source,
     bytes: Vec<u8>,
     card: top_content::pce::Options,
+    family: Family,
 ) -> Result<Staged, Refusal> {
     let key = game_key(&bytes);
-    // The patched image has a new key, so a system choice saved for the
-    // original file has to be given again.
-    let resolution = resolve(&source, &bytes, config, &key)
-        .or_else(|_| {
-            cartridge_system(
-                source.game_path(),
-                &bytes,
-                bytes.len() as u64,
-                Some(Family::PcEngine.label()),
-            )
-        })
-        .map_err(|error| {
-            Refusal::new(
-                &source,
-                Some(key.clone()),
-                load_error::family_problem(error),
-            )
-        })?
-        .payload;
+    // The patched image has a new key, so the system the original resolved to
+    // is given again: a choice saved for it does not follow the new key.
+    let resolution = cartridge_system(
+        source.game_path(),
+        &bytes,
+        bytes.len() as u64,
+        Some(top_runtime::content::family_key(family)),
+    )
+    .map_err(|error| {
+        Refusal::new(
+            &source,
+            Some(key.clone()),
+            load_error::family_problem(error),
+        )
+    })?
+    .payload;
     pce::stage(config, folders, source, key, bytes, resolution, Some(card))
 }
 
@@ -1598,7 +1597,7 @@ fn stage_bytes_with_key(
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
     }
-    if resolution.family == Family::PcEngine {
+    if resolution.family.is_pc_engine() {
         return pce::stage(config, folders, source, key, bytes, resolution, None);
     }
     if !matches!(resolution.family, Family::MegaDrive | Family::S32x) {

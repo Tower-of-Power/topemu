@@ -191,6 +191,12 @@ pub trait FrameSink {
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
+    /// PCE listening mix on the same grid as the canonical pair.
+    /// Canonical consumers keep receiving the original output.
+    fn pce_pcm(&mut self, canonical: PcmBatch<'_>, _listening: [i16; 2]) {
+        self.pcm(canonical);
+    }
+
     /// Opt in to Game Boy APU inspection on the same grid as canonical PCM.
     fn wants_gb_apu_samples(&self) -> bool {
         false
