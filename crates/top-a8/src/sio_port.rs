@@ -25,10 +25,6 @@ use crate::{
 };
 
 /// A physical unit on the SIO connector.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The connector holds at most five units and stores drives inline to preserve the existing attachment API"
-)]
 pub enum SioUnit {
     Drive(Drive),
     Recorder(Recorder),
