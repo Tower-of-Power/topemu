@@ -126,7 +126,15 @@ fn out_of_order_authority_replays_the_pair_and_releases_output_once() {
     let mut predicted = peer(1);
     let mut actual = peer(2);
     let opening = predicted.confirmed_frontier();
-    let first = [keys(0, 4), keys(1, 8)];
+    let first = [
+        keys(0, 4),
+        keys(1, 8),
+        GbaLinkNetplayInput {
+            offset: 3750,
+            seat: SeatId(0),
+            input: GbaInput::Reset,
+        },
+    ];
     let second = [keys(0, 1), keys(1, 2)];
 
     predicted.advance(&[], false).unwrap();
@@ -162,6 +170,7 @@ fn out_of_order_authority_replays_the_pair_and_releases_output_once() {
         GbaNetplayOutcome::RolledBack { fields: 2 },
     );
     actual.advance(&first, true).unwrap();
+    assert_eq!(actual.simulated_cut().edge(), STARTUP + 3750);
     actual.advance(&second, true).unwrap();
     assert_eq!(predicted.confirmed_frontier(), actual.confirmed_frontier());
     for (seat, data, keyinput) in [(SeatId(0), 9, 0x03fe), (SeatId(1), 5, 0x03fd)] {
