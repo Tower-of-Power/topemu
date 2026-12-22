@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
 use super::{
-    registers::{B_CMD, DEFERRED, NOGO, Registers, halves},
-    schedule::{Blitter, Operation, Phase, Unsupported, unsupported},
+    registers::{B_CMD, DEFERRED, DSTENZ, DSTWRZ, NOGO, Registers, SRCEN, SRCENX, SRCENZ, halves},
+    schedule::{Blitter, Operation, PendingDepth, Phase, Unsupported, unsupported},
 };
 
 /// Canonical blitter continuation words. The board owns the independent
 /// clock deadline and transfer receipt in its savestate.
-pub type Image = [u32; 73];
+pub type Image = [u32; 76];
 
 impl Blitter {
     #[must_use]
     pub fn image(&self) -> Image {
-        let mut words = [0; 73];
+        let mut words = [0; 76];
         words[..31].copy_from_slice(&self.programmed.0);
         if let Some(op) = self.active {
             words[31..62].copy_from_slice(&op.regs.0);
@@ -22,6 +22,14 @@ impl Blitter {
             words[68] = op.source_clip;
             words[69] = u32::from(op.outer) << 16 | u32::from(op.inner);
             words[70] = u32::from(op.phase as u8) << 8 | u32::from(op.shift);
+            if op.phase == Phase::DepthWrite {
+                words[73] = u32::from(op.pending_depth.end)
+                    | (u32::from(op.pending_depth.data.is_some()) << 1);
+                store(
+                    &mut words[74..76],
+                    op.pending_depth.data.unwrap_or_default(),
+                );
+            }
         }
         if let Some(diagnostic) = self.diagnostic {
             words[71] = diagnostic.command;
@@ -37,6 +45,14 @@ impl Blitter {
     pub fn from_image(words: &Image) -> Option<Self> {
         let mut programmed = Registers::default();
         programmed.0.copy_from_slice(&words[..31]);
+        let depth_data = load(&words[74..76]);
+        let depth_flags = words[73];
+        if depth_flags > 3
+            || (depth_flags & 2 == 0 && depth_data != 0)
+            || (words[70] >> 8 != Phase::DepthWrite as u32 && depth_flags != 0)
+        {
+            return None;
+        }
         let active = if words[70] == 0 {
             if words[31..70].iter().any(|&word| word != 0) {
                 return None;
@@ -52,17 +68,33 @@ impl Blitter {
                 6 => Phase::A1Fraction,
                 7 => Phase::A1Integer,
                 8 => Phase::A2Integer,
+                9 => Phase::ExtraSourceDepth,
+                10 => Phase::SourceDepth,
+                11 => Phase::DestinationDepth,
+                12 => Phase::DepthWrite,
                 _ => return None,
             };
             let mut regs = Registers::default();
             regs.0.copy_from_slice(&words[31..62]);
             let features = unsupported(&regs);
-            if features.command & (DEFERRED | NOGO) != 0
+            let command = features.command;
+            if command & (DEFERRED | NOGO) != 0
                 || features.invalid_a1_flags
                 || features.invalid_a2_flags
                 || words[70] & 0xff > 63
-                || (regs.0[B_CMD] & super::registers::SRCEN == 0 && words[70] & 0xff != 0)
+                || (regs.0[B_CMD] & SRCEN == 0 && words[70] & 0xff != 0)
             {
+                return None;
+            }
+            let source = command & SRCEN != 0 || command & (SRCENX | SRCENZ) == SRCENX | SRCENZ;
+            let phase_enabled = match phase {
+                Phase::ExtraSourceDepth => command & (SRCENX | SRCENZ) == SRCENX | SRCENZ,
+                Phase::SourceDepth => source && command & SRCENZ != 0,
+                Phase::DestinationDepth => command & DSTENZ != 0,
+                Phase::DepthWrite => command & DSTWRZ != 0,
+                _ => true,
+            };
+            if !phase_enabled {
                 return None;
             }
             let op = Operation {
@@ -75,8 +107,14 @@ impl Blitter {
                 outer: halves(words[69]).0,
                 shift: words[70].to_le_bytes()[0],
                 phase,
+                pending_depth: PendingDepth {
+                    data: (depth_flags & 2 != 0).then_some(depth_data),
+                    end: depth_flags & 1 != 0,
+                },
             };
-            if !op.format().1 && op.shift > 7 {
+            if (!op.format().1 && (op.shift > 7 || depth_data > 0xffff))
+                || (phase == Phase::DepthWrite && op.inner == 0 && !op.pending_depth.end)
+            {
                 return None;
             }
             Some(op)

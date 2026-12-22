@@ -25,8 +25,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-3/tie-1";
-pub const EPOCH: u32 = 3;
+pub(super) const POLICY: &[u8] = b"jag/epoch-5/tie-1";
+pub const EPOCH: u32 = 5;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -170,7 +170,9 @@ impl JagMachine {
             ..Inputs::default()
         };
         let mut signals = Signals::default();
-        board.tom.sample(at, &mut signals);
+        if board.state.next_system == at {
+            board.tom.sample_video(at, &mut signals, &mut self.av.video);
+        }
         board.op.sample(at, &mut signals);
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);

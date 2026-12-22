@@ -455,6 +455,30 @@ fn reset_returns_to_power_on() {
 }
 
 #[test]
+fn wave_writes_report_their_block_offset() {
+    let mut psg = chip(Revision::HuC6280);
+    select(&mut psg, 2);
+    assert_eq!(psg.write(6, 1), Some(64));
+    assert_eq!(psg.write(6, 2), Some(65));
+    assert_eq!(psg.write(2, 9), None);
+    psg.write(4, 0x40);
+    assert_eq!(psg.write(6, 3), None, "a DDA write leaves wave RAM alone");
+}
+
+#[test]
+fn a_view_after_quiet_ticks_matches_ticking() {
+    let mut psg = busy_chip();
+    run(&mut psg, 1);
+    let quiet = u64::from(psg.ticks_to_event()) - 1;
+    let predicted: Vec<_> = (0..6).map(|c| psg.channel_after(c, quiet)).collect();
+    run(&mut psg, u32::try_from(quiet).unwrap());
+    assert_eq!(
+        (0..6).map(|c| psg.channel(c)).collect::<Vec<_>>(),
+        predicted
+    );
+}
+
+#[test]
 fn chunk_layout_is_locked() {
     top_state::file::assert_locked_layout(
         Psg::CHUNK,

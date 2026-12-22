@@ -16,3 +16,9 @@ Sweep carry boundaries and signed extremes with TOPBEN and TOPNEN independent, t
 ## Current implementation choice
 
 Use the arithmetic ordering and ordinary depth predicate in notes 8, 9, 12 and 14.
+
+Depth comparison is defined for 16 bpp. Outside that format, pixel depth
+transfers provisionally use the generator's byte address and word service.
+A phrase update enables each whole depth lane that overlaps covered colour
+bits. Sweep the pixel size with partial phrase coverage and DSTWRZ to check
+which strobes occur.
