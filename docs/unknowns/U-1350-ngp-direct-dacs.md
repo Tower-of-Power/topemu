@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Direct DACs"
+question: "What are the physical side assignment, effective bits and write timing?"
+impact: medium
+impact_note: "PCM transfer and stereo"
+---
 # U-1350 — Neo Geo Pocket direct DAC transfer
 
 - System: `ngp`

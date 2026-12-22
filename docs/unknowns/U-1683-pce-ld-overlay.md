@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC overlay"
+question: "Which weight and colour do blanking and burst dots take, what is the alignment, and how does the near-black key behave?"
+impact: medium
+impact_note: affects fades and overlays
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1683 — Overlay classes, burst colour and alignment
 

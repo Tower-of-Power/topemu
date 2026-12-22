@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "Compatibility-mode byte routing"
+question: "Which physical block decodes the I/O address and steers each data lane on discrete and integrated hosts? The distinction matters for partially driven reads."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0502 — Compatibility-mode byte routing
 

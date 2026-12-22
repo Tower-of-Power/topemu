@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "CD speed ceiling"
+question: "What is the highest sustainable data rate per firmware hash and board?"
+impact: high
+impact_note: "gates unpaced above-native speed options"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0725 — per bios data speed ceiling
 

@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "C ROM addressing"
+question: "What does the cartridge sprite address decode return for a tile number at or above the populated C ROM tile count, on a cartridge whose C image is not a power of two,..."
+impact: low
+impact_note: "a few cartridges whose C ROM pair image is not a power of two in size; others are unaffected"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2465 — C ROM addressing
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "FL CFI part data"
+question: "What IDs, query words, unlock addresses and geometry identify each flash-save revision?"
+impact: medium
+impact_note: flash save and part discovery
+---
 # U-0265 — FL declaration and CFI part profiles
 
 - System: `md`

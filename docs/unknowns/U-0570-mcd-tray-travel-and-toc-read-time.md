@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "Tray / mechanism"
+question: "How long do tray open/close and the post-close TOC read take, and what does the drive report meanwhile?"
+impact: low
+impact_note: disc swap timing
+filed_from: "disc-media spec (`crates/top-content/src/disc/stream.rs`) on 2026-12-10"
+---
 # U-0570 — Mega CD tray travel and TOC read time
 
 - System: `mcd`

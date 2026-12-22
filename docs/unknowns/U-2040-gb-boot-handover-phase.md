@@ -1,3 +1,9 @@
+---
+system: gb
+component: "Official boot handover"
+question: "What are the exact divider, PPU and APU phases and retained register values at the first cartridge fetch for every boot image, especially CGB0 and AGB0?"
+impact: high
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2040 — Official boot handover
 

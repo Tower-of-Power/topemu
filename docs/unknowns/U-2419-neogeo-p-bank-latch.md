@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "P bank latch reset and write lane"
+question: "Does a hardware reset clear the P bank latch, and which data bits and byte lane does the latch decode (even-address byte writes included)?"
+impact: low
+impact_note: "A write of any width latches `value & 7`; bank 0 (or the base of a 1 MiB P) at power-on; the latch keeps its value on soft reset"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2419 — P bank latch reset and write lane
 

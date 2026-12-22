@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC3 latch & non-RTC"
+question: "Does writing a value other than `$00`/`$01` to `$6000–$7FFF` disarm a pending `$00` latch write, and what do `$08–$0C` selects map on non-RTC (`$11–$13`) MBC3 boards?"
+impact: low
+impact_note: "Test ROMs probing latch edge cases and non-RTC MBC3 carts with stray `$4000–$5FFF` writes."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2053 — MBC3 latch disarming on non-`$00`/`$01` writes and non-RTC `$08–$0C` decode
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "MC68000 external BERR"
+question: "Which state survives a BERR on each later transfer?"
+impact: medium
+impact_note: partially completed instructions
+---
 # U-0250 — External BERR on a later instruction transfer
 
 **Question and impact.** Which PC, IRD, SSW, CCR and register writes are visible at each external BERR sample during a partially completed transfer, particularly MOVEM and exception entry? A debugger or bus-error handler can see the successful prefix, including intermediate register values.

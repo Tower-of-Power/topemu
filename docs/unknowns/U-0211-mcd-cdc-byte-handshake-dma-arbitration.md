@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CDC host transfer / DMA"
+question: "What are the byte pacing, DSR/EDT visibility, DAC prefetch, odd-length and ownership-stall rules per transfer destination?"
+impact: high
+impact_note: "every CD-ROM read uses this path"
+---
 # U-0211 — CDC host-byte handshake, transfer prefetch and DMA arbitration per destination
 
 - System: `mcd`

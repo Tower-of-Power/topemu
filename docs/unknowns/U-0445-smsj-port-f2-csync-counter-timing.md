@@ -1,3 +1,11 @@
+---
+system: sms
+component: "C-Sync counter"
+question: "Which C-Sync edge advances the 12-bit counter on a Japanese SMS?"
+impact: low
+impact_note: "FM counter phase"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0445 — Japanese SMS C-Sync counter timing
 

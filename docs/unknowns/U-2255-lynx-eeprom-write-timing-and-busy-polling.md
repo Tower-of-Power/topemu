@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "`93Cxx` Microwire EEPROM"
+question: "How long does real `93Cxx` silicon hold `DO = 0` (`t_WC` ~2–6 ms) during writes/erases vs poll-count or fixed-tick busy models?"
+impact: low
+impact_note: "EEPROM write-wait loops; Gearlynx 100 `IODAT` polls then ready"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2255 — `93Cxx` EEPROM write/erase busy duration (`t_WC`) vs poll-count emulation
 

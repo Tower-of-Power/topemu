@@ -1,3 +1,11 @@
+---
+system: all
+component: achievements / integrity policy
+question: "Does RetroAchievements permit run-ahead or preemptive frames in Hardcore mode? Kept OFF under Hardcore until written RAdmin confirmation."
+impact: medium
+impact_note: "gates latency-reduction drivers in Hardcore"
+filed_from: "E10.1-R1 (#1230, [ADR-0022](../adr/0022-retroachievements.md)) per [ADR-0005](../adr/0005-presentation-enhancement-integrity.md) §15"
+---
 # U-3201 — RetroAchievements: run-ahead and preemptive frames policy in Hardcore mode
 
 - System: `all`

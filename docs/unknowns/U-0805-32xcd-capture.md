@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: "capture DMA"
+question: "Which fetches fail in the capture DMA case named by TB #13 and what reaches VRAM?"
+impact: medium
+impact_note: undefined transfers
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0805 — 32X CD capture DMA
 

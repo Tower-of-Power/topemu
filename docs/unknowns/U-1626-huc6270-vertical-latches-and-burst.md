@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC vertical latches and burst entry"
+question: "When do VPR, VDW, VCR, MWR and burst settings become effective around frame wrap, VSW, VDW and VCR?"
+impact: high
+impact_note: "mid-frame timing and DMA eligibility."
+---
 # U-1626 — VDC vertical latches and burst entry
 
 ## Question

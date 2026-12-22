@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache / address map"
+question: "What do SH-2 address partitions 100 and 101 (absent from Hitachi Table 8.2) decode to, and do the $80000000/$A0000000 undocumented mirrors exist?"
+impact: medium
+impact_note: address decode must not alias by accident
+---
 # U-0035 — SH-2 address partitions A31-A29 = 100/101 and undocumented mirrors
 
 - System: `32x`

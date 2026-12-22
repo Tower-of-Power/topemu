@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC fixed-point multiplication endpoint"
+question: "What pair does the physical multiplier produce for the two most negative signed inputs?"
+impact: low
+impact_note: "The positive mathematical result after doubling exceeds the signed 32-bit result range and is directly observable via M and N."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3017 — NEC fixed-point multiplication endpoint
 

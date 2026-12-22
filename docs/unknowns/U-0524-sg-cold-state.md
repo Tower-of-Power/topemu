@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG power-on state"
+question: "Which RAM bytes and PSG internal states are reproducible at power-on?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0524 · Which RAM bytes and PSG internal states are reproducible at power-on?
 

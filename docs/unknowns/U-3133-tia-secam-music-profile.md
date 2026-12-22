@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA music profiles"
+question: "Should the editor offer SECAM and PAL-60 profiles?"
+impact: low
+impact_note: editor profiles
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3133 — SECAM and PAL-60 music profiles for the TIA
 

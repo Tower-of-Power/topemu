@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "VRAM visibility"
+question: "Which value reaches RAM readers and the serial latch on a coincident write and transfer?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1034 — RAM write and SAM/CPU/DMA visibility edges
 
 - **Question** — Which value reaches RAM readers and the serial latch on a coincident write and transfer?

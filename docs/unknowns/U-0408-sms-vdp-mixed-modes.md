@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "VDP mode selection"
+question: "Which addresses and pixels do the four mixed legacy selections and the invalid text selections generate on each Sega VDP, including nonstandard R3/R4 masks?"
+impact: medium
+impact_note: "mixed-mode rendering"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0408 — Undocumented mode combinations and legacy address masks
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Low-ROM protection paging"
+question: "Which revisions, port addresses and protection transitions apply to each paging model?"
+impact: medium
+impact_note: startup and bank selection
+---
 # U-0264 — Protection-dependent low-ROM paging profiles
 
 - System: `md`

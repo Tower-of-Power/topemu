@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-057)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Gameplay runs too quickly in MAME..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0080 — Undiagnosed divergence: T-MEK (32X) [32X-057]
 
 - System: `32x`

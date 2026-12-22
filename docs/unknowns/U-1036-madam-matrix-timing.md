@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Matrix scheduling"
+question: "What are the exact hardware tick counts and busy/publish edges for matrix commands? (`0x07FC` `BANK` flip, `op 8`/`9`/`C` register slots and formulas, and `op D`/reserved no-ops settled.)"
+impact: medium
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1036 — Matrix hardware tick counts and busy/publish edges
 
 - **Question** — What are the exact hardware tick counts, early-vs-actual busy deassertion edges, and output publish edges for matrix commands `1..5`, `8`, `9`, and `C`?

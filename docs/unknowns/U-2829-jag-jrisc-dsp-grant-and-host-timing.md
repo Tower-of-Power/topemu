@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "External arbitration and Jerry host access"
+question: "Which grant and strobe phases expose Jerry’s delayed write, DMAEN hang and IOSPEED slave-read restriction?"
+impact: high
+impact_note: "Simultaneous DSP, GPU and OP activity can lose sample writes, hang DSP service or corrupt a displayed scanline."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2829 — Jaguar RISC external arbitration and jerry host access
 
 **Question.** Which grant and strobe phases expose Jerry’s delayed write, DMAEN hang and IOSPEED slave-read restriction?

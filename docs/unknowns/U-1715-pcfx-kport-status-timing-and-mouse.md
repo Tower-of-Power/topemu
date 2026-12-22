@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "K-port"
+question: "How do the K-port status bits, END, transfer time and mouse buttons behave?"
+impact: medium
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1715 — How do the K-port status bits, END, transfer time and mouse buttons behave
 

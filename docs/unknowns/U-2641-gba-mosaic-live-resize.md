@@ -1,3 +1,10 @@
+---
+system: gba
+component: "What happens when a midline or midframe MOSAIC write shrinks a dimension below the current counter"
+question: "What happens when a midline or midframe MOSAIC write shrinks a dimension below the current counter?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2641 — What happens when a midline or midframe MOSAIC write shrinks a dimension below the current counter
 
 - System: `gba`

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF feature flags, multicart return and storage"
+question: "Which feature flags should a standalone run pass, may `elf_main` return, and should the non-volatile storage calls store anything?"
+impact: low
+impact_note: "multicart-style returns and saved data."
+filed_from: "ELF cartridge and Cortex-M core specifications ([`elf.rs`](../../crates/top-a2600/src/cart/elf.rs), [`top-cortexm`](../../crates/top-cortexm/src/lib.rs), issue #1146) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3123 — ELF feature flags, multicart return and storage
 

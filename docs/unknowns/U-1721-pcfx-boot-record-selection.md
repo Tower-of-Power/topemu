@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: disc boot record
+question: "How does the console BIOS pick the boot track and which record values does it refuse?"
+impact: medium
+filed_from: "disc boot record (#703)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1721 — How does the console BIOS pick and check the boot record
 

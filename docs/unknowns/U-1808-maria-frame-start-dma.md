@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA frame-start DMA"
+question: "Which clocks belong to the first DLL fetch and does that fetch include a DL pass or a repeated first OFFSET?"
+impact: medium
+impact_note: "The top row, first DLI and CPU budget at the VBLANK-to-display transition depend on the exact sequence."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1808 — MARIA frame-start DMA
 
 **Question** — Which clocks belong to the first DLL fetch and does that fetch include a DL pass or a repeated first OFFSET?

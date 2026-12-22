@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA handoff during SALLY writes"
+question: "When does MARIA get the bus if HALT asserts during a fast or slow write?"
+impact: medium
+impact_note: "The handoff can determine which byte a DMA fetch sees."
+filed_from: "[Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569)"
+---
 # U-1802 — MARIA handoff during SALLY writes
 
 **Question** — What is the physical handoff latency when HALT asserts during a fast or slow write, including the consecutive writes of RMW or interrupt entry?

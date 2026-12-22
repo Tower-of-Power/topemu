@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Codemasters mapper"
+question: "Do Codemasters boards decode exact bank addresses or whole slots?"
+impact: medium
+impact_note: bank writes
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0457 — Codemasters decode and SRAM enable
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 cache"
+question: "Settled: H §8.4.8 makes the whole 4 KiB data array RAM while CCR.CE = 0"
+impact: low
+impact_note: diagnostic access only
+---
 # U-0036 — Direct data-array access while cache is disabled (CE=0)
 
 - System: `32x`

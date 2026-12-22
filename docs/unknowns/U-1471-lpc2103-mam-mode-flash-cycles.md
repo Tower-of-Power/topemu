@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 MAM"
+question: "What are MAMTIM, the flash cycles FC at 70 MHz, the power-on MAM mode and the next-line prefetch rule on Harmony and Melody?"
+impact: high
+impact_note: "the same program costs a different number of clocks under each choice."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1471 — MAM mode, flash cycles and next-line prefetch
 

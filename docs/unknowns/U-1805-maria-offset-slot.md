@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA former OFFSET slot"
+question: "Does CPU address `$38` have any effect on a retail or earlier MARIA revision?"
+impact: low
+impact_note: "A live zone-offset write would change both pattern addresses and zone transition timing."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1805 — MARIA former OFFSET slot
 
 **Question** — Does CPU address `$38` have any effect on a retail or earlier MARIA revision?

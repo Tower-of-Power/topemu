@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Decoder EDAC / XA"
+question: "What are the correction/bypass controls, startup blocks, XA subheader choice and error flags of each decoder?"
+impact: medium
+impact_note: protection and homebrew reads
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0721 — error correction flags and xa
 

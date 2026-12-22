@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 WDT"
+question: "Does an overflow during a live WDTOVF pulse restart its 128 clocks, when does the RSTE=0 WTCNT/WTCSR self-reset take effect, and does a RES-pin reset cut a pulse in flight?"
+impact: low
+impact_note: "Sega forbids relying on the watchdog reset"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0330: SH7604 WDT pulse overlap, self-reset clock and RES during a pulse
 

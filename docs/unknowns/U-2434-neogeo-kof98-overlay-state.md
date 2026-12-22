@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "KOF98 overlay across reset and writes"
+question: "Does a reset return the KOF98 header overlay to its default state, and do byte writes or other values change it?"
+impact: low
+impact_note: "KOF98 only; MAME: word writes, state kept across reset"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2434 — KOF98 overlay across reset and writes
 

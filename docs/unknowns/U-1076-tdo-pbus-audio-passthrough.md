@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Control Port audio passthrough"
+question: "What is the exact 2-bit `HC4066` audio switch truth table across pad revisions, multi-pad attenuation, and do any retail titles send audio channel commands?"
+impact: low
+impact_note: "headphone-jack channel routing only; no known gameplay dependency"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1076 — Control Port `HC4066` audio passthrough truth table and multi-pad attenuation
 
