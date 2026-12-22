@@ -255,7 +255,7 @@ fn clocks_match_scalar_reference() {
                 let control = next_byte(&mut seed);
                 let value = next_byte(&mut seed);
                 let cycle = x / 2;
-                if control & 7 == 0 {
+                if control.trailing_zeros() >= 3 {
                     let address = u16::from(value & 31);
                     let value = next_byte(&mut seed);
                     assert_eq!(
@@ -264,13 +264,13 @@ fn clocks_match_scalar_reference() {
                     );
                 }
                 if control & 15 == 1 {
-                    let slot = if control & 0x80 == 0 {
+                    let fetch = if control & 0x80 == 0 {
                         DmaSlot::Player(control >> 4)
                     } else {
                         DmaSlot::Missiles
                     };
-                    fast.dma(cycle, slot, value, line & 1 != 0);
-                    slow.dma(cycle, slot, value, line & 1 != 0);
+                    fast.dma(cycle, fetch, value, line & 1 != 0);
+                    slow.dma(cycle, fetch, value, line & 1 != 0);
                 }
                 if control == 2 {
                     let mut state = fast.snapshot();
@@ -282,10 +282,10 @@ fn clocks_match_scalar_reference() {
                     fast.load_scalars(&state);
                     slow.load_scalars(&state);
                 }
-                let code = if !(WINDOW_FIRST..WINDOW_END).contains(&x) {
-                    2 | (mode & 1)
-                } else {
+                let code = if (WINDOW_FIRST..WINDOW_END).contains(&x) {
                     value & 7
+                } else {
+                    2 | (mode & 1)
                 };
                 let x = if x < 28 && control == 3 {
                     x + LINE_CLOCKS

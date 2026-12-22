@@ -528,7 +528,7 @@ impl core::fmt::Debug for Gtia {
         f.debug_struct("Gtia")
             .field("config", &self.config)
             .field("state", &self.state)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
