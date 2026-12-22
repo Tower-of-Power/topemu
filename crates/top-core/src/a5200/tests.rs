@@ -846,3 +846,5 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     assert_eq!(logo.a5200_peek(0x80), 0xa5);
     assert!((0xb004..0xb007).contains(&logo.a5200_registers().pc));
 }
+
+mod av;
