@@ -20,7 +20,11 @@ pub(super) fn audio(ui: &mut Ui, view: &PcfxAudioView) -> Option<WorkspaceComman
                     format!("{} / {}", view.countdown, view.next_due_half),
                 );
                 if let Some(counters) = view.counters {
-                    row(ui, t!("shell-pcfx-adpcm-words"), counters.adpcm_words.to_string());
+                    row(
+                        ui,
+                        t!("shell-pcfx-adpcm-words"),
+                        counters.adpcm_words.to_string(),
+                    );
                 }
             });
             for (index, channel) in view.channels.iter().enumerate() {
@@ -81,7 +85,11 @@ pub(super) fn cd(ui: &mut Ui, view: &PcfxCdView) {
                 t!("shell-pcfx-next-audio"),
                 format!("{} / {}", view.next_audio_lba, lba_msf(view.next_audio_lba)),
             );
-            row(ui, t!("shell-pcfx-cd-sample"), view.sample_index.to_string());
+            row(
+                ui,
+                t!("shell-pcfx-cd-sample"),
+                view.sample_index.to_string(),
+            );
             row(
                 ui,
                 "R04 / R08",
