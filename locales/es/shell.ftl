@@ -1782,8 +1782,9 @@ debug-a7800-objects = Objetos
 # Context: Heading above the indexed-colour object preview.
 debug-a7800-object-preview = Vista previa del objeto (índices de paleta)
 
-# Context: Debugger source-line step button and tooltip.
+# Context: Atari 7800 debugger toolbar: button that runs to the next line of the loaded source file.
 shell-debugger-step-source = Paso de código fuente
+# Context: Atari 7800 debugger toolbar: tooltip of the "Step source" button. It follows calls into subroutines.
 shell-debugger-step-source-help = Avanzar a la siguiente línea de código y entrar en las llamadas
 
 # Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
