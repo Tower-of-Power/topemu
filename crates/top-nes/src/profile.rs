@@ -5,7 +5,7 @@
 use top_apu::{ExpansionAudioRouting, NesMixerRevision};
 use top_time::{NesTimebase, NesTimingProfile};
 
-use top_cart::nes::board::NromPrgRamPolicy;
+use top_cart::nes::nrom::NromPrgRamPolicy;
 
 /// Retail and discrete clone console profiles frozen in ADR-0029 §1.2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
