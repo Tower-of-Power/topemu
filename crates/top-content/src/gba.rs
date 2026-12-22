@@ -89,7 +89,8 @@ mod tests {
     #[test]
     fn loose_and_archived_gba_payloads_keep_the_patched_identity() {
         let dir = tempfile::tempdir().unwrap();
-        let image = vec![0; 512];
+        let mut image = vec![0; 512];
+        image[..4].copy_from_slice(&0xeaff_fffeu32.to_le_bytes());
         let loose = dir.path().join("test.AGB");
         fs::write(&loose, &image).unwrap();
         let archive = dir.path().join("test.zip");
@@ -98,9 +99,9 @@ mod tests {
             .unwrap();
         zip.write_all(&image).unwrap();
         zip.finish().unwrap();
-        let ips = b"PATCH\x00\x00\x01\x00\x02\x42\x91EOF";
+        let ips = b"PATCH\x00\x00\x20\x00\x02\x42\x91EOF";
         let mut expected = image.clone();
-        expected[1..3].copy_from_slice(&[0x42, 0x91]);
+        expected[0x20..0x22].copy_from_slice(&[0x42, 0x91]);
         for source in [Source::file(loose), Source::file(archive)] {
             let (payload, _) = load(
                 &source,
@@ -118,7 +119,47 @@ mod tests {
                 <[u8; 32]>::from(Sha256::digest(&expected))
             );
             assert_eq!(payload.id.len, 512);
+            verify_boot(payload);
         }
+    }
+
+    fn verify_boot(payload: Payload) {
+        use std::num::NonZeroU64;
+        use top_core::{
+            System,
+            gba::{
+                GBA_BEHAVIOR_EPOCH, Gba, GbaConfig, GbaConsole, GbaContent, GbaCut, GbaEntry,
+                GbaFirmwareSource, GbaIdentity, Size, layout_identity, resolve_gba_firmware,
+            },
+        };
+
+        let (boot, bios) =
+            resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+        let cart = Default::default();
+        let mut system = System::<Gba>::new_gba(GbaConfig {
+            identity: GbaIdentity {
+                console: GbaConsole::Agb001,
+                boot,
+                content: GbaContent::Cartridge(payload.id),
+                save_hardware: SaveHardware::None,
+                wiring_sha256: GbaConfig::wiring_digest(SaveHardware::None, &cart),
+                extensions_sha256: [0; 32],
+                behavior_epoch: GBA_BEHAVIOR_EPOCH,
+                schema_sha256: layout_identity(),
+                clock_rev: 1,
+                tie_rev: 1,
+                frame_cut_rev: 1,
+                audio_rev: 1,
+            },
+            instance: NonZeroU64::MIN,
+            bios,
+            rom: payload.bytes,
+            cartridge: cart,
+        })
+        .unwrap();
+        let end = GbaCut::new(24_000);
+        assert_eq!(system.run_to(end, &mut ()).unwrap(), end);
+        assert_eq!(system.debug_peek(end, 0x0800_0020, Size::Word).unwrap(), 0x9142);
     }
 
     #[test]
