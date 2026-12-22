@@ -461,6 +461,11 @@ mod cartridge_sound {
             let before = half_clock(&system);
             run(&mut system, grant + (end - grant) / 2 + 1);
             assert_eq!(half_clock(&system), before + 1);
+            let mut slot = system.slot();
+            system.save(&mut slot).unwrap();
+            run(&mut system, end);
+            assert_eq!(half_clock(&system), before + 2);
+            system.load(&mut slot).unwrap();
             run(&mut system, end);
             assert_eq!(half_clock(&system), before + 2);
         }
