@@ -20,6 +20,7 @@ top-cheats = { path = "../top-cheats" }
 top-core = { path = "../top-core" }
 top-host-api = { path = "../top-host-api" }
 top-state = { path = "../top-state" }
+top-time = { path = "../top-time" }
 
 [lints]
 workspace = true

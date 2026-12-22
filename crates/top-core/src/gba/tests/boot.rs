@@ -325,3 +325,47 @@ fn stop_freezes_oscillator_and_resumes_after_an_async_cut() {
         assert_eq!(sys.machine.sys.board.tick, tick);
     }
 }
+
+#[test]
+fn native_audio_keeps_its_sample_grid_while_the_pwm_clock_stops() {
+    let mut sys = direct(&[
+        0xe3a0_40ff, // mov r4, #255
+        0xe254_4001, // subs r4, r4, #1
+        0x1aff_fffd, // bne to subs
+        0xef03_0000, // swi Stop
+        MARK,
+        LOOP,
+    ]);
+    let m = &mut sys.machine.sys;
+    m.seed_firmware_io(0x200, Size::Word, 1 << 12);
+    m.seed_firmware_io(0x132, Size::Word, 0x4001);
+    m.seed_firmware_io(0x084, Size::Byte, 0x80);
+    m.seed_firmware_io(0x082, Size::Word, 0x0304);
+    for _ in 0..8 {
+        m.seed_firmware_io(0x0a0, Size::Long, 0x4040_4040);
+    }
+    m.seed_firmware_io(0x100, Size::Long, 0x0080_fc00);
+
+    let mut output = Samples::default();
+    sys.run_to(cut(10_000), &mut output).unwrap();
+    assert!(sys.machine.sys.firmware.power.stopped);
+    assert!(output.0.iter().any(|(_, frame)| *frame == [16_384; 2]));
+    let next_latch = sys.gba_sound().next_deadline();
+    let mut stopped = Samples::default();
+    sys.run_to(cut(20_000), &mut stopped).unwrap();
+    assert_eq!(sys.gba_sound().next_deadline(), next_latch);
+    assert_eq!(stopped.0.first(), Some(&(28, [0; 2])));
+    assert!(stopped.0.iter().all(|(_, frame)| *frame == [0; 2]));
+
+    input(
+        &mut sys,
+        cut(20_000),
+        0,
+        GbaInput::Keys(KeyMask::new(1).unwrap()),
+    );
+    let mut resumed = Samples::default();
+    sys.run_to(cut(22_000), &mut resumed).unwrap();
+    assert_eq!(resumed.0.first().unwrap().0, 57);
+    assert!(resumed.0.iter().any(|(_, frame)| *frame == [16_384; 2]));
+    assert_eq!(sys.gba_cpu().architecture.r[8], MARK_VALUE);
+}

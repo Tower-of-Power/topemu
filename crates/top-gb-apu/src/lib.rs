@@ -990,14 +990,17 @@
 
 mod channels;
 mod inspect;
+mod native;
 mod regs;
 
 pub use inspect::{ApuInspection, ChannelInspection, EnvelopeInspection, SweepInspection};
+pub use native::AgbApu;
 
 use channels::{Envelope, Noise, Pulse, Sweep, Voice, Wave};
 use top_state::{Pod, StateError, Stateful, pod_struct};
 
-/// PSG silicon and host-mode selection. Native AGB register extensions are reserved.
+/// PSG silicon and host-mode selection. Native AGB behaviour (banked Wave RAM,
+/// signed stems, native registers) is [`AgbApu`], which wraps the `AgbNative` core.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
 #[repr(u8)]
 pub enum Variant {
@@ -1256,7 +1259,8 @@ impl Apu {
         self.pulses[0].elapse(ticks, 2 * periods[0], self.regs[1] >> 6);
         self.pulses[1].elapse(ticks, 2 * periods[1], self.regs[6] >> 6);
         self.wave.elapse(ticks, periods[2], &self.wave_ram);
-        self.noise
+        let _ = self
+            .noise
             .elapse(ticks, self.regs[18], self.variant.monochrome());
     }
 

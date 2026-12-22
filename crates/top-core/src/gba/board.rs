@@ -385,7 +385,7 @@ use top_agb_ppu::{
 };
 use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
 use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
-use top_bus::av::FrameSink;
+use top_bus::av::{FrameSink, PcmBatch};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
     ProbeEvent, Received, SampleAt, Size, Timing,
@@ -397,7 +397,7 @@ use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId,
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
-    devices::{Devices, LinearRom, SilentSound},
+    devices::{Devices, LinearRom},
     dma::Dma,
     firmware::{self, Firmware},
     frame::PixelOutput,
@@ -1097,7 +1097,8 @@ impl Machine {
         self.firmware
             .power
             .next(self.board.tick)
-            .min(self.devices.sound.deadline())
+            .min(self.devices.sound.next_sample_edge().edge())
+            .min(self.devices.sound.next_area_edge().edge())
             .min(
                 self.devices
                     .cart
@@ -1170,6 +1171,9 @@ impl Machine {
         };
         self.devices.ppu.reset_raster(MasterCycle(at));
         self.devices.sio.reset();
+        self.devices
+            .sound
+            .reset_at(MasterCycle(at), GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();
@@ -1182,10 +1186,9 @@ impl Machine {
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
         let at = self.board.tick;
-        if self.devices.sound.deadline() == edge {
-            self.devices.sound.advance(edge, out);
-        }
+        self.publish_audio(edge, out);
         let sio_irq = self.apply_inputs(edge);
+        let was_stopped = self.firmware.power.stopped;
         if edge != self.firmware.power.next(at) {
             let cart_irq = self.cart_edge(edge);
             if self.firmware.power.waiting() {
@@ -1197,10 +1200,12 @@ impl Machine {
                 self.board.irq.request(cart_irq | sio_irq);
             }
             self.mutate(edge, at, &mut trace);
-            return;
+        } else {
+            self.step_oscillator(edge, at, sio_irq, out, trace);
         }
-
-        self.step_oscillator(edge, at, sio_irq, out, trace);
+        if !was_stopped && self.firmware.power.stopped {
+            self.devices.sound.enter_stop_at(GbaCut::new(edge));
+        }
     }
 
     /// The reference scheduler enters here only on a running oscillator edge.
@@ -1213,6 +1218,9 @@ impl Machine {
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
         let cycle = MasterCycle(at);
+        if self.firmware.power.waiting() {
+            self.devices.sound.leave_stop(cycle, GbaCut::new(edge));
+        }
         // Capture the publication from the preceding clock before collecting
         // new device requests. Expose the resulting pin only in phase four.
         let mut irq = self.board.irq;
@@ -1263,7 +1271,9 @@ impl Machine {
                 self.dma.request(cycle, DmaRequest::FifoB);
             }
         });
-        self.devices.sound.latch_pwm(cycle);
+        if self.devices.sound.next_deadline() == Some(cycle) {
+            self.devices.sound.latch_pwm(cycle);
+        }
         raises |= self.prefetch_edge(at, &mut trace);
 
         self.board.irq = irq;
@@ -1319,6 +1329,23 @@ impl Machine {
             }
         }
         sio_irq
+    }
+
+    /// Row 1 of the same-edge table: close the audio window and publish the
+    /// sample due at `edge`.
+    fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
+        let cut = GbaCut::new(edge);
+        self.devices.sound.close_area(cut);
+        if self.devices.sound.next_sample_edge() != cut {
+            return;
+        }
+        if let Some(sample) = self.devices.sound.publish_sample(cut) {
+            out.pcm(PcmBatch {
+                first: sample.index,
+                rate: 48_000,
+                frames: &[sample.frame],
+            });
+        }
     }
 
     fn cart_edge(&mut self, edge: u64) -> u16 {
@@ -1824,7 +1851,7 @@ impl Machine {
                     let halt = value >> (8 * (0x301 - offset));
                     if halt & 0x80 == 0 {
                         self.firmware.power.halt_at = Some(at.0 + 1);
-                    } else {
+                    } else if !self.firmware.power.waiting() {
                         self.firmware.power.stopped = true;
                     }
                 }
@@ -1851,7 +1878,7 @@ impl Machine {
         }
         match offset {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
-            0x60..=0xa7 => SilentSound::peek_mmio(offset, size),
+            0x60..=0xa7 => self.devices.sound.peek(MasterCycle(at), offset, size),
             _ => read_mmio_lanes(offset, size, |lane| match lane {
                 0xb0..=0xdf => self.dma.read(lane),
                 0x100..=0x10f => Some(self.timers.read(at, lane)),
@@ -2359,6 +2386,11 @@ impl Machine {
         self.dma.write(at, 0xd8, Size::Long, 0x0300_0100);
         self.dma
             .write(at, 0xdc, Size::Long, 0x8000_0000 | u32::from(count));
+    }
+
+    /// Stop the CPU so only devices and DMA use the bus.
+    pub(super) fn seed_halt_fixture(&mut self) {
+        self.firmware.power.halted = true;
     }
 
     pub(super) fn seed_split_fixture(&mut self) {

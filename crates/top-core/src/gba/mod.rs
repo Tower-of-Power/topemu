@@ -36,6 +36,7 @@ pub use ports::{
     PakInitiator, PakSequence, PakWindow, RomOp, RumbleTransition, SioDrive, SioPins, SioSignals,
     TimerId,
 };
+pub use sound::{DirectFifo, PcmSample, Sound, SoundState, SoundStems};
 pub use top_time::gba::{CutError, GbaCut, GbaTimebase, MasterCycle};
 
 /// Canonical native LCD and PCM source tags.
