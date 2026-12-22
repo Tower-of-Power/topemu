@@ -145,7 +145,8 @@
 //!    latched settings and active pointer writeback wins on completion.
 //!    Interpolation and fetched depth update the active working registers
 //!    across spans. The programmed data registers retain the guest's
-//!    writes when the operation completes.
+//!    writes when the operation completes. The active command supplies
+//!    BUSHI at each grant.
 //!    Treat live changes to the running transfer as undefined pending
 //!    U-2842. `B_STOP` has its own live controls in note 10.
 //!
@@ -338,7 +339,11 @@
 //!     count/pointer advance for it. ABORT discards pending writes and
 //!     returns idle without advancing any later slot. The resume edge,
 //!     bus release while stopped, and simultaneous ABORT/RESUME are
-//!     unmeasured (U-2844); give ABORT priority as the provisional rule.
+//!     unmeasured (U-2844). The engine stops at the suppressed colour
+//!     slot with its destination pointer and count held and no bus
+//!     request. Resume retires the held slot on the next Tom tick.
+//!     Abort publishes the current pointers and takes precedence over
+//!     resume. Both strobes act only at a collision stop.
 //!
 //! 11. **Bus and cycle cost** (official, empirical calibration) \[1\]\[5\].
 //!     Schedule one transfer per enabled read/write slot in note 6.
@@ -358,8 +363,10 @@
 //!     and comparisons add no separate bus requests. Charge actual
 //!     bus service time per transaction, one Tom tick on read-to-write
 //!     turnaround, and one tick per dispatched outer update. The
-//!     disposition of implicit VJ destination reads in silicon is
-//!     U-2847. For comparison, a documented-model VJ estimate uses
+//!     Suppressed colour and Z slots each retire in one local tick.
+//!     Local slots use the Tom clock even when another device holds
+//!     the bus. U-2847 tracks implicit destination reads in silicon.
+//!     For comparison, a documented-model VJ estimate uses
 //!     2 system clocks per write-only DRAM op or 5 per op for
 //!     interleaved rows. Its empirical NTSC fit uses 2.20 per write,
 //!     9.20 for a source read and 2.30 for a destination read on its
@@ -482,9 +489,6 @@
 //!
 //! Research provenance: public Atari documentation and pinned emulator
 //! source only. The original vendor implementation was not consulted.
-
-// Expansion and bit/data-comparison commands are reported without launching
-// DMA. Collision stop and active register effects remain deferred to #630.
 
 mod address;
 mod colour;

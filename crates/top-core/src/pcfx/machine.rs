@@ -20,13 +20,14 @@ use super::{
     debug,
     devices::{ConsolePart, Device},
     host::{self, HOST_SLOTS},
-    huc6261::{Edge, Timing},
+    huc6261::{Huc6261, LineEvent},
     input::KPort,
     king::King,
     rainbow::Rainbow,
-    soundbox::{AdpcmGrant, SoundBox, mixer::Mixer},
+    soundbox::{self, AdpcmGrant, AudioMix, SoundBox, mixer::Mixer},
     state::{Parameters, PcfxScalars, RAM_PATH},
-    vdc::Vdc,
+    vdc,
+    video::VideoClock,
 };
 use crate::{
     CdMedia, Composition, Exec, Execution, Resource, ResourceTable, RunFault, System, TableKind,
@@ -34,12 +35,15 @@ use crate::{
     profile::{Hooks, Stage},
 };
 
+/// Grid ticks per PSG tick (master/3).
+const PSG_TICK: u64 = soundbox::PSG_CLOCK_DIVIDER * Q;
+
 register_masters!(PcfxMaster { Cpu, Video, King });
 pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd/epoch-2/tie-2/video-1/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-4/tie-3/video-2/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -192,6 +196,9 @@ pub struct PcfxMachine {
     pub(super) cpu: Cpu,
     pub(super) bus: BoardBus,
     pub(super) mixer: Mixer,
+    /// Mute or solo presentation: the mix and its own integrator, which feeds
+    /// the sink instead of `mixer`. Never saved.
+    pub(super) monitor: Option<(AudioMix, Mixer)>,
 }
 
 impl System<Pcfx> {
@@ -250,23 +257,25 @@ impl System<Pcfx> {
                 internal: Backup::new(PcfxSaveStore::Internal),
                 card: profile.fxbmp.then(|| Backup::new(PcfxSaveStore::FxBmp)),
                 kport: KPort::default(),
-                encoder: Timing::new(0, 0),
-                vdc_a: Vdc,
-                vdc_b: Vdc,
+                encoder: Huc6261::new(),
+                video: VideoClock::new(0, 0),
+                vdc: core::array::from_fn(vdc::new),
                 king: King::power_on(),
                 rainbow: Rainbow::default(),
                 sound: SoundBox::new(),
+                psg: soundbox::psg(),
                 drive: Drive::new(discs),
                 part: ConsolePart,
             },
             mixer: Mixer::default(),
+            monitor: None,
         };
         let mut synced = Synced::new(
             machine,
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 2,
+                behaviour_epoch: 4,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -351,9 +360,10 @@ impl PcfxMachine {
             self.clock.cpu_at,
             self.clock.host[0].map_or(u64::MAX, |event| event.at),
             self.mixer.next_due(),
-            bus.encoder.next_edge(),
-            bus.vdc_a.next_edge(),
-            bus.vdc_b.next_edge(),
+            self.psg_edge(),
+            bus.video.next_encoder(&bus.encoder),
+            bus.video.dot[0],
+            bus.video.dot[1],
             bus.sound.next_edge(),
             self.clock.king_at,
             bus.gates.timer.next_edge(),
@@ -365,6 +375,37 @@ impl PcfxMachine {
         .unwrap_or(u64::MAX)
     }
 
+    /// PSG ticks run so far. Every processed edge brings the PSG and the
+    /// mixer to the same time, one tick per three clocks from power-on.
+    fn psg_ticks(&self) -> u64 {
+        self.mixer.at() / PSG_TICK
+    }
+
+    /// The next edge at which the PSG level can change.
+    fn psg_edge(&self) -> u64 {
+        (self.psg_ticks() + u64::from(self.bus.psg.ticks_to_event())) * PSG_TICK
+    }
+
+    fn set_levels(&mut self) {
+        let level = soundbox::psg_level(&self.bus.psg, AudioMix::ALL.psg);
+        self.mixer.set_level(self.bus.sound.levels(level));
+        if let Some((mix, monitor)) = &mut self.monitor {
+            let level = soundbox::psg_level(&self.bus.psg, mix.psg);
+            monitor.set_level(self.bus.sound.levels_masked(level, *mix));
+        }
+    }
+
+    /// Select the presented sources from the current cut on.
+    pub(super) fn set_audio_mix(&mut self, mix: AudioMix) {
+        if mix == AudioMix::ALL {
+            self.monitor = None;
+            return;
+        }
+        let mixer = self.monitor.map_or(self.mixer, |(_, monitor)| monitor);
+        self.monitor = Some((mix, mixer));
+        self.set_levels();
+    }
+
     pub(super) fn run_av<X: Exec>(
         &mut self,
         run: &mut Execution<'_, X>,
@@ -372,7 +413,7 @@ impl PcfxMachine {
         field: bool,
     ) -> Result<(), (Time, RunFault)> {
         loop {
-            let wrap = self.bus.encoder.wrap;
+            let wrap = self.bus.video.wrap;
             if field && wrap > run.from {
                 run.stop_at = run.stop_at.min(wrap);
             }
@@ -422,7 +463,7 @@ impl PcfxMachine {
             if self.clock.cpu_at == at {
                 self.cpu_edge(run, at);
             }
-            self.mixer.set_level(self.bus.sound.levels([0; 2]));
+            self.set_levels();
             run.through = Some(at);
         }
     }
@@ -435,49 +476,36 @@ impl PcfxMachine {
         sink: &mut impl FrameSink,
     ) {
         let hooks = run.exec.hooks();
+        // Read before the mixer moves: it is the PSG's cursor too.
+        let psg_ticks = at / PSG_TICK - self.psg_ticks();
         {
             let _scope = hooks.scope(Stage::PcfxAudio);
-            self.mixer.advance(at, |first, pair| {
+            let monitored = self.monitor.is_some();
+            let mut emit = |first, pair| {
                 sink.pcm(PcmBatch {
                     first,
                     rate: 48_000,
                     frames: &[pair],
                 });
                 hooks.work(Stage::PcfxAudio, 1);
-            });
-        }
-        service(&mut self.bus.vdc_a, at, hooks, Stage::PcfxVideo);
-        service(&mut self.bus.vdc_b, at, hooks, Stage::PcfxVideo);
-        if self.bus.encoder.next_edge() == at {
-            let _scope = hooks.scope(Stage::PcfxVideo);
-            let lower = self
-                .bus
-                .part
-                .lower_vdc_line()
-                .or_else(|| self.bus.vdc_a.lower_vdc_line());
-            let edge = self.bus.encoder.edge();
-            self.bus.encoder.service(at, lower, sink);
-            let raster = self.bus.encoder.raster;
-            match edge {
-                Edge::Latch => {
-                    self.bus.king.board_rainbow(raster, &mut self.bus.rainbow);
-                    if raster != 262 {
-                        self.bus.rainbow.0.advance_output();
-                    }
-                    self.bus.king.board_latch_line();
+            };
+            self.mixer.advance(at, |first, pair| {
+                if !monitored {
+                    emit(first, pair);
                 }
-                Edge::Raster => self
-                    .bus
-                    .king
-                    .board_raster(raster, self.bus.encoder.long_field()),
-                Edge::Mix | Edge::Release => {}
+            });
+            if let Some((_, monitor)) = &mut self.monitor {
+                monitor.advance(at, emit);
             }
-            let (hsync, vsync) = self.bus.encoder.sync();
-            self.bus.vdc_a.sync(hsync, vsync, at);
-            self.bus.vdc_b.sync(hsync, vsync, at);
+        }
+        if at % Q == 0 {
+            let _scope = hooks.scope(Stage::PcfxVideo);
+            let line = self.bus.video_edge(at, sink);
             hooks.work(Stage::PcfxVideo, 1);
-            if X::OBSERVED {
-                let resource = if self.bus.encoder.opened == at {
+            if X::OBSERVED
+                && let Some(line) = line
+            {
+                let resource = if line == LineEvent::Raster(0) {
                     debug::FIELD_WRAP
                 } else {
                     debug::VIDEO_TIMING
@@ -488,7 +516,7 @@ impl PcfxMachine {
                     VIDEO,
                     resource,
                     3,
-                    u32::from(self.bus.encoder.raster),
+                    u32::from(self.bus.encoder.raster()),
                 );
             }
         }
@@ -511,6 +539,10 @@ impl PcfxMachine {
             self.king_clock(run, at, output);
             hooks.work(Stage::PcfxKing, 1);
         }
+        if psg_ticks != 0 {
+            let _scope = hooks.scope(Stage::PcfxAudio);
+            self.bus.psg.advance(psg_ticks, |_, _| {});
+        }
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
@@ -527,16 +559,15 @@ impl PcfxMachine {
         if let Some(symbol) = output.subcode {
             bus.king.capture_subcode(symbol);
         }
-        let clocks = (at - bus.encoder.reset_edge()) / Q;
+        let clocks = (at - bus.video.reset) / Q;
         if clocks % u64::from(SCSI_PUMP_CLOCKS) == 0 {
             bus.king.pump_scsi_pseudo_dma(&mut target);
         }
-        bus.king
-            .board_clock(bus.encoder.position(at), &mut |event| {
-                if X::OBSERVED {
-                    debug::dma(run, at, event);
-                }
-            });
+        bus.king.board_clock(bus.video.position(at), &mut |event| {
+            if X::OBSERVED {
+                debug::dma(run, at, event);
+            }
+        });
         if let Some(event) = bus.king.service_scsi_dma(&mut target)
             && X::OBSERVED
         {
@@ -638,7 +669,7 @@ impl PcfxMachine {
                     };
                     let split = width == Width::Word
                         && (self.bus.word_bus(space, address, true) == WordBus::Split16
-                            || (space == top_v810::Space::Memory && address >> 26 == 0x2f));
+                            || (space == top_v810::Space::Memory && address >> 28 == 0xb));
                     if split {
                         beat.width = Width::Half;
                         beat.write = Some(data & 0xffff);

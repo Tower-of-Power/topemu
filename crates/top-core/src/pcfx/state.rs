@@ -7,10 +7,12 @@
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
+use top_huc6270::{Vdc, VramGeometry};
 use top_huc6271::{Rainbow, RainbowState};
 use top_huc6272::{KingState, scsi::DriveState};
+use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
-    Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful,
+    Form, Get, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
         self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
         Medium, PowerOn, Schema, Visitor,
@@ -22,12 +24,17 @@ use top_v810::{Cpu, Halt, Snapshot};
 use super::{
     Pcfx, PcfxMachine, PcfxProfile, Q, RUN_HORIZON,
     backup::{CARD_PATH, INTERNAL_PATH},
-    board::{PCFX_FXBMP_SIZE, PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_RAM_SIZE},
+    board::{
+        PCFX_FXBMP_SIZE, PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A,
+        PCFX_IRQ_VDC_B, PCFX_RAM_SIZE,
+    },
     bus::{BoardBus, Gates, Receipt},
-    huc6261::Timing,
+    huc6261::{HUC6261_PATH, Huc6261, Huc6261State},
     input::KPort,
     machine::{ClockState, POLICY},
     soundbox::{self, SoundBox, mixer::Mixer},
+    vdc::PATHS as VDC_PATHS,
+    video::{CLOCK_CHUNK, CLOCK_PATH, VideoClock, vdc_clock},
 };
 use crate::{CdMedia, FrameSource, System};
 
@@ -35,7 +42,7 @@ pub(super) const RAM_PATH: [u8; 4] = *b"PCF0";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const INPUT_PATH: [u8; 4] = *b"INPT";
 const MIXER_PATH: [u8; 4] = *b"MIX0";
-const VIDEO_PATH: [u8; 4] = *b"VCE0";
+type VdcScalars = [u8; Vdc::SCALAR_BYTES];
 const BOARD: [u8; 4] = *b"PCFB";
 
 const CD_PATH: [u8; 4] = *b"CD00";
@@ -193,7 +200,7 @@ pub struct PcfxScalars {
     #[id(6)]
     board: Board,
     #[id(7)]
-    video: Timing,
+    encoder: Huc6261State,
     #[id(8)]
     king: KingState,
     #[id(9)]
@@ -202,10 +209,24 @@ pub struct PcfxScalars {
     rainbow: RainbowState,
     #[id(11)]
     sound: SoundBox,
+    #[id(12)]
+    vdc: [VdcScalars; 2],
+    #[id(13)]
+    video: VideoClock,
+    #[id(14)]
+    psg: PsgScalars,
 }
 
 impl PcfxMachine {
     pub(super) fn scalars(&self) -> PcfxScalars {
+        let mut encoder = Huc6261State::RESET;
+        self.bus.encoder.save_scalars(&mut encoder);
+        let vdc = self.bus.vdc.each_ref().map(|chip| {
+            let mut scalar = [0; Vdc::SCALAR_BYTES];
+            chip.encode_scalar(&mut scalar)
+                .expect("fixed VDC scalar length");
+            scalar
+        });
         PcfxScalars {
             card: self.bus.card.as_ref().map(|card| card.generation),
             internal: self.bus.internal.generation,
@@ -217,11 +238,14 @@ impl PcfxMachine {
                 gates: self.bus.gates,
                 mounted: self.bus.drive.mounted,
             },
-            video: self.bus.encoder,
+            encoder,
+            video: self.bus.video,
+            vdc,
             king: *self.bus.king.state(),
             cd: self.bus.drive.chip.state(),
             rainbow: self.bus.rainbow.0.state(),
             sound: self.bus.sound,
+            psg: self.bus.psg.scalars(),
         }
     }
 }
@@ -251,7 +275,12 @@ impl Stateful for PcfxMachine {
         self.clock = s.board.clock;
         self.bus.gates = s.board.gates;
         self.bus.kport = s.input;
-        self.bus.encoder = s.video;
+        self.bus.encoder.load_scalars(&s.encoder);
+        self.bus.video = s.video;
+        for (chip, scalar) in self.bus.vdc.iter_mut().zip(&s.vdc) {
+            chip.restore_scalar(scalar)
+                .expect("validated VDC continuation");
+        }
         self.mixer = s.mixer;
         self.bus
             .king
@@ -265,6 +294,11 @@ impl Stateful for PcfxMachine {
         self.bus.drive.mounted = s.board.mounted;
         self.bus.rainbow.0.load_scalars(&s.rainbow);
         self.bus.sound = s.sound;
+        self.bus.psg.load_scalars(&s.psg);
+        // The presentation integrator restarts from the loaded history.
+        if let Some((_, monitor)) = &mut self.monitor {
+            *monitor = s.mixer;
+        }
         self.bus.internal.generation = s.internal;
         if let Some(card) = &mut self.bus.card {
             card.generation = s.card.unwrap_or_default();
@@ -276,11 +310,12 @@ impl Stateful for PcfxMachine {
         s.king.validate()?;
         s.cd.validate()?;
         Rainbow::validate(&s.rainbow, &())?;
+        Huc6261::validate(&s.encoder, &())?;
         s.sound.validate()?;
+        // The held level also depends on wave RAM, so only its bounds are
+        // checkable here.
         s.mixer.validate()?;
-        if s.mixer.held() != s.sound.levels([0; 2]) {
-            return Err(StateError::InvalidScalar);
-        }
+        Psg::validate(&s.psg, &soundbox::PSG_CONFIG)?;
         if (config.profile.fxbmp() != s.card.is_some())
             || s.board.clock.reset != s.cpu.reset_pending()
             || s.board.clock.locked != s.cpu.caxi_bus_locked()
@@ -303,7 +338,7 @@ impl Stateful for PcfxMachine {
             || c.ordinal > edge
             || !s.board.gates.valid(edge)
             || !s.input.valid(edge)
-            || !s.video.valid(edge)
+            || !s.video.valid(edge, &s.encoder)
             || !super::valid_clock_deadline(c.king_at, edge, Q - 1)
             || s.mixer.index() != edge.div_ceil(PcfxTimebase::SAMPLE).saturating_sub(1)
             || s.mixer.at() > edge.saturating_sub(1)
@@ -341,7 +376,20 @@ impl Stateful for PcfxMachine {
             }
         }
         let current_cpu = cpu(s)?;
-        let lines = (u8::from(s.king.irq_level()) << PCFX_IRQ_KING)
+        let mut vdc_lines = 0;
+        for (scalar, irq) in s.vdc.iter().zip([PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B]) {
+            let (last, level) = Vdc::scalar_status(scalar, VramGeometry::PcFx)
+                .map_err(|_| StateError::InvalidScalar)?;
+            let previous = c.king_at.saturating_sub(Q);
+            let expected = (c.king_at != 0 && (s.video.reset == 0 || s.video.reset < previous))
+                .then(|| vdc_clock(previous));
+            if last != expected {
+                return Err(StateError::InvalidScalar);
+            }
+            vdc_lines |= u8::from(level) << irq;
+        }
+        let lines = vdc_lines
+            | (u8::from(s.king.irq_level()) << PCFX_IRQ_KING)
             | (u8::from(s.input.irq) << PCFX_IRQ_KPORT)
             | (u8::from(s.board.gates.timer.irq()) << PCFX_IRQ_TIMER);
         if current_cpu.interrupts() != s.board.gates.irq.pins(lines) {
@@ -380,7 +428,12 @@ impl Stateful for PcfxMachine {
         f(self.bus.drive.chip.buffer_block());
         f(self.bus.king.kram());
         f(&self.bus.dram);
-        self.bus.rainbow.0.blocks(f);
+        self.bus.psg.blocks(&mut f);
+        self.bus.rainbow.0.blocks(&mut f);
+        self.bus.encoder.blocks(&mut f);
+        for chip in &self.bus.vdc {
+            chip.stamped_blocks(&mut f);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -391,7 +444,23 @@ impl Stateful for PcfxMachine {
         f(self.bus.drive.chip.buffer_block_mut());
         f(self.bus.king.kram_mut());
         f(&mut self.bus.dram);
-        self.bus.rainbow.0.blocks_mut(f);
+        self.bus.psg.blocks_mut(&mut f);
+        self.bus.rainbow.0.blocks_mut(&mut f);
+        self.bus.encoder.blocks_mut(&mut f);
+        for chip in &mut self.bus.vdc {
+            chip.stamped_blocks_mut(&mut f);
+        }
+    }
+
+    fn validate_block_wire(
+        &self,
+        id: MemId,
+        wire: &[u8],
+        s: &PcfxScalars,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        // Every other block is free-form; the PSG checks its own wave RAM.
+        self.bus.psg.validate_block_wire(id, wire, &s.psg, cut)
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -422,8 +491,11 @@ impl Stateful for PcfxMachine {
         s.king.put(w);
         s.mixer.put(w);
         s.board.put(w);
+        s.psg.put(w);
         s.rainbow.put(w);
         s.sound.put(w);
+        s.encoder.put(w);
+        s.vdc.put(w);
         s.video.put(w);
     }
 
@@ -441,8 +513,11 @@ impl Stateful for PcfxMachine {
         s.king.get(r)?;
         s.mixer.get(r)?;
         s.board.get(r)?;
+        s.psg.get(r)?;
         s.rainbow.get(r)?;
         s.sound.get(r)?;
+        s.encoder.get(r)?;
+        s.vdc.get(r)?;
         s.video.get(r)
     }
 
@@ -470,9 +545,14 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
     one(&mut f, KING_PATH, top_huc6272::CHUNK, &s.king);
     one(&mut f, MIXER_PATH, *b"FXMX", &s.mixer);
     one(&mut f, RAM_PATH, BOARD, &s.board);
+    one(&mut f, Psg::PATH, Psg::CHUNK, &s.psg);
     one(&mut f, RAINBOW_PATH, Rainbow::CHUNK, &s.rainbow);
     one(&mut f, soundbox::PATH, soundbox::CHUNK, &s.sound);
-    one(&mut f, VIDEO_PATH, *b"FXVT", &s.video);
+    one(&mut f, HUC6261_PATH, Huc6261::CHUNK, &s.encoder);
+    for (path, scalar) in VDC_PATHS.into_iter().zip(&s.vdc) {
+        one(&mut f, path, Vdc::CHUNK_ID, scalar);
+    }
+    one(&mut f, CLOCK_PATH, CLOCK_CHUNK, &s.video);
 }
 
 fn describe(w: &mut impl Put, card: bool) {
@@ -498,9 +578,14 @@ fn describe(w: &mut impl Put, card: bool) {
     one::<KingState>(w, KING_PATH, top_huc6272::CHUNK, top_huc6272::VERSION);
     one::<Mixer>(w, MIXER_PATH, *b"FXMX", MIXER_VERSION);
     one::<Board>(w, RAM_PATH, BOARD, BOARD_VERSION);
+    one::<PsgScalars>(w, Psg::PATH, Psg::CHUNK, Psg::VERSION);
     one::<RainbowState>(w, RAINBOW_PATH, Rainbow::CHUNK, Rainbow::VERSION);
     one::<SoundBox>(w, soundbox::PATH, soundbox::CHUNK, soundbox::VERSION);
-    one::<Timing>(w, VIDEO_PATH, *b"FXVT", 1);
+    one::<Huc6261State>(w, HUC6261_PATH, Huc6261::CHUNK, Huc6261::VERSION);
+    for path in VDC_PATHS {
+        one::<VdcScalars>(w, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
+    }
+    one::<VideoClock>(w, CLOCK_PATH, CLOCK_CHUNK, 1);
 }
 
 impl FileMachine for PcfxMachine {
@@ -546,6 +631,7 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
     v.instance(KING_PATH, &top_huc6272::SCHEMA, &mut s.king)?;
     one(v, MIXER_PATH, *b"FXMX", MIXER_VERSION, &mut s.mixer)?;
     one(v, RAM_PATH, BOARD, BOARD_VERSION, &mut s.board)?;
+    one(v, Psg::PATH, Psg::CHUNK, Psg::VERSION, &mut s.psg)?;
     v.instance(RAINBOW_PATH, &top_huc6271::SCHEMA, &mut s.rainbow)?;
     one(
         v,
@@ -554,7 +640,17 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
         soundbox::VERSION,
         &mut s.sound,
     )?;
-    one(v, VIDEO_PATH, *b"FXVT", 1, &mut s.video)
+    one(
+        v,
+        HUC6261_PATH,
+        Huc6261::CHUNK,
+        Huc6261::VERSION,
+        &mut s.encoder,
+    )?;
+    for (path, scalar) in VDC_PATHS.into_iter().zip(&mut s.vdc) {
+        one(v, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION, scalar)?;
+    }
+    one(v, CLOCK_PATH, CLOCK_CHUNK, 1, &mut s.video)
 }
 
 pub struct PcfxFileTools {

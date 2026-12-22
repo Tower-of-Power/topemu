@@ -3334,6 +3334,7 @@ dependencies = [
  "top-gsu",
  "top-gtia",
  "top-hg51b",
+ "top-huc6270",
  "top-huc6271",
  "top-huc6272",
  "top-huc6280",
@@ -3476,6 +3477,9 @@ dependencies = [
 [[package]]
 name = "top-huc6270"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-huc6271"
@@ -3492,6 +3496,10 @@ version = "0.1.0"
 dependencies = [
  "top-state",
 ]
+
+[[package]]
+name = "top-huc6273"
+version = "0.1.0"
 
 [[package]]
 name = "top-huc6280"
