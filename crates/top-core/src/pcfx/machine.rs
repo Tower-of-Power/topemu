@@ -436,8 +436,7 @@ impl PcfxMachine {
         }
         service(&mut self.bus.vdc_a, at, hooks, Stage::PcfxVideo);
         service(&mut self.bus.vdc_b, at, hooks, Stage::PcfxVideo);
-        let encoder_due = self.bus.encoder.next_edge() == at;
-        if encoder_due {
+        if self.bus.encoder.next_edge() == at {
             let _scope = hooks.scope(Stage::PcfxVideo);
             let lower = self
                 .bus
@@ -465,6 +464,21 @@ impl PcfxMachine {
             self.bus.vdc_a.sync(hsync, vsync, at);
             self.bus.vdc_b.sync(hsync, vsync, at);
             hooks.work(Stage::PcfxVideo, 1);
+            if X::OBSERVED {
+                let resource = if self.bus.encoder.opened == at {
+                    debug::FIELD_WRAP
+                } else {
+                    debug::VIDEO_TIMING
+                };
+                debug::signal(
+                    run,
+                    at,
+                    VIDEO,
+                    resource,
+                    3,
+                    u32::from(self.bus.encoder.raster),
+                );
+            }
         }
         if self.bus.sound.next_edge() == at {
             let _scope = hooks.scope(Stage::PcfxAudio);
@@ -488,21 +502,6 @@ impl PcfxMachine {
         service(&mut self.bus.part, at, hooks, Stage::Scheduler);
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
-        if X::OBSERVED && encoder_due {
-            let resource = if self.bus.encoder.opened == at {
-                debug::FIELD_WRAP
-            } else {
-                debug::VIDEO_TIMING
-            };
-            debug::signal(
-                run,
-                at,
-                VIDEO,
-                resource,
-                3,
-                u32::from(self.bus.encoder.raster),
-            );
-        }
     }
 
     fn king_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: DriveOutput) {

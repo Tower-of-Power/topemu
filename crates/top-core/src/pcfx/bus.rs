@@ -252,7 +252,10 @@ impl BoardBus {
                     && receipt.effect > nominal
                     && receipt.effect % PcfxTimebase::CLOCK == 0
                     && (receipt.result.is_some() || receipt.effect < cut + PcfxTimebase::CLOCK)))
-            && (!receipt.high || (Self::king_word(beat, target) && receipt.effect > nominal))
+            && (!receipt.high
+                || (Self::king_word(beat, target)
+                    && receipt.result.is_none()
+                    && receipt.effect > nominal))
             && if receipt.result.is_some() {
                 receipt.effect < cut
             } else {

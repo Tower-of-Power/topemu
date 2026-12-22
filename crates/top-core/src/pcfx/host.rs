@@ -142,7 +142,7 @@ impl Event {
             data,
             motion,
         };
-        if !result.valid(256) {
+        if at >= super::RUN_HORIZON || !result.valid(256) {
             return Err(SubmitError::Invalid);
         }
         Ok(result)
@@ -159,7 +159,13 @@ impl Event {
     }
 
     pub fn valid(self, disc_count: usize) -> bool {
-        if self.at >= super::RUN_HORIZON || (self.kind != Kind::Mouse && self.motion != [0; 2]) {
+        let limit = if matches!(self.decode(), PcfxHostEvent::Write { .. }) {
+            // A stalled debugger write can advance one retry beyond ingress.
+            super::RUN_HORIZON + PcfxTimebase::CLOCK
+        } else {
+            super::RUN_HORIZON
+        };
+        if self.at >= limit || (self.kind != Kind::Mouse && self.motion != [0; 2]) {
             return false;
         }
         match self.kind {
