@@ -207,6 +207,47 @@ error-libretro-no-core = Kein installierter libretro-Kern unterstützt .{ $exten
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Dieser libretro-Kern ist nicht mit { -product-name } kompatibel. { $detail }
 
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = Diese CD-Ausstattung gibt es nur für die japanische PC Engine. Stelle die Konsole auf PC Engine oder Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = Das Super-CD-ROM²-Gerät gab es nur für die japanische PC Engine. Wähle für eine TurboGrafx-16 das Laufwerk Duo oder TurboGrafx-CD.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = Die PC Engine LT ist eine japanische Konsole. Stelle die Konsole auf PC Engine oder Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = Es gibt keine Duo mit SuperGrafx-Hardware. Wähle ein anderes Laufwerk oder eine andere Konsole.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = Die Arcade Card Duo braucht ein Super-CD-ROM²-Gerät oder eine Duo. Ändere das Laufwerk oder nutze die Arcade Card Pro.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = Die Games-Express-Karten funktionieren nicht mit dem TurboGrafx-CD. Nutze Super CD-ROM² oder eine Duo.
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = { $card } ist nicht unter deinen BIOS-Dateien. Füge sie unter Einstellungen → BIOS hinzu.
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = Die für { $card } gewählte Datei kann nicht verwendet werden. { $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = Die Arcade Card braucht den Kartenschacht, der schon belegt ist.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = Die PC-Engine-CD konnte mit dieser Ausstattung nicht gestartet werden.
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = Diese Disc ist keine Games-Express-Disc. Stelle die CD-System Card auf Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = Diese Disc enthält Games-Express- und lizenzierte Startdaten, deshalb kann keine Games-Express-Karte dafür gewählt werden.
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = Tennokoe 2 ist abgesteckt: Das CD-Gerät belegt seinen Anschluss.
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = Speicherstand exportiert
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = Speicherstand importiert
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = Der Speicher wurde nicht ersetzt. Nach dem Laden eines Spielstands oder wenn ein anderes Programm die Datei geändert hat, starte zuerst das Spiel neu.
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = Im Hardcore-Modus kann kein Speicher importiert werden.
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = In diese Datei speichert das laufende Spiel. Wähle einen anderen Namen oder Ordner.
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = Die Datei hat { $actual } Bytes; dieser Speicher hat { $expected } Bytes.
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.

@@ -660,7 +660,7 @@ mod tests;
 pub use bus::*;
 pub use core::*;
 pub use decode::{Armv3Class, booth_multiply_cycles, class_of};
-pub use disasm::ArmInstruction;
+pub use disasm::{Arm7Instruction, ArmInstruction};
 
 /// Revisions for the CPU and its hand-written continuation classes.
 pub const CONTINUATION_REVISIONS: [u16; 5] = [

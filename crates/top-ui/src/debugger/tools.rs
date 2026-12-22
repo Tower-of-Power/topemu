@@ -8,6 +8,7 @@ mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
@@ -114,6 +115,7 @@ pub(super) enum Panel {
     SnesAudio,
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
+    GbaBios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
 }
@@ -169,6 +171,12 @@ pub(super) enum Data {
     SnesRegisters(Box<top_host_api::SnesRegisterView>),
     SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
+    GbaBios {
+        on: bool,
+        log: Option<Box<top_host_api::GbaSwiLog>>,
+        irq: bool,
+        exception: bool,
+    },
     NgpBios {
         on: bool,
         view: Option<Box<top_host_api::NgpBiosLogView>>,
@@ -277,6 +285,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         ];
     }
     let mut panels = vec![Panel::Cpu];
+    if probe.gba_swi_tracking().is_some() {
+        panels.extend([Panel::GbaBios, Panel::Gdb]);
+    }
     if probe.mutation_transcript().is_some() {
         panels.push(Panel::Edits);
     }
@@ -522,6 +533,17 @@ impl Request {
             })),
 
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::GbaBios => {
+                let on = probe.gba_swi_tracking()?;
+                let (irq, exception) = probe.gba_exception_stops()?;
+                let log = on.then(|| probe.gba_swi_log().ok().map(Box::new)).flatten();
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                }
+            }
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
                 let view = on
@@ -902,6 +924,7 @@ impl Tools {
                 (Panel::SnesRegisters, "SNES registers"),
                 (Panel::SnesAudio, "SNES audio"),
                 (Panel::Bios, "BIOS calls"),
+                (Panel::GbaBios, "BIOS calls / exceptions"),
                 (Panel::GbMapper, "Mapper"),
                 (Panel::Gdb, "GDB"),
             ] {
@@ -1064,6 +1087,15 @@ impl Tools {
                 ui.label("The hardware viewers are unavailable at this cut.");
                 return None;
             }
+            (
+                Panel::GbaBios,
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                },
+            ) => gba::bios(ui, *on, *irq, *exception, log.as_deref()),
             (Panel::Bios, Data::NgpBios { on, view }) => {
                 let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
                 if let Some(view) = view {
@@ -1084,7 +1116,9 @@ impl Tools {
                 self.inspection.pce_cdl_export_result(ui, export.as_ref());
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
-            (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui),
+            (Panel::Gdb, Data::Gdb) => {
+                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+            }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
                 if let Some(view) = view {
@@ -1248,10 +1282,14 @@ impl Tools {
         action.map(Command::Workspace)
     }
 
-    fn gdb_panel(&mut self, ui: &mut Ui) -> Option<Command> {
+    fn gdb_panel(&mut self, ui: &mut Ui, arm: bool) -> Option<Command> {
         ui.heading("Remote debugger");
         if let Some(addr) = self.gdb {
-            ui.label("Connect with m68k-elf-gdb on this computer.");
+            ui.label(if arm {
+                "Connect with arm-none-eabi-gdb on this computer."
+            } else {
+                "Connect with m68k-elf-gdb on this computer."
+            });
             ui.monospace(format!("target remote {addr}"));
             return ui
                 .button("Stop GDB server")

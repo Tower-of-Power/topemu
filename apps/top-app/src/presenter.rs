@@ -646,6 +646,7 @@ pub(crate) fn shell_status<'a>(
         linked_gg: None,
         cd: None,
         mdplus: None,
+        pce_saves: [false; 3],
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,
