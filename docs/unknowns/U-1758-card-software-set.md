@@ -2,22 +2,22 @@
 
 ## Question
 
-Which commands do the in-scope titles use, do the uploaded programs need host data, and what does the second N-nyuu disc hold?
+Which register, packet and timing behaviors do in-scope programs use, and what role does the second N-nyuu disc have?
 
 ## Why it matters
 
-Defines the acceptance set for phase G.
+An observed usage matrix defines phase G acceptance coverage.
 
 ## What the references say
 
-Disc text files show how two programs are loaded (`official`); PCFXemu lists a data-only second disc (`single-source`).
+The feasibility scan found Aurora addresses in both retail discs. PCFXemu describes Same Game FX textured and lit primitives, and Bully Off texture, sprites and timing paths. The disc recipes document multi-file startup, and the reference identifies a data-only second N-nyuu disc. Static evidence and title-specific reference paths do not establish an exhaustive hardware trace.
 
-Sources and confidence are listed in [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md).
+The [Aurora specification](../../crates/top-huc6273/src/lib.rs) identifies the sources and confidence levels.
 
 ## How it could be settled
 
-Trace the titles once a model exists; obtain the second disc.
+Trace both retail discs and selected uploads with MMIO, packet layouts, modes, command timing and media requests identified by content hash.
 
 ## Current implementation choice
 
-Not implemented. Scope: two retail discs plus single-image programs.
+None yet. The specification defines the documented behavior.

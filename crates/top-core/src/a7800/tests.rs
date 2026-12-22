@@ -29,17 +29,21 @@ fn config(region: A7800TimingProfile) -> Config {
 
 // Authored reset programs, with the reset vector pointing into the test BIOS.
 pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
-    configured(config(region), program)
+    sound_fixture(config(region), program, 0x8000)
 }
 
 pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
+    sound_fixture(config, program, 0x8000)
+}
+
+fn sound_fixture(config: Config, program: &[u8], payload_len: usize) -> System<A7800> {
     let region = config.timing();
     let len = BiosRole::for_region(region).len();
     let mut image = vec![0xea; len];
     image[..program.len()].copy_from_slice(program);
     let [lo, hi] = (u16::MAX - u16::try_from(len - 1).unwrap()).to_le_bytes();
     image[len - 4..len - 2].copy_from_slice(&[lo, hi]);
-    let payload = vec![0x5a; 0x8000];
+    let payload = vec![0x5a; payload_len];
     System::<A7800>::power_on(config, &payload, Bios::synthetic(&image), INSTANCE, None).unwrap()
 }
 
@@ -328,4 +332,356 @@ fn pad_and_pause_edges_precede_same_tick_input_strobes() {
     assert_eq!(system.a7800_peek(BusMaster::Sally, 0x0009) & 0x80, 0x80);
     run(&mut system, sample + 12);
     assert_eq!(system.a7800_registers().a, 0xef);
+}
+
+mod cartridge_sound {
+    use super::*;
+    use alloc::vec::Vec;
+    use top_bus::av::{FrameSink, PcmBatch, PixelCode, Span};
+    use top_cart::a7800::{Irq, Pokey};
+
+    const ENTER_7800: &[u8] = &[0xa9, 3, 0x85, 8];
+
+    fn fitted(pokey: Pokey, irq: Irq, program: &[u8], region: A7800TimingProfile) -> System<A7800> {
+        let mut config = config(region);
+        config.cartridge.pokey = pokey;
+        config.cartridge.irq = irq;
+        let mut bios = ENTER_7800.to_vec();
+        bios.extend_from_slice(program);
+        sound_fixture(config, &bios, 0x8000)
+    }
+
+    fn write(system: &mut System<A7800>, address: u16, data: u8) {
+        let m = &mut system.machine.sys;
+        let decoded = Decode::new(m.bus.control, address, BusMaster::Sally, false);
+        m.transfer(decoded, address, Direction::Write(data), 2000);
+    }
+
+    #[test]
+    fn pokey_decode_and_mirrors_are_visible_to_both_bus_masters() {
+        for (fit, base, mirror, index) in [
+            (Pokey::At0440, 0x0440, 0x0440, 1),
+            (Pokey::At0450, 0x0450, 0x0450, 0),
+            (Pokey::At0800, 0x0800, 0x0ff0, 0),
+            (Pokey::At4000, 0x4000, 0x7ff0, 0),
+        ] {
+            let mut system = fitted(
+                fit,
+                Irq::default(),
+                &[0x4c, 4, 0xf0],
+                A7800TimingProfile::Ntsc,
+            );
+            run(&mut system, 2000);
+            for master in [BusMaster::Sally, BusMaster::Maria] {
+                assert_eq!(system.a7800_peek(master, base + 14), 0xf7);
+                assert_eq!(system.a7800_peek(master, mirror + 14), 0xf7);
+            }
+            write(&mut system, mirror + 1, 0x1b);
+            let audio = system.a7800_cartridge_pokey_audio();
+            assert_eq!(audio[index].unwrap().stems, [11, 0, 0, 0]);
+            assert!(audio[1 - index].is_none());
+        }
+    }
+
+    #[test]
+    fn pokey_write_only_overlay_leaves_rom_visible_to_both_masters() {
+        let config = config(A7800TimingProfile::Ntsc);
+        let mut system = sound_fixture(config, &[0xa9, 3, 0x85, 8, 0x4c, 4, 0xf0], 0xc000);
+        // CART2 will build the BankSet ROM. A 48 KiB flat ROM gives this
+        // witness the same low-window overlap through the board's bus path.
+        let overlay = BoardConfig {
+            bankset: true,
+            pokey: Pokey::At4000,
+            ..config.cartridge
+        };
+        assert!(overlay.pokey_4000_write_only(2 * 0xc000));
+        run(&mut system, 2000);
+        system.machine.sys.bus.sound =
+            super::super::sound::ConnectorSound::new(overlay, 2 * 0xc000);
+        write(&mut system, 0x7ff1, 0x1b);
+        assert_eq!(
+            system.a7800_cartridge_pokey_audio()[0].unwrap().stems,
+            [11, 0, 0, 0]
+        );
+        for master in [BusMaster::Sally, BusMaster::Maria] {
+            assert_eq!(system.a7800_peek(master, 0x400e), 0x5a);
+            assert_eq!(system.a7800_peek(master, 0x7ffe), 0x5a);
+        }
+    }
+
+    fn half_clock(system: &System<A7800>) -> u64 {
+        let state = system.machine.sys.bus.sound.snapshot()[0].unwrap();
+        let mut chip = top_pokey::Pokey::new();
+        top_state::Stateful::load_scalars(&mut chip, &state);
+        chip.half_clock()
+    }
+
+    #[test]
+    fn pokey_keeps_both_half_clocks_in_halt_and_rdy_slots() {
+        use super::super::{BoardEvent, CpuWait};
+        use core::ops::ControlFlow;
+
+        let fixture = || {
+            let mut config = config(A7800TimingProfile::Ntsc);
+            config.cartridge.pokey = Pokey::At0450;
+            let mut system = sound_fixture(
+                config,
+                &[
+                    0xa9, 2, 0x85, 8, 0x85, 8, // Open the two-write HALT gate.
+                    0x85, 0x24, // MARIA WSYNC.
+                    0x4c, 8, 0xf0,
+                ],
+                0x8000,
+            );
+            let m = &mut system.machine.sys;
+            m.maria.write_register(0x2c, 0x18);
+            m.maria.write_register(0x30, 0);
+            m.maria.write_register(0x3c, 0x40);
+            assert!(m.bus.ram.write(0, &[0, 0x19, 0, 0, 0x19, 0]));
+            assert!(m.bus.ram.write(0x100, &[0, 0]));
+            system
+        };
+        let mut probe = fixture();
+        let (mut halt, mut rdy) = (None, None);
+        probe
+            .a7800_run_observed(
+                Time::a7800(18 * A7800Timebase::MARIA_LINE),
+                None,
+                &mut |event| {
+                    if let BoardEvent::CpuHold { at, end, wait, .. } = event {
+                        let first = match wait {
+                            CpuWait::Halt => &mut halt,
+                            CpuWait::Rdy => &mut rdy,
+                        };
+                        first.get_or_insert((at, end));
+                    }
+                    ControlFlow::Continue(())
+                },
+            )
+            .unwrap();
+        for (grant, end) in [halt.unwrap(), rdy.unwrap()] {
+            let mut system = fixture();
+            run(&mut system, grant + (end - grant) / 2);
+            let before = half_clock(&system);
+            run(&mut system, grant + (end - grant) / 2 + 1);
+            assert_eq!(half_clock(&system), before + 1);
+            let mut slot = system.slot();
+            system.save(&mut slot).unwrap();
+            run(&mut system, end);
+            assert_eq!(half_clock(&system), before + 2);
+            system.load(&mut slot).unwrap();
+            run(&mut system, end);
+            assert_eq!(half_clock(&system), before + 2);
+        }
+    }
+
+    #[test]
+    fn pokey_uses_one_clock_per_slow_and_fast_slot() {
+        let mut system = fitted(
+            Pokey::At0450,
+            Irq::default(),
+            &[0x4c, 4, 0xf0],
+            A7800TimingProfile::Ntsc,
+        );
+        let slow = A7800Timebase::CPU_SLOW;
+        let fast = A7800Timebase::CPU_FAST;
+        let master = A7800Timebase::MASTER_PERIOD;
+        let switch = 12 * slow;
+        for (edge, expected) in [
+            (slow / 2, 0),
+            (slow / 2 + 1, 1),
+            (slow - master, 1),
+            (slow - master + 1, 2),
+            (switch + fast / 2, 24),
+            (switch + fast / 2 + 1, 25),
+            (switch + fast - master, 25),
+            (switch + fast - master + 1, 26),
+        ] {
+            run(&mut system, edge);
+            assert_eq!(half_clock(&system), expected);
+        }
+    }
+
+    #[test]
+    fn pokey_irqen_write_at_timer_completion_is_seen_before_sally_poll() {
+        use super::super::BoardEvent;
+        use core::ops::ControlFlow;
+
+        // Enable IRQ at T+4 after STIMER. The next store is at T+8, on
+        // the first fast timer pulse (POKEY quirk 4).
+        for (register, asserted) in [(0x5e, false), (0x50, true)] {
+            let mut system = fitted(
+                Pokey::At0450,
+                Irq {
+                    pokey_1: true,
+                    ..Irq::default()
+                },
+                &[
+                    0x58, // CLI
+                    0xa2, 0, // Acknowledge value for STX.
+                    0xa9, 3, 0x8d, 0x5f, 4, // Start chip.
+                    0xa9, 0x40, 0x8d, 0x58, 4, // Fast timer 1.
+                    0xa9, 1, 0x8d, 0x59, 4, // STIMER.
+                    0x8d, 0x5e, 4, // Enable timer IRQ.
+                    0x8e, register, 4, // Acknowledge the pulse or leave it pending.
+                    0x4c, 28, 0xf0,
+                ],
+                A7800TimingProfile::Ntsc,
+            );
+            let mut store = None;
+            let mut sampled = None;
+            system
+                .a7800_run_observed(Time::a7800(5300), None, &mut |event| {
+                    match event {
+                        BoardEvent::CpuStrobe { at, proposal, .. }
+                            if proposal.direction == Direction::Write(0)
+                                && proposal.pin_address == (0x0400 | u16::from(register)) =>
+                        {
+                            store = Some(at);
+                        }
+                        BoardEvent::CpuSample { at, lines } if store == Some(at) => {
+                            sampled = Some(lines.irq_low);
+                        }
+                        _ => {}
+                    }
+                    ControlFlow::Continue(())
+                })
+                .unwrap();
+            assert_eq!(sampled, Some(asserted));
+        }
+    }
+
+    #[test]
+    fn pokey_irq_routes_are_independent_and_level_sensitive() {
+        for routes in [
+            Irq::default(),
+            Irq {
+                pokey_1: true,
+                ..Irq::default()
+            },
+            Irq {
+                pokey_2: true,
+                ..Irq::default()
+            },
+            Irq {
+                pokey_1: true,
+                pokey_2: true,
+                ym2151: false,
+            },
+        ] {
+            let mut system = fitted(
+                Pokey::Dual0440And0450,
+                routes,
+                &[0x4c, 4, 0xf0],
+                A7800TimingProfile::Ntsc,
+            );
+            run(&mut system, 2000);
+            for base in [0x0440, 0x0450] {
+                write(&mut system, base + 15, 3); // Start POKEY.
+                write(&mut system, base + 8, 0x40); // Timer 1 fast clock.
+                write(&mut system, base + 14, 1); // Enable timer 1 IRQ.
+                write(&mut system, base + 9, 0); // STIMER.
+            }
+            run(&mut system, 5000);
+            for base in [0x0440, 0x0450] {
+                assert_eq!(system.a7800_peek(BusMaster::Sally, base + 14) & 1, 0);
+            }
+            assert_eq!(
+                system.machine.sys.cartridge_irq_low(),
+                routes.pokey_1 || routes.pokey_2
+            );
+            write(&mut system, 0x045e, 0);
+            assert_eq!(system.a7800_peek(BusMaster::Sally, 0x045e) & 1, 1);
+            assert_eq!(system.a7800_peek(BusMaster::Sally, 0x044e) & 1, 0);
+            assert_eq!(system.machine.sys.cartridge_irq_low(), routes.pokey_2);
+            write(&mut system, 0x044e, 0);
+            assert!(!system.machine.sys.cartridge_irq_low());
+        }
+    }
+
+    #[derive(Default)]
+    struct Pcm(Vec<[i16; 2]>);
+
+    impl FrameSink for Pcm {
+        fn span(&mut self, _: Span, _: &[PixelCode]) {}
+
+        fn pcm(&mut self, batch: PcmBatch<'_>) {
+            assert_eq!(batch.rate, 48_000);
+            assert_eq!(batch.first, self.0.len() as u64);
+            self.0.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn pcm_stream(region: A7800TimingProfile) -> Vec<[i16; 2]> {
+        let base_hi = if region == A7800TimingProfile::Ntsc {
+            0xf0
+        } else {
+            0xc0
+        };
+        let mut system = fitted(
+            Pokey::Dual0440And0450,
+            Irq::default(),
+            &[
+                0xa9, 3, 0x8d, 0x5f, 4, // Start POKEY 1.
+                0xa9, 0x44, 0x8d, 0x58, 4, // Timer 1 fast, filter by timer 3.
+                0xa9, 0xaf, 0x8d, 0x51, 4, // Toggle channel 1, full volume.
+                0xa9, 0, 0x8d, 0x59, 4, // STIMER.
+                0xa9, 0x17, 0x8d, 0x41, 4, // POKEY 2 steady DAC.
+                0xad, 0x80, 2, // Slow RIOT read in the loop.
+                0x4c, 29, base_hi,
+            ],
+            region,
+        );
+        let mut pcm = Pcm::default();
+        let checkpoint = Time::a7800(25_001);
+        let end = Time::a7800(200_000);
+        system.a7800_run_until_av(checkpoint, &mut pcm).unwrap();
+        let split = pcm.0.len();
+        let mut file_tools = system.a7800_file_tools().unwrap();
+        let mut file = vec![0; file_tools.bound];
+        let saved = system.a7800_save_file(&mut file, &mut file_tools).unwrap();
+        system.a7800_run_until_av(end, &mut pcm).unwrap();
+        system
+            .a7800_load_file(&file[..saved], &mut file_tools)
+            .unwrap();
+        let mut replay = Pcm(pcm.0[..split].to_vec());
+        system.a7800_run_until_av(end, &mut replay).unwrap();
+        assert_eq!(pcm.0, replay.0);
+        assert_eq!(pcm.0[0], [0; 2]);
+        assert!(
+            pcm.0
+                .iter()
+                .all(|frame| frame[0] == frame[1] && frame[0] >= 0)
+        );
+        assert!(pcm.0[split..].windows(2).any(|pair| pair[0] != pair[1]));
+        pcm.0
+    }
+
+    #[test]
+    fn pokey_pcm_phase_and_restore_ntsc() {
+        pcm_stream(A7800TimingProfile::Ntsc);
+    }
+
+    #[test]
+    fn pokey_pcm_phase_and_restore_pal() {
+        pcm_stream(A7800TimingProfile::Pal);
+    }
+
+    #[test]
+    #[ignore = "M-A78 general check: fill golden"]
+    fn pokey_pcm_golden_ntsc() {
+        panic!(
+            "replace with NTSC PCM assertion: {:?}",
+            pcm_stream(A7800TimingProfile::Ntsc)
+        );
+    }
+
+    #[test]
+    #[ignore = "M-A78 general check: fill golden"]
+    fn pokey_pcm_golden_pal() {
+        panic!(
+            "replace with PAL PCM assertion: {:?}",
+            pcm_stream(A7800TimingProfile::Pal)
+        );
+    }
 }

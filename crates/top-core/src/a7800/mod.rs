@@ -51,12 +51,13 @@ pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 1;
-pub const TIE_REVISION: u16 = 1;
-pub const POSITIONAL_REVISION: u16 = 3;
+pub const BEHAVIOUR_EPOCH: u32 = 2;
+pub const TIE_REVISION: u16 = 2;
+pub const POSITIONAL_REVISION: u16 = 5;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
-const POLICY: &[u8] = b"A780/cart-v1/tie-v1/inptctrl-v1/pcm-v1/frame-cut-v3/optical-v1";
+const POLICY: &[u8] =
+    b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v1";
 const SRAM_LEN: usize = 4096;
 
 static TABLE: ResourceTable =
@@ -168,7 +169,7 @@ pub enum PowerOnError {
 impl fmt::Display for PowerOnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::BiosMissing(role) => write!(f, "missing {}", role.slot()),
+            Self::BiosMissing(role) => write!(f, "BIOS missing: requires {}", role.slot()),
             Self::BiosWrong(role) => write!(
                 f,
                 "no candidate matches the {} length and SHA-1",
@@ -395,6 +396,7 @@ impl System<A7800> {
                 A7800TimingProfile::Pal => top_bus::av::VideoStandard::Pal,
             },
             cart,
+            sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
             #[cfg(test)]
             test_pokey: None,

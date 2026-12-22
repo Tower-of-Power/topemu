@@ -19,6 +19,7 @@ pub mod lynx_export;
 pub mod m65sc02;
 pub mod mos6502;
 pub mod ngp;
+pub mod pce;
 pub mod rules;
 pub mod snes;
 pub mod snes_symbols;

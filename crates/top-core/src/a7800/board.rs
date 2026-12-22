@@ -525,22 +525,23 @@ pub(super) struct Bus {
     /// Fixed by the cartridge region; times the paddle capacitors.
     pub(super) standard: VideoStandard,
     pub(super) cart: Slot,
+    pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
     #[cfg(test)]
     pub(super) test_pokey: Option<(top_pokey::Pokey, bool)>,
 }
 
 impl Bus {
-    // #679 installs the cart POKEY here. The board visits both edges in
-    // every slot, including HALT and RDY, while the 7800 slot is selected.
+    // The slot calendar visits both connector edges in granted and held slots.
     pub(super) fn clock_connector_half(&mut self) {
-        let selected = !self.control.fallback();
+        if self.control.fallback() {
+            return;
+        }
+        self.sound.clock_half();
         #[cfg(test)]
-        if selected && let Some((pokey, _)) = &mut self.test_pokey {
+        if let Some((pokey, _)) = &mut self.test_pokey {
             pokey.clock_half(|_| (false, false));
         }
-        #[cfg(not(test))]
-        let _ = selected;
     }
 
     #[cfg(test)]

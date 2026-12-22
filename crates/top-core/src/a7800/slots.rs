@@ -53,7 +53,7 @@ impl CpuSlot {
         Timing::timed(self.effect(), self.effect(), self.end)
     }
 
-    const fn half_clock(self) -> u64 {
+    pub(super) const fn half_clock(self) -> u64 {
         self.grant + (self.end - self.grant) / 2
     }
 
@@ -198,11 +198,11 @@ impl Machine {
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
         while cursor < target {
             if self.bus.control.fallback() {
-                self.mixer.integrate(cursor);
+                self.integrate_audio(cursor);
                 return Err((cursor, Stop::Atari2600Mode));
             }
             if self.bus.control.tia_video() && present_video {
-                self.mixer.integrate(cursor);
+                self.integrate_audio(cursor);
                 self.normal_boundary(cursor);
                 return Err((cursor, Stop::TiaVideo));
             }
@@ -215,13 +215,13 @@ impl Machine {
                 break;
             }
             if at == cpu && !self.slot_fits(at) {
-                self.mixer.integrate(at);
+                self.integrate_audio(at);
                 self.normal_boundary(at);
                 return Err((at, Stop::TimeExhausted));
             }
 
             self.normal_boundary(at);
-            self.mixer.integrate(at);
+            self.integrate_audio(at);
             if at == audio {
                 let (first, sample) = self.mixer.close(hz);
                 if let Some(sink) = output.as_deref_mut() {
@@ -282,7 +282,7 @@ impl Machine {
             }
             cursor = at + 1;
         }
-        self.mixer.integrate(target);
+        self.integrate_audio(target);
         if !self.bus.control.fallback() {
             self.normal_boundary(target);
         }

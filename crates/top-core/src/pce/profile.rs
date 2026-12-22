@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resolved, synthetic CORE1 compositions (ADR-0033 §1).
+//! Resolved HuCard compositions (ADR-0033 §1).
 //!
-//! The region strap is its own input. Dump bit order is settled by the image
-//! loader and never reaches the profile.
+//! The region strap is independent of cartridge dump bit order, which the
+//! image loader resolves before construction.
 
 use super::mapper;
 
-/// Base parts admitted to the synthetic profile.
+/// Base parts admitted to the HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PceBase {
