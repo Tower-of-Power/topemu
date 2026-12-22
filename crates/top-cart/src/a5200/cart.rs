@@ -390,9 +390,9 @@ mod tests {
             cart.write(0xbfdc, 0);
             assert_eq!(bank(&cart), 7 & (count - 1));
             cart.write(0xbfc8, 0xff);
-            assert_eq!(bank(&cart), 11 & (count - 1));
+            assert_eq!(bank(&cart), 0x0b & (count - 1));
             cart.read(0xbfbf);
-            assert_eq!(bank(&cart), 11 & (count - 1));
+            assert_eq!(bank(&cart), 0x0b & (count - 1));
 
             let saved = cart.state();
             cart.power_on();
@@ -400,7 +400,7 @@ mod tests {
             cart.write(0xbfe0, 0);
             assert_eq!(bank(&cart), count - 1);
             assert_eq!(cart.restore(saved), Ok(()));
-            assert_eq!(bank(&cart), 11 & (count - 1));
+            assert_eq!(bank(&cart), 0x0b & (count - 1));
             let mut bad = saved;
             bad.banks[0] = count;
             assert!(cart.restore(bad).is_err());
