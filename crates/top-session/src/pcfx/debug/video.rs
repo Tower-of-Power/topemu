@@ -74,7 +74,7 @@ fn king(system: &System<Pcfx>, layer: u8) -> PcfxKingView {
             BgPixel::Transparent => [0; 4],
             BgPixel::Indexed(pen) => opaque(indexed(system, offset, pen)),
             BgPixel::Yuv { y, u, v } => opaque(Yuv::new(y, u, v)),
-        })
+        });
     });
     PcfxKingView {
         layer,
