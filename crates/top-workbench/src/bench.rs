@@ -5,11 +5,12 @@ use alloc::{vec, vec::Vec};
 use core::mem;
 
 use top_host_api::{EventError, HostEvent, HostEventKind, StateError, StopReason};
+use top_time::Time;
 
 use crate::{
-    BenchEvent, BenchLog, ClockError, InputRouter, Instant, Record, Route, RouteError, Seat,
-    SeatClock, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatSink, TurnBound, TurnOutcome,
-    router::pad,
+    BenchEvent, BenchFile, BenchIdentity, BenchLog, ClockError, IdentityMismatch, InputRouter,
+    Instant, LAW_REVISION, PlacedSeat, PlayError, Record, Route, RouteError, Seat, SeatClock,
+    SeatFault, SeatImage, SeatIndex, SeatSink, SeatState, TurnBound, TurnOutcome, router::pad,
 };
 
 /// The controls of every host player at one bench instant.
@@ -87,6 +88,42 @@ pub enum BenchError {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SaveError {
+    /// The bench is inside a turn. Finish it first.
+    MidTurn,
+    /// The last turn failed, so the seat has no cut to continue from.
+    Faulted(SeatIndex),
+    /// See [`BenchStatus::Broken`].
+    Broken,
+    Seat(SeatIndex, StateError),
+}
+
+/// Why a bench refused a file. Unless `undone` is false, the bench is as it
+/// was.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LoadError {
+    /// The bench is inside a turn. Finish it first.
+    MidTurn,
+    /// See [`BenchStatus::Broken`].
+    Broken,
+    Identity(IdentityMismatch),
+    /// The seat is present on one side only.
+    Presence(SeatIndex),
+    /// The file's own parts do not fit together.
+    Inconsistent,
+    /// The seat's present state could not be kept, so nothing was tried.
+    Checkpoint(SeatIndex, StateError),
+    /// The seat refused its image, or did not arrive at the file's cut.
+    /// Every seat was then put back, or, if `undone` is false, could not be
+    /// and the bench is [`BenchStatus::Broken`].
+    Restore {
+        seat: SeatIndex,
+        error: StateError,
+        undone: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StepError {
     /// Every seat has been removed.
     Empty,
@@ -132,7 +169,6 @@ pub struct TurnReport {
 struct Slot<S> {
     /// `None` once the seat was removed.
     seat: Option<S>,
-    identity: SeatIdentity,
     clock: SeatClock,
     /// Where the seat stands, on its own clock.
     at: Instant,
@@ -149,6 +185,7 @@ impl<S> Slot<S> {
 /// Several machines on one deterministic timeline.
 pub struct Bench<S> {
     slots: Vec<Slot<S>>,
+    identity: BenchIdentity,
     router: InputRouter,
     turns: u64,
     status: BenchStatus,
@@ -169,6 +206,7 @@ impl<S: Seat> Bench<S> {
             return Err(PowerOnError::NoSeats);
         }
         let mut slots = Vec::with_capacity(seats.len());
+        let mut places = Vec::with_capacity(seats.len());
         for (index, (seat, phase)) in seats.into_iter().enumerate() {
             let index = u8::try_from(index)
                 .map(SeatIndex)
@@ -176,8 +214,8 @@ impl<S: Seat> Bench<S> {
             let place = |error| PowerOnError::Clock(index, error);
             let cut = seat.cut();
             let clock = SeatClock::new(seat.rate(), cut, phase).map_err(place)?;
+            places.push(PlacedSeat::new(seat.identity(), &clock));
             slots.push(Slot {
-                identity: seat.identity(),
                 at: clock.instant(cut).map_err(place)?,
                 clock,
                 seat: Some(seat),
@@ -186,6 +224,11 @@ impl<S: Seat> Bench<S> {
         }
         let bench = Self {
             slots,
+            identity: BenchIdentity {
+                law: LAW_REVISION,
+                seats: places,
+                cables: Vec::new(),
+            },
             router,
             turns: 0,
             status: BenchStatus::Ready,
@@ -239,10 +282,10 @@ impl<S: Seat> Bench<S> {
         self.slot(index).map(|slot| &slot.clock)
     }
 
-    /// The seat's identity at power-on. It outlives the seat's removal.
+    /// The identity at power-on. It keeps the place of a removed seat.
     #[must_use]
-    pub fn identity(&self, index: SeatIndex) -> Option<&SeatIdentity> {
-        self.slot(index).map(|slot| &slot.identity)
+    pub const fn identity(&self) -> &BenchIdentity {
+        &self.identity
     }
 
     /// Whether the seat waits. A held seat takes no turns and accepts no
@@ -552,6 +595,171 @@ impl<S: Seat> Bench<S> {
         };
         if let Some(seat) = &slot.seat {
             slot.clock.set_anchor(seat.cut().edge, slot.at.ticks());
+        }
+    }
+
+    /// Encode the bench at this cut.
+    ///
+    /// # Errors
+    /// Refuses a bench that is not at a bench cut it can continue from, and
+    /// reports the first seat that cannot encode.
+    pub fn save(&mut self) -> Result<BenchFile, SaveError> {
+        match self.status {
+            BenchStatus::Ready => {}
+            BenchStatus::Interrupted(_) => return Err(SaveError::MidTurn),
+            BenchStatus::Faulted(seat) => return Err(SaveError::Faulted(seat)),
+            BenchStatus::Broken => return Err(SaveError::Broken),
+        }
+        let mut seats = Vec::with_capacity(self.slots.len());
+        for (index, slot) in (0..=u8::MAX).map(SeatIndex).zip(&mut self.slots) {
+            seats.push(match &mut slot.seat {
+                None => None,
+                Some(seat) => Some(SeatState {
+                    edge: seat.cut().edge,
+                    ticks: slot.at.ticks(),
+                    held: slot.held,
+                    image: seat
+                        .checkpoint()
+                        .map_err(|error| SaveError::Seat(index, error))?,
+                }),
+            });
+        }
+        Ok(BenchFile {
+            identity: self.identity.clone(),
+            turns: self.turns,
+            router: self.router.clone(),
+            seats,
+            cables: Vec::new(),
+        })
+    }
+
+    /// Move the bench to the file's cut, all seats or none. Returns the log
+    /// of the timeline that was left. The new log starts at the file's cut.
+    ///
+    /// # Errors
+    /// Refuses a bench inside a turn and a file from another bench. If a seat
+    /// refuses its image, every seat goes back to where it was.
+    pub fn load(&mut self, file: &BenchFile) -> Result<BenchLog, LoadError> {
+        let faulted = match self.status {
+            BenchStatus::Interrupted(_) => return Err(LoadError::MidTurn),
+            BenchStatus::Broken => return Err(LoadError::Broken),
+            BenchStatus::Faulted(seat) => Some(seat),
+            BenchStatus::Ready => None,
+        };
+        let targets = self.targets(file)?;
+
+        let mut kept = Vec::with_capacity(targets.len());
+        for &(index, ..) in &targets {
+            let seat = self.seat_mut(index).ok_or(LoadError::Presence(index))?;
+            let image = match seat.checkpoint() {
+                Ok(image) => Some(image),
+                // Loading is a way out of a fault, even without a way back.
+                Err(_) if faulted == Some(index) => None,
+                Err(error) => return Err(LoadError::Checkpoint(index, error)),
+            };
+            kept.push((index, image, seat.cut()));
+        }
+        for &(index, state, clock) in &targets {
+            let (cut, _) = clock.anchor();
+            if let Err(error) = self.restore(index, &state.image, cut) {
+                // Every seat, tried or not: the way back is the same.
+                let mut undone = true;
+                for (index, image, cut) in &kept {
+                    undone &= image
+                        .as_ref()
+                        .is_some_and(|image| self.restore(*index, image, *cut).is_ok());
+                }
+                if !undone {
+                    self.status = BenchStatus::Broken;
+                }
+                return Err(LoadError::Restore {
+                    seat: index,
+                    error,
+                    undone,
+                });
+            }
+        }
+
+        for (index, state, clock) in targets {
+            let slot = &mut self.slots[usize::from(index.0)];
+            slot.clock = clock;
+            slot.at = clock.at_ticks(state.ticks);
+            slot.held = state.held;
+        }
+        self.turns = file.turns;
+        self.router = file.router.clone();
+        self.status = BenchStatus::Ready;
+        self.sample = None;
+        Ok(self.take_log())
+    }
+
+    /// Take a movie's routes before the first turn.
+    pub(crate) fn power_on_as(
+        &mut self,
+        identity: &BenchIdentity,
+        router: &InputRouter,
+    ) -> Result<(), PlayError> {
+        let refuse = |error| Err(PlayError::Load(error));
+        if let Err(mismatch) = self.identity.check(identity) {
+            return refuse(LoadError::Identity(mismatch));
+        }
+        if self.turns != 0 || self.status != BenchStatus::Ready || !self.log.records().is_empty() {
+            return Err(PlayError::NotAtPowerOn);
+        }
+        if router.check(|seat| self.seat(seat).is_some()).is_err() {
+            return refuse(LoadError::Inconsistent);
+        }
+        self.router = router.clone();
+        Ok(())
+    }
+
+    /// Check a file against this bench and place each present seat's clock.
+    /// Nothing changes.
+    fn targets<'a>(
+        &self,
+        file: &'a BenchFile,
+    ) -> Result<Vec<(SeatIndex, &'a SeatState, SeatClock)>, LoadError> {
+        self.identity
+            .check(&file.identity)
+            .map_err(LoadError::Identity)?;
+        let known = |seat: SeatIndex| usize::from(seat.0) < self.slots.len();
+        if file.seats.len() != self.slots.len()
+            || file.cables.len() != self.identity.cables.len()
+            || file.router.check(known).is_err()
+        {
+            return Err(LoadError::Inconsistent);
+        }
+        let mut targets = Vec::with_capacity(self.slots.len());
+        for ((index, slot), state) in self.indexed().zip(&file.seats) {
+            match (slot.seat.is_some(), state) {
+                (false, None) => {}
+                (true, Some(state)) => {
+                    let mut clock = slot.clock;
+                    clock.set_anchor(state.edge, state.ticks);
+                    targets.push((index, state, clock));
+                }
+                _ => return Err(LoadError::Presence(index)),
+            }
+        }
+        // A bench with seats always has one that runs.
+        if !targets.is_empty() && targets.iter().all(|(_, state, _)| state.held) {
+            return Err(LoadError::Inconsistent);
+        }
+        Ok(targets)
+    }
+
+    fn restore(
+        &mut self,
+        index: SeatIndex,
+        image: &SeatImage,
+        cut: Time,
+    ) -> Result<(), StateError> {
+        let seat = self.seat_mut(index).ok_or(StateError::Invalid)?;
+        seat.restore(image)?;
+        if seat.cut() == cut {
+            Ok(())
+        } else {
+            Err(StateError::Incompatible)
         }
     }
 

@@ -24,6 +24,10 @@
 //! 6. **Everything from outside is logged** (§2.10, I5) with the number of
 //!    turns completed before it, in the order the seats accepted it. Replaying
 //!    the log from the same bench cut gives the same states.
+//! 7. **A save is the whole bench** (I1, I2, I4) at one bench cut. It loads
+//!    only on an equal identity, all seats or none. The identity is what a
+//!    file cannot restore: law, seats, rates, phases and cables. Routes,
+//!    anchors and holds are state.
 //!
 //! The canonical coordinate of the timeline is the turn counter. A *bench cut*
 //! is the state between two turns. Seats with different field rates are at
@@ -58,8 +62,7 @@
 //!
 //! ## Not here
 //!
-//! Cables and link ends (§2.7), the bench file and the movie (§2.10) arrive in
-//! later steps of ADR-0040 §4. Threads, pacing, audio and saves belong to
+//! Cables and link ends (§2.7) arrive in a later step of ADR-0040 §4. Threads, pacing, audio and saves belong to
 //! `top-runtime` (§2.11, §2.12).
 #![no_std]
 #![deny(clippy::float_arithmetic)]
@@ -67,22 +70,34 @@
 extern crate alloc;
 
 mod bench;
+mod file;
+mod identity;
 mod instant;
 mod log;
+mod movie;
 mod router;
 mod seat;
+mod wire;
 
 pub use bench::{
-    Bench, BenchError, BenchHost, BenchStatus, HostSample, PowerOnError, Refusal, RefusalReason,
-    StepError, TurnEnd, TurnReport,
+    Bench, BenchError, BenchHost, BenchStatus, HostSample, LoadError, PowerOnError, Refusal,
+    RefusalReason, SaveError, StepError, TurnEnd, TurnReport,
+};
+pub use file::{BENCH_FILE_LAYOUT, BENCH_FILE_MAGIC, BENCH_FILE_VERSION, BenchFile, SeatState};
+pub use identity::{
+    BenchIdentity, CableIdentity, ConnectorName, IdentityMismatch, LAW_REVISION, PlacedSeat,
 };
 pub use instant::{ClockError, Instant, SeatClock};
 pub use log::{BenchEvent, BenchLog, Record, Replay, ReplayError};
+pub use movie::{
+    BENCH_MOVIE_LAYOUT, BENCH_MOVIE_MAGIC, BENCH_MOVIE_VERSION, BenchMovie, MovieStart, PlayError,
+};
 pub use router::{InputRouter, PadMap, Route, RouteError};
 pub use seat::{
     Seat, SeatFault, SeatIdentity, SeatImage, SeatIndex, SeatOutputs, SeatSink, TurnBound,
     TurnOutcome,
 };
+pub use wire::FileError;
 
 #[cfg(test)]
 mod tests;

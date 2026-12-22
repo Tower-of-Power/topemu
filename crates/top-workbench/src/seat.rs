@@ -97,7 +97,10 @@ pub trait Seat {
     /// # Errors
     /// Returns an error if the seat cannot encode at this cut.
     fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
+    /// After an error the seat's state is unspecified and the bench restores
+    /// a checkpoint.
+    ///
     /// # Errors
-    /// Returns an error for an image this seat did not write.
+    /// Returns an error for an image this seat cannot load.
     fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
 }

@@ -78,6 +78,11 @@ impl BenchLog {
         &self.records
     }
 
+    /// The caller has checked that turn numbers never decrease.
+    pub(crate) const fn from_ordered(records: Vec<Record>) -> Self {
+        Self { records }
+    }
+
     pub(crate) fn push(&mut self, record: Record) {
         self.records.push(record);
     }

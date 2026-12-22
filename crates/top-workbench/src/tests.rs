@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Synthetic seats of unequal rates.
 
-use alloc::{string::ToString, vec, vec::Vec};
+use alloc::{format, string::ToString, vec, vec::Vec};
 use core::num::NonZeroU64;
 
 use top_host_api::{
@@ -12,6 +12,7 @@ use top_time::Time;
 
 use crate::*;
 
+mod file;
 mod hold;
 
 const A: SeatIndex = SeatIndex(0);
