@@ -1287,6 +1287,7 @@ impl Cart {
             .map_or_else(Box::default, |mem| Box::from(mem.bytes()))
     }
 
+    #[must_use]
     pub fn export_nvram_raw(&self) -> Box<[u8]> {
         let len = self.nvram_len();
         if len == 0 {

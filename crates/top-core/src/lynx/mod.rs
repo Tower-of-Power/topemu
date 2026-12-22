@@ -334,9 +334,7 @@
 //! qualitative stock-panel comparisons. TFT/IPS replacement kit descriptions
 //! refer to the aftermarket panels.
 
-pub mod cart {
-    pub use top_cart::lynx::cart::{LynxDurableSnapshot, LynxSaveError};
-}
+pub mod cart;
 pub mod link;
 
 mod board;
