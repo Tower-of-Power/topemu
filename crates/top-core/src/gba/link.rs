@@ -12,6 +12,7 @@ use top_bus::{
     Size,
     av::{FrameSink, PcmBatch, PixelCode, Span},
 };
+use top_gba::link_cable::{BAUD, Cable, FRAME_BITS, Round};
 use top_state::{MachineIdentity, MemBlock, Pod, StateError, Stateful, Synced, file};
 use top_time::{DomainId, Time};
 
@@ -19,7 +20,6 @@ use super::{
     GBA_BEHAVIOR_EPOCH, GbaConfig, GbaConfigError, GbaCut, GbaIdentity, GbaInputEvent, InputError,
     RunError, SeatId, SioPins, SioSignals, System,
     board::{self, Lead, Machine, Overwritten},
-    link_cable::{BAUD, Cable, FRAME_BITS, Round},
     queue_seat_input,
     sio::Mode,
     state::Scalars,
@@ -27,8 +27,8 @@ use super::{
 use crate::exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table};
 
 mod state;
-pub use super::link_cable::GbaLinkTopology;
 pub use state::{GbaLinkFileTools, GbaLinkSlot, gba_link_layout};
+pub use top_gba::link_cable::GbaLinkTopology;
 
 const MAX_SEATS: usize = 4;
 pub const GBA_LINK_TAG: [u8; 4] = *b"GBLK";

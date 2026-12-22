@@ -391,6 +391,10 @@ use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
     ProbeEvent, Received, SampleAt, Size, Timing,
 };
+use top_gba::{
+    irq::Irq,
+    prefetch::{Prefetch, PrefetchRead},
+};
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
@@ -413,14 +417,12 @@ use super::{
     dma::Dma,
     firmware::{self, Firmware},
     frame::PixelOutput,
-    irq::Irq,
     log_ports::{self, LogPorts},
     ports::{
         ByteOp, CartAccess, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow,
         RomOp,
     },
     power::{GAME_PAK, Power, SIO},
-    prefetch::{Prefetch, PrefetchRead},
     timers::Timers,
 };
 

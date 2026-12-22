@@ -46,7 +46,7 @@ pub mod multiboot;
 pub mod state;
 
 pub use top_cart::gba::{cart, ports::InputError};
-use top_gba::{bus, link_cable, log_ports, power, prefetch};
+use top_gba::{bus, log_ports, power, prefetch};
 pub use top_gba::{dma, firmware, identity, irq, ports, sio, sound, timers};
 
 pub use firmware::{
