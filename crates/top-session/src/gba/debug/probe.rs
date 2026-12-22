@@ -639,8 +639,8 @@ impl Probe for GbaSession {
         address: u64,
         len: u64,
     ) -> Result<u64, DebugError> {
-        self.permit_debug()?;
         use crate::debug::mutation::{MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES};
+        self.permit_debug()?;
         let start = usize::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
         let len = usize::try_from(len)
             .ok()
