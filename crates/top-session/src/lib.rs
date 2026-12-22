@@ -4,6 +4,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+pub mod a7800;
+pub use a7800::A7800Session;
 mod a2600;
 mod a2600_input;
 mod achievements;

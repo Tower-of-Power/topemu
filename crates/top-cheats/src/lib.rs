@@ -64,6 +64,9 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * Atari 7800: byte-wide console SRAM uses `ADDRESS:BYTE` ($1800–$27FF).
+//!   ROM uses `BANK:OFFSET:BYTE` in hex, with physical 16 KiB banks
+//!   numbered from the start of the stripped payload.
 //! * Atari Lynx: raw RAM codes use `ADDRESS:VALUE` over physical DRAM and
 //!   write words little-endian. ROM codes use `BANK:PAGE:OFFSET:VALUE` in
 //!   hex, where banks 0 through 3 are RCART0, RCART0 AUDIN, RCART1 and
@@ -295,6 +298,8 @@ pub enum System {
     Nes,
     /// 3DO Interactive Multiplayer. Raw byte and big-endian halfword RAM cheats.
     Tdo,
+    /// Atari 7800 physical console SRAM and cartridge ROM banks.
+    Atari7800,
 }
 
 impl System {
@@ -306,6 +311,7 @@ impl System {
             Self::MasterSystem => "sms",
             Self::Lynx => "lynx",
             Self::Atari2600 => "a2600",
+            Self::Atari7800 => "a7800",
             Self::NeoGeo => "neogeo",
             Self::NeoGeoPocket => "ngp",
             Self::GameBoy => "gb",
@@ -323,6 +329,7 @@ impl System {
             "sms" => Some(Self::MasterSystem),
             "lynx" => Some(Self::Lynx),
             "a2600" => Some(Self::Atari2600),
+            "a7800" => Some(Self::Atari7800),
             "neogeo" => Some(Self::NeoGeo),
             "ngp" => Some(Self::NeoGeoPocket),
             "gb" => Some(Self::GameBoy),
@@ -476,14 +483,20 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
         return Err(DecodeError::Empty);
     }
     match (system, kind) {
-        (System::Atari2600, Kind::Ram) => match decode_raw(system, code)? {
+        (System::Atari2600 | System::Atari7800, Kind::Ram) => match decode_raw(system, code)? {
             patch @ Patch::RamByte { .. } => Ok(patch),
             _ => Err(DecodeError::ValueTooWide),
         },
         (System::Atari2600, Kind::Rom) => decode_atari_rom(code),
+        (System::Atari7800, Kind::Rom) => decode_a7800_rom(code),
         (System::Lynx, Kind::Rom) => decode_lynx_rom(code),
         (
-            System::Atari2600 | System::NeoGeo | System::NeoGeoPocket | System::Lynx | System::Tdo,
+            System::Atari2600
+            | System::Atari7800
+            | System::NeoGeo
+            | System::NeoGeoPocket
+            | System::Lynx
+            | System::Tdo,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -620,6 +633,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             System::MasterSystem => (0xC000..=last).contains(&address) && last <= 0xFFFF,
             System::Lynx => u16::try_from(last).is_ok(),
             System::GameBoy => last == address && gb_ram_address(address),
+            System::Atari7800 => (0x1800..=last).contains(&address) && last <= 0x27ff,
             System::Atari2600 => (0x80..=last).contains(&address) && last <= 0xFF,
             // Canonical 68000 work RAM (64 KiB). Mirrors at $110000..=$1FFFFF,
             // MVS backup RAM, cartridge RAM and the separate Z80 space are refused.
@@ -672,12 +686,12 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             Ok(())
         }
-        (System::Atari2600, Patch::RomByte { address, .. }) => {
-            if address >= ATARI_MAX_IMAGE {
-                return Err(DecodeError::OutOfRange("the cartridge image"));
-            }
-            Ok(())
-        }
+        (
+            System::Atari2600 | System::Atari7800,
+            Patch::RomByte {
+                address, compare, ..
+            },
+        ) => validate_atari_rom(system, address, compare),
         (
             System::Lynx,
             Patch::RomByte {
@@ -686,7 +700,7 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
                 ..
             },
         ) if address < 4 << 19 => Ok(()),
-        (System::Atari2600, Patch::RamWord { .. }) => {
+        (System::Atari2600 | System::Atari7800, Patch::RamWord { .. }) => {
             Err(DecodeError::OutOfRange("the byte-wide RAM"))
         }
         (_, Patch::RamByte { address, .. }) => {
@@ -1147,6 +1161,38 @@ fn decode_atari_rom(code: &str) -> Result<Patch, DecodeError> {
     })
 }
 
+fn validate_atari_rom(
+    system: System,
+    address: u32,
+    compare: Option<u8>,
+) -> Result<(), DecodeError> {
+    let fits = if system == System::Atari7800 {
+        address < 0x0040_0000 && compare.is_none()
+    } else {
+        address < ATARI_MAX_IMAGE
+    };
+    fits.then_some(())
+        .ok_or(DecodeError::OutOfRange("the cartridge image"))
+}
+
+// A physical, zero-based 16 KiB bank, offset within that bank, and byte.
+fn decode_a7800_rom(code: &str) -> Result<Patch, DecodeError> {
+    let (bank, rest) = code.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+    let (offset, value) = rest.split_once(':').ok_or(DecodeError::MissingSeparator)?;
+    let bank = parse_hex(hex_text(bank), DecodeError::AddressTooWide)?;
+    let offset = parse_hex(hex_text(offset), DecodeError::AddressTooWide)?;
+    if bank > 255 || offset >= 0x4000 {
+        return Err(DecodeError::OutOfRange("Atari 7800 ROM bank/offset"));
+    }
+    let value = u8::try_from(parse_hex(hex_text(value), DecodeError::ValueTooWide)?)
+        .map_err(|_| DecodeError::ValueTooWide)?;
+    Ok(Patch::RomByte {
+        address: bank * 0x4000 + offset,
+        value,
+        compare: None,
+    })
+}
+
 // The address uses a constant stride, independent of the installed bank geometry.
 // Bank order is RCART0, RCART0 AUDIN, RCART1, RCART1 AUDIN.
 fn decode_lynx_rom(code: &str) -> Result<Patch, DecodeError> {
@@ -1187,7 +1233,7 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
             !address_text.is_empty() && address_text.len() <= 6
         }
         System::MasterSystem | System::GameBoy => address_text.len() == 4,
-        System::Atari2600 | System::Lynx | System::Nes => {
+        System::Atari2600 | System::Atari7800 | System::Lynx | System::Nes => {
             !address_text.is_empty() && address_text.len() <= 4
         }
         System::Tdo => !address_text.is_empty() && address_text.len() <= 8,
@@ -1392,6 +1438,7 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     System::Lynx
                     | System::MasterSystem
                     | System::Atari2600
+                    | System::Atari7800
                     | System::NeoGeoPocket
                     | System::GameBoy
                     | System::Snes
