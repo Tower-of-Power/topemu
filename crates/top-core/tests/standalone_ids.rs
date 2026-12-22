@@ -1702,7 +1702,7 @@ fn atari_5200_core1_file_layout() {
         (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
         (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
     ] {
-        assert!(chunks.iter().any(|entry| *entry == (tag, version, layout)));
+        assert!(chunks.contains(&(tag, version, layout)));
         file::assert_locked_layout(tag, version, layout);
     }
 }
