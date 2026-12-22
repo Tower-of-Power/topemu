@@ -481,12 +481,16 @@ impl top_bus::av::AudioSink for JerryPcm {
     }
 }
 
-fn jerry_program() -> System<Jag> {
+fn jerry_firmware() -> Firmware {
     let mut firmware = firmware(Profile::default());
     let mut wave = [0; 0x1000];
     wave[..4].copy_from_slice(&(-4660i32).to_be_bytes());
     firmware.wave = Image::new(&wave);
-    let mut sys = System::jag_power_on(firmware, None, 0, NonZeroU64::MIN).unwrap();
+    firmware
+}
+
+fn jerry_program() -> System<Jag> {
+    let mut sys = System::jag_power_on(jerry_firmware(), None, 0, NonZeroU64::MIN).unwrap();
     let machine = &mut sys.machine.sys;
     // Authored DSP code reads a synthetic wave coefficient, writes distinct
     // values to the two TX registers, and stops through its own D_CTRL.
@@ -576,16 +580,21 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         top_bus::av::audio_digest(0, &pairs),
         Some(0x345c_9359_c764_1794)
     );
-    assert!(exact.obs.0.iter().any(|&(master, event)| master == DSP
-        && matches!(
-            event,
+    let wave_effect = exact
+        .obs
+        .0
+        .iter()
+        .find_map(|&(master, event)| match event {
             Event::Cycle {
                 addr: 0xf1_d000,
+                effect,
                 ..
-            }
-        )));
+            } if master == DSP => Some(effect),
+            _ => None,
+        })
+        .expect("DSP reads the synthetic wave coefficient");
 
-    for split in [period, frame, frame + 13 * 9 * system + 1] {
+    for split in [wave_effect, period, frame, frame + 13 * 9 * system + 1] {
         let mut play = jerry_program();
         let mut pcm = JerryPcm::default();
         jerry_audio(&mut play, &mut Play, split, &mut pcm);
@@ -598,8 +607,13 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         assert_eq!(pcm, expected);
         assert_eq!(position(&play), position(&reference));
 
-        let mut restored = jerry_program();
+        let mut restored =
+            System::jag_power_on(jerry_firmware(), None, 0, NonZeroU64::MIN).unwrap();
         restored.jag_load_file(&file[..len], &mut tools).unwrap();
+        assert_eq!(
+            restored.machine.sys.board.jerry.ram.bytes(),
+            reference.machine.sys.board.jerry.ram.bytes()
+        );
         assert_eq!(position(&restored), saved);
         pcm.0.truncate(prefix);
         jerry_audio(&mut restored, &mut Play, end, &mut pcm);
