@@ -53,13 +53,10 @@ impl A7800Movie {
         if self.identity != session.replay_identity() {
             return Err(StateError::Incompatible);
         }
-        let controllers = session.system.a7800_cartridge().configuration().controllers;
+        // The start state may hold other controllers than this session does,
+        // so the board checks each sample against its jacks as it replays.
         for entry in &self.events {
-            super::input::validate_device(
-                controllers,
-                super::input::board_input(&entry.event).map_err(|_| StateError::Unsupported)?,
-            )
-            .map_err(|_| StateError::Unsupported)?;
+            super::input::board_input(&entry.event).map_err(|_| StateError::Unsupported)?;
             if self.start_cut.edge > entry.accepted_at.edge {
                 return Err(StateError::Invalid);
             }
@@ -260,6 +257,10 @@ fn encode_event(out: &mut Vec<u8>, event: &HostEventKind) -> Result<(), StateErr
             out.push(buttons);
         }
         HostEventKind::AtariPause { pressed } => out.extend([9, u8::from(pressed)]),
+        HostEventKind::AtariAttach { port, device } => {
+            port_event(out, 10, port);
+            out.push(device);
+        }
         _ => return Err(StateError::Unsupported),
     }
     Ok(())
@@ -364,6 +365,14 @@ fn decode_event(input: &mut &[u8]) -> Result<HostEventKind, StateError> {
         [9] => HostEventKind::AtariPause {
             pressed: flag(input)?,
         },
+        [10] => {
+            let port = port(input)?;
+            let [device] = take(input)?;
+            if super::input::attached(device).is_none() {
+                return Err(StateError::Invalid);
+            }
+            HostEventKind::AtariAttach { port, device }
+        }
         _ => return Err(StateError::Unsupported),
     })
 }

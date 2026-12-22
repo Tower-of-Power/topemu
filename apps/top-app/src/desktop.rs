@@ -654,6 +654,7 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    hardware_family: top_content::Family,
     /// A Game Boy cartridge on a GBA, so `L` and `R` reach it.
     gb_on_gba: bool,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
@@ -756,7 +757,7 @@ impl Running {
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
-            controls::input_layout_or_default(Some(self.family))
+            controls::input_layout_or_default(Some(self.hardware_family))
         }
     }
 

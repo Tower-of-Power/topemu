@@ -734,7 +734,7 @@ option-a7800-port-1-none = Nada
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
 option-a7800-port-2 = Puerto derecho
-    .help = Lo que está conectado en este puerto.
+    .help = Lo que está conectado en este puerto. Un SaveKey o AtariVox elegido en un juego que empezó sin él se aplica en el próximo inicio.
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-auto = Según el juego
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
@@ -837,6 +837,15 @@ option-a7800-palette-auto = Estándar de la consola
 option-a7800-palette-ntsc = NTSC
 # Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
 option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Colores de artefacto
+    .help = Añade los colores extra que algunos juegos usaban en televisores antiguos. Solo en consolas NTSC.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = No
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = Sí
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = Sí, colores invertidos
 
 ## PC Engine controller port (#568).
 

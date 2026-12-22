@@ -13,7 +13,7 @@ use top_core::{
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
-    A7800Session,
+    A2600Settings, A7800Session,
     a7800::{
         Presentation, battery_filename, debug::symbols::A7800Symbols, eeprom_filename, hsc_filename,
     },
@@ -24,7 +24,10 @@ pub use top_core::cartridge::a7800::{
     BoardChoice, BoardConfig, Controller, Expansion, Image, Mapper, Pokey, Ram, RamDecode, Region,
     Resolution, ResolveError, Window, resolve, resolve_with_expansion,
 };
-pub use top_session::a7800::{CROP_KEY, Crop, LaunchError, PALETTE_KEY, PowerOn, RUN_AHEAD_KEY};
+pub use top_session::a7800::{
+    A7800_PORT_KEYS, A7800Artifact, ARTIFACT_KEY, CROP_KEY, Crop, LaunchError, PALETTE_KEY,
+    PowerOn, RUN_AHEAD_KEY, a7800_controller_choice,
+};
 
 use crate::{
     Clock, FrameReceiver, Runtime, RuntimeOptions,
@@ -142,8 +145,6 @@ pub const A7800_SOUND_KEY: &str = "a7800_sound";
 /// Whether the High Score Cartridge sits under the game. The global value is
 /// `Config::a7800_hsc`; a game's own choice is stored under this key.
 pub const A7800_HSC_KEY: &str = "a7800_hsc";
-/// What is plugged into each jack.
-pub const A7800_PORT_KEYS: [&str; 2] = ["a7800_port_1", "a7800_port_2"];
 /// The difficulty switches at power-on, left then right.
 pub const A7800_DIFFICULTY_KEYS: [&str; 2] = ["a7800_difficulty_left", "a7800_difficulty_right"];
 
@@ -206,29 +207,11 @@ fn pokey(value: &str) -> Option<Pokey> {
     })
 }
 
-fn controller(value: &str) -> Option<Controller> {
-    Some(match value {
-        "proline" => Controller::ProLine,
-        "joystick" => Controller::Joystick,
-        "paddles" => Controller::Paddles,
-        "lightgun" => Controller::LightGun,
-        "driving" => Controller::Driving,
-        "keypad" => Controller::Keypad,
-        "trackball" => Controller::Trackball,
-        "st-mouse" => Controller::StMouse,
-        "amiga-mouse" => Controller::AmigaMouse,
-        "snes2atari" => Controller::Snes2Atari,
-        "atarivox" => Controller::AtariVox,
-        "none" => Controller::None,
-        _ => return None,
-    })
-}
-
 /// The session's device id for a stored jack choice; `None` for "From the
 /// game" and unknown values.
 #[must_use]
 pub fn device_id(value: &str) -> Option<u32> {
-    Some(match controller(value)? {
+    Some(match a7800_controller_choice(value)? {
         Controller::ProLine => crate::input::A7800_PROLINE,
         Controller::Joystick => crate::input::A7800_JOYSTICK,
         Controller::Paddles => crate::input::A7800_PADDLES,
@@ -240,7 +223,7 @@ pub fn device_id(value: &str) -> Option<u32> {
         Controller::AmigaMouse => crate::input::A7800_AMIGA_MOUSE,
         Controller::Snes2Atari => crate::input::A7800_SNES2ATARI,
         Controller::AtariVox => crate::input::A7800_ATARIVOX,
-        Controller::None | Controller::Mega7800 => 0,
+        _ => 0,
     })
 }
 
@@ -290,7 +273,12 @@ pub fn board_choice<'a>(
         _ => None,
     };
     let sound = option(A7800_SOUND_KEY).and_then(pokey);
-    let ports = A7800_PORT_KEYS.map(|key| option(key).and_then(controller));
+    let mut ports = A7800_PORT_KEYS.map(|key| option(key).and_then(a7800_controller_choice));
+    // The save device only works in the right jack; elsewhere the choice
+    // reads as "From the game".
+    if ports[0] == Some(Controller::AtariVox) {
+        ports[0] = None;
+    }
     if picked.is_none() && region.is_none() && sound.is_none() && ports == [None; 2] {
         return authority;
     }
@@ -355,6 +343,11 @@ impl Settings {
                     Some("pal") => Some(A7800TimingProfile::Pal),
                     _ => None,
                 },
+                artifact: match option(ARTIFACT_KEY) {
+                    Some("normal") => A7800Artifact::Normal,
+                    Some("reversed") => A7800Artifact::Reversed,
+                    _ => A7800Artifact::Off,
+                },
                 ..Presentation::default()
             },
             run_ahead: option(RUN_AHEAD_KEY)
@@ -412,8 +405,8 @@ impl HscChoice {
     }
 }
 
-/// The 7800 rows of the settings window. The console and the jacks are read
-/// at boot; the crop and run-ahead apply at once. The jacks sit on the
+/// The 7800 rows of the settings window. The console is read at boot; the
+/// jacks, the picture and run-ahead apply at once. The jacks sit on the
 /// Controls tab, as the Atari 2600's do.
 #[must_use]
 #[allow(clippy::too_many_lines)] // One row per setting.
@@ -489,14 +482,18 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         EnhancementClass::MachineAltering,
     ))];
     for (port, key) in A7800_PORT_KEYS.into_iter().enumerate() {
-        let mut row = at_start(def(
+        let mut row = def(
             "controls",
             key,
             if port == 0 { "Left jack" } else { "Right jack" },
-            "What is plugged into this jack.",
+            if port == 0 {
+                "What is plugged into this jack."
+            } else {
+                "What is plugged into this jack. A SaveKey or AtariVox chosen for a game that started without one applies at the next start."
+            },
             if port == 0 { &devices } else { &right_devices },
             EnhancementClass::Configuration,
-        ));
+        );
         row.enhancement = None;
         rows.push(row);
     }
@@ -544,6 +541,18 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             ("auto", "Console standard"),
             ("ntsc", "NTSC"),
             ("pal", "PAL"),
+        ],
+        EnhancementClass::FinalPresentation,
+    ));
+    rows.push(def(
+        "video",
+        ARTIFACT_KEY,
+        "Artifact colors",
+        "Adds the extra colors some games relied on with an old TV. NTSC consoles only.",
+        &[
+            ("off", "Off"),
+            ("normal", "On"),
+            ("reversed", "On, colors swapped"),
         ],
         EnhancementClass::FinalPresentation,
     ));
@@ -603,6 +612,7 @@ pub struct Prepared {
     hsc: HscChoice,
     hsc_rom: Option<Vec<u8>>,
     hsc_path: Option<PathBuf>,
+    compat_cart: Option<(A2600Settings, bool)>,
 }
 
 impl Prepared {
@@ -683,6 +693,50 @@ impl Prepared {
             hsc,
             hsc_rom,
             hsc_path,
+            compat_cart: None,
+        })
+    }
+
+    /// Resolve the 7800 firmware and save location for an Atari 2600 cartridge.
+    ///
+    /// # Errors
+    /// Refuses an unsupported region and reports firmware selection errors.
+    pub fn new_2600_cart(
+        image: Vec<u8>,
+        settings: A2600Settings,
+        catalogued: bool,
+        mut explicit_bios: impl FnMut(Slot) -> Option<PathBuf>,
+        firmware: Option<&Path>,
+        saves: Option<&Path>,
+    ) -> io::Result<Self> {
+        use top_core::a2600::Controller as A26;
+
+        let region = A7800Session::compatibility_region(settings.config.standard)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        let bios = resolve_bios(
+            region,
+            explicit_bios(firmware_slot(region)).as_deref(),
+            firmware,
+        )?;
+        let eeprom_path = saves
+            .filter(|_| matches!(settings.config.controllers[1], A26::SaveKey | A26::AtariVox))
+            .map(|folder| {
+                folder.join(eeprom_filename(match region {
+                    Region::Ntsc => A7800TimingProfile::Ntsc,
+                    Region::Pal => A7800TimingProfile::Pal,
+                }))
+            });
+        Ok(Self {
+            image,
+            board: BoardChoice::Auto,
+            bios,
+            save_path: None,
+            settings: Settings::default(),
+            eeprom_path,
+            hsc: HscChoice::Off,
+            hsc_rom: None,
+            hsc_path: None,
+            compat_cart: Some((settings, catalogued)),
         })
     }
 
@@ -805,25 +859,45 @@ fn boot(
     scores: Option<&[u8]>,
     eeprom: Option<&[u8]>,
 ) -> Result<A7800Session, PreflightError> {
-    let resolved =
-        resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
-            .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
-    let mut session = A7800Session::boot_with_saves(
-        &resolved,
-        prepared.settings.power,
-        Some(&prepared.bios),
-        battery,
-        SaveMedia {
-            hsc: HscMedia {
-                rom: prepared.hsc_rom.as_deref(),
-                sram: scores,
-            },
+    let mut session = if let Some((settings, catalogued)) = prepared.compat_cart {
+        A7800Session::boot_2600_cart(
+            settings,
+            &prepared.image,
+            &prepared.bios,
             eeprom,
-        },
-        top_cheats::Patches::new(),
-        std::num::NonZeroU64::MIN,
-    )
+            catalogued,
+            std::num::NonZeroU64::MIN,
+        )
+    } else {
+        let resolved =
+            resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
+                .map_err(|error| {
+                    PreflightError::Content(format!("Atari 7800 content: {error:?}"))
+                })?;
+        A7800Session::boot_with_saves(
+            &resolved,
+            prepared.settings.power,
+            Some(&prepared.bios),
+            battery,
+            SaveMedia {
+                hsc: HscMedia {
+                    rom: prepared.hsc_rom.as_deref(),
+                    sram: scores,
+                },
+                eeprom,
+            },
+            top_cheats::Patches::new(),
+            std::num::NonZeroU64::MIN,
+        )
+    }
     .map_err(PreflightError::Launch)?;
+    // "From the game" picked while it runs means the header or the catalogue,
+    // not what an override plugged in at this start.
+    if let Ok(authored) = resolve(&prepared.image, BoardChoice::Auto)
+        .or_else(|_| resolve(&prepared.image, BoardChoice::Header))
+    {
+        session.set_authored_controllers(authored.board().controllers);
+    }
     session.set_presentation(prepared.settings.presentation.clone());
     session.set_run_ahead(prepared.settings.run_ahead);
     Ok(session)
@@ -878,11 +952,13 @@ mod tests {
         let settings = Settings::read(|key| match key {
             "a7800_difficulty_left" => Some("a"),
             CROP_KEY => Some("safe"),
+            ARTIFACT_KEY => Some("reversed"),
             RUN_AHEAD_KEY => Some("2"),
             _ => None,
         });
         assert_eq!(settings.power.difficulty_a, [true, false]);
         assert_eq!(settings.presentation.crop, Crop::SafeTv);
+        assert_eq!(settings.presentation.artifact, A7800Artifact::Reversed);
         assert_eq!(settings.run_ahead, NonZeroU8::new(2));
     }
 }

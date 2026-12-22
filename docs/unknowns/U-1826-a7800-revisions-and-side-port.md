@@ -6,3 +6,13 @@
 - **What the references say** — No revision rule for 2600 mode was established from the sources read. Stella models one 7800 difference, the momentary pause button. AllPinouts lists an 18-pin side port carrying video, audio, clock and control signals, populated on early NTSC units; it has no address or data bus there. No emulator read models it. Pinned citations are in the [board spec](../../crates/top-core/src/a7800/board.rs).
 - **How it could be settled** — Run a 2600 test cartridge on several board revisions; continuity-test the port on an early unit.
 - **Current implementation choice** — One 2600-mode behaviour for every revision; the side port is not connected.
+
+
+## Title comparisons on the 2600 and the 7800
+
+The BIOS leaves its work bytes in RIOT RAM and the 7800 substitutes its momentary
+Pause input for the 2600's latched Color/B&W switch. The [I/O specification](../../crates/top-core/src/a7800/io.rs)
+lists Sentinel as a 2600 gun title as well as a 7800 title. The merged specs
+supply no controlled comparison of individual 2600 releases on the two machines.
+Record the payload hash, console and cartridge revisions, standard, controller
+and first differing observation when comparing a title on both machines.
