@@ -3185,7 +3185,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
     };
 
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let row = |key, label, status: &str| BiosRow {
         key,
@@ -3515,7 +3515,7 @@ fn lspc_raster_page_shows_the_beam_and_auto_animation() {
 #[test]
 fn the_pocket_lcd_settings_are_on_the_console_page() {
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
@@ -4181,7 +4181,7 @@ fn neogeo_system_aes_panel_shows_card_banks_and_generic_protection() {
 #[test]
 fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
     let (categories, rows) = top_session::ngp_option_schema();
-    let options = A2600Rows(categories, rows);
+    let options = GalleryOptions(categories, rows);
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = |integrity_mode| SettingsModel {
         options: &options,
@@ -4965,7 +4965,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         })
     }
 
-    let options = A2600Rows(Vec::new(), Vec::new());
+    let options = GalleryOptions(Vec::new(), Vec::new());
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let make_model = |ngcd_card_prep| SettingsModel {
         options: &options,
@@ -5072,7 +5072,7 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         })
     }
 
-    let options = A2600Rows(Vec::new(), Vec::new());
+    let options = GalleryOptions(Vec::new(), Vec::new());
     let (global, per_game) = (BTreeMap::new(), BTreeMap::new());
     let model = SettingsModel {
         options: &options,
@@ -5233,7 +5233,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         key: key.into(),
         label: label.into(),
     };
-    let options = A2600Rows(
+    let options = GalleryOptions(
         vec![
             OptionCategory {
                 key: "general".into(),
