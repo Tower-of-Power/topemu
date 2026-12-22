@@ -4,6 +4,7 @@ mod a2600;
 mod a5200;
 mod a7800;
 mod a7800_graphics;
+mod a7800_memory;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -119,6 +120,7 @@ pub(super) enum Panel {
     A7800Symbols,
     /// Atari 7800 graphics viewers (`#763`).
     A7800Graphics,
+    A7800Memory,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -139,6 +141,7 @@ pub(super) struct Request {
     pcfx_video: top_host_api::PcfxVideoRequest,
     pcfx_aurora: top_host_api::PcfxAuroraRequest,
     a7800_graphics: top_host_api::A7800GraphicsRequest,
+    a7800_memory: Option<a7800_memory::Request>,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -259,6 +262,7 @@ pub(super) enum Data {
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
     A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
+    A7800Memory(Box<a7800_memory::Snapshot>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -402,6 +406,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800DisplayList);
         panels.push(Panel::A7800Symbols);
         panels.push(Panel::A7800Graphics);
+        panels.push(Panel::A7800Memory);
     }
     panels
 }
@@ -409,6 +414,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 impl Request {
     pub(super) fn a7800_symbols(&self) -> bool {
         self.panel == Panel::A7800Symbols
+    }
+
+    pub(super) const fn a7800_memory(&self) -> bool {
+        self.a7800_memory.is_some()
     }
 
     pub(super) fn a5200_video(&self) -> bool {
@@ -616,6 +625,7 @@ impl Request {
             }
             Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
             Panel::GbMapper => Data::GbMapper(probe.gb_mapper_view().ok().map(Box::new)),
+            Panel::A7800Memory => Data::A7800Memory(Box::new(self.a7800_memory?.capture(probe)?)),
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -726,6 +736,7 @@ pub(super) struct Tools {
     a5200_dma: a5200::dma::Dma,
     a7800_display_list: a7800::display_list::DisplayList,
     a7800_source: super::source::Pane,
+    a7800_memory: a7800_memory::Page,
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
@@ -875,6 +886,7 @@ impl Tools {
             pcfx_video: self.pcfx_video.request(),
             pcfx_aurora: self.pcfx_aurora.request(),
             a7800_graphics: self.a7800_graphics.request(),
+            a7800_memory: (self.panel == Panel::A7800Memory).then(|| self.a7800_memory.request()),
         }
     }
 
@@ -942,6 +954,7 @@ impl Tools {
                 (Panel::A5200Dma, "debug-a5200-dma"),
                 (Panel::A7800DisplayList, "debug-a7800-dl"),
                 (Panel::A7800Symbols, "debug-a7800-symbols"),
+                (Panel::A7800Memory, "debug-a7800-memory"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1175,6 +1188,10 @@ impl Tools {
             }
             (Panel::A7800Symbols, Data::A7800Symbols(fetches)) => {
                 super::a7800_source::show(&mut self.a7800_source, ui, probe, cpu, fetches)
+            }
+            (Panel::A7800Memory, Data::A7800Memory(view)) => {
+                self.a7800_memory.show(ui, view);
+                None
             }
             (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
                 self.a5200_display_list.show(ui, view);

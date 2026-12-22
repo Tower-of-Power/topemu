@@ -49,7 +49,7 @@ pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
-pub use decode::Target as BoardTarget;
+pub use decode::{MemoryLocation, Target as BoardTarget};
 pub use eeprom::EEPROM_LEN;
 pub use expansion::HscMedia;
 pub use mutation::{
@@ -64,6 +64,7 @@ pub use top_6502::{
     Registers as SallyRegisters,
 };
 pub use top_a7800::BusMaster;
+pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
 pub use top_maria::{
     ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, DMA_DOT as MARIA_DMA_DOT,
@@ -332,6 +333,7 @@ impl Composition for A7800 {
                 proposal,
                 data,
                 target,
+                ..
             } = event
             {
                 let (class, written) = match proposal.direction {

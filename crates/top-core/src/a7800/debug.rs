@@ -318,6 +318,78 @@ impl System<A7800> {
         }
     }
 
+    /// Storage length for an inspection region. Register holes are
+    /// accounted for separately by `a7800_debug_region_byte`.
+    #[must_use]
+    pub fn a7800_debug_region_len(&self, region: super::MemoryRegion) -> Option<usize> {
+        use super::MemoryRegion::*;
+        match region {
+            Maria | RiotIo | TiaShadow => Some(32),
+            _ => self.a7800_debug_storage(region).map(<[u8]>::len),
+        }
+    }
+
+    #[must_use]
+    pub fn a7800_debug_region_byte(
+        &self,
+        region: super::MemoryRegion,
+        offset: usize,
+    ) -> Option<u8> {
+        use super::MemoryRegion::*;
+        match region {
+            Maria if offset < 32 => self.a7800_device_byte(A7800Device::Maria, offset as u16),
+            RiotIo if offset < 32 => {
+                self.a7800_device_byte(A7800Device::Riot, 0x280 + offset as u16)
+            }
+            TiaShadow => {
+                let tia = &self.machine.sys.bus.tia;
+                if let Some([register, value]) = tia.pending
+                    && offset == usize::from(register)
+                {
+                    return Some(value);
+                }
+                let [a, b] = tia.audio.view().channels;
+                match offset {
+                    1 => Some(tia.timing.vblank_pins()),
+                    0x15 => Some(a.control),
+                    0x16 => Some(b.control),
+                    0x17 => Some(a.frequency),
+                    0x18 => Some(b.frequency),
+                    0x19 => Some(a.volume),
+                    0x1a => Some(b.volume),
+                    _ => None,
+                }
+            }
+            _ => self.a7800_debug_storage(region)?.get(offset).copied(),
+        }
+    }
+
+    fn a7800_debug_storage(&self, region: super::MemoryRegion) -> Option<&[u8]> {
+        use super::MemoryRegion::*;
+        let bus = &self.machine.sys.bus;
+        match region {
+            ConsoleRam => Some(bus.ram.bytes()),
+            RiotRam => Some(bus.riot.ram.bytes()),
+            CartridgeRom => Some(self.a7800_cartridge().rom_bytes()),
+            CartridgeRam => self.a7800_cartridge().ram_bytes(),
+            Bios => Some(bus.bios.bytes()),
+            HscRom => bus.hsc.as_ref()?.rom(),
+            HscSram => self.a7800_hsc_sram(),
+            // #719 supplies the physical XM storage here.
+            XmRam | RiotIo | Maria | TiaShadow => None,
+        }
+    }
+
+    #[must_use]
+    pub fn a7800_debug_write_location(&self, address: u16) -> Option<super::MemoryLocation> {
+        let bus = &self.machine.sys.bus;
+        bus.debug_memory(
+            super::Decode::new(bus.control, address, super::BusMaster::Sally, false),
+            super::BusMaster::Sally,
+            false,
+        )
+    }
+
     #[must_use]
     pub fn a7800_tia_sound(&self) -> super::TiaSoundView {
         self.machine.sys.bus.tia.audio.view()

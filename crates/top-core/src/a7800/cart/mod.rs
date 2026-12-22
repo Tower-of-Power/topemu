@@ -290,6 +290,7 @@ pub trait CartridgeInspect {
     fn selected_bank(&self) -> Option<u8>;
     fn rom_offset(&self, master: BusMaster, address: u16) -> Option<usize>;
     fn ram_bytes(&self) -> Option<&[u8]>;
+    fn rom_bytes(&self) -> &[u8];
 }
 
 /// Per-title store key, derived before power-on so the host can read the
@@ -405,6 +406,17 @@ impl Slot {
         }
     }
 
+    pub(super) fn ram_read_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
+        let (decode, block) = self.ram.as_ref()?;
+        let offset = self.rom.ram_read_offset(*decode, master, address)?;
+        block.get(offset).map(|_| offset)
+    }
+
+    pub(super) fn ram_write_offset(&self, address: u16) -> Option<usize> {
+        let (decode, _) = self.ram.as_ref()?;
+        self.rom.ram_write_offset(*decode, address)
+    }
+
     pub(super) fn write(&mut self, address: u16, data: u8) {
         if let Some((decode, block)) = &mut self.ram {
             if let Some(offset) = self.rom.ram_write_offset(*decode, address) {
@@ -455,6 +467,10 @@ impl CartridgeInspect for Slot {
 
     fn rom_offset(&self, master: BusMaster, address: u16) -> Option<usize> {
         self.rom.rom_offset(master, address)
+    }
+
+    fn rom_bytes(&self) -> &[u8] {
+        self.rom.bytes()
     }
 
     fn ram_bytes(&self) -> Option<&[u8]> {

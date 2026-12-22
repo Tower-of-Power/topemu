@@ -90,6 +90,7 @@ pub struct DmaTarget {
     pub device: Target,
     pub device_address: u16,
     pub cart_rom: Option<usize>,
+    pub memory: Option<super::MemoryLocation>,
 }
 
 /// Timestamped bus, raster and pin activity for board observers.
@@ -122,6 +123,8 @@ pub enum BoardEvent {
         proposal: Proposal,
         data: u8,
         target: u16,
+        /// Physical attribution sampled before this strobe changes any latch.
+        memory: Option<super::MemoryLocation>,
     },
     CpuHold {
         at: u64,
@@ -439,13 +442,18 @@ impl Machine {
 
     fn service_cpu_pins(&mut self, at: u64, cpu_due: bool, trace: &mut Trace<'_>) {
         let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
-        let strobe = if cpu_due { self.service_slot(at) } else { None };
-        if let Some((proposal, data, target)) = strobe {
+        let strobe = if cpu_due {
+            self.service_slot(at, trace.callback.is_some())
+        } else {
+            None
+        };
+        if let Some((proposal, data, target, memory)) = strobe {
             let _ = trace.observe(BoardEvent::CpuStrobe {
                 at,
                 proposal,
                 data,
                 target,
+                memory,
             });
         }
         // Sample only after the transfer has committed any gate or IRQ write.
@@ -453,13 +461,17 @@ impl Machine {
             self.deliver_dli(held);
             let _ = trace.observe(BoardEvent::Dli { at });
         }
-        if let Some((proposal, _, _)) = strobe {
+        if let Some((proposal, _, _, _)) = strobe {
             let lines = self.sample_slot(proposal, at);
             let _ = trace.observe(BoardEvent::CpuSample { at, lines });
         }
     }
 
-    fn service_slot(&mut self, at: u64) -> Option<(Proposal, u8, u16)> {
+    fn service_slot(
+        &mut self,
+        at: u64,
+        observed: bool,
+    ) -> Option<(Proposal, u8, u16, Option<super::MemoryLocation>)> {
         let mut slot = self.board.slot?;
         if at == slot.half_clock() {
             self.bus.clock_connector_half();
@@ -484,13 +496,22 @@ impl Machine {
         }
 
         let (proposal, _, _) = self.cpu.in_flight().expect("board slot has a CPU receipt");
+        let memory = observed
+            .then(|| {
+                self.bus.debug_memory(
+                    slot.decode,
+                    BusMaster::Sally,
+                    matches!(proposal.direction, Direction::Read),
+                )
+            })
+            .flatten();
         let data = self.transfer(slot.decode, proposal.pin_address, proposal.direction, at);
         self.cpu
             .effect(proposal.id, at, |_| data)
             .expect("one effect per slot");
         slot.captured = Some(data);
         self.board.slot = Some(slot);
-        Some((proposal, data, slot.decode.target as u16))
+        Some((proposal, data, slot.decode.target as u16, memory))
     }
 
     fn sample_slot(&mut self, proposal: Proposal, at: u64) -> Lines {

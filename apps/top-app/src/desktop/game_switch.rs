@@ -444,6 +444,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             palette_capture: false,
             a5200_video_capture: false,
             a7800_display_list_capture: false,
+            a7800_memory_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,

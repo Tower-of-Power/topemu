@@ -542,7 +542,18 @@ impl Probe for A7800Session {
         self.source_excerpt(pc, interleaved)
     }
 
-    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
-        Err(DebugError::Unsupported)
+    fn last_writer(&self, space: AddressSpace, address: u64) -> Result<LastWriter, DebugError> {
+        self.admit_debug()?;
+        if space != BUS {
+            return Err(DebugError::InvalidTarget);
+        }
+        let address = u16::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+        let trace = super::memory::capture(self).ok_or(DebugError::Unavailable)?;
+        super::memory::last_writer(
+            trace,
+            self.cut(),
+            self.system.a7800_debug_write_location(address),
+            address,
+        )
     }
 }

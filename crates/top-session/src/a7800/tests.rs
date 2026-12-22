@@ -687,3 +687,40 @@ fn sally_source_step_runs_through_two_opcodes_on_the_initial_line() {
         );
     }
 }
+
+#[test]
+fn memory_page_logs_physical_cpu_and_maria_usage_across_fields() {
+    use super::debug::memory::{self, CdlFlags};
+    use top_host_api::{A7800MemoryRegion, A7800Page};
+
+    let mut session = fixture(|_| {});
+    let mut play = fixture(|_| {});
+    session.set_a7800_capture(A7800Page::Memory, true).unwrap();
+
+    assert_eq!(run(&mut session), run(&mut play));
+    assert_eq!(session.state_hash(), play.state_hash());
+    let board = session.a7800().unwrap();
+    let (first, lost) = memory::cdl(board).unwrap();
+    assert_eq!(lost, 0);
+    // The CPU's fixed-bank instruction at F008 executes after the BIOS
+    // drops out. DMA uses both the fixed bank and the selected bank 1.
+    assert_eq!(first[&0x1f008].bits(), CdlFlags::CPU_OPCODE.bits());
+    assert_eq!(first[&0x1f009].bits(), CdlFlags::CPU_OPERAND.bits());
+    assert_eq!(first[&0x1c000].bits(), CdlFlags::MARIA_DLL.bits());
+    assert_eq!(first[&0x1c100].bits(), CdlFlags::MARIA_DL.bits());
+    assert_eq!(first[&0x4000].bits(), CdlFlags::MARIA_GRAPHICS.bits());
+    assert_eq!(
+        board.region_byte(A7800MemoryRegion::CartridgeRom, 0x4000),
+        Some(0x55)
+    );
+
+    assert_eq!(run(&mut session), run(&mut play));
+    let (second, lost) = memory::cdl(session.a7800().unwrap()).unwrap();
+    assert_eq!(lost, 0);
+    for (offset, flags) in first {
+        assert_eq!(second[&offset].bits() & flags.bits(), flags.bits());
+    }
+
+    session.set_a7800_capture(A7800Page::Memory, false).unwrap();
+    assert!(memory::cdl(session.a7800().unwrap()).is_none());
+}
