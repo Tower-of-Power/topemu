@@ -574,6 +574,22 @@ impl Observer for Watch {
                 self.writer_journal
                     .push((storage, RecordedWrite { write, instruction }));
             }
+            PceFact::StorageWrite { storage, data } => {
+                let write = AppliedWrite {
+                    origin: WriterOrigin::Unknown,
+                    source: SourceId(u32::from(master)),
+                    lanes: 1,
+                    value: u64::from(data),
+                    at,
+                };
+                self.writer_journal.push((
+                    storage,
+                    RecordedWrite {
+                        write,
+                        instruction: None,
+                    },
+                ));
+            }
             PceFact::VideoBus {
                 address,
                 word,
@@ -581,15 +597,15 @@ impl Observer for Watch {
                 owner,
                 storage: Some(id),
             } => {
-                let (origin, source, instruction) = if owner == VideoOwner::CpuPort {
-                    (origin, PCE_CPU_SOURCE, instruction)
+                let (origin, source) = if owner == VideoOwner::CpuPort {
+                    // The queued VRAM service may follow the initiating instruction.
+                    (WriterOrigin::Unknown, PCE_CPU_SOURCE)
                 } else {
                     (
                         WriterOrigin::Dma {
                             beat: u64::from(address),
                         },
                         SourceId(u32::from(master)),
-                        None,
                     )
                 };
                 for (lane, data) in (0u8..).zip(word.to_le_bytes()) {
@@ -605,8 +621,13 @@ impl Observer for Watch {
                         value: u64::from(data),
                         at,
                     };
-                    self.writer_journal
-                        .push((storage, RecordedWrite { write, instruction }));
+                    self.writer_journal.push((
+                        storage,
+                        RecordedWrite {
+                            write,
+                            instruction: None,
+                        },
+                    ));
                 }
             }
             PceFact::Reset | PceFact::IrqAccept => self.fetch = None,

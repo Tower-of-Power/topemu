@@ -483,6 +483,10 @@ fn memory_changes(
             .ok_or(DebugError::Refused)?;
         plan.insert((id.0, u64::from(storage.offset)), (before, after));
     }
+    Ok(memory_diff(plan))
+}
+
+fn memory_diff(plan: BTreeMap<(u32, u64), (u8, u8)>) -> Vec<MutationChange> {
     let mut changes = Vec::new();
     for ((id, offset), (before, after)) in plan {
         if before == after {
@@ -503,7 +507,7 @@ fn memory_changes(
             changes.extend(change(AddressSpace(id), offset, &[before], &[after]));
         }
     }
-    Ok(changes)
+    changes
 }
 
 fn change(
@@ -525,14 +529,22 @@ impl PceSession {
         if self.debugger.memory.freezes.is_empty() {
             return;
         }
-        // Later freezes win when entries overlap. Account only changed ranges.
-        for index in 0..self.debugger.memory.freezes.len() {
-            let entry = self.debugger.memory.freezes[index].clone();
-            for (chunk, bytes) in entry.bytes.chunks(MAX_SINGLE_TXN_BYTES).enumerate() {
-                let address = entry.address + (chunk * MAX_SINGLE_TXN_BYTES) as u64;
-                let _ = self.edit_pce_memory(entry.space, address, bytes, MutationOrigin::Freeze);
+        let mut plan = BTreeMap::new();
+        for entry in &self.debugger.memory.freezes {
+            let Some(current) = editable(&self.system, entry.space)
+                .and_then(|ram| ram.get(range(entry.address, entry.bytes.len()).ok()?))
+            else {
+                continue;
+            };
+            for (offset, (&before, &after)) in
+                (entry.address..).zip(current.iter().zip(&entry.bytes))
+            {
+                // In an overlap, only the newest freeze reaches the guest.
+                plan.insert((entry.space.0, offset), (before, after));
             }
         }
+        let changes = memory_diff(plan);
+        let _ = self.apply_pce_changes(changes, MutationOrigin::Freeze, EntryKind::Normal);
     }
 
     pub(super) fn edit_pce_memory(

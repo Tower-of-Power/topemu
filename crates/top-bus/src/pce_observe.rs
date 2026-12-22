@@ -60,6 +60,12 @@ pub enum PceFact {
         write: bool,
         phase: TransferPhase,
     },
+    /// Completion of a deferred device write, after the initiating port
+    /// access or DMA beat. The board does not retain the initiating CPU PC.
+    StorageWrite {
+        storage: StorageByte,
+        data: u8,
+    },
     Mpr([u8; 8]),
     IrqPins {
         levels: u8,

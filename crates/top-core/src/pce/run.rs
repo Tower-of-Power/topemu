@@ -261,12 +261,28 @@ impl Machine {
         }
     }
 
-    fn service_expansion<X: Exec>(&mut self, run: &Execution<'_, X>, at: u64) {
+    fn service_expansion<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
         let wire_due = self.devices.expansion.next_edge() == Some(at);
         let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
         if wire_due || dma_due {
             let hooks = run.exec.hooks();
-            let _guard = hooks.scope(Stage::PceExpansion);
+            let guard = hooks.scope(Stage::PceExpansion);
+            let adpcm_write = if X::OBSERVED
+                && X::Obs::BUS_STREAMS
+                && let Expansion::Cd(cd) = &self.devices.expansion
+                && cd.adpcm.state.write_at == Some(at)
+            {
+                Some(PceFact::StorageWrite {
+                    storage: top_bus::pce_observe::StorageByte {
+                        id: super::cd::adpcm::RAM,
+                        offset: u32::from(cd.adpcm.state.write_pointer),
+                        lane: 0,
+                    },
+                    data: cd.adpcm.state.write_buffer,
+                })
+            } else {
+                None
+            };
             let (adpcm, cdda) = self.devices.expansion.service(at);
             if let Some(sample) = adpcm {
                 self.devices.sound.set_adpcm(at, sample);
@@ -275,6 +291,10 @@ impl Machine {
                 self.devices.sound.set_cdda(at, sample);
             }
             hooks.work(Stage::PceExpansion, 1);
+            drop(guard);
+            if let Some(write) = adpcm_write {
+                fact(run, at, CD, write);
+            }
         }
     }
 
