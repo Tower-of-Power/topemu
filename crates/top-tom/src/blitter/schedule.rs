@@ -2,21 +2,26 @@
 
 use super::{
     address::{Generator, log_bpp, outer_fraction, outer_integer, x_add},
-    colour,
+    colour, interpolate,
     registers::{
         A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, B_CMD, B_COUNT,
-        B_DSTD, B_PATD, B_SRCD, BUSHI, CLIP_A1, DEFERRED, DSTA2, DSTEN, NOGO, Registers, SRCEN,
-        SRCENX, UPDA1, UPDA1F, UPDA2, halves,
+        B_DSTD, B_DSTZ, B_PATD, B_SRCD, B_SRCZ1, B_SRCZ2, BKGWREN, BUSHI, CLIP_A1, DEFERRED, DSTA2,
+        DSTEN, DSTENZ, DSTWRZ, GOURD, GOURZ, NOGO, Registers, SRCEN, SRCENX, SRCENZ, UPDA1, UPDA1F,
+        UPDA2, ZMODE, halves,
     },
 };
 
-/// An enabled colour memory slot. The board supplies its service time.
+/// An enabled colour or depth memory slot. The board supplies its service time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     ExtraSource,
     Source,
     Destination,
     Colour,
+    ExtraSourceDepth,
+    SourceDepth,
+    DestinationDepth,
+    DepthWrite,
 }
 
 /// Big-endian payload, right-justified to the issued width.
@@ -58,14 +63,22 @@ pub(super) enum Phase {
     A1Fraction,
     A1Integer,
     A2Integer,
+    ExtraSourceDepth,
+    SourceDepth,
+    DestinationDepth,
+    DepthWrite,
 }
 
 impl Phase {
     fn status(self) -> u16 {
         let inner = match self {
             Self::ExtraSource => 1 << 3,
+            Self::ExtraSourceDepth => 1 << 4,
             Self::Source => 1 << 5,
+            Self::SourceDepth => 1 << 6,
             Self::Destination => 1 << 7,
+            Self::DestinationDepth => 1 << 8,
+            Self::DepthWrite => 1 << 10,
             Self::Turnaround | Self::Colour => 1 << 9,
             _ => 1 << 2,
         };
@@ -79,6 +92,12 @@ impl Phase {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct PendingDepth {
+    pub data: Option<u64>,
+    pub end: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Operation {
     pub regs: Registers,
@@ -90,6 +109,7 @@ pub(super) struct Operation {
     pub outer: u16,
     pub shift: u8,
     pub phase: Phase,
+    pub pending_depth: PendingDepth,
 }
 
 impl Operation {
@@ -104,6 +124,7 @@ impl Operation {
             outer: halves(regs.0[B_COUNT]).0,
             shift: 0,
             phase: Phase::Colour,
+            pending_depth: PendingDepth::default(),
         };
         op.start_line();
         op
@@ -196,12 +217,7 @@ impl Operation {
             return 0;
         }
         if !phrase {
-            let (_, offset) = destination.address(&self.regs, false);
-            return if bpp < 8 {
-                ((1u64 << bpp) - 1) << (8 - bpp - offset)
-            } else {
-                low_mask(u32::from(width) * 8)
-            };
+            return self.pixel_mask(bpp, width);
         }
         let pixels = 64 / bpp;
         let first = x & (pixels - 1);
@@ -226,14 +242,110 @@ impl Operation {
         low_mask((pixels - first) * bpp) & !low_mask((pixels - end) * bpp)
     }
 
-    fn destination_phase(&self, after_read: bool) -> Phase {
-        // Packed pixels and partial phrases need a background even without
-        // DSTEN. Reuse an explicit D read when one was already requested.
+    fn pixel_mask(&self, bpp: u32, width: u8) -> u64 {
+        if bpp < 8 {
+            let (_, offset) = self.generators().1.address(&self.regs, false);
+            low_mask(bpp) << (8 - bpp - offset)
+        } else {
+            low_mask(u32::from(width) * 8)
+        }
+    }
+
+    fn source_depth(&self) -> u64 {
+        let current = self.regs.phrase(B_SRCZ1);
+        let shift = if self.has(SRCENZ | DSTWRZ) {
+            self.shift & 48
+        } else {
+            0
+        };
+        colour::align(self.regs.phrase(B_SRCZ2), current, u32::from(shift), true)
+    }
+
+    fn write_mask(&self, coverage: u64) -> u64 {
+        if self.format().0 == 16 && self.has(ZMODE) {
+            coverage
+                & interpolate::depth_mask(
+                    self.source_depth(),
+                    self.regs.phrase(B_DSTZ),
+                    self.regs.0[B_CMD],
+                )
+        } else {
+            coverage
+        }
+    }
+
+    fn colour_write_mask(&self) -> Option<u64> {
+        let (bpp, phrase, width) = self.format();
+        let coverage = self.colour_mask();
+        let mask = self.write_mask(coverage);
+        let background = self.has(BKGWREN);
+        if (coverage == 0 && phrase) || (mask == 0 && !phrase && !background) {
+            return None;
+        }
+        Some(if coverage == 0 && !phrase {
+            // The pixel background override can also allow output through a clip.
+            self.pixel_mask(bpp, width)
+        } else {
+            mask
+        })
+    }
+
+    fn colour_write(&self, mask: u64) -> u64 {
+        let (_, phrase, width) = self.format();
+        let source = colour::align(self.previous, self.current, u32::from(self.shift), phrase);
+        let destination = if self.has(DSTEN) {
+            self.destination
+        } else {
+            self.regs.phrase(B_DSTD)
+        };
+        let output = colour::select(&self.regs, source, destination);
+        colour::merge(output, self.destination, mask) & low_mask(8 * u32::from(width))
+    }
+
+    fn depth_write(&self) -> Option<u64> {
+        let coverage = self.colour_mask();
+        let mask = self.write_mask(coverage);
         let (bpp, phrase, _) = self.format();
-        let mask = self.colour_mask();
-        if self.has(DSTEN) || (mask != 0 && ((phrase && mask != u64::MAX) || bpp < 8)) {
+        let source = self.source_depth();
+        if phrase && coverage != 0 {
+            let mask = if bpp == 16 {
+                mask
+            } else {
+                // Outside 16bpp, preserve any whole Z lane that no colour bit covers.
+                interpolate::lanes(mask, |lane, _| if lane == 0 { 0 } else { u16::MAX })
+            };
+            Some(colour::merge(source, self.regs.phrase(B_DSTZ), mask))
+        } else if mask != 0 {
+            Some(source & 0xffff)
+        } else {
+            None
+        }
+    }
+
+    fn destination_phase(&self, after_read: bool) -> Phase {
+        // A phrase depth comparison may mask lanes even with full span coverage.
+        let (bpp, phrase, _) = self.format();
+        let coverage = self.colour_mask();
+        let implicit_read = !self.has(BKGWREN)
+            && coverage != 0
+            && ((phrase && (coverage != u64::MAX || (bpp == 16 && self.has(ZMODE)))) || bpp < 8);
+        if self.has(DSTEN) || implicit_read {
             Phase::Destination
-        } else if after_read && mask != 0 {
+        } else {
+            self.after_destination(after_read)
+        }
+    }
+
+    fn after_destination(&self, after_read: bool) -> Phase {
+        if self.has(DSTENZ) {
+            Phase::DestinationDepth
+        } else {
+            self.before_colour(after_read)
+        }
+    }
+
+    fn before_colour(&self, after_read: bool) -> Phase {
+        if after_read && self.colour_write_mask().is_some() {
             Phase::Turnaround
         } else {
             Phase::Colour
@@ -243,31 +355,42 @@ impl Operation {
     fn action(&self) -> Action {
         let (source, destination) = self.generators();
         let (_, phrase, width) = self.format();
-        let (slot, generator, write) = match self.phase {
-            Phase::ExtraSource => (Slot::ExtraSource, source, None),
-            Phase::Source => (Slot::Source, source, None),
-            Phase::Destination => (Slot::Destination, destination, None),
+        let (slot, generator, write, depth) = match self.phase {
+            Phase::ExtraSource => (Slot::ExtraSource, source, None, false),
+            Phase::Source => (Slot::Source, source, None, false),
+            Phase::Destination => (Slot::Destination, destination, None, false),
+            Phase::ExtraSourceDepth => (Slot::ExtraSourceDepth, source, None, true),
+            Phase::SourceDepth => (Slot::SourceDepth, source, None, true),
+            Phase::DestinationDepth => (Slot::DestinationDepth, destination, None, true),
             Phase::Colour => {
-                let mask = self.colour_mask();
-                if mask == 0 {
+                let Some(mask) = self.colour_write_mask() else {
                     return Action::Tick;
-                }
-                let s = colour::align(self.previous, self.current, u32::from(self.shift), phrase);
-                let d = if self.has(DSTEN) {
-                    self.destination
-                } else {
-                    self.regs.phrase(B_DSTD)
                 };
-                let output = colour::select(self.regs.0[B_CMD], s, d, self.regs.phrase(B_PATD));
-                let data =
-                    colour::merge(output, self.destination, mask) & low_mask(8 * u32::from(width));
-                (Slot::Colour, destination, Some(data))
+                (
+                    Slot::Colour,
+                    destination,
+                    Some(self.colour_write(mask)),
+                    false,
+                )
+            }
+            Phase::DepthWrite => {
+                let Some(data) = self.pending_depth.data else {
+                    return Action::Tick;
+                };
+                (Slot::DepthWrite, destination, Some(data), true)
             }
             _ => return Action::Tick,
         };
-        let (address, _) = generator.address(&self.regs, phrase);
         // A differently formatted source still feeds a destination-width
         // transfer. Keep the requested byte address, including any skew.
+        let (address, width) = if depth {
+            (
+                generator.depth_address(&self.regs, phrase),
+                if phrase { 8 } else { 2 },
+            )
+        } else {
+            (generator.address(&self.regs, phrase).0, width)
+        };
         Action::Transfer(Transfer {
             slot,
             address,
@@ -278,41 +401,40 @@ impl Operation {
 
     /// Retire the current slot. Return true at final writeback.
     fn finish(&mut self, data: u64) -> bool {
-        let (source, destination) = self.generators();
+        let (source, _) = self.generators();
         match self.phase {
             Phase::ExtraSource | Phase::Source => {
                 self.previous = self.current;
                 self.current = data;
                 self.source_clip = source.pixel(&self.regs);
-                source.step(&mut self.regs);
-                self.phase = if self.phase == Phase::ExtraSource && self.has(SRCEN) {
-                    Phase::Source
+                if self.has(SRCENZ) {
+                    self.phase = if self.phase == Phase::ExtraSource {
+                        Phase::ExtraSourceDepth
+                    } else {
+                        Phase::SourceDepth
+                    };
                 } else {
-                    self.destination_phase(true)
-                };
+                    self.finish_source(self.phase == Phase::ExtraSource && self.has(SRCEN));
+                }
+            }
+            Phase::ExtraSourceDepth | Phase::SourceDepth => {
+                self.regs.set_phrase(B_SRCZ2, self.regs.phrase(B_SRCZ1));
+                self.regs.set_phrase(B_SRCZ1, data);
+                self.finish_source(self.phase == Phase::ExtraSourceDepth);
             }
             Phase::Destination => {
                 self.destination = data;
-                self.phase = if self.colour_mask() == 0 {
-                    Phase::Colour
-                } else {
-                    Phase::Turnaround
-                };
+                self.phase = self.after_destination(true);
+            }
+            Phase::DestinationDepth => {
+                self.regs.set_phrase(B_DSTZ, data);
+                self.phase = self.before_colour(true);
             }
             Phase::Turnaround => self.phase = Phase::Colour,
-            Phase::Colour => {
-                let (next, end) = self.next_inner();
-                self.inner = next;
-                destination.step(&mut self.regs);
-                if end {
-                    if self.has(UPDA1F) {
-                        self.phase = Phase::A1Fraction;
-                    } else {
-                        return self.after_fraction();
-                    }
-                } else {
-                    self.start_iteration(false);
-                }
+            Phase::Colour => return self.finish_colour(),
+            Phase::DepthWrite => {
+                let pending = core::mem::take(&mut self.pending_depth);
+                return self.finish_iteration(pending.end);
             }
             Phase::A1Fraction => {
                 outer_fraction(&mut self.regs);
@@ -328,6 +450,54 @@ impl Operation {
             }
         }
         false
+    }
+
+    fn finish_source(&mut self, another_source: bool) {
+        self.generators().0.step(&mut self.regs);
+        self.phase = if another_source {
+            Phase::Source
+        } else {
+            self.destination_phase(true)
+        };
+    }
+
+    fn finish_colour(&mut self) -> bool {
+        let (next, end) = self.next_inner();
+        if self.has(DSTWRZ) {
+            // Sample depth and coverage at the same pointer and count as colour.
+            self.pending_depth = PendingDepth {
+                data: self.depth_write(),
+                end,
+            };
+        }
+        self.inner = next;
+        if self.has(GOURD) {
+            let (integer, fraction) = interpolate::intensity(&self.regs);
+            self.regs.set_phrase(B_PATD, integer);
+            self.regs.set_phrase(B_SRCD, fraction);
+        }
+        if self.has(GOURZ) {
+            interpolate::advance_depth(&mut self.regs);
+        }
+        if self.has(DSTWRZ) {
+            self.phase = Phase::DepthWrite;
+            false
+        } else {
+            self.finish_iteration(end)
+        }
+    }
+
+    fn finish_iteration(&mut self, end: bool) -> bool {
+        self.generators().1.step(&mut self.regs);
+        if !end {
+            self.start_iteration(false);
+            false
+        } else if self.has(UPDA1F) {
+            self.phase = Phase::A1Fraction;
+            false
+        } else {
+            self.after_fraction()
+        }
     }
 
     fn after_fraction(&mut self) -> bool {

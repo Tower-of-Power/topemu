@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Map Tom blitter slots to the shared arbiter and its effect edges.
 use top_bus::CycleKind;
-use top_state::Pod;
+use top_state::{Pod, file::Schema};
 use top_tom::blitter::{Action, Blitter as Engine, Image, Unsupported};
 
 use super::{
@@ -31,6 +31,12 @@ pub(super) struct State {
     #[id(4)]
     seq: u32,
 }
+
+pub(super) const SCHEMA: Schema<State> = Schema {
+    tag: CHUNK.0,
+    version: 2,
+    previous: None,
+};
 
 impl Device for Blitter {
     fn reset(&mut self) {

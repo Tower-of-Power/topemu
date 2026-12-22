@@ -332,7 +332,7 @@ impl FileMachine for JagMachine {
         )?;
         visit(v, super::tom::CHUNK, &mut s.tom)?;
         visit(v, gpu::CHUNK, &mut s.gpu)?;
-        visit(v, blitter::CHUNK, &mut s.blitter)?;
+        v.instance(blitter::CHUNK.1, &blitter::SCHEMA, &mut s.blitter)?;
         visit(v, jerry::CHUNK, &mut s.jerry)?;
         visit(v, jerry::DSP_CHUNK, &mut s.dsp)?;
         visit(v, super::ports::CHUNK, &mut s.ports)?;
@@ -454,8 +454,12 @@ fn registered_file_layouts_match_descriptors() {
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (super::ports::CHUNK.0, layout::<Ports>()),
-        (blitter::CHUNK.0, layout::<blitter::State>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(
+        blitter::CHUNK.0,
+        blitter::SCHEMA.version,
+        layout::<blitter::State>(),
+    );
 }
