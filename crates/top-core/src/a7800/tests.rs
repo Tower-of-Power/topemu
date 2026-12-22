@@ -25,7 +25,7 @@ fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A7800> {
         region,
         ..Config::default()
     };
-    System::power_on(config, &[0x5a; 0x8000], Bios::synthetic(&image), INSTANCE).unwrap()
+    System::<A7800>::power_on(config, &[0x5a; 0x8000], Bios::synthetic(&image), INSTANCE).unwrap()
 }
 
 fn run(machine: &mut System<A7800>, edge: u64) {

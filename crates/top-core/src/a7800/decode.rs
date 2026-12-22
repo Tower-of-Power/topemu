@@ -172,7 +172,7 @@ impl Machine {
         }
         match decoded.target {
             Target::Sram => {
-                self.bus.ram.set(usize::from(decoded.address), data);
+                assert!(self.bus.ram.set(usize::from(decoded.address), data));
             }
             Target::Maria => self.maria.write_register(decoded.address, data),
             Target::Riot => self.bus.riot.write(decoded.address, data),

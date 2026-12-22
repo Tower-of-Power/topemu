@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Baseline ProLine pads and console switches. See the pin map in `io.rs`.
+//! Baseline `ProLine` pads and console switches. See the pin map in `io.rs`.
 
 use top_state::Pod;
 use top_time::{A7800Timebase, Time};
@@ -10,7 +10,7 @@ use crate::SubmitError;
 /// Board input accepted by the flat-cartridge configuration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
-    /// Libretro directions and the B (left) and A (right) ProLine buttons.
+    /// Libretro directions and the B (left) and A (right) `ProLine` buttons.
     Pad {
         port: u8,
         buttons: u16,

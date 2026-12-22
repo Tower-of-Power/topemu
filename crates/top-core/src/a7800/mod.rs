@@ -322,7 +322,7 @@ impl System<A7800> {
         );
         let bytes: [u8; SRAM_LEN] =
             core::array::from_fn(|i| power.byte(state::BOARD_PATH, 1, 1, i as u64));
-        ram.write(0, &bytes);
+        assert!(ram.write(0, &bytes));
         let bus = Bus {
             control: decode::Control::default(),
             residue: 0,

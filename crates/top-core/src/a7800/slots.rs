@@ -161,7 +161,7 @@ impl Machine {
                 if pass_dot {
                     self.maria.set_board_enabled(self.bus.control.maria());
                     for (i, row) in line_ram.iter().enumerate() {
-                        self.line_ram.write(i * top_maria::LINE_CELLS, row);
+                        assert!(self.line_ram.write(i * top_maria::LINE_CELLS, row));
                     }
                 }
                 if let Some(sample) = span
