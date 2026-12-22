@@ -31,6 +31,7 @@
 50435053 1 8693b6887efac34a
 # GBA ARM7TDMI standalone CPU and continuation (GBA-1 through GBA-7).
 41524d37 1 3d4a784c380db2c9
+41524d37 2 ac84b58e73f0190d
 # HuC6280 standalone CPU and bus continuation
 36323830 1 42bdd9d423999c11
 # Atari 5200 and 7800 POKEY.

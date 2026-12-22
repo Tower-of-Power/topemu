@@ -15,3 +15,6 @@ top-state = { path = "../top-state" }
 
 [dev-dependencies]
 top-spc700 = { path = "../top-spc700" }
+
+[package.metadata.top-arch]
+layer = "chip"

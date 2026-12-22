@@ -83,7 +83,7 @@ pub enum DeltaError {
 
 impl fmt::Display for DeltaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "disk delta: {self:?}")
+        write!(f, "saved media contents: {self:?}")
     }
 }
 
