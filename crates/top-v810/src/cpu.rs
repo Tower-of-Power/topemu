@@ -132,30 +132,59 @@ impl Cpu {
         }
     }
 
-    /// Edit PC at a clean instruction boundary (including normal HALT).
-    /// Returns false if execution has an in-flight instruction.
+    /// Whether the current instruction can still see a register edit. A
+    /// debugger cut usually falls after its fetch was issued. An instruction
+    /// from the cache may also have latched operands or prepared a transfer
+    /// that no bus has seen, so those take a fresh start from decode.
+    fn accept_edit(&mut self) -> bool {
+        let fresh = match self.s.phase {
+            Phase::Boundary | Phase::First | Phase::Tail | Phase::Prepare => return true,
+            Phase::Execute | Phase::StringStart => self.s.transfer.is_none(),
+            Phase::Data => self.s.transfer.is_some_and(|t| !t.announced && !t.high),
+            _ => false,
+        };
+        if fresh {
+            self.s.transfer = None;
+            self.s.clocks = 0;
+            let Frame { first, tail, .. } = self.s.frame;
+            self.s.frame = Frame {
+                first,
+                ..Frame::default()
+            };
+            self.fetched(false, tail);
+        }
+        fresh
+    }
+
+    /// Edit PC before the current instruction executes (including normal
+    /// HALT). An issued fetch is abandoned, so the board must drop its receipt.
+    /// Returns false if the instruction has already taken effect in part.
     pub fn set_pc(&mut self, pc: u32) -> bool {
-        if self.s.phase != Phase::Boundary {
+        if !self.accept_edit() {
             return false;
+        }
+        if self.s.phase != Phase::Boundary {
+            self.s.transfer = None;
+            self.clear_work();
         }
         self.s.pc = pc & !1;
         true
     }
 
-    /// Edit a GPR at a clean instruction boundary. r0 discards writes.
+    /// Edit a GPR before the current instruction executes. r0 discards writes.
     pub fn set_register(&mut self, register: u8, value: u32) -> bool {
-        if self.s.phase != Phase::Boundary || register >= 32 {
+        if register >= 32 || !self.accept_edit() {
             return false;
         }
         self.write(register, value);
         true
     }
 
-    /// Edit a writable system register at an instruction boundary.
+    /// Edit a writable system register before the current instruction executes.
     /// CHCW accepts its retained ICE bit only. Cache maintenance belongs to LDSR.
     pub fn set_system_register(&mut self, id: u8, value: u32) -> bool {
         let writable = matches!(id, 0..=3 | 5 | 25) || (id == 24 && value & !2 == 0);
-        if self.s.phase != Phase::Boundary || !writable {
+        if !writable || !self.accept_edit() {
             return false;
         }
         self.load_system(id, value);

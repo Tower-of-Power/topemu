@@ -295,6 +295,9 @@ armed debugging. Initially Play, Exact and armed runs drive the same
 device phases through the same scheduler. Permit batching only once
 straight, split, restored and armed streams agree at common cuts,
 including observations, A/V, independent fixture values and state roots.
+Plain Play now batches: the CPU runs alone up to the next edge at which a
+device can move its pins, and the VDCs and VCE catch up at that edge, at a
+video port access and at the cut. Observed runs keep the master lattice.
 Never confirm durable writes from a provisional pass or a mid-field stop.
 
 ## 4. Native video and presentation

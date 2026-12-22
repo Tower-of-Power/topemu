@@ -206,6 +206,10 @@ pub trait FrameSink {
     fn raster_span(&mut self, _origin: u64, span: Span, codes: &[PixelCode]) {
         self.span(span, codes);
     }
+    /// A board reset restarted the raster at `origin`. A capture of whole
+    /// fields drops the picture of the field cut short. PCM stays contiguous.
+    fn field_restart(&mut self, _origin: u64) {}
+
     /// One source of the Atari 7800 video mux, with its native line origin.
     fn a7800_raster(&mut self, origin: u64, span: Span, codes: &[PixelCode], selected: bool) {
         if selected {
@@ -333,6 +337,9 @@ impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A
     }
     fn raster_span(&mut self, origin: u64, span: Span, codes: &[PixelCode]) {
         self.video.raster_span(origin, span, codes);
+    }
+    fn field_restart(&mut self, origin: u64) {
+        self.video.field_restart(origin);
     }
     fn pcm(&mut self, batch: PcmBatch<'_>) {
         self.audio.push(batch);

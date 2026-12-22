@@ -994,6 +994,43 @@ fn restore(machine: &mut Synced<Svp<'_>>, bytes: &[u8]) {
 }
 
 #[test]
+fn boot_without_irom_roundtrips_in_the_rejection_loop_and_default_handler() {
+    for accepted in [false, true] {
+        let mut rom = std::vec![0; 0x1000];
+        if accepted {
+            put(&mut rom, 0xe4, 0x5356);
+            put(&mut rom, 0xe7, 0x0010); // IRAM NOPs
+        }
+        let machine = |id| {
+            Synced::new(
+                Svp::without_irom(Config::BASELINE, rom.clone(), PATH, 0),
+                NonZeroU64::new(id).unwrap(),
+                &IDENTITY,
+            )
+            .unwrap()
+        };
+        let (mut a, mut b) = (machine(1), machine(2));
+        assert_eq!(tick(&mut a.sys), Event::Reset);
+        if accepted {
+            a.sys.s.st |= 0x80;
+            a.sys.interrupt(1);
+        }
+        // Covers the nine-clock handler path or three turns of the loop.
+        for _ in 0..9 {
+            a.set_cut(a.sys.next_edge());
+            let saved = save(&a);
+            restore(&mut b, &saved);
+            assert_eq!(save(&b), saved);
+            assert_eq!(tick(&mut a.sys), tick(&mut b.sys));
+        }
+        a.set_cut(a.sys.next_edge());
+        b.set_cut(b.sys.next_edge());
+        assert_eq!(save(&a), save(&b));
+        assert_eq!(a.sys.s.pc, if accepted { 0x0010 } else { 0xfc00 });
+    }
+}
+
+#[test]
 fn denied_effects_resume_without_repeating_reads_or_mailbox_clear() {
     let irom = media(&[0x00c8, 0x00cc]);
     let mut s = start(&irom, &[], Config::BASELINE);

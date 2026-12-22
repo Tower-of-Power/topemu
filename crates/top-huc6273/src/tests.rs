@@ -402,20 +402,29 @@ fn projection_clipping_winding_and_coincident_depth() {
 fn ambient_diffuse_specular_and_normal_flip() {
     let normal = [0, 0, 0x7fff];
     let light = [normal, [0; 3]];
+    let intensity = |normal, coefficients, material, flip, specular| {
+        let level = light::level(normal, light, coefficients, flip, specular);
+        light::intensity(level, material)
+    };
     assert_eq!(
-        light::intensity(normal, light, [0x4000, 0, 0, 0, 0], 32, false, false),
+        intensity(normal, [0x4000, 0, 0, 0, 0], 32, false, false),
         16
     );
     let coeff = [0x1000, 0x4000, 0, 0x2000, 0];
-    let diffuse = light::intensity(normal, light, coeff, 63, false, false);
+    let diffuse = intensity(normal, coeff, 63, false, false);
     assert!(diffuse > 32);
-    assert!(light::intensity(normal, light, coeff, 63, false, true) > diffuse);
+    assert!(intensity(normal, coeff, 63, false, true) > diffuse);
     let reversed = [0, 0, -0x7fff];
-    assert!(light::intensity(reversed, light, coeff, 63, false, false) < diffuse);
+    assert!(intensity(reversed, coeff, 63, false, false) < diffuse);
+    assert_eq!(intensity(reversed, coeff, 63, true, false), diffuse);
+    // The lit texel multiplier keeps its floor and ceiling.
+    assert_eq!(light::texture_response(0), 34 * light::UNIT / 100);
     assert_eq!(
-        light::intensity(reversed, light, coeff, 63, true, false),
-        diffuse
+        light::texture_response(4 * light::UNIT),
+        116 * light::UNIT / 100
     );
+    let half = light::texture_response(light::UNIT / 2);
+    assert_eq!(half, 34 * light::UNIT / 100 + light::UNIT / 2 * 86 / 100);
 }
 
 // Quirk 18 and host side of quirk 17.

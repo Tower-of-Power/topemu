@@ -595,14 +595,8 @@ impl<'a, 'e, X: Exec, const MASTER: u8> SmsBus<'a, 'e, X, MASTER> {
                     && (1..=5).contains(&port)
                 {
                     let data = link.endpoint.peek(port, link.delivered);
-                    if port == 4 && link.endpoint.consume_rx(link.error_clear) && X::OBSERVED {
-                        self.exec.event(
-                            MASTER,
-                            &Event::HardwareHypothesis {
-                                id: HackId::GgRxErrorClear,
-                                at: self.at,
-                            },
-                        );
+                    if port == 4 {
+                        link.endpoint.consume_rx(link.error_clear);
                     }
                     data
                 } else {

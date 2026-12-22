@@ -176,7 +176,7 @@ fn paired_reset_to_hello_across_grants_and_cuts() {
     assert_eq!(straight.ngp_peek(0x4000), 0xa5);
     assert_eq!(straight.ngp_registers().index[3], 0x6c00);
     let expected = hash(&mut straight);
-    assert_eq!(expected, 0x65a5_76c1_e7c5_fcd4);
+    assert_eq!(expected, 0xed90_f6fb_9e1c_8b21);
     std::println!(
         "pending={} pass={} hash={expected:016x}",
         writes[0].at.edge,

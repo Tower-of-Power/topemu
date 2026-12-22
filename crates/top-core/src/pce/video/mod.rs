@@ -88,6 +88,17 @@ pub(super) enum Video {
     Fitted(Box<Fitted>),
 }
 
+/// Which video edges a run stops at.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pace {
+    /// Every master edge.
+    Every,
+    /// Edges with work, each at its own time.
+    Active,
+    /// Only edges that can reach the CPU. The others wait for [`Video::sync`].
+    Lazy,
+}
+
 impl Video {
     pub fn fitted(supergrafx: bool) -> Self {
         Self::Fitted(Box::new(Fitted::new(supergrafx)))
@@ -97,6 +108,22 @@ impl Video {
         match self {
             Self::Blank(raster) => raster.next_dot,
             Self::Fitted(chips) => chips.next_edge(),
+        }
+    }
+
+    /// The next edge to service. An observed run sees every edge.
+    pub fn next_due(&self, pace: Pace) -> u64 {
+        match (self, pace) {
+            (Self::Fitted(chips), Pace::Active) => chips.next_active(),
+            (Self::Fitted(chips), Pace::Lazy) => chips.horizon(),
+            _ => self.next_edge(),
+        }
+    }
+
+    /// Clock the edges before `cut` that a run has put off.
+    pub fn sync(&mut self, cut: u64, sink: &mut dyn FrameSink) {
+        if let Self::Fitted(chips) = self {
+            chips.sync(cut, sink);
         }
     }
 
@@ -139,18 +166,18 @@ impl Video {
         }
     }
 
-    pub fn read(&mut self, port: Port, _at: u64) -> PortRead {
+    pub fn read(&mut self, port: Port, at: u64) -> PortRead {
         if let Self::Fitted(chips) = self {
-            chips.read(port)
+            chips.read(port, at)
         } else {
             self.peek(port)
         }
     }
 
-    pub fn write(&mut self, port: Port, data: u8, _at: u64) -> PortWrite {
+    pub fn write(&mut self, port: Port, data: u8, at: u64) -> PortWrite {
         match self {
             Self::Blank(_) => PortWrite::IGNORED,
-            Self::Fitted(chips) => chips.write(port, data),
+            Self::Fitted(chips) => chips.write(port, data, at),
         }
     }
 
@@ -191,9 +218,6 @@ impl Video {
         observe: bool,
         pac: Option<&mut super::ld::Pac>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
-        if self.next_edge() != at {
-            return (None, [0; 2]);
-        }
         let raster = match self {
             Self::Blank(raster) => raster,
             Self::Fitted(chips) => return chips.edge(at, sink, observe, pac),

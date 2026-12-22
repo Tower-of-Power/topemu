@@ -6096,7 +6096,7 @@ fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
 
 /// The rows the desktop offers for a Jaguar: the session's own, and the
 /// console and port rows of the host.
-fn jaguar_rows(cd: bool) -> A2600Rows {
+fn jaguar_rows(cd: bool) -> GalleryOptions {
     use top_host_api::{EnhancementClass, OptionDef, OptionValue};
     let (categories, session) = top_session::jag::option_schema(cd);
     let row = |key: &str, label: &str, values: &[(&str, &str)], default: &str| OptionDef {
@@ -6160,7 +6160,7 @@ fn jaguar_rows(cd: bool) -> A2600Rows {
             "pad",
         ));
     }
-    A2600Rows(categories, rows)
+    GalleryOptions(categories, rows)
 }
 
 /// The library sidebar lists Jaguar and Jaguar CD as two systems.
