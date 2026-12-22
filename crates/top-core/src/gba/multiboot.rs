@@ -44,7 +44,7 @@
 //! 2. **Lower bound** (project choice). An image must reach `020000C8`, so
 //!    that the entry and its metadata words exist.
 //! 3. **Transfer mode** (documented, \[1]). Single-Pak games upload in
-//!    Multiplayer mode, which is the default here. Normal32 at 256 KHz or
+//!    Multiplayer mode, which is the default here. Normal32 at 256 `kHz` or
 //!    2 MHz is available and the image sees it in `020000C4`.
 //! 4. **Retry** (project choice). The sender has no give-up: it probes until
 //!    the receiver answers and restarts discovery after any bad reply, so the
