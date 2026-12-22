@@ -125,7 +125,7 @@
 //!     MAME reads the section header instead and enters at the text physical address \[10\].
 //!     `single-source (Virtual Jaguar)` \[9\], `U-2879`.
 //! 14. **`JagServer`.** Type word at `$20`, load address at `$22`, length at `$26`. Type 2: code at `$2A`,
-//!     entry = load address. Type 3 and any other type: entry at `$2A`, code at `$2E` to the end.
+//!     entry = load address. Type 3: entry at `$2A`, code at `$2E` to the end. Other types are refused.
 //!     `consensus` on the offsets \[9\]\[10\]. For type 3, MAME enters at the load address;
 //!     `single-source (Virtual Jaguar)` for the run field, `U-2879`.
 //! 15. **DRI/PRG.** `$1C`-byte header: text, data, BSS and symbol sizes at `$02`, `$06`, `$0A`, `$0E`,
@@ -141,8 +141,10 @@
 //!     BSS is zeroed. The 68000 starts in supervisor mode at the entry address with the stack pointer at
 //!     `$200000`. `single-source (Virtual Jaguar)` \[9\]\[11\]; the rest of the machine state at entry
 //!     (video setup the boot ROM leaves) is `U-2878`. ADR-0035 requires the console firmware
-//!     to reach the developer-ready boundary first. A console reset re-arms the sideload for that boundary. No
-//!     cartridge EEPROM is attached unless the user picks one.
+//!     to reach the developer-ready boundary first; no ROM has a qualified
+//!     ready PC yet, so the user declares it (`U-2809`). A console reset re-arms
+//!     the sideload for that boundary. No cartridge EEPROM is attached unless the
+//!     user picks one.
 //!
 //! # Test vectors
 //!
@@ -154,6 +156,7 @@
 //!
 //! # Known unknowns
 //!
+//! - `U-2809` — development-ready boundary of the development boot ROMs.
 //! - `U-2874` — which cartridges carry a larger EEPROM or none.
 //! - `U-2875` — the fitted part's real program and erase times.
 //! - `U-2877` — DO after the sixteenth data bit on retail parts.
