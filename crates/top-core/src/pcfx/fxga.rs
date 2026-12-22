@@ -17,13 +17,13 @@
 //!    A selected transparent dot still displaces the VDC. U-1752 tracks
 //!    the upper bits in full 12-bit mode.
 //!
-//! References: [Aurora board and video specification](top_huc6273),
-//! [console board specification](super::board), ADR-0037 §11.
+//! See the [Aurora board and video specification](top_huc6273),
+//! the [console board specification](super::board), and ADR-0037 §11.
 
 use top_huc6273::{HuC6273, Straps, TextureBanks};
 use top_v810::{Space, Width, WordBus};
 
-use super::huc6261::{ACTIVE_CLOCKS, Huc6261, LINE_CLOCKS, VdcPixel};
+use super::huc6261::{ACTIVE_CLOCKS, Huc6261, VdcPixel};
 
 pub(super) const STRAPS: Straps = Straps {
     wide_texels: false,
@@ -142,9 +142,7 @@ impl Fxga {
         if !dot {
             return None;
         }
-        let since_sync = (encoder.line_clock() + LINE_CLOCKS - ACTIVE_CLOCKS) % LINE_CLOCKS;
-        let dot = since_sync / encoder.dot_divider();
-        let value = self.aurora.scan_out(u16::try_from(dot).unwrap_or_default());
+        let value = self.aurora.clock_dot(encoder.line_clock() == ACTIVE_CLOCKS);
         self.aurora
             .video_selected()
             .then(|| VdcPixel::from_bits(value))

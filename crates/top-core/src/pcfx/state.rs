@@ -555,12 +555,18 @@ impl Stateful for PcfxMachine {
     }
 
     fn put_positional<W: Put>(&self, s: &PcfxScalars, w: &mut W) {
+        if let Some(aurora) = &s.aurora {
+            aurora.put(w);
+        }
         s.internal.put(w);
         if let Some(card) = s.card {
             card.put(w);
         }
         s.cd.put(w);
         s.cpu.put(w);
+        if let Some(parallel) = s.parallel {
+            parallel.put(w);
+        }
         s.input.put(w);
         s.king.put(w);
         s.mixer.put(w);
@@ -571,15 +577,13 @@ impl Stateful for PcfxMachine {
         s.encoder.put(w);
         s.vdc.put(w);
         s.video.put(w);
-        if let Some(aurora) = &s.aurora {
-            aurora.put(w);
-        }
-        if let Some(parallel) = s.parallel {
-            parallel.put(w);
-        }
     }
 
     fn get_positional<R: Get>(&self, s: &mut PcfxScalars, r: &mut R) -> Result<(), StateError> {
+        s.aurora = self.bus.fxga.as_ref().map(|fxga| fxga.aurora.state());
+        if let Some(aurora) = &mut s.aurora {
+            aurora.get(r)?;
+        }
         s.internal.get(r)?;
         s.card = None;
         if self.params.profile.fxbmp() {
@@ -589,6 +593,12 @@ impl Stateful for PcfxMachine {
         }
         s.cd.get(r)?;
         s.cpu.get(r)?;
+        s.parallel = None;
+        if self.params.fxga() {
+            let mut parallel = 0u64;
+            parallel.get(r)?;
+            s.parallel = Some(parallel);
+        }
         s.input.get(r)?;
         s.king.get(r)?;
         s.mixer.get(r)?;
@@ -598,16 +608,7 @@ impl Stateful for PcfxMachine {
         s.sound.get(r)?;
         s.encoder.get(r)?;
         s.vdc.get(r)?;
-        s.video.get(r)?;
-        s.aurora = self.bus.fxga.as_ref().map(|fxga| fxga.aurora.state());
-        s.parallel = None;
-        if let Some(aurora) = &mut s.aurora {
-            aurora.get(r)?;
-            let mut parallel = 0u64;
-            parallel.get(r)?;
-            s.parallel = Some(parallel);
-        }
-        Ok(())
+        s.video.get(r)
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &PcfxScalars, f: F) {
@@ -624,12 +625,18 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
     ) {
         f(path, tag, top_state::scalar_hash(path, tag, value));
     }
+    if let Some(aurora) = &s.aurora {
+        one(&mut f, AURORA_PATH, top_huc6273::CHUNK, aurora);
+    }
     one(&mut f, INTERNAL_PATH, *b"FXBI", &s.internal);
     if let Some(card) = s.card {
         one(&mut f, CARD_PATH, *b"FXBM", &card);
     }
     one(&mut f, CD_PATH, top_huc6272::scsi::SCHEMA.tag, &s.cd);
     one(&mut f, CPU_PATH, *b"V810", &s.cpu);
+    if let Some(parallel) = s.parallel {
+        one(&mut f, FXGA_PATH, FXGA_SCHEMA.tag, &parallel);
+    }
     one(&mut f, INPUT_PATH, *b"FXIN", &s.input);
     one(&mut f, KING_PATH, top_huc6272::CHUNK, &s.king);
     one(&mut f, MIXER_PATH, *b"FXMX", &s.mixer);
@@ -642,12 +649,6 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
         one(&mut f, path, Vdc::CHUNK_ID, scalar);
     }
     one(&mut f, CLOCK_PATH, CLOCK_CHUNK, &s.video);
-    if let Some(aurora) = &s.aurora {
-        one(&mut f, AURORA_PATH, top_huc6273::CHUNK, aurora);
-    }
-    if let Some(parallel) = s.parallel {
-        one(&mut f, FXGA_PATH, FXGA_SCHEMA.tag, &parallel);
-    }
 }
 
 fn describe(w: &mut impl Put, card: bool, fxga: bool) {
@@ -658,6 +659,9 @@ fn describe(w: &mut impl Put, card: bool, fxga: bool) {
         T::describe(w);
     }
     w.put(b"PCFP");
+    if fxga {
+        one::<AuroraState>(w, AURORA_PATH, top_huc6273::CHUNK, top_huc6273::VERSION);
+    }
     one::<u64>(w, INTERNAL_PATH, *b"FXBI", 1);
     if card {
         one::<u64>(w, CARD_PATH, *b"FXBM", 1);
@@ -669,6 +673,9 @@ fn describe(w: &mut impl Put, card: bool, fxga: bool) {
         top_huc6272::scsi::SCHEMA.version,
     );
     one::<Snapshot>(w, CPU_PATH, *b"V810", 1);
+    if fxga {
+        one::<u64>(w, FXGA_PATH, FXGA_SCHEMA.tag, FXGA_SCHEMA.version);
+    }
     one::<KPort>(w, INPUT_PATH, *b"FXIN", 1);
     one::<KingState>(w, KING_PATH, top_huc6272::CHUNK, top_huc6272::VERSION);
     one::<Mixer>(w, MIXER_PATH, *b"FXMX", MIXER_VERSION);
@@ -681,10 +688,6 @@ fn describe(w: &mut impl Put, card: bool, fxga: bool) {
         one::<VdcScalars>(w, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
     }
     one::<VideoClock>(w, CLOCK_PATH, CLOCK_CHUNK, 1);
-    if fxga {
-        one::<AuroraState>(w, AURORA_PATH, top_huc6273::CHUNK, top_huc6273::VERSION);
-        one::<u64>(w, FXGA_PATH, FXGA_SCHEMA.tag, FXGA_SCHEMA.version);
-    }
 }
 
 impl FileMachine for PcfxMachine {
@@ -727,12 +730,18 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
             value,
         )
     }
+    if let Some(aurora) = &mut s.aurora {
+        v.instance(AURORA_PATH, &top_huc6273::SCHEMA, aurora)?;
+    }
     one(v, INTERNAL_PATH, *b"FXBI", 1, &mut s.internal)?;
     if let Some(card) = &mut s.card {
         one(v, CARD_PATH, *b"FXBM", 1, card)?;
     }
     v.instance(CD_PATH, &top_huc6272::scsi::SCHEMA, &mut s.cd)?;
     one(v, CPU_PATH, *b"V810", 1, &mut s.cpu)?;
+    if let Some(parallel) = &mut s.parallel {
+        v.instance(FXGA_PATH, &FXGA_SCHEMA, parallel)?;
+    }
     one(v, INPUT_PATH, *b"FXIN", 1, &mut s.input)?;
     v.instance(KING_PATH, &top_huc6272::SCHEMA, &mut s.king)?;
     one(v, MIXER_PATH, *b"FXMX", MIXER_VERSION, &mut s.mixer)?;
@@ -756,14 +765,7 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
     for (path, scalar) in VDC_PATHS.into_iter().zip(&mut s.vdc) {
         one(v, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION, scalar)?;
     }
-    one(v, CLOCK_PATH, CLOCK_CHUNK, 1, &mut s.video)?;
-    if let Some(aurora) = &mut s.aurora {
-        v.instance(AURORA_PATH, &top_huc6273::SCHEMA, aurora)?;
-    }
-    if let Some(parallel) = &mut s.parallel {
-        v.instance(FXGA_PATH, &FXGA_SCHEMA, parallel)?;
-    }
-    Ok(())
+    one(v, CLOCK_PATH, CLOCK_CHUNK, 1, &mut s.video)
 }
 
 pub struct PcfxFileTools {
