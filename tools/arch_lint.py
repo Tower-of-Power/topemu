@@ -194,6 +194,11 @@ PURE_FRONTEND_EXTERNAL_ALLOWLIST = {
     "sha1", "sha2", "digest", "crypto-common", "block-buffer", "generic-array",
     "typenum", "cfg-if", "cpufeatures", "libc",
 }
+# Files of a `no_std` crate that may import std, by exact path.
+STD_SITES: dict[str, str] = {
+    "crates/top-session/src/gba/link/tests.rs":
+        "test-only, larger stack for the four-seat state tests in unoptimized builds",
+}
 UNSAFE_ALLOWLIST = {
     "top-libretro", "top-libretro-host", "top-rcheevos", "top-gfx-sdl", "top-gfx-gl", "top-platform-sdl",
     # Two audited macOS-only FFI sites (thread_priority.rs, macos_activity.rs).
@@ -921,6 +926,8 @@ def check_frontend_sources(root: Path, errors: list[str]) -> None:
         if "#![deny(clippy::float_arithmetic)]" not in lines:
             errors.append(f"'{package}' must deny clippy::float_arithmetic")
         for source in rs_files(directory):
+            if source.relative_to(root).as_posix() in STD_SITES:
+                continue
             code = strip_noncode(source.read_text(encoding="utf-8"))
             if re.search(r"\bextern\s+crate\s+(?:r#)?std\b", code):
                 errors.append(f"{source.relative_to(root)}: '{package}' may not import std")

@@ -401,6 +401,20 @@ class FrontendRulesTests(FixtureCase):
                 else:
                     self.assertEqual(errors, [])
 
+    def test_std_exemption_covers_one_exact_path(self) -> None:
+        self.workspace(["crates/top-session"])
+        self.add_crate("top-session", self.LINTS)
+        lib = CORE_LIB + "#![deny(clippy::float_arithmetic)]\n"
+        write(self.root, "crates/top-session/src/lib.rs", lib)
+        site = "crates/top-session/src/gba/link/tests.rs"
+        self.assertIn(site, arch_lint.STD_SITES)
+        write(self.root, site, "extern crate std;\n")
+        self.assertEqual(self.errors_of(arch_lint.check_frontend_sources), [])
+        other = "crates/top-session/src/gba/link/netplay/tests.rs"
+        write(self.root, other, "extern crate std;\n")
+        errors = self.errors_of(arch_lint.check_frontend_sources)
+        self.assertEqual(errors, [f"{other}: 'top-session' may not import std"])
+
     def test_only_allowlisted_crates_can_drop_workspace_lints(self) -> None:
         self.workspace(["crates/top-libretro", "apps/top-app"])
         self.add_crate("top-libretro")
