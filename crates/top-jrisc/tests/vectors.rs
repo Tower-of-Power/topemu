@@ -578,7 +578,12 @@ fn gpu_dma_request_and_jerry_host_contention_at_effect_edge() {
 
     // Jerry #2: the board supplies its host MMIO effect edge. The core
     // reserves that tick for the host and delays local operand service.
-    let mut dsp = program(Variant::Dsp, &[ins(41, 1, 2), NOP]);
+    // Zeroed SRAM decodes as ADD R0,R0, whose writebacks would take the
+    // register port ahead of the delayed load, so pad with NOPs.
+    let mut dsp = program(
+        Variant::Dsp,
+        &[ins(41, 1, 2), NOP, NOP, NOP, NOP, NOP, NOP, NOP],
+    );
     let row = Variant::Dsp.sram_base() + 0x100;
     dsp.set_register(0, 1, row);
     dsp.write_local(row, 42);
