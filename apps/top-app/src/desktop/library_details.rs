@@ -213,7 +213,13 @@ fn read_board(config: &Config, key: &str, family: Family, source: &Source) -> Op
             Some(crate::launch::gb::cartridge_status(config, key, &bytes, source).0)
         }
         Family::Lynx => Some(crate::launch::lynx::cartridge_status(config, key, &bytes).0),
-        Family::GameBoyAdvance => Some(crate::launch::gba::cartridge_status(config, key, &bytes).0),
+        Family::GameBoyAdvance => {
+            if crate::library::is_gsf_path(source.game_path()) {
+                Some("GSF".into())
+            } else {
+                Some(crate::launch::gba::cartridge_status(config, key, &bytes).0)
+            }
+        }
         Family::PcEngine | Family::SuperGrafx => {
             crate::launch::pce::describe_board_short(config, key, &bytes)
         }
