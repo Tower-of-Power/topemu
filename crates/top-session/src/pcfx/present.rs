@@ -225,3 +225,85 @@ pub(super) fn digests(field: &Field<'_>, pcm: &Pcm) -> Option<FrameDigests> {
         aud1: av::audio_digest(pcm.first, &pcm.frames)?,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_core::av::{Aperture, VideoStandard};
+
+    const CLOCK: u64 = PcfxTimebase::CLOCK;
+    const PITCH: usize = WIDTH as usize * 4;
+
+    #[test]
+    fn holds_slow_samples_and_weaves_odd_and_even_rows() {
+        let progressive = Field {
+            info: top_core::av::FieldInfo {
+                index: 0,
+                complete: true,
+                aperture: Aperture::FullRaster,
+                standard: VideoStandard::Ntsc,
+                start: 0,
+                end: 100,
+                parity: Parity::Progressive,
+                aligned: true,
+                start_cut: None,
+            },
+            source: av::SourceId::PcfxMixer,
+            lines: &[SourceLine {
+                raster: 22,
+                origin: 0,
+                first_span: 0,
+                span_count: 1,
+            }],
+            spans: &[SourceSpan {
+                start: 0,
+                period: 4 * CLOCK,
+                count: 2,
+                first: 0,
+            }],
+            codes: &[
+                PcfxSample::Yuv([20, 128, 128]).encode(),
+                PcfxSample::Yuv([40, 128, 128]).encode(),
+            ],
+            select: &[],
+        };
+        let mut surface = PcfxPresentation::new();
+        surface.render(&progressive, project(progressive.info));
+        let frame = surface.frame();
+        assert_eq!(
+            (frame.width, frame.height, frame.aspect),
+            (1024, 240, ASPECT)
+        );
+        assert_eq!(frame.pixels[..16], 0x0014_1414_u32.to_ne_bytes().repeat(4));
+        assert_eq!(frame.pixels[16..20], 0x0028_2828_u32.to_ne_bytes());
+
+        let mut even = progressive;
+        even.info.parity = Parity::Even;
+        surface.render(&even, project(even.info));
+        let mut odd = even;
+        odd.info.parity = Parity::Odd;
+        odd.spans = &[SourceSpan {
+            start: 0,
+            period: CLOCK,
+            count: 2,
+            first: 0,
+        }];
+        let odd_codes = [
+            PcfxSample::Yuv([60, 128, 128]).encode(),
+            PcfxSample::Blank.encode(),
+        ];
+        odd.codes = &odd_codes;
+        surface.render(&odd, project(odd.info));
+        let frame = surface.frame();
+        assert_eq!(
+            (frame.width, frame.height, frame.aspect),
+            (1024, 480, ASPECT)
+        );
+        assert_eq!(frame.pixels[..4], 0x0014_1414_u32.to_ne_bytes());
+        assert_eq!(
+            frame.pixels[PITCH..PITCH + 4],
+            0x003c_3c3c_u32.to_ne_bytes()
+        );
+        assert_eq!(frame.pixels[PITCH + 4..PITCH + 8], [0; 4]);
+    }
+}

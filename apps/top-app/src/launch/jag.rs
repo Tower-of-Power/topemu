@@ -7,7 +7,8 @@ use top_i18n::t;
 use top_runtime::{
     config::Config,
     launch::jag::{
-        Board, BootError, Console, Expansion, Firmware, JagLaunch, JagStandard, Profile, Role,
+        Board, BootError, Cartridge, CartridgeFormat, Console, Expansion, Firmware, JagLaunch,
+        JagStandard, Profile, Role,
     },
 };
 use top_ui::settings::DataFolder;
@@ -99,9 +100,17 @@ impl Args {
             expansion.as_deref(),
         )
         .map_err(firmware_error)?;
-        let cartridge = read(self.cart.as_ref(), "jag-cartridge")?;
+        let format = match self.cart.as_ref().and_then(|path| path.extension()) {
+            Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
+            _ => CartridgeFormat::Raw,
+        };
+        let cartridge = read(self.cart.as_ref(), "jag-cartridge")?
+            .map(|bytes| Cartridge::parse(&bytes, format))
+            .transpose()
+            .map_err(io::Error::other)?;
         let cart_id = cartridge
-            .as_deref()
+            .as_ref()
+            .map(Cartridge::bytes)
             .map_or_else(|| "empty".into(), crate::game_key);
         let region = if self.pal { "pal" } else { "ntsc" };
         let board_id = if profile.board == Board::Cd {

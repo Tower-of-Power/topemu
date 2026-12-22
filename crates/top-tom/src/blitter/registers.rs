@@ -24,7 +24,10 @@ pub(super) const B_SRCZ2: usize = 24;
 pub(super) const B_PATD: usize = 26;
 pub(super) const B_IINC: usize = 28;
 pub(super) const B_ZINC: usize = 29;
-const B_STOP: usize = 30;
+pub(super) const B_STOP: usize = 30;
+pub(super) const RESUME: u32 = 1;
+pub(super) const ABORT: u32 = 2;
+pub(super) const STOPEN: u32 = 4;
 
 pub(super) const SRCEN: u32 = 1 << 0;
 pub(super) const SRCENZ: u32 = 1 << 1;
@@ -44,10 +47,12 @@ pub(super) const TOPBEN: u32 = 1 << 14;
 pub(super) const PATDSEL: u32 = 1 << 16;
 pub(super) const ADDDSEL: u32 = 1 << 17;
 pub(super) const ZMODE: u32 = 7 << 18;
+pub(super) const CMPDST: u32 = 1 << 25;
+pub(super) const BCOMPEN: u32 = 1 << 26;
+pub(super) const DCOMPEN: u32 = 1 << 27;
 pub(super) const BKGWREN: u32 = 1 << 28;
 pub(super) const BUSHI: u32 = 1 << 29;
 pub(super) const SRCSHADE: u32 = 1 << 30;
-pub(super) const DEFERRED: u32 = 7 << 25;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Registers(pub [u32; 31]);
@@ -106,7 +111,7 @@ impl Registers {
     pub fn write(&mut self, index: usize, data: u32, mask: u32) {
         let value = self.read(index) & !mask | data & mask;
         match index {
-            B_STOP => self.0[index] = value & 4,
+            B_STOP => self.0[index] = value & STOPEN,
             0..B_STOP => self.0[index] = value,
             31..=38 => self.set_alias(index, value),
             _ => {}

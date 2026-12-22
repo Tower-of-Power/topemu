@@ -4,6 +4,7 @@
 
 use alloc::boxed::Box;
 
+use top_huc6270::Vdc;
 use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
@@ -18,14 +19,15 @@ use super::{
     },
     cd::Drive,
     devices::{BoardPart, ConsolePart, Device},
-    huc6261::Timing,
+    huc6261::Huc6261,
     input::KPort,
     interrupt::Interrupt,
     king::King,
     rainbow::Rainbow,
     soundbox::{self, SoundBox},
     timer::Timer,
-    vdc::Vdc,
+    vdc,
+    video::VideoClock,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -91,9 +93,9 @@ pub(super) struct BoardBus {
     pub internal: Backup,
     pub card: Option<Backup>,
     pub kport: KPort,
-    pub encoder: Timing,
-    pub vdc_a: Vdc,
-    pub vdc_b: Vdc,
+    pub encoder: Huc6261,
+    pub video: VideoClock,
+    pub vdc: [Vdc; 2],
     pub king: King,
     pub rainbow: Rainbow,
     pub sound: SoundBox,
@@ -230,9 +232,10 @@ impl BoardBus {
         } else {
             receipt.page_before
         };
-        let king = matches!(
+        let can_wait = matches!(
             target,
-            Target::Chip(Chip::King, _) | Target::Data(Chip::King, _)
+            Target::Chip(Chip::King | Chip::VdcA | Chip::VdcB, _)
+                | Target::Data(Chip::King | Chip::VdcA | Chip::VdcB, _)
         );
         let Some(nominal) = receipt
             .grant
@@ -250,12 +253,13 @@ impl BoardBus {
             && gates.page == page
             && Self::console_wait(beat, target, receipt.page_before) == receipt.wait
             && (receipt.effect == nominal
-                || (king
+                || (can_wait
                     && receipt.effect > nominal
                     && receipt.effect % PcfxTimebase::CLOCK == 0
                     && (receipt.result.is_some() || receipt.effect < cut + PcfxTimebase::CLOCK)))
             && (!receipt.high
-                || (Self::king_word(beat, target)
+                || (Self::data_word(beat, target)
+                    && can_wait
                     && receipt.result.is_none()
                     && receipt.effect > nominal))
             && if receipt.result.is_some() {
@@ -269,9 +273,11 @@ impl BoardBus {
         assert!(self.dram.fill(0, self.dram.bytes().len(), 0));
         self.gates = Gates::default();
         self.kport.irq = false;
-        self.encoder = Timing::new(at, self.encoder.index);
-        self.vdc_a.reset(at);
-        self.vdc_b.reset(at);
+        self.encoder.reset();
+        self.video = VideoClock::new(at, self.video.index);
+        for chip in &mut self.vdc {
+            chip.reset();
+        }
         self.king.reset();
         self.rainbow.reset(at);
         self.sound.reset(at / PcfxTimebase::CLOCK);
@@ -282,9 +288,9 @@ impl BoardBus {
 
     pub fn lines(&self) -> u8 {
         (u8::from(self.part.irq()) << PCFX_IRQ_HUC6273)
-            | (u8::from(self.vdc_b.irq()) << PCFX_IRQ_VDC_B)
+            | (u8::from(self.vdc[1].irq()) << PCFX_IRQ_VDC_B)
             | (u8::from(self.king.irq_level()) << PCFX_IRQ_KING)
-            | (u8::from(self.vdc_a.irq()) << PCFX_IRQ_VDC_A)
+            | (u8::from(self.vdc[0].irq()) << PCFX_IRQ_VDC_A)
             | (u8::from(self.kport.irq) << PCFX_IRQ_KPORT)
             | (u8::from(self.gates.timer.irq()) << PCFX_IRQ_TIMER)
     }
@@ -293,9 +299,7 @@ impl BoardBus {
         match chip {
             Chip::Sound => Some(&self.sound),
             Chip::Rainbow => Some(&self.rainbow),
-            Chip::VdcA => Some(&self.vdc_a),
-            Chip::VdcB => Some(&self.vdc_b),
-            Chip::King | Chip::Encoder => None,
+            Chip::VdcA | Chip::VdcB | Chip::King | Chip::Encoder => None,
         }
     }
 
@@ -303,9 +307,7 @@ impl BoardBus {
         match chip {
             Chip::Sound => Some(&mut self.sound),
             Chip::Rainbow => Some(&mut self.rainbow),
-            Chip::VdcA => Some(&mut self.vdc_a),
-            Chip::VdcB => Some(&mut self.vdc_b),
-            Chip::King | Chip::Encoder => None,
+            Chip::VdcA | Chip::VdcB | Chip::King | Chip::Encoder => None,
         }
     }
 
@@ -331,11 +333,17 @@ impl BoardBus {
             Target::IoHole | Target::ApertureWriteOnly => 0,
             Target::DramHole | Target::MemHole => return None,
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
-                u32::from(self.encoder.peek(port, width, at))
+                Self::lane(self.encoder.peek(port), 0, width)
             }
             Target::Chip(Chip::King, port) | Target::Data(Chip::King, port) => {
                 Self::lane(self.king.peek_port(port), port, width)
             }
+            Target::Chip(chip @ (Chip::VdcA | Chip::VdcB), port)
+            | Target::Data(chip @ (Chip::VdcA | Chip::VdcB), port) => Self::lane(
+                self.vdc[usize::from(chip == Chip::VdcB)].peek_port(vdc::port(port)),
+                0,
+                width,
+            ),
             Target::Chip(chip, port) | Target::Data(chip, port) => {
                 chip_value(chip, port, width, self.chip(chip)?.peek(port, width, at))?
             }
@@ -372,18 +380,18 @@ impl BoardBus {
             .unwrap_or(mask(width))
     }
 
-    const fn king_word(beat: Beat, target: Target) -> bool {
-        matches!(target, Target::Data(Chip::King, _))
+    const fn data_word(beat: Beat, target: Target) -> bool {
+        matches!(target, Target::Data(..))
             && matches!(beat.width, Width::Word)
             && beat.write.is_some()
     }
 
-    /// The native BC write fans out to two applications of the same port.
-    /// Keep the high half pending if the posted low half still owns KRAM.
+    /// Native B-window writes apply the data port twice. Keep the high
+    /// half pending if the posted low half still owns the chip port.
     pub fn apply(&mut self, receipt: &mut Receipt, at: u64) -> Option<(BusResult, bool)> {
         let beat = receipt.beat;
         let target = self.decode(beat.space, beat.address, beat.width, beat.write.is_some());
-        if !Self::king_word(beat, target) {
+        if !Self::data_word(beat, target) {
             return self.access(beat, at);
         }
         let mut half = beat;
@@ -421,6 +429,35 @@ impl BoardBus {
             };
             self.settle_scsi();
             return Some((result, false));
+        }
+        match target {
+            Target::Chip(chip @ (Chip::VdcA | Chip::VdcB), port)
+            | Target::Data(chip @ (Chip::VdcA | Chip::VdcB), port) => {
+                let index = usize::from(chip == Chip::VdcB);
+                let result = if let Some(data) = beat.write {
+                    let [lo, hi, ..] = data.to_le_bytes();
+                    let value =
+                        u16::from_le_bytes([lo, if beat.width == Width::Byte { 0 } else { hi }]);
+                    self.vdc[index].write(vdc::port(port), value).ok()?;
+                    if port & 4 == 0 {
+                        self.gates.ar[index] = value;
+                    }
+                    BusResult::Written
+                } else {
+                    let value = self.vdc[index].read(vdc::port(port)).ok()?;
+                    BusResult::Read(Self::lane(value, 0, beat.width))
+                };
+                return Some((result, false));
+            }
+            Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port)
+                if beat.write.is_none() =>
+            {
+                return Some((
+                    BusResult::Read(Self::lane(self.encoder.read(port), 0, beat.width)),
+                    false,
+                ));
+            }
+            _ => {}
         }
         if let Some(data) = beat.write {
             self.write(target, beat, data, at);
@@ -465,7 +502,8 @@ impl BoardBus {
                     .write(beat.address as usize, &bytes[..beat.width.bytes() as usize])
             ),
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
-                self.encoder.write(port, low);
+                self.encoder
+                    .write(port, if byte { u16::from(bytes[0]) } else { low });
             }
             Target::Chip(Chip::Sound, port) | Target::Data(Chip::Sound, port) => {
                 if let soundbox::Write::Psg { register, value } = self.sound.write(port, low) {
@@ -473,9 +511,6 @@ impl BoardBus {
                 }
             }
             Target::Chip(chip, port) | Target::Data(chip, port) => {
-                if matches!(chip, Chip::VdcA | Chip::VdcB) && port & 4 == 0 {
-                    self.gates.ar[usize::from(chip == Chip::VdcB)] = low;
-                }
                 if let Some(device) = self.chip_mut(chip) {
                     device.write(port, beat.width, low, at);
                 }

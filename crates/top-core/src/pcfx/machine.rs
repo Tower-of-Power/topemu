@@ -20,13 +20,14 @@ use super::{
     debug,
     devices::{ConsolePart, Device},
     host::{self, HOST_SLOTS},
-    huc6261::{Edge, Timing},
+    huc6261::{Huc6261, LineEvent},
     input::KPort,
     king::King,
     rainbow::Rainbow,
     soundbox::{self, AdpcmGrant, AudioMix, SoundBox, mixer::Mixer},
     state::{Parameters, PcfxScalars, RAM_PATH},
-    vdc::Vdc,
+    vdc,
+    video::VideoClock,
 };
 use crate::{
     CdMedia, Composition, Exec, Execution, Resource, ResourceTable, RunFault, System, TableKind,
@@ -42,7 +43,7 @@ pub(super) const CPU: u8 = PcfxMaster::Cpu as u8;
 pub(super) const KING: u8 = PcfxMaster::King as u8;
 const VIDEO: u8 = PcfxMaster::Video as u8;
 
-pub(super) const POLICY: &[u8] = b"pcfx/king-cd-psg/epoch-3/tie-3/video-1/mixer-1";
+pub(super) const POLICY: &[u8] = b"pcfx/king-cd-video-psg/epoch-4/tie-3/video-2/mixer-1";
 pub(super) static TABLE: ResourceTable = ResourceTable::exact::<
     { PcfxMaster::COUNT },
     { Resource::Global as usize + 1 },
@@ -256,9 +257,9 @@ impl System<Pcfx> {
                 internal: Backup::new(PcfxSaveStore::Internal),
                 card: profile.fxbmp.then(|| Backup::new(PcfxSaveStore::FxBmp)),
                 kport: KPort::default(),
-                encoder: Timing::new(0, 0),
-                vdc_a: Vdc,
-                vdc_b: Vdc,
+                encoder: Huc6261::new(),
+                video: VideoClock::new(0, 0),
+                vdc: core::array::from_fn(vdc::new),
                 king: King::power_on(),
                 rainbow: Rainbow::default(),
                 sound: SoundBox::new(),
@@ -274,7 +275,7 @@ impl System<Pcfx> {
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 3,
+                behaviour_epoch: 4,
                 tables: TABLE.fingerprint(),
                 continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
                 host_event_capacity: 32,
@@ -360,9 +361,9 @@ impl PcfxMachine {
             self.clock.host[0].map_or(u64::MAX, |event| event.at),
             self.mixer.next_due(),
             self.psg_edge(),
-            bus.encoder.next_edge(),
-            bus.vdc_a.next_edge(),
-            bus.vdc_b.next_edge(),
+            bus.video.next_encoder(&bus.encoder),
+            bus.video.dot[0],
+            bus.video.dot[1],
             bus.sound.next_edge(),
             self.clock.king_at,
             bus.gates.timer.next_edge(),
@@ -412,7 +413,7 @@ impl PcfxMachine {
         field: bool,
     ) -> Result<(), (Time, RunFault)> {
         loop {
-            let wrap = self.bus.encoder.wrap;
+            let wrap = self.bus.video.wrap;
             if field && wrap > run.from {
                 run.stop_at = run.stop_at.min(wrap);
             }
@@ -497,38 +498,14 @@ impl PcfxMachine {
                 monitor.advance(at, emit);
             }
         }
-        service(&mut self.bus.vdc_a, at, hooks, Stage::PcfxVideo);
-        service(&mut self.bus.vdc_b, at, hooks, Stage::PcfxVideo);
-        if self.bus.encoder.next_edge() == at {
+        if at % Q == 0 {
             let _scope = hooks.scope(Stage::PcfxVideo);
-            let lower = self
-                .bus
-                .part
-                .lower_vdc_line()
-                .or_else(|| self.bus.vdc_a.lower_vdc_line());
-            let edge = self.bus.encoder.edge();
-            self.bus.encoder.service(at, lower, sink);
-            let raster = self.bus.encoder.raster;
-            match edge {
-                Edge::Latch => {
-                    self.bus.king.board_rainbow(raster, &mut self.bus.rainbow);
-                    if raster != 262 {
-                        self.bus.rainbow.0.advance_output();
-                    }
-                    self.bus.king.board_latch_line();
-                }
-                Edge::Raster => self
-                    .bus
-                    .king
-                    .board_raster(raster, self.bus.encoder.long_field()),
-                Edge::Mix | Edge::Release => {}
-            }
-            let (hsync, vsync) = self.bus.encoder.sync();
-            self.bus.vdc_a.sync(hsync, vsync, at);
-            self.bus.vdc_b.sync(hsync, vsync, at);
+            let line = self.bus.video_edge(at, sink);
             hooks.work(Stage::PcfxVideo, 1);
-            if X::OBSERVED {
-                let resource = if self.bus.encoder.opened == at {
+            if X::OBSERVED
+                && let Some(line) = line
+            {
+                let resource = if line == LineEvent::Raster(0) {
                     debug::FIELD_WRAP
                 } else {
                     debug::VIDEO_TIMING
@@ -539,7 +516,7 @@ impl PcfxMachine {
                     VIDEO,
                     resource,
                     3,
-                    u32::from(self.bus.encoder.raster),
+                    u32::from(self.bus.encoder.raster()),
                 );
             }
         }
@@ -582,16 +559,15 @@ impl PcfxMachine {
         if let Some(symbol) = output.subcode {
             bus.king.capture_subcode(symbol);
         }
-        let clocks = (at - bus.encoder.reset_edge()) / Q;
+        let clocks = (at - bus.video.reset) / Q;
         if clocks % u64::from(SCSI_PUMP_CLOCKS) == 0 {
             bus.king.pump_scsi_pseudo_dma(&mut target);
         }
-        bus.king
-            .board_clock(bus.encoder.position(at), &mut |event| {
-                if X::OBSERVED {
-                    debug::dma(run, at, event);
-                }
-            });
+        bus.king.board_clock(bus.video.position(at), &mut |event| {
+            if X::OBSERVED {
+                debug::dma(run, at, event);
+            }
+        });
         if let Some(event) = bus.king.service_scsi_dma(&mut target)
             && X::OBSERVED
         {
@@ -693,7 +669,7 @@ impl PcfxMachine {
                     };
                     let split = width == Width::Word
                         && (self.bus.word_bus(space, address, true) == WordBus::Split16
-                            || (space == top_v810::Space::Memory && address >> 26 == 0x2f));
+                            || (space == top_v810::Space::Memory && address >> 28 == 0xb));
                     if split {
                         beat.width = Width::Half;
                         beat.write = Some(data & 0xffff);
