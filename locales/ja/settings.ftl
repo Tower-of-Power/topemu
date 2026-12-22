@@ -385,6 +385,10 @@ settings-master-volume-slider = 音量
 settings-master-mute = ミュート
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100%で各システムの既定レベルになります。大きなピークは歪みを抑えるために和らげられます。
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = 日光
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = 実行中のゲームの太陽センサーに当たる光。暗闇から快晴まで。
 
 ## Controls tab: help, reset and the How to use card's notes.
 
@@ -429,6 +433,10 @@ settings-cartridge-heading = カートリッジ
 settings-cartridge-help-neogeo = 「自動」は MVS MV-1 のワールド BIOS（AES専用セットでは AES）を使います。使えない基板の種類には、まだ起動できない理由が表示されます。
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = 「自動」はカートリッジカタログ、次にファイル名、イメージそのものから方式を読み取ります。ゲームが始まらないときや映像が崩れるときは方式を選んでください。
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = 自動
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = 「自動」はファイルのヘッダーかカートリッジデータベースから基板を読み取ります。どちらにも記載がないときは基板を選んでください。サウンドチップはカートリッジに載る POKEY を指定します。
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = ゲームが使うカートリッジ基板がわかっている場合は選んでください。
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -739,6 +747,12 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = Atari 7800 NTSC BIOS
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = Atari 7800 PAL BIOS
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = Atari 7800 High Score Cartridge ROM
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -987,9 +1001,64 @@ pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
 settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+# Context: BIOS settings, detail text of the Atari 5200 stock BIOS row. "Stock BIOS" is the choice of the Boot BIOS option. Room: one or two lines.
 settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
 
 ## Game Boy Advance BIOS (Settings → BIOS).
 
 # Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
 settings-bios-slot-gba-bios = Game Boy Advance BIOS
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: BIOS settings row and launch-failure text: the Jaguar console boot ROM. Room: ~32 characters.
+settings-bios-slot-jag-boot = Jaguar ブートROM
+# Context: BIOS settings row and launch-failure text: the Jaguar DSP wave table ROM. Room: ~32 characters.
+settings-bios-slot-jag-wave = Jaguar DSP 波形ROM
+# Context: BIOS settings row and launch-failure text: the retail Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios = Jaguar CD BIOS · 市販版
+# Context: BIOS settings row and launch-failure text: the developer Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios-developer = Jaguar CD BIOS · 開発用
+# Context: BIOS settings row and launch-failure text: the Memory Track save cartridge image. Room: ~32 characters.
+settings-bios-slot-jag-memory-track = Memory Track カートリッジ
+# Context: Title of the Jaguar save manager window. Room: ~28 characters.
+jag-saves-title = Jaguar のセーブデータ
+# Context: Settings button that opens the Jaguar save manager. Room: ~32 characters.
+jag-saves-open = Jaguar のセーブデータを管理
+# Context: Button in the Jaguar save manager that reads the files again. Room: ~24 characters.
+jag-saves-reload = セーブデータを再読み込み
+# Context: Help line under the Jaguar save images. Room: two lines.
+jag-saves-backup-note = 読み込みや削除をしても、以前のファイルは名前に .bak を付けて同じ場所に残ります。
+# Context: Jaguar save manager: this save has no file yet. Room: ~40 characters.
+jag-saves-empty = まだ保存されていません。
+# Context: Jaguar save manager: file size; $bytes is a byte count. Room: ~24 characters.
+jag-saves-size = { $bytes } バイト
+# Context: Jaguar save manager: a running game holds this save. Room: two lines.
+jag-saves-in-use = このセーブデータを読み込んだり削除したりする前に、実行中のゲームを終了してください。
+# Context: Button: copy one Jaguar save to a chosen file. Room: ~20 characters.
+jag-saves-export = 書き出す
+# Context: Button: replace one Jaguar save with a chosen file. Room: ~20 characters.
+jag-saves-import = 読み込む
+# Context: Button: delete one Jaguar save. Room: ~20 characters.
+jag-saves-delete = 削除
+# Context: Second press that confirms deleting a Jaguar save. Room: ~24 characters.
+jag-saves-confirm-delete = 削除を確定
+# Context: Name of the save memory inside the Jaguar CD unit. Room: one line.
+jag-saves-cd-eeprom = CD ユニットの EEPROM(全ディスク共通)
+# Context: Name of the Memory Track save cartridge memory. Room: one line.
+jag-saves-memory-track = Memory Track(全ディスク共通)
+# Context: Name of the save memory on a Jaguar cartridge. Room: one line.
+jag-saves-cartridge = カートリッジの EEPROM
+# Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
+jag-saves-none = このカートリッジにはセーブ用のメモリがありません。
+jag-saves-no-memory-track = Memory Track は装着されていません。設定 → BIOS でカートリッジイメージを選び、「Memory Track」の設定を確認してください。
+# Context: Jaguar save manager opened without a game. Room: two lines.
+jag-saves-choose-game = カートリッジのセーブデータを管理するには、ゲームの設定を開いてください。
+# Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.
+jag-saves-wrong-size = ファイルは { $found } バイトですが、このセーブデータには { $expected } バイト必要です。
+# Context: Confirmation after exporting a Jaguar save. Room: one line.
+jag-saves-exported = セーブデータを書き出しました。
+# Context: Confirmation after importing a Jaguar save. Room: one line.
+jag-saves-imported = セーブデータを読み込みました。
+# Context: Confirmation after deleting a Jaguar save. Room: one line.
+jag-saves-deleted = セーブデータを削除しました。

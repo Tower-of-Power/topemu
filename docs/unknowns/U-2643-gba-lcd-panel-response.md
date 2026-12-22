@@ -22,3 +22,7 @@ Capture color patches and luminance step responses under defined illumination, p
 ## Current implementation choice
 
 Retain RGB555 output and use unfiltered presentation until calibrated profiles are available.
+
+The same captures should show which columns the panel repeats when it widens a
+Game Boy picture from 160 to 240 pixels. Until then the stretched view uses
+nearest neighbour.

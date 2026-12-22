@@ -24,7 +24,7 @@ use top_ui::{
 };
 
 use super::Desktop;
-use crate::games_index::Transport;
+use crate::games_index::{Transport, cover_url};
 use disk::Disk;
 
 const PICTURE_LIMIT: u64 = 8 << 20;
@@ -555,7 +555,7 @@ impl Loader {
         access: &Access<'_, impl Fn() -> bool>,
     ) -> io::Result<Option<Original>> {
         let cached = disk.original(&key)?;
-        let limit = if key.slot == MediaSlot::Front {
+        let limit = if key.slot == MediaSlot::Front && !cover_url(&key.source.url) {
             COVER_LIMIT
         } else {
             PICTURE_LIMIT

@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Game Boy Advance BIOS call history and exception-entry controls.
 
+pub(super) mod audio;
+pub(super) mod events;
+pub(super) mod graphics;
+pub(super) mod io;
+
 use egui::{ScrollArea, Ui};
 use top_host_api::{GbaSwiLog, WorkspaceCommand as Action};
 

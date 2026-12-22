@@ -33,6 +33,7 @@ pub enum System {
     NeoGeoCd,
     Unidentified,
     Atari2600,
+    Atari7800,
     NeoGeoPocket,
     NeoGeoPocketColor,
     GameBoy,
@@ -49,6 +50,8 @@ pub enum System {
     SuperGrafx,
     PcFx,
     Atari5200,
+    Jaguar,
+    JaguarCd,
 }
 
 pub struct SystemInfo {
@@ -76,11 +79,14 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 30] = [
+    pub const ROWS: [Self; 33] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
+        Self::Jaguar,
+        Self::JaguarCd,
         Self::Lynx,
         Self::PcEngineLd,
         Self::PcEngine,
@@ -136,12 +142,33 @@ impl System {
                 Color32::from_rgb(204, 139, 94),
                 "2600",
             ),
+            Self::Atari7800 => info(
+                "atari.7800",
+                "Atari - 7800",
+                "Atari 7800",
+                Color32::from_rgb(168, 116, 138),
+                "7800",
+            ),
             Self::Atari5200 => info(
                 "atari.5200",
                 "Atari - 5200",
                 "Atari 5200",
                 Color32::from_rgb(192, 122, 110),
                 "5200",
+            ),
+            Self::Jaguar => info(
+                "atari.jaguar",
+                "Atari - Jaguar",
+                "Jaguar",
+                Color32::from_rgb(214, 98, 92),
+                "JAG",
+            ),
+            Self::JaguarCd => info(
+                "atari.jaguarcd",
+                "Atari - Jaguar CD",
+                "Jaguar CD",
+                Color32::from_rgb(178, 112, 108),
+                "JCD",
             ),
             Self::Lynx => info(
                 "atari.lynx",
@@ -285,10 +312,13 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 28] = [
+    pub const CATALOG: [Self; 31] = [
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
+        Self::Jaguar,
+        Self::JaguarCd,
         Self::Lynx,
         Self::PcEngineLd,
         Self::PcEngine,
@@ -331,12 +361,22 @@ impl System {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Counts {
     pub present: [usize; System::ROWS.len()],
     pub matching: [usize; System::ROWS.len()],
     /// Games with a last-played date, the Recently played entry's count.
     pub recent: usize,
+}
+
+impl Default for Counts {
+    // Arrays past 32 entries have no derived `Default`.
+    fn default() -> Self {
+        Self {
+            present: [0; System::ROWS.len()],
+            matching: [0; System::ROWS.len()],
+            recent: 0,
+        }
+    }
 }
 
 impl Counts {

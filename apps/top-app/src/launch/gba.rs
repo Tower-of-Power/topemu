@@ -11,13 +11,14 @@ use std::{
     sync::Arc,
 };
 
-use top_content::{Source, firmware::Slot};
+use top_content::{Source, firmware::Slot, gba::ImageKind};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
-        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_RTC_KEY,
-        GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
+        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_LOG_PORTS_KEY,
+        GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
         GbaLaunchParams,
     },
 };
@@ -36,11 +37,33 @@ pub(crate) struct GbaStart {
     params: GbaLaunchParams,
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
+    ereader: bool,
+    game_id: Option<u32>,
+    /// Why this machine can never hold an integrity claim.
+    claim_refusal: Option<&'static str>,
+    sensors: GbaSensors,
     pub(super) symbols: Arc<GbaSymbols>,
     pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
+    pub(super) const fn claim_refusal(&self) -> Option<&'static str> {
+        self.claim_refusal
+    }
+
+    pub(super) const fn has_ereader(&self) -> bool {
+        self.ereader
+    }
+
+    pub(super) const fn game_id(&self) -> Option<u32> {
+        self.game_id
+    }
+
+    /// The host side of the board's sensors, on a board that has any.
+    pub(super) fn sensor_host(&self) -> Option<GbaSensorHost> {
+        (self.sensors != GbaSensors::default()).then(|| GbaSensorHost::new(self.sensors))
+    }
+
     pub(super) fn diagnostic_firmware(&self) -> crate::diagnostic_log::Firmware {
         match &self.params.bios.path {
             Some(path) => {
@@ -126,7 +149,8 @@ fn clock_start(config: &Config, key: &str) -> io::Result<GbaClockStart> {
     })
 }
 
-/// The launch parameters one configuration selects for `key`.
+/// The launch parameters one configuration selects for `key`. A multiboot
+/// image always starts through the direct preset.
 ///
 /// # Errors
 /// Returns the BIOS refusal for the chosen source.
@@ -135,10 +159,25 @@ pub(crate) fn params(
     key: &str,
     bios_dir: &Path,
     clock: GbaClockStart,
+    kind: ImageKind,
+) -> Result<GbaLaunchParams, rt::GbaBiosError> {
+    let entry = match kind {
+        ImageKind::Multiboot => rt::GbaEntry::DirectMultiboot,
+        ImageKind::Cartridge => rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
+    };
+    params_from(config, key, bios_dir, clock, entry)
+}
+
+fn params_from(
+    config: &Config,
+    key: &str,
+    bios_dir: &Path,
+    clock: GbaClockStart,
+    entry: rt::GbaEntry,
 ) -> Result<GbaLaunchParams, rt::GbaBiosError> {
     let bios = rt::resolve_firmware(
         rt::firmware_source(option(config, key, GBA_BIOS_KEY)),
-        rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
+        entry,
         crate::bios::path(config, Slot::GbaBios.key()),
         bios_dir,
     )?;
@@ -150,7 +189,29 @@ pub(crate) fn params(
             option(config, key, GBA_SCREEN_KEY),
             option(config, key, GBA_BLEND_KEY),
         ),
+        log_ports: option(config, key, GBA_LOG_PORTS_KEY) == Some("on"),
     })
+}
+
+/// What a linked console boots with: the settings of the cartridge `key`
+/// names, or for an empty slot the global ones and the BIOS intro, which is
+/// what waits on the cable.
+///
+/// # Errors
+/// Returns the host clock or BIOS refusal.
+pub(crate) fn link_params(
+    config: &Config,
+    key: Option<&str>,
+    bios_dir: &Path,
+) -> io::Result<GbaLaunchParams> {
+    let empty = key.is_none();
+    let key = key.unwrap_or_default();
+    let entry = if empty {
+        rt::GbaEntry::Intro
+    } else {
+        rt::boot_entry(option(config, key, GBA_BOOT_KEY))
+    };
+    params_from(config, key, bios_dir, clock_start(config, key)?, entry).map_err(io::Error::other)
 }
 
 fn read_optional(path: Option<&Path>) -> io::Result<Option<Vec<u8>>> {
@@ -219,8 +280,12 @@ pub(super) fn stage(
         refuse(Problem::new(message, "Game Boy Advance clock"))
     })?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let params = params(config, &key, &bios_dir, clock)
+    let kind = ImageKind::of(source.game_path());
+    let params = params(config, &key, &bios_dir, clock, kind)
         .map_err(|error| refuse(Problem::gba_firmware(error)))?;
+    if kind == ImageKind::Multiboot {
+        return stage_multiboot(config, folders, source, key, bytes, resolution, params);
+    }
     let cartridge = rt::inspect_cartridge(&bytes, params.overrides)
         .map_err(|error| refuse(Problem::new(error.to_string(), "Game Boy Advance board")))?;
 
@@ -232,7 +297,7 @@ pub(super) fn stage(
         .map_err(|error| file_error(&error, rtc_path.as_deref().unwrap_or(&source.path)))?;
 
     // Preflight power-on and the stored files before touching a running session.
-    GbaDesktop::open(
+    let preflight = GbaDesktop::open(
         params.clone(),
         bytes.clone(),
         save.as_deref(),
@@ -244,6 +309,7 @@ pub(super) fn stage(
             "Game Boy Advance preflight",
         ))
     })?;
+    let claim_refusal = preflight.session().claim_refusal();
 
     folders
         .game(config, &key, Some(&source.title()))
@@ -267,6 +333,11 @@ pub(super) fn stage(
         params,
         save_path,
         rtc_path,
+        ereader: cartridge.profile.ereader.is_some(),
+        game_id: top_content::gba::header(&bytes)
+            .map(|header| u32::from_le_bytes(header.game_code)),
+        claim_refusal,
+        sensors: cartridge.profile.sensors,
         symbols: Arc::new(symbols),
         symbol_diagnostics,
     };
@@ -286,6 +357,80 @@ pub(super) fn stage(
         disc_targets: Vec::new(),
         launch: Launch::Gba(Box::new(start)),
         save_enabled,
+        bytes,
+    })
+}
+
+/// Stage a `.mb` image: no cartridge board, battery or clock.
+fn stage_multiboot(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: top_content::FamilyResolution,
+    params: GbaLaunchParams,
+) -> Result<Staged, Refusal> {
+    let preflight =
+        GbaDesktop::open(params.clone(), bytes.clone(), None, None).map_err(|error| {
+            Refusal::new(
+                &source,
+                Some(key.clone()),
+                Problem::new(error.to_string(), "Game Boy Advance preflight"),
+            )
+        })?;
+    let claim_refusal = preflight.session().claim_refusal();
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| {
+            Refusal::new(
+                &source,
+                Some(key.clone()),
+                load_error::from_start(&error, &source.path),
+            )
+        })?;
+    let files = GameFiles {
+        save: folders
+            .path(DataFolder::Saves, config)
+            .join(format!("gba-{key}.sav")),
+        slots: slot_paths(&folders.path(DataFolder::States, config), &key),
+        notice: None,
+    };
+    let mut board = system_status(resolution);
+    board.short = "GBA · Multiboot".into();
+    board.full = format!(
+        "Multiboot image loaded directly, without a cable. {} BIOS.",
+        if params.bios.is_open() {
+            "Open"
+        } else {
+            "Stock"
+        }
+    );
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        svp_cartridge_boot: false,
+        family: resolution.family,
+        disc_targets: Vec::new(),
+        launch: Launch::Gba(Box::new(GbaStart {
+            params,
+            save_path: None,
+            rtc_path: None,
+            ereader: false,
+            game_id: None,
+            claim_refusal,
+            sensors: GbaSensors::default(),
+            symbols: Arc::new(GbaSymbols::default()),
+            symbol_diagnostics: Vec::new(),
+        })),
+        save_enabled: false,
         bytes,
     })
 }
@@ -355,18 +500,28 @@ pub(crate) fn headless(
     key: &str,
     rom: Vec<u8>,
     saves_dir: Option<&Path>,
+    kind: ImageKind,
 ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let params = params(config, key, bios_dir, GbaClockStart::Fixed)
+    let params = params(config, key, bios_dir, GbaClockStart::Fixed, kind)
         .map_err(|error| io::Error::other(Problem::gba_firmware(error).summary))?;
-    let cartridge = rt::inspect_cartridge(&rom, params.overrides)?;
-    let (save_path, rtc_path) = saves_dir.map_or((None, None), |dir| {
-        board_paths(dir, &cartridge, GbaClockStart::Fixed)
-    });
+    let cartridge = match kind {
+        ImageKind::Cartridge => Some(rt::inspect_cartridge(&rom, params.overrides)?),
+        ImageKind::Multiboot => None,
+    };
+    let (save_path, rtc_path) = match (saves_dir, &cartridge) {
+        (Some(dir), Some(cartridge)) => board_paths(dir, cartridge, GbaClockStart::Fixed),
+        _ => (None, None),
+    };
     GbaStart {
         params,
         save_path,
         rtc_path,
+        // The runner has no card dialog, cheats or achievements.
+        ereader: false,
+        game_id: None,
+        claim_refusal: None,
+        sensors: cartridge.map_or_else(GbaSensors::default, |cartridge| cartridge.profile.sensors),
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),
     }
@@ -430,6 +585,27 @@ mod tests {
                 .ends_with("-s0-sram32k.sav")
         );
         assert!(staged.files.slots[0].ends_with("gba-key.slot1.state"));
+    }
+
+    #[test]
+    fn a_multiboot_image_stages_on_the_direct_preset_without_a_battery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.mb");
+        fs::write(&path, image()).unwrap();
+        let mut config = Config::default();
+        config.options.insert(GBA_RTC_KEY.into(), "fixed".into());
+        let Ok(staged) = stage(
+            &config,
+            &Folders::legacy(dir.path().to_path_buf()),
+            Source::file(path),
+            "key".into(),
+            image(),
+            resolution(),
+        ) else {
+            panic!("a multiboot image runs on the open BIOS");
+        };
+        assert_eq!(staged.board.short, "GBA · Multiboot");
+        assert!(!staged.save_enabled);
     }
 
     #[test]

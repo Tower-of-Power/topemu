@@ -85,13 +85,22 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
     })
 }
 
+pub(crate) fn is_gsf_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsf") || ext.eq_ignore_ascii_case("minigsf"))
+}
+
+/// A file the Music tab plays on its own, listed by its tag title.
+pub(crate) fn is_music_path(path: &Path) -> bool {
+    is_spc_path(path) || is_nsf_path(path) || is_gsf_path(path)
+}
+
 impl Listed {
     pub fn title(&self) -> String {
         if (matches!(
             self.disc,
             Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
-        ) || is_spc_path(&self.source.path)
-            || is_nsf_path(&self.source.path))
+        ) || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -469,6 +478,25 @@ fn classify(
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    if is_gsf_path(path) {
+        let Ok(meta) = top_runtime::gba_gsf::GsfTrackMetadata::from_file(path) else {
+            return Ok(None);
+        };
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::GameBoyAdvance), None);
+        game.details.header_name = meta.title;
+        game.details.publisher = meta.artist;
+        game.details.console_badge = Some("GSF".into());
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    // A shared library is only ever loaded by the tracks that name it.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsflib"))
+    {
+        return Ok(None);
+    }
     if crate::launch::pcfx::is_huexe(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, None, None);
@@ -586,9 +614,15 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
     Some(game)
 }
 
-/// Badge a GBA Video pak. The hash catalog alone tells one apart, so only a
-/// file of the pak size is read and hashed (`top_cart::gba`).
+/// Badge a GBA multiboot image or Video pak. The hash catalog alone tells a
+/// pak apart, so only a file of the pak size is read and hashed
+/// (`top_cart::gba`).
 fn refine_gba_entry(game: &mut Listed, size: u64) {
+    let kind = top_content::gba::ImageKind::of(game.source.game_path());
+    if let Some(badge) = kind.badge() {
+        game.details.console_badge = Some(badge.into());
+        return;
+    }
     if size != top_content::gba::VIDEO_PAK_BYTES as u64 {
         return;
     }
@@ -1029,6 +1063,29 @@ const A26_ROWS: [(Button, &str); 7] = [
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
 
+/// Every button an Atari 7800 jack can take: the stick and the `ProLine` pad's
+/// two buttons, then those of a SNES pad on a SNES2Atari adapter, which the
+/// page drops for every other controller.
+const A78_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Left button"),
+    (Button::A, "Right button"),
+    (Button::Y, "Y"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+    (Button::X, "X"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+];
+const A78_CONSOLE: [(Button, &str); 3] = [
+    (Button::Start, "Pause"),
+    (Button::Select, "Select"),
+    (Button::X, "Reset"),
+];
+
 /// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
 /// rest of the keypad has fixed keys and the on-screen keypad.
 const A52_ROWS: [(Button, &str); 8] = [
@@ -1040,6 +1097,20 @@ const A52_ROWS: [(Button, &str); 8] = [
     (Button::A, "Upper fire"),
     (Button::Start, "Start"),
     (Button::Select, "Pause"),
+];
+
+/// A Jaguar port: the D-pad, the three fire buttons as they sit on the pad,
+/// Option and Pause. The twelve keypad keys are on the keypad device rows.
+const JAG_ROWS: [(Button, &str); 9] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::A, "A"),
+    (Button::B, "B"),
+    (Button::Y, "C"),
+    (Button::Select, "Option"),
+    (Button::Start, "Pause"),
 ];
 
 /// Atari Lynx controls: D-pad, B, A, Option 1, Option 2 and Pause.
@@ -1141,6 +1212,9 @@ pub(crate) fn binding_section(
     if layout == Layout::Atari2600 && index == 2 {
         return Some((Port::One, "Console", &A26_CONSOLE));
     }
+    if layout == Layout::Atari7800 && index == 2 {
+        return Some((Port::One, "Console", &A78_CONSOLE));
+    }
     let &(port, ..) = PORTS.get(index).filter(|_| index < layout.ports())?;
     let rows = match layout {
         Layout::MegaDrive => ROWS.as_slice(),
@@ -1148,7 +1222,9 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::Atari5200 => A52_ROWS.as_slice(),
+        Layout::Jaguar => JAG_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
@@ -1213,6 +1289,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::One,
         ) => "Port 1",
@@ -1222,6 +1299,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
             | Layout::Libretro
             | Layout::Nes
             | Layout::Atari5200
+            | Layout::Jaguar
             | Layout::PcFx,
             Port::Two,
         ) => "Port 2",
@@ -1235,8 +1313,8 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
-        (Layout::Atari2600, Port::One) => "Left jack",
-        (Layout::Atari2600, Port::Two) => "Right jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::One) => "Left jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::Two) => "Right jack",
     }
 }
 
@@ -1260,10 +1338,17 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
     {
         return (*label).into();
     }
-    if layout == Layout::Atari2600
-        && let Some((_, label)) = A26_CONSOLE
-            .iter()
-            .find(|(candidate, _)| *candidate == button)
+    let console = match layout {
+        Layout::Atari2600 => Some(A26_CONSOLE.as_slice()),
+        Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
+        _ => None,
+    };
+    // The console's buttons are named on the left jack's rows; on the 7800 the
+    // right jack's rows keep their own Start, Select and X names for a
+    // SNES2Atari adapter.
+    if let Some(rows) = console
+        && (layout != Layout::Atari7800 || port == Port::One)
+        && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)
     {
         return (*label).into();
     }
@@ -1343,6 +1428,7 @@ pub(crate) struct BindingsView<'a, K, H> {
 }
 
 /// The Controls page's ports and rows.
+#[allow(clippy::too_many_lines)] // One port layout per system.
 pub(crate) fn bindings_page<K, H>(
     view: &BindingsView<'_, K, H>,
     layout: Layout,
@@ -1375,6 +1461,9 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::Atari7800 => top_runtime::launch::a7800::A7800_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
                 Layout::Snes => top_session::SNES_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
@@ -1383,6 +1472,9 @@ where
                     .map(|key| (*key).into()),
                 Layout::PcEngine => Some(crate::launch::pce::PCE_PORT_KEY.into()),
                 Layout::PcFx => crate::launch::pcfx::PORTS
+                    .get(index)
+                    .map(|key| (*key).into()),
+                Layout::Jaguar => crate::launch::jag::PORTS
                     .get(index)
                     .map(|key| (*key).into()),
                 Layout::GameGear

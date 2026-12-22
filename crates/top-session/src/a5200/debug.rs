@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 CPU workspace and the shared host debugger commands.
 
-use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
+use alloc::{boxed::Box, format, string::String, sync::Arc, vec, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
     a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
@@ -90,9 +90,12 @@ impl A5200Session {
         self.staging.inspect.get_or_insert_with(new_inspect)
     }
 
-    fn install_rule(&mut self, rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
+    fn install_rule(&mut self, mut rule: Rule, old: Option<RuleId>) -> Result<RuleId, DebugError> {
         self.admit_debug()?;
-        let rule = ArmedRule::new(rule)?;
+        let rule = match self.bind_source(&mut rule)? {
+            Some(code) => ArmedRule::at(rule, code)?,
+            None => ArmedRule::new(rule)?,
+        };
         if let Some(old) = old {
             let inspect = self.debugger();
             if inspect.obs.rules.remove(&old).is_none() {
@@ -100,9 +103,32 @@ impl A5200Session {
             }
             inspect.obs.statuses.remove(&old);
         }
+        Ok(self.arm(rule))
+    }
+
+    pub(super) fn arm(&mut self, rule: ArmedRule) -> RuleId {
         let id = self.new_debug_id();
         self.debugger().obs.rules.insert(id, rule);
-        Ok(id)
+        id
+    }
+
+    /// Forget the breakpoints and the source step bound to a replaced table.
+    pub(super) fn drop_symbol_rules(&mut self) {
+        let Some(inspect) = &mut self.staging.inspect else {
+            return;
+        };
+        let obs = &mut inspect.obs;
+        obs.rules.retain(|_, rule| !rule.uses_symbols());
+        let rules = &obs.rules;
+        obs.statuses.retain(|id, _| rules.contains_key(id));
+        if obs
+            .step
+            .is_some_and(|step| matches!(step.goal, Goal::Source { .. }))
+        {
+            obs.step = None;
+        }
+        obs.symbols = Arc::default();
+        self.detach_idle_observer();
     }
 
     pub(super) fn debug_location(&self, pc: u16) -> Location {
@@ -112,7 +138,7 @@ impl A5200Session {
             pc: u32::from(pc),
             bytes: bytes[..len].to_vec(),
             complete: true,
-            label: self.bank_label(pc),
+            label: self.name_at(pc).or_else(|| self.bank_label(pc)),
         }
     }
 
@@ -150,6 +176,10 @@ impl A5200Session {
                 let pc = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
                 Ok(Goal::AtPc { pc, stack: None })
             }
+            // Without a line to leave, a source step is one instruction.
+            StepUnit::Source { master: SALLY } => Ok(self
+                .line_key(registers.pc)
+                .map_or(Goal::Instruction, |line| Goal::Source { line })),
             StepUnit::Line => Ok(Goal::Line),
             StepUnit::Field => {
                 let edge = self
@@ -409,6 +439,8 @@ impl Probe for A5200Session {
         let goal = self.step_goal(unit)?;
         let start = self.cut();
         let id = self.new_debug_id();
+        let symbols = Arc::clone(&self.staging.symbols);
+        self.debugger().obs.symbols = symbols;
         self.debugger().obs.step = Some(PendingStep {
             id,
             unit,
@@ -478,9 +510,9 @@ impl Probe for A5200Session {
                 let line = ListingLine {
                     pc: u32::from(pc),
                     bytes: row.bytes.to_vec(),
-                    label: self.bank_label(pc),
+                    label: self.name_at(pc).or_else(|| self.bank_label(pc)),
                     text: row.marked_text(),
-                    target: None,
+                    target: row.target.and_then(|target| self.name_at(target)),
                 };
                 pc = pc.wrapping_add(u16::try_from(row.bytes.len()).unwrap_or_default());
                 Ok(line)
@@ -494,6 +526,40 @@ impl Probe for A5200Session {
             return None;
         }
         mos6502::decode(u16::try_from(pc).ok()?, bytes).map(|row| row.marked_text())
+    }
+
+    fn supports_labels(&self, master: SourceId) -> bool {
+        master == SALLY && !self.staging.symbols.is_empty()
+    }
+
+    fn break_at_label(&mut self, name: &str) -> Result<RuleId, DebugError> {
+        self.break_at_name(name)
+    }
+
+    fn symbol_at(&self, master: SourceId, pc: u32, bank: Option<u16>) -> Option<(String, u32)> {
+        (master == SALLY)
+            .then(|| u16::try_from(pc).ok())
+            .flatten()
+            .and_then(|pc| self.name_in_bank(pc, bank))
+    }
+
+    fn space_symbol(&self, space: AddressSpace, offset: u64) -> Option<(String, u32)> {
+        (space == BUS)
+            .then(|| u16::try_from(offset).ok())
+            .flatten()
+            .and_then(|at| self.name_at(at))
+    }
+
+    fn source_view(
+        &self,
+        master: SourceId,
+        pc: Option<u32>,
+        interleaved: bool,
+    ) -> Option<top_host_api::SourceView> {
+        if master != SALLY || self.admit_debug().is_err() {
+            return None;
+        }
+        self.source_excerpt(pc, interleaved)
     }
 
     fn gtia_supported(&self) -> bool {
@@ -801,6 +867,14 @@ impl Probe for A5200Session {
         Ok(self.cdl().map_or_else(CdlSummary::default, Cdl::summary))
     }
 
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Ca65)
+    }
+
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Mads)
+    }
+
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         let staging = &mut *self.staging;
@@ -863,6 +937,16 @@ impl A5200Session {
             return Ok(());
         }
         self.admit_debug()
+    }
+
+    fn export_cart_source(
+        &self,
+        dialect: top_probe::a5200::export::Dialect,
+    ) -> Result<String, DebugError> {
+        let cart = self.system.a5200_cartridge();
+        let flags = self.cdl_read(ROM, 0, cart.rom().len())?;
+        top_probe::a5200::export::export_source(cart, &flags, self.symbols(), dialect)
+            .map_err(|_| DebugError::InvalidTarget)
     }
 
     fn cdl(&self) -> Option<&Cdl> {

@@ -12,6 +12,7 @@ pub struct CartridgeHashes {
 /// Whole-system snapshots joined on the cartridge payload SHA-1.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DatabaseGame {
+    pub title: Option<String>,
     pub compatibility: Option<Compatibility>,
     pub media: Vec<GameMedia>,
     pub hacks: Vec<DatabaseHack>,

@@ -39,6 +39,7 @@ pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
 pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[allow(clippy::struct_excessive_bools)] // Independent wire and latch states.
 pub(super) struct BoardState {
     #[id(1)]
     pub overlay_done: bool,
@@ -50,6 +51,9 @@ pub(super) struct BoardState {
     pub ipl: Received,
     #[id(6)]
     pub dint: bool,
+    /// The development upload has been applied since the last reset.
+    #[id(7)]
+    pub sideloaded: bool,
 }
 
 pub(super) struct Board {

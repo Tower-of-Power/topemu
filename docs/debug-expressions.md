@@ -295,6 +295,8 @@ on MPR page 1.
 
 ## Atari 5200
 
+See the [Atari 5200 debugger guide](debug-atari-5200.md#expressions) for using these rules in the workspace.
+
 SALLY rules use `cpu.PC`, `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S` and
 `cpu.P`. Names are case-insensitive. `scanline` is the physical ANTIC
 line, `cycle` is its 0–113 CPU slot, and `frame` is the number of

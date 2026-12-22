@@ -188,6 +188,17 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_gun(&self, input: Option<top_host_api::GunInput>) {
         self.inner.set_gun(input);
     }
+    fn gba_sensors(&mut self) -> Option<top_runtime::gba_sensors::GbaSensorSample> {
+        if self.open() {
+            self.inner.gba_sensors()
+        } else {
+            None
+        }
+    }
+    // Like the gun, writes pass through: only reads are gated.
+    fn set_gba_sensors(&self, sample: Option<top_runtime::gba_sensors::GbaSensorSample>) {
+        self.inner.set_gba_sensors(sample);
+    }
     fn keyboard(&mut self, capacity: usize, change: &mut dyn FnMut(ControlChange)) {
         if self.open() {
             let sent = &mut self.keys_sent;
@@ -341,6 +352,8 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
         Family::Atari7800 => Family::Atari7800.label(),
+        Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",
+        Family::Jaguar => Family::Jaguar.label(),
     }
 }
 
@@ -348,11 +361,18 @@ const MEGA_CD_BRAM: &str = "Mega CD backup RAM";
 const NGCD_CARD: &str = "Neo Geo CD memory card";
 const MLD_BRAM: &str = "Mega LD backup RAM";
 const PCFX_BACKUP: &str = "PC-FX backup memory";
+/// The CD unit's EEPROM and the Memory Track, shared by every Jaguar CD disc.
+const JAG_CD_SAVES: &str = "Jaguar CD save memory";
 
 /// The backup store a disc system shares across games, if any.
 fn shared_store(running: &Running) -> Option<&'static str> {
     if running.ngcd {
         return Some(NGCD_CARD);
+    }
+    if running.family == top_content::Family::Jaguar
+        && crate::launch::jag::cd_game_key(&running.key)
+    {
+        return Some(JAG_CD_SAVES);
     }
     running.cd.as_ref().and_then(|cd| {
         Some(match cd.reading.kind {
@@ -374,6 +394,10 @@ fn staged_store(staged: &launch::Staged) -> Option<&'static str> {
         Some(MLD_BRAM)
     } else if staged.pcfx().is_some() {
         Some(PCFX_BACKUP)
+    } else if staged.family == top_content::Family::Jaguar
+        && crate::launch::jag::cd_game_key(&staged.key)
+    {
+        Some(JAG_CD_SAVES)
     } else {
         None
     }
@@ -424,7 +448,17 @@ fn conflict(game: &Running, staged: &launch::Staged) -> Option<String> {
     if staged.live_m92() || staged.pcb_path().is_some() {
         return Some("Screen 2 cannot use a cartridge in a physical slot.".into());
     }
+    if shares_a7800_store(game, staged) {
+        return Some("Screen 2 cannot share an Atari 7800's saved scores.".into());
+    }
     shares_files(game, staged)
+}
+
+fn shares_a7800_store(game: &Running, staged: &launch::Staged) -> bool {
+    staged
+        .a7800_stores()
+        .iter()
+        .any(|store| game.a7800_stores.contains(store))
 }
 
 impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
@@ -598,6 +632,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let compare = self.compare.as_ref()?;
         if staged.xband().is_some() || staged.is_xband() || staged.is_linked() {
             return Some("Compare cannot run beside an XBAND modem or linked Game Gears.".into());
+        }
+        if shares_a7800_store(&compare.running, staged) {
+            return Some("Screen 2 holds the saved scores this game needs.".into());
         }
         shares_files(&compare.running, staged)
     }

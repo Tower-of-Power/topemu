@@ -94,6 +94,7 @@ library-soundtrack-source-cd = CD 音声
 library-soundtrack-missing = ゲームファイルが見つかりません。
 # Context: Soundtrack tab, shown before the host answers with the game's tracks. Room: one line.
 library-soundtrack-looking = 音声トラックを探しています…
+library-soundtrack-no-cd-audio = このディスクにはCDオーディオトラックがありません。
 # Context: Soundtrack tab: accessible name of the seek line under the current track. Read by screen readers only.
 library-soundtrack-position = 再生位置
 # Context: Soundtrack tab: what a screen reader says for the seek line's value. $elapsed and $total are times such as 0:18 and 2:30. Read by screen readers only.
@@ -122,6 +123,10 @@ library-soundtrack-row-current = { $number }. { $title }、再生中、残り { 
 library-soundtrack-blocked-game = ゲームがサウンドを使用中です。ここで聴くには、ゲームを一時停止してライブラリに戻ってください。
 # Context: Soundtrack tab, when Play is refused because the music editor is open. Room: two lines.
 library-soundtrack-blocked-music = ここで聴くには、ミュージックエディターを閉じてください。
+# Context: Soundtrack tab, when a GBA soundtrack file (GSF) cannot be read. Room: two lines.
+library-soundtrack-gsf-unreadable = 読み込めるGSFトラックが見つかりません。
+# Context: Soundtrack tab, when a GBA soundtrack track fails to start. $detail is the technical reason, in English. Room: two lines.
+library-soundtrack-gsf-failed = このGSFトラックは再生できません：{ $detail }
 # Context: Accessible name of the Now playing bar at the bottom of the library, which keeps playing a game's soundtrack while the player browses. $title is that game's title. Read by screen readers only.
 library-now-playing-region = サウンドトラック: { $title }
 # Context: Now playing bar: accessible name of the album area (cover and titles), which shows the game and its Soundtrack tab. $track is the track's title, $title the game's. Read by screen readers only.

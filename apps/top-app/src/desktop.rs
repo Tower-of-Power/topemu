@@ -12,12 +12,15 @@ mod controls;
 mod data_folders;
 mod diagnostics;
 mod disc;
+mod ereader;
 mod events;
 mod fonts;
 mod game_runtime;
 mod game_switch;
 mod gb_camera;
 mod gb_pair;
+mod gba_link;
+mod gba_sensors;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -25,6 +28,7 @@ mod gun;
 mod hack_browser;
 mod input_profiles;
 mod input_profiles_pads;
+mod jag_saves;
 mod layout;
 mod library_data;
 mod library_details;
@@ -47,6 +51,7 @@ mod presentation;
 mod recent_saves;
 mod redraw;
 mod screenshots;
+mod seat_window;
 mod session_flow;
 mod settings_ui;
 mod shutdown;
@@ -364,6 +369,7 @@ impl shutdown::Shutdown for Desktop {
         let compare = self.leave_compare();
         let gb_pair = self.gb_pair.stop();
         let lynx_link = self.lynx_link.stop();
+        let gba_link = self.gba_link.stop();
         self.audio.shutdown();
         let close = Desktop::close(self);
         let library_meta = self.library_meta.flush();
@@ -378,6 +384,7 @@ impl shutdown::Shutdown for Desktop {
             compare,
             gb_pair,
             lynx_link,
+            gba_link,
             close,
             recording,
             library_meta,
@@ -415,6 +422,7 @@ fn event_loop(
         platform.set_pad_navigation(
             !app.gb_pair.running()
                 && !app.lynx_link.running()
+                && !app.gba_link.running()
                 && app.pad_drives_ui()
                 && app.sc_capture() != Some(true),
         );
@@ -452,7 +460,9 @@ fn event_loop(
                 }
             }
         }
-        platform.set_aux_windows(&app.lynx_link.window_ids());
+        let mut seat_windows = app.lynx_link.window_ids();
+        seat_windows.extend(app.gba_link.window_ids());
+        platform.set_aux_windows(&seat_windows);
         let (batch, music_events) = platform.pump_with_tool(
             window,
             &app.bridge,
@@ -512,6 +522,7 @@ fn event_loop(
             app.event(event);
         }
         app.sync_rumble(platform, window.has_input_focus());
+        app.sync_gba_sensors(platform, window);
         for event in batch.render {
             if app.gl_active() {
                 // SDL's renderer events; the window has no canvas now.
@@ -528,6 +539,12 @@ fn event_loop(
         choice_dirty |= app.gb_pair.pump(window);
         choice_dirty |= app.pump_a5200(window);
         choice_dirty |= app.lynx_link.pump(
+            window,
+            &batch.closed_windows,
+            &batch.aux_render,
+            batch.focused_window,
+        );
+        choice_dirty |= app.gba_link.pump(
             window,
             &batch.closed_windows,
             &batch.aux_render,
@@ -553,7 +570,7 @@ fn event_loop(
         }
         if let Some(path) = files
             .first()
-            .filter(|_| !app.gb_pair.open && !app.lynx_link.open)
+            .filter(|_| !app.gb_pair.open && !app.lynx_link.open && !app.gba_link.open)
         {
             app.request_open(path);
             // The new runtime did not exist during this iteration's pump.
@@ -639,6 +656,8 @@ fn event_loop(
 
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
+    /// Host settings of the sensors of a Game Boy Advance cartridge.
+    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
@@ -650,6 +669,9 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    hardware_family: top_content::Family,
+    /// A Game Boy cartridge on a GBA, so `L` and `R` reach it.
+    gb_on_gba: bool,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
@@ -664,6 +686,8 @@ struct Running {
     title: String,
     files: crate::folders::GameFiles,
     pcb_path: Option<PathBuf>,
+    /// An Atari 7800's locked stores, released before another game takes them.
+    a7800_stores: Vec<PathBuf>,
     core: crate::GameRuntime,
     audio_owner: Option<SdlAudio>,
     /// Open while this session takes the controllers (`compare`).
@@ -676,6 +700,10 @@ struct Running {
     /// The saves folder of a PC Engine game and the file of each memory its
     /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
     pce_saves: Option<(PathBuf, [Option<String>; 3])>,
+    /// The running GBA cartridge is an e-Reader.
+    ereader: bool,
+    /// The running GBA cartridge's game code.
+    gba_game_id: Option<u32>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a
@@ -700,7 +728,10 @@ struct Running {
     a7800_memory_capture: bool,
     a7800_dma_budget_capture: bool,
     a7800_guest_capture: bool,
+    a7800_symbols_capture: bool,
     a7800_audio_panel: bool,
+    jag_device_capture: Option<top_host_api::JagDeviceCapture>,
+    jag_bus_timeline_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -737,7 +768,7 @@ impl Running {
     }
 
     fn input_layout(&self) -> top_runtime::input::Layout {
-        if self.hosted.is_some() || crate::launch::jag::game_key(&self.key) {
+        if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
@@ -746,7 +777,7 @@ impl Running {
         } else if self.ngcd {
             top_runtime::input::Layout::NeoGeoCd
         } else {
-            controls::input_layout_or_default(Some(self.family))
+            controls::input_layout_or_default(Some(self.hardware_family))
         }
     }
 
@@ -777,9 +808,12 @@ enum Pending {
     ExportTdoNvram(PathBuf),
     ExportPceSave(PathBuf),
     ImportPceSave,
+    /// Card strips sent to the e-Reader.
+    SwipeCard(usize),
     Events,
     Palette(bool),
     Cheats,
+    GbaCheats,
     Save(SlotNumber),
     Load(SlotNumber),
     Debug(debugger::Command),
@@ -792,6 +826,7 @@ struct Desktop<I = SdlInput> {
     game: Option<Running>,
     gb_pair: gb_pair::LinkDesk,
     lynx_link: lynx_link::LinkDesk,
+    gba_link: gba_link::LinkDesk,
     /// The compare view's screen 2, beside `game` (issue #291).
     compare: Option<compare::Compare>,
     compare_picker: Option<Receiver<FileChoice>>,
@@ -854,6 +889,7 @@ struct Desktop<I = SdlInput> {
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
     tdo_nvram: tdo_nvram::Manager,
+    jag_saves: jag_saves::Manager,
     ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
@@ -914,6 +950,12 @@ struct Desktop<I = SdlInput> {
     )>,
     /// A `HuCard` waiting for its bit order, with its game key.
     pce_order_prompt: Option<(top_content::Source, String)>,
+    /// An Atari 7800 image waiting for its cartridge layout.
+    a7800_board_prompt: Option<(
+        top_content::Source,
+        launch::a7800::BoardPrompt,
+        crate::load_error::Problem,
+    )>,
     /// Landscape window size remembered before rotating to portrait `av_info`
     /// (for example Atari Lynx `102×160`), restored when returning to landscape.
     saved_landscape_window: Option<[u32; 2]>,
@@ -936,6 +978,7 @@ struct Desktop<I = SdlInput> {
     vdp_exports: (Sender<VdpExportChoice>, Receiver<VdpExportChoice>),
     bram_choices: (Sender<bram::Choice>, Receiver<bram::Choice>),
     pce_save_choices: (Sender<pce_saves::Choice>, Receiver<pce_saves::Choice>),
+    card_choices: (Sender<ereader::Choice>, Receiver<ereader::Choice>),
     integer_scaling: bool,
     /// The interface's view (UX-A1). Stored with the presentation
     /// preferences; never read by emulation.
@@ -1050,6 +1093,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             game: None,
             gb_pair: gb_pair::LinkDesk::default(),
             lynx_link: lynx_link::LinkDesk::default(),
+            gba_link: gba_link::LinkDesk::default(),
             compare: None,
             compare_picker: None,
             gates: compare::Gates::default(),
@@ -1104,6 +1148,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
             tdo_nvram: tdo_nvram::Manager::default(),
+            jag_saves: jag_saves::Manager::default(),
             ngcd_card_prep: None,
             config,
             config_save_after: None,
@@ -1140,6 +1185,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a5200: a5200::A5200Desk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
+            a7800_board_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1157,6 +1203,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             vdp_exports: mpsc::channel(),
             bram_choices: mpsc::channel(),
             pce_save_choices: mpsc::channel(),
+            card_choices: mpsc::channel(),
             integer_scaling: false,
             audience,
             motion,
@@ -1240,6 +1287,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .settings
             .game_boards
             .insert(key.to_owned(), choice.key().into());
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Save the Atari 7800 cartridge layout the player picked and open the
+    /// image again.
+    pub(super) fn apply_a7800_board_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        choice: &str,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), choice.to_owned());
         self.save_config();
         self.request_open_source(source);
     }
@@ -1345,6 +1408,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if let Err(error) = choice.and_then(|path| {
                 path.map_or(Ok(()), |path| self.pce_save_choice(id, save, export, path))
             }) {
+                self.report(error);
+            }
+            changed = true;
+        }
+        while let Ok((id, choice)) = self.card_choices.1.try_recv() {
+            if let Err(error) = choice
+                .and_then(|path| path.map_or(Ok(()), |path| self.ereader_card_choice(id, &path)))
+            {
                 self.report(error);
             }
             changed = true;
@@ -1640,6 +1711,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if let Err(error) = self.pick_tdo_export(window) {
             self.report(error);
         }
+        if let Err(error) = self.pick_jag_save(window) {
+            self.report(error);
+        }
         if let Err(error) = self.bios.show_picker(window) {
             self.report(error);
         }
@@ -1780,6 +1854,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::ExportCdBram => self.choose_bram(true, window)?,
             ShellCommand::ImportPceSave(save) => self.choose_pce_save(save, false, window)?,
             ShellCommand::ExportPceSave(save) => self.choose_pce_save(save, true, window)?,
+            ShellCommand::ScanEreaderCard => self.choose_ereader_card(window)?,
             ShellCommand::ExportPcfxCard => self.choose_pcfx_card(window)?,
             ShellCommand::OpenMegaLd { japan } => self.request_mld_player(japan),
             ShellCommand::OpenNeoGeoCd => self.request_ngcd(None),

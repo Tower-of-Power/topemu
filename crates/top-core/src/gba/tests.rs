@@ -12,6 +12,7 @@ use top_bus::{CycleKind, ProbeEvent, Size};
 use top_state::file::Directory;
 use top_time::Time;
 
+mod multiboot;
 mod sound;
 
 use super::{
@@ -25,6 +26,7 @@ use super::{
 };
 
 mod boot;
+mod log_ports;
 
 pub(super) fn fixture_config(rom: Box<[u8]>, boot: GbaBoot, bios: Box<[u8]>) -> GbaConfig {
     let rom_hash = Sha256::digest(&rom).into();

@@ -640,6 +640,7 @@ pub(crate) fn shell_status<'a>(
         mars_view: None,
         sms_vdp: false,
         keypad: false,
+        stick_calibration: false,
         loose_cartridge: false,
         no_disc: false,
         can_link_gg: false,
@@ -647,6 +648,7 @@ pub(crate) fn shell_status<'a>(
         cd: None,
         mdplus: None,
         pce_saves: [false; 3],
+        ereader: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,

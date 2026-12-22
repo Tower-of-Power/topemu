@@ -41,7 +41,7 @@ pub enum BoxAspect {
     /// 32X, the CD add-ons in their tall cases and the Neo Geo AES box.
     Tall,
     /// 3:4, the shorter card box or case: Game Gear, SG-1000, SC-3000,
-    /// Atari 2600, Neo Geo Pocket, Neo Geo CD, Mega LD, and a system this
+    /// Atari 2600 and 7800, Neo Geo Pocket, Neo Geo CD, Mega LD, and a system this
     /// build does not know.
     Standard,
 }
@@ -62,6 +62,7 @@ impl BoxAspect {
             | System::Sg1000
             | System::Sc3000
             | System::Atari2600
+            | System::Atari7800
             | System::Atari5200
             | System::GameBoy
             | System::GameBoyColor
@@ -76,6 +77,8 @@ impl BoxAspect {
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
+            | System::Jaguar
+            | System::JaguarCd
             | System::Tdo
             | System::PcFx
             | System::NeoGeoCd
@@ -103,6 +106,7 @@ fn system_of(system: &str) -> System {
         "LD-ROM²" => System::PcEngineLd,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
@@ -120,6 +124,8 @@ fn system_of(system: &str) -> System {
         "SuperGrafx" | "SGX" | "NEC - SuperGrafx" => System::SuperGrafx,
         "Neo Geo" => System::NeoGeo,
         "3DO" => System::Tdo,
+        "Jaguar" | "Atari - Jaguar" => System::Jaguar,
+        "Jaguar CD" | "Atari - Jaguar CD" => System::JaguarCd,
         "PC-FX" => System::PcFx,
         "Neo Geo CD" => System::NeoGeoCd,
         "Neo Geo Pocket" | "Pocket" => System::NeoGeoPocket,
@@ -472,6 +478,7 @@ mod tests {
             System::Sg1000,
             System::Sc3000,
             System::Atari2600,
+            System::Atari7800,
             System::Atari5200,
             System::GameBoy,
             System::GameBoyColor,
@@ -487,6 +494,8 @@ mod tests {
             System::NeoGeoPocketColor,
             System::NeoGeoCd,
             System::MegaLd,
+            System::Jaguar,
+            System::JaguarCd,
             System::Unidentified,
             System::All,
         ] {

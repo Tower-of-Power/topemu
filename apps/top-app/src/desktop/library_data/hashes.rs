@@ -28,16 +28,44 @@ pub(super) struct Job {
     pub id: GameId,
     pub source: Source,
     pub family: Option<Family>,
-    pub tdo: bool,
-    /// A PC Engine CD row, identified by its program data.
-    pub pce_cd: bool,
+    pub disc: Option<DiscKind>,
     pub media: Media,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum DiscKind {
+    Tdo,
+    PceCd,
+    JaguarCd,
 }
 
 pub(super) enum Media {
     Read,
     // A row restored at startup can reuse its saved hash without opening media.
     Saved(Option<Stamp>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+enum CartridgeLayout {
+    Raw,
+    Sega,
+    Snes,
+    Nes,
+    HuCard,
+    Jaguar,
+}
+
+impl From<Option<Family>> for CartridgeLayout {
+    fn from(family: Option<Family>) -> Self {
+        match family {
+            Some(Family::MegaDrive | Family::S32x) => Self::Sega,
+            Some(Family::Snes) => Self::Snes,
+            Some(Family::Nes) => Self::Nes,
+            Some(Family::PcEngine | Family::SuperGrafx) => Self::HuCard,
+            Some(Family::Jaguar) => Self::Jaguar,
+            _ => Self::Raw,
+        }
+    }
 }
 
 /// A versioned on-disk index. Keys include the full source path and archive
@@ -47,6 +75,8 @@ struct CachedHash {
     stamp: Stamp,
     normalize_md: bool,
     #[serde(default)]
+    cartridge_layout: Option<CartridgeLayout>,
+    #[serde(default)]
     tdo: bool,
     #[serde(default)]
     pce_cd: bool,
@@ -54,6 +84,20 @@ struct CachedHash {
     md5: [u8; 16],
     sha1: [u8; 20],
     save_key: String,
+}
+
+impl CachedHash {
+    fn disc_kind(&self) -> Option<DiscKind> {
+        if self.tdo {
+            Some(DiscKind::Tdo)
+        } else if self.pce_cd {
+            Some(DiscKind::PceCd)
+        } else if crate::launch::jag::cd_game_key(&self.save_key) {
+            Some(DiscKind::JaguarCd)
+        } else {
+            None
+        }
+    }
 }
 
 fn source_key(source: &Source) -> String {
@@ -102,131 +146,29 @@ fn lookup_with(
         Media::Saved(stamp) => stamp,
     }
     .ok_or(io::ErrorKind::NotFound)?;
-    let normalize_md = matches!(
-        job.family,
-        Some(
-            Family::MegaDrive
-                | Family::S32x
-                | Family::Snes
-                | Family::Nes
-                | Family::PcEngine
-                | Family::SuperGrafx
-        )
-    );
+    let layout = CartridgeLayout::from(job.family);
     if let Some(prev) = prev.filter(|entry| {
         entry.stamp == stamp
-            && entry.normalize_md == normalize_md
-            && entry.tdo == job.tdo
-            && entry.pce_cd == job.pce_cd
+            && entry.cartridge_layout.unwrap_or(CartridgeLayout::Raw) == layout
+            && (!entry.normalize_md || entry.cartridge_layout.is_some())
+            && entry.disc_kind() == job.disc
             // CUE/ISO file stamps only cover the sheet file, not sibling binary tracks,
             // so `Media::Read` re-probes discs instead of reusing a single-file stamp.
-            && (!(job.tdo || job.pce_cd) || matches!(job.media, Media::Saved(_)))
+            && (job.disc.is_none() || matches!(job.media, Media::Saved(_)))
     }) {
         return Ok(prev.clone());
     }
     if matches!(job.media, Media::Saved(_)) {
         return Err(io::ErrorKind::NotFound.into());
     }
-    if job.tdo {
+    if let Some(kind) = job.disc {
         let (stream, stop) = disc.ok_or(io::ErrorKind::InvalidInput)?;
-        let cancelled = || stop.load(Ordering::Acquire);
-        let options = top_content::ImportOptions::cancelling(&cancelled);
-        let probe = crate::launch::ngcd::probe(&job.source.path, &options, stream)
-            .map_err(io::Error::other)?;
-        if probe.evidence.identification
-            != top_content::DiscIdentification::Identified(top_content::DiscFamily::Tdo)
-            || Stamp::read(&job.source.path) != Some(stamp)
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let sha1 = probe
-            .disc
-            .data_track_raw_sha1()
-            .ok_or(io::ErrorKind::NotFound)?;
-        return Ok(CachedHash {
-            stamp,
-            normalize_md: false,
-            tdo: true,
-            pce_cd: false,
-            crc32: 0,
-            md5: [0; 16],
-            sha1,
-            save_key: crate::launch::tdo::disc_key(&probe.disc),
-        });
-    }
-    if job.pce_cd {
-        let (stream, stop) = disc.ok_or(io::ErrorKind::InvalidInput)?;
-        let cancelled = || stop.load(Ordering::Acquire);
-        let options = top_content::ImportOptions::cancelling(&cancelled);
-        let probe = crate::launch::ngcd::probe(&job.source.path, &options, stream)
-            .map_err(io::Error::other)?;
-        if probe.evidence.identification
-            != top_content::DiscIdentification::Identified(top_content::DiscFamily::PceCd)
-            || Stamp::read(&job.source.path) != Some(stamp)
-        {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let sha1 = probe.disc.pce_cd_sha1().map_err(io::Error::other)?;
-        return Ok(CachedHash {
-            stamp,
-            normalize_md: false,
-            tdo: false,
-            pce_cd: true,
-            crc32: 0,
-            md5: [0; 16],
-            sha1,
-            save_key: crate::launch::pcecd::key_of(sha1),
-        });
+        return hash_disc(&job.source.path, kind, stamp, stream, stop);
     }
     #[cfg(test)]
     PAYLOAD_READS.set(PAYLOAD_READS.get() + 1);
     let (bytes, _) = job.source.read_library_payload_bounded()?;
-    let payload: Cow<'_, [u8]> = if matches!(job.family, Some(Family::MegaDrive | Family::S32x)) {
-        Cow::Owned(
-            top_session::Image::load(&bytes, top_session::Format::Auto)
-                .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
-                .into_bytes(),
-        )
-    } else if job.family == Some(Family::Snes) {
-        let opts = top_content::snes::SnesLoadOptions {
-            file_name: job
-                .source
-                .game_path()
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(ToOwned::to_owned),
-            ..top_content::snes::SnesLoadOptions::default()
-        };
-        match top_content::snes::resolve_snes_desktop(&bytes, &opts) {
-            Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
-            Err(_) => Cow::Borrowed(&bytes),
-        }
-    } else if job.family.is_some_and(Family::is_pc_engine) {
-        // Headerless CPU-order image; an ambiguous dump is hashed as stored.
-        match top_content::pce::prepare_hucard(&bytes, top_content::pce::Options::default(), &[]) {
-            Ok(prepared) => Cow::Owned(prepared.rom),
-            Err(_) => Cow::Borrowed(&bytes),
-        }
-    } else if job.family == Some(Family::Nes) {
-        match top_content::nes::resolve(
-            &bytes,
-            &top_content::nes::container::HardwareFields::default(),
-        ) {
-            Ok(resolved) => match resolved.media {
-                top_content::nes::loader::Load::Cartridge(cart) => {
-                    let mut raw = Vec::with_capacity(cart.chips.prg_len() + cart.chips.chr_len());
-                    for chip in cart.chips.prg.iter().chain(&cart.chips.chr) {
-                        raw.extend_from_slice(chip);
-                    }
-                    Cow::Owned(raw)
-                }
-                top_content::nes::loader::Load::Other(_) => Cow::Borrowed(&bytes),
-            },
-            Err(_) => Cow::Borrowed(&bytes),
-        }
-    } else {
-        Cow::Borrowed(&bytes)
-    };
+    let payload = cartridge_payload(&bytes, &job.source, layout)?;
     let CartridgeHashes { crc32, md5, sha1 } = digests(&payload);
     let save_key = crate::game_key(&bytes);
     if Some(stamp) != Stamp::read(&job.source.path) {
@@ -234,13 +176,130 @@ fn lookup_with(
     }
     Ok(CachedHash {
         stamp,
-        normalize_md,
+        normalize_md: layout != CartridgeLayout::Raw,
+        cartridge_layout: Some(layout),
         tdo: false,
         pce_cd: false,
         crc32,
         md5,
         sha1,
         save_key,
+    })
+}
+
+fn hash_disc(
+    path: &Path,
+    kind: DiscKind,
+    stamp: Stamp,
+    stream: &top_content::StreamOptions,
+    stop: &AtomicBool,
+) -> io::Result<CachedHash> {
+    use top_content::{DiscFamily, DiscIdentification};
+
+    let cancelled = || stop.load(Ordering::Acquire);
+    let options = top_content::ImportOptions::cancelling(&cancelled);
+    let disc = top_content::stream_disc(path, &options, stream).map_err(io::Error::other)?;
+    let family = match kind {
+        DiscKind::Tdo => Some(DiscFamily::Tdo),
+        DiscKind::PceCd => Some(DiscFamily::PceCd),
+        DiscKind::JaguarCd => None,
+    };
+    if let Some(family) = family
+        && top_content::identify_disc(Some(&disc))
+            .map_err(io::Error::other)?
+            .identification
+            != DiscIdentification::Identified(family)
+    {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    if Stamp::read(path) != Some(stamp) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let (sha1, save_key) = match kind {
+        DiscKind::Tdo => (
+            disc.data_track_raw_sha1().ok_or(io::ErrorKind::NotFound)?,
+            crate::launch::tdo::disc_key(&disc),
+        ),
+        DiscKind::PceCd => {
+            let sha1 = disc.pce_cd_sha1().map_err(io::Error::other)?;
+            (sha1, crate::launch::pcecd::key_of(sha1))
+        }
+        DiscKind::JaguarCd => (
+            disc.manifest()
+                .jaguar_cd_sha1
+                .ok_or(io::ErrorKind::NotFound)?,
+            crate::launch::jag::disc_key(&disc),
+        ),
+    };
+    Ok(CachedHash {
+        stamp,
+        normalize_md: false,
+        cartridge_layout: None,
+        tdo: kind == DiscKind::Tdo,
+        pce_cd: kind == DiscKind::PceCd,
+        crc32: 0,
+        md5: [0; 16],
+        sha1,
+        save_key,
+    })
+}
+
+fn cartridge_payload<'a>(
+    bytes: &'a [u8],
+    source: &Source,
+    layout: CartridgeLayout,
+) -> io::Result<Cow<'a, [u8]>> {
+    Ok(match layout {
+        CartridgeLayout::Sega => Cow::Owned(
+            top_session::Image::load(bytes, top_session::Format::Auto)
+                .map_err(|error| io::Error::other(format!("Invalid cartridge image: {error:?}")))?
+                .into_bytes(),
+        ),
+        CartridgeLayout::Jaguar => {
+            Cow::Borrowed(top_runtime::launch::jag::Cartridge::normalized_bytes(bytes))
+        }
+        CartridgeLayout::Snes => {
+            let opts = top_content::snes::SnesLoadOptions {
+                file_name: source
+                    .game_path()
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(ToOwned::to_owned),
+                ..top_content::snes::SnesLoadOptions::default()
+            };
+            match top_content::snes::resolve_snes_desktop(bytes, &opts) {
+                Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
+                Err(_) => Cow::Borrowed(bytes),
+            }
+        }
+        CartridgeLayout::HuCard => {
+            // Headerless CPU-order image; an ambiguous dump is hashed as stored.
+            match top_content::pce::prepare_hucard(bytes, top_content::pce::Options::default(), &[])
+            {
+                Ok(prepared) => Cow::Owned(prepared.rom),
+                Err(_) => Cow::Borrowed(bytes),
+            }
+        }
+        CartridgeLayout::Nes => {
+            match top_content::nes::resolve(
+                bytes,
+                &top_content::nes::container::HardwareFields::default(),
+            ) {
+                Ok(resolved) => match resolved.media {
+                    top_content::nes::loader::Load::Cartridge(cart) => {
+                        let mut raw =
+                            Vec::with_capacity(cart.chips.prg_len() + cart.chips.chr_len());
+                        for chip in cart.chips.prg.iter().chain(&cart.chips.chr) {
+                            raw.extend_from_slice(chip);
+                        }
+                        Cow::Owned(raw)
+                    }
+                    top_content::nes::loader::Load::Other(_) => Cow::Borrowed(bytes),
+                },
+                Err(_) => Cow::Borrowed(bytes),
+            }
+        }
+        CartridgeLayout::Raw => Cow::Borrowed(bytes),
     })
 }
 
@@ -252,7 +311,7 @@ struct Saves<'a> {
     nes_battery: HashSet<String>,
     fds_delta: HashSet<String>,
     gb_battery: HashSet<String>,
-    lynx_saves: HashSet<String>,
+    lynx_durable: HashSet<String>,
     gba_battery: HashSet<String>,
     states: HashSet<(String, String)>,
 }
@@ -362,7 +421,7 @@ impl<'a> Saves<'a> {
             nes_battery: nes_battery_saves(&saves_dir),
             fds_delta: fds_delta_saves(&saves_dir),
             gb_battery: gb_battery_saves(&saves_dir),
-            lynx_saves: lynx_durable_saves(&saves_dir),
+            lynx_durable: lynx_durable_saves(&saves_dir),
             gba_battery: gba_battery_saves(&saves_dir),
             states: hashed_saves(&folders.path(DataFolder::States, config), ".state", '.'),
         }
@@ -370,7 +429,7 @@ impl<'a> Saves<'a> {
 
     fn has(&self, job: &Job, key: &str) -> bool {
         // Backup RAM belongs to the console, so only states are a disc's own.
-        if job.pce_cd {
+        if job.disc == Some(DiscKind::PceCd) {
             return self.states.contains(&("pce".to_owned(), key.to_owned()));
         }
         match job.family {
@@ -394,7 +453,7 @@ impl<'a> Saves<'a> {
                     || self.states.contains(&("gba".to_owned(), key.to_owned()))
             }
             Some(Family::Lynx) => {
-                self.lynx_saves.contains(key)
+                self.lynx_durable.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
             }
             Some(Family::PcEngine | Family::SuperGrafx) => {
@@ -468,7 +527,7 @@ pub(super) fn run(
             };
             let local = LocalGame {
                 hashes,
-                has_saves: !job.tdo && saves.has(&job, &result.save_key),
+                has_saves: job.disc != Some(DiscKind::Tdo) && saves.has(&job, &result.save_key),
                 save_key: result.save_key.as_str().into(),
             };
             current.insert(key, result);
@@ -532,8 +591,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(file),
             family: Some(Family::MegaDrive),
-            tdo: false,
-            pce_cd: false,
+            disc: None,
             media: Media::Read,
         };
         let loose = job(&loose);
@@ -573,6 +631,29 @@ mod tests {
     }
 
     #[test]
+    fn jaguar_payload_does_not_inherit_a_hash_from_another_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Fixture.j64");
+        let mut bytes = vec![0; 512 + 1024 * 1024];
+        bytes[0x600..0x604].fill(4);
+        fs::write(&path, &bytes).unwrap();
+        let mut job = Job {
+            id: GameId(1),
+            source: Source::file(path),
+            family: None,
+            disc: None,
+            media: Media::Read,
+        };
+        let mut cached = lookup(&job, None).unwrap();
+        cached.normalize_md = true;
+        cached.cartridge_layout = Some(CartridgeLayout::Sega);
+        job.family = Some(Family::Jaguar);
+        let identified = lookup(&job, Some(&cached)).unwrap();
+        assert_ne!(identified.sha1, cached.sha1);
+        assert_eq!(identified.sha1, digests(&bytes[512..]).sha1);
+    }
+
+    #[test]
     fn cached_library_rows_use_the_saved_hash_without_opening_media() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Fixture.md");
@@ -581,8 +662,7 @@ mod tests {
             id: GameId(1),
             source: Source::file(&path),
             family: Some(Family::MegaDrive),
-            tdo: false,
-            pce_cd: false,
+            disc: None,
             media: Media::Read,
         };
         let seeded = lookup(&job, None).unwrap();
@@ -611,8 +691,7 @@ mod cancellation_tests {
                 .map(|id| Job {
                     id: GameId(id),
                     family: None,
-                    tdo: false,
-                    pce_cd: false,
+                    disc: None,
                     media: Media::Read,
                     source: Source::file(temp.path().join(format!("{id}.bin"))),
                 })
@@ -678,8 +757,7 @@ mod cancellation_tests {
             id: GameId(1),
             source,
             family: None,
-            tdo: false,
-            pce_cd: false,
+            disc: None,
             media: Media::Read,
         };
         assert!(lookup(&job, None).is_err());

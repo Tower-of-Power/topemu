@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0, inicial)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, inicial)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = Ejecutar como en un GBA
+    .help = Juega en una Game Boy Advance, sea cual sea el modelo de hardware. L o R alterna entre imagen centrada y estirada, y los colores siguen el modelo de pantalla de GBA.
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Preferir Game Boy Color
     .help = Cuando Modelo de hardware es Automático, ejecuta juegos monocromos en Game Boy Color con colorización DMG.
@@ -396,10 +400,14 @@ option-shader-for-gb = Presentación LCD
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = BIOS de arranque
     .help = La opción automática usa la BIOS original si está disponible. La BIOS abierta es para partidas informales.
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = Automático
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = BIOS original
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = BIOS abierta
 
 ## Atari Lynx settings.
@@ -687,6 +695,161 @@ option-pce-lcd = Pantalla LCD de GT
 option-pce-lcd-off = Desactivada
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Activada
+
+## Atari 7800.
+
+# Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
+option-a7800-region = Estándar de TV
+    .help = Automático usa el estándar que registra el juego, y NTSC si no registra ninguno. Cada estándar necesita su propia BIOS.
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-auto = Automático
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-ntsc = NTSC
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-pal = PAL
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-1 = Puerto izquierdo
+    .help = Lo que está conectado en este puerto.
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-auto = Según el juego
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-proline = Mando ProLine
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-joystick = Joystick Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-paddles = Paddles Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-lightgun = Pistola de luz XG-1
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-driving = Mando de conducción
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-keypad = Teclado Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-st-mouse = Ratón de Atari ST
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-amiga-mouse = Ratón de Amiga
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-snes2atari = Adaptador SNES2Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-none = Nada
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-2 = Puerto derecho
+    .help = Lo que está conectado en este puerto. Un SaveKey o AtariVox elegido en un juego que empezó sin él se aplica en el próximo inicio.
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-auto = Según el juego
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-proline = Mando ProLine
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-joystick = Joystick Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-paddles = Paddles Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-lightgun = Pistola de luz XG-1
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-driving = Mando de conducción
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-keypad = Teclado Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-st-mouse = Ratón de Atari ST
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-amiga-mouse = Ratón de Amiga
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-snes2atari = Adaptador SNES2Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-atarivox = SaveKey / AtariVox
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-none = Nada
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-left = Dificultad izquierda
+    .help = El interruptor de dificultad al encender. Una consola sale de fábrica en B (Amateur).
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-b = B (Amateur)
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-a = A (Pro)
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-right = Dificultad derecha
+    .help = El interruptor de dificultad al encender. Una consola sale de fábrica en B (Amateur).
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-b = B (Amateur)
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-a = A (Pro)
+
+# Context: Atari 7800 General tab, speculative run-ahead depth. Room: ~24 characters.
+option-a7800-run-ahead = Run-ahead
+    .help = Muestra la imagen uno o dos campos por delante de los controles para ocultar el retardo. Cada campo cuesta el mismo tiempo de proceso otra vez.
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-0 = Desactivado
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-1 = 1 campo
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-2 = 2 campos
+
+# Context: Atari 7800 Video tab, how much of the picture to show. Room: ~24 characters.
+option-a7800-crop = Imagen visible
+    .help = Cuánta imagen se muestra.
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-stock = Televisor
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-safe = Área segura de TV
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-full = Cuadro completo
+
+# Context: Atari 7800 Cartridge section, the sound chip on the cartridge. POKEY is a chip name. Room: ~24 characters.
+option-a7800-sound = Chip de sonido
+    .help = Qué chip POKEY lleva el cartucho. Según el juego sigue su cabecera o la base de datos de cartuchos.
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-auto = Según el juego
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-none = Ninguno
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0440 = POKEY en $0440
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0450 = POKEY en $0450
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-dual = Dos POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0800 = POKEY en $0800
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-4000 = POKEY en $4000
+
+# Context: Atari 7800 General tab, the expansion under the game cartridge. Room: ~24 characters.
+option-a7800-hsc = Expansión de cartucho
+    .help = Elige la expansión que se conecta debajo del cartucho. Según el juego usa su cabecera o la base de datos de cartuchos.
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-auto = Según el juego
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-on = High Score Cartridge
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-off = No
+# Context: Choice of the Atari 7800 cartridge expansion option. XM is a product name. Room: ~28 characters.
+option-a7800-hsc-xm = XM
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = Paleta
+    .help = Tabla de colores con la que se muestran los códigos de color de la consola.
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = Estándar de la consola
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = Colores de artefacto
+    .help = Añade los colores extra que algunos juegos usaban en televisores antiguos. Solo en consolas NTSC.
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = No
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = Sí
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = Sí, colores invertidos
 
 ## PC Engine controller port (#568).
 
@@ -1030,6 +1193,13 @@ option-gba-rtc = Hora inicial del reloj
 option-gba-rtc-host = Hora del equipo
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = Fija (2000-01-01)
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = Registro de depuración
+    .help = Añade los puertos de registro de mGBA y no$gba, que la consola no tiene; los mensajes aparecen en la consola del depurador. El juego debe reiniciarse para usarlo.
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = No
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = Sí
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = Modelo de pantalla
     .help = La pantalla que imita la imagen. Por ahora todos los modelos muestran colores sin filtrar: aún no hay perfiles medidos.
@@ -1057,3 +1227,91 @@ option-gba-blend-three-quarters = 75%
 # Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gba = Presentación LCD
     .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. El modelo de pantalla y la mezcla están aparte en esta página.
+
+## Atari Jaguar and Jaguar CD rows (issue #718).
+
+# Context: Jaguar settings, the TV standard the console is built for. Room: ~24 characters.
+option-jag-region = Estándar de vídeo
+    .help = La norma de televisión de la consola.
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-ntsc = NTSC (60 Hz)
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-pal = PAL (50 Hz)
+# Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
+option-jag-boot-rom = ROM de arranque
+    .help = Automática usa el archivo elegido en Ajustes → BIOS; si no hay, Series K y después Model M.
+# Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
+option-jag-boot-rom-auto = Automática
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-k = Series K
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-m = Model M
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub93 = Stubulator '93
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
+option-jag-cd-unit = BIOS del CD
+    .help = Las ROM de arranque Stubulator necesitan la BIOS de desarrollo.
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-retail = Comercial
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-developer = Desarrollo
+# Context: Jaguar settings, the flash chip of the Memory Track save cartridge. Room: ~24 characters.
+option-jag-memory-track-chip = Memory Track
+    .help = Se instala cuando se elige la imagen de su cartucho en Ajustes → BIOS.
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-atmel = Flash Atmel
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-amd = Flash AMD
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-off = No instalado
+# Context: Jaguar settings, what is plugged into controller port 1. Room: ~24 characters.
+option-jag-port-1 = Puerto de mando 1
+    .help = El mando conectado a este puerto.
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-none = Nada conectado
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-pad = Mando de Jaguar
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary = Mando giratorio
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary-id = Mando giratorio (detectable)
+# Context: Jaguar settings, what is plugged into controller port 2. Room: ~24 characters.
+option-jag-port-2 = Puerto de mando 2
+    .help = El mando conectado a este puerto.
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-none = Nada conectado
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-pad = Mando de Jaguar
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary = Mando giratorio
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary-id = Mando giratorio (detectable)
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-st = Ratón de Atari ST
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga = Ratón de Amiga
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga-st = Ratón de Amiga en adaptador ST
+option-category-jag-machine = Consola Jaguar
+option-jag-cd-speed = Velocidad de datos del CD
+    .help = Una velocidad fija requiere un firmware de CD verificado y solo afecta a los datos. El audio del CD sigue a 44,1 kHz.
+option-jag-cd-speed-native = Controlada por el juego
+option-jag-cd-speed-1x = Fija 1×
+option-jag-cd-speed-2x = Fija 2×
+option-jag-clock-scale = Reloj de la consola
+    .help = Escala a la vez los relojes de la CPU, el bus, el vídeo y el audio interno.
+option-jag-clock-scale-1-1 = Original (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = Omitir bucles inactivos
+    .help = Omite las lecturas de bus en un salto del 68000 a sí mismo en la ROM de la consola. Puede cambiar la contención.
+option-jag-run-ahead = Run-ahead
+    .help = Muestra un campo previsto; el audio y las partidas siguen en el campo retenido.
+option-jag-run-ahead-0 = Desactivado
+option-jag-run-ahead-1 = 1 campo
+option-jag-run-ahead-2 = 2 campos

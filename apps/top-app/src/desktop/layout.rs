@@ -68,6 +68,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Vec::new(),
             );
         }
+        if self.gba_link.open {
+            return (
+                self.layout_gba_link(input, events),
+                top_ui::shell::ShellOutput::default(),
+                Vec::new(),
+            );
+        }
         self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
             return self.layout_living_room(input, events);
@@ -125,6 +132,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut panel = self.performance_panel(fullscreen, status.as_ref(), record_toggle.clone());
         // With screen 2 active, the playback hotkeys, menus, main toolbar
         // and slot picker act on it, so they read its state (issue #291).
+        let jag_in_use = self.jag_saves_in_use();
         let two = super::compare::Compare::active_two(self.compare.as_ref());
         let screen_two = two.map(|running| running.core.runtime.status());
         self.presenter.compare_rotation =
@@ -174,6 +182,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     console.colour_wired,
                     console.difficulty_a,
                 )
+            })
+            .or_else(|| {
+                let console = status.as_ref().and_then(|status| status.a7800_console)?;
+                self.game
+                    .as_ref()
+                    .is_some_and(|game| {
+                        game.hosted.is_none()
+                            && game.hardware_family == top_content::Family::Atari7800
+                    })
+                    .then(|| {
+                        top_ui::shell::ConsoleReading::a7800(
+                            console.reset,
+                            console.select,
+                            console.pause,
+                            console.difficulty_a,
+                        )
+                    })
             });
         self.presenter.neogeo_crop_304 = self
             .game
@@ -210,7 +235,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .filter(|g| g.hosted.is_none() && g.has_mars_video())
             .map(|_| self.presenter.mars_view);
         status_model.events_open = self.events.open;
-        status_model.keypad = self.game.as_ref().is_some_and(|game| game.a5200.is_some());
+        status_model.keypad = self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.a5200.is_some() || !game.jag_keypad_ports().is_empty());
+        status_model.stick_calibration =
+            self.game.as_ref().is_some_and(|game| game.a5200.is_some());
         self.shell.set_memory_windows(
             self.game
                 .as_ref()
@@ -363,6 +393,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
         let mut pce_order_answer = None;
+        let mut a7800_board_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -384,6 +415,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if ui.button("Link Atari Lynxes…").clicked() {
                         self.lynx_link.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if ui.button(top_i18n::t!("gba-link-open")).clicked() {
+                        self.gba_link.open = true;
                         ui.ctx().request_repaint();
                     }
                 });
@@ -440,6 +475,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
+                    && self.a7800_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -536,6 +572,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             } else {
                 std::borrow::Cow::Borrowed(&config.options)
             };
+            // The High Score Cartridge's global choice has its own setting.
+            let mut global = global;
+            if !config.a7800_hsc.is_default() {
+                global.to_mut().insert(
+                    top_runtime::launch::a7800::A7800_HSC_KEY.into(),
+                    config.a7800_hsc.key().into(),
+                );
+            }
             let running_options: Option<&dyn top_host_api::OptionSet> =
                 self.game.as_ref().map(|game| {
                     game.hosted.as_ref().map_or_else(
@@ -580,6 +624,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     save_diagnostic_logs: Some(config.save_diagnostic_logs),
                     enhanced_psg_running: self.game.as_ref().and_then(|game| game.enhanced_psg),
                     ngcd_card_prep,
+                    solar_light: self
+                        .game
+                        .as_ref()
+                        .and_then(|game| game.gba_sensors)
+                        .filter(|host| host.sensors.solar)
+                        .map(|host| host.solar),
                     master_volume: Some(top_ui::settings::MasterVolumePage {
                         percent: config.master_volume.percent(),
                         muted: config.master_volume.muted,
@@ -639,6 +689,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             let tdo_in_use = self.game.iter().chain(self.compare.iter().map(super::compare::Compare::running))
                 .any(|game| game.files.save == self.tdo_nvram.path());
             self.tdo_nvram.show(ui, tdo_in_use);
+            self.jag_saves.show(ui, &jag_in_use);
             if let Some((source, choice, problem)) = &self.disc_prompt {
                 disc_answer = select_disc_family(ui, source, choice, problem);
             }
@@ -697,6 +748,28 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     .collect();
                 nes_board_answer = notice::choose_nes_board(
                     ui,
+                    &title,
+                    &body,
+                    (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
+                    &choices,
+                );
+            }
+            if let Some((source, prompt, problem)) = &self.a7800_board_prompt {
+                let title = top_i18n::t!("dialog-a7800-board-title", title = source.title());
+                let body = if prompt.conflict {
+                    top_i18n::t!("dialog-a7800-board-conflict-body")
+                } else {
+                    let size = prompt.file_len.div_ceil(1024).to_string();
+                    top_i18n::t!("dialog-a7800-board-body", size = size.as_str())
+                };
+                let choices: Vec<String> = prompt
+                    .choices
+                    .iter()
+                    .map(|id| crate::launch::a7800::choice_label(id))
+                    .collect();
+                a7800_board_answer = notice::choose_from_list(
+                    ui,
+                    "choose 7800 board",
                     &title,
                     &body,
                     (!problem.detail.is_empty()).then_some(problem.detail.as_str()),
@@ -794,7 +867,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 output.game_only,
             );
             super::gun::tdo_pointer(ui, &output, &self.presenter, self.game.as_ref(), self.compare.as_ref(),
-                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open());
+                input_focused && !self.settings_window.is_open() && !self.tdo_nvram.is_open() && !self.jag_saves.is_open());
             gun.sample(
                 ui,
                 output.video_rect,
@@ -807,6 +880,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
                     && self.pce_order_prompt.is_none()
+                    && self.a7800_board_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -882,6 +956,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&picked) = choice.candidates.get(index)
             {
                 self.apply_nes_board_choice(&source, &choice.key, picked);
+            }
+        }
+        if let Some(answer) = a7800_board_answer {
+            let prompt = self.a7800_board_prompt.take();
+            if let Some(((source, prompt, _), index)) = prompt.zip(answer)
+                && let Some(&choice) = prompt.choices.get(index)
+            {
+                self.apply_a7800_board_choice(&source, &prompt.key, choice);
             }
         }
         if let Some(answer) = pce_order_answer {
@@ -975,6 +1057,7 @@ fn status_bar<'a>(
             .map_or([false; 3], |(_, files)| {
                 std::array::from_fn(|i| files[i].is_some())
             });
+        model.ereader = game.is_some_and(|game| game.ereader);
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));

@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0・初期)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0・初期)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = GBAで動かす
+    .help = ハードウェアモデルの設定にかかわらず、ゲームボーイアドバンスで遊びます。LまたはRで中央表示と引き伸ばし表示を切り替え、色はGBAの画面モデルに従います。
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Game Boy Color を優先
     .help = ハードウェアモデルが自動のとき、モノクロの Game Boy ソフトも DMG 着色付きで Game Boy Color で実行します。
@@ -396,10 +400,14 @@ option-shader-for-gb = LCD 表示
 
 ## Atari 5200 BIOS settings.
 
+# Context: Atari 5200 game settings, General tab: which BIOS starts the console; .help explains it under the row. Room: ~24 characters.
 option-a5200-bios = 起動 BIOS
     .help = 自動では、純正 BIOS が利用できる場合にそれを使用します。オープン BIOS は通常プレイ用です。
+# Context: Choice of the Atari 5200 Boot BIOS option: use the stock BIOS when there is one, else the open one. Room: ~28 characters.
 option-a5200-bios-auto = 自動
+# Context: Choice of the Atari 5200 Boot BIOS option: the original Atari BIOS. Room: ~28 characters.
 option-a5200-bios-stock = 純正 BIOS
+# Context: Choice of the Atari 5200 Boot BIOS option: the built-in open-source replacement. Room: ~28 characters.
 option-a5200-bios-open = オープン BIOS
 
 ## Atari Lynx settings.
@@ -687,6 +695,161 @@ option-pce-lcd = GT液晶画面
 option-pce-lcd-off = オフ
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = オン
+
+## Atari 7800.
+
+# Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
+option-a7800-region = TV 方式
+    .help = 「自動」はゲームに記録された方式を使い、記録がなければ NTSC にします。方式ごとに専用の BIOS が必要です。
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-auto = 自動
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-ntsc = NTSC
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-pal = PAL
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-1 = 左の端子
+    .help = この端子につなぐ機器です。
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-proline = ProLine パッド
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-joystick = Atari ジョイスティック
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-paddles = Atari パドル
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-lightgun = XG-1 光線銃
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-none = なし
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-2 = 右の端子
+    .help = この端子につなぐ機器です。SaveKey や AtariVox なしで始めたゲームで選んだ場合は、次回の起動から有効になります。
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-proline = ProLine パッド
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-joystick = Atari ジョイスティック
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-paddles = Atari パドル
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-lightgun = XG-1 光線銃
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-atarivox = SaveKey / AtariVox
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-none = なし
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-left = 左の難易度
+    .help = 電源を入れたときの難易度スイッチです。出荷時は B（アマチュア）です。
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-b = B（アマチュア）
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-a = A（プロ）
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-right = 右の難易度
+    .help = 電源を入れたときの難易度スイッチです。出荷時は B（アマチュア）です。
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-b = B（アマチュア）
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-a = A（プロ）
+
+# Context: Atari 7800 General tab, speculative run-ahead depth. Room: ~24 characters.
+option-a7800-run-ahead = 先読み (Run-ahead)
+    .help = 操作より 1～2 フィールド先の映像を表示して入力遅延を隠します。1 フィールドごとに同じ処理時間が追加でかかります。
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-0 = オフ
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-1 = 1 フィールド
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-2 = 2 フィールド
+
+# Context: Atari 7800 Video tab, how much of the picture to show. Room: ~24 characters.
+option-a7800-crop = 表示範囲
+    .help = 映像のどこまでを表示するかを選びます。
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-stock = テレビ相当
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-safe = テレビの安全領域
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-full = 全ラスター
+
+# Context: Atari 7800 Cartridge section, the sound chip on the cartridge. POKEY is a chip name. Room: ~24 characters.
+option-a7800-sound = サウンドチップ
+    .help = カートリッジに載っている POKEY です。「ゲームに合わせる」はヘッダーかカートリッジデータベースに従います。
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-none = なし
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0440 = $0440 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0450 = $0450 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-dual = POKEY 2 個
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0800 = $0800 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-4000 = $4000 の POKEY
+
+# Context: Atari 7800 General tab, the expansion under the game cartridge. Room: ~24 characters.
+option-a7800-hsc = カートリッジ拡張
+    .help = ゲームカートリッジの下に接続する拡張機器を選びます。ゲームに合わせる場合は、ヘッダーかカートリッジデータベースの設定を使います。
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-on = High Score Cartridge
+# Context: Choice of the Atari 7800 cartridge expansion option. Room: ~28 characters.
+option-a7800-hsc-off = オフ
+# Context: Choice of the Atari 7800 cartridge expansion option. XM is a product name. Room: ~28 characters.
+option-a7800-hsc-xm = XM
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = パレット
+    .help = 本体のカラーコードを表示するための色表です。
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = 本体の方式
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL
+# Context: Atari 7800 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
+option-a7800-artifact = アーティファクトカラー
+    .help = 一部のゲームが古いテレビで利用していた追加の色を表示します。NTSC本体のみ。
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-off = オフ
+# Context: Artifact colors choice. Room: ~24 characters.
+option-a7800-artifact-normal = オン
+# Context: Artifact colors choice, with the two colors exchanged. Room: ~24 characters.
+option-a7800-artifact-reversed = オン（色を入れ替え）
 
 ## PC Engine controller port (#568).
 
@@ -1030,6 +1193,13 @@ option-gba-rtc = 時計の開始時刻
 option-gba-rtc-host = 本体の時刻
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = 固定（2000-01-01）
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = 自作ソフトのデバッグログ
+    .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = オフ
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = オン
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = 画面モデル
     .help = 映像が再現する液晶パネルです。実測プロファイルがまだないため、現在はどのモデルも色を加工せず表示します。
@@ -1057,3 +1227,91 @@ option-gba-blend-three-quarters = 75%
 # Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
 option-shader-for-gba = LCD 表示
     .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、無い場合はそのまま描画します。画面モデルとフレームブレンドはこのページの別項目です。
+
+## Atari Jaguar and Jaguar CD rows (issue #718).
+
+# Context: Jaguar settings, the TV standard the console is built for. Room: ~24 characters.
+option-jag-region = 映像方式
+    .help = 本体が対応するテレビ方式です。
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-ntsc = NTSC (60 Hz)
+# Context: Jaguar settings, a choice of Video standard. Room: ~32 characters.
+option-jag-region-pal = PAL (50 Hz)
+# Context: Jaguar settings, which console boot ROM starts the game. Room: ~24 characters.
+option-jag-boot-rom = ブートROM
+    .help = 「自動」は設定 → BIOS で選んだファイルを使います。指定がなければ Series K、次に Model M です。
+# Context: Jaguar settings, a choice of Boot ROM. Room: ~32 characters.
+option-jag-boot-rom-auto = 自動
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-k = Series K
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-m = Model M
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub93 = Stubulator '93
+# Context: Jaguar settings, a choice of Boot ROM; a hardware name, left untranslated. Room: ~32 characters.
+option-jag-boot-rom-stub94 = Stubulator '94
+# Context: Jaguar settings, which Jaguar CD unit BIOS is used. Room: ~24 characters.
+option-jag-cd-unit = CD BIOS
+    .help = Stubulator のブートROMには開発用 BIOS が必要です。
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-retail = 市販版
+# Context: Jaguar settings, a choice of CD BIOS. Room: ~32 characters.
+option-jag-cd-unit-developer = 開発用
+# Context: Jaguar settings, the flash chip of the Memory Track save cartridge. Room: ~24 characters.
+option-jag-memory-track-chip = Memory Track
+    .help = 設定 → BIOS でカートリッジイメージを選ぶと装着されます。
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-atmel = Atmel フラッシュ
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-amd = AMD フラッシュ
+# Context: Jaguar settings, a choice of Memory Track. Room: ~32 characters.
+option-jag-memory-track-chip-off = 未装着
+# Context: Jaguar settings, what is plugged into controller port 1. Room: ~24 characters.
+option-jag-port-1 = コントローラーポート 1
+    .help = このポートに接続するコントローラーです。
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-none = 未接続
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-pad = Jaguar コントローラー
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary = ロータリーコントローラー
+# Context: Jaguar settings, a choice of Controller port 1. Room: ~32 characters.
+option-jag-port-1-rotary-id = ロータリーコントローラー(識別可能)
+# Context: Jaguar settings, what is plugged into controller port 2. Room: ~24 characters.
+option-jag-port-2 = コントローラーポート 2
+    .help = このポートに接続するコントローラーです。
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-none = 未接続
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-pad = Jaguar コントローラー
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-tap = Team Tap
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary = ロータリーコントローラー
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-rotary-id = ロータリーコントローラー(識別可能)
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-st = Atari ST マウス
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga = Amiga マウス
+# Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
+option-jag-port-2-mouse-amiga-st = ST アダプター経由の Amiga マウス
+option-category-jag-machine = Jaguar 本体
+option-jag-cd-speed = CD データ速度
+    .help = 固定速度には検証済みの CD ファームウェアが必要で、データだけに適用されます。CD 音声は 44.1 kHz のままです。
+option-jag-cd-speed-native = ゲーム制御
+option-jag-cd-speed-1x = 固定 1×
+option-jag-cd-speed-2x = 固定 2×
+option-jag-clock-scale = 本体クロック
+    .help = CPU、システムバス、映像、内蔵音声のクロックをまとめて変えます。
+option-jag-clock-scale-1-1 = 標準 (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = アイドルループスキップ
+    .help = 本体ROM内の 68000 の自己分岐でバス読み込みを省きます。バスの競合が変わることがあります。
+option-jag-run-ahead = 先行実行
+    .help = 先読みしたフィールドを表示し、音声とセーブは確定済みのフィールドのままにします。
+option-jag-run-ahead-0 = オフ
+option-jag-run-ahead-1 = 1 フィールド
+option-jag-run-ahead-2 = 2 フィールド

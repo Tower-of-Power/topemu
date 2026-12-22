@@ -2,13 +2,18 @@
 //! Native Jaguar session. The board owns guest time and devices.
 //! The session owns timed input, retained output and durable confirmation.
 
-use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
-use core::num::NonZeroU64;
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    string::String,
+    sync::Arc,
+    vec::Vec,
+};
+use core::num::{NonZeroU8, NonZeroU64};
 use top_core::{
     CdMedia, Play, Slot, System,
     jag::{
         Board, Cartridge, CartridgeFormat, ClockScale, Controller, Firmware, Jag, JagBootError,
-        JagMachine, JagOptions, JagStandard, SaveImage, SaveKind,
+        JagMachine, JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
     },
 };
 use top_host_api::{
@@ -21,7 +26,11 @@ use top_host_api::{
 
 use crate::{PauseHandle, WriteAck, md::NoMemory};
 
+mod blit_debug;
+mod bus_debug;
 mod debug;
+mod device_debug;
+mod faults;
 mod input;
 mod metrics;
 mod movie;
@@ -30,30 +39,39 @@ mod presentation;
 mod saves;
 mod state;
 mod stops;
+mod timeline;
 mod video_debug;
 
 pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
-    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, UNQUALIFIED_CLAIM_REFUSAL,
+    IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, SIDELOAD_CLAIM_REFUSAL,
+    UNQUALIFIED_CLAIM_REFUSAL, option_schema,
 };
 
 /// Stable identifier for host diagnostics on identity mismatch.
 pub const STATE_SETTINGS: &str = "Jaguar board, firmware or machine options";
+/// Stable identifier for a different starting EEPROM or flash image.
+pub const STATE_SAVES: &str = "Jaguar initial save images";
+/// Host presentation option. Use 0, 1 or 2 predicted fields.
+pub const RUN_AHEAD_KEY: &str = "jag_run_ahead";
 
 pub use movie::JagMovie;
+pub use state::JagCheckpoint;
 
 /// Encoder states one host motion event can queue per axis.
 const MOTION_LIMIT: i32 = 64;
 
 const INPUT_LIMIT: usize = 1024;
+/// Integrity report key that labels an uploaded executable (ADR-0035).
+pub const SIDELOAD_OPTION: &str = "jag-development-sideload";
 type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
     layers: false,
     timestamped_input: true,
-    managed_states: false,
+    managed_states: true,
     determinism_claim: false,
     preserves_state_on_load_failure: true,
 };
@@ -125,6 +143,14 @@ pub struct JagSession {
     options: Vec<OptionDef>,
     recording: Option<JagMovie>,
     playback: Option<movie::Playback>,
+    instance: NonZeroU64,
+    slot_owner: Arc<()>,
+    slots: BTreeMap<[u8; 16], JagCheckpoint>,
+    next_slot: u64,
+    history: crate::HostedRewindRing,
+    rewind_enabled: bool,
+    run_ahead: Option<NonZeroU8>,
+    prediction: Option<timeline::Prediction>,
     debug: stops::Debug,
 }
 
@@ -211,16 +237,68 @@ impl JagSession {
         let cd_override_available = JagOptions::cd_override_available(&firmware);
         let system =
             System::jag_power_on_with_options(firmware, cartridge, discs, seed, instance, options)?;
+        Ok(Self::with_system(
+            system,
+            disc_count,
+            cd_override_available,
+            label,
+            device_labels,
+            instance,
+        ))
+    }
+
+    /// Start a development ROM that will receive an explicit executable upload.
+    ///
+    /// # Errors
+    /// The firmware is a retail row, an option is unavailable or core state
+    /// allocation failed.
+    pub fn boot_sideload(
+        firmware: Firmware,
+        sideload: Sideload,
+        seed: u64,
+        instance: NonZeroU64,
+        (label, device_labels): (&str, &[String; 8]),
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
+        let cd_override_available = JagOptions::cd_override_available(&firmware);
+        let system = System::jag_power_on_sideload(firmware, sideload, seed, instance, options)?;
+        Ok(Self::with_system(
+            system,
+            0,
+            cd_override_available,
+            label,
+            device_labels,
+            instance,
+        ))
+    }
+
+    fn with_system(
+        system: System<Jag>,
+        disc_count: u32,
+        cd_override_available: bool,
+        label: &str,
+        device_labels: &[String; 8],
+        instance: NonZeroU64,
+    ) -> Self {
+        let options = system.jag_options();
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
         let (categories, options) =
             options::schema(options, board == Board::Cd, cd_override_available);
         let recovery = system.slot();
-        Ok(Self {
+        Self {
             categories,
             options,
             recording: None,
             playback: None,
+            instance,
+            slot_owner: Arc::new(()),
+            slots: BTreeMap::new(),
+            next_slot: 0,
+            history: crate::HostedRewindRing::new(0, 0),
+            rewind_enabled: false,
+            run_ahead: None,
+            prediction: None,
             system,
             recovery,
             events: VecDeque::new(),
@@ -242,7 +320,7 @@ impl JagSession {
                 label: device_labels[code].clone(),
             }),
             debug: stops::Debug::default(),
-        })
+        }
     }
 
     #[must_use]
@@ -284,6 +362,9 @@ impl JagSession {
     /// # Errors
     /// The image is incompatible with the fitted device or power-on cut.
     pub fn initialize_save(&mut self, kind: SaveKind, bytes: &[u8]) -> Result<(), StateError> {
+        if self.private || self.recording.is_some() || self.playback.is_some() {
+            return Err(StateError::Refused);
+        }
         if self.save_len(kind) != Some(bytes.len()) || !self.system.jag_seed_save(kind, bytes) {
             return Err(StateError::Incompatible);
         }
@@ -457,10 +538,34 @@ impl JagSession {
         })
     }
 
+    fn locate_stops(&self, stops: &mut [top_host_api::DebugStop]) {
+        for stop in stops {
+            stop.location = match stop.detail {
+                top_host_api::StopDetail::Instruction { pc }
+                | top_host_api::StopDetail::HandlerEntry { pc, .. } => self
+                    .instruction(stop.source, pc)
+                    .ok()
+                    .map(|(location, _)| location),
+                _ => self.location(stop.source).ok(),
+            };
+        }
+    }
+
     fn advance(&mut self, ctl: RunControl, audio: &mut dyn top_host_api::AudioSink) -> RunOutcome {
+        self.debug.retain_faults = ctl.phase == ExecutionPhase::Retained;
+        self.advance_field(ctl, audio, false)
+    }
+
+    fn advance_field(
+        &mut self,
+        ctl: RunControl,
+        audio: &mut dyn top_host_api::AudioSink,
+        predicting: bool,
+    ) -> RunOutcome {
         let start = self.cut();
         let movie_end = self.playback.as_ref().map(|playback| playback.movie.end());
-        if movie_end == Some(start)
+        if start.edge == u64::MAX - 1
+            || movie_end == Some(start)
             || (self.recording.is_some() && ctl.phase != ExecutionPhase::Retained)
         {
             return self.stopped(start);
@@ -484,7 +589,7 @@ impl JagSession {
             let from = self.cut();
             let candidate = self.system.jag_field_candidate().edge;
             let target = Time::jag(candidate.max(from.edge.saturating_add(1)).min(field.cap));
-            if self.pause.take_debug_pause() || from.edge >= field.cap {
+            if (!predicting && self.pause.take_debug_pause()) || from.edge >= field.cap {
                 return self.stopped(target);
             }
             self.apply_inputs();
@@ -509,7 +614,9 @@ impl JagSession {
                 };
                 (cut, self.debug.finish(cut))
             } else {
-                self.debug.idle();
+                if !predicting {
+                    self.debug.idle();
+                }
                 let result = self.system.jag_run_until_av(
                     &mut Play,
                     end,
@@ -522,21 +629,14 @@ impl JagSession {
                 }
                 (end, Vec::new())
             };
-            for stop in &mut stops {
-                stop.location = match stop.detail {
-                    top_host_api::StopDetail::Instruction { pc }
-                    | top_host_api::StopDetail::HandlerEntry { pc, .. } => self
-                        .instruction(stop.source, pc)
-                        .ok()
-                        .map(|(location, _)| location),
-                    _ => self.location(stop.source).ok(),
-                };
-            }
+            self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
             if complete || end.edge == field.cap {
                 self.video
                     .finish(field, end, complete, self.system.jag_profile().region);
-                let _ = self.pause.take_field_pause();
+                if !predicting {
+                    let _ = self.pause.take_field_pause();
+                }
                 if complete {
                     self.finish_saves(ctl.phase);
                 }
@@ -620,6 +720,15 @@ impl CoreSession for JagSession {
         }
         let kind = event.kind;
         let input = match kind {
+            HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {
+                let depth = match value.as_str() {
+                    "0" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                return self.set_run_ahead(depth).map_err(|_| EventError::Refused);
+            }
             HostEventKind::Pad { port, buttons } => Input::Pad {
                 port: jag_port(port)?,
                 buttons,
@@ -705,7 +814,16 @@ impl CoreSession for JagSession {
         out: &mut FrameOutputs<'_, 'frame>,
     ) -> RunOutcome {
         let result = self.advance(ctl, out.audio);
-        out.video = if ctl.video
+        let predicted = ctl.video
+            && ctl.phase == ExecutionPhase::Retained
+            && result == RunOutcome::FrameDone
+            && self.run_ahead.is_some_and(|depth| self.predict(depth));
+        out.video = if predicted {
+            self.prediction
+                .as_ref()
+                .and_then(|prediction| prediction.video.frame())
+                .map_or(VideoOut::None, VideoOut::Software)
+        } else if ctl.video
             && (result == RunOutcome::FrameDone
                 || matches!(&result, RunOutcome::Stopped(reason) if reason.field_finalized))
         {
@@ -723,18 +841,30 @@ impl CoreSession for JagSession {
         ctx: StateContext,
         sink: &mut dyn StateSink,
     ) -> Result<StateToken, StateError> {
+        if ctx == StateContext::SameInstanceManaged {
+            return self.save_managed();
+        }
         self.save_bytes(ctx, sink)?;
         Ok(StateToken::Unmanaged)
     }
 
     fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
-        let StateSource::Bytes(bytes) = src else {
-            return Err(StateError::Unsupported);
-        };
-        self.load_bytes(ctx, bytes)
+        match (ctx, src) {
+            (StateContext::SameInstanceManaged, StateSource::Managed(token)) => {
+                self.load_managed(token)
+            }
+            (StateContext::SameInstanceManaged, _) | (_, StateSource::Managed(_)) => {
+                Err(StateError::Unsupported)
+            }
+            (_, StateSource::Bytes(bytes)) => self.load_bytes(ctx, bytes),
+        }
     }
 
-    fn release_state(&mut self, _: StateToken) {}
+    fn release_state(&mut self, token: StateToken) {
+        if let StateToken::Managed(token) = token {
+            self.slots.remove(&token);
+        }
+    }
 
     fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
         self.push_event(HostEvent {
@@ -755,6 +885,19 @@ impl CoreSession for JagSession {
                 .collect(),
             ..IntegrityReport::default()
         };
+        if self.system.jag_is_sideload() {
+            report.options.push((SIDELOAD_OPTION.into(), "on".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        if let Some(depth) = self.run_ahead {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+            report.options.push((
+                RUN_AHEAD_KEY.into(),
+                alloc::string::ToString::to_string(&depth),
+            ));
+        }
         if options.idle_loop_skip {
             report.hacks.push("HACK-0030".into());
         }
@@ -763,8 +906,19 @@ impl CoreSession for JagSession {
         }
         report
     }
+    fn take_guest_diagnostics(&mut self) -> Vec<top_host_api::guest::GuestDiagnostic> {
+        self.debug
+            .faults
+            .as_deref_mut()
+            .map_or_else(Vec::new, faults::Faults::take)
+    }
+
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        Some(self)
+        if self.integrity_mode() {
+            None
+        } else {
+            Some(self)
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
@@ -804,6 +958,14 @@ impl OptionSet for JagSession {
         &self.options
     }
     fn value(&self, key: &str) -> Option<&str> {
+        if key == RUN_AHEAD_KEY {
+            return match self.run_ahead.map(NonZeroU8::get) {
+                None => Some("0"),
+                Some(1) => Some("1"),
+                Some(2) => Some("2"),
+                _ => None,
+            };
+        }
         self.options
             .iter()
             .any(|entry| entry.key == key)

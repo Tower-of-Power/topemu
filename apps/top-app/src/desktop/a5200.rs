@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! The Atari 5200 screens of a running game: the on-screen keypad, joystick
-//! calibration and the player's keypad picture.
+//! The controller screens of a running game: the on-screen keypad and the
+//! player's picture over it (Atari 5200 and Jaguar), and the 5200's joystick
+//! calibration.
 
 use std::{
     io::{self, Cursor},
@@ -17,7 +18,7 @@ use top_runtime::{
 use top_ui::{
     ColorImage, TextureHandle, TextureOptions, Ui,
     calibration::{Calibration, CalibrationAction, CalibrationModel},
-    keypad::{Keypad, KeypadAction, KeypadModel},
+    keypad::{Keypad, KeypadAction, KeypadKind, KeypadModel},
     shell::ShellCommand,
 };
 
@@ -52,6 +53,44 @@ struct Picture {
     loaded: Result<TextureHandle, String>,
 }
 
+/// The per-game option naming the player's picture above a Jaguar keypad.
+const JAG_OVERLAY_KEY: &str = "jag_keypad_overlay";
+
+const fn overlay_key(kind: KeypadKind) -> &'static str {
+    match kind {
+        KeypadKind::Atari5200 => launch::OVERLAY_KEY,
+        KeypadKind::Jaguar => JAG_OVERLAY_KEY,
+    }
+}
+
+impl super::Running {
+    /// The Jaguar ports whose controller has a keypad: the pad, Team Tap and
+    /// the two rotaries.
+    pub(super) fn jag_keypad_ports(&self) -> Vec<u8> {
+        if self.family != top_content::Family::Jaguar {
+            return Vec::new();
+        }
+        let status = self.core.runtime.status();
+        (0_u8..)
+            .zip([status.port_one_device, status.port_two_device])
+            .filter_map(|(port, device)| {
+                (1..=4)
+                    .contains(&device.unwrap_or_default())
+                    .then_some(port)
+            })
+            .collect()
+    }
+
+    /// The keypad this game's controllers have, and the ports that have it.
+    fn keypad(&self) -> Option<(KeypadKind, Vec<u8>, Option<&'static str>)> {
+        if let Some(running) = self.a5200 {
+            return Some((KeypadKind::Atari5200, running.ports(), running.labels));
+        }
+        let ports = self.jag_keypad_ports();
+        (self.family == top_content::Family::Jaguar).then_some((KeypadKind::Jaguar, ports, None))
+    }
+}
+
 /// The screens' state. A closed or replaced game starts it over.
 #[derive(Default)]
 pub(super) struct A5200Desk {
@@ -64,7 +103,9 @@ pub(super) struct A5200Desk {
 
 /// What a pass of the screens reads.
 pub(super) struct A5200Model {
-    running: A5200Running,
+    kind: KeypadKind,
+    ports: Vec<u8>,
+    labels: Option<&'static str>,
     picture: Option<PathBuf>,
     /// The raw position of the stick being calibrated.
     position: [i16; 2],
@@ -137,7 +178,6 @@ impl A5200Desk {
         }
         if self.keypad.is_open() {
             self.load_picture(ui, model.picture.as_deref());
-            let ports = model.running.ports();
             let (picture, problem) = match &self.picture {
                 Some(picture) => match &picture.loaded {
                     Ok(texture) => (Some(texture), None),
@@ -148,8 +188,9 @@ impl A5200Desk {
             actions.keypad = self.keypad.show(
                 ui.ctx(),
                 &KeypadModel {
-                    ports: &ports,
-                    labels: model.running.labels,
+                    kind: model.kind,
+                    ports: &model.ports,
+                    labels: model.labels,
                     picture,
                     picture_problem: problem,
                 },
@@ -229,7 +270,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// What the screens read this pass, while one is open.
     pub(super) fn a5200_model(&self) -> Option<A5200Model> {
         let game = self.game.as_ref()?;
-        let running = game.a5200?;
+        let (kind, ports, labels) = game.keypad()?;
         if !self.a5200.is_open() {
             return None;
         }
@@ -244,8 +285,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             [sticks[controller][axis], sticks[controller][axis + 1]]
         });
         Some(A5200Model {
-            running,
-            picture: launch::option(&self.config.settings, &game.key, launch::OVERLAY_KEY)
+            kind,
+            ports,
+            labels,
+            picture: launch::option(&self.config.settings, &game.key, overlay_key(kind))
                 .map(PathBuf::from),
             position,
         })
@@ -255,14 +298,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     pub(super) fn handle_a5200(&mut self, actions: A5200Actions) {
         for action in actions.keypad {
             match action {
-                KeypadAction::Keys { port, keys } => {
-                    self.send_a5200(Command::A5200Keypad { port, keys });
-                }
+                KeypadAction::Keys { port, keys } => self.send_keys(port, keys),
                 KeypadAction::ChoosePicture => self.a5200.choose_picture = true,
                 KeypadAction::RemovePicture => self.set_a5200_picture(None),
                 KeypadAction::Calibrate { port } => {
                     if let Some(KeypadAction::Keys { port, keys }) = self.a5200.calibrate(port) {
-                        self.send_a5200(Command::A5200Keypad { port, keys });
+                        self.send_keys(port, keys);
                     }
                 }
                 KeypadAction::Close => {}
@@ -274,8 +315,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
-    fn send_a5200(&mut self, command: Command) {
-        let Some(game) = self.game.as_mut().filter(|game| game.a5200.is_some()) else {
+    /// Tell the running game which on-screen keys are held on a port.
+    fn send_keys(&mut self, port: u8, keys: u16) {
+        let Some(game) = &self.game else {
+            return;
+        };
+        let command = if game.a5200.is_some() {
+            Command::A5200Keypad { port, keys }
+        } else {
+            Command::JagKeypad { port, keys }
+        };
+        self.send_controller(command);
+    }
+
+    fn send_controller(&mut self, command: Command) {
+        let Some(game) = self.game.as_mut().filter(|game| game.keypad().is_some()) else {
             return;
         };
         if let Err(error) = game.core.send(command) {
@@ -320,12 +374,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_config();
         if let Some(key) = key {
             let sticks = launch::sticks(&self.config.settings, &key);
-            self.send_a5200(Command::A5200Sticks(sticks));
+            self.send_controller(Command::A5200Sticks(sticks));
         }
     }
 
     fn set_a5200_picture(&mut self, path: Option<&Path>) {
-        let Some(key) = self.game.as_ref().map(|game| game.key.clone()) else {
+        let Some((key, kind)) = self
+            .game
+            .as_ref()
+            .and_then(|game| Some((game.key.clone(), game.keypad()?.0)))
+        else {
             return;
         };
         // Settings are text: keep the old picture when the name is not.
@@ -340,9 +398,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .entry(key.clone())
             .or_default();
         if let Some(path) = path {
-            options.insert(launch::OVERLAY_KEY.into(), path.into());
+            options.insert(overlay_key(kind).into(), path.into());
         } else {
-            options.remove(launch::OVERLAY_KEY);
+            options.remove(overlay_key(kind));
             if options.is_empty() {
                 self.config.settings.game_options.remove(&key);
             }

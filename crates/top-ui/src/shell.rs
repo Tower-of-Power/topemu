@@ -350,6 +350,8 @@ pub enum ShellCommand {
     ExportCdBram,
     ImportPceSave(PceSave),
     ExportPceSave(PceSave),
+    /// Choose a card file for the running e-Reader.
+    ScanEreaderCard,
     ExportPcfxCard,
     OpenNeoGeoCd,
     OpenTdo,
@@ -401,7 +403,7 @@ pub enum ShellCommand {
     NeoGeoTest,
     NeoGeoService,
     OpenNeoGeoManager,
-    /// Show or hide the Atari 5200 on-screen keypad.
+    /// Show or hide the on-screen keypad (Atari 5200, Jaguar).
     ToggleKeypad,
     /// Open the keypad from a controller: it takes the pads until a key is
     /// pressed or it closes.
@@ -550,6 +552,7 @@ pub enum Hotkey {
     ConsoleColour,
     LeftDifficulty,
     RightDifficulty,
+    ConsolePause,
     /// The Neo Geo Pocket's Power switch: the console shuts down and the
     /// game ends. It has no default key, so no stray press ends a game.
     PocketPower,
@@ -593,7 +596,7 @@ pub fn fullscreen_aliases() -> Vec<KeyboardShortcut> {
 
 impl Hotkey {
     /// Every action, in the order menus and the Hotkeys page list them.
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Reset,
         Self::TogglePause,
         Self::AdvanceFrame,
@@ -617,6 +620,7 @@ impl Hotkey {
         Self::ConsoleColour,
         Self::LeftDifficulty,
         Self::RightDifficulty,
+        Self::ConsolePause,
         Self::PocketPower,
         Self::NeoGeoCoin1,
         Self::NeoGeoCoin2,
@@ -637,6 +641,7 @@ impl Hotkey {
             Self::ConsoleColour => "console_tv_type",
             Self::LeftDifficulty => "console_left_difficulty",
             Self::RightDifficulty => "console_right_difficulty",
+            Self::ConsolePause => "console_pause",
             Self::PocketPower => "ngp_power",
             Self::NeoGeoCoin1 => "neogeo_coin1",
             Self::NeoGeoCoin2 => "neogeo_coin2",
@@ -675,6 +680,7 @@ impl Hotkey {
             Self::ConsoleColour => "shell-hotkey-console-tv-type",
             Self::LeftDifficulty => "shell-hotkey-console-left-difficulty",
             Self::RightDifficulty => "shell-hotkey-console-right-difficulty",
+            Self::ConsolePause => "shell-hotkey-console-pause",
             Self::PocketPower => "shell-hotkey-pocket-power",
             Self::NeoGeoCoin1 => "shell-hotkey-neogeo-coin1",
             Self::NeoGeoCoin2 => "shell-hotkey-neogeo-coin2",
@@ -707,11 +713,12 @@ impl Hotkey {
             Self::JustifierReload => "Justifier reload",
             Self::VolumeUp => "Volume up",
             Self::CycleMarsView => "Cycle 32X video view",
-            Self::GameReset => "Atari 2600 Game Reset",
-            Self::ConsoleSelect => "Atari 2600 Select",
+            Self::GameReset => "Atari Game Reset",
+            Self::ConsoleSelect => "Atari Select",
             Self::ConsoleColour => "Atari 2600 TV type (Color / B&W)",
-            Self::LeftDifficulty => "Atari 2600 left difficulty (A / B)",
-            Self::RightDifficulty => "Atari 2600 right difficulty (A / B)",
+            Self::LeftDifficulty => "Atari left difficulty (A / B)",
+            Self::RightDifficulty => "Atari right difficulty (A / B)",
+            Self::ConsolePause => "Atari 7800 Pause",
             Self::PocketPower => "Neo Geo Pocket Power",
             Self::NeoGeoCoin1 => "Neo Geo Coin 1",
             Self::NeoGeoCoin2 => "Neo Geo Coin 2",
@@ -792,6 +799,7 @@ impl Hotkey {
             | Self::ConsoleSelect
             | Self::LeftDifficulty
             | Self::RightDifficulty => model.status.console().is_some(),
+            Self::ConsolePause => model.status.console().is_some_and(ConsoleReading::is_7800),
             Self::StepInstruction
                 if model.status.cd.is_some()
                     || model.status.linked_gg.is_some()
@@ -834,6 +842,9 @@ impl Default for Hotkeys {
                 }
                 Hotkey::RightDifficulty => {
                     return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F8));
+                }
+                Hotkey::ConsolePause => {
+                    return Some(KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::F9));
                 }
                 Hotkey::VolumeDown => Key::Minus,
                 Hotkey::Fullscreen => Key::F11,
@@ -2102,6 +2113,7 @@ impl Shell {
             Hotkey::ConsoleColour => ShellCommand::Console(ConsoleSwitch::Colour),
             Hotkey::LeftDifficulty => ShellCommand::Console(ConsoleSwitch::LeftDifficulty),
             Hotkey::RightDifficulty => ShellCommand::Console(ConsoleSwitch::RightDifficulty),
+            Hotkey::ConsolePause => ShellCommand::Console(ConsoleSwitch::Pause),
             Hotkey::PocketPower => ShellCommand::PocketPower,
             Hotkey::NeoGeoCoin1 => ShellCommand::NeoGeoCoin1,
             Hotkey::NeoGeoCoin2 => ShellCommand::NeoGeoCoin2,
@@ -2244,6 +2256,8 @@ impl Shell {
                             ShellCommand::ToggleKeypad,
                             out,
                         );
+                    }
+                    if model.status.stick_calibration {
                         menu_item(
                             ui,
                             &t!("shell-menu-calibrate-stick"),
@@ -2291,6 +2305,15 @@ impl Shell {
                         if present {
                             pce_save_items(ui, save, out);
                         }
+                    }
+                    if model.status.ereader {
+                        menu_item(
+                            ui,
+                            &t!("shell-menu-scan-ereader-card"),
+                            true,
+                            ShellCommand::ScanEreaderCard,
+                            out,
+                        );
                     }
                     if model
                         .status

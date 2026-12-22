@@ -329,6 +329,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     hotkeys: None,
                     cartridge: None,
                     playback: None,
+                    solar_light: None,
                     master_volume: Some(MasterVolumePage {
                         percent: config.master_volume.percent(),
                         muted: config.master_volume.muted,

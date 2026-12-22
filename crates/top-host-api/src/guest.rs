@@ -5,13 +5,15 @@
 //!
 //! Hardware references are listed with each diagnostic kind.
 mod a7800;
+mod gba;
+mod jag;
 mod nes;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
 
 pub use top_bus::guest::{
-    A7800Evidence, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
+    A7800Evidence, GbaGuestFact, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
     GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader,
     SnesFaultSource,
 };
@@ -56,7 +58,14 @@ impl PromptContext<'_> {
             | GuestCpu::MariaDma => 4,
             GuestCpu::Arm60 | GuestCpu::Arm7Tdmi | GuestCpu::MadamCel | GuestCpu::V810 => 8,
             GuestCpu::Dspp => 3,
-            GuestCpu::M68000 | GuestCpu::Z80 | GuestCpu::VdpDma | GuestCpu::W65C816 => 6,
+            GuestCpu::M68000
+            | GuestCpu::Z80
+            | GuestCpu::VdpDma
+            | GuestCpu::W65C816
+            | GuestCpu::JagGpu
+            | GuestCpu::JagDsp
+            | GuestCpu::JagOp
+            | GuestCpu::JagBlitter => 6,
         };
         (self.symbol)(cpu, address).map_or_else(
             || format!("${address:0width$X}"),
@@ -92,6 +101,9 @@ fn writer_pc(d: &GuestDiagnostic) -> Option<u32> {
 #[must_use]
 pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     use GuestDiagnosticKind as Kind;
+    if d.kind.is_gba() {
+        return gba::notice(d);
+    }
     if d.kind.is_tdo() {
         return tdo_notice(d);
     }
@@ -179,6 +191,7 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
         | Kind::MdSoundBusDenied
         | Kind::MdTmssVdpLocked
         | Kind::MdVramCopyWithoutCd4 => return md_notice(d, &format!("${at:06X}")),
+        kind if kind.is_jag() => return jag::notice(d),
         kind if kind.is_snes() => return snes_notice(d),
         kind if kind.is_nes() => return nes::notice(d),
         kind if kind.is_lynx() => return lynx_notice(d),
@@ -893,6 +906,9 @@ fn tdo_notice(d: &GuestDiagnostic) -> GuestNotice {
 #[must_use]
 #[allow(clippy::too_many_lines)] // Single Copy-prompt formatter across all supported system families.
 pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
+    if d.kind.is_gba() {
+        return gba::prompt(d, context);
+    }
     if d.kind.is_a5200() {
         let mut text = format!("{}\n{}", d.kind.id(), a5200_facts(d));
         if let GuestDetail::A5200 { pc: Some(pc), .. } = d.detail {
@@ -918,6 +934,9 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     }
     if d.kind.is_a7800() {
         return a7800::prompt(d, context);
+    }
+    if d.kind.is_jag() {
+        return jag::prompt(d, context);
     }
     if d.kind.is_tdo() {
         let notice = tdo_notice(d);

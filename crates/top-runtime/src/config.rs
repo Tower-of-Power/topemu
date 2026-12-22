@@ -12,10 +12,11 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
-        default_bindings, default_gb_bindings, default_gba_bindings, default_gg_bindings,
-        default_libretro_bindings, default_lynx_bindings, default_neogeo_bindings,
-        default_nes_bindings, default_ngcd_bindings, default_ngp_bindings, default_pce_bindings,
-        default_sms_bindings, default_snes_bindings,
+        default_a78_bindings, default_bindings, default_gb_bindings, default_gba_bindings,
+        default_gg_bindings, default_jag_bindings, default_libretro_bindings,
+        default_lynx_bindings, default_neogeo_bindings, default_nes_bindings,
+        default_ngcd_bindings, default_ngp_bindings, default_pce_bindings, default_sms_bindings,
+        default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -205,6 +206,8 @@ pub struct Config {
     pub a26_bindings: Vec<Binding>,
     #[serde(default = "default_a52_bindings")]
     pub a52_bindings: Vec<Binding>,
+    #[serde(default = "default_jag_bindings")]
+    pub jag_bindings: Vec<Binding>,
     #[serde(default = "default_ngp_bindings")]
     pub ngp_bindings: Vec<Binding>,
     #[serde(default = "default_neogeo_bindings")]
@@ -223,6 +226,8 @@ pub struct Config {
     pub nes_bindings: Vec<Binding>,
     #[serde(default = "default_pce_bindings")]
     pub pce_bindings: Vec<Binding>,
+    #[serde(default = "default_a78_bindings")]
+    pub a78_bindings: Vec<Binding>,
     /// The PC-FX pad's own rows, over its two ports.
     #[serde(default = "default_snes_bindings")]
     pub pcfx_bindings: Vec<Binding>,
@@ -255,6 +260,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_a52_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_jag_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_ngp_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_neogeo_bindings: BTreeMap<String, Vec<RowOverride>>,
@@ -272,6 +279,8 @@ pub struct Config {
     pub game_nes_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_pce_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_a78_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_pcfx_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
@@ -311,6 +320,7 @@ impl Default for Config {
             ngcd_bindings: default_ngcd_bindings(),
             a26_bindings: default_a26_bindings(),
             a52_bindings: default_a52_bindings(),
+            jag_bindings: default_jag_bindings(),
             ngp_bindings: default_ngp_bindings(),
             neogeo_bindings: default_neogeo_bindings(),
             gb_bindings: default_gb_bindings(),
@@ -320,6 +330,7 @@ impl Default for Config {
             libretro_bindings: default_libretro_bindings(),
             nes_bindings: default_nes_bindings(),
             pce_bindings: default_pce_bindings(),
+            a78_bindings: default_a78_bindings(),
             pcfx_bindings: default_snes_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
@@ -333,6 +344,7 @@ impl Default for Config {
             game_ngcd_bindings: BTreeMap::new(),
             game_a26_bindings: BTreeMap::new(),
             game_a52_bindings: BTreeMap::new(),
+            game_jag_bindings: BTreeMap::new(),
             game_ngp_bindings: BTreeMap::new(),
             game_neogeo_bindings: BTreeMap::new(),
             game_gb_bindings: BTreeMap::new(),
@@ -342,6 +354,7 @@ impl Default for Config {
             game_libretro_bindings: BTreeMap::new(),
             game_nes_bindings: BTreeMap::new(),
             game_pce_bindings: BTreeMap::new(),
+            game_a78_bindings: BTreeMap::new(),
             game_pcfx_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
@@ -363,6 +376,7 @@ impl Config {
             Layout::NeoGeoCd => &self.ngcd_bindings,
             Layout::Atari2600 => &self.a26_bindings,
             Layout::Atari5200 => &self.a52_bindings,
+            Layout::Jaguar => &self.jag_bindings,
             Layout::NeoGeoPocket => &self.ngp_bindings,
             Layout::NeoGeo => &self.neogeo_bindings,
             Layout::GameBoy => &self.gb_bindings,
@@ -372,6 +386,7 @@ impl Config {
             Layout::Libretro => &self.libretro_bindings,
             Layout::Nes => &self.nes_bindings,
             Layout::PcEngine => &self.pce_bindings,
+            Layout::Atari7800 => &self.a78_bindings,
             Layout::PcFx => &self.pcfx_bindings,
         }
     }
@@ -384,6 +399,7 @@ impl Config {
             Layout::NeoGeoCd => &mut self.ngcd_bindings,
             Layout::Atari2600 => &mut self.a26_bindings,
             Layout::Atari5200 => &mut self.a52_bindings,
+            Layout::Jaguar => &mut self.jag_bindings,
             Layout::NeoGeoPocket => &mut self.ngp_bindings,
             Layout::NeoGeo => &mut self.neogeo_bindings,
             Layout::GameBoy => &mut self.gb_bindings,
@@ -393,6 +409,7 @@ impl Config {
             Layout::Libretro => &mut self.libretro_bindings,
             Layout::Nes => &mut self.nes_bindings,
             Layout::PcEngine => &mut self.pce_bindings,
+            Layout::Atari7800 => &mut self.a78_bindings,
             Layout::PcFx => &mut self.pcfx_bindings,
         }
     }
@@ -406,6 +423,7 @@ impl Config {
             Layout::NeoGeoCd => &self.game_ngcd_bindings,
             Layout::Atari2600 => &self.game_a26_bindings,
             Layout::Atari5200 => &self.game_a52_bindings,
+            Layout::Jaguar => &self.game_jag_bindings,
             Layout::NeoGeoPocket => &self.game_ngp_bindings,
             Layout::NeoGeo => &self.game_neogeo_bindings,
             Layout::GameBoy => &self.game_gb_bindings,
@@ -415,6 +433,7 @@ impl Config {
             Layout::Libretro => &self.game_libretro_bindings,
             Layout::Nes => &self.game_nes_bindings,
             Layout::PcEngine => &self.game_pce_bindings,
+            Layout::Atari7800 => &self.game_a78_bindings,
             Layout::PcFx => &self.game_pcfx_bindings,
         }
     }
@@ -427,6 +446,7 @@ impl Config {
             Layout::NeoGeoCd => &mut self.game_ngcd_bindings,
             Layout::Atari2600 => &mut self.game_a26_bindings,
             Layout::Atari5200 => &mut self.game_a52_bindings,
+            Layout::Jaguar => &mut self.game_jag_bindings,
             Layout::NeoGeoPocket => &mut self.game_ngp_bindings,
             Layout::NeoGeo => &mut self.game_neogeo_bindings,
             Layout::GameBoy => &mut self.game_gb_bindings,
@@ -436,6 +456,7 @@ impl Config {
             Layout::Libretro => &mut self.game_libretro_bindings,
             Layout::Nes => &mut self.game_nes_bindings,
             Layout::PcEngine => &mut self.game_pce_bindings,
+            Layout::Atari7800 => &mut self.game_a78_bindings,
             Layout::PcFx => &mut self.game_pcfx_bindings,
         }
     }
@@ -833,8 +854,10 @@ impl ConfigFile {
             Layout::Libretro,
             Layout::Nes,
             Layout::PcEngine,
+            Layout::Atari7800,
             Layout::PcFx,
             Layout::Atari5200,
+            Layout::Jaguar,
         ] {
             let (key, _) = layout.config_keys();
             if !self.document.contains_key(key)

@@ -82,6 +82,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = La ranura { $slot } se guarda al reanudar el juego.
+# Context: Short-lived notice when an Atari 5200 game starts on the built-in open BIOS because the original one is not available. Room: one or two lines.
 shell-notice-a5200-open-bios = La BIOS original no está disponible. Se usará la BIOS abierta de Atari 5200 integrada.
 
 ## Quick menu and background session (UX-A4).
@@ -249,13 +250,13 @@ shell-menu-tools = Herramientas
 shell-menu-debug = Depurar
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = Ayuda
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = Consola
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = Pausa
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = Reanudar
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = Encender
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Asociación con Mega CD
@@ -273,6 +274,8 @@ shell-menu-export-tennokoe-bank = Exportar Tennokoe Bank…
 shell-menu-import-memory-base = Importar Memory Base 128…
 # Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
 shell-menu-export-memory-base = Exportar Memory Base 128…
+# Context: Game menu item, GBA e-Reader only: reads a card file and swipes it; e-Reader is the product name. Room: ~24 characters.
+shell-menu-scan-ereader-card = Escanear tarjeta del e-Reader…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = Exportar FX-BMP…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -471,16 +474,18 @@ shell-hotkey-volume-up = Subir volumen
 shell-hotkey-volume-down = Bajar volumen
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = Cambiar vista de vídeo de 32X
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 tipo de TV (Color / B/N)
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 dificultad izquierda (A / B)
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 dificultad derecha (A / B)
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari dificultad izquierda (A / B)
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari dificultad derecha (A / B)
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Encendido de Neo Geo Pocket
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -870,6 +875,22 @@ shell-cheats-kind-game-genie = Game Genie
 shell-cheats-kind-par = Pro Action Replay
 # Context: Cheat code format: a code that writes the console's RAM. Room: ~20 characters.
 shell-cheats-kind-ram = Código RAM
+# Context: Cheats panel code format for Game Boy Advance: the device is detected from the code. Room: ~32 characters.
+shell-cheats-kind-gba-auto = GameShark / CodeBreaker (auto)
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-code-breaker = CodeBreaker
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1 = Action Replay v1/v2
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3 = Action Replay v3
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v1-raw = Action Replay v1/v2 sin cifrar
+# Context: Cheats panel code format; a product name. Room: ~32 characters.
+shell-cheats-kind-action-replay-v3-raw = Action Replay v3 sin cifrar
+# Context: Cheats panel code format: a raw cartridge patch. Room: ~24 characters.
+shell-cheats-kind-rom = Parche de ROM
+# Context: Placeholder of the multi-line code box for Game Boy Advance. Room: ~32 characters.
+shell-cheats-list-hint = Un código por línea
 # Context: Cheats panel button that adds the code typed above. Room: ~16 characters.
 shell-cheats-add = Añadir código
 # Context: Cheats panel, quiet line at the bottom. SHA-1 is a checksum's name. Room: two lines.
@@ -930,7 +951,7 @@ shell-menu-tape = Cinta
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = Carga { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = Interruptores de la consola
@@ -944,6 +965,12 @@ shell-console-press-hint = Pulsa y suelta.
 shell-console-secam = Una consola SECAM ignora este interruptor.
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = Pulsa y suelta. El juego decide qué hace este botón.
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1466,41 +1493,77 @@ debug-fx-timer = Temporizador
 
 ## Atari 5200 video debugger
 
+# Context: Atari 5200 debugger, Display list and ANTIC DMA panels before any video frame was captured. Room: one line.
 debug-a5200-wait = Ejecuta o avanza paso a paso el Atari 5200 para registrar la actividad de vídeo.
+# Context: Atari 5200 display list debugger: collapsible heading over the bytes the selected line reads. LMS is the ANTIC "load memory scan" instruction flag. Room: ~30 characters.
 debug-a5200-screen-memory = Memoria de pantalla LMS
+# Context: Atari 5200 display list debugger: collapsible heading over the pictures of the character sets. Room: ~24 characters.
 debug-a5200-charset = Juego de caracteres
+# Context: Atari 5200 debugger: heading over the player/missile graphics, and the ANTIC DMA map legend entry for their fetches. Room: ~24 characters.
 debug-a5200-player-missile = Jugadores y misiles
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per scanline. Room: ~30 characters.
 debug-a5200-single-line = Resolución de una línea
+# Context: Atari 5200 display list debugger: player/missile graphics use one byte per two scanlines. Room: ~30 characters.
 debug-a5200-double-line = Resolución de dos líneas
+# Context: Atari 5200 display list debugger: caption over the missile graphics column. Room: ~12 characters.
 debug-a5200-missiles = Misiles
+# Context: Atari 5200 display list debugger: caption over one player graphics column; $number is 0 to 3. Room: ~12 characters.
 debug-a5200-player = Jugador { $number }
+# Context: Row of the Atari 5200 display list: a blank-line instruction; $count is the number of blank scanlines, 1 to 8. Room: ~16 characters.
 debug-a5200-blank = Líneas en blanco × { $count }
+# Context: Row of the Atari 5200 display list: an ANTIC graphics or text mode; $mode is one hex digit. Room: ~12 characters.
 debug-a5200-mode = Modo { $mode }
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU had this cycle. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-cpu = CPU
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: memory refresh had this cycle. Room: ~28 characters.
 debug-a5200-refresh = Refresco de memoria
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: display list fetch. Also the name of the display list debugger tab. Room: ~28 characters.
 debug-a5200-dl = Lista de visualización
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the address operand of a display list instruction. Room: ~28 characters.
 debug-a5200-lms = LMS
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of a character code (which character to draw). Room: ~28 characters.
 debug-a5200-name = Código de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of the pixel data of a character. Room: ~28 characters.
 debug-a5200-data = Datos de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: one fetch serving as both character code and character data. Room: ~28 characters.
 debug-a5200-name-data = Código y datos de carácter
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: fetch of bitmap screen data. Room: ~28 characters.
 debug-a5200-playfield = Campo de juego
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the CPU was stopped by the WSYNC register. Also used by the Atari 7800 DMA budget. Room: ~28 characters.
 debug-a5200-wsync = WSYNC
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: nobody used the cycle. Room: ~28 characters.
 debug-a5200-idle = Inactivo
+# Context: Atari 5200 ANTIC DMA map, legend and cell details: the capture has no information about this cycle. Room: ~28 characters.
 debug-a5200-unobserved = Sin registrar
+# Context: Atari 5200 ANTIC DMA debugger: legend and event list entry for a CPU write to a hardware register. Room: ~24 characters.
 debug-a5200-register-write = Escritura en registro
+# Context: Atari 5200 ANTIC DMA debugger: the non-maskable interrupt, in the legend and event list. A hardware signal name. Room: ~12 characters.
 debug-a5200-nmi = NMI
+# Context: Atari 5200 ANTIC DMA debugger: an interrupt request from the POKEY chip, in the legend and event list. Room: ~16 characters.
 debug-a5200-irq = IRQ de POKEY
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page with the cycle-by-scanline map. Room: ~14 characters.
 debug-a5200-grid = Mapa de DMA
+# Context: Name of the Atari 5200 debugger tab about the cycles ANTIC takes from the CPU. Room: ~14 characters.
 debug-a5200-dma = DMA de ANTIC
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page listing register writes and interrupts. Room: ~14 characters.
 debug-a5200-events = Eventos
+# Context: Atari 5200 ANTIC DMA debugger: selector for the page counting CPU cycles per scanline. Also used by the Atari 7800 DMA budget. Room: ~14 characters.
 debug-a5200-budget = Presupuesto de ciclos
+# Context: Button in the Atari 5200 and 7800 DMA debuggers: jump to the selected instruction in the disassembly. Room: ~24 characters.
 debug-a5200-listing = Mostrar en el listado
+# Context: Atari 5200 ANTIC DMA debugger: the display list interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-dli = DLI
+# Context: Atari 5200 ANTIC DMA debugger: the vertical blank interrupt, in events and before its cycle count. A hardware name. Room: ~10 characters.
 debug-a5200-vbi = VBI
+# Context: Atari 5200 ANTIC DMA debugger, event list: the moment the NMI line signals, followed by the interrupt name. Room: ~16 characters.
 debug-a5200-edge = Flanco de NMI
+# Context: Atari 5200 ANTIC DMA debugger, event list: the CPU started an interrupt handler, followed by its name and address. Room: ~22 characters.
 debug-a5200-entry = Entrada de interrupción
+# Context: Atari 5200 ANTIC DMA cycle budget: label before the count for the whole screen. Room: ~12 characters.
 debug-a5200-screen = Pantalla
+# Context: Atari 5200 ANTIC DMA cycle budget: explains the "CPU/observed" number pairs below. Room: two lines.
 debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
+# Context: Atari 5200 ANTIC DMA debugger: empty state of the event list. Room: one line.
 debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.
 
 ## PC-FXGA debugger
@@ -1525,30 +1588,60 @@ debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Fallos del juego
+# Context: Button in the Atari 5200 code and data coverage panel: copy the disassembly as source for the MADS assembler (a program name). Room: ~24 characters.
+shell-a5200-cdl-copy-mads = Copiar código MADS
+# Context: Note in the Atari 5200 code and data coverage panel after the assembler source was copied. Room: one line.
+shell-a5200-cdl-copied = Se copió el código fuente del cartucho al portapapeles.
+
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors on. Room: ~24 characters.
 debug-a5200-fault-start = Activar detectores
+# Context: Atari 5200 Guest faults panel: button that turns the fault detectors off. Room: ~24 characters.
 debug-a5200-fault-stop = Parar detectores
+# Context: Atari 5200 Guest faults panel: button that empties the list of findings. Room: ~24 characters.
 debug-a5200-fault-clear = Borrar resultados
+# Context: Atari 5200 Guest faults panel: hint shown when the detectors were started too late to check for reads of unwritten RAM. Room: one or two lines.
 debug-a5200-fault-cold = Activa la detección al encender para ver lecturas de RAM antes de la primera escritura.
+# Context: Atari 5200 Guest faults panel: empty state while the detectors run. Room: one line.
 debug-a5200-fault-empty = Aún no hay resultados.
+# Context: Atari 5200 Guest faults panel: title of a finding that may be intentional behaviour. Room: ~32 characters.
 debug-a5200-observation = Observación
+# Context: Atari 5200 Guest faults panel: title of a finding that is likely a bug in the game. Room: ~32 characters.
 debug-a5200-fault = Posible fallo del programa
+# Context: Atari 5200 Guest faults panel: button under a finding that copies a question for an AI assistant. Room: ~24 characters.
 debug-a5200-copy-prompt = Copiar petición
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the display list wrapped within its 1 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-list = ANTIC llegó al final de una página de 1 KiB de la lista de visualización y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): screen data wrapped within its 4 KiB page. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-screen = ANTIC llegó al final de una página de 4 KiB de datos de pantalla y leyó el siguiente byte al principio de la misma página. Puede ser intencional.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a graphics base address has bits the hardware ignores. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-base = El valor escrito en PMBASE o CHBASE tiene bits que ANTIC ignora con esta alineación.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a display list interrupt nested inside another. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-dli = Llegó una interrupción de la lista de visualización mientras aún se ejecutaba la anterior. Comprueba que la rutina termine antes de la siguiente.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the vertical blank handler overran. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vbi = La rutina de borrado vertical seguía activa al comenzar el siguiente borrado. Comprueba cuánto trabajo hace antes de terminar.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an interrupt vector was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-vector = La rutina de interrupción leyó un byte de su vector en RAM antes de que se escribiera. Escribe ambos bytes antes de habilitar la interrupción.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a POKEY interrupt was never acknowledged. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-irq = La misma fuente de interrupción de POKEY siguió pendiente durante tres entradas. Comprueba en qué punto la rutina confirma esa interrupción.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): an analog controller position was read too early. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-pot = El juego leyó un registro POT mientras la medición seguía en curso. Si necesitas el valor final, espera a que se borre el bit de ese canal en ALLPOT.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): RAM was read before it was written. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-ram = La CPU leyó un byte de RAM antes de que se escribiera. Comprueba dónde lo inicializa el programa.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the stack overflowed. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-stack = Había más de 256 bytes de pila en uso, por lo que se sobrescribió un byte que aún se necesitaba. Busca operaciones de pila sin pareja o llamadas que no regresan.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): the CPU stopped on a JAM instruction. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-jam = SALLY leyó una instrucción JAM y dejó de ejecutar código. Comprueba la instrucción y cómo se llegó a ella.
+# Context: Atari 5200 Guest faults panel, description of one finding (also in the copied prompt): a cartridge bank switch that looks accidental. Register and chip names stay as written. Room: a paragraph.
 debug-a5200-fault-hotspot = Una escritura alcanzó un selector de banco del cartucho desde fuera de su rango mediante una dirección indexada o una escritura auxiliar. Comprueba la dirección y si el cambio era intencional.
+# Context: Atari 5200 Guest faults panel: where a finding happened. $address is a hex address, $frame and $line count the video frame and scanline, $slot is the machine cycle within the line. Room: one line.
 debug-a5200-fault-facts = Dirección { $address } · Fotograma { $frame } · Línea { $line } · Ciclo { $slot }
+# Context: Atari 5200 Guest faults panel: the byte involved in a finding; $value is hex. Added after the location line. Room: ~20 characters.
 debug-a5200-fault-value = Valor { $value }
+# Context: Line of the copied Atari 5200 finding prompt: $pc is the address of the CPU instruction, maybe with a symbol name. Room: one line.
 debug-a5200-fault-pc = Instrucción de la CPU { $pc }
+# Context: Question ending the copied prompt for a finding that may be intentional; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-observation = Ayúdame a comprobar si este comportamiento de Atari 5200 es intencional y explícame qué hace la consola.
+# Context: Question ending the copied prompt for a likely fault; read by an AI assistant. Room: a paragraph.
 debug-a5200-prompt-fault = Ayúdame a encontrar la causa de este resultado en Atari 5200 y sugiere un cambio si hace falta.
 # Context: MARIA display list tab in the Atari 7800 debugger.
 debug-a7800-dl = Lista de visualización de MARIA
@@ -1716,13 +1809,21 @@ calibration-defaults = Por defecto
 calibration-plot = Posición del stick
 
 # Atari 5200 debugger
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the GTIA chip registers. Room: ~24 characters.
 debug-a5200-gtia-shadow = Escrituras de GTIA
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the ANTIC chip registers. Room: ~24 characters.
 debug-a5200-antic-shadow = Escrituras de ANTIC
+# Context: Atari 5200 memory viewer: name of the address space holding the last values written to the POKEY chip registers. Room: ~24 characters.
 debug-a5200-pokey-shadow = Escrituras de POKEY
+# Context: Atari 5200 profiler: collapsible heading over the execution cost of each cartridge bank. Room: ~30 characters.
 debug-a5200-profile-banks = Totales por banco
+# Context: Atari 5200 profiler: name of the code that is in no cartridge bank. Room: ~16 characters.
 debug-a5200-unbanked = Sin banco
+# Context: Atari 5200 profiler: collapsible heading over the cost of each interrupt handler. Room: ~30 characters.
 debug-a5200-profile-interrupts = Rutinas de interrupción
+# Context: Atari 5200 profiler row: $name is a hex bank number or the unbanked label; $instructions counts executed instructions; $ticks counts master clock ticks. Room: one line.
 debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
+# Context: Atari 5200 profiler row: $source is a hardware interrupt name, $address where the handler starts, $entries how often it ran, $ticks its master clock ticks including what it calls. Room: one line.
 debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas
 
 ## PC Engine video viewers (#597).
@@ -1852,6 +1953,83 @@ shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
 
+# Game Boy Advance debugger panels
+debug-gba-active = Activo
+debug-gba-apply = Aplicar
+debug-gba-audio = Audio de GBA
+debug-gba-bitmap = Páginas de mapa de bits
+debug-gba-charblock = Bloque de caracteres
+debug-gba-clear = Borrar historial
+debug-gba-dma = DMA
+debug-gba-dropped = Eventos descartados
+debug-gba-envelope = Envolvente
+debug-gba-events = Eventos de GBA
+debug-gba-field = Campo
+debug-gba-fifo-request = Solicitud de recarga FIFO
+debug-gba-hblank = HBlank
+debug-gba-io = E/S de GBA
+debug-gba-io-write = Escritura de E/S
+debug-gba-irq = Solicitud IRQ
+debug-gba-latest = Último campo
+debug-gba-layers = Capas
+debug-gba-line = Línea
+debug-gba-line-preview = Recomponer la línea visible actual
+debug-gba-map = Mapa de mosaicos
+debug-gba-mute = Silenciar en la reproducción
+debug-gba-no-events = Ejecuta o avanza un paso para capturar eventos.
+debug-gba-no-image = Esta imagen no está disponible en el modo actual.
+debug-gba-oam = Objetos
+debug-gba-obj-cost = Demanda / presupuesto de OAM por línea (ciclos)
+debug-gba-open-engine = Abrir unidad
+debug-gba-open-instruction = Abrir instrucción
+debug-gba-palette = Paleta
+debug-gba-palette-banks = BG arriba, OBJ abajo
+debug-gba-period = Período
+debug-gba-pipe-bytes = bytes en el búfer de reproducción
+debug-gba-ppu = PPU de GBA
+debug-gba-prefetch = Precarga de Game Pak
+debug-gba-raster-axis = Línea ↓ · Punto → · D+ciclo en los detalles
+debug-gba-ready = Disponible en el ciclo del oscilador
+debug-gba-reload = Recarga
+debug-gba-remaining = Restante
+debug-gba-runnable = Listo para ejecutar
+debug-gba-save = Guardar PNG…
+debug-gba-sequencer = Paso del secuenciador
+debug-gba-solo = Solo en la reproducción
+debug-gba-start = Iniciar captura
+debug-gba-stop = Detener captura
+debug-gba-tiles = Mosaicos
+debug-gba-timer = Desbordamiento del temporizador
+debug-gba-wave = RAM de onda
+debug-gba-window-preview = Rectángulos de ventana y ventana OBJ muestreada en la línea actual
+debug-gba-windows = Ventanas y mezcla de color
+debug-gba-mode = Modo
+debug-gba-page = Página
+debug-gba-hblank-obj = Acceso OBJ durante HBlank
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Pantalla en blanco forzada
+debug-gba-vcount-match = Coincidencia VCOUNT
+debug-gba-priority = Prioridad
+debug-gba-mosaic = Mosaico
+debug-gba-screenblock = Bloque de pantalla
+debug-gba-wrap = Repetición
+debug-gba-size = Tamaño
+debug-gba-dst-mode = Modo de destino
+debug-gba-src-mode = Modo de origen
+debug-gba-repeat = Repetición
+debug-gba-start-timing = Disparo
+debug-gba-enable = Habilitación
+debug-gba-prescaler = Preescalador
+debug-gba-cascade = Cascada
+debug-gba-pak-type = Tipo de Game Pak
+debug-gba-fifo-refill = Recarga FIFO por DMA
+debug-gba-blend-none = Sin efecto de color
+debug-gba-blend-alpha = Mezcla alfa
+debug-gba-blend-light = Aclarar
+debug-gba-blend-dark = Oscurecer
+debug-gba-edit = Editar
+debug-gba-offset = Desplazamiento en bytes (hex)
+debug-gba-word = Media palabra (hex)
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU y bus
@@ -1885,6 +2063,47 @@ debug-a7800-freeze-bytes = Congelar bytes actuales
 debug-a7800-unfreeze = Descongelar
 
 ## Atari Jaguar video viewers
+
+debug-jag-audio = Audio de Jaguar
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Dispositivos de guardado
+debug-jag-ports = Puertos de mando
+debug-jag-device-unavailable = Este dispositivo no está disponible en este punto.
+debug-jag-sclk = SCLK efectivo
+debug-jag-sclk-idle = Inactivo
+debug-jag-sclk-internal = Reloj de Jerry
+debug-jag-sclk-external = Reloj externo
+debug-jag-i2s-output = Salida I²S
+debug-jag-cdda-input = Entrada CD-DA
+debug-jag-no-audio = Esperando muestras de audio
+debug-jag-history-cut = Se descartaron { $count } entradas antiguas
+debug-jag-disc = Disco
+debug-jag-fifo = FIFO (palabras de 32 bits)
+debug-jag-fifo-low = Palabra baja retenida
+debug-jag-toc-session = TOC de la sesión { $session }
+debug-jag-dsa = Registro de comandos y respuestas DSA
+debug-jag-dsa-command = Comando
+debug-jag-dsa-response = Respuesta
+debug-jag-sector-disc = Disco { $disc }
+debug-jag-cart-eeprom = EEPROM del cartucho
+debug-jag-cd-eeprom = EEPROM del CD
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = Este dispositivo de guardado no está instalado.
+debug-jag-save-size = { $bytes } bytes · generación { $generation }
+debug-jag-save-offset = Desplazamiento hex.
+debug-jag-port-latch = Registro de fila
+debug-jag-port = Puerto { $port }
+debug-jag-port-empty = Vacío
+debug-jag-port-pad = Mando Jaguar
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Mando giratorio
+debug-jag-port-rotary-id = Mando giratorio con diodo de ID
+debug-jag-port-mouse-st = Ratón ST
+debug-jag-port-mouse-amiga = Ratón Amiga
+debug-jag-port-mouse-amiga-st = Ratón Amiga con adaptador ST
+debug-jag-port-encoder = Fase X/Y { $x }/{ $y } · pasos pendientes { $dx }/{ $dy } · botones { $buttons }
+debug-jag-port-matrix = Filas 0–3 de la matriz · botones Pro
+debug-jag-port-socket = Toma { $socket }
 
 debug-jag-video-objects = Objetos
 debug-jag-video-line-buffers = Búferes de línea
@@ -1938,6 +2157,30 @@ debug-jag-video-none = ninguna
 debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
 debug-jag-video-irqs-empty = Ninguna grabada.
 debug-jag-video-irqs-start = Inicia la captura para grabarlas.
+debug-jag-blit-log = Log del blitter
+debug-jag-blit-last-field = Último campo completo
+debug-jag-blit-running-field = Campo en curso
+debug-jag-blit-status = Órdenes: { $blits } · { $ticks } ticks
+debug-jag-blit-partial = La captura empezó a mitad del campo; faltan las órdenes anteriores.
+debug-jag-blit-omitted = Registro cortado: no se guardaron { $count } órdenes más.
+debug-jag-blit-empty = Ninguna orden del blitter en este campo.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+debug-jag-blit-aborted = abortada
+debug-jag-blit-mode = Orden ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = sí
+debug-jag-blit-off = no
+debug-jag-blit-source = Origen A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+debug-jag-blit-destination = Destino A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+debug-jag-blit-step-phrase = frase
+debug-jag-blit-step-pixel = píxel
+debug-jag-blit-step-hold = fijo
+debug-jag-blit-step-increment = incremento
+debug-jag-blit-cost = { $ticks } ticks del sistema · { $reads } lecturas · { $writes } escrituras · iniciada en HC { $hc } VC { $vc }
+debug-jag-blit-registers = Registros al iniciar
+debug-jag-blit-overlay = Líneas de pantalla registradas. Los píxeles marcados muestran bytes escritos por esta orden; una escritura de frase cuenta los ocho bytes.
+debug-jag-blit-not-visible = Ninguna línea de pantalla registrada muestra los bytes escritos.
+debug-jag-blit-spans-cut = Los rangos escritos superaron el límite del registro; las marcas están incompletas.
 
 ## PC Engine event viewer (#603).
 
@@ -2007,3 +2250,153 @@ shell-debugger-pce-events-data-sector = Sector de datos { $lba }
 shell-debugger-pce-events-audio-sector = Sector CD-DA { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
+
+debug-jag-bus-timeline = Arbitraje del bus
+debug-jag-bus-unavailable = La cronología del bus no está disponible en este punto.
+debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+debug-jag-bus-truncated = La cronología alcanzó el límite de registro. La ocupación abarca todo el campo.
+debug-jag-bus-refresh = Refresco de DRAM
+debug-jag-bus-columns = Ciclos de referencia · Dueño del bus · Maestros en espera
+debug-jag-bus-idle = Inactivo
+debug-jag-bus-page = Banco de DRAM { $bank } · Apertura de fila { $row }
+debug-jag-bus-address = Dirección de DRAM (hex)
+debug-jag-bus-invalid-address = Introduce una dirección de DRAM entre $000000 y $1FFFFF.
+debug-jag-bus-writer-pc = Ir a la última instrucción de escritura en { $pc }
+debug-jag-bus-writer-dma = Última escritura: transferencia DMA { $beat } en el ciclo { $at }
+debug-jag-bus-writer-unknown = Se registró la última escritura, pero se desconoce su instrucción de origen.
+debug-jag-bus-writer-missing = No se ha registrado ninguna escritura en este byte desde el ciclo { $from }.
+
+debug-a7800-ym-status = Estado
+debug-a7800-ym-key-on = Operadores activos
+
+debug-jag-fault-start = Iniciar detectores
+debug-jag-fault-stop = Detener detectores
+debug-jag-fault-again = Volver a informar
+debug-jag-fault-coverage = Hasta cuatro avisos por regla. Al detener los detectores se borran los hallazgos.
+debug-jag-fault-empty = Aún no se ha detectado nada.
+debug-jag-fault-at = { $cpu } en { $address }.
+debug-jag-fault-pc = Instrucción en { $pc }.
+debug-jag-fault-jag-external-branch = Un salto desde memoria externa puede corromper las instrucciones precargadas. Mueve el salto a la SRAM local.
+debug-jag-fault-jag-slot-branch = Un salto ocupó la ranura de retardo de un salto tomado. Mueve el segundo salto fuera de la ranura.
+debug-jag-fault-jag-slot-move = MOVEI o MOVE PC ocupó la ranura de retardo de un salto tomado. Mueve la instrucción fuera de la ranura.
+debug-jag-fault-jag-step-movei = Ejecutar paso a paso un MOVEI externo puede vaciar la cola de precarga. Usa una copia en la SRAM local.
+debug-jag-fault-jag-operand-alignment = Un operando RISC estaba desalineado. Usa la alineación natural.
+debug-jag-fault-jag-indexed-store = Una escritura indexada leyó un resultado pendiente. Fuerza primero una dependencia de lectura.
+debug-jag-fault-jag-load-overwrite = Una lectura externa pendiente tenía el mismo destino. Añade una dependencia de lectura antes de sobrescribir el registro.
+debug-jag-fault-jag-dsp-dma-store = El DSP escribió una palabra larga en DRAM con DMAEN activo. Desactiva DMAEN antes de acceder a memoria externa.
+debug-jag-fault-jag-active-blitter-write = Se modificaron registros del blitter durante una operación. Espera a IDLE antes de programarlos.
+debug-jag-fault-jag-object-alignment = La cabecera de un mapa de bits activo estaba desalineada. Alinea las cabeceras fijas a 16 bytes y las escaladas a 32 bytes.
+debug-jag-fault-jag-object-no-stop = La lista de objetos terminó sin STOP. Termina la ruta recorrida con un objeto STOP de tipo 4.
+debug-jag-fault-jag-eeprom-protected = Un comando de programación llegó a una EEPROM protegida. Envía EWEN antes de programarla.
+
+## Game Boy Advance link desk (ADR-0034 D14).
+
+# Context: Library button: opens the desk that links two to four Game Boy Advances.
+gba-link-open = Conectar Game Boy Advance…
+# Context: Heading of the Game Boy Advance link desk.
+gba-link-title = Conexión Game Boy Advance
+# Context: Button: leave the link desk.
+gba-link-back = Volver a la biblioteca
+# Context: Button: pause the linked consoles.
+gba-link-pause = Pausar
+# Context: Button: continue the paused consoles.
+gba-link-resume = Continuar
+# Context: Button: power off every linked console.
+gba-link-end = Terminar sesión
+# Context: Label of the console count selector.
+gba-link-consoles = Consolas
+# Context: Name of one linked console; $number is 1 to 4.
+gba-link-console = Consola { $number }
+# Context: Title over the screen of the focused console; $number is 1 to 4.
+gba-link-console-focus = Consola { $number } · foco
+# Context: Label of the choice between one window and a window per console.
+gba-link-screens = Pantallas
+# Context: Choice: every console in one window.
+gba-link-one-window = Una ventana
+# Context: Choice: each console in a window of its own.
+gba-link-windows = Una ventana por consola
+# Context: Checkbox: the console whose window is active is the one heard.
+gba-link-follow-focus = El sonido sigue la ventana activa
+# Context: Checkbox: the gamepad or keys of console 1 drive whichever console has the focus.
+gba-link-follow-controls = Los controles de la consola 1 siguen el foco
+# Context: Label of the choice of the focused console, which is heard; F6 and Alt are key names.
+gba-link-focus = Foco (F6 o Alt+1–4)
+# Context: Title of one console's window; $number is 1 to 4.
+gba-link-window-title = Game Boy Advance — Consola { $number }
+# Context: Title of the window of the focused console.
+gba-link-window-title-focus = Game Boy Advance — Consola { $number } (foco)
+# Context: Notice after the player closed one console's window.
+gba-link-window-closed = Se cerró una ventana de consola. Todas las consolas se muestran aquí otra vez.
+# Context: Error for a console window; $reason is English text from the system.
+gba-link-window-failed = No se pudo mostrar una ventana de consola: { $reason }
+# Context: Notice: the linked consoles stopped on an error.
+gba-link-stopped = La sesión conectada se detuvo.
+# Context: Notice: a command was not accepted; $reason is English text from the program.
+gba-link-refused = La sesión conectada rechazó la orden: { $reason }
+# Context: Notice: the session started without sound; $reason is English text from the system.
+gba-link-no-audio = Sin dispositivo de audio: { $reason }
+# Context: Button: put the cartridge of the first console in every console.
+gba-link-copy-cartridge = Usar el cartucho de la consola 1 en todas
+# Context: Button on a console: opens the file picker.
+gba-link-choose-cartridge = Elegir cartucho…
+# Context: Button on a console: empty its cartridge slot.
+gba-link-remove-cartridge = Quitar
+# Context: Under a console without a cartridge. Single-Pak is Nintendo's name for one-cartridge multiplayer.
+gba-link-empty-slot = Ranura vacía: espera una descarga Single-Pak.
+# Context: Explains the empty cartridge slot, in the setup of the link.
+gba-link-download-hint = Una consola sin cartucho arranca la BIOS y puede recibir un juego de otra consola.
+# Context: Shown instead of the start button while every slot is empty.
+gba-link-need-cartridge = Elige un cartucho para al menos una consola.
+# Context: Error: a multiboot (.mb) program was chosen as a cartridge.
+gba-link-multiboot = Un programa multiboot no es un cartucho. Ábrelo desde la biblioteca.
+# Context: Button: power on every console on the cable.
+gba-link-start = Iniciar sesión conectada
+# Context: Shown until the first picture of the linked consoles.
+gba-link-starting = Encendiendo las consolas…
+# Context: Shown in the main window while each console has its own.
+gba-link-windows-live = Cada consola está en su propia ventana.
+# Context: Label before the controller assigned to one console.
+gba-link-controls = Controles:
+# Context: Controller choice: a gamepad; $number is 1 to 4.
+gba-link-pad = Mando { $number }
+# Context: Controller choice: a keyboard layout; $number is 1 to 3.
+gba-link-keys = Teclado { $number }
+# Context: Controller choice: a gamepad and a keyboard layout together.
+gba-link-pad-keys = Mando { $pad } + teclado { $keyboard }
+# Context: Controller choice: nothing drives this console.
+gba-link-unassigned = Sin asignar
+# Context: Keys of keyboard 1, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-first = Flechas · Z X · A S · Retroceso · Intro
+# Context: Keys of keyboard 2, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-second = I J K L · N M · U O · H · P
+# Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-third = Numérico 8 4 6 2 · 0 . · 7 9 · + · Intro
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Bus de memoria por procesador
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Parte de cada campo con el bus ocupado. El recuento resta algo de velocidad mientras el panel está abierto.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = espera { $percent }% · { $transfers } transferencias
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+shell-debugger-profiler = Perfilador
+shell-debugger-capture-start = Iniciar captura
+shell-debugger-capture-stop = Detener captura
+shell-debugger-capture-clear = Borrar historial
+shell-debugger-jag-profile-totals = { $instructions } instrucciones · { $ticks } ticks de referencia
+shell-debugger-jag-profile-time = Cuenta el tiempo desde que empieza la instrucción hasta que se retira. Los tiempos pueden solaparse.
+shell-debugger-jag-profile-loss = Perfil parcial · { $omitted } ejecuciones omitidas · { $unpaired } retiradas sin pareja · { $abandoned } inicios abandonados
+shell-debugger-jag-profile-columns = Dirección      Veces        Ticks
+shell-debugger-jag-load = Carga del bus
+shell-debugger-jag-load-field = Último campo de vídeo completo · { $ticks } ticks de referencia
+shell-debugger-jag-load-master = Maestro
+shell-debugger-jag-load-busy = Uso del bus
+shell-debugger-jag-load-grants = Concesiones
+shell-debugger-jag-load-wait = Ticks de espera
+shell-debugger-jag-load-waiting = Avanza un campo de vídeo completo para ver la carga del bus.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

@@ -7,7 +7,8 @@ use alloc::{
 
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagLoadView,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
+    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
     JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
     Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
@@ -16,7 +17,7 @@ use top_probe::listing;
 use super::{
     JagSession,
     metrics::{Load, Profile},
-    stops::{Step, Writes, covers},
+    stops::{Step, covers},
     video_debug::Recorder,
 };
 use crate::{M68K, M68K_SPACE, debug::m68k_registers};
@@ -413,6 +414,95 @@ impl Probe for JagSession {
             .ok_or(DebugError::Unavailable)
     }
 
+    fn jag_devices(&self) -> Option<bool> {
+        Some(self.system.jag_profile().board == top_core::jag::Board::Cd)
+    }
+
+    fn set_jag_device_capture(&mut self, page: Option<JagDeviceCapture>) -> Result<(), DebugError> {
+        if page == Some(JagDeviceCapture::Cd) && self.jag_devices() != Some(true) {
+            return Err(DebugError::Unsupported);
+        }
+        self.set_device_capture(page);
+        Ok(())
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        Some(self.audio_view())
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        self.cd_view()
+    }
+
+    fn jag_save_view(&self, device: JagSaveDevice) -> Option<JagSaveView> {
+        self.save_view(device)
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        Some(self.ports_view())
+    }
+
+    fn jag_bus_timeline_supported(&self) -> bool {
+        true
+    }
+
+    fn set_jag_bus_timeline(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debug.bus_timeline.is_some() {
+            let cut = self.cut();
+            self.debug.bus_timeline = enabled.then(|| {
+                Box::new(Load::new(cut, self.system.jag_debug_bus_hold()).with_timeline())
+            });
+            self.debug.sync_writes(cut);
+        }
+        Ok(())
+    }
+
+    fn jag_bus_timeline(&self, address: Option<u32>) -> Result<JagBusView, DebugError> {
+        Ok(JagBusView {
+            field: self
+                .debug
+                .bus_timeline
+                .as_ref()
+                .and_then(|load| load.timeline.as_ref())
+                .and_then(|timeline| timeline.last.clone()),
+            writer: address.and_then(|address| {
+                self.last_writer(DRAM, u64::from(address))
+                    .ok()
+                    .map(|writer| (address, writer))
+            }),
+        })
+    }
+
+    fn jag_faults_tracking(&self) -> Option<bool> {
+        Some(self.debug.faults.is_some())
+    }
+
+    fn set_jag_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            if self.integrity_mode() {
+                return Err(DebugError::Refused);
+            }
+            self.debug.faults.get_or_insert_with(Box::default);
+        } else {
+            self.debug.faults = None;
+        }
+        Ok(())
+    }
+
+    fn jag_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        let faults = self.debug.faults.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(top_host_api::GuestFaultsView {
+            found: faults.found.clone(),
+            ram_armed: false,
+        })
+    }
+
+    fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        let faults = self.debug.faults.as_mut().ok_or(DebugError::Unavailable)?;
+        faults.clear();
+        Ok(())
+    }
+
     fn jag_video_tracking(&self) -> Option<bool> {
         Some(self.debug.video.is_some())
     }
@@ -435,13 +525,13 @@ impl Probe for JagSession {
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
-        Some(self.debug.writes.is_some())
+        Some(self.debug.track_writes)
     }
 
     fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if enabled != self.debug.writes.is_some() {
-            self.debug.writes = enabled.then(|| Writes::new(self.cut()));
-        }
+        let cut = self.cut();
+        self.debug.track_writes = enabled;
+        self.debug.sync_writes(cut);
         Ok(())
     }
 

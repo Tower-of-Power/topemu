@@ -71,7 +71,7 @@ U-1800..U-1859 are reserved for M-A78 (Atari 7800, epic #535): SALLY U-1800..U-1
 
 U-1800 through U-1803 were filed from the [Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569).
 
-U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 stays reserved for implementation questions.
+U-1804 through U-1818 were filed from the [MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572). U-1819 is an implementation question from the desktop app (issue #699).
 
 U-1820 through U-1827 were filed from the [Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21.
 
@@ -1064,6 +1064,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-1816](U-1816-maria-reset-and-line-buffers.md) | a7800 | MARIA reset and Line RAM phase | Which latches and Line RAM cells initialize on real hardware, and at which phase do the buffers swap and clear across blanking? | medium — Warm reset, frame boundaries and turning DMA off can expose an extra line of foreground pixels. |
 | [U-1817](U-1817-maria-dma-low-bus-and-terminator.md) | a7800 | MARIA low-address DMA and DL terminators | Which low or mirrored I/O addresses can MARIA read reliably, and which tag bits and bus strobes matter at a terminating or truncated DL header? | low — Mapper and I/O side effects can expose extra reads in pathological display lists. |
 | [U-1818](U-1818-maria-palette-calibration.md) | a7800 | MARIA palette calibration | What are the useful colour phase and luminance measurements across PAL revisions and across calibrated NTSC units? | low — Presentation colours vary even with an identical digital raster. |
+| [U-1819](U-1819-maria-composite-artifact-colours.md) | a7800 | MARIA composite artifact colours | What colour do unequal dots of one NTSC colour clock add? | low: optional presentation filter |
 | [U-1820](U-1820-a7800-bios-window.md) | a7800 | BIOS overlay | Does the overlay cover `$8000` or `$C000` upward, and what reads below the NTSC ROM? | low — no BIOS start-up dependence seen |
 | [U-1821](U-1821-a7800-unassigned-addresses.md) | a7800 | address decode | What answers in unassigned ranges, and does RAM mirror at `$2800`? | medium — expansion and cartridge RAM |
 | [U-1822](U-1822-a7800-open-bus.md) | a7800 | data bus | What do undriven bits and unpopulated addresses read? | low — accidental reads |
@@ -1399,6 +1400,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2806](U-2806-jag-gpu-bootstrap-completion.md) | jaguar | Coprocessor reset | Does a retail board hold the GPU, OP and blitter locked after reset, and can software observe it during an ordinary start? | low — no lock is modelled, as in both references. |
 | [U-2807](U-2807-jag-cart-rejection-observation.md) | jaguar | Cartridge boot | Which observable events identify a retail rejection across Series K and Model M? | low — automatic diagnosis only |
 | [U-2808](U-2808-jag-cart-rom-decode.md) | jaguar | Cartridge ROM1 | Which addresses mirror fitted ROMs, and what drives the tail of trimmed images? | medium — guest reads outside the image |
+| [U-2809](U-2809-jag-development-ready-boundary.md) | jag | executable loading | At which PC has each development boot ROM finished its setup? | medium — development uploads only |
 | [U-2810](U-2810-jag-grant-release-and-interrupt-ties.md) | jaguar | Arbitration | Which Tom edge makes a competing request, CPU interrupt assertion, INT2 effect or release visible to arbitration? | high — deterministic grants when a transfer ends as priority changes. |
 | [U-2811](U-2811-jag-refresh-threshold-and-op-stop.md) | jaguar | DRAM refresh | How do the eight-cycle threshold, OP STOP and a REFRATE write interact when they occur close together? | high — refresh stalls during busy lines and the first access after refresh. |
 | [U-2812](U-2812-jag-dram-bank-row-retention.md) | jaguar | DRAM timing | When does Tom close a page across bank swaps, ROM or I/O traffic, initial row access and refresh? | medium — page-hit and page-miss latency across changes in bank, owner or target. |
@@ -1571,6 +1573,7 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2829](U-2829-jag-jrisc-dsp-grant-and-host-timing.md) | jaguar | External arbitration and Jerry host access | Which grant and strobe phases expose Jerry’s delayed write, DMAEN hang and IOSPEED slave-read restriction? | high — Simultaneous DSP, GPU and OP activity can lose sample writes, hang DSP service or corrupt a displayed scanline. |
 | [U-2830](U-2830-jag-jrisc-mmio-reset-and-stop-state.md) | jaguar | Reset, MMIO and stopped-core state | Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core? | medium — The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback. |
 | [U-2831](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md) | jaguar | Reserved decode and illegal sequences | What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement? | low — Opcode conformance, debuggers and machine-generated code should report consistent behavior. |
+| [U-2832](U-2832-jag-guest-fault-evidence.md) | jaguar | Guest-fault evidence | Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode? | low — avoids ambiguous developer warnings. |
 
 ## Reading notes
 

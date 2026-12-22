@@ -207,6 +207,33 @@ error-libretro-no-core = .{ $extension } ファイルに対応する libretro �
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }
 
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } が見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = { $slot } に選んだファイルは必要なイメージではありません。設定 → BIOS で確認済みのものを選んでください。
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = BIOS フォルダーに { $slot } の候補が複数あります。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } が見つかりません。設定 → BIOS で選ぶか、設定で High Score Cartridge をオフにしてください。
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = このファイルは本体の BIOS か High Score Cartridge の ROM で、ゲームではありません。
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = カートリッジのヘッダーが壊れているか、{ -product-name } が知らないハードウェアを指定しています。
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = このカートリッジは { -product-name } がまだ対応していないハードウェアを使っています。
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = このファイルにはカートリッジ基板の情報がありません。ゲーム設定のカートリッジ欄で選んでください。
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = このサイズのファイルに合う対応カートリッジ基板はありません。
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = ファイルのヘッダーとカートリッジデータベースで基板が一致しません。ゲーム設定のカートリッジ欄で選んでください。
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = 本体の BIOS がこのカートリッジを拒否して Atari 2600 モードに切り替えたため、ゲームは動きません。ファイルが壊れているか、署名がない可能性があります。署名を確認するのは NTSC の BIOS だけです。
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = ゲームが本体を Atari 2600 の映像に切り替えたため、Atari 7800 のゲームとして続行できません。
+
 ## PC Engine CD.
 
 # Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
@@ -247,6 +274,16 @@ pce-save-import-integrity = ハードコアモードではセーブメモリを�
 pce-save-export-live = そのファイルは実行中のゲームの保存先です。別の名前かフォルダーを選んでください。
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = ファイルは { $actual } バイトですが、このセーブメモリは { $expected } バイトです。
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+   *[other] ドットコード { $count } 本を用意しました。e-Reader で順にスキャンしてください。
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = 使用できるカードファイルではありません。
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = カードは読み込まれませんでした。ハードコアモード中やムービー再生中はカードを読み込めません。
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = e-Reader の待ち行列がいっぱいです。先にいくつかスキャンしてください。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -273,3 +310,105 @@ error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $fou
 error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+   *[other] { $count } 行
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = { $line } 行目: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = コードは適用されませんでした: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = 有効なコードが多すぎます。
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = 現在のセッションはチートを受け付けません (ハードコアモードまたはムービー)。
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
+jaguar-need-boot = Jaguar のブートROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
+jaguar-wrong-boot = 設定 → BIOS で Jaguar のブートROMに選んだファイルが「ブートROM」の設定と一致しません。一致する検証済みのイメージを選ぶか、「フォルダーを使う」を押して自動で探してください。
+# Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
+jaguar-need-wave = Jaguar の DSP 波形ROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.
+jaguar-wrong-wave = Jaguar の DSP 波形ROMに選んだファイルは、必要なイメージではありません。設定 → BIOS で検証済みのものを選んでください。
+# Context: Launch-failure reason: no Jaguar CD BIOS. Room: a paragraph.
+jaguar-need-cd-bios = Jaguar CD の BIOS が見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen Jaguar CD BIOS file does not match the CD BIOS setting. Room: a paragraph.
+jaguar-wrong-cd-bios = Jaguar CD の BIOS に選んだファイルが「CD BIOS」の設定と一致しません。設定 → BIOS で検証済みのイメージを選んでください。
+# Context: Launch-failure reason: a developer boot ROM was combined with the retail CD BIOS. Room: a paragraph.
+jaguar-need-developer-bios = 選んだブートROMには開発用 CD BIOS が必要です。このゲームの設定で「CD BIOS」を「開発用」にするか、別のブートROMを選んでください。
+# Context: Status line naming the running console: console name, TV standard, boot ROM. Room: one line.
+jaguar-board-full = { $console } · { $region } · { $boot }
+# Context: Launch-failure reason and settings line: the file is not a Jaguar cartridge image. Room: a paragraph.
+jaguar-cartridge-invalid = このファイルは Jaguar のカートリッジイメージとして使えません。
+# Context: Game settings, cartridge line; $size is a whole number of megabytes. Room: ~32 characters.
+jaguar-cartridge-size = { $size } MB カートリッジ
+# Context: Error when a file is chosen for a Jaguar BIOS slot it does not fit; $role is the slot name. Room: a paragraph.
+jaguar-bios-invalid = このファイルは { $role } として使えません。
+# Context: Launch-failure reason: a firmware file could not be read; $role is the slot name. Room: a paragraph.
+jaguar-bios-unreadable = { -product-name } は { $role } を読み込めませんでした。設定 → BIOS でファイルを確認してください。
+# Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
+jaguar-bios-not-a-file = 選んだパスはファイルではありません。
+# Context: BIOS settings row, description of the console boot ROM. Room: one line.
+jaguar-bios-boot-detail = 本体のブートROM(128 KiB):Series K、Model M、または Stubulator。
+# Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
+jaguar-bios-wave-detail = DSP の波形テーブルROM(4 KiB)。すべての Jaguar ゲームの起動に必要です。
+# Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-detail = 市販版 CD ユニットの BIOS(256 KiB)。Jaguar CD のゲームに必要です。
+# Context: BIOS settings row, description of the developer Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-developer-detail = 開発用 CD ユニットの BIOS(256 KiB)。「CD BIOS」が「開発用」のときに使います。
+# Context: BIOS settings row, description of the Memory Track cartridge image. Room: one line.
+jaguar-bios-memory-track-detail = セーブ用カートリッジ Memory Track のプログラム。任意で、Jaguar CD が使います。
+# Context: BIOS settings row status: an optional file that was not chosen. Room: ~28 characters.
+jaguar-bios-optional = 任意 · 未選択
+# Context: BIOS settings row status: a required file that was not found. Room: ~28 characters.
+jaguar-bios-not-found = 見つかりません
+# Context: Launch-failure reason: the disc image lost its session layout. Room: a paragraph.
+jaguar-disc-flattened = このディスクイメージには Jaguar CD の2つのセッションが残っていないため、起動できません。フラット化された CHD で起こります。元の CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image is ambiguous. Room: a paragraph.
+jaguar-disc-ambiguous = このディスクイメージのセッション構成は複数の解釈ができます。セッションが記録された CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image contradicts its tracks. Room: a paragraph.
+jaguar-disc-contradictory = このディスクイメージのセッション構成はトラックと矛盾しています。検証済みのダンプを使ってください。
+# Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
+jaguar-disc-flattened-hint = Jaguar CD のゲームの場合は、イメージからセッション構成が失われています(フラット化された CHD)。CUE/BIN ダンプを使ってください。
+jaguar-console = Jaguar
+jaguar-cd-console = Jaguar CD
+jaguar-standard-pad = Jaguar コントローラー
+jaguar-port-empty = 未接続
+jaguar-team-tap = Team Tap
+jaguar-rotary = ロータリーコントローラー
+jaguar-rotary-identified = ロータリーコントローラー(識別可能)
+jaguar-mouse-st = Atari ST マウス
+jaguar-mouse-amiga = Amiga マウス
+jaguar-mouse-amiga-st-adapter = ST アダプター経由の Amiga マウス
+jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+jaguar-launch-read = { $path } から { $role } を読み込めませんでした。{ $error }
+jaguar-firmware-pairing = { $profile } では、本体ファームウェア { $console } と拡張の選択 { $expansion } を組み合わせられません。
+jaguar-firmware-expected = { $profile } には { $role }({ $image }、{ $length } バイト)が必要です
+jaguar-firmware-missing = { $expected }。イメージが指定されていません。
+jaguar-firmware-mismatch = { $expected }。指定されたイメージは { $length } バイト、SHA-1 は { $hash } です。
+jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
+jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
+jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるには「CD データ速度」を「ゲーム制御」にしてください。
+jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
+jaguar-state-save-mismatch = スロット { $slot } には、元のセッション開始時の EEPROM と Memory Track のイメージが必要です。
+jaguar-state-invalid = スロット { $slot } を読み込めませんでした。Jaguar のステートが無効か破損しています。
+jaguar-claim-cd-speed = 整合性の証明には、CD データ速度がゲーム制御である必要があります。
+jaguar-claim-clock-scale = 整合性の証明には、Jaguar 本体の標準クロックが必要です。
+jaguar-claim-idle-loop = 整合性の証明には、Jaguar のアイドルループスキップがオフである必要があります。
+jaguar-claim-unqualified = この Jaguar のファームウェアとディスクまたはカートリッジの組み合わせは、整合性の証明についてまだ検証されていません。
+
+## Atari Jaguar, strings from earlier issues of the epic.
+
+jaguar-sideload-session = { $console } · 開発用プログラム
+jaguar-sideload-integrity = 開発用プログラムは RetroAchievements の Hardcore モードでは実行できません。使うには Hardcore をオフにしてください。
+jaguar-sideload-too-large = 実行ファイルが大きすぎます。
+jaguar-sideload-unrecognized = このファイルは ABS、COFF、JagServer のいずれの実行ファイルでもありません。
+jaguar-sideload-truncated = 実行ファイルがヘッダーに書かれた長さより短くなっています。
+jaguar-sideload-layout = この実行ファイルの構成には対応していません。
+jaguar-sideload-range = プログラムが本体の 2 MiB の DRAM に収まりません。
+jaguar-sideload-entry = プログラムの開始アドレスが奇数か、読み込んだプログラムの外にあります。
+jaguar-sideload-firmware = 開発用プログラムには開発用のブートROMが必要です:--boot stub93、stub94、または open。
+jaguar-sideload-ready-pc = --sideload-ready のアドレスは偶数の 24 ビットアドレスである必要があります。

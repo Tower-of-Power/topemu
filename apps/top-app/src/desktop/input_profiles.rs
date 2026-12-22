@@ -158,6 +158,7 @@ fn group(profile: Profile) -> &'static str {
         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
         Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
+        Profile::JagKeypad => "Jaguar",
         _ => "Master System",
     }
 }
@@ -232,9 +233,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         matches!(p, Profile::PcePad | Profile::PceMultitap)
                     }
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
+                    System::Jaguar | System::JaguarCd => p == Profile::JagKeypad,
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
+                    | System::Atari7800
                     | System::Atari5200
                     | System::NeoGeoPocket
                     | System::NeoGeoPocketColor
@@ -323,6 +326,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One row group per controller kind.
     pub(super) fn profile_section(
         &self,
         profile: Profile,
@@ -359,6 +363,13 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     .and_then(|game| self.config.settings.game_options.get(game))
                     .and_then(|opts| opts.get(&key))
                     .and_then(read);
+                // The Jaguar keypad defaults differ by port.
+                let key_index = usize::from(action.wrapping_sub(input::JAG_KEYPAD_FIRST));
+                let usage = if profile == Profile::JagKeypad {
+                    input::jag_keypad_key(port, key_index)
+                } else {
+                    usage
+                };
                 let default = usage.map_or_else(|| "Default".into(), key_label);
                 let label = |value: Option<Control>| {
                     value.map_or_else(
@@ -392,6 +403,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         })
                     };
                     return pad_row(name, action, port, base, global_pad, overridden);
+                }
+                if profile == Profile::JagKeypad && effective.is_none() {
+                    return BindingRow {
+                        action: name.into(),
+                        keyboard: usage.map(key_label),
+                        controller: input::jag_keypad_button(key_index).map(|button| {
+                            let slot = u8::try_from(port).unwrap_or(0);
+                            label(Some(Control::Gamepad(slot, button)))
+                        }),
+                        ..Default::default()
+                    };
                 }
                 BindingRow {
                     action: if matches!(profile, Profile::SnesMultitap | Profile::PceMultitap) {

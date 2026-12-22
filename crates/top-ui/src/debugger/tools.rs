@@ -134,6 +134,10 @@ pub(super) enum Panel {
     /// The Neo Geo Pocket BIOS system-call log.
     Bios,
     GbaBios,
+    GbaGraphics,
+    GbaIo,
+    GbaAudio,
+    GbaEvents,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
     A7800DisplayList,
@@ -153,7 +157,7 @@ pub(super) struct Request {
     panel: Panel,
     offset: usize,
     cdl: Option<(Option<AddressSpace>, u64)>,
-    pce_cdl_export: bool,
+    cdl_export: Option<inspection::CdlExport>,
     lspc_sprite: u32,
     lspc_fix: u16,
     lspc_fix_bank: u8,
@@ -169,6 +173,7 @@ pub(super) struct Request {
     pcfx_video: top_host_api::PcfxVideoRequest,
     pcfx_aurora: top_host_api::PcfxAuroraRequest,
     a7800_graphics: top_host_api::A7800GraphicsRequest,
+    gba_graphics: top_host_api::GbaGraphicsRequest,
     a7800_memory: Option<a7800_memory::Request>,
 }
 
@@ -221,6 +226,13 @@ pub(super) enum Data {
     SnesRegisters(Box<top_host_api::SnesRegisterView>),
     SnesAudio(Box<snes_hw::AudioData>),
     NgpHardware(Result<Box<top_host_api::NgpHardwareView>, DebugError>),
+    GbaGraphics(
+        top_host_api::GbaGraphicsRequest,
+        Box<top_host_api::GbaGraphicsView>,
+    ),
+    GbaIo(Box<top_host_api::GbaIoPanel>),
+    GbaAudio(Box<top_host_api::GbaAudioView>),
+    GbaEvents(bool, Option<Box<top_host_api::GbaEventsView>>),
     GbaBios {
         on: bool,
         log: Option<Box<top_host_api::GbaSwiLog>>,
@@ -350,6 +362,14 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         ];
     }
     let mut panels = vec![Panel::Cpu];
+    if probe.gba_panels_supported() {
+        panels.extend([
+            Panel::GbaGraphics,
+            Panel::GbaIo,
+            Panel::GbaAudio,
+            Panel::GbaEvents,
+        ]);
+    }
     if probe.gba_swi_tracking().is_some() {
         panels.extend([Panel::GbaBios, Panel::Gdb]);
     }
@@ -472,6 +492,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
         || probe.pcfx_faults_tracking().is_some()
+        || probe.jag_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -522,6 +543,10 @@ impl Request {
         self.panel == Panel::A7800Audio
     }
 
+    pub(super) fn jag_bus_timeline(&self) -> bool {
+        self.panel == Panel::Jag(jag::Page::Bus)
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -536,6 +561,14 @@ impl Request {
 
     pub(super) const fn pcfx_audio_cd_open(&self) -> bool {
         matches!(self.panel, Panel::PcfxAudio | Panel::PcfxCd)
+    }
+
+    pub(super) const fn jag_device_capture(&self) -> Option<top_host_api::JagDeviceCapture> {
+        if let Panel::Jag(page) = self.panel {
+            page.device_capture()
+        } else {
+            None
+        }
     }
 
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
@@ -604,7 +637,10 @@ impl Request {
                         .collect();
                     Some((space, address, flags, symbols))
                 });
-                let export = self.pce_cdl_export.then(|| probe.cdl_export_source());
+                let export = self.cdl_export.map(|dialect| match dialect {
+                    inspection::CdlExport::Ca65 => probe.cdl_export_source(),
+                    inspection::CdlExport::Mads => probe.a5200_cdl_export_mads(),
+                });
                 Data::Cdl(summary, page, export)
             }
             Panel::Dma => Data::Dma(probe.dma_fifo_view().ok()),
@@ -672,6 +708,16 @@ impl Request {
             })),
 
             Panel::Hardware => Data::NgpHardware(probe.ngp_view().map(Box::new)),
+            Panel::GbaGraphics => Data::GbaGraphics(
+                self.gba_graphics,
+                Box::new(probe.gba_graphics_view(self.gba_graphics).ok()?),
+            ),
+            Panel::GbaIo => Data::GbaIo(Box::new(probe.gba_io_panel().ok()?)),
+            Panel::GbaAudio => Data::GbaAudio(Box::new(probe.gba_audio_view().ok()?)),
+            Panel::GbaEvents => Data::GbaEvents(
+                probe.gba_events_enabled(),
+                probe.gba_events_view().ok().map(Box::new),
+            ),
             Panel::GbaBios => {
                 let on = probe.gba_swi_tracking()?;
                 let (irq, exception) = probe.gba_exception_stops()?;
@@ -855,6 +901,13 @@ impl Request {
                         toggle: Box::new(Action::LynxFaults(!on)),
                         clear: Box::new(Action::ClearLynxFaults),
                     }
+                } else if let Some(on) = probe.jag_faults_tracking() {
+                    Data::GuestFaults {
+                        on,
+                        view: probe.jag_faults_view().ok().map(Box::new),
+                        toggle: Box::new(Action::JagFaults(!on)),
+                        clear: Box::new(Action::ClearJagFaults),
+                    }
                 } else if let Some(on) = probe.pcfx_faults_tracking() {
                     Data::GuestFaults {
                         on,
@@ -906,6 +959,10 @@ pub(super) struct Tools {
     pcfx_video: pcfx_video::Video,
     pcfx_aurora: pcfx_aurora::Aurora,
     a7800_graphics: a7800_graphics::Viewer,
+    gba_graphics: gba::graphics::Viewer,
+    gba_events: gba::events::Viewer,
+    gba_io: gba::io::Page,
+    gba_jump: Option<u32>,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
     gtia: a5200::gtia::Page,
@@ -944,6 +1001,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Lspc, None),
             (Panel::Jag(jag::Page::Objects), None),
             (Panel::GbPpu, None),
+            (Panel::GbaGraphics, None),
             (Panel::SnesPpu, None),
             (Panel::PceVideo, None),
             (Panel::PcfxVideo, None),
@@ -957,8 +1015,10 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
+            (Panel::Jag(jag::Page::Audio), None),
             (Panel::PcfxAudio, None),
             (Panel::GbApu, None),
+            (Panel::GbaAudio, None),
             (Panel::Pokey, None),
             (Panel::Ym2610, None),
             (Panel::SnesAudio, None),
@@ -1037,7 +1097,9 @@ impl Tools {
             cdl: (self.panel == Panel::Cdl)
                 .then(|| self.inspection.cdl_request())
                 .flatten(),
-            pce_cdl_export: self.panel == Panel::Cdl && self.inspection.pce_cdl_export_requested(),
+            cdl_export: (self.panel == Panel::Cdl)
+                .then(|| self.inspection.cdl_export_requested())
+                .flatten(),
             lspc_sprite,
             lspc_fix,
             lspc_fix_bank,
@@ -1064,6 +1126,7 @@ impl Tools {
             pcfx_video: self.pcfx_video.request(),
             pcfx_aurora: self.pcfx_aurora.request(),
             a7800_graphics: self.a7800_graphics.request(),
+            gba_graphics: self.gba_graphics.request(),
             a7800_memory: (self.panel == Panel::A7800Memory).then(|| self.a7800_memory.request()),
         }
     }
@@ -1146,6 +1209,10 @@ impl Tools {
                 (Panel::PcfxAudio, "shell-pcfx-audio"),
                 (Panel::PcfxCd, "shell-pcfx-cd"),
                 (Panel::PcfxVideo, "debug-fx-video"),
+                (Panel::GbaGraphics, "debug-gba-ppu"),
+                (Panel::GbaIo, "debug-gba-io"),
+                (Panel::GbaAudio, "debug-gba-audio"),
+                (Panel::GbaEvents, "debug-gba-events"),
                 (Panel::PcfxEvents, "debug-fx-events"),
                 (Panel::PceAudio, "shell-pce-audio"),
                 (Panel::PceFaults, "shell-pce-faults"),
@@ -1175,7 +1242,15 @@ impl Tools {
     /// The instruction the event viewer asked to open in the listing. Leaves the
     /// tool panel so that the listing shows.
     pub(super) fn take_jump(&mut self, source: SourceId) -> Option<(SourceId, u32)> {
-        if let Some(jump) = self.snes_events.take_jump() {
+        if let Some(pc) = self.gba_jump.take() {
+            self.panel = Panel::Cpu;
+            return Some((top_host_api::GBA_ARM, pc));
+        }
+        if let Some(jump) = self
+            .jag
+            .take_jump()
+            .or_else(|| self.snes_events.take_jump())
+        {
             self.panel = Panel::Cpu;
             return Some(jump);
         }
@@ -1303,6 +1378,27 @@ impl Tools {
                 None
             }
             (Panel::SnesAudio, Data::SnesAudio(data)) => return self.snes_audio.show(ui, data),
+            (Panel::GbaGraphics, Data::GbaGraphics(request, view)) => {
+                return self.gba_graphics.show(ui, *request, view, running);
+            }
+            (Panel::GbaIo, Data::GbaIo(view)) => {
+                gba::io::show(ui, view, &mut self.gba_io);
+                None
+            }
+            (Panel::GbaAudio, Data::GbaAudio(view)) => gba::audio::show(ui, view),
+            (Panel::GbaEvents, Data::GbaEvents(on, view)) => {
+                let (action, destination) = self.gba_events.show(ui, *on, view.as_deref());
+                match destination {
+                    Some(gba::events::Destination::Instruction(pc)) => self.gba_jump = Some(pc),
+                    Some(gba::events::Destination::Io(page)) => {
+                        self.gba_io = page;
+                        self.panel = Panel::GbaIo;
+                    }
+                    Some(gba::events::Destination::Audio) => self.panel = Panel::GbaAudio,
+                    None => {}
+                }
+                action
+            }
             (Panel::SnesPpu, Data::SnesPpu(view)) => {
                 return if let Ok(view) = view {
                     self.snes_ppu.show(ui, view, running)
@@ -1354,7 +1450,11 @@ impl Tools {
             }
             (Panel::Trace, Data::Trace(log, meta)) => self.inspection.trace(ui, probe, log, meta),
             (Panel::Cdl, Data::Cdl(summary, page, export)) => {
-                self.inspection.pce_cdl_export_result(ui, export.as_ref());
+                self.inspection.cdl_export_result(
+                    ui,
+                    export.as_ref(),
+                    probe.a5200_video_tracking().is_some(),
+                );
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
             (Panel::Gdb, Data::Gdb) => {

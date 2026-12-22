@@ -571,6 +571,12 @@ pub struct ObjectProcessor {
 }
 
 impl ObjectProcessor {
+    /// Vertical count latched for the active pass (note 1).
+    #[must_use]
+    pub const fn latched_vc(&self) -> u16 {
+        self.vc
+    }
+
     #[must_use]
     pub const fn pass(&self) -> Option<Pass> {
         self.pass

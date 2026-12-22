@@ -34,6 +34,7 @@ use crate::{
 
 pub(crate) mod a2600;
 pub(crate) mod a5200;
+pub(crate) mod a7800;
 pub(crate) mod a7800_symbols;
 pub(crate) mod gb;
 pub(crate) mod gba;
@@ -72,6 +73,8 @@ pub(crate) struct Refusal {
     pub nes_board: Option<Box<nes::BoardChoicePrompt>>,
     /// The game key of a `HuCard` whose bit order the player has to choose.
     pub pce_order: Option<String>,
+    /// A 7800 image waiting for the player to pick its cartridge layout.
+    pub a7800_board: Option<Box<a7800::BoardPrompt>>,
     pub problem: Box<Problem>,
 }
 
@@ -87,6 +90,7 @@ impl Refusal {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -340,11 +344,12 @@ enum Launch {
     Md(Box<MdLaunch>),
     Sms(SmsLaunch),
     A2600(Box<a2600::A2600Launch>),
+    A7800(Box<a7800::A7800Start>),
     A5200(Box<a5200::A5200Start>),
     Gb(Box<gb::GbStart>),
     Gba(Box<gba::GbaStart>),
     Lynx(Box<lynx::LynxStart>),
-    Jag(Box<top_runtime::launch::jag::JagLaunch>),
+    Jag(Box<jag::Start>),
     Ngp(Box<ngp::NgpStart>),
     NeoGeo(Box<neogeo::NeoGeoStart>),
     Snes(Box<snes::SnesStart>),
@@ -713,6 +718,7 @@ pub(crate) fn sms_settings(
         | Family::GameBoyAdvance
         | Family::PcEngine
         | Family::SuperGrafx
+        | Family::Jaguar
         | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
@@ -947,6 +953,7 @@ pub(crate) fn stage_game_traced(
                 a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(mode1::cartridge_read_problem(paired, &error)),
             });
         }
@@ -1019,6 +1026,7 @@ pub(crate) fn stage_disc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error, "Disc import")),
     };
     let path = top_runtime::mdcd::disc_image_path(&source.path)
@@ -1084,11 +1092,16 @@ pub(crate) fn stage_disc(
     if let Some(family) = family {
         return stage_selected_disc(config, folders, source, Some(choice), family, trace);
     }
-    let summary = match choice.probe.evidence.identification {
+    let mut summary = match choice.probe.evidence.identification {
         DiscIdentification::Ambiguous { candidates } => ambiguous_disc_summary(candidates),
         DiscIdentification::AudioOnly => "This audio disc has no console boot signature.".into(),
-        _ => "This disc has no recognized console boot signature.".into(),
+        _ => "This disc has no recognized console boot signature.".to_owned(),
     };
+    // A flattened Jaguar CD CHD reads as a plain audio disc.
+    if choice.probe.evidence.session_diagnostic == top_content::SessionDiagnostic::MissingLayout {
+        summary.push(' ');
+        summary.push_str(&top_i18n::t!("jaguar-disc-flattened-hint"));
+    }
     let detail = ngcd::disc_details(&choice.probe.evidence);
     Err(Refusal {
         source: Box::new(source.clone()),
@@ -1100,6 +1113,7 @@ pub(crate) fn stage_disc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(summary, detail)),
     })
 }
@@ -1161,31 +1175,53 @@ pub(crate) fn stage_selected_disc(
         }
         top_content::DiscFamily::Tdo => tdo::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::JaguarCd => {
-            use top_content::SessionDiagnostic;
-            let summary = match imported
-                .as_ref()
-                .map(|choice| choice.probe.evidence.session_diagnostic)
-            {
-                Some(SessionDiagnostic::MissingLayout) => {
-                    "This audio CHD may be flattened. No verified Jaguar CD session layout matches it."
-                }
-                Some(SessionDiagnostic::AmbiguousLayout) => {
-                    "Multiple Jaguar CD session layouts match this CHD."
-                }
-                Some(SessionDiagnostic::ContradictoryLayout) => {
-                    "The matching Jaguar CD session geometry is contradictory."
-                }
-                _ => "Jaguar CD launch is not available yet.",
-            };
-            Err(Refusal::new(
-                source,
-                None,
-                Problem::new(summary, "Disc launch"),
-            ))
+            stage_jaguar_disc(config, folders, source, imported, trace)
         }
         top_content::DiscFamily::PceCd => pcecd::stage(config, folders, source, imported, trace),
         top_content::DiscFamily::PcFx => pcfx::stage(config, folders, source, imported, trace),
     }
+}
+
+/// A Jaguar CD disc needs a session layout; a file without one is refused with
+/// what is known about it.
+fn stage_jaguar_disc(
+    config: &Config,
+    folders: &crate::folders::Folders,
+    source: &Source,
+    imported: Option<ngcd::Choice>,
+    trace: &crate::load_trace::Trace,
+) -> Result<Staged, Refusal> {
+    use top_content::SessionDiagnostic;
+    let refuse =
+        |summary: String, detail: String| Refusal::new(source, None, Problem::new(summary, detail));
+    let imported = if let Some(choice) = imported {
+        choice
+    } else {
+        let path = top_runtime::mdcd::disc_image_path(&source.path)
+            .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        let probe = ngcd::probe(
+            &path,
+            &top_content::ImportOptions::new(),
+            &ngcd::stream_options(folders, config),
+        )
+        .map_err(|error| refuse(error.to_string(), "Disc import".into()))?;
+        ngcd::Choice { path, probe }
+    };
+    let layout = match imported.probe.evidence.session_diagnostic {
+        SessionDiagnostic::None => None,
+        SessionDiagnostic::MissingLayout => Some(top_i18n::t!("jaguar-disc-flattened")),
+        SessionDiagnostic::AmbiguousLayout => Some(top_i18n::t!("jaguar-disc-ambiguous")),
+        SessionDiagnostic::ContradictoryLayout => Some(top_i18n::t!("jaguar-disc-contradictory")),
+    };
+    if let Some(summary) = layout {
+        return Err(refuse(
+            summary,
+            ngcd::disc_details(&imported.probe.evidence),
+        ));
+    }
+    let mut staged = jag::stage_disc(config, folders, source, imported.probe.disc)?;
+    staged.trace = trace.clone();
+    Ok(staged)
 }
 
 #[allow(clippy::too_many_lines)] // Classify and stage one ordered disc set.
@@ -1603,12 +1639,7 @@ fn stage_bytes_with_key(
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
     if resolution.family == Family::Atari7800 {
-        return Err(refuse(
-            Some(&key),
-            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
-                resolution.family.label(),
-            )),
-        ));
+        return a7800::stage(config, folders, source, key, bytes, resolution);
     }
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
@@ -1630,6 +1661,9 @@ fn stage_bytes_with_key(
     }
     if matches!(resolution.family, Family::Nes | Family::Fds) {
         return nes::stage(config, folders, source, key, bytes, resolution);
+    }
+    if resolution.family == Family::Jaguar {
+        return jag::stage_cartridge(config, folders, source, key, &bytes, resolution);
     }
     if resolution.family == Family::Lynx {
         return lynx::stage(config, folders, source, key, bytes, resolution);
@@ -1841,6 +1875,7 @@ fn stage_pbc(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(Problem::new(error.to_string(), path.display().to_string())),
     };
     let pbc = PbcStart::new(config, &key).map_err(|error| refuse(&error, &source.path))?;
@@ -1920,6 +1955,7 @@ fn stage_sms(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let rom = &source.path;
@@ -2034,6 +2070,7 @@ fn stage_gg_seat(
                     a5200_scheme: None,
                     nes_board: None,
                     pce_order: None,
+                    a7800_board: None,
                     problem: Box::new(load_error::unreadable(&error)),
                 },
             )
@@ -2053,6 +2090,7 @@ fn stage_gg_seat(
                 a5200_scheme: None,
                 nes_board: None,
                 pce_order: None,
+                a7800_board: None,
                 problem: Box::new(problem),
             },
         )
@@ -2248,6 +2286,10 @@ impl Staged {
             Launch::Jag(_) => info.system = "jag",
             Launch::Mld(media) => return media.diagnostic_media(),
             Launch::A2600(a2600) => info.region = Some(a2600.region()),
+            Launch::A7800(a7800) => {
+                info.region = Some(a7800.region_label().into());
+                info.firmware.push(a7800.diagnostic_firmware());
+            }
             Launch::A5200(start) => {
                 info.region = Some("NTSC".into());
                 info.firmware.push(start.diagnostic_firmware());
@@ -2372,6 +2414,22 @@ impl Staged {
         self.sega_cd().filter(|media| !media.has_discs())
     }
 
+    /// The save stores an Atari 7800 locks while it runs.
+    pub(crate) fn hardware_family(&self) -> Family {
+        if matches!(self.launch, Launch::A7800(_)) {
+            Family::Atari7800
+        } else {
+            self.family
+        }
+    }
+
+    pub(crate) fn a7800_stores(&self) -> Vec<std::path::PathBuf> {
+        match &self.launch {
+            Launch::A7800(start) => start.stores().map(Path::to_path_buf).collect(),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn pcb_path(&self) -> Option<&Path> {
         match &self.launch {
             Launch::X32Cd(launch) => launch.media.pcb_path(),
@@ -2440,6 +2498,7 @@ impl Staged {
             Launch::Nes(nes) => nes.canonical_payload(),
             Launch::Pce(pce) => pce.canonical_rom_bytes(),
             Launch::Jag(jag) => jag
+                .launch
                 .cartridge
                 .as_ref()
                 .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
@@ -2463,6 +2522,28 @@ impl Staged {
         }
     }
 
+    /// Whether a GBA start carries an e-Reader cartridge.
+    pub(crate) fn gba_ereader(&self) -> bool {
+        matches!(&self.launch, Launch::Gba(gba) if gba.has_ereader())
+    }
+
+    /// Why the staged machine can never hold Hardcore, when its family
+    /// knows before the start.
+    pub(crate) fn hardcore_blocker(&self) -> Option<&'static str> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.claim_refusal(),
+            _ => None,
+        }
+    }
+
+    /// The game code of a GBA cartridge's header.
+    pub(crate) fn gba_game_id(&self) -> Option<u32> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.game_id(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
         match &self.launch {
             Launch::Libretro(hosted) => Some(hosted),
@@ -2478,8 +2559,30 @@ impl Staged {
         }
     }
 
+    pub(crate) fn a5200_symbols(&self) -> Option<&top_session::a5200_symbols::A5200Symbols> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbols()),
+            _ => None,
+        }
+    }
+
+    /// Why an Atari 5200 sidecar was not loaded.
+    pub(crate) fn a5200_symbol_diagnostics(&self) -> Option<&[String]> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbol_diagnostics()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn a5200_bios_fallback(&self) -> bool {
         matches!(&self.launch, Launch::A5200(start) if start.bios_fallback())
+    }
+
+    pub(crate) fn gba_sensors(&self) -> Option<top_runtime::gba_sensors::GbaSensorHost> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.sensor_host(),
+            _ => None,
+        }
     }
 
     /// The Atari 5200 jacks and how the host drives them, for the input
@@ -2494,10 +2597,6 @@ impl Staged {
             Launch::A5200(start) => Some(start.jacks()),
             _ => None,
         }
-    }
-
-    pub(crate) fn is_jag(&self) -> bool {
-        matches!(&self.launch, Launch::Jag(_))
     }
 
     pub(crate) fn is_libretro(&self) -> bool {
@@ -2530,17 +2629,16 @@ impl Staged {
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
-            // The GBA memory map is not wired to RA yet.
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
-            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
             | Launch::Pce(_)
             | Launch::A5200(_)
             | Launch::Tdo(_)
+            | Launch::A7800(_)
             | Launch::Pcfx(_) => None,
             Launch::Md(_) => Some(AchievementMedia::Cartridge {
                 console: if self.family == Family::S32x {
@@ -2578,6 +2676,12 @@ impl Staged {
             Launch::Linked(linked) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::GameGear,
                 bytes: &linked.seats[0].payload,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Gba(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::GameBoyAdvance,
+                bytes: &self.bytes,
                 path_hint,
                 is_patched,
             }),
@@ -2640,6 +2744,11 @@ impl Staged {
         matches!(self.launch, Launch::Pbc(_))
     }
 
+    /// Whether this is a Game Boy cartridge running on a GBA.
+    pub fn gb_on_gba(&self) -> bool {
+        matches!(&self.launch, Launch::Gb(start) if start.on_gba())
+    }
+
     /// PC Engine sidecar names and import diagnostics.
     pub fn pce_symbols(&self) -> Option<(&top_session::pce_symbols::PceSymbols, &[String])> {
         match &self.launch {
@@ -2664,11 +2773,11 @@ impl Staged {
         }
     }
 
-    /// Why an Atari 2600 program's symbol sidecars were not all loaded, and nothing
-    /// for another system.
-    pub fn a2600_symbol_diagnostics(&self) -> Option<&[String]> {
+    /// Sidecar discovery diagnostics for an Atari 2600 or 7800 launch.
+    pub fn atari_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {
             Launch::A2600(a2600) => Some(&a2600.symbols.diagnostics),
+            Launch::A7800(a7800) => Some(&a7800.symbol_diagnostics),
             _ => None,
         }
     }
@@ -2691,6 +2800,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Sms(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Gba(_)
             | Launch::Jag(_)
@@ -2723,6 +2833,7 @@ impl Staged {
             | Launch::Mld(_)
             | Launch::Md(_)
             | Launch::A2600(_)
+            | Launch::A7800(_)
             | Launch::Gb(_)
             | Launch::Gba(_)
             | Launch::Jag(_)
@@ -2835,17 +2946,23 @@ impl Staged {
                 .map_err(|error| self.refusal(&error));
         }
         if let Launch::Jag(jag) = &self.launch {
-            return jag
-                .as_ref()
-                .clone()
+            return jag.spawn(clock, options).map_err(|error| {
+                self.refusal(&io::Error::other(top_i18n::t!(
+                    "jaguar-start-failed",
+                    error = error.to_string()
+                )))
+            });
+        }
+        if let Launch::A7800(a7800) = &self.launch {
+            if media.is_some() {
+                return Err(self.refusal(&io::Error::other(
+                    "An Atari 7800 cartridge cannot start with a companion disc.",
+                )));
+            }
+            return a7800
                 .spawn(clock, options)
                 .map(GameRuntime::new)
-                .map_err(|error| {
-                    self.refusal(&io::Error::other(top_i18n::t!(
-                        "jaguar-start-failed",
-                        error = error.to_string()
-                    )))
-                });
+                .map_err(|error| self.refusal(&error));
         }
         if let Launch::A5200(start) = &self.launch {
             if media.is_some() {
@@ -3163,6 +3280,7 @@ impl Staged {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(problem),
         }
     }
@@ -3178,6 +3296,7 @@ impl Staged {
             a5200_scheme: None,
             nes_board: None,
             pce_order: None,
+            a7800_board: None,
             problem: Box::new(load_error::from_start(error, &self.files.save)),
         }
     }

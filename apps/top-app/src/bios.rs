@@ -18,7 +18,7 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
+use crate::launch::{a2600, gb, jag, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
 
 /// The PC-FX board whose BIOS `key` names.
 fn pcfx_board(key: &str) -> Option<PcfxBoard> {
@@ -246,6 +246,7 @@ enum Picker {
     Sms(SmsBoard),
     Ngcd(ngcd::Slot),
     Tdo(tdo::Slot),
+    Jag(jag::Slot),
     Pcfx(PcfxBoard),
     Pac(PacSlot),
     Supercharger,
@@ -360,6 +361,7 @@ impl Settings {
                     })
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| tdo::Slot::from_key(key).map(Picker::Tdo))
+                    .or_else(|| jag::Slot::from_key(key).map(Picker::Jag))
                     .or_else(|| pcfx_board(key).map(Picker::Pcfx))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
@@ -400,6 +402,7 @@ impl Settings {
             | Picker::Sms(_)
             | Picker::Ngcd(_)
             | Picker::Tdo(_)
+            | Picker::Jag(_)
             | Picker::Pcfx(_)
             | Picker::Pac(_)
             | Picker::Supercharger
@@ -431,6 +434,7 @@ impl Settings {
             Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
             Picker::Ngcd(slot) => slot.key(),
             Picker::Tdo(slot) => slot.key(),
+            Picker::Jag(slot) => slot.key(),
             Picker::Pcfx(PcfxBoard::Console) => pcfx::BIOS,
             Picker::Pcfx(PcfxBoard::Fxga) => pcfx::FXGA_BIOS,
             Picker::Pac(slot) => slot.key(),
@@ -449,6 +453,7 @@ impl Settings {
             Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Tdo(slot) => slot.inspect(path),
+            Picker::Jag(slot) => slot.inspect(path),
             Picker::Pcfx(board) => pcfx::inspect(path, board),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
@@ -495,6 +500,7 @@ impl Settings {
             || key == pceld::BIOS
             || ngcd::Slot::from_key(key).is_some()
             || tdo::Slot::from_key(key).is_some()
+            || jag::Slot::from_key(key).is_some()
             || pcfx_board(key).is_some()
         {
             self.ngcd_status = None;
@@ -679,8 +685,13 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Tdo => tdo::Slot::from_key(key).is_some(),
         System::PcFx => pcfx_board(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
+        System::Atari7800 => [Slot::A7800NtscBios, Slot::A7800PalBios, Slot::A7800HscRom]
+            .into_iter()
+            .any(|slot| key == slot.key()),
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::Jaguar => jag::Slot::from_key(key).is_some_and(jag::Slot::cartridge),
+        System::JaguarCd => jag::Slot::from_key(key).is_some(),
         System::PcEngineLd => key == pceld::BIOS,
         System::Gba => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
@@ -803,6 +814,7 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.extend(tdo::bios_rows(config, directory));
+    page.rows.extend(jag::bios_rows(config, directory));
     page.rows.extend(pcfx::bios_rows(config, directory));
     page.rows.push(a2600::bios_row(config, directory));
     page.rows.extend(gb::bios_rows(config, directory));

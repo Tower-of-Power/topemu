@@ -2,17 +2,24 @@
 //! Direct Jaguar launch and generation-checked durable stores.
 
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
+/// A disc of the set [`JagLaunch::spawn_with_discs`] takes.
+pub use top_core::CdMedia;
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
-    Firmware, JagOptions, JagStandard, MemoryTrack, Profile, Role,
+    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
+    Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role,
+    Sideload, SideloadError,
 };
-use top_host_api::{CoreSession, PortSet, StateError, Time};
-use top_session::{PauseHandle, WriteAck, jag::JagSession};
+use top_host_api::{CoreSession, JagLoadView, PortSet, Probe as _, StateError, Time};
+use top_session::{
+    GuardError, PauseHandle, WriteAck, guarded_load,
+    jag::{JagCheckpoint, JagSession},
+};
 
 use crate::{
-    Clock, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
+    CdTrayStatus, Clock, FrameReceiver, Runtime, RuntimeOptions, RuntimeSession,
     io_worker::{SaveWorker, card_conflict},
+    session::RuntimeRewind,
 };
 
 #[derive(Clone)]
@@ -20,11 +27,18 @@ pub struct JagLaunch {
     pub firmware: Firmware,
     pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
+    /// An explicit development upload, which never has a cartridge beside it.
+    pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
     /// Names of the port devices, indexed by [`top_core::jag::Controller`]
     /// code.
     pub device_labels: [String; 8],
+    /// The devices plugged in at start, as [`top_core::jag::Controller`]
+    /// codes. Later swaps are recorded inputs and never restart the game.
+    pub ports: [u32; 2],
+    /// Predicted fields shown at start: 0, 1 or 2.
+    pub run_ahead: u8,
 }
 
 impl JagLaunch {
@@ -37,20 +51,52 @@ impl JagLaunch {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
-        Runtime::spawn_with(clock, None, options, move |_| self.open())
+        self.spawn_with_discs(Arc::from([]), clock, options)
     }
 
-    fn open(self) -> io::Result<JagRuntime> {
-        let mut session = JagSession::boot_with_options(
-            self.firmware,
-            self.cartridge,
-            Arc::from([]),
-            0,
-            NonZeroU64::MIN,
-            (&self.label, &self.device_labels),
-            self.machine_options,
-        )
+    /// Start paused with the first image from the admitted disc set inserted.
+    ///
+    /// # Errors
+    /// The firmware, media set, save stores or runtime refused startup.
+    pub fn spawn_with_discs(
+        self,
+        discs: Arc<[CdMedia]>,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
+        Runtime::spawn_with(clock, None, options, move |_| self.open_with_discs(discs))
+    }
+
+    fn open_with_discs(self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
+        let mut session = match self.sideload {
+            // An upload has its own constructor and never mounts discs.
+            Some(sideload) => JagSession::boot_sideload(
+                self.firmware,
+                sideload,
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.device_labels),
+                self.machine_options,
+            ),
+            None => JagSession::boot_with_options(
+                self.firmware,
+                self.cartridge,
+                discs,
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.device_labels),
+                self.machine_options,
+            ),
+        }
         .map_err(io::Error::other)?;
+        for (port, device) in [0, 1].into_iter().zip(self.ports) {
+            session
+                .set_device(port, device)
+                .map_err(|error| io::Error::other(format!("Jaguar port {port}: {error:?}")))?;
+        }
+        session
+            .set_run_ahead(core::num::NonZeroU8::new(self.run_ahead))
+            .map_err(|error| io::Error::other(format!("Jaguar run-ahead: {error:?}")))?;
         let mut stores = Vec::new();
         for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
             if let Some(len) = session.save_len(kind) {
@@ -68,7 +114,12 @@ impl JagLaunch {
                 });
             }
         }
-        Ok(JagRuntime { session, stores })
+        Ok(JagRuntime {
+            session,
+            stores,
+            undo: None,
+            counts_bus: false,
+        })
     }
 }
 
@@ -124,6 +175,10 @@ impl Store {
 struct JagRuntime {
     session: JagSession,
     stores: Vec<Store>,
+    undo: Option<JagCheckpoint>,
+    /// The bus count was switched on for the performance panel, so closing
+    /// the panel switches it off again and leaves a debugger's own on.
+    counts_bus: bool,
 }
 
 impl RuntimeSession for JagRuntime {
@@ -157,15 +212,65 @@ impl RuntimeSession for JagRuntime {
     }
 
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
-        Some(&mut self.session)
+        if self.session.integrity_mode() {
+            None
+        } else {
+            Some(&mut self.session)
+        }
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (self.session.integrity_mode(), false)
     }
 
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
     }
 
+    fn capture_jag_load(&mut self, on: bool) {
+        let running = self.session.jag_load_enabled() == Some(true);
+        if on && !running {
+            self.counts_bus = self.session.set_jag_load(true).is_ok();
+        } else if !on && self.counts_bus {
+            self.counts_bus = self.session.set_jag_load(false).is_err();
+        }
+    }
+
+    fn jag_load(&self) -> Option<JagLoadView> {
+        self.session.jag_load_view().ok()
+    }
+
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {
         self.session.save_named_slot(label)
+    }
+
+    fn load_user(&mut self, bytes: &[u8]) -> Result<(), GuardError> {
+        let checkpoint = self.session.checkpoint().map_err(GuardError::Backup)?;
+        guarded_load(
+            &mut self.session,
+            top_host_api::StateContext::File,
+            top_host_api::StateSource::Bytes(bytes),
+        )?;
+        self.undo = Some(checkpoint);
+        Ok(())
+    }
+
+    fn undo_user_load(&mut self) -> Result<(), StateError> {
+        let mut checkpoint = self.undo.take().ok_or(StateError::Invalid)?;
+        self.session.restore_checkpoint(&mut checkpoint)
+    }
+
+    fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
+        Some(&mut self.session)
+    }
+
+    fn restored_picture(&self) -> Option<top_host_api::FrameRef<'_>> {
+        self.session.retained_picture()
+    }
+
+    fn cd_tray(&mut self) -> Option<CdTrayStatus> {
+        let media = self.session.media()?;
+        CdTrayStatus::new(media.ejected(), media.image_count(), media.image_index())
     }
 
     fn port_one_device(&self) -> Option<u32> {
@@ -270,6 +375,7 @@ mod tests {
                 .with_memory_track(MemoryTrack::Am29f010),
             machine_options: JagOptions::default(),
             cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
+            sideload: None,
             save_paths: [
                 "cart.srm",
                 "cd-eeprom.srm",
@@ -278,6 +384,8 @@ mod tests {
             .map(|name| dir.join(name)),
             label: "Synthetic Jaguar CD".into(),
             device_labels: Default::default(),
+            ports: [1, 1],
+            run_ahead: 0,
         }
     }
 
@@ -306,8 +414,10 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let launch = launch_track(scratch.path(), 0x5a);
         let path = launch.save_paths[2].clone();
-        let mut first = launch.open().unwrap();
-        let mut stale = launch_track(scratch.path(), 0x33).open().unwrap();
+        let mut first = launch.open_with_discs(Arc::from([])).unwrap();
+        let mut stale = launch_track(scratch.path(), 0x33)
+            .open_with_discs(Arc::from([]))
+            .unwrap();
         assert!(!path.exists());
         assert_eq!(
             first.session.save_len(SaveKind::MemoryTrack),
@@ -335,7 +445,9 @@ mod tests {
 
         // Reopening the same profile sees the prior byte. Program the same
         // location from another cartridge session and check the flash AND.
-        let mut reopened = launch_track(scratch.path(), 0xe7).open().unwrap();
+        let mut reopened = launch_track(scratch.path(), 0xe7)
+            .open_with_discs(Arc::from([]))
+            .unwrap();
         run_field(&mut reopened);
         reopened.finish_console().unwrap();
         let mut newer = formatted;
@@ -351,6 +463,43 @@ mod tests {
         assert_eq!(fs::read(path).unwrap(), newer);
 
         for stores in [first.stores, stale.stores, reopened.stores] {
+            for store in stores {
+                store.worker.close().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn replay_cannot_create_or_replace_the_memory_track_save() {
+        let scratch = tempfile::tempdir().unwrap();
+        let launch = launch_track(scratch.path(), 0x5a);
+        let path = launch.save_paths[2].clone();
+        let mut live = launch.clone().open_with_discs(Arc::from([])).unwrap();
+        live.session.begin_movie().unwrap();
+        run_field(&mut live);
+        let movie = Arc::new(live.session.finish_movie().unwrap());
+
+        let mut replay = launch.open_with_discs(Arc::from([])).unwrap();
+        replay.session.play_movie(movie).unwrap();
+        let mut before_write = replay.session.checkpoint().unwrap();
+        run_field(&mut replay);
+        assert!(replay.session.movie_finished());
+        replay.finish_console().unwrap();
+        assert!(!path.exists());
+
+        live.finish_console().unwrap();
+        let confirmed = fs::read(&path).unwrap();
+        assert_eq!(confirmed[0], 0x5a);
+        replay
+            .session
+            .restore_checkpoint(&mut before_write)
+            .unwrap();
+        run_field(&mut replay);
+        replay.session.stop_movie();
+        replay.finish_console().unwrap();
+        assert_eq!(fs::read(path).unwrap(), confirmed);
+
+        for stores in [live.stores, replay.stores] {
             for store in stores {
                 store.worker.close().unwrap();
             }

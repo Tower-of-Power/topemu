@@ -385,6 +385,10 @@ settings-master-volume-slider = Volume
 settings-master-mute = Mudo
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100% usa o nível padrão de cada sistema. Picos altos são suavizados para reduzir a distorção.
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = Luz do sol
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = Luz que chega ao sensor solar do jogo em execução, do escuro ao sol pleno.
 
 ## Controls tab: help, reset and the How to use card's notes.
 
@@ -429,6 +433,10 @@ settings-cartridge-heading = Cartucho
 settings-cartridge-help-neogeo = Auto usa a BIOS mundial MVS MV-1 (ou AES para conjuntos só AES). Variantes de placa indisponíveis explicam por que ainda não iniciam.
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = Auto lê o esquema do catálogo de cartuchos, depois do nome do arquivo e da própria imagem. Escolha um esquema quando o jogo não iniciar ou a imagem quebrar.
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = Auto
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = Auto lê a placa do cabeçalho do arquivo ou do banco de dados de cartuchos. Escolha uma placa quando nenhum dos dois a descreve. Chip de som diz qual POKEY o cartucho tem.
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = Escolha uma placa de cartucho se você souber qual o jogo usa.
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -739,6 +747,12 @@ settings-ngcd-prepare-card-help = Inicia o Universe BIOS em segundo plano para s
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de inicialização do Atari Lynx
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = BIOS NTSC do Atari 7800
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = BIOS PAL do Atari 7800
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = ROM do cartucho High Score do Atari 7800
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -987,9 +1001,64 @@ pce-ld-media-invalid = Não foi possível abrir a imagem do LD-ROM².
 settings-cartridge-help-a5200 = Automático usa o que se sabe sobre o arquivo. Escolha um tipo se o jogo não iniciar ou ficar estranho.
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = BIOS original do Atari 5200
+# Context: BIOS settings, detail text of the Atari 5200 stock BIOS row. "Stock BIOS" is the choice of the Boot BIOS option. Room: one or two lines.
 settings-bios-detail-a5200-stock-bios = Necessária para o modo BIOS original e os modos de integridade.
 
 ## Game Boy Advance BIOS (Settings → BIOS).
 
 # Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
 settings-bios-slot-gba-bios = BIOS do Game Boy Advance
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: BIOS settings row and launch-failure text: the Jaguar console boot ROM. Room: ~32 characters.
+settings-bios-slot-jag-boot = Boot ROM do Jaguar
+# Context: BIOS settings row and launch-failure text: the Jaguar DSP wave table ROM. Room: ~32 characters.
+settings-bios-slot-jag-wave = ROM de ondas do DSP do Jaguar
+# Context: BIOS settings row and launch-failure text: the retail Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios = BIOS do Jaguar CD · Varejo
+# Context: BIOS settings row and launch-failure text: the developer Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios-developer = BIOS do Jaguar CD · Desenvolvimento
+# Context: BIOS settings row and launch-failure text: the Memory Track save cartridge image. Room: ~32 characters.
+settings-bios-slot-jag-memory-track = Cartucho Memory Track
+# Context: Title of the Jaguar save manager window. Room: ~28 characters.
+jag-saves-title = Saves do Jaguar
+# Context: Settings button that opens the Jaguar save manager. Room: ~32 characters.
+jag-saves-open = Gerenciar saves do Jaguar
+# Context: Button in the Jaguar save manager that reads the files again. Room: ~24 characters.
+jag-saves-reload = Atualizar saves
+# Context: Help line under the Jaguar save images. Room: two lines.
+jag-saves-backup-note = Ao importar ou excluir, o arquivo anterior é mantido ao lado, com .bak no fim do nome.
+# Context: Jaguar save manager: this save has no file yet. Room: ~40 characters.
+jag-saves-empty = Nada salvo ainda.
+# Context: Jaguar save manager: file size; $bytes is a byte count. Room: ~24 characters.
+jag-saves-size = { $bytes } bytes
+# Context: Jaguar save manager: a running game holds this save. Room: two lines.
+jag-saves-in-use = Feche o jogo em execução antes de importar ou excluir este save.
+# Context: Button: copy one Jaguar save to a chosen file. Room: ~20 characters.
+jag-saves-export = Exportar save
+# Context: Button: replace one Jaguar save with a chosen file. Room: ~20 characters.
+jag-saves-import = Importar save
+# Context: Button: delete one Jaguar save. Room: ~20 characters.
+jag-saves-delete = Excluir save
+# Context: Second press that confirms deleting a Jaguar save. Room: ~24 characters.
+jag-saves-confirm-delete = Confirmar exclusão
+# Context: Name of the save memory inside the Jaguar CD unit. Room: one line.
+jag-saves-cd-eeprom = EEPROM da unidade de CD (compartilhada)
+# Context: Name of the Memory Track save cartridge memory. Room: one line.
+jag-saves-memory-track = Memory Track (todos os discos)
+# Context: Name of the save memory on a Jaguar cartridge. Room: one line.
+jag-saves-cartridge = EEPROM do cartucho
+# Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
+jag-saves-none = Este cartucho não tem memória de save.
+jag-saves-no-memory-track = Nenhum Memory Track está instalado. Escolha a imagem do cartucho em Configurações → BIOS e confira a opção Memory Track.
+# Context: Jaguar save manager opened without a game. Room: two lines.
+jag-saves-choose-game = Abra as configurações de um jogo para gerenciar o save do cartucho.
+# Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.
+jag-saves-wrong-size = O arquivo tem { $found } bytes, mas este save precisa de { $expected }.
+# Context: Confirmation after exporting a Jaguar save. Room: one line.
+jag-saves-exported = Save exportado.
+# Context: Confirmation after importing a Jaguar save. Room: one line.
+jag-saves-imported = Save importado.
+# Context: Confirmation after deleting a Jaguar save. Room: one line.
+jag-saves-deleted = Save excluído.

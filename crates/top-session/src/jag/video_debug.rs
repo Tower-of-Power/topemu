@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Retain OP passes and Tom interrupts from committed scheduler phases, and
+//! Retain OP passes, Tom interrupts and blits from committed scheduler phases, and
 //! project them with peeks for the video viewers. Nothing here reaches the
 //! machine or its saved image.
 
@@ -11,7 +11,7 @@ use top_host_api::{
     JagVideoView,
 };
 
-use super::JagSession;
+use super::{JagSession, blit_debug};
 
 /// Objects kept per pass. A runaway list is counted past this.
 const OBJECTS: usize = 256;
@@ -53,6 +53,7 @@ pub(super) struct Recorder {
     object_at: u64,
     previous_vc: Option<u16>,
     irqs: VecDeque<JagVideoIrq>,
+    blits: blit_debug::Log,
 }
 
 impl Recorder {
@@ -122,7 +123,7 @@ impl Recorder {
                     vc,
                 });
             }
-            _ => {}
+            event => self.blits.retain(at, event),
         }
     }
 
@@ -252,6 +253,8 @@ impl JagSession {
         let buffers = [Bank::A, Bank::B].map(|bank| raster.line_buffer(bank).to_vec());
         let recorder = self.debug.video.as_ref();
         let lines = recorder.map_or_else(Vec::new, |recorder| recorder.lines(cut));
+        let (blits, blits_running) =
+            recorder.map_or_else(Default::default, |recorder| recorder.blits.frames(cut));
         let bitmap = request
             .object
             .and_then(|(vc, index)| self.bitmap(&lines, vc, index));
@@ -284,6 +287,8 @@ impl JagSession {
             buffers,
             scan_bank: raster.scan_bank() as u8,
             lines,
+            blits,
+            blits_running,
             irqs: recorder.map_or_else(Vec::new, |r| r.irqs.iter().copied().collect()),
             bitmap,
         }

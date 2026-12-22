@@ -195,6 +195,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             // Release the physical slot before the next game takes ownership.
             self.close()?;
         }
+        if self.game.as_ref().is_some_and(|game| {
+            staged
+                .a7800_stores()
+                .iter()
+                .any(|store| game.a7800_stores.contains(store))
+        }) {
+            // The High Score Cartridge's scores are one locked file for every
+            // game, so the running console lets go of it first.
+            self.close()?;
+        }
         // spawn reads the flushed save, even on a same-cartridge restart.
         let diagnostic_run = crate::diagnostic_log::Run::new();
         if let Some(reason) = self.compare_conflict(&staged) {
@@ -214,6 +224,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 &staged.rom_sha1(),
             );
             let rewind_enabled = playback::config(&self.config.settings).rewind_enabled;
+            self.achievements.block_hardcore(staged.hardcore_blocker());
             let ra_prep = self.achievements.prepare_launch(
                 &self.config.settings,
                 &staged.key,
@@ -340,6 +351,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.launch_id += 1;
         let live_m92 = staged.live_m92();
         let pcb_path = staged.pcb_path().map(Path::to_owned);
+        let a7800_stores = staged.a7800_stores();
         let hosted = staged
             .libretro()
             .zip(core.hosted_snapshot.take())
@@ -401,7 +413,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.notify(top_i18n::t!("shell-notice-a5200-open-bios"), 7.);
         }
         let pce_saves = staged.pce_saves();
+        let ereader = staged.gba_ereader();
+        let gba_game_id = staged.gba_game_id();
         Running {
+            gba_sensors: staged.gba_sensors(),
             live_m92,
             diagnostic_run,
             diagnostic_media,
@@ -420,6 +435,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            hardware_family: staged.hardware_family(),
+            gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
                 .map(|(profiles, _)| super::a5200::A5200Running {
@@ -437,6 +454,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             key: staged.key,
             files: staged.files,
             pcb_path,
+            a7800_stores,
             core,
             audio_owner: audio,
             input_gate,
@@ -446,6 +464,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             pending_ra_save: HashMap::new(),
             pending: HashMap::new(),
             pce_saves,
+            ereader,
+            gba_game_id,
             pause_intent: None,
             stop: None,
             queued_save: None,
@@ -461,7 +481,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_memory_capture: false,
             a7800_dma_budget_capture: false,
             a7800_guest_capture: false,
+            a7800_symbols_capture: false,
             a7800_audio_panel: false,
+            jag_device_capture: None,
+            jag_bus_timeline_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,
@@ -510,6 +533,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if let Some((symbols, diagnostics)) = staged.ngp_symbols() {
             self.debugger.set_ngp_symbols(symbols);
             self.debugger.symbol_diagnostics = diagnostics.to_vec();
+        } else if let Some(symbols) = staged.a5200_symbols() {
+            self.debugger.clear_symbols();
+            self.debugger.set_a5200_symbols(symbols);
+            if let Some(messages) = staged.a5200_symbol_diagnostics() {
+                self.debugger.symbol_diagnostics = messages.to_vec();
+            }
         } else if let Some(sidecars) = staged.pcfx_symbols() {
             self.debugger
                 .set_v810_symbols(top_session::PCFX_V810, &sidecars.symbols);
@@ -523,7 +552,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .clone_from(&md.symbols.diagnostics);
         } else {
             self.debugger.clear_symbols();
-            if let Some(messages) = staged.a2600_symbol_diagnostics() {
+            if let Some(messages) = staged.atari_symbol_diagnostics() {
                 self.debugger.symbol_diagnostics = messages.to_vec();
             }
         }
@@ -542,12 +571,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         audio_config.output.muted |= !audible;
-        let layout = if staged.is_libretro() || staged.is_jag() {
+        let layout = if staged.is_libretro() {
             input::Layout::Libretro
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx
         } else {
-            super::controls::input_layout_or_default(Some(staged.family))
+            super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);
@@ -768,6 +797,16 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.nes_board_prompt = Some((*refusal.source, *choice, *refusal.problem));
             return;
         }
+        if let Some(prompt) = refusal.a7800_board.take() {
+            self.log_launch(format_args!(
+                "Launch waiting for an Atari 7800 layout choice: {} kind={}: {}",
+                refusal.source.path.display(),
+                refusal.problem.log_kind(),
+                refusal.problem.summary
+            ));
+            self.a7800_board_prompt = Some((*refusal.source, *prompt, *refusal.problem));
+            return;
+        }
         if let Some(key) = refusal.pce_order.take() {
             self.log_launch(format_args!(
                 "Launch waiting for a HuCard bit order: {}",
@@ -834,6 +873,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.a5200 = super::a5200::A5200Desk::default();
         self.nes_board_prompt = None;
         self.pce_order_prompt = None;
+        self.a7800_board_prompt = None;
         self.import = None;
         self.mdplus_failure = None;
         self.mdplus_prompt = None;

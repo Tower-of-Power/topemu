@@ -24,6 +24,19 @@ pub struct PanelData {
     pub fields: usize,
     pub host_instructions: Option<u64>,
     pub mld: Option<MegaLd>,
+    /// A Jaguar's bus by master; empty while the first field is counted.
+    pub jaguar: Option<Vec<JagMaster>>,
+}
+
+/// One Jaguar bus master over a field.
+pub struct JagMaster {
+    /// The chip's name, never translated.
+    pub name: &'static str,
+    /// Share of the field it held the bus, 0 to 1.
+    pub held: f32,
+    /// Share of the field it spent waiting for the bus.
+    pub waiting: f32,
+    pub transfers: u64,
 }
 pub struct MegaLd {
     pub core_ms: Option<f32>,
@@ -98,6 +111,10 @@ impl PanelData {
                 ui.separator();
                 self.presenter(ui);
                 return;
+            }
+            if let Some(masters) = &self.jaguar {
+                jaguar_bus(ui, masters);
+                ui.separator();
             }
             ui.strong(t!("shell-performance-components"));
             if self.fields == 0 {
@@ -228,6 +245,49 @@ impl PanelData {
             }
             last = Some(p);
         }
+    }
+}
+
+fn jaguar_bus(ui: &mut Ui, masters: &[JagMaster]) {
+    ui.strong(t!("shell-performance-jag-bus"));
+    if masters.is_empty() {
+        ui.weak(t!("shell-performance-waiting"));
+        return;
+    }
+    ui.weak(t!("shell-performance-jag-note"));
+    let busiest = masters.iter().max_by(|a, b| a.held.total_cmp(&b.held));
+    for master in masters {
+        let leading = master.held > 0. && busiest.is_some_and(|row| row.name == master.name);
+        ui.horizontal(|ui| {
+            let name = RichText::new(master.name);
+            ui.label(if leading {
+                name.strong().color(Color32::from_rgb(254, 199, 112))
+            } else {
+                name
+            });
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.monospace(format!("{:>3.0}%", master.held * 100.));
+            });
+        });
+        let (track, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.), Sense::hover());
+        ui.painter()
+            .rect_filled(track, 1., ui.visuals().extreme_bg_color);
+        let mut fill = track;
+        fill.set_width(track.width() * master.held.clamp(0., 1.));
+        ui.painter().rect_filled(
+            fill,
+            1.,
+            if leading {
+                Color32::from_rgb(218, 160, 79)
+            } else {
+                Color32::from_rgb(81, 149, 164)
+            },
+        );
+        ui.weak(t!(
+            "shell-performance-jag-wait",
+            percent = format!("{:.0}", master.waiting * 100.),
+            transfers = master.transfers.to_string()
+        ));
     }
 }
 

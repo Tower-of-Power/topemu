@@ -68,6 +68,8 @@ pub struct ShellStatus<'a> {
     pub cd: Option<&'a DiscReading>,
     /// Which save memories a running PC Engine has, in [`PceSave::ALL`] order.
     pub pce_saves: [bool; 3],
+    /// The running GBA cartridge is an e-Reader.
+    pub ereader: bool,
     pub mdplus: Option<(&'a DiscReading, bool)>,
     pub speed: Option<SpeedReading>,
     pub recording_seconds: Option<f64>,
@@ -92,9 +94,10 @@ pub struct ShellStatus<'a> {
     pub fired_hacks: &'a [(&'a str, &'a str)],
     /// The cartridge board the game runs on (Q94).
     pub board: Option<&'a BoardReading<'a>>,
-    /// An Atari 5200 game is running: its on-screen keypad and joystick
-    /// calibration are offered.
+    /// The running game's controller has a keypad, offered on screen.
     pub keypad: bool,
+    /// An Atari 5200 game is running: joystick calibration is offered.
+    pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has
     /// the command that turns it back on (Q88).
     pub shader_off: Option<&'a str>,
@@ -200,7 +203,7 @@ pub struct BoardReading<'a> {
     /// The whole board, for the chip's description.
     pub full: &'a str,
     pub source: BoardSource,
-    /// The Atari 2600's console switches, while one is running. They sit here
+    /// The Atari 2600's or 7800's console switches, while one is running. They sit here
     /// because the shell's model is passed by value and must stay small.
     pub console: Option<super::ConsoleReading>,
     /// The Supercharger's cassette deck, while one is running.

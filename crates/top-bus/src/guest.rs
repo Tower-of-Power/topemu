@@ -247,11 +247,71 @@ pub enum GuestDiagnosticKind {
     A5200Jam = 92,
     /// An indexed store or dummy write changed the mapped cartridge bank.
     A5200HotspotWrite = 93,
+    /// An OAM byte write was ignored.
+    GbaOamByteWrite = 94,
+    /// An OBJ VRAM byte write was ignored.
+    GbaObjVramByteWrite = 95,
+    /// A BG VRAM byte was driven onto both halfword lanes.
+    GbaBgVramByteWrite = 96,
+    /// A palette byte was driven onto both halfword lanes.
+    GbaPaletteByteWrite = 97,
+    /// A wide SRAM access reached the byte-wide bus.
+    GbaWideSram = 98,
+    /// A CPU data read received the protected BIOS latch.
+    GbaProtectedBiosRead = 99,
+    /// A DMA read from BIOS returned the DMA latch.
+    GbaDmaBiosRead = 100,
+    /// An EEPROM command burst does not fit the wired chip.
+    GbaEepromDmaLength = 101,
+    /// A configured save chip has no SDK identification marker.
+    GbaMissingSaveMarker = 102,
+    /// Guest code consumed WRAM before writing it.
+    GbaUninitialisedRam = 103,
+    /// An ARM word transfer used a misaligned address.
+    GbaMisalignedWord = 104,
+    /// A timer equality loop saw its target with prefetch and skipped it without.
+    GbaPrefetchSensitiveWait = 105,
+    /// An external JRISC stream issued a taken branch.
+    JagExternalBranch = 106,
+    /// A branch occupied the delay slot of a taken branch.
+    JagSlotBranch = 107,
+    /// MOVEI or MOVE PC occupied a taken delay slot.
+    JagSlotMove = 108,
+    /// Single-step issued MOVEI from an external stream.
+    JagStepMovei = 109,
+    /// A JRISC operand used a misaligned address.
+    JagOperandAlignment = 110,
+    /// An indexed store read a pending result.
+    JagIndexedStore = 111,
+    /// A write-only instruction targeted a pending external load result.
+    JagLoadOverwrite = 112,
+    /// A DSP long store reached DRAM with DMAEN set.
+    JagDspDmaStore = 113,
+    /// A blitter programming write landed during an active operation.
+    JagActiveBlitterWrite = 114,
+    /// An active bitmap header was misaligned.
+    JagObjectAlignment = 115,
+    /// An object pass terminated without STOP.
+    JagObjectNoStop = 116,
+    /// A complete EEPROM programming command was write-protected.
+    JagEepromProtected = 117,
 }
 
-const _: () = assert!((GuestDiagnosticKind::A5200HotspotWrite as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::JagEepromProtected as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule belongs to the Jaguar detector set.
+    #[must_use]
+    pub const fn is_jag(self) -> bool {
+        matches!(self as u8, 106..=117)
+    }
+
+    /// Whether this rule belongs to the Game Boy Advance detector set.
+    #[must_use]
+    pub const fn is_gba(self) -> bool {
+        matches!(self as u8, 94..=105)
+    }
+
     /// Whether this rule belongs to the Atari 5200 detector set.
     #[must_use]
     pub const fn is_a5200(self) -> bool {
@@ -396,6 +456,10 @@ impl GuestDiagnosticKind {
 
     /// Stable identifier for logs and settings.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The append-only diagnostic identifiers use one exhaustive mapping."
+    )]
     pub const fn id(self) -> &'static str {
         match self {
             Self::X32RvWindowFetch => "x32-rv-window-fetch",
@@ -492,6 +556,30 @@ impl GuestDiagnosticKind {
             Self::A5200StackOverflow => "a5200-stack-overflow",
             Self::A5200Jam => "a5200-jam",
             Self::A5200HotspotWrite => "a5200-hotspot-write",
+            Self::GbaOamByteWrite => "gba-oam-byte-write",
+            Self::GbaObjVramByteWrite => "gba-obj-vram-byte-write",
+            Self::GbaBgVramByteWrite => "gba-bg-vram-byte-write",
+            Self::GbaPaletteByteWrite => "gba-palette-byte-write",
+            Self::GbaWideSram => "gba-wide-sram",
+            Self::GbaProtectedBiosRead => "gba-protected-bios-read",
+            Self::GbaDmaBiosRead => "gba-dma-bios-read",
+            Self::GbaEepromDmaLength => "gba-eeprom-dma-length",
+            Self::GbaMissingSaveMarker => "gba-missing-save-marker",
+            Self::GbaUninitialisedRam => "gba-uninitialised-ram",
+            Self::GbaMisalignedWord => "gba-misaligned-word",
+            Self::GbaPrefetchSensitiveWait => "gba-prefetch-sensitive-wait",
+            Self::JagExternalBranch => "jag-external-branch",
+            Self::JagSlotBranch => "jag-slot-branch",
+            Self::JagSlotMove => "jag-slot-move",
+            Self::JagStepMovei => "jag-step-movei",
+            Self::JagOperandAlignment => "jag-operand-alignment",
+            Self::JagIndexedStore => "jag-indexed-store",
+            Self::JagLoadOverwrite => "jag-load-overwrite",
+            Self::JagDspDmaStore => "jag-dsp-dma-store",
+            Self::JagActiveBlitterWrite => "jag-active-blitter-write",
+            Self::JagObjectAlignment => "jag-object-alignment",
+            Self::JagObjectNoStop => "jag-object-no-stop",
+            Self::JagEepromProtected => "jag-eeprom-protected",
         }
     }
 
@@ -522,6 +610,10 @@ pub enum GuestCpu {
     Sally = 14,
     V810 = 15,
     MariaDma = 16,
+    JagGpu = 17,
+    JagDsp = 18,
+    JagOp = 19,
+    JagBlitter = 20,
 }
 
 impl GuestCpu {
@@ -545,6 +637,10 @@ impl GuestCpu {
             Self::Sally => "SALLY",
             Self::V810 => "V810",
             Self::MariaDma => "MARIA DMA",
+            Self::JagGpu => "Jaguar GPU",
+            Self::JagDsp => "Jaguar DSP",
+            Self::JagOp => "Jaguar Object Processor",
+            Self::JagBlitter => "Jaguar Blitter",
         }
     }
 }
@@ -585,6 +681,24 @@ pub struct GuestDiagnostic {
     pub at: u64,
     pub cause: Option<GuestCause>,
     pub detail: GuestDetail,
+}
+
+/// Retained-only GBA evidence destined for the debugger's host collector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaGuestFact {
+    Diagnostic(GuestDiagnostic),
+    /// An applied WRAM beat. The offset includes the physical bank, so CPU
+    /// aliases and DMA share the same initialization history.
+    Wram {
+        offset: usize,
+        diagnostic: GuestDiagnostic,
+    },
+    TimerPoll {
+        diagnostic: GuestDiagnostic,
+        target: u16,
+        control: u16,
+        prefetch: bool,
+    },
 }
 
 /// SNES engine that generated a physical access.
@@ -674,6 +788,13 @@ pub enum GuestDetail {
         line: u16,
         slot: u8,
     },
+    /// ARM instruction and committed bus evidence from the GBA.
+    Gba {
+        pc: Option<u32>,
+        value: u32,
+        width: u8,
+        dma: Option<u8>,
+    },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
     /// Atari Lynx observation and the instruction responsible, when available.
@@ -719,6 +840,8 @@ pub enum GuestDetail {
     TdoCcb { ccb: u32 },
     /// ARM60 instruction address when known, and the bus or result value.
     TdoArm { pc: Option<u32>, value: u32 },
+    /// Address of the Jaguar instruction, when known.
+    Jag { pc: Option<u32> },
     /// NES bus evidence at the original access, including for delayed rules.
     Nes {
         pc: Option<u16>,

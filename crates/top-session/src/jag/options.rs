@@ -7,7 +7,7 @@ use top_host_api::{
     DebugError, EnhancementClass, OptionCategory, OptionDef, OptionValue, StateError,
 };
 
-use super::JagSession;
+use super::{JagSession, RUN_AHEAD_KEY};
 use crate::IntegrityClaim;
 
 pub const CD_SPEED_KEY: &str = "jag_cd_speed";
@@ -20,6 +20,9 @@ pub const IDLE_LOOP_CLAIM_REFUSAL: &str = "Jaguar idle-loop skipping changes the
 pub const UNQUALIFIED_CLAIM_REFUSAL: &str =
     "This Jaguar firmware and media row is not qualified for integrity claims.";
 
+pub const SIDELOAD_CLAIM_REFUSAL: &str =
+    "A Jaguar development sideload cannot be used in integrity mode.";
+
 pub(super) const MACHINES_CATEGORY: &str = "jag_machine";
 
 /// Compatibility key for a Jaguar movie or a private netplay handshake.
@@ -30,9 +33,16 @@ pub struct JagReplayIdentity {
     pub behaviour_epoch: u32,
     pub schema: u64,
     pub options: JagOptions,
+    pub initial_saves: [[u8; 32]; 3],
 }
 
 impl JagSession {
+    pub(super) fn initial_save_digests(&self) -> [[u8; 32]; 3] {
+        self.saves
+            .each_ref()
+            .map(|save| save.as_ref().map_or([0; 32], |save| save.initial_digest))
+    }
+
     #[must_use]
     pub fn replay_identity(&self) -> JagReplayIdentity {
         let (machine, behaviour_epoch, schema) = self.system.jag_state_identity();
@@ -41,6 +51,7 @@ impl JagSession {
             behaviour_epoch,
             schema,
             options: self.system.jag_options(),
+            initial_saves: self.initial_save_digests(),
         }
     }
 
@@ -53,19 +64,34 @@ impl JagSession {
         if peer.options != own.options {
             return Err(StateError::IncompatibleOption(super::STATE_SETTINGS));
         }
+        if peer.initial_saves != own.initial_saves {
+            return Err(StateError::IncompatibleOption(super::STATE_SAVES));
+        }
         if peer != own {
             return Err(StateError::Incompatible);
         }
         Ok(())
     }
 
+    /// Whether a Jaguar integrity claim is active. The qualification allow-list
+    /// is empty, so every claim is refused before this gate can become active.
+    #[must_use]
+    pub const fn integrity_mode(&self) -> bool {
+        false
+    }
+
     /// Apply ADR-0005 admission. ADR-0035 starts with no qualified rows.
     ///
     /// # Errors
-    /// Returns the active machine-altering option, or the missing qualification.
+    /// Returns the development sideload, the active machine-altering option,
+    /// or the missing qualification.
     pub fn enter_integrity_claim(&self, _claim: IntegrityClaim) -> Result<(), DebugError> {
         Err(DebugError::IntegrityOption(
-            option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL),
+            if self.system.jag_is_sideload() {
+                SIDELOAD_CLAIM_REFUSAL
+            } else {
+                option_claim_refusal(self.system.jag_options()).unwrap_or(UNQUALIFIED_CLAIM_REFUSAL)
+            },
         ))
     }
 }
@@ -80,6 +106,14 @@ pub(super) const fn option_claim_refusal(options: JagOptions) -> Option<&'static
     } else {
         None
     }
+}
+
+/// The stock launch rows a settings window draws before a session exists. The
+/// CD speed row offers only guest control: no CD firmware row is qualified for
+/// a fixed override (ADR-0035).
+#[must_use]
+pub fn option_schema(cd_board: bool) -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    schema(JagOptions::default(), cd_board, false)
 }
 
 pub(super) fn values(options: JagOptions) -> [(&'static str, &'static str); 3] {
@@ -131,6 +165,23 @@ pub(super) fn schema(
         &[("off", "Off"), ("on", "On")],
         options.idle_loop_skip,
     ));
+    defs.push(OptionDef {
+        key: RUN_AHEAD_KEY.into(),
+        label: "Run-ahead".into(),
+        description: "Show a predicted field while keeping audio and saves on the retained field."
+            .into(),
+        category: Some(MACHINES_CATEGORY.into()),
+        values: [("0", "Off"), ("1", "1 field"), ("2", "2 fields")]
+            .into_iter()
+            .map(|(key, label)| OptionValue {
+                key: key.into(),
+                label: label.into(),
+            })
+            .collect(),
+        default: "0".into(),
+        takes_effect_on_load: false,
+        enhancement: Some(EnhancementClass::InformedPresentation),
+    });
     (categories, defs)
 }
 

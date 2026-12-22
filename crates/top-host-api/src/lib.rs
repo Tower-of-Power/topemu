@@ -446,6 +446,9 @@ pub enum HostEventKind {
     /// device starts released; the host then sends its samples. The `CompuMate`
     /// keyboard fills both jacks whichever `port` names it, and replacing it
     /// frees both. Movies and netplay record the attach like any other input.
+    /// The Atari 7800 has its own codes (0 open, 1 `ProLine`, 2 light gun,
+    /// 3 paddles, 4 Trak-Ball, 5 joystick, 6 driving, 7 keypad, 8 ST mouse,
+    /// 9 Amiga mouse, 10 `SaveKey`/`AtariVox`, 11 SNES2Atari).
     AtariAttach {
         port: u32,
         device: u8,
@@ -488,6 +491,16 @@ pub enum HostEventKind {
         seat: u8,
         x: i16,
         y: i16,
+    },
+    /// Sensor sample for a Game Boy Advance cartridge (ADR-0034): solar
+    /// brightness (0 dark, 255 bright) and the 12-bit gyro and tilt ADC
+    /// codes. Movies and netplay record it like any other input.
+    GbaSensors {
+        seat: u8,
+        solar: u8,
+        gyro_z: u16,
+        tilt_x: u16,
+        tilt_y: u16,
     },
     /// Normalized `128 × 112` L8 frame supplied to a Game Boy Pocket Camera
     /// cartridge as recorded data (ADR-0025 §7.1). Host acquisition and

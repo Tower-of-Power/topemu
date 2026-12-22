@@ -85,6 +85,11 @@ runtime_rewind!(
     top_session::SnesSession::integrity_mode
 );
 
+runtime_rewind!(
+    top_session::jag::JagSession,
+    top_session::jag::JagSession::integrity_mode
+);
+
 impl RuntimeRewind for top_session::mld::MldSession {
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
@@ -141,6 +146,15 @@ pub trait RuntimeSession {
     }
 
     fn mld_status(&self) -> Option<crate::mld::Status> {
+        None
+    }
+
+    /// Count the Jaguar shared bus per master while a monitor panel is open.
+    /// Observation only; other consoles ignore it.
+    fn capture_jag_load(&mut self, _on: bool) {}
+
+    /// The latest completed field of that count.
+    fn jag_load(&self) -> Option<top_host_api::JagLoadView> {
         None
     }
 
@@ -305,6 +319,30 @@ pub trait RuntimeSession {
         top_cheats::Support::NONE
     }
 
+    /// Replace the enabled GBA cheat list. An empty list removes every code.
+    ///
+    /// # Errors
+    /// Refuses a list the cartridge does not take and a session whose
+    /// inputs are claimed.
+    fn set_gba_cheats(
+        &mut self,
+        _program: &top_cheats::gba::Program,
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
+    /// Queue card strips on the cartridge reader at the current cut.
+    ///
+    /// # Errors
+    /// Refuses a machine without a reader, a full queue and a session whose
+    /// inputs are claimed.
+    fn swipe_gba_cards(
+        &mut self,
+        _cards: &[top_session::gba::cards::Swipe],
+    ) -> Result<(), top_host_api::DebugError> {
+        Err(top_host_api::DebugError::Unsupported)
+    }
+
     /// # Errors
     /// The session may not support palette edits.
     fn edit_palette(
@@ -340,6 +378,11 @@ pub trait RuntimeSession {
 
     /// The Atari 2600 console switches at the current cut.
     fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
+        None
+    }
+
+    /// The Atari 7800 console switches and picture origin at the current cut.
+    fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
         None
     }
 
@@ -1134,6 +1177,11 @@ impl RuntimeRewind for top_session::A2600Session {
     }
 }
 
+/// The presented window of a 7800 picture, from the live crop option.
+fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, usize) {
+    session.presentation_window()
+}
+
 impl RuntimeSession for top_session::A7800Session {
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         Some(self)
@@ -1155,7 +1203,7 @@ impl RuntimeSession for top_session::A7800Session {
         self.digests()
     }
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
-        Some(FixedVsyncField {
+        (!self.tia_regime()).then(|| FixedVsyncField {
             ticks: self.nominal_maria_field_ticks(),
             tolerance: 1,
         })
@@ -1169,6 +1217,32 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn pause_handle(&mut self) -> Option<PauseHandle> {
         Some(top_session::A7800Session::pause_handle(self))
+    }
+    fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
+        let (_, top, _, _) = a7800_window(self);
+        Some(crate::input::A7800Observed {
+            console: top_session::A7800Session::console_switches(self),
+            picture_top: u16::try_from(top).unwrap_or_default(),
+        })
+    }
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let gun = Some(crate::input::A7800_LIGHT_GUN);
+        if self.port_one_device() != gun && self.port_two_device() != gun {
+            return None;
+        }
+        let (x, _, width, height) = a7800_window(self);
+        // MARIA's 320 active dots start at dot 134 and are 160 gun columns.
+        let active_x = if self.tia_regime() {
+            0
+        } else {
+            134_usize.saturating_sub(x)
+        };
+        let size = |value: usize| u32::try_from(value).unwrap_or_default();
+        Some(top_host_api::GunGeometry {
+            source: [size(width), size(height)],
+            active: [size(active_x), 0, size(width.min(320)), size(height)],
+            beam: [160, u16::try_from(height).unwrap_or_default()],
+        })
     }
     fn port_one_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 0)

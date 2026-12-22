@@ -76,18 +76,32 @@ impl top_bus::a7800::A7800Probe for EventInspection<'_> {
                 self.at,
             )),
             A7800Device::Maria => self.machine.maria.inspect_register(address),
-            A7800Device::Tia if (8..=13).contains(&address) => Some(bus.tia_read(address, self.at)),
+            A7800Device::Tia if address <= 13 => Some(bus.tia_read(address, self.at)),
             A7800Device::Riot if address < 128 || (0x280..=0x29f).contains(&address) => {
                 Some(bus.riot.peek(address, bus.swcha(), bus.ports.switches))
             }
             A7800Device::Pokey => bus.sound.inspect_register(address),
-            A7800Device::Cartridge => bus.cart.read(super::BusMaster::Sally, address),
-            A7800Device::Expansion => bus.hsc.as_ref()?.read(address),
+            A7800Device::Cartridge => {
+                if let Some(cart) = &bus.compat_cart {
+                    use top_a2600::cart::Cartridge;
+                    Some(cart.peek(address & 0x1fff, bus.residue))
+                } else {
+                    bus.cart.read(super::BusMaster::Sally, address)
+                }
+            }
+            A7800Device::Expansion => match &bus.xm {
+                Some(xm) => xm.read(bus.hsc.as_ref()?, address, super::BusMaster::Sally),
+                None => bus.hsc.as_ref()?.read(address),
+            },
             A7800Device::Tia | A7800Device::Riot => None,
         }
     }
 
     fn beam(&self) -> Option<(u16, u16)> {
+        if self.machine.bus.control.fallback() {
+            let timing = self.machine.bus.tia.video.timing;
+            return Some((timing.position(), timing.raster()));
+        }
         let within = self.at % self.machine.parameters.timebase.maria_field();
         let line = within / top_time::A7800Timebase::MARIA_LINE;
         let dot = within % top_time::A7800Timebase::MARIA_LINE / top_time::A7800Timebase::MARIA_DOT;
@@ -102,7 +116,7 @@ impl top_bus::a7800::A7800Probe for EventInspection<'_> {
     }
 
     fn frame(&self) -> Option<u64> {
-        Some(self.at / self.machine.parameters.timebase.maria_field())
+        Some(self.machine.board.boundary.map_or(0, |b| b.sequence))
     }
 }
 
@@ -418,7 +432,7 @@ impl System<A7800> {
                 }
                 let [a, b] = tia.audio.view().channels;
                 match offset {
-                    1 => Some(tia.timing.vblank_pins()),
+                    1 => Some(tia.video.timing.vblank_pins()),
                     0x15 => Some(a.control),
                     0x16 => Some(b.control),
                     0x17 => Some(a.frequency),

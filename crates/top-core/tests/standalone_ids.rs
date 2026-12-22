@@ -149,8 +149,8 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 15);
-    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
+    assert_eq!(BEHAVIOUR_EPOCH, 16);
+    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 3));
     assert_eq!(
         DEVICE_CHUNKS,
         [
@@ -190,6 +190,7 @@ fn jaguar_core_state_identity() {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JAGB", 2), Some(0x0192_bd14_c09a_0a8b));
+    assert_eq!(locked_layout(*b"JAGB", 3), Some(0xfcd6_b634_3db7_69e2));
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
     assert_eq!(locked_layout(*b"JPRT", 3), Some(0x78e9_d24d_63ab_c5e0));
@@ -1622,6 +1623,17 @@ fn gba_video_pipeline_identity() {
 }
 
 #[test]
+fn gba_sensor_identity() {
+    use top_core::gba::gba_sensor_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_sensor_layout();
+    assert_eq!((tag, version), (*b"GBAN", 1));
+    assert_eq!(layout, 0xef38_bd3c_896a_53ae);
+    file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_shared_tags_are_append_only() {
     use top_core::{
         av::SourceId,
@@ -1649,11 +1661,30 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_log_ports_identity() {
+    let (tag, version, layout) = top_core::gba::gba_log_ports_layout();
+    assert_eq!((tag, version), (*b"GBAL", 1));
+    assert_eq!(layout, 0x8ce0_c334_04ef_07c3);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_ereader_identity() {
     let (tag, version, layout) = top_core::gba::gba_ereader_layout();
     assert_eq!((tag, version), (*b"GBAE", 1));
     assert_eq!(layout, 0x572e_d697_21c3_9bd0);
     top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
+fn gba_multiboot_identity() {
+    use top_core::gba::gba_multiboot_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_multiboot_layout();
+    assert_eq!((tag, version), (*b"GBAM", 1));
+    assert_eq!(layout, 0x92ee_1bb5_3c53_5c9e);
+    file::assert_locked_layout(tag, version, layout);
 }
 
 #[test]
@@ -2071,16 +2102,16 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 3, 2, 7, 3)
+        (*b"A780", 5, 2, 9, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
         layouts.map(|(tag, version, _)| (tag, version)),
         [
-            (*b"A7BD", 3),
+            (*b"A7BD", 4),
             (*b"A7CP", 1),
             (*b"A7MA", 1),
-            (*b"A7TI", 1),
+            (*b"A7TI", 2),
             (*b"A7RI", 1),
             (*b"A7IO", 3),
             (*b"A7AU", 1),
@@ -2088,6 +2119,8 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7EX", 2),
             (*b"A7PK", 1),
             (*b"A7EX", 1),
+            (*b"A7XM", 1),
+            (*b"A7AC", 1),
         ]
     );
     for (tag, version, layout) in layouts {

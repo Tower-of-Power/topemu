@@ -27,12 +27,13 @@ use super::{
     nvm::{MemoryTrack, NvmState},
     op,
     ports::Ports,
+    sideload::Sideload,
     tom::Tom,
 };
 use crate::{CdMedia, System};
 
 const BOARD: ([u8; 4], [u8; 4]) = (*b"JAGB", [0; 4]);
-const BOARD_VERSION: u16 = 2;
+const BOARD_VERSION: u16 = 3;
 const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
 const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
 
@@ -71,6 +72,7 @@ pub struct Parameters {
     seed: u64,
     geometry: [u8; 42],
     media: Vec<Medium>,
+    sideload: bool,
     pub(super) discs: Arc<[CdMedia]>,
 }
 
@@ -79,6 +81,7 @@ impl Parameters {
         firmware: &Firmware,
         cart: Option<&Cartridge>,
         discs: Arc<[CdMedia]>,
+        sideload: Option<&Sideload>,
         seed: u64,
         tables: u64,
         options: super::JagOptions,
@@ -110,6 +113,7 @@ impl Parameters {
             });
         }
         media.extend(discs.iter().map(disc_medium));
+        media.extend(sideload.map(Sideload::medium));
         let cart_profile = cart.map(Cartridge::profile);
         let memory_track = firmware.memory_track;
         let eeprom = cart_profile
@@ -150,6 +154,7 @@ impl Parameters {
             seed,
             geometry,
             media,
+            sideload: sideload.is_some(),
             discs,
         }
     }
@@ -454,6 +459,7 @@ impl Stateful for JagMachine {
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
             || s.board.dint != s.jerry.dint()
+            || (s.board.sideloaded && (!config.sideload || !s.board.overlay_done))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -637,7 +643,29 @@ impl System<Jag> {
         bytes: &[u8],
         scratch: &mut Scratch<JagMachine>,
     ) -> Result<(), StateError> {
-        top_state::decode(&mut self.machine, Form::Positional, bytes, scratch)?;
+        self.jag_decode_checked(bytes, scratch, |_| Ok(()))
+    }
+
+    /// Decode Positional state with a host cut check before committing.
+    ///
+    /// # Errors
+    /// The image or host continuation was refused.
+    pub fn jag_decode_checked(
+        &mut self,
+        bytes: &[u8],
+        scratch: &mut Scratch<JagMachine>,
+        check_cut: impl FnOnce(Time) -> Result<(), StateError>,
+    ) -> Result<(), StateError> {
+        top_state::decode_checked(
+            &mut self.machine,
+            Form::Positional,
+            bytes,
+            scratch,
+            |scalars, config, cut| {
+                JagMachine::validate_cut(scalars, config, cut)?;
+                check_cut(cut)
+            },
+        )?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
         Ok(())
     }
@@ -684,6 +712,19 @@ impl System<Jag> {
         bytes: &[u8],
         tools: &mut JagFileTools,
     ) -> Result<LoadReport, Error> {
+        self.jag_load_file_checked(bytes, tools, |_| Ok(()))
+    }
+
+    /// Decode a File with a host cut check before committing.
+    ///
+    /// # Errors
+    /// The image or host continuation was refused.
+    pub fn jag_load_file_checked(
+        &mut self,
+        bytes: &[u8],
+        tools: &mut JagFileTools,
+        check_cut: impl FnOnce(Time) -> Result<(), StateError>,
+    ) -> Result<LoadReport, Error> {
         let src = &self.machine.sys.params;
         let params = Parameters {
             profile: src.profile,
@@ -702,16 +743,18 @@ impl System<Jag> {
                     len: m.len,
                 })
                 .collect(),
+            sideload: src.sideload,
             discs: src.discs.clone(),
         };
         let report = params.with_identity(|id| {
-            file::decode(
+            file::decode_checked(
                 &mut self.machine,
                 id,
                 bytes,
                 &mut tools.scratch,
                 &mut tools.directory,
                 MediaPolicy::Require,
+                |cut| check_cut(cut).map_err(Error::from),
             )
         })?;
         self.debug_epoch = self.debug_epoch.wrapping_add(1);
@@ -741,6 +784,7 @@ fn registered_file_layouts_match_descriptors() {
         super::ports::VERSION,
         layout::<Ports>(),
     );
+    assert_locked_layout(BOARD.0, 2, layout::<BoardState>());
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());

@@ -114,7 +114,11 @@ in the [Atari 2600 debugger guide](debug-atari-2600.md).
 
 See the [Game Boy and Game Boy Color debugger guide](debug-game-boy.md) for the SM83 workspace and homebrew workflows.
 
+See the [Atari 5200 debugger guide](debug-atari-5200.md) for SALLY, ANTIC, GTIA, POKEY, symbols and CDL export.
+
 See the [Atari Lynx debugger guide](debug-atari-lynx.md) for the 65SC02, Suzy, Mikey, event viewer, audio, symbol and guest-fault workflows.
+
+See the [Atari 7800 debugger guide](debug-atari-7800.md) for the SALLY and MARIA pages, DMA budget, audio, high-score and GDB workflows.
 
 ## PC-FX
 
@@ -200,3 +204,29 @@ the ADPCM decoder reads. Pick a field, hide groups, and click a mark or a row
 to select it. When an instruction had started, **Show in listing** opens it.
 The capture keeps the last complete field and the open one, up to 32,768
 events each, and reads retained execution only.
+
+## Game Boy Advance
+
+**GBA events** records accepted activity on a 228-line × 308-dot raster.
+Select a field, filter categories or DMA channels, and select a mark or a
+list row. The label `D251+3` means dot 251, cycle 3 within that dot. The
+HBlank band starts at oscillator cycle 1007. Open an event's ARM instruction
+when it has a recorded PC, or open the associated I/O, DMA, timer or audio page.
+FIFO requests and the DMA bus beats they cause are separate events.
+
+**GBA PPU** reads physical graphics memory and the current PPU latches. Pick
+a character block, BG map, bitmap page, OBJ entry, or palette. Click a palette
+swatch and apply a 16-bit palette word while paused. The tile, map, bitmap and
+OBJ pages also admit raw VRAM or OAM halfword edits. A write takes effect when
+the debugger's queued mutation enters the accepted prefix. Save PNG exports the
+selected preview. The Layers page recomposes settled pixels on the current
+visible line using the current palette and fetch buffers. Its toggles act on
+that preview. The OBJ cycle cost uses current OAM and the selected line.
+The window view shows the configured rectangles and the sampled OBJ window on
+the current line.
+
+**GBA I/O** exposes named display and interrupt fields, programmed DMA registers
+and live transfer cursors, timer reload and cascade settings, WAITCNT and the
+prefetch queue. **GBA audio** shows the four PSG generators, both wave banks
+and both Direct Sound FIFOs. Mute and solo control the host playback mix.
+Movie and verification evidence use the canonical mix.

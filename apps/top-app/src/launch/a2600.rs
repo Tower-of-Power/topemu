@@ -460,6 +460,7 @@ pub(super) fn stage(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let resolved =
@@ -470,11 +471,6 @@ pub(super) fn stage(
             )
         })?;
     let settings = settings(config, &key, &resolved);
-    #[allow(clippy::result_large_err)] // Cold launch-error path.
-    let cassette = (resolved.scheme == Scheme::Ar)
-        .then(|| Cassette::load(config, folders, &settings, false))
-        .transpose()
-        .map_err(|problem| refuse(false, problem))?;
     let mut board = system_status(resolution);
     let scheme = board_status(&resolved, config.game_boards.contains_key(&key));
     board.short = scheme.short;
@@ -484,6 +480,23 @@ pub(super) fn stage(
         scheme.full
     };
     board.source = scheme.source;
+    if super::pbc_option(config, &key, top_session::a7800::HARDWARE_KEY) == Some("7800") {
+        return super::a7800::stage_2600_cart(
+            config,
+            folders,
+            source,
+            key,
+            bytes,
+            settings,
+            resolved.catalogue.is_some(),
+            board,
+        );
+    }
+    #[allow(clippy::result_large_err)] // Cold launch-error path.
+    let cassette = (resolved.scheme == Scheme::Ar)
+        .then(|| Cassette::load(config, folders, &settings, false))
+        .transpose()
+        .map_err(|problem| refuse(false, problem))?;
     finish(
         config, folders, source, key, bytes, settings, cassette, board,
     )
@@ -506,6 +519,7 @@ pub(crate) fn stage_tape(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     let bytes = read_tape(&source.path).map_err(|error| {
@@ -585,6 +599,7 @@ fn finish(
         a5200_scheme: None,
         nes_board: None,
         pce_order: None,
+        a7800_board: None,
         problem: Box::new(problem),
     };
     // Power on once now, so that a configuration the machine refuses is

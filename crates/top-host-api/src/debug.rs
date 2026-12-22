@@ -25,6 +25,9 @@ mod gb_ppu;
 mod gba;
 mod gtia;
 mod huc6270;
+mod jag_blit;
+mod jag_bus;
+mod jag_devices;
 mod jag_load;
 mod jag_video;
 mod lspc;
@@ -75,6 +78,9 @@ pub use gb_ppu::*;
 pub use gba::*;
 pub use gtia::*;
 pub use huc6270::*;
+pub use jag_blit::*;
+pub use jag_bus::*;
+pub use jag_devices::*;
 pub use jag_load::*;
 pub use jag_video::*;
 pub use lspc::*;
@@ -1560,6 +1566,96 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether the session admits the Game Boy Advance debugger panels.
+    fn gba_panels_supported(&self) -> bool {
+        false
+    }
+
+    /// Frozen PPU storage and latches for the requested image.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn gba_graphics_view(
+        &self,
+        _request: GbaGraphicsRequest,
+    ) -> Result<GbaGraphicsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Frozen GBA I/O and engine state.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn gba_io_panel(&self) -> Result<GbaIoPanel, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Current source, waveform and FIFO state.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn gba_audio_view(&self) -> Result<GbaAudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether GBA raster capture is active.
+    fn gba_events_enabled(&self) -> bool {
+        false
+    }
+
+    /// Retained fields of accepted GBA raster activity.
+    ///
+    /// # Errors
+    /// Requires active capture in an admitted GBA debug session.
+    fn gba_events_view(&self) -> Result<GbaEventsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Start or stop GBA raster capture. Stopping clears its history.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn set_gba_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Discard the retained GBA raster events.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn clear_gba_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Queue a raw GBA palette halfword at the current cut.
+    ///
+    /// # Errors
+    /// Requires mutation admission and an index below 512.
+    fn gba_edit_palette(&mut self, _index: u16, _value: u16) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Queue a raw halfword access to physical GBA video storage.
+    ///
+    /// # Errors
+    /// Requires mutation admission and an aligned, in-range offset.
+    fn gba_edit_video(
+        &mut self,
+        _region: GbaVideoRegion,
+        _offset: u32,
+        _value: u16,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Select host playback sources. Solo takes priority over mute.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
+    fn set_gba_audio_mix(&mut self, _muted: u8, _solo: u8) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Game Boy Advance BIOS logging support and current capture state.
     fn gba_swi_tracking(&self) -> Option<bool> {
         None
@@ -1599,14 +1695,20 @@ pub trait Probe {
         None
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn set_a5200_video_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// # Errors
+    /// Returns `Unsupported` for other systems or an admission error if debugging is refused.
     fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -1663,6 +1765,9 @@ pub trait Probe {
     }
 
     /// DASM source generated from the active Atari 7800 Memory capture.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` for other systems or `Unavailable` without a memory capture.
     fn a7800_disassembly_export(&self) -> Result<A7800DisassemblyExport, DebugError> {
         Err(DebugError::Unsupported)
     }
@@ -2256,6 +2361,11 @@ pub trait Probe {
     fn armed(&self) -> bool {
         false
     }
+    /// Whether [`Self::break_at_label`] takes a name of this CPU, for a probe
+    /// whose breakpoint field also takes bare addresses.
+    fn supports_labels(&self, _master: SourceId) -> bool {
+        false
+    }
     /// # Errors
     /// Unknown or ambiguous label, or a refused rule.
     fn break_at_label(&mut self, _name: &str) -> Result<RuleId, DebugError> {
@@ -2601,6 +2711,61 @@ pub trait Probe {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether the Jaguar device pages are offered, and whether CD is fitted.
+    fn jag_devices(&self) -> Option<bool> {
+        None
+    }
+
+    /// Subscribe to committed audio or CD events for the open page.
+    ///
+    /// # Errors
+    /// Unsupported when the corresponding device page is unavailable.
+    fn set_jag_device_capture(
+        &mut self,
+        _page: Option<JagDeviceCapture>,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        None
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        None
+    }
+
+    fn jag_save_view(&self, _device: JagSaveDevice) -> Option<JagSaveView> {
+        None
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        None
+    }
+
+    /// Whether Jaguar guest-fault diagnostics are enabled, if supported.
+    fn jag_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` for other systems or `Refused` during an integrity claim.
+    fn set_jag_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn jag_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
+    /// # Errors
+    /// Returns `Unavailable` while diagnostics are disabled.
+    fn clear_jag_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unavailable)
+    }
+
     /// `None` when the probe has no Jaguar video viewers; otherwise whether
     /// passes are being recorded.
     fn jag_video_tracking(&self) -> Option<bool> {
@@ -2987,6 +3152,29 @@ pub trait Probe {
     /// # Errors
     /// Returns the same errors as [`Self::pcfx_faults_view`].
     fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe supports the Jaguar arbitration timeline.
+    fn jag_bus_timeline_supported(&self) -> bool {
+        false
+    }
+
+    /// Subscribe to committed bus events while the timeline is visible.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this probe cannot change the subscription.
+    fn set_jag_bus_timeline(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the latest completed field and optionally look up a physical DRAM byte.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when this probe cannot supply the timeline.
+    fn jag_bus_timeline(&self, _address: Option<u32>) -> Result<JagBusView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -3710,6 +3898,14 @@ pub trait Probe {
     /// `Unavailable` when CDL is disabled, or `InvalidTarget` when the image
     /// cannot be exported.
     fn cdl_export_source(&self) -> Result<String, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The Atari 5200 cartridge payload as MADS source.
+    ///
+    /// # Errors
+    /// The same availability and integrity checks as [`Self::cdl_export_source`].
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
         Err(DebugError::Unsupported)
     }
 }

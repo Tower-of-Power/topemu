@@ -6,13 +6,22 @@
 //! test, a [`Data`] variant when it reads something new, its `capture` and
 //! `show` arms, and a file beside this one.
 
+mod audio;
+mod blits;
+mod bus;
+mod cd;
 mod clut;
 mod line_buffer;
 mod objects;
+mod ports;
+mod saves;
 mod timing;
 
 use egui::{Color32, ColorImage, Ui};
-use top_host_api::{JagVideoRequest, JagVideoView, Probe, WorkspaceCommand as Action};
+use top_host_api::{
+    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagPortsView, JagSaveDevice,
+    JagSaveView, JagVideoRequest, JagVideoView, Probe, SourceId, WorkspaceCommand as Action,
+};
 use top_i18n::t;
 
 use super::{super::Command, tracking};
@@ -26,10 +35,37 @@ pub enum Page {
     Clut,
     /// HC/VC, video registers and Tom interrupts.
     Timing,
+    /// Every blitter command of a field.
+    Blits,
+    Audio,
+    Cd,
+    Saves,
+    Ports,
+    /// Main-bus ownership, waiting masters and DRAM page changes.
+    Bus,
 }
 
 impl Page {
-    const ALL: [Self; 4] = [Self::Objects, Self::LineBuffers, Self::Clut, Self::Timing];
+    const ALL: [Self; 10] = [
+        Self::Objects,
+        Self::LineBuffers,
+        Self::Clut,
+        Self::Timing,
+        Self::Blits,
+        Self::Bus,
+        Self::Audio,
+        Self::Cd,
+        Self::Saves,
+        Self::Ports,
+    ];
+
+    pub(super) const fn device_capture(self) -> Option<JagDeviceCapture> {
+        match self {
+            Self::Audio => Some(JagDeviceCapture::Audio),
+            Self::Cd => Some(JagDeviceCapture::Cd),
+            _ => None,
+        }
+    }
 
     pub(super) fn label(self) -> String {
         match self {
@@ -37,14 +73,23 @@ impl Page {
             Self::LineBuffers => t!("debug-jag-video-line-buffers"),
             Self::Clut => t!("debug-jag-video-clut"),
             Self::Timing => t!("debug-jag-video-timing"),
+            Self::Blits => t!("debug-jag-blit-log"),
+            Self::Audio => t!("debug-jag-audio"),
+            Self::Cd => t!("debug-jag-cd"),
+            Self::Saves => t!("debug-jag-saves"),
+            Self::Ports => t!("debug-jag-ports"),
+            Self::Bus => t!("debug-jag-bus-timeline"),
         }
     }
 
     fn offered(self, probe: &dyn Probe) -> bool {
         match self {
-            Self::Objects | Self::LineBuffers | Self::Clut | Self::Timing => {
+            Self::Objects | Self::LineBuffers | Self::Clut | Self::Timing | Self::Blits => {
                 probe.jag_video_tracking().is_some()
             }
+            Self::Audio | Self::Saves | Self::Ports => probe.jag_devices().is_some(),
+            Self::Cd => probe.jag_devices() == Some(true),
+            Self::Bus => probe.jag_bus_timeline_supported(),
         }
     }
 }
@@ -58,18 +103,30 @@ pub(super) fn pages(probe: &dyn Probe) -> impl Iterator<Item = Page> {
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(super) struct Request {
     video: JagVideoRequest,
+    save: JagSaveDevice,
+    bus_address: Option<u32>,
 }
 
 /// One viewer's snapshot, taken on the core thread.
 pub(in crate::debugger) enum Data {
     Video(Option<Box<JagVideoView>>),
+    Audio(Option<Box<JagAudioView>>),
+    Cd(Option<Box<JagCdView>>),
+    Save(JagSaveDevice, Option<JagSaveView>),
+    Ports(Option<Box<JagPortsView>>),
+    Bus(Option<JagBusView>),
 }
 
 pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
     match page {
-        Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing => {
+        Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing | Page::Blits => {
             Data::Video(probe.jag_video_view(request.video).ok().map(Box::new))
         }
+        Page::Audio => Data::Audio(probe.jag_audio_view().map(Box::new)),
+        Page::Cd => Data::Cd(probe.jag_cd_view().map(Box::new)),
+        Page::Saves => Data::Save(request.save, probe.jag_save_view(request.save)),
+        Page::Ports => Data::Ports(probe.jag_ports_view().map(Box::new)),
+        Page::Bus => Data::Bus(probe.jag_bus_timeline(request.bus_address).ok()),
     }
 }
 
@@ -86,19 +143,41 @@ pub struct Viewers {
     objects: objects::Viewer,
     line_buffers: line_buffer::Viewer,
     clut: clut::Viewer,
+    blits: blits::Viewer,
+    saves: saves::Viewer,
+    bus: bus::Viewer,
+    jump: Option<(SourceId, u32)>,
 }
 
 impl Viewers {
     pub(super) fn request(&self) -> Request {
         Request {
+            bus_address: self.bus.address(),
             video: JagVideoRequest {
                 object: self.objects.selected(),
             },
+            save: self.saves.device,
         }
+    }
+
+    /// Paint the bus timeline and return an instruction link when clicked.
+    pub fn show_bus(&mut self, ui: &mut Ui, view: &JagBusView) -> Option<(SourceId, u32)> {
+        ui.heading(Page::Bus.label());
+        self.bus.show(ui, view)
+    }
+
+    pub(super) fn take_jump(&mut self) -> Option<(SourceId, u32)> {
+        self.jump.take()
     }
 
     /// Paint one video page.
     pub fn show_video(&mut self, ui: &mut Ui, page: Page, view: &JagVideoView) -> Option<Save> {
+        if !matches!(
+            page,
+            Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing
+        ) {
+            return None;
+        }
         ui.heading(page.label());
         match page {
             Page::Objects => self.objects.show(ui, view),
@@ -114,29 +193,69 @@ impl Viewers {
                 timing::show(ui, view);
                 None
             }
+            Page::Blits => self.blits.show(ui, view),
+            _ => None,
         }
+    }
+
+    /// Paint the Jerry I²S and CD audio viewer.
+    pub fn show_audio(ui: &mut Ui, view: &JagAudioView) {
+        ui.heading(Page::Audio.label());
+        audio::show(ui, view);
+    }
+
+    /// Paint the CD transport viewer.
+    pub fn show_cd(ui: &mut Ui, view: &JagCdView) {
+        ui.heading(Page::Cd.label());
+        cd::show(ui, view);
+    }
+
+    /// Paint the selected private save image.
+    pub fn show_save(&mut self, ui: &mut Ui, device: JagSaveDevice, view: Option<&JagSaveView>) {
+        ui.heading(Page::Saves.label());
+        self.saves.show(ui, device, view);
+    }
+
+    /// Paint the controller state at the captured cut.
+    pub fn show_ports(ui: &mut Ui, view: &JagPortsView) {
+        ui.heading(Page::Ports.label());
+        ports::show(ui, view);
     }
 
     pub(super) fn show(&mut self, ui: &mut Ui, page: Page, data: &Data) -> Option<Command> {
         match data {
+            Data::Bus(view) => {
+                if let Some(view) = view {
+                    self.jump = self.show_bus(ui, view);
+                } else {
+                    ui.label(t!("debug-jag-bus-unavailable"));
+                }
+            }
+            Data::Audio(Some(view)) => Self::show_audio(ui, view),
+            Data::Cd(Some(view)) => Self::show_cd(ui, view),
+            Data::Save(device, view) => self.show_save(ui, *device, view.as_ref()),
+            Data::Ports(Some(view)) => Self::show_ports(ui, view),
+            Data::Audio(None) | Data::Cd(None) | Data::Ports(None) => {
+                ui.label(t!("debug-jag-device-unavailable"));
+            }
             Data::Video(None) => {
                 ui.label(t!("debug-jag-video-unavailable"));
-                None
             }
             Data::Video(Some(view)) => {
                 // Registers, CLUT and line buffers are peeks and need no record.
-                let toggle = matches!(page, Page::Objects | Page::Timing)
+                let toggle = matches!(page, Page::Objects | Page::Timing | Page::Blits)
                     .then(|| tracking(ui, view.recording, Action::JagVideo, Action::ClearJagVideo))
                     .flatten();
                 let save = self.show_video(ui, page, view);
-                toggle.map(Command::Workspace).or_else(|| {
+                return toggle.map(Command::Workspace).or_else(|| {
                     save.map(|save| Command::SavePng {
                         name: save.name,
                         bytes: save.png,
                     })
-                })
+                });
             }
         }
+        None
     }
 }
 
@@ -157,5 +276,81 @@ fn save(name: &str, image: &ColorImage) -> Save {
     Save {
         name: name.to_owned(),
         png: crate::vdp::png(image).unwrap_or_default(),
+    }
+}
+
+fn omitted(ui: &mut Ui, count: u64) {
+    if count != 0 {
+        ui.weak(t!("debug-jag-history-cut", count = count.to_string()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use top_host_api::{
+        AddressSpace, DebugError, LastWriter, Register, Rule, RuleId, StepUnit, Time,
+    };
+
+    struct DeviceProbe(Option<bool>);
+
+    impl Probe for DeviceProbe {
+        fn jag_devices(&self) -> Option<bool> {
+            self.0
+        }
+        fn set_rule(&mut self, _: Rule) -> Result<RuleId, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn clear_rule(&mut self, _: RuleId) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn step(&mut self, _: StepUnit) -> Result<RuleId, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn pause(&mut self) -> Result<Time, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn peek(&self, _: AddressSpace, _: u64, _: &mut [u8]) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn registers(&self, _: SourceId) -> Result<Vec<Register>, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
+            Err(DebugError::Unsupported)
+        }
+        fn write(
+            &mut self,
+            _: AddressSpace,
+            _: u64,
+            _: u8,
+            _: u64,
+            _: Time,
+        ) -> Result<(), DebugError> {
+            Err(DebugError::Unsupported)
+        }
+    }
+
+    #[test]
+    fn device_pages_follow_probe_and_cd_hardware() {
+        assert_eq!(pages(&DeviceProbe(None)).count(), 0);
+        assert_eq!(
+            pages(&DeviceProbe(Some(false))).collect::<Vec<_>>(),
+            [Page::Audio, Page::Saves, Page::Ports]
+        );
+        assert_eq!(
+            pages(&DeviceProbe(Some(true))).collect::<Vec<_>>(),
+            [Page::Audio, Page::Cd, Page::Saves, Page::Ports]
+        );
+        assert_eq!(Page::Audio.device_capture(), Some(JagDeviceCapture::Audio));
+        assert_eq!(Page::Cd.device_capture(), Some(JagDeviceCapture::Cd));
+        assert_eq!(Page::Saves.device_capture(), None);
+        assert_eq!(Page::Ports.device_capture(), None);
+    }
+
+    #[test]
+    fn unavailable_bus_timeline_is_not_offered() {
+        let probe = crate::debugger::View::default();
+        assert!(!Page::Bus.offered(&probe));
     }
 }
