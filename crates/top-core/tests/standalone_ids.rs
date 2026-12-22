@@ -503,7 +503,20 @@ fn x32cd_tables_files_and_probes() {
             rows.push(x32cd_row(name, mode1, pcb, profile));
         }
     }
-    assert_rows(&rows, &["unpinned"]);
+    assert_rows(
+        &rows,
+        &[
+            "table Fast 9e1944662546a976",
+            "table Exact 8d08b01a9ad96f51",
+            "table Audit 28c84f018b44d60e",
+            "mode1 Exact identity=66db31ab8a3306e3b278c08eae69f547 trace=76ca64e336da0a9a file=3862cb152e25e7ae",
+            "mode1 Play identity=df06493b120b523f3b4a4e1f35aad9c0 trace=unobserved file=f0aa3a59ff822d09",
+            "disc Exact identity=b535423207b58df5e4573e7fd72fa46e trace=a25b287b97871590 file=687471c51ed71a69",
+            "disc Play identity=7eb69c04c1491f0555731ba5f8eb2b82 trace=unobserved file=32be151afd48d509",
+            "disc+pcb Exact identity=6b660950eb4b1da859910fc6c2879a9b trace=a25b287b97871590 file=c17cb7969210c54a",
+            "disc+pcb Play identity=45d7c236c51cd6ffe56a564bc60ac063 trace=unobserved file=23cdff529edb914e",
+        ],
+    );
 }
 
 #[test]
@@ -519,7 +532,45 @@ fn x32cd_file_epoch_and_chunk_layouts() {
         chunk_rows(&files[1]),
         "both profiles share one layout"
     );
-    assert_rows(&rows, &["unpinned"]);
+    assert_rows(
+        &rows,
+        &[
+            r"\x00\x00\x00\x00 IDEN v1 8ae3df273dc6da27",
+            r"\x00\x00\x00\x00 MD   v4 4414688812112d4a",
+            r"\x00\x00\x00\x01 M68K v4 686ee6c06b079e5d",
+            r"\x00\x00\x00\x02 Z80  v4 5157b522a061be0a",
+            "CLK  MACH v6 02cc121c1ffc6a56",
+            "CART CART v4 0d7524667befc4cb",
+            "FM   OPN2 v2 8c94822369a190d0",
+            "IO   MDIO v2 eb015abe15632681",
+            "PSG  PSG  v2 65abc99ca622ca43",
+            "VDP  VDP  v5 a8bba79859fda54a",
+            "XSH0 SH2  v5 c2a92e0ffe8565e2",
+            "XSH1 SH2  v5 c2a92e0ffe8565e2",
+            "XBUS XBUS v1 faa88e2b95463ef5",
+            "X32  SERX v20 8408ccc90c75d6a9",
+            "CSUB M68K v4 686ee6c06b079e5d",
+            "MCD  MCD  v18 e636d7fac62ae76a",
+            "XCDL XCDL v3 3454a3a1452993c7",
+            r"\x00\x00\x00\x00 MEM\x01 v1 21571fce91f84b09",
+            r"\x00\x00\x00\x00 MEM\x02 v1 21571fce91f84b09",
+            r"VDP  MEM\x01 v1 21571fce91f84b09",
+            r"VDP  MEM\x02 v1 21571fce91f84b09",
+            r"VDP  MEM\x03 v1 21571fce91f84b09",
+            r"X32  MEM\x01 v1 21571fce91f84b09",
+            r"XSH0 MEM\x01 v1 21571fce91f84b09",
+            r"XSH1 MEM\x01 v1 21571fce91f84b09",
+            r"XVDP MEM\x02 v1 21571fce91f84b09",
+            r"XVDP MEM\x03 v1 21571fce91f84b09",
+            r"XVDP MEM\x04 v1 21571fce91f84b09",
+            r"scd  MEM\x01 v1 21571fce91f84b09",
+            r"scd  MEM\x02 v1 21571fce91f84b09",
+            r"scd  MEM\x03 v1 21571fce91f84b09",
+            r"scd  MEM\x04 v1 21571fce91f84b09",
+            r"scd  MEM\x05 v1 21571fce91f84b09",
+            r"\x00\x00\x00\x00 END  v1 f697682f0ad8fd7b",
+        ],
+    );
 }
 
 fn pac_file(system: &System<MdCd>) -> Vec<u8> {
@@ -569,11 +620,19 @@ fn mld_tables_files_and_probes() {
     };
     let make =
         || System::power_on_sega_pac(disc_boot(bios.clone()), Box::default(), INSTANCE).unwrap();
-    assert_rows(&pac_rows(make, 0b1), &["unpinned"]);
     let file = pac_file(&make());
-    let mut rows = vec![format!("epoch {}", image_epoch(&file).unwrap())];
+    let mut rows = pac_rows(make, 0b1);
+    rows.push(format!("epoch {}", image_epoch(&file).unwrap()));
     rows.extend(chunk_rows(&file));
-    assert_rows(&rows, &["unpinned"]);
+    assert_rows(
+        &rows,
+        &[
+            "Fast table=0cb0cf9edb6a1c68 identity=e268db78a608bf063205d727c0fdfaad trace=ede75a15fd72f11e file=58a6fc748fbb1b8b",
+            "Exact table=84cb618c5e940aab identity=e268db78a608bf063205d727c0fdfaad trace=ede75a15fd72f11e file=58a6fc748fbb1b8b",
+            "Audit table=f2febc0192369782 identity=e268db78a608bf063205d727c0fdfaad trace=4876110ca01c5246 file=58a6fc748fbb1b8b",
+            "unpinned",
+        ],
+    );
 }
 
 #[test]
