@@ -162,6 +162,8 @@ U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805
 | U-3365..U-3374 | Computer and PAL deltas for ANTIC, GTIA and POKEY |
 | U-3375..U-3379 | Spare |
 
+U-3320 through U-3330 were filed from the [Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22.
+
 U-3350 through U-3357 were filed from the [Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813).
 
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
@@ -1590,6 +1592,17 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-2830](U-2830-jag-jrisc-mmio-reset-and-stop-state.md) | jaguar | Reset, MMIO and stopped-core state | Which values survive or appear on reset, and which host writes and interrupt sources affect a stopped or single-stepping core? | medium — The debugger and host startup code can observe different IRQ latches, bank selection, PC and reserved readback. |
 | [U-2831](U-2831-jag-jrisc-reserved-decode-and-illegal-sequences.md) | jaguar | Reserved decode and illegal sequences | What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement? | low — Opcode conformance, debuggers and machine-generated code should report consistent behavior. |
 | [U-2832](U-2832-jag-guest-fault-evidence.md) | jaguar | Guest-fault evidence | Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode? | low — avoids ambiguous developer warnings. |
+| [U-3320](U-3320-sio-drive-clock-domain.md) | a8 | Drive timing on a PAL computer | Are drive delays fixed in time rather than in computer cycles? | low |
+| [U-3321](U-3321-sio-receiver-rate-window.md) | a8 | Drive receiver rate tolerance | Which bit rates does each drive decode? | medium |
+| [U-3322](U-3322-sio-status-error-bits.md) | a8 | Drive status bits 0 and 1 | Do disk drives report frame errors in status? | low |
+| [U-3323](U-3323-sio-controller-status-values.md) | a8 | Controller status byte per condition | Which status values are right where manual and reference differ? | medium |
+| [U-3324](U-3324-sio-tape-demodulator.md) | a8 | Tape demodulator delay and jitter | How does the recorder turn tape signal into DATA IN? | medium |
+| [U-3325](U-3325-sio-spindle-spin-up.md) | a8 | Spin-up and power-on angle | How does the spindle start, stop and begin? | low |
+| [U-3326](U-3326-sio-bad-sector-nak-time.md) | a8 | NAK delay for bad read sector | When does the NAK for an invalid sector arrive? | low |
+| [U-3327](U-3327-sio-format-behaviour.md) | a8 | Format timing and empty drive | How long is format and how does it fail? | low |
+| [U-3328](U-3328-sio-generic-drive-profile.md) | a8 | Generic double density drive | Which hardware does the generic profile stand for? | low |
+| [U-3329](U-3329-sio-ack-reference-edge.md) | a8 | ACK delay reference edge | Does the ACK delay end at the start or end of the byte? | medium |
+| [U-3330](U-3330-sio-printer-timing.md) | a8 | Printer response timing | How fast does a printer answer, and does it NAK unknown commands? | low |
 | [U-3340](U-3340-a8-atr-packed-boot-window.md) | a8 | Packed double-density boot sectors in ATR | Which byte windows identify an ATR whose three boot sectors are stored back to back? | low — a few badly built 256-byte ATR images |
 | [U-3341](U-3341-a8-atr-header-flags.md) | a8 | ATR write-protect byte and high size fields | Should header byte 15 write-protect the disk, and do bytes 6-7 count towards the size? | low — software that probes write protection |
 | [U-3342](U-3342-a8-xfd-packed-double-density.md) | a8 | XFD double density with short boot sectors | Is an XFD of 384 + n * 256 bytes a double-density disk? | low — rare XFD images |
