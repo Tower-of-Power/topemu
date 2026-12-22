@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Stock FZ-1 USA Road Rash (USA) Milestone D gate (ADR-0026).
+//! Stock FZ-1 USA real-media gameplay gates (ADR-0026).
 
 extern crate std;
 
@@ -12,10 +12,11 @@ use top_state::{Xxh64, xxh64};
 use top_time::Time;
 
 use super::{
-    Tdo, TdoConfig, TdoFirmware, TdoFrameDisposition, TdoNvramProfiles, TdoProfile, TdoVideoArena,
-    audio_tests::PcmCollector, drive_tests::load_cd2_data_disc_from_path, tests::file_bytes,
+    Tdo, TdoConfig, TdoController, TdoFirmware, TdoFrameDisposition, TdoNvramProfiles, TdoProfile,
+    TdoVideoArena, audio_tests::PcmCollector, drive_tests::load_cd2_data_disc_from_path,
+    tests::file_bytes,
 };
-use crate::{RunOutcome, System};
+use crate::{Play, RunOutcome, System};
 
 const PROFILE: TdoProfile = TdoProfile::Fz1Usa;
 const RACE_CHECKPOINT: u32 = 2880;
@@ -250,6 +251,290 @@ fn race_buttons(field: u32, held: bool) -> u16 {
     let steer = if field < 30 { LEFT } else { RIGHT };
     let attack = if field % 15 < 5 { C } else { 0 };
     B | steer | attack
+}
+
+struct GameplayGate {
+    disc_env: &'static str,
+    disc_sha256: &'static str,
+    checkpoint: u32,
+    checkpoint_vid2: u64,
+    branch_fields: u32,
+    expected: [FieldEvidence; 2],
+    pbus: [&'static [u8]; 2],
+    nvram: u64,
+}
+
+#[test]
+#[ignore = "needs hash-pinned BIOS and disc via TOP_3DO_FZ1_BIOS and TOP_3DO_NFS_DISC"]
+fn fz1_usa_stock_bios_nfs_gameplay() {
+    // Skip the intros and accept the default race selections with the stock pad.
+    const PRESSES: &[(u32, u16)] = &[
+        (1450, PLAY),
+        (1560, A),
+        (1680, PLAY),
+        (1800, A),
+        (1920, PLAY),
+        (2040, A),
+    ];
+    run_gameplay_gate(
+        &GameplayGate {
+            disc_env: "TOP_3DO_NFS_DISC",
+            disc_sha256: "f852481f203c60c4b648d510d6adcd2f1e7a4551ac1da1d5df31f55e7f8660ee",
+            checkpoint: 2640,
+            checkpoint_vid2: 0x71f8_eecc_40d8_f779,
+            branch_fields: 90,
+            expected: [
+                FieldEvidence {
+                    vid2: 0x5712_5ad9_a851_579c,
+                    visible_dots: 152_766,
+                    aud1: 0x9634_b73d_53cb_c9a7,
+                    first_sample: Some(2_185_385),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0xcb33_5640_46f3_eaf4,
+                },
+                FieldEvidence {
+                    vid2: 0x052f_5c6f_fa60_cc29,
+                    visible_dots: 152_766,
+                    aud1: 0x3eea_4989_7fd1_2292,
+                    first_sample: Some(2_185_385),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0xc5c1_af4b_9f72_ac68,
+                },
+            ],
+            pbus: [&[0x80, 0x00], &[0x85, 0x00]],
+            nvram: 0xa43c_f2ea_e958_f24b,
+        },
+        |field| TdoController::Pad {
+            buttons: pressed(PRESSES, field),
+        },
+        |field, held| TdoController::Pad {
+            buttons: if held {
+                A | if field < 30 { LEFT } else { RIGHT }
+            } else {
+                0
+            },
+        },
+    );
+}
+
+#[test]
+#[ignore = "needs hash-pinned BIOS and disc via TOP_3DO_FZ1_BIOS and TOP_3DO_MADDOG_DISC"]
+fn fz1_usa_stock_bios_maddog_gameplay() {
+    // Keep the gun aimed at the same point in both branches. The controlled
+    // branch fires three shots, which consume three of the six rounds.
+    const AIM: Option<[u16; 2]> = Some([160, 100]);
+    run_gameplay_gate(
+        &GameplayGate {
+            disc_env: "TOP_3DO_MADDOG_DISC",
+            disc_sha256: "118f9bf87a06a0f617c518411dcb54292697aea0d12fc65fd7f68e7a96792289",
+            checkpoint: 1200,
+            checkpoint_vid2: 0x7d23_3f43_dcae_0e69,
+            branch_fields: 90,
+            expected: [
+                FieldEvidence {
+                    vid2: 0x9b9c_a467_ba53_ce63,
+                    visible_dots: 151_934,
+                    aud1: 0x5af4_e305_0652_7bc8,
+                    first_sample: Some(1_032_233),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0xc729_387a_777f_6102,
+                },
+                FieldEvidence {
+                    vid2: 0x1155_8147_cef5_1c3e,
+                    visible_dots: 151_934,
+                    aud1: 0x3b9c_c153_9b15_4530,
+                    first_sample: Some(1_032_233),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0x0dad_d7bf_7e9e_3791,
+                },
+            ],
+            pbus: [
+                &[0x4d, 0x00, 0x44, 0x90, 0x9f],
+                &[0x4d, 0x80, 0x44, 0x90, 0x9f],
+            ],
+            nvram: 0x9a53_6771_6d1e_9ad4,
+        },
+        |_| TdoController::LightGun {
+            buttons: 0,
+            aim: AIM,
+        },
+        |field, held| TdoController::LightGun {
+            buttons: u8::from(held && field % 40 < 20),
+            aim: AIM,
+        },
+    );
+}
+
+#[test]
+#[ignore = "needs hash-pinned BIOS and disc via TOP_3DO_FZ1_BIOS and TOP_3DO_SSF2T_DISC"]
+fn fz1_usa_stock_bios_ssf2t_gameplay() {
+    const X_STOP: u16 = 1 << 2;
+    const L: u16 = 1 << 10;
+    const R: u16 = 1 << 11;
+    // Physical X exits the animated logo. A selects Super Battle, Turbo 1,
+    // and Ryu. The retail fighting stick is connected at the title menu.
+    // This route starts a human-controlled Ryu–Ken match on epoch 16.
+    const PRESSES: &[(u32, u16)] = &[(3242, X_STOP), (3422, A), (3660, A), (3962, A)];
+    run_gameplay_gate(
+        &GameplayGate {
+            disc_env: "TOP_3DO_SSF2T_DISC",
+            disc_sha256: "be7fa7077f08f9763a2446673505bbeb629d597b62835e71cd5f3603201b3ecb",
+            checkpoint: 5220,
+            checkpoint_vid2: 0xb4fd_ca84_6b8a_6c1c,
+            branch_fields: 120,
+            expected: [
+                FieldEvidence {
+                    vid2: 0xa6b7_6714_16a7_2358,
+                    visible_dots: 132_953,
+                    aud1: 0x523e_aace_d164_650c,
+                    first_sample: Some(4_275_473),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0x8b93_b664_d02f_9401,
+                },
+                FieldEvidence {
+                    vid2: 0x4a36_c344_9590_b2bc,
+                    visible_dots: 132_953,
+                    aud1: 0x0e65_bbe7_693a_fff9,
+                    first_sample: Some(4_275_473),
+                    samples: 799,
+                    active_samples: 799,
+                    file: 0x4b8d_d864_d6db_e528,
+                },
+            ],
+            pbus: [&[0x80, 0x00], &[0x80, 0x4c]],
+            nvram: 0xf997_4309_7774_fc4d,
+        },
+        |field| {
+            let buttons = pressed(PRESSES, field);
+            if field < 3420 {
+                TdoController::Pad { buttons }
+            } else {
+                TdoController::ArcadeStick { buttons }
+            }
+        },
+        |field, held| TdoController::ArcadeStick {
+            buttons: match (held, field) {
+                (true, 0..=29) => RIGHT,
+                (true, 30..=44) => RIGHT | R,
+                (true, 55..=69) => L,
+                (true, 80..=89) => A,
+                (true, 90..=99) => B,
+                (true, 100..=119) => C | L | R,
+                _ => 0,
+            },
+        },
+    );
+}
+
+fn pressed(pulses: &[(u32, u16)], field: u32) -> u16 {
+    pulses
+        .iter()
+        .find_map(|&(on, buttons)| (on..on + 20).contains(&field).then_some(buttons))
+        .unwrap_or(0)
+}
+
+fn run_gameplay_gate(
+    gate: &GameplayGate,
+    boot_input: impl Fn(u32) -> TdoController,
+    branch_input: impl Fn(u32, bool) -> TdoController,
+) {
+    let bios = stock_bios();
+    let disc_path = std::env::var(gate.disc_env).expect(gate.disc_env);
+    let (disc, sha256) = load_cd2_data_disc_from_path(&disc_path);
+    assert_eq!(sha256, gate.disc_sha256);
+    let mut system = System::<Tdo>::tdo_power_on_with_disc(
+        TdoConfig::stock(PROFILE),
+        firmware(bios.clone()),
+        disc,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let mut recovery = system.slot();
+    let mut arena = TdoVideoArena::new();
+    let mut profiles = TdoNvramProfiles::default();
+    profiles.finish_frame(&system, TdoFrameDisposition::Confirmed);
+    // Capture only the fields used for gameplay evidence.
+    for field in 0..gate.checkpoint {
+        assert!(system.tdo_set_controller(0, Some(boot_input(field))));
+        let target = system.next_tdo_field_cut();
+        assert_eq!(
+            system.run_until(&mut Play, target, &mut recovery),
+            RunOutcome::Reached(target)
+        );
+        profiles.finish_frame(&system, TdoFrameDisposition::Confirmed);
+    }
+
+    let checkpoint = file_bytes(&system);
+    let at = system.cut().edge;
+    let first = capture_field(&mut system, &mut arena, FieldRun::Uninterrupted);
+    assert_eq!(
+        first.vid2, gate.checkpoint_vid2,
+        "expected the gameplay scene"
+    );
+    std::eprintln!(
+        "{} checkpoint after {} fields at {at} ticks, next VID2={:016x}",
+        gate.disc_env,
+        gate.checkpoint,
+        first.vid2
+    );
+    let mut tools = system.tdo_file_tools().unwrap();
+    let [neutral, controlled] = [false, true].map(|held| {
+        system.tdo_load_file(&checkpoint, &mut tools).unwrap();
+        assert!(profiles.import(PROFILE, system.tdo_nvram()));
+        for field in 0..gate.branch_fields - 1 {
+            assert!(system.tdo_set_controller(0, Some(branch_input(field, held))));
+            let target = system.next_tdo_field_cut();
+            assert_eq!(
+                system.run_until(&mut Play, target, &mut recovery),
+                RunOutcome::Reached(target)
+            );
+            profiles.finish_frame(&system, TdoFrameDisposition::Confirmed);
+        }
+        assert!(system.tdo_set_controller(0, Some(branch_input(gate.branch_fields - 1, held))));
+        let start = file_bytes(&system);
+        let actual = capture_field(&mut system, &mut arena, FieldRun::Uninterrupted);
+        assert_eq!(actual, gate.expected[usize::from(held)], "epoch 16 gameplay, held={held}");
+        for mode in [FieldRun::Split, FieldRun::Restored] {
+            system.tdo_load_file(&start, &mut tools).unwrap();
+            assert_eq!(capture_field(&mut system, &mut arena, mode), actual);
+        }
+        let (_, packet_len, packet) = system.tdo_pbus().peek_latched_packet(0).unwrap();
+        assert_eq!(&packet[..packet_len], gate.pbus[usize::from(held)]);
+
+        profiles.finish_frame(&system, TdoFrameDisposition::Confirmed);
+        let image = profiles.image(PROFILE).unwrap();
+        assert_eq!(image, system.tdo_nvram());
+        assert_eq!(xxh64(0, image), gate.nvram);
+        let reopened = profiles
+            .power_on(
+                TdoConfig::stock(PROFILE),
+                firmware(bios.clone()),
+                NonZeroU64::MIN.saturating_add(1),
+            )
+            .unwrap();
+        assert_eq!(reopened.tdo_nvram(), image);
+        std::eprintln!(
+            "{} field {} held={held}: VID2={:016x} ({} visible dots), AUD1={:016x} ({} active of {} samples), File={:016x}, NVRAM={:016x}; replay and cold reopen matched",
+            gate.disc_env,
+            gate.checkpoint + gate.branch_fields,
+            actual.vid2,
+            actual.visible_dots,
+            actual.aud1,
+            actual.active_samples,
+            actual.samples,
+            actual.file,
+            gate.nvram,
+        );
+        actual
+    });
+    assert_ne!(controlled.vid2, neutral.vid2);
+    assert_ne!(controlled.aud1, neutral.aud1);
+    assert_ne!(controlled.file, neutral.file);
 }
 
 fn capture_field(

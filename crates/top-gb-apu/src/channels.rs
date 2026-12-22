@@ -343,13 +343,14 @@ impl Noise {
         if code == 0 { 2 } else { 4 * code }
     }
 
-    pub fn elapse(&mut self, ticks: u16, reg: u8, latch_feedback: bool) {
+    /// Returns the bit shifted out when the LFSR clocks.
+    pub fn elapse(&mut self, ticks: u16, reg: u8, latch_feedback: bool) -> Option<bool> {
         if self.remaining == 0 {
-            return;
+            return None;
         }
         self.remaining -= ticks;
         if self.remaining != 0 {
-            return;
+            return None;
         }
         self.remaining = Self::divisor(reg);
         let bit = 1u16 << (reg >> 4);
@@ -366,10 +367,13 @@ impl Noise {
             } else {
                 feedback
             });
+            let out = self.shift_register & 1 != 0;
             self.shift_register = (self.shift_register >> 1) | (input << 14);
             if reg & 8 != 0 {
                 self.shift_register = (self.shift_register & !(1 << 6)) | (input << 6);
             }
+            return Some(out);
         }
+        None
     }
 }

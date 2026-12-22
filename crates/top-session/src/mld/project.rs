@@ -253,9 +253,12 @@ impl Request {
                         {
                             let index = span.first as usize
                                 + usize::try_from((local - span.start) / span.period).unwrap();
-                            let [_, red, green, blue] =
-                                u32::from_ne_bytes(colour(table, self.field.codes[index]))
-                                    .to_be_bytes();
+                            let [_, red, green, blue] = u32::from_ne_bytes(colour(
+                                crate::MD_VIDEO,
+                                table,
+                                self.field.codes[index],
+                            ))
+                            .to_be_bytes();
                             ([red, green, blue], self.field.backdrop[index] != 0)
                         } else {
                             ([0; 3], false)

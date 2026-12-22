@@ -395,16 +395,10 @@ fn board_fader_write_restarts_selected_stem() {
         dev.sound.close_output(at, &mut pcm);
     }
     assert_eq!(pcm.0.first(), Some(&[5000, -5000]));
-    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
-        unreachable!();
-    };
-    let before = mixer.cdda_stem();
+    let before = dev.sound.mixer().cdda_stem();
     assert!(before[0] < 10000);
     dev.write(0x1f_f80f, 0x0c, later);
-    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
-        unreachable!();
-    };
-    let after = mixer.cdda_stem();
+    let after = dev.sound.mixer().cdda_stem();
     assert_eq!(after, [10000, -10000]);
     assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
 }

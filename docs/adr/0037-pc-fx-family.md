@@ -183,7 +183,7 @@ decode can produce for that beat, and that an unapplied effect is not before
 the cursor. Split words are two beats with consecutive sequences. A CAXI lock
 is held in the receipt until its release beat or a reset.
 
-### 4.2 Tie order revision 1
+### 4.2 Tie order
 
 A stage runs only when due. VDC-A precedes VDC-B wherever both are due.
 
@@ -200,15 +200,24 @@ A stage runs only when due. VDC-A precedes VDC-B wherever both are due.
 | 8. CPU | Apply the beat whose effect is due, then advance the CPU until it yields `Clock` or `Waiting`. If an effect changes a line, repeat stage 7 before the next CPU phase. |
 | 9. Finish | Arm deadlines; emit probes in stage order. |
 
-The KRAM order at one tick is therefore: BG line, Rainbow block, SoundBox
-word, SCSI DMA word, CPU access. Readers precede writers, and the CPU write
+Revision 2, introduced by the KING/CD board composition, keeps the stage
+order above. Timed debugger writes apply at stage 8 ahead of CPU effects.
+IRQ lines are resampled after those writes. Disc changes take effect at
+admission and cancel pending target reads. A media-provider fault stops at the exclusive edge
+before it can publish audio, video or bus effects.
+
+The board evaluates both video readers and the SoundBox word before the
+SCSI and CPU KRAM writers on the same tick. Readers precede writers, and the CPU write
 is last. The writers follow the official arbitration ranks. The HBlank rank
 puts SoundBox above Rainbow; both only read, so their order here is not
-observable while accesses are untimed. **A KRAM slot and
-a microprogram step are not timed events in revision 1**: the line's sixteen
-slots are evaluated atomically at clock 0, posted writes are visible at
-once, and KRAM never reads busy. A paced K-bus model (U-1726, U-1727) needs
-tie revision 2 and a new behaviour epoch.
+observable while accesses are untimed. Video and audio readers use synchronous KRAM reads in this composition.
+The line microprogram is evaluated at clock 0. Posted CPU writes and real SCSI
+DMA words use the KING slot on the four-clock grid from line clock 0.
+A same-bank real DMA write wins over a queued CPU request. A CPU access that
+meets KING WAIT retains its board receipt and retries on a later V810 clock
+without paying the external wait again. A native BC word write retains its
+remaining half if the first half posted a KRAM write. The full hardware
+slot timing and contention remain U-1726 and U-1727.
 
 ### 4.3 Witnesses
 
@@ -316,7 +325,7 @@ ADPCM levels in signed-16 units, ADPCM gain smoothing at base ticks, CD-DA
 line gain producing Q8 units, and no clipping or crossfeed between sources.
 The mix is a Q8 sum per side. CD-DA holds each pair until the next.
 
-`top-audio::pcfx` integrates the held sum over `[B(i), B(i+1))`, divides once
+`top-core::pcfx::soundbox::mixer` integrates the held sum over `[B(i), B(i+1))`, divides once
 by `256 × 551,250` truncating toward zero, then applies
 `y = x − x_prev + trunc(64768 × y_prev / 65536)` in `i64` and saturates only
 the output to `i16`. History is zero at cold power and survives guest reset.
@@ -332,19 +341,19 @@ ADR-0003 `Slot`, `Positional` and `File` apply. The File root chunk is
 TOPP. Paths are four ASCII bytes, block keys start at 1, traversal is in
 (path, key) order.
 
-| Chunk, version 1 | Path | Contents and block keys |
+| Chunk, version | Path | Contents and block keys |
 | --- | --- | --- |
-| `PCFB` | `PCF0` | Board cursor, host queue and ordinals, DRAM page tracker, interrupt controller, timer, expansion reset, AR holds, backup gate, bus receipt, pending reset. Key 1 DRAM (2 MiB). |
+| `PCFB` v2 | `PCF0` | Board cursor, host queue and ordinals, DRAM page tracker, interrupt controller, timer, expansion reset, AR holds, backup gate, bus receipt, pending reset and mounted disc index. Key 1 DRAM (2 MiB). |
 | `V810` | `CPU0` | `top_v810::Snapshot`, carrying its own behaviour revision. |
-| `KING` | `KING` | Registers, BG, Rainbow and ADPCM transport, SCSI host, DMA. Key 1 KRAM (1 MiB). |
-| `FXCD` | `CD00` | Drive target: phase, buffer, timers, position, CD-DA and subcode. Key 1 staged sector buffer. Kept apart from `KING` so the target can be shared later. |
+| `KING` v2 | `KING` | Registers, BG, Rainbow and ADPCM transport, SCSI host, DMA. Key 1 KRAM (1 MiB). |
+| `CD00` v1 | `CD00` | Drive target: phase, buffer, timers, position, CD-DA and subcode. Key 1 staged sector buffer. Kept apart from `KING` so the target can be shared later. |
 | `6270` | `VDC0`, `VDC1` | Shared VDC layout. Key 1 VRAM, key 2 SATB. |
 | `FXVT` | `VCE0` | CORE1 timing-only encoder state and timing controls. |
 | `6261` | `VCE0` | HuC6261 registers, latches, line position, raster, field, dot remainder. Key 1 palette. |
-| `6271` | `RBW0` | Registers, quantisers, schedule. Keys 1 and 2 the strip buffers. |
-| `6230` | `SND0` | ADPCM channels, gain filters, and any PC-FX-only PSG latch. |
+| `RBOW` v1 | `RBOW` | Registers, quantisers, schedule. Key 1 timed strips, key 2 decoded frame capture. |
+| `6230` v1 | `SND0` | ADPCM channels, gain filters and the held CD-DA pair. |
 | `PCPS` | `PSG0` | Shared PSG layout. |
-| `FXMX` | `MIX0` | Sample index, area, held sum, DC history. |
+| `FXMX` v2 | `MIX0` | Sample index, area, held sum, DC history. |
 | `FXIN` | `INPT` | Device per port, pad words, mouse accumulators, K-port control, END, latches, deadline. |
 | `FXBI` | `BKUP` | Internal write generation. Key 1 32 KiB cells. |
 | `FXBM` | `BMP0` | FX-BMP write generation. Key 1 card cells. Present only when fitted. |
@@ -354,14 +363,14 @@ traversal, chunk IDs and paths. A chunk appears when its cut lands, and the CORE
 has a separate behaviour identity. CORE1's `FXVT` chunk holds timing and
 its controls. Mounting the full #682 encoder replaces it with `6261` in a new
 composition identity;
-the fixture `FXMX` chunk carries the anchored silence sample ordinal. A device that is
+the fixture `FXMX` v1 chunk carried the anchored silence sample ordinal. A device that is
 added must not be inserted silently into an older identity's manifest.
 
 Lock rows are append-only: `schemas/pcfx.lock` (new) for PC-FX chunks,
 `schemas/shared.lock` for `V810`, `6270` and `PCPS`. #680 adds the PC-FX
 witness to `crates/top-core/tests/standalone_ids.rs`.
 
-**Identity.** Behaviour epoch 1 and tie revision 1. The fingerprint covers
+**Identity.** CORE1 uses behaviour epoch 1 and tie revision 1. The KING/CD composition uses epoch 2 and tie revision 2. The fingerprint covers
 board, BIOS SHA-1, FX-BMP fit, capacity and aperture, port count, disc-set
 manifest digests in order, patch digests, timing, tie, video-tap and mixer
 revisions, PSG profile, enhancements and cold-fill policy. The V810
