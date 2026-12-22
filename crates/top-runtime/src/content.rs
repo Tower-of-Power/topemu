@@ -557,7 +557,22 @@ impl PreparedPce {
         &self,
         instance: std::num::NonZeroU64,
     ) -> Result<top_session::PceSession, top_core::pce::PceError> {
-        let mut session = top_session::PceSession::boot(self.profile, &self.card.rom, instance)?;
+        self.boot_with_accessories(top_core::pce::PceAccessories::default(), instance)
+    }
+
+    /// # Errors
+    /// Refuses an image whose resolved profile cannot construct the machine.
+    pub fn boot_with_accessories(
+        &self,
+        accessories: top_core::pce::PceAccessories,
+        instance: std::num::NonZeroU64,
+    ) -> Result<top_session::PceSession, top_core::pce::PceError> {
+        let mut session = top_session::PceSession::boot_with_accessories(
+            self.profile,
+            &self.card.rom,
+            accessories,
+            instance,
+        )?;
         session.set_viewport(self.live.viewport);
         session.set_run_ahead(self.live.run_ahead);
         session.set_lcd(self.live.lcd);

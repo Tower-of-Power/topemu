@@ -537,4 +537,4 @@ mod raster;
 
 pub use chip::{Beam, LINE_DOTS, Maria, Region, Zone};
 pub use dma::{Cutoff, DMA_DOT, DmaAccess, DmaBus, DmaMemory, DmaPass, DmaStep, FetchKind};
-pub use raster::{ColourCode, LINE_CELLS, LineRam, RasterSpan};
+pub use raster::{ACTIVE_DOT, ColourCode, LINE_CELLS, LineRam, RasterSpan};

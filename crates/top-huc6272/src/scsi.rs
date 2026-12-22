@@ -464,7 +464,7 @@ impl CdDrive {
         }
         self.state.rst = false;
         if self.phase() == ScsiPhase::BusFree {
-            if host.sel && !host.ack && host.data.is_some_and(|db| db & 4 != 0) {
+            if host.sel && !host.ack {
                 self.state.selected = true;
                 self.set_phase(ScsiPhase::Command);
             }

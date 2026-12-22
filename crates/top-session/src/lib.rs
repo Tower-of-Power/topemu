@@ -146,7 +146,8 @@ pub use nes::{
     nes_option_schema, nes_port_device_from_option, nes_port_device_key,
 };
 pub use pcfx::{
-    PCFX_FXBMP_KEY, PCFX_RGB_REVISION, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
+    PCFX_BIOS, PCFX_DRAM, PCFX_FXBMP, PCFX_FXBMP_KEY, PCFX_INTERNAL_BACKUP, PCFX_IO, PCFX_MEMORY,
+    PCFX_RGB_REVISION, PCFX_V810, PcfxBackupBootError, PcfxBoot, PcfxCheckpoint, PcfxMovie,
     PcfxMovieEntry, PcfxPresentation, PcfxSession,
 };
 pub use top_core::pcfx::{

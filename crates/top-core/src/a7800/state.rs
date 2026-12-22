@@ -3,6 +3,7 @@
 
 use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
+use top_a7800::Latches;
 use top_cart::a7800::Window;
 use top_maria::{DmaBus, LINE_CELLS, Maria};
 use top_pokey::PokeyState;
@@ -20,9 +21,9 @@ use super::{
     POSITIONAL_REVISION, System, TIE_REVISION,
     audio::Mixer,
     board::{Bios, Tia, maria_region},
-    cart::{self, CART_PATH, CartridgeInspect},
+    cart::{self, CART_PATH},
     decode::{Control, Decode},
-    ports::Ports,
+    ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
     video::FrameEnd,
@@ -76,6 +77,10 @@ impl Parameters {
         self.config.power()
     }
 
+    fn devices(&self) -> [Device; 2] {
+        self.config.cartridge.controllers.map(Device::new)
+    }
+
     fn hardware(&self) -> [u8; 4] {
         let region = match self.config.timing() {
             A7800TimingProfile::Ntsc => 0,
@@ -124,10 +129,10 @@ impl Parameters {
         bytes
     }
 
-    fn valid_bank(&self, bank: u8) -> bool {
+    fn valid_cart_latches(&self, latches: Latches) -> bool {
         let len = usize::try_from(self.media[1].len).unwrap_or_default();
-        cart::scheme(self.config.cartridge, len)
-            .is_some_and(|scheme| top_a7800::valid_bank(scheme, len, bank))
+        cart::scheme(self.config.cartridge)
+            .is_some_and(|scheme| top_a7800::valid_latches(scheme, len, latches))
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
@@ -221,7 +226,7 @@ pub struct Scalars {
     #[id(7)]
     mixer: Mixer,
     #[id(8)]
-    cart_bank: u8,
+    cart_latches: Latches,
     #[id(9)]
     pokeys: [Option<PokeyState>; 2],
 }
@@ -232,20 +237,20 @@ macro_rules! instances {
     ($action:ident $(, $arg:ident)*) => {
         $action! {
             ($($arg),*);
-            board: Board, BOARD_PATH, b"A7BD", 2;
+            board: Board, BOARD_PATH, b"A7BD", 3;
             cpu: Snapshot, CPU_PATH, b"A7CP", 1;
             maria: Maria, MARIA_PATH, b"A7MA", 1;
             tia: Tia, TIA_PATH, b"A7TI", 1;
             riot: top_riot::Registers, RIOT_PATH, b"A7RI", 1;
-            ports: Ports, IO_PATH, b"A7IO", 1;
+            ports: Ports, IO_PATH, b"A7IO", 2;
             mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
-            cart_bank: u8, CART_PATH, b"A7CT", 1;
+            cart_latches: Latches, CART_PATH, b"A7CT", 2 => migrate_cart_v1;
         }
     };
 }
 
 macro_rules! describe {
-    (($w:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
+    (($w:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal $(=> $migration:path)?;)*) => {{
         $(
             $w.put(&$path);
             $w.put($tag);
@@ -257,22 +262,42 @@ macro_rules! describe {
 }
 
 macro_rules! hashes {
-    (($s:ident, $f:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
+    (($s:ident, $f:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal $(=> $migration:path)?;)*) => {{
         $($f($path, *$tag, top_state::scalar_hash($path, *$tag, &$s.$field));)*
     }};
 }
 
 macro_rules! visit {
-    (($s:ident, $v:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {{
-        $($v.instance($path, &Schema { tag: *$tag, version: $version, previous: None }, &mut $s.$field)?;)*
+    (($s:ident, $v:ident); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal $(=> $migration:path)?;)*) => {{
+        $($v.instance(
+            $path,
+            &Schema { tag: *$tag, version: $version, previous: visit!(@previous $($migration)?) },
+            &mut $s.$field,
+        )?;)*
         Ok::<(), Error>(())
     }};
+    (@previous) => { None };
+    (@previous $migration:path) => { Some($migration) };
 }
 
 macro_rules! layouts {
-    ((); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal;)*) => {
+    ((); $($field:ident: $ty:path, $path:ident, $tag:literal, $version:literal $(=> $migration:path)?;)*) => {
         [$((*$tag, $version, file::layout::<$ty>())),*]
     };
+}
+
+fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), Error> {
+    let mut bank = 0_u8;
+    prior.decode(
+        &Schema {
+            tag: *b"A7CT",
+            version: 1,
+            previous: None,
+        },
+        &mut bank,
+    )?;
+    *latches = [bank, 0, 0, 0, 0, 0, 0];
+    Ok(())
 }
 
 /// Current File chunk tags, versions and layout digests, in instance order.
@@ -310,7 +335,7 @@ impl Machine {
             riot: self.bus.riot.registers,
             ports: self.bus.ports,
             mixer: self.mixer,
-            cart_bank: self.bus.cart.selected_bank().unwrap_or_default(),
+            cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
         }
     }
@@ -320,7 +345,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = *b"A7BD";
-    const VERSION: u16 = 2;
+    const VERSION: u16 = 3;
 
     fn config(&self) -> &Parameters {
         &self.parameters
@@ -341,7 +366,7 @@ impl Stateful for Machine {
         self.bus.ports = s.ports;
         self.mixer = s.mixer;
         self.bus.sound.restore(&s.pokeys);
-        self.bus.cart.restore_bank(s.cart_bank);
+        self.bus.cart.restore_latches(s.cart_latches);
     }
 
     fn validate(s: &Scalars, parameters: &Parameters) -> Result<(), StateError> {
@@ -362,8 +387,12 @@ impl Stateful for Machine {
             || s.tia.pending.is_some_and(|[register, _]| {
                 register != 1 && !top_tia::audio::Audio::decodes(register)
             })
-            || !s.ports.valid()
-            || !parameters.valid_bank(s.cart_bank)
+            || !s.ports.valid(
+                parameters.devices(),
+                s.tia.timing.vblank_pins() & 0x80 != 0,
+                u64::MAX,
+            )
+            || !parameters.valid_cart_latches(s.cart_latches)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -386,7 +415,17 @@ impl Stateful for Machine {
             || u64::from(s.tia.audio.phase())
                 != consumed_through.div_ceil(A7800Timebase::TIA_COLOUR)
                     % u64::from(top_tia::LINE_CLOCKS)
-            || !s.valid_calendar(parameters.timebase, cut.edge, consumed_through)
+            || !s.valid_calendar(
+                parameters.timebase,
+                parameters.devices(),
+                cut.edge,
+                consumed_through,
+            )
+            || !s.ports.valid(
+                parameters.devices(),
+                s.tia.timing.vblank_pins() & 0x80 != 0,
+                jack_time(consumed_through),
+            )
             || !s.valid_dma(cut.edge)
             || !s.valid_slot(cut.edge, partial)
             || !s.valid_pokey_clock(consumed_through)
@@ -474,7 +513,13 @@ impl Scalars {
         })
     }
 
-    fn valid_calendar(&self, timebase: A7800Timebase, cut: u64, consumed_through: u64) -> bool {
+    fn valid_calendar(
+        &self,
+        timebase: A7800Timebase,
+        devices: [Device; 2],
+        cut: u64,
+        consumed_through: u64,
+    ) -> bool {
         let board = self.board.calendar;
         let field = timebase.maria_field();
         let fallback = self.board.control.fallback();
@@ -497,7 +542,7 @@ impl Scalars {
         let mut previous = Some(consumed_through);
         let ordered = board.inputs.iter().all(|edge| {
             if let Some(edge) = edge {
-                let valid = edge.valid() && previous.is_some_and(|prior| prior <= edge.at);
+                let valid = edge.valid(devices) && previous.is_some_and(|prior| prior <= edge.at);
                 previous = Some(edge.at);
                 valid
             } else {

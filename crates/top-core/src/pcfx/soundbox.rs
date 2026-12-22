@@ -294,13 +294,15 @@
 //! ## Implementation boundary
 //!
 //! [`SoundBox`] holds the chip's scalar state. It owns neither the PSG (the
-//! board drives the shared core and passes its post-gain level to
-//! [`SoundBox::levels`]) nor the KING cursor and interrupt: each nibble tick
+//! board drives the shared core as [`PSG_CONFIG`], advances it to
+//! `floor(t/3)` and passes [`psg_level`] to [`SoundBox::levels`]) nor the KING cursor and interrupt: each nibble tick
 //! asks an abstract word source, which answers with an [`AdpcmGrant`]. Time is
 //! kept in half V810 clocks, so the board runs [`SoundBox::tick`] at each
 //! [`SoundBox::next_due_half`] and before any register write at or after it.
 //! [`mixer::Mixer`] integrates the held level into 48 kHz pairs as ADR-0037
 //! section 7 describes.
+
+use top_hucpsg::{Profile, Psg, PsgConfig, Revision};
 
 pub mod mixer;
 #[cfg(test)]
@@ -345,6 +347,54 @@ const FILTER_IN: u64 = 2_142_824;
 /// Gain filter feedback coefficient in Q32.
 const FILTER_FEEDBACK: u64 = 4_290_681_647;
 const FILTER_UNITY: u64 = 1 << 32;
+
+/// PSG config gain over its divisors, for `Σ (2s − 31) × gain` (behaviour 5):
+/// `128 × 8 × 681 / (6 × 1000 × 255)`.
+const PSG_GAIN: (i64, i64) = (128 * 8 * 681, 6 * 1000 * 255);
+
+/// A PSG wired as the `HuC6230` wires it, under instance path [`Psg::PATH`].
+#[must_use]
+pub(super) fn psg() -> Psg {
+    Psg::with_config(PSG_CONFIG, Psg::PATH)
+}
+
+/// Construction parameters of the SoundBox PSG.
+pub const PSG_CONFIG: PsgConfig = PsgConfig {
+    revision: Revision::HuC6280A,
+    profile: Profile::SoundBox,
+};
+
+/// Post-gain level of the PSG voices in `mask`, in signed-16 units.
+#[must_use]
+pub fn psg_level(psg: &Psg, mask: u8) -> [i16; 2] {
+    psg.level_masked(mask).map(|half| {
+        // Six voices at full scale stay below 21,700; the division truncates.
+        #[allow(clippy::cast_possible_truncation)]
+        let level = (i64::from(half) * PSG_GAIN.0 / PSG_GAIN.1) as i16;
+        level
+    })
+}
+
+/// Presentation-only mute and solo of the SoundBox sources. It never changes
+/// chip state or the canonical PCM; solo is a mix with one source enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioMix {
+    /// Bit n enables PSG voice n.
+    pub psg: u8,
+    /// Bit n enables ADPCM channel n.
+    pub adpcm: u8,
+    /// The CD-DA line.
+    pub line: bool,
+}
+
+impl AudioMix {
+    /// Every source audible.
+    pub const ALL: Self = Self {
+        psg: 0x3F,
+        adpcm: 3,
+        line: true,
+    };
+}
 
 /// One 16-bit word granted by KING to a channel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -700,15 +750,25 @@ impl SoundBox {
     /// signed-16 units), ADPCM 0, ADPCM 1 and the line. Nothing is clipped.
     #[must_use]
     pub fn levels(&self, psg: [i16; 2]) -> [i32; 2] {
+        self.levels_masked(psg, AudioMix::ALL)
+    }
+
+    /// [`SoundBox::levels`] with the ADPCM and line sources of `mix`; `psg` is
+    /// already masked by the caller.
+    #[must_use]
+    pub fn levels_masked(&self, psg: [i16; 2], mix: AudioMix) -> [i32; 2] {
         core::array::from_fn(|side| {
-            let chips = i32::from(psg[side])
-                + i32::from(self.adpcm_level[0][side])
-                + i32::from(self.adpcm_level[1][side]);
+            let chips = (0..2)
+                .filter(|n| mix.adpcm & (1 << n) != 0)
+                .fold(i32::from(psg[side]), |sum, n| {
+                    sum + i32::from(self.adpcm_level[n][side])
+                });
+            let line = if mix.line { self.line[side] } else { 0 };
             // At most 32768 * 32768, which fits; division truncates to zero.
             // At most 32768.
             #[allow(clippy::cast_possible_wrap)]
             let gain = line_gain(self.line_volume[side]) as i32;
-            chips * 256 + i32::from(self.line[side]) * gain / 256
+            chips * 256 + i32::from(line) * gain / 256
         })
     }
 
