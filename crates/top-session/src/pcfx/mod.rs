@@ -376,6 +376,12 @@ impl PcfxSession {
         self.gate.forced
     }
 
+    /// Number of changing debugger transactions and admitted timed debugger writes.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
+    }
+
     #[must_use]
     pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
         self.gate.active_claim()

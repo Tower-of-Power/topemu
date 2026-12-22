@@ -424,14 +424,21 @@ impl PcfxObserver {
         &mut self.runtime.step
     }
 
+    pub(crate) fn active_rules(&self) -> impl Iterator<Item = &InstalledRule> {
+        self.rules.iter().filter_map(|(id, rule)| {
+            self.runtime
+                .status
+                .get(id)
+                .is_none_or(|status| !status.disabled)
+                .then_some(rule)
+        })
+    }
+
     pub(crate) fn stopping(&self) -> bool {
         self.runtime.step.is_some_and(Step::needs_scheduler_stop)
-            || self.rules.keys().any(|id| {
-                self.runtime
-                    .status
-                    .get(id)
-                    .is_none_or(|status| !status.disabled)
-            })
+            || self
+                .active_rules()
+                .any(|rule| rule.action == RuleAction::Stop)
     }
 
     pub(crate) fn reset_timeline(&mut self) {

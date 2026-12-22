@@ -351,3 +351,89 @@ fn temporary_steps_and_search_are_cleared_on_restore() {
         .unwrap();
     assert_eq!(session.state_hash().unwrap(), hash);
 }
+
+#[test]
+fn split_io_lanes_and_mark_policy_preserve_only_retained_hits() {
+    let mut session = program(|asm| {
+        asm.op16(0x10, 7, 2);
+        asm.op32(0x3f, 0, 2, 0x0c80); // OUT.W has two halfword beats on the I/O bus.
+        asm.op16(0x10, 0, 0);
+        asm.op16(0x1a, 0, 0);
+    });
+    let selector = RuleSelector::ConditionalAccess {
+        access: AccessFilter {
+            space: AccessSpace::Architectural(PCFX_IO),
+            addresses: 0xc80..=0xc82,
+            kind: AccessKind::Write,
+            lanes: 0,
+            phase: AccessPhase::Post,
+            value: None,
+            status: None,
+        },
+        options: RuleOptions {
+            condition: Some("lanes == 3 || (lanes == 12 && address == $c82)".into()),
+            every: core::num::NonZeroU32::new(2),
+            action: RuleAction::Mark,
+            once: true,
+        },
+    };
+    let mark = rule(&mut session, selector.clone());
+    let owner = |selector| Rule {
+        source: PCFX_V810,
+        selector,
+    };
+    let mut invalid = selector;
+    if let RuleSelector::ConditionalAccess { options, .. } = &mut invalid {
+        options.condition = Some("v810.r32".into());
+    }
+    assert_eq!(
+        session.replace_rule(mark, owner(invalid)),
+        Err(DebugError::InvalidCondition { offset: 0 })
+    );
+    let stop_id = rule(&mut session, RuleSelector::Instruction { pc: BASE + 8 });
+    assert_eq!(stop(&mut session).stops[0].rule_id, stop_id);
+    let status = session.rule_status(mark).unwrap();
+    assert_eq!(
+        (status.matches, status.actions, status.disabled),
+        (2, 1, true)
+    );
+    assert_eq!(
+        session
+            .rule_hits()
+            .iter()
+            .filter(|hit| hit.rule_id == mark)
+            .count(),
+        1
+    );
+    field(&mut session);
+}
+
+#[test]
+fn backup_writer_resolves_low_lane_cells_and_honors_the_guest_gate() {
+    let mut session = program(|asm| {
+        asm.op32(0x2f, 0, 1, 0xe000); // MOVHI 0xe000, r0, r1
+        asm.op16(0x10, 7, 2);
+        asm.op32(0x34, 1, 2, 0); // Blocked by the initial backup gate.
+        asm.op32(0x3c, 0, 2, 0x0c80); // Enable the internal backup write gate.
+        asm.op32(0x34, 1, 2, 2); // Byte 1 in the compact physical image.
+        asm.op16(0x1a, 0, 0);
+    });
+    session.set_last_writer_tracking(true).unwrap();
+    field(&mut session);
+    assert_eq!(
+        session.last_writer_storage(PCFX_MEMORY, 0xe000_0002),
+        Some((PCFX_INTERNAL_BACKUP, 1))
+    );
+    assert_eq!(session.last_writer_storage(PCFX_MEMORY, 0xe000_0003), None);
+    assert!(matches!(
+        session.last_writer(PCFX_INTERNAL_BACKUP, 0).unwrap(),
+        LastWriter::UnknownBeforeCoverage { .. }
+    ));
+    let LastWriter::Covered { write, .. } = session.last_writer(PCFX_INTERNAL_BACKUP, 1).unwrap()
+    else {
+        panic!("expected low-lane backup write")
+    };
+    assert_eq!(write.origin, WriterOrigin::Instruction { pc: BASE + 14 });
+    assert_eq!(write.value, 7);
+    assert_eq!(peek(&session, PCFX_INTERNAL_BACKUP, 1), 7);
+}

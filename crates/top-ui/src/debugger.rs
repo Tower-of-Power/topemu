@@ -378,6 +378,9 @@ impl WatchEditor {
 
     fn show(&mut self, ui: &mut Ui, cpu: &DebugCpu, ports: AddressSpace) -> Option<Command> {
         use top_host_api::{AccessKind, AccessPhase, AccessSpace};
+        if self.kind == AccessKind::Execute {
+            self.kind = AccessKind::Write;
+        }
         ui.horizontal_wrapped(|ui| {
             ui.label("Watch");
             ui.selectable_value(&mut self.port, false, "Memory");

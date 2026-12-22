@@ -106,7 +106,9 @@ impl PcfxDebug {
     }
 
     fn collecting(&self) -> bool {
-        self.exec.obs.stopping() || self.writers.is_some()
+        self.exec.obs.stopping()
+            || self.writers.is_some()
+            || self.exec.obs.active_rules().next().is_some()
     }
 
     fn advance_writers(&mut self, cut: Time) {
