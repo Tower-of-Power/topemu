@@ -324,7 +324,7 @@ impl Picture {
 
 // Use the repository's regional Atari presentation palettes as endpoints
 // and interpolate the 7800's 16 luminance steps within each hue.
-fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
+pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
     let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
     let hue = usize::from(code >> 4) * 8;
     let scaled = usize::from(code & 15) * 7;

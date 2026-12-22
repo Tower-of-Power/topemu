@@ -1184,3 +1184,27 @@ debug-a5200-entry = Interrupt-Eintritt
 debug-a5200-screen = Bildschirm
 debug-a5200-budget-description = CPU-Zyklen / erfasste Zyklen. DLI-Zeilen zählen auch zum Bildschirmbudget.
 debug-a5200-no-events = Keine Registerschreibzugriffe oder Interrupts erfasst.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Grafik
+debug-a7800-gfx-unavailable = Die Grafikbetrachter sind an dieser Stelle nicht verfügbar.
+debug-a7800-gfx-frame = Bild
+debug-a7800-gfx-sheet = Grafiken und Zeichen
+debug-a7800-gfx-palettes = Paletten
+debug-a7800-gfx-lines = Zeilenpuffer
+debug-a7800-gfx-dropped = { $count } Einträge passten nicht in die Aufzeichnung.
+debug-a7800-gfx-objects = Objektumrisse
+debug-a7800-gfx-zones = Zonenumrisse
+debug-a7800-gfx-tia = Einige aufgezeichnete Zeilen zeigten TIA-Video und sind hier schwarz.
+debug-a7800-gfx-wait = Aufzeichnung starten, dann ausführen oder schrittweise fortfahren, um das Bild zu sehen.
+debug-a7800-gfx-hide = Nur in dieser Ansicht ausblenden
+debug-a7800-gfx-show-all = Alles anzeigen
+debug-a7800-gfx-zone = Zone { $address }
+debug-a7800-gfx-characters = Zeichen
+debug-a7800-gfx-address = Adresse
+debug-a7800-gfx-bytes = Bytes Breite
+debug-a7800-gfx-rows = Zeilen
+debug-a7800-gfx-palette = Palette
+debug-a7800-gfx-shown = Auf dem Bildschirm
+debug-a7800-gfx-building = Im Aufbau

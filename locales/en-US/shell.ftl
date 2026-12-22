@@ -1201,3 +1201,27 @@ shell-debugger-jag-load-wait = Wait ticks
 shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Graphics
+debug-a7800-gfx-unavailable = Graphics viewers are unavailable at this cut.
+debug-a7800-gfx-frame = Frame
+debug-a7800-gfx-sheet = Graphics and characters
+debug-a7800-gfx-palettes = Palettes
+debug-a7800-gfx-lines = Line buffers
+debug-a7800-gfx-dropped = { $count } records did not fit in the capture.
+debug-a7800-gfx-objects = Object outlines
+debug-a7800-gfx-zones = Zone outlines
+debug-a7800-gfx-tia = Some captured lines showed TIA video and are black here.
+debug-a7800-gfx-wait = Start capture, then run or step to see the frame.
+debug-a7800-gfx-hide = Hide in this view only
+debug-a7800-gfx-show-all = Show all
+debug-a7800-gfx-zone = Zone { $address }
+debug-a7800-gfx-characters = Characters
+debug-a7800-gfx-address = Address
+debug-a7800-gfx-bytes = Bytes wide
+debug-a7800-gfx-rows = Lines
+debug-a7800-gfx-palette = Palette
+debug-a7800-gfx-shown = On screen
+debug-a7800-gfx-building = Being built

@@ -164,6 +164,13 @@ impl Probe for A7800Session {
         Some(self)
     }
 
+    fn a7800_graphics(
+        &self,
+        request: &top_host_api::A7800GraphicsRequest,
+    ) -> Result<top_host_api::A7800GraphicsView, DebugError> {
+        self.a7800_graphics_view(request)
+    }
+
     fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
         self.open_debugger().map(|_| ())
     }

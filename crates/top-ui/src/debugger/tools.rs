@@ -2,6 +2,7 @@
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
 mod a5200;
+mod a7800_graphics;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -107,6 +108,8 @@ pub(super) enum Panel {
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
+    /// Atari 7800 graphics viewers (`#763`).
+    A7800Graphics,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -124,6 +127,7 @@ pub(super) struct Request {
     lynx_events_selected: Option<u16>,
     a5200_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
+    a7800_graphics: top_host_api::A7800GraphicsRequest,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -229,6 +233,7 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
+    A7800Graphics(Option<Box<top_host_api::A7800GraphicsView>>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -357,6 +362,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     }
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
+    }
+    if probe.a7800().is_some() {
+        panels.push(Panel::A7800Graphics);
     }
     panels
 }
@@ -629,6 +637,12 @@ impl Request {
                     Data::A2600Faults { on, view }
                 }
             }
+            Panel::A7800Graphics => Data::A7800Graphics(
+                probe
+                    .a7800_graphics(&self.a7800_graphics)
+                    .ok()
+                    .map(Box::new),
+            ),
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
         })
     }
@@ -649,6 +663,7 @@ pub(super) struct Tools {
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
+    a7800_graphics: a7800_graphics::Viewer,
     snes_events: snes_events::SnesEvents,
     render: render::Render,
     hot_pcs: bool,
@@ -689,6 +704,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
             (Panel::Render, None),
             (Panel::Objects, None),
             (Panel::Dma, None),
+            (Panel::A7800Graphics, None),
         ],
         DebuggerPreset::Audio => &[
             (Panel::Audio, None),
@@ -789,6 +805,7 @@ impl Tools {
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
             pcfx_video: self.pcfx_video.request(),
+            a7800_graphics: self.a7800_graphics.request(),
         }
     }
 
@@ -877,6 +894,13 @@ impl Tools {
             }
             if self.panels.contains(&Panel::PceCd) {
                 ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
+            }
+            if self.panels.contains(&Panel::A7800Graphics) {
+                ui.selectable_value(
+                    &mut self.panel,
+                    Panel::A7800Graphics,
+                    top_i18n::t!("debug-a7800-gfx"),
+                );
             }
         });
         if self.panel != before {
@@ -1157,6 +1181,13 @@ impl Tools {
                     .render
                     .show(ui, *options, frame.as_deref())
                     .map(Command::Workspace);
+            }
+            (Panel::A7800Graphics, Data::A7800Graphics(view)) => {
+                let Some(view) = view else {
+                    ui.label(top_i18n::t!("debug-a7800-gfx-unavailable"));
+                    return None;
+                };
+                self.a7800_graphics.show(ui, view)
             }
             (panel, Data::A2600(view)) => {
                 match view {

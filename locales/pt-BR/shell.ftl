@@ -1184,3 +1184,27 @@ debug-a5200-entry = Entrada de interrupção
 debug-a5200-screen = Tela
 debug-a5200-budget-description = Ciclos da CPU / ciclos registrados. As linhas de DLI também contam no orçamento da tela.
 debug-a5200-no-events = Nenhuma escrita em registrador ou interrupção registrada.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Gráficos
+debug-a7800-gfx-unavailable = Os visualizadores gráficos não estão disponíveis neste ponto.
+debug-a7800-gfx-frame = Quadro
+debug-a7800-gfx-sheet = Gráficos e caracteres
+debug-a7800-gfx-palettes = Paletas
+debug-a7800-gfx-lines = Buffers de linha
+debug-a7800-gfx-dropped = { $count } registros não couberam na captura.
+debug-a7800-gfx-objects = Contornos de objetos
+debug-a7800-gfx-zones = Contornos de zonas
+debug-a7800-gfx-tia = Algumas linhas capturadas mostraram vídeo da TIA e aparecem em preto aqui.
+debug-a7800-gfx-wait = Inicie a captura e execute ou avance para ver o quadro.
+debug-a7800-gfx-hide = Ocultar apenas nesta visualização
+debug-a7800-gfx-show-all = Mostrar tudo
+debug-a7800-gfx-zone = Zona { $address }
+debug-a7800-gfx-characters = Caracteres
+debug-a7800-gfx-address = Endereço
+debug-a7800-gfx-bytes = Bytes de largura
+debug-a7800-gfx-rows = Linhas
+debug-a7800-gfx-palette = Paleta
+debug-a7800-gfx-shown = Na tela
+debug-a7800-gfx-building = Em construção

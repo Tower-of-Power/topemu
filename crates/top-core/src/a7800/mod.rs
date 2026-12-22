@@ -58,7 +58,10 @@ pub use top_6502::{
 };
 pub use top_a7800::BusMaster;
 pub use top_cart::a7800::BoardConfig;
-pub use top_maria::{Beam as MariaBeam, Zone as MariaZone};
+pub use top_maria::{
+    ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, DmaAccess as MariaDmaAccess,
+    FetchKind as MariaFetchKind, Zone as MariaZone, byte_cells, palette_index,
+};
 pub use top_pokey::DebugView as PokeyDebugView;
 pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;

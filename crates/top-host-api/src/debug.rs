@@ -12,6 +12,7 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_graphics;
 mod audio;
 mod gb_apu;
 mod gb_events;
@@ -47,6 +48,7 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_graphics::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
@@ -1519,6 +1521,18 @@ pub trait Probe {
     /// # Errors
     /// Refuses unsupported sessions and unavailable debugger cuts.
     fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Atari 7800 graphics viewers at the current cut. Unsupported on other
+    /// sessions.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_graphics(
+        &self,
+        _request: &A7800GraphicsRequest,
+    ) -> Result<A7800GraphicsView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
