@@ -476,6 +476,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_guest_capture: false,
             a7800_symbols_capture: false,
             a7800_audio_panel: false,
+            jag_bus_timeline_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,

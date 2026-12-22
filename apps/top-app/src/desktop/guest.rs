@@ -21,6 +21,7 @@ pub(super) struct GuestRom {
     /// SHA-1 of the bytes the session was started with.
     sha1: String,
     symbols: top_session::Symbols,
+    gba_symbols: Option<top_session::gba_symbols::GbaSymbols>,
 }
 
 impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
@@ -33,17 +34,36 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> super::Desktop<I> {
         if !enabled(&self.config.settings, &game.key) {
             return;
         }
-        let card = card(
-            diagnostic,
-            game.guest_rom.as_ref().map(|rom| rom.sha1.as_str()),
-            game.guest_rom.as_ref().map(|rom| &rom.symbols),
-        );
+        let rom = game.guest_rom.as_ref();
+        let card = if let Some(symbols) = rom.and_then(|rom| rom.gba_symbols.as_ref()) {
+            card_with_symbol(
+                diagnostic,
+                rom.map(|rom| rom.sha1.as_str()),
+                &|cpu, address| {
+                    (cpu == GuestCpu::Arm7Tdmi).then_some(())?;
+                    gba_label(symbols, address)
+                },
+            )
+        } else {
+            card(
+                diagnostic,
+                rom.map(|rom| rom.sha1.as_str()),
+                rom.map(|rom| &rom.symbols),
+            )
+        };
         self.shell.show_guest_diagnostic(game.id, card);
     }
 }
 
 /// Sidecar labels and the launched bytes' hash for cartridge diagnostics.
 pub(super) fn rom(staged: &crate::launch::Staged) -> Option<GuestRom> {
+    if let Some((symbols, _)) = staged.gba_symbols() {
+        return Some(GuestRom {
+            sha1: staged.rom_sha1(),
+            symbols: top_session::Symbols::default(),
+            gba_symbols: Some(symbols.clone()),
+        });
+    }
     staged
         .md()
         .filter(|_| {
@@ -55,6 +75,7 @@ pub(super) fn rom(staged: &crate::launch::Staged) -> Option<GuestRom> {
         .map(|md| GuestRom {
             sha1: staged.rom_sha1(),
             symbols: md.symbols.symbols().clone(),
+            gba_symbols: None,
         })
 }
 
@@ -117,23 +138,43 @@ fn label(symbols: Option<&top_session::Symbols>, cpu: GuestCpu, address: u32) ->
     })
 }
 
+fn gba_label(symbols: &top_session::gba_symbols::GbaSymbols, address: u32) -> Option<String> {
+    let label = symbols.resolve(address).map(|(name, offset)| {
+        if offset == 0 {
+            name.into()
+        } else {
+            format!("{name}+0x{offset:X}")
+        }
+    });
+    let line = symbols.source().line_for(address);
+    match (label, line) {
+        (Some(label), Some((file, line))) => Some(format!("{label}, {file}:{line}")),
+        (Some(label), None) => Some(label),
+        (None, Some((file, line))) => Some(format!("{file}:{line}")),
+        (None, None) => None,
+    }
+}
+
 pub(crate) fn card(
     diagnostic: &GuestDiagnostic,
     rom_sha1: Option<&str>,
     symbols: Option<&top_session::Symbols>,
 ) -> GuestCard {
+    card_with_symbol(diagnostic, rom_sha1, &|cpu, address| {
+        label(symbols, cpu, address)
+    })
+}
+
+fn card_with_symbol(
+    diagnostic: &GuestDiagnostic,
+    rom_sha1: Option<&str>,
+    symbol: &dyn Fn(GuestCpu, u32) -> Option<String>,
+) -> GuestCard {
     let notice = guest::notice(diagnostic);
-    let symbol = |cpu, address| label(symbols, cpu, address);
     GuestCard {
         title: notice.title.into(),
         body: notice.body,
-        prompt: guest::prompt(
-            diagnostic,
-            &PromptContext {
-                rom_sha1,
-                symbol: &symbol,
-            },
-        ),
+        prompt: guest::prompt(diagnostic, &PromptContext { rom_sha1, symbol }),
     }
 }
 
