@@ -11,7 +11,7 @@ use top_core::{
     CycleKind, ProbeEvent,
     gba::{
         ArmDebugEvent, GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink,
-        GbaRegion, GbaSnapshot, GbaStop, GbaWriter, MutationError, PeekError, Size,
+        GbaRegion, GbaSnapshot, GbaStop, GbaTimebase, GbaWriter, MutationError, PeekError, Size,
     },
 };
 use top_host_api::{
@@ -530,7 +530,8 @@ impl GbaSession {
     /// Refuses restricted or movie-controlled sessions or an invalid machine cut.
     pub fn advance_debugger(&mut self) -> Result<Option<StopReason>, DebugError> {
         self.debugger().map_err(|_| DebugError::Refused)?;
-        let limit = GbaCut::new(self.cut().edge().saturating_add(4096));
+        let slice = 4096 * GbaTimebase::MASTER_CYCLE;
+        let limit = GbaCut::new(self.cut().edge().saturating_add(slice));
         let stopped = !self
             .run_debug(limit)
             .map_err(|_| DebugError::Unavailable)?
