@@ -777,7 +777,7 @@ impl Composition for Jag {
             // changes between calls always start from the device state.
             let mut peripherals = machine.peripheral_deadline();
             let mut cpu_wait = CpuWait::Clock;
-            let mut windows = RiscWindows::new(false);
+            let mut windows = RiscWindows::new();
             loop {
                 let boundary = machine.play_event(cursor, run.target, peripherals);
                 let system = machine.board.state.next_system;

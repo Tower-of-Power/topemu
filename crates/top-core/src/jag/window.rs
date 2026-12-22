@@ -25,16 +25,14 @@ pub(super) struct Window {
     span: Option<Span>,
     ordinary_at: Option<u64>,
     rollbacks: u32,
-    enabled: bool,
 }
 
 impl Window {
-    const fn new(enabled: bool) -> Self {
+    const fn new() -> Self {
         Self {
             span: None,
             ordinary_at: None,
             rollbacks: 0,
-            enabled,
         }
     }
 
@@ -89,9 +87,6 @@ impl Window {
         if cpu.can_skip_idle_clocks() {
             return target;
         }
-        if !self.enabled {
-            return at;
-        }
         let cap = match self.rollbacks {
             0..=3 => WINDOW_CLOCKS,
             4..=15 => 64,
@@ -128,10 +123,10 @@ pub(super) struct RiscWindows {
 }
 
 impl RiscWindows {
-    pub const fn new(dsp: bool) -> Self {
+    pub const fn new() -> Self {
         Self {
-            gpu: Window::new(true),
-            dsp: Window::new(dsp),
+            gpu: Window::new(),
+            dsp: Window::new(),
         }
     }
 

@@ -3448,3 +3448,90 @@ fn pit_irq_reaches_a_windowed_gpu_before_the_handler_runs() {
     });
     assert!(entered);
 }
+
+#[test]
+fn gpu_and_host_writes_reconcile_a_windowed_dsp() {
+    fn make() -> System<Jag> {
+        let v = Variant::Dsp;
+        let base = v.sram_base();
+        let mut fitted = firmware(Profile::default());
+        let hi = (base >> 16).to_le_bytes();
+        let lo = (base + 2).to_le_bytes();
+        let code = [
+            0x33fc_u16,
+            0x0023,
+            u16::from_le_bytes([hi[0], hi[1]]),
+            u16::from_le_bytes([lo[0], lo[1]]),
+            0x60fe,
+        ];
+        for (dst, word) in fitted.console.bytes[0x100..].chunks_exact_mut(2).zip(code) {
+            dst.copy_from_slice(&word.to_be_bytes());
+        }
+        fitted.console = Image::new(&fitted.console.bytes);
+        let mut sys = System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap();
+        install_window_program(
+            &mut sys,
+            v,
+            &[57 << 10, 2 << 10 | 3, WINDOW_BRANCH, WINDOW_NOP],
+        );
+        install_window_program(&mut sys, Variant::Gpu, &[46 << 10 | 1, WINDOW_NOP]);
+        let gpu = &mut sys.machine.sys.board.gpu;
+        gpu.set_register(0, 0, base);
+        gpu.set_register(0, 1, u32::from(WINDOW_NOP));
+        sys
+    }
+
+    let trace = lockstep_each_system_clock(make, 85, |_, _| {});
+    assert!(trace.0.iter().any(|&(master, _)| master == GPU));
+    assert!(trace.0.iter().any(|&(master, _)| master == CPU));
+}
+
+#[test]
+fn save_and_resume_between_risc_window_events() {
+    fn make() -> System<Jag> {
+        let mut sys = local_risc_program(
+            Variant::Gpu,
+            &[2 << 10 | 3, 53 << 10 | 30 << 5, WINDOW_NOP],
+            &[],
+        );
+        install_window_program(
+            &mut sys,
+            Variant::Dsp,
+            &[2 << 10 | 3, 53 << 10 | 30 << 5, WINDOW_NOP],
+        );
+        sys
+    }
+
+    let mut play = make();
+    let mut exact = make();
+    let mut recovery = play.slot();
+    let mut saved = play.slot();
+    let mut plain_recovery = exact.slot();
+    let mut observer = Inspect::trace(Trace::default(), TableKind::Exact);
+    let period = play.jag_timebase().system_period().get();
+    let mut edges = [0; 2];
+    for clock in [1, 21, 64, 147] {
+        let end = Time::jag(clock * period);
+        assert!(
+            matches!(play.run_until(&mut Play, end, &mut recovery), RunOutcome::Reached(t) if t == end)
+        );
+        assert!(
+            matches!(exact.run_until(&mut observer, end, &mut plain_recovery), RunOutcome::Reached(t) if t == end)
+        );
+        play.save(&mut saved).unwrap();
+        let (mut play_scratch, mut play_cache) = play.hash_tools();
+        let (mut exact_scratch, mut exact_cache) = exact.hash_tools();
+        assert_eq!(
+            play.state_hash(&mut play_scratch, &mut play_cache).unwrap(),
+            exact
+                .state_hash(&mut exact_scratch, &mut exact_cache)
+                .unwrap(),
+        );
+        play.load(&mut saved).unwrap();
+        let board = &play.machine.sys.board;
+        let now = [board.gpu.now(), board.jerry.dsp.now()];
+        assert_eq!(now, [clock; 2]);
+        assert!(now[0] > edges[0] && now[1] > edges[1]);
+        edges = now;
+    }
+}
