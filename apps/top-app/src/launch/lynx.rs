@@ -218,6 +218,7 @@ pub(super) fn stage(
         disc_choice: None,
         lynx_geometry: None,
         libretro_choice: None,
+        a5200_scheme: None,
         nes_board: None,
         problem: Box::new(problem),
     };
@@ -243,6 +244,7 @@ pub(super) fn stage(
                     candidates,
                 })),
                 libretro_choice: None,
+                a5200_scheme: None,
                 nes_board: None,
                 problem: Box::new(ambiguous_geometry_problem(bytes.len())),
             });

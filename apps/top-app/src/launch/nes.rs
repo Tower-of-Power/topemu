@@ -348,6 +348,7 @@ pub(crate) fn stage(
             disc_choice: None,
             lynx_geometry: None,
             libretro_choice: None,
+            a5200_scheme: None,
             nes_board: Some(Box::new(BoardChoicePrompt {
                 key,
                 ambiguity,

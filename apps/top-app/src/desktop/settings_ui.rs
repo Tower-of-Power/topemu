@@ -130,6 +130,22 @@ fn a2600_scheme(
     }
 }
 
+/// The Atari 5200 cartridge type: Auto, or the one the player forces.
+fn a5200_scheme(
+    page: &mut CartridgePage,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+) {
+    page.a5200_cartridge = true;
+    page.choices = std::iter::once((AUTO_BOARD.to_owned(), "Auto".to_owned()))
+        .chain(launch::a5200::scheme_choices())
+        .collect();
+    page.selected = launch::a5200::chosen_scheme(config, key)
+        .map_or_else(|| AUTO_BOARD.to_owned(), launch::a5200::scheme_id);
+    (page.in_use, page.problem) = launch::a5200::cartridge_status(config, key, bytes);
+}
+
 /// The interface language a config value asks for, resolved against the
 /// system locale when it is Auto (ADR-0023).
 pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
@@ -689,6 +705,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if resolution.family == Family::Atari2600 {
                         a2600_scheme(&mut page, config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Atari5200 {
+                        a5200_scheme(&mut page, config, &key, &bytes);
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
@@ -911,6 +929,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
+        let a5200_key = change.key.starts_with("a5200.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1016,6 +1035,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        // The controllers in an Atari 5200's jacks are read at start; how the
+        // host drives them applies now.
+        if changed_key.starts_with("a5200.port") {
+            if let Some(game) = &mut self.game
+                && game.family == Family::Atari5200
+                && scope.as_ref().is_none_or(|key| key == &game.key)
+            {
+                let sticks = launch::a5200::sticks(&self.config.settings, &game.key);
+                game.core.send(Command::A5200Sticks(sticks))?;
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -1025,6 +1056,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .iter()
                 .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
+            && (a5200_key == (game.family == Family::Atari5200))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())

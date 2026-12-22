@@ -212,9 +212,8 @@ const fn input_layout(family: top_content::Family) -> Layout {
         top_content::Family::GameGear => Layout::GameGear,
         top_content::Family::NeoGeoCd => Layout::NeoGeoCd,
         top_content::Family::NeoGeo => Layout::NeoGeo,
-        top_content::Family::Atari2600
-        | top_content::Family::Atari5200
-        | top_content::Family::Atari7800 => Layout::Atari2600,
+        top_content::Family::Atari2600 | top_content::Family::Atari7800 => Layout::Atari2600,
+        top_content::Family::Atari5200 => Layout::Atari5200,
         top_content::Family::NeoGeoPocket | top_content::Family::NeoGeoPocketColor => {
             Layout::NeoGeoPocket
         }
@@ -233,7 +232,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
     /// input: a dialog or the settings over the game, an open menu, the
     /// slot picker or a focused text field (Q97).
     pub(super) fn pad_drives_ui(&self) -> bool {
-        self.game.is_none() || self.ui_owns_input()
+        self.game.is_none() || self.ui_owns_input() || self.a5200.takes_pad()
     }
 
     pub(super) fn sc_capture(&self) -> Option<bool> {
@@ -288,6 +287,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ) {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::NES_SNES_MOUSE));
+            }
+            if let Some(running) = &game.a5200 {
+                return crate::launch::a5200::uses_mouse(
+                    &running.profiles,
+                    &crate::launch::a5200::sticks(&self.config.settings, &game.key),
+                );
             }
             if game.family == top_content::Family::NeoGeo {
                 return [status.port_one_device, status.port_two_device]
@@ -355,6 +360,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
+            || self.a5200_scheme_prompt.is_some()
+            || self.a5200.modal()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.link_prompt.is_some()
@@ -374,6 +381,8 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.dialog.is_some()
             || self.disc_prompt.is_some()
             || self.lynx_geometry_prompt.is_some()
+            || self.a5200_scheme_prompt.is_some()
+            || self.a5200.is_open()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
             || self.link_prompt.is_some()
