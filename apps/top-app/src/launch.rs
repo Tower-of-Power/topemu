@@ -46,6 +46,7 @@ pub(crate) mod nes;
 pub(crate) mod ngcd;
 pub(crate) mod ngp;
 pub(crate) mod pce;
+mod pcfx_symbols;
 pub(crate) mod snes;
 mod source;
 pub(crate) mod tdo;

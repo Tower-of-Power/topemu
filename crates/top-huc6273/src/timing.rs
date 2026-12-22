@@ -2,7 +2,7 @@
 //! Deterministic FIFO, macro, transform, pixel and sprite scheduling (G6).
 
 use crate::{
-    HuC6273,
+    HuC6273, RetiredCommand,
     command::{Packet, Parser, Primitive},
     fifo::{CAPACITY, Fifo},
     geometry::{Polygon, clip_line, coincident_line, front_facing},
@@ -18,14 +18,19 @@ const PES: u16 = 1 << 7;
 impl HuC6273 {
     /// Advance the chip by elapsed V810 machine cycles.
     /// Supply external sync and pixel events at their corresponding boundaries.
-    pub fn advance(&mut self, mut cycles: u32) {
+    pub fn advance(&mut self, cycles: u32) {
+        self.advance_observed(cycles, |_| {});
+    }
+
+    /// Advance the chip and report the packets that retire during those cycles.
+    pub fn advance_observed(&mut self, mut cycles: u32, mut retire: impl FnMut(RetiredCommand)) {
         while cycles != 0 {
             self.front.timing.irq_set = 0;
             self.front.timing.irq_override = false;
             if !self.has_clock_work() {
                 break;
             }
-            self.clock();
+            self.clock(&mut retire);
             cycles -= 1;
         }
     }
@@ -52,7 +57,7 @@ impl HuC6273 {
                                 .is_some_and(|p| self.can_dispatch(p))))))
     }
 
-    fn clock(&mut self) {
+    fn clock(&mut self, retire: &mut impl FnMut(RetiredCommand)) {
         self.tick_completion();
         if self.front.timing.recovery != 0 {
             self.front.timing.recovery -= 1;
@@ -61,7 +66,7 @@ impl HuC6273 {
         if self.front.timing.frame_stopped {
             return;
         }
-        self.tick_command();
+        self.tick_command(retire);
         self.tick_macro();
         self.tick_sprite();
     }
@@ -98,7 +103,7 @@ impl HuC6273 {
         }
     }
 
-    fn tick_command(&mut self) {
+    fn tick_command(&mut self, retire: &mut impl FnMut(RetiredCommand)) {
         let t = &mut self.front.timing;
         if t.hold_latched {
             return;
@@ -118,6 +123,14 @@ impl HuC6273 {
         let parser = self.front.parser;
         if let Some(packet) = parser.ready().filter(|&p| self.can_dispatch(p)) {
             if self.dispatch(packet) {
+                retire(RetiredCommand {
+                    opcode: packet.op,
+                    option: packet.option,
+                    words: packet.body.len().to_le_bytes()[0],
+                    prefix: core::array::from_fn(|i| {
+                        packet.body.get(i).copied().unwrap_or_default()
+                    }),
+                });
                 self.front.parser.complete();
                 self.front.timing.facets_issued = 0;
                 self.front.timing.facet_ready = false;

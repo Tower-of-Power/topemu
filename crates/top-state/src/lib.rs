@@ -63,6 +63,14 @@ pub trait Stateful {
         Self::validate(scalars, config)
     }
 
+    /// Check snapshot references against immutable attachments on the running machine.
+    ///
+    /// # Errors
+    /// Rejects missing or incompatible attachments before restore commits.
+    fn validate_attachments(&self, _scalars: &Self::Scalars) -> Result<(), StateError> {
+        Ok(())
+    }
+
     /// Visit a fixed set of blocks in strictly increasing (path, key) order.
     /// Both methods must yield identical IDs throughout the machine's lifetime.
     /// [`Synced::new`] checks this at construction, including dynamic compositions.
