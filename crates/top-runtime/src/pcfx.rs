@@ -2,14 +2,18 @@
 //! Native PC-FX runtime. The session holds no durable writer: backup memory
 //! persistence plugs into the runtime session.
 
-use std::{io, num::NonZeroU64};
+use std::{io, num::NonZeroU64, path::Path};
 
+use top_core::pcfx::PcfxSaveStore;
 use top_host_api::{CoreSession, DebugError, FrameRef, PortSet, Time};
-use top_session::{FrameDigests, IntegrityClaim, PcfxBoot, PcfxSession};
+use top_session::{
+    FrameDigests, IntegrityClaim, PcfxBoot, PcfxSession, WriteAck, pcfx_backup_filename,
+};
 
 use crate::{
     AudioFamily, Clock, FieldCadence, FixedVsyncField, FrameReceiver, Runtime, RuntimeOptions,
     RuntimeSession,
+    driver::{AuxiliarySave, SavePath},
     performance::{Callbacks, Stage},
     session::RuntimeRewind,
 };
@@ -21,7 +25,8 @@ pub struct PcfxLaunch {
 }
 
 impl Runtime {
-    /// Start a paused PC-FX runtime.
+    /// Start a paused PC-FX runtime with session-local backup RAM.
+    /// Use [`Self::spawn_pcfx_with_backups`] for a shared save directory.
     ///
     /// # Errors
     /// Returns audio, thread-start or machine boot errors.
@@ -33,6 +38,57 @@ impl Runtime {
         Self::spawn_with(clock, None, options, move |_| {
             PcfxRuntimeSession::open(launch)
         })
+    }
+
+    /// Start a native PC-FX session with the shared internal backup and, when
+    /// fitted, FX-BMP. An unreadable or malformed store is reported as a save
+    /// failure and runs privately for this session.
+    ///
+    /// # Errors
+    /// Returns audio, thread-start or machine boot errors.
+    pub fn spawn_pcfx_with_backups(
+        clock: impl Clock + Send + 'static,
+        save_dir: &Path,
+        options: RuntimeOptions,
+        launch: PcfxLaunch,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        Self::spawn_pcfx_backup_runtime(
+            clock,
+            save_dir,
+            launch.boot.fxbmp,
+            options,
+            move |internal, card| {
+                PcfxSession::boot_with_backups(launch.boot, launch.instance, internal, card)
+                    .map_err(io::Error::other)
+            },
+        )
+    }
+
+    pub(crate) fn spawn_pcfx_backup_runtime(
+        clock: impl Clock + Send + 'static,
+        save_dir: &Path,
+        fxbmp: bool,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<PcfxSession> + Send + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let internal = PcfxSaveStore::Internal;
+        let card = PcfxSaveStore::FxBmp;
+        Self::spawn_with_auxiliary(
+            clock,
+            Some(SavePath::PcfxInternal(
+                save_dir.join(pcfx_backup_filename(internal)),
+            )),
+            fxbmp.then(|| {
+                (
+                    save_dir.join(pcfx_backup_filename(card)),
+                    AuxiliarySave::PcfxBackup(card),
+                )
+            }),
+            options,
+            move |internal_image, card_image| {
+                create(internal_image, card_image).map(PcfxRuntimeSession::from)
+            },
+        )
     }
 }
 
@@ -103,6 +159,22 @@ impl RuntimeSession for PcfxRuntimeSession {
 
     fn restored_picture(&self) -> Option<FrameRef<'_>> {
         self.session.restored_picture()
+    }
+
+    fn pcfx_backup_write(&mut self, store: PcfxSaveStore) -> Option<(u64, Vec<u8>)> {
+        self.session.take_backup_write(store)
+    }
+
+    fn acknowledge_pcfx_backup(&mut self, store: PcfxSaveStore, id: u64, ack: WriteAck) {
+        self.session.acknowledge_backup_write(store, id, ack);
+    }
+
+    fn detach_pcfx_backup(&mut self, store: PcfxSaveStore) {
+        self.session.detach_backup(store);
+    }
+
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.session.take_backup_notice()
     }
 
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {

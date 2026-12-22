@@ -10,7 +10,7 @@ use super::{
     Pcfx,
     board::{PCFX_BACKUP_SIZE, PCFX_FXBMP_SIZE},
 };
-use crate::System;
+use crate::{System, Time};
 
 pub(super) const INTERNAL_PATH: [u8; 4] = *b"BKUP";
 pub(super) const CARD_PATH: [u8; 4] = *b"BMP0";
@@ -23,12 +23,39 @@ pub enum PcfxSaveStore {
 }
 
 impl PcfxSaveStore {
+    pub const ALL: [Self; 2] = [Self::Internal, Self::FxBmp];
+
+    #[must_use]
+    pub const fn capacity(self) -> usize {
+        match self {
+            Self::Internal => PCFX_BACKUP_SIZE,
+            Self::FxBmp => PCFX_FXBMP_SIZE,
+        }
+    }
+
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Self::Internal => "internal",
             Self::FxBmp => "fxbmp",
         }
+    }
+}
+
+impl System<Pcfx> {
+    /// Seed a fitted store with its host image at the power-on cut, without
+    /// recording a guest write. Refuses an unfitted store or a wrong length.
+    #[must_use]
+    pub fn pcfx_seed_backup(&mut self, store: PcfxSaveStore, image: &[u8]) -> bool {
+        if self.cut() != Time::pcfx(0) || image.len() != store.capacity() {
+            return false;
+        }
+        let bus = &mut self.machine.sys.bus;
+        let backup = match store {
+            PcfxSaveStore::Internal => Some(&mut bus.internal),
+            PcfxSaveStore::FxBmp => bus.card.as_mut(),
+        };
+        backup.is_some_and(|backup| backup.cells.write(0, image))
     }
 }
 
@@ -40,18 +67,11 @@ pub(super) struct Backup {
 
 impl Backup {
     pub fn new(store: PcfxSaveStore) -> Self {
-        let (path, len, maker, root, sectors, fat) = match store {
-            PcfxSaveStore::Internal => (
-                INTERNAL_PATH,
-                PCFX_BACKUP_SIZE,
-                b"PCFXSram",
-                64u16,
-                256u16,
-                3u16,
-            ),
-            PcfxSaveStore::FxBmp => (CARD_PATH, PCFX_FXBMP_SIZE, b"PCFXCard", 252, 1024, 12),
+        let (path, maker, root, sectors, fat) = match store {
+            PcfxSaveStore::Internal => (INTERNAL_PATH, b"PCFXSram", 64u16, 256u16, 3u16),
+            PcfxSaveStore::FxBmp => (CARD_PATH, b"PCFXCard", 252, 1024, 12),
         };
-        let mut cells = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, len);
+        let mut cells = MemBlock::new(MemId { path, key: 1 }, MemClass::Volatile, store.capacity());
         let mut boot = [0; 27];
         boot[..3].copy_from_slice(&[0x24, 0x8a, 0xdf]);
         boot[3..11].copy_from_slice(maker);

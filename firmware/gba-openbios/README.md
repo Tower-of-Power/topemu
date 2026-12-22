@@ -396,14 +396,20 @@ returns `05D46F1D` for this revision. A source change updates both values.
 
 ### How the application obtains the image
 
-It follows the open TMSS firmware (`firmware/md-tmss` and
-`crates/top-core/build.rs`). At Cargo build time `build.rs` runs
-`build.sh "$OUT_DIR/gba-openbios.bin"` and the core embeds the result with
-`include_bytes!`, so a packaged application carries it and needs no file at
-run time. A host without the Arm binutils sets `TOP_OPEN_GBA_BIOS_BUILD` to an
-image assembled elsewhere, and `build.rs` accepts it only when its SHA-256
-equals `sha256`. That wiring lands with the board integration (C-BIOS-b,
-#498), which is the first consumer; until then nothing embeds the image.
+The core embeds project-authored bytes as a Rust array in
+[`openbios.rs`](../../crates/top-core/src/gba/openbios.rs), following
+the [SNES IPL](../snes-ipl/README.md). Cargo has no Arm binutils dependency.
+The array stores the image through its last nonzero byte and zero-pads to
+16 KiB. Regenerate it with the same pinned assembler and compare the
+resulting image with the recorded digest before updating the embedded array.
+
+```sh
+firmware/gba-openbios/build.sh --rust crates/top-core/src/gba/openbios.rs
+```
+
+Direct multiboot preset 1 loads the supplied image at `02000000`,
+sets mode and ID at `020000C4–C5` to Multiplayer child 1, and enters ARM
+at `020000C0`. It sets the SoftReset selector to EWRAM as part of the preset.
 
 ### Tests
 
@@ -414,6 +420,10 @@ flat bus and a scripted serial cable. It reads the image from
 ```sh
 TOP_GBA_OPENBIOS="$out/openbios.bin" cargo test -p top-arm --test gba_openbios
 ```
+
+The board-level tests in `top-core` use the embedded image. Set
+`TOP_GBA_BIOS` to a local stock image to enable the same-board SWI oracle.
+The oracle checks the approved stock digest before running.
 
 ### Open-image choices
 

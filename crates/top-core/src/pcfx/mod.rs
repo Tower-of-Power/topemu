@@ -22,11 +22,12 @@ pub mod soundbox;
 mod state;
 mod timer;
 mod vdc;
+mod video;
 
 pub use backup::PcfxSaveStore;
 pub use debug::{
     CPU_EXCEPTION, FIELD_WRAP, IO, IRQ_LINES, MEMORY, PcfxRegisterEdit, PcfxTrace, PcfxTraceItem,
-    STRING_PROGRESS, VIDEO_TIMING,
+    PcfxVdc, PcfxVdcSpace, STRING_PROGRESS, VIDEO_TIMING,
 };
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;

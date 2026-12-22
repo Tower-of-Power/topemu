@@ -324,7 +324,51 @@ pub enum PcfxRegisterEdit {
     System(u8, u32),
 }
 
+/// Independent VDC wired to the console's video encoder.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxVdc {
+    A,
+    B,
+}
+
+/// Physical memory spaces within either VDC, addressed in words.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PcfxVdcSpace {
+    Vram,
+    Satb,
+}
+
 impl System<Pcfx> {
+    /// Inspect a VDC's beam, registers, data latch and IRQ without strobes.
+    #[must_use]
+    pub fn pcfx_vdc(&self, vdc: PcfxVdc) -> &top_huc6270::Vdc {
+        &self.machine.sys.bus.vdc[vdc as usize]
+    }
+
+    /// Peek a physical word. Returns None beyond the selected memory's end.
+    #[must_use]
+    pub fn pcfx_peek_vdc(&self, vdc: PcfxVdc, space: PcfxVdcSpace, word: usize) -> Option<u16> {
+        use top_huc6270::Vdc;
+        let key = match space {
+            PcfxVdcSpace::Vram => Vdc::VRAM_BLOCK,
+            PcfxVdcSpace::Satb => Vdc::SATB_BLOCK,
+        };
+        self.pcfx_vdc(vdc).peek_word(key, word)
+    }
+
+    /// Inspect encoder state and its live and latched mixer controls.
+    #[must_use]
+    pub fn pcfx_encoder(&self) -> super::huc6261::Huc6261View {
+        self.machine.sys.bus.encoder.debug_view()
+    }
+
+    /// Inspect a palette word without changing the address or read latch.
+    #[must_use]
+    pub fn pcfx_peek_palette(&self, index: u16) -> Option<u16> {
+        (usize::from(index) < super::huc6261::PALETTE_ENTRIES)
+            .then(|| self.machine.sys.bus.encoder.peek_palette(index))
+    }
+
     /// Side-effect-free KING layer, affine and KRAM inspection.
     #[must_use]
     pub fn pcfx_king(&self) -> top_huc6272::KingDebugView<'_> {
@@ -341,6 +385,12 @@ impl System<Pcfx> {
     #[must_use]
     pub fn pcfx_rainbow(&self) -> top_huc6271::DecoderView {
         self.machine.sys.bus.rainbow.0.decoder_view()
+    }
+
+    /// Number of decoded rows available through the Rainbow frame peek.
+    #[must_use]
+    pub fn pcfx_rainbow_height(&self) -> usize {
+        self.machine.sys.bus.rainbow.0.decoded_height()
     }
 
     /// Peek one decoded Rainbow row from the retained strip capture.
@@ -400,39 +450,57 @@ impl System<Pcfx> {
             .map(|(storage, offset, _)| (storage, offset))
     }
 
-    /// Edit physical bytes at the current cut. Bus effects and page/port
-    /// latches are available separately through timed host bus writes.
-    pub fn pcfx_edit_storage(&mut self, storage: PcfxStorage, start: usize, bytes: &[u8]) -> bool {
+    /// Edit physical storage at the current cut. Ranges in each storage must
+    /// be in ascending order and disjoint. The batch validates before any
+    /// cells change. Bus and port effects use timed host ingress separately.
+    pub fn pcfx_edit_storage(
+        &mut self,
+        writes: &[(PcfxStorage, usize, &[u8])],
+    ) -> bool {
         if self.machine.canonical().is_err() {
             return false;
         }
         let bus = &mut self.machine.sys.bus;
-        let (cells, generation) = match storage {
-            PcfxStorage::Dram => (&mut bus.dram, None),
-            PcfxStorage::InternalBackup => (
-                &mut bus.internal.cells,
-                Some(&mut bus.internal.generation),
-            ),
-            PcfxStorage::FxBmp => {
-                let Some(card) = &mut bus.card else { return false };
-                (&mut card.cells, Some(&mut card.generation))
-            }
-        };
-        let Some(old) = start.checked_add(bytes.len()).and_then(|end| cells.bytes().get(start..end))
-        else { return false };
-        if old == bytes {
-            return true;
-        }
-        if let Some(generation) = generation {
-            let Some(next) = generation.checked_add(1) else { return false };
-            if !cells.write(start, bytes) {
+        let mut ends = [0; 3];
+        let mut changed = [false; 3];
+        for &(storage, start, bytes) in writes {
+            let (index, cells, generation) = match storage {
+                PcfxStorage::Dram => (0, &bus.dram, 0),
+                PcfxStorage::InternalBackup => (1, &bus.internal.cells, bus.internal.generation),
+                PcfxStorage::FxBmp => {
+                    let Some(card) = &bus.card else { return false };
+                    (2, &card.cells, card.generation)
+                }
+            };
+            let Some(end) = start.checked_add(bytes.len()) else { return false };
+            let Some(old) = cells.bytes().get(start..end) else { return false };
+            if start < ends[index] || (old != bytes && generation == u64::MAX) {
                 return false;
             }
-            *generation = next;
-        } else if !cells.write(start, bytes) {
-            return false;
+            ends[index] = end;
+            changed[index] |= old != bytes;
         }
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        for &(storage, start, bytes) in writes {
+            let cells = match storage {
+                PcfxStorage::Dram => &mut bus.dram,
+                PcfxStorage::InternalBackup => &mut bus.internal.cells,
+                PcfxStorage::FxBmp => {
+                    let Some(card) = &mut bus.card else { unreachable!() };
+                    &mut card.cells
+                }
+            };
+            let written = cells.write(start, bytes);
+            debug_assert!(written);
+        }
+        if changed[1] {
+            bus.internal.generation += 1;
+        }
+        if changed[2] && let Some(card) = &mut bus.card {
+            card.generation += 1;
+        }
+        if changed.into_iter().any(|value| value) {
+            self.debug_epoch = self.debug_epoch.wrapping_add(1);
+        }
         true
     }
 
