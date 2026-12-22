@@ -14,14 +14,16 @@ use top_v810::{Beat, Bus, BusResult, Cpu, Event, ExceptionKind, Lock, Width, Wor
 use super::{
     Q, RUN_HORIZON,
     backup::{Backup, PcfxSaveStore},
-    board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_RAM_SIZE},
+    board::{PCFX_BIOS_SHA1, PCFX_BIOS_SIZE, PCFX_FXGA_BIOS_SHA1, PCFX_RAM_SIZE},
     bus::{BoardBus, Gates, Receipt},
     cd::Drive,
     debug,
-    devices::{ConsolePart, Device},
+    fxga::Fxga,
     host::{self, HOST_SLOTS},
     huc6261::{Huc6261, LineEvent},
+    huexe::HuExeProgram,
     input::KPort,
+    interrupt::Interrupt,
     king::King,
     rainbow::Rainbow,
     soundbox::{self, AdpcmGrant, AudioMix, SoundBox, mixer::Mixer},
@@ -56,12 +58,21 @@ static AUDIT: ResourceTable = ResourceTable {
 
 pub enum Pcfx {}
 
+/// Board selected for a PC-FX launch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum PcfxBoard {
+    Console,
+    Fxga,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum PcfxBiosRevision {
     Synthetic,
     V100,
     V101,
+    Fxga,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,6 +84,7 @@ pub enum PcfxBiosError {
     Unqualified(PcfxBiosRevision),
     ProfileMismatch,
     DiscSet,
+    ProgramRequiresFxga,
     State(StateError),
 }
 
@@ -82,11 +94,14 @@ impl core::fmt::Display for PcfxBiosError {
             Self::Missing => out.write_str("PC-FX BIOS is required"),
             Self::Size(size) => write!(out, "expected a 1 MiB PC-FX BIOS, received {size} bytes"),
             Self::Unknown => out.write_str("unrecognized PC-FX BIOS SHA-1"),
-            Self::FxgaBoard => out.write_str("PC-FXGA board is unsupported"),
+            Self::FxgaBoard => out.write_str("the PC-FXGA BIOS requires the card profile"),
             Self::Unqualified(revision) => {
                 write!(out, "PC-FX BIOS {revision:?} is pending boot qualification")
             }
-            Self::ProfileMismatch => out.write_str("PC-FX BIOS does not match the console profile"),
+            Self::ProfileMismatch => {
+                out.write_str("PC-FX BIOS does not match the selected board profile")
+            }
+            Self::ProgramRequiresFxga => out.write_str("HuEXE programs require PC-FXGA"),
             Self::DiscSet => out.write_str("invalid PC-FX disc set"),
             Self::State(error) => write!(out, "PC-FX state initialization failed ({error:?})"),
         }
@@ -106,7 +121,7 @@ impl PcfxBiosRevision {
     pub const fn qualification(self) -> Option<PcfxBiosQualification> {
         match self {
             Self::Synthetic => None,
-            Self::V100 => Some(PcfxBiosQualification::Admitted),
+            Self::V100 | Self::Fxga => Some(PcfxBiosQualification::Admitted),
             Self::V101 => Some(PcfxBiosQualification::Pending),
         }
     }
@@ -138,13 +153,39 @@ impl PcfxBios {
         let revision = match hex {
             hash if hash == PCFX_BIOS_SHA1[0] => PcfxBiosRevision::V100,
             hash if hash == PCFX_BIOS_SHA1[1] => PcfxBiosRevision::V101,
-            "a9372202a5db302064c994fcda9b24d29bb1b41c" => return Err(PcfxBiosError::FxgaBoard),
+            PCFX_FXGA_BIOS_SHA1 => return Err(PcfxBiosError::FxgaBoard),
             _ => return Err(PcfxBiosError::Unknown),
         };
         if revision.qualification() == Some(PcfxBiosQualification::Pending) {
             return Err(PcfxBiosError::Unqualified(revision));
         }
         Ok(revision)
+    }
+
+    /// Resolve the retail PC-FXGA BIOS by exact size and SHA-1.
+    ///
+    /// # Errors
+    /// Refuses a missing or wrong-sized image, or a digest other than the card ROM.
+    pub fn resolve_fxga(bytes: Option<Box<[u8]>>) -> Result<Self, PcfxBiosError> {
+        let bytes = bytes.ok_or(PcfxBiosError::Missing)?;
+        let hash = Self::digest(&bytes)?;
+        if alloc::format!("{hash:x}") != PCFX_FXGA_BIOS_SHA1 {
+            return Err(PcfxBiosError::ProfileMismatch);
+        }
+        Ok(Self {
+            bytes,
+            digest: hash.into(),
+            revision: PcfxBiosRevision::Fxga,
+        })
+    }
+
+    /// Board for which this boot firmware was resolved.
+    #[must_use]
+    pub const fn board(&self) -> PcfxBoard {
+        match self.revision {
+            PcfxBiosRevision::Fxga => PcfxBoard::Fxga,
+            _ => PcfxBoard::Console,
+        }
     }
 
     /// Use a project-authored fixture as boot firmware.
@@ -169,9 +210,10 @@ impl PcfxBios {
     }
 }
 
-/// Resolved console geometry. A fitted card always has the stock capacity.
+/// Resolved board geometry. A fitted card always has the stock capacity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcfxProfile {
+    board: PcfxBoard,
     bios: PcfxBiosRevision,
     fxbmp: bool,
 }
@@ -180,9 +222,24 @@ impl PcfxProfile {
     #[must_use]
     pub const fn console(bios: &PcfxBios, fxbmp: bool) -> Self {
         Self {
+            board: PcfxBoard::Console,
             bios: bios.revision,
             fxbmp,
         }
+    }
+
+    #[must_use]
+    pub const fn fxga(bios: &PcfxBios, fxbmp: bool) -> Self {
+        Self {
+            board: PcfxBoard::Fxga,
+            bios: bios.revision,
+            fxbmp,
+        }
+    }
+
+    #[must_use]
+    pub const fn board(self) -> PcfxBoard {
+        self.board
     }
 
     #[must_use]
@@ -230,7 +287,7 @@ pub struct PcfxMachine {
 }
 
 impl System<Pcfx> {
-    /// Boot a console with resolved firmware and an empty tray.
+    /// Boot the resolved board with firmware and an empty tray.
     ///
     /// # Errors
     /// Refuses a profile mismatch or a state initialization failure.
@@ -242,7 +299,7 @@ impl System<Pcfx> {
         Self::pcfx_power_on_with_discs(profile, bios, instance, Box::default())
     }
 
-    /// Boot a console with an ordered set of normalized discs.
+    /// Boot the resolved board with an ordered set of normalized discs.
     /// The first disc starts mounted. Later swaps use a timed host event.
     ///
     /// # Errors
@@ -253,7 +310,35 @@ impl System<Pcfx> {
         instance: NonZeroU64,
         discs: Box<[CdMedia]>,
     ) -> Result<Self, PcfxBiosError> {
-        if profile.bios != bios.revision {
+        Self::pcfx_boot(profile, bios, instance, discs, None)
+    }
+
+    /// Cold start an ordered HuEXE program on the card, with an empty tray.
+    ///
+    /// # Errors
+    /// Refuses a non-card profile, wrong firmware or state initialization failure.
+    pub fn pcfx_power_on_with_program(
+        profile: PcfxProfile,
+        bios: PcfxBios,
+        instance: NonZeroU64,
+        program: &HuExeProgram,
+    ) -> Result<Self, PcfxBiosError> {
+        if profile.board != PcfxBoard::Fxga {
+            return Err(PcfxBiosError::ProgramRequiresFxga);
+        }
+        Self::pcfx_boot(profile, bios, instance, Box::default(), Some(program))
+    }
+
+    fn pcfx_boot(
+        profile: PcfxProfile,
+        bios: PcfxBios,
+        instance: NonZeroU64,
+        discs: Box<[CdMedia]>,
+        program: Option<&HuExeProgram>,
+    ) -> Result<Self, PcfxBiosError> {
+        if profile.bios != bios.revision
+            || (bios.revision != PcfxBiosRevision::Synthetic && profile.board != bios.board())
+        {
             return Err(PcfxBiosError::ProfileMismatch);
         }
         if discs.len() > 256
@@ -265,9 +350,10 @@ impl System<Pcfx> {
         {
             return Err(PcfxBiosError::DiscSet);
         }
-        let params = Parameters::new(profile, bios.digest, &bios.bytes, &discs);
+        let fxga = profile.board == PcfxBoard::Fxga;
+        let params = Parameters::new(profile, bios.digest, &bios.bytes, &discs, program);
         let id = params.fingerprint();
-        let machine = PcfxMachine {
+        let mut machine = PcfxMachine {
             params,
             clock: ClockState::default(),
             cpu: Cpu::new(),
@@ -293,25 +379,43 @@ impl System<Pcfx> {
                 sound: SoundBox::new(),
                 psg: soundbox::psg(),
                 drive: Drive::new(discs),
-                part: ConsolePart,
+                fxga: fxga.then(|| Box::new(Fxga::new())),
             },
             mixer: Mixer::default(),
             monitor: None,
         };
+        if fxga {
+            machine.bus.gates.irq = Interrupt::fxga();
+            Fxga::king_mode(&mut machine.bus.king);
+        }
+        if let Some(program) = program {
+            program.load(&mut machine.bus.dram, &mut machine.cpu);
+        }
+        let cpu_layout = top_state::file::layout::<top_v810::Snapshot>();
+        let continuations = [
+            cpu_layout,
+            top_state::file::layout::<top_huc6273::AuroraState>(),
+        ];
         let mut synced = Synced::new(
             machine,
             instance,
             &top_state::MachineIdentity {
                 fingerprint: id,
-                behaviour_epoch: 5,
+                behaviour_epoch: if fxga { 1 } else { 5 },
                 tables: TABLE.fingerprint(),
-                continuations: &[top_state::file::layout::<top_v810::Snapshot>()],
+                continuations: &continuations[..if fxga { 2 } else { 1 }],
                 host_event_capacity: 32,
             },
         )
         .map_err(PcfxBiosError::State)?;
         synced.set_cut(Time::pcfx(0));
         Ok(Self::new(synced))
+    }
+
+    /// The immutable direct-boot program, if configured.
+    #[must_use]
+    pub fn pcfx_program(&self) -> Option<&HuExeProgram> {
+        self.machine.sys.params.program.as_ref()
     }
 
     /// The media available to the board in disc-set order.
@@ -373,14 +477,6 @@ impl Composition for Pcfx {
     }
 }
 
-fn service(device: &mut impl Device, at: u64, hooks: impl Hooks, stage: Stage) {
-    if device.next_edge() == at {
-        let _scope = hooks.scope(stage);
-        device.service(at);
-        hooks.work(stage, 1);
-    }
-}
-
 impl PcfxMachine {
     fn deadline(&self) -> u64 {
         let bus = &self.bus;
@@ -396,7 +492,6 @@ impl PcfxMachine {
             self.clock.king_at,
             bus.gates.timer.next_edge(),
             bus.kport.next_edge(),
-            bus.part.next_edge(),
         ]
         .into_iter()
         .min()
@@ -526,6 +621,13 @@ impl PcfxMachine {
                 monitor.advance(at, emit);
             }
         }
+        // KING and Aurora each take one step on this shared master-clock
+        // deadline. Advance Aurora before the same-edge encoder pins.
+        if at == self.clock.king_at
+            && let Some(fxga) = &mut self.bus.fxga
+        {
+            fxga.aurora.advance(1);
+        }
         if at % Q == 0 {
             let _scope = hooks.scope(Stage::PcfxVideo);
             let line = self.bus.video_edge(at, sink);
@@ -578,7 +680,6 @@ impl PcfxMachine {
             let _scope = hooks.scope(Stage::PcfxAudio);
             self.bus.psg.advance(psg_ticks, |_, _| {});
         }
-        service(&mut self.bus.part, at, hooks, Stage::Scheduler);
         self.bus.gates.timer.service(at);
         self.bus.kport.service(at);
     }

@@ -316,3 +316,29 @@ fn upper_vdc_pen_wins_and_transparent_upper_pen_reveals_lower_vdc() {
         Some(PcfxSample::Yuv([0x28, 128, 128]))
     );
 }
+
+#[test]
+fn fxga_dots_take_the_lower_encoder_palette_path() {
+    let bios = PcfxBios::synthetic(vec![0; PCFX_BIOS_SIZE].into_boxed_slice()).unwrap();
+    let mut core =
+        System::pcfx_power_on(PcfxProfile::fxga(&bios, false), bios, NonZeroU64::MIN).unwrap();
+    assert_eq!(core.machine.sys.bus.king.register_latch(0x61), 1);
+    let aurora = &mut core.machine.sys.bus.fxga.as_mut().unwrap().aurora;
+    let [_, front, ..] = aurora.memory_mut();
+    let len = front.len();
+    assert!(front.fill(0, len, 1)); // 0x0101 in the 12-bit indexed mode.
+    io(&mut core, 0, 0x500028, 0x8000); // SEL.
+    io(&mut core, 0, 0x50002c, 0);
+    for word in [0x9302, 0x0600, 0xbeef, 0x9502, 0x0001, 0xbeef] {
+        io(&mut core, 0, 0x500000, word);
+    }
+    register(&mut core, 0, 0x300, 0, 0x0300);
+    register(&mut core, 0, 0x300, 4, 0x0100); // Sprite palette base 2.
+    palette(&mut core, 0, 3, 0x7888);
+    let mut picture = Picture::default();
+    run(&mut core, start(22) + 1024 * Q + 1, &mut picture);
+    assert_eq!(picture.yuv(22), Some(PcfxSample::Yuv([0x78, 0x80, 0x80])));
+    io(&mut core, start(23), 0x500028, 0);
+    run(&mut core, start(23) + 1024 * Q + 1, &mut picture);
+    assert_ne!(picture.yuv(23), picture.yuv(22));
+}

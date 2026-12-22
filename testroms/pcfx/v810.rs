@@ -187,3 +187,17 @@ pub fn mailbox_program() -> Vec<u8> {
 pub fn mailbox_image() -> Vec<u8> {
     boot_image(&mailbox_program())
 }
+
+/// A single HuEXE001 segment with no symbols and an optional zero-filled tail.
+pub fn huexe_image(address: u32, size: u32, data: &[u8]) -> Vec<u8> {
+    let mut image = vec![0; 0x70];
+    image[..8].copy_from_slice(b"HuEXE001");
+    image[0x0c..0x10].copy_from_slice(&1u32.to_be_bytes());
+    if !data.is_empty() {
+        image[0x50..0x54].copy_from_slice(&0x70u32.to_be_bytes());
+    }
+    image[0x54..0x58].copy_from_slice(&size.to_be_bytes());
+    image[0x64..0x68].copy_from_slice(&address.to_be_bytes());
+    image.extend_from_slice(data);
+    image
+}

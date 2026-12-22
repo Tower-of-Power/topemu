@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use top_huc6270::{Vdc, VramGeometry};
 use top_huc6271::{Rainbow, RainbowState};
 use top_huc6272::{KingState, scsi::DriveState};
+use top_huc6273::AuroraState;
 use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
     Form, Get, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
@@ -22,13 +23,14 @@ use top_time::{PcfxTimebase, Time};
 use top_v810::{Cpu, Halt, Snapshot};
 
 use super::{
-    Pcfx, PcfxMachine, PcfxProfile, Q, RUN_HORIZON,
+    HuExeProgram, Pcfx, PcfxBoard, PcfxMachine, PcfxProfile, Q, RUN_HORIZON,
     backup::{CARD_PATH, INTERNAL_PATH},
     board::{
-        PCFX_FXBMP_SIZE, PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A,
-        PCFX_IRQ_VDC_B, PCFX_RAM_SIZE,
+        PCFX_FXBMP_SIZE, PCFX_IRQ_HUC6273, PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER,
+        PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B, PCFX_RAM_SIZE,
     },
     bus::{BoardBus, Gates, Receipt},
+    fxga::{BOARD_PATH as FXGA_PATH, STRAPS},
     huc6261::{HUC6261_PATH, Huc6261, Huc6261State},
     input::KPort,
     machine::{ClockState, POLICY},
@@ -49,12 +51,20 @@ const CD_PATH: [u8; 4] = *b"CD00";
 const KING_PATH: [u8; 4] = *b"KING";
 const RAINBOW_PATH: [u8; 4] = *b"RBOW";
 const BOARD_VERSION: u16 = 2;
+const AURORA_PATH: [u8; 4] = *b"AURA";
+const FXGA_SCHEMA: Schema<u64> = Schema {
+    tag: FXGA_PATH,
+    version: 1,
+    previous: None,
+};
+const FXGA_POLICY: &[u8] = b"pcfxga/aurora/epoch-1/tie-1/video-1/parallel-1";
 const MIXER_VERSION: u16 = soundbox::mixer::VERSION;
 
 pub struct Parameters {
     pub(super) profile: PcfxProfile,
     bios: [u8; 20],
     medium: Vec<Medium>,
+    pub(super) program: Option<HuExeProgram>,
 }
 
 impl Clone for Parameters {
@@ -62,6 +72,7 @@ impl Clone for Parameters {
         Self {
             profile: self.profile,
             bios: self.bios,
+            program: self.program.clone(),
             medium: self
                 .medium
                 .iter()
@@ -80,6 +91,7 @@ impl Parameters {
         bios: [u8; 20],
         image: &[u8],
         discs: &[CdMedia],
+        program: Option<&HuExeProgram>,
     ) -> Self {
         let mut medium = Vec::with_capacity(discs.len() + 1);
         medium.push(Medium {
@@ -105,7 +117,16 @@ impl Parameters {
             profile,
             bios,
             medium,
+            program: program.cloned(),
         }
+    }
+
+    fn fxga(&self) -> bool {
+        self.profile.board() == PcfxBoard::Fxga
+    }
+
+    fn policy(&self) -> &'static [u8] {
+        if self.fxga() { FXGA_POLICY } else { POLICY }
     }
 
     fn disc_count(&self) -> usize {
@@ -114,6 +135,7 @@ impl Parameters {
 
     fn geometry(&self) -> [u8; 15] {
         let mut bytes = [0; 15];
+        bytes[0] = self.profile.board() as u8;
         bytes[1] = self.profile.bios() as u8;
         bytes[2] = 2;
         bytes[3..7].copy_from_slice(
@@ -134,7 +156,13 @@ impl Parameters {
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
         let mut hash = Sha256::new();
-        hash.update(POLICY);
+        hash.update(self.policy());
+        if self.fxga() {
+            hash.update(STRAPS.bits().to_le_bytes());
+            if let Some(program) = &self.program {
+                hash.update(program.identity);
+            }
+        }
         hash.update(self.bios);
         hash.update(self.geometry());
         hash.update(top_v810::BEHAVIOUR_REV.to_le_bytes());
@@ -148,28 +176,44 @@ impl Parameters {
     }
 
     fn identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+        let geometry = self.geometry();
+        let cpu = file::layout::<Snapshot>().to_le_bytes();
+        let straps = STRAPS.bits().to_le_bytes();
+        let program = self
+            .program
+            .as_ref()
+            .map_or(&[][..], |program| program.identity.as_slice());
+        let fields = [
+            IdentityField {
+                name: "composition",
+                bytes: self.policy(),
+            },
+            IdentityField {
+                name: "BIOS SHA-1",
+                bytes: &self.bios,
+            },
+            IdentityField {
+                name: "board geometry",
+                bytes: &geometry,
+            },
+            IdentityField {
+                name: "V810 continuation",
+                bytes: &cpu,
+            },
+            IdentityField {
+                name: "Aurora straps",
+                bytes: &straps,
+            },
+            IdentityField {
+                name: "HuEXE launch",
+                bytes: program,
+            },
+        ];
         f(&Identity {
             major: 0,
             release: 1,
             power: PowerOn::default(),
-            fields: &[
-                IdentityField {
-                    name: "composition",
-                    bytes: POLICY,
-                },
-                IdentityField {
-                    name: "BIOS SHA-1",
-                    bytes: &self.bios,
-                },
-                IdentityField {
-                    name: "board geometry",
-                    bytes: &self.geometry(),
-                },
-                IdentityField {
-                    name: "V810 continuation",
-                    bytes: &file::layout::<Snapshot>().to_le_bytes(),
-                },
-            ],
+            fields: &fields[..if self.fxga() { 6 } else { 4 }],
             manifest: &self.medium,
         })
     }
@@ -215,6 +259,10 @@ pub struct PcfxScalars {
     video: VideoClock,
     #[id(14)]
     psg: PsgScalars,
+    #[id(15)]
+    aurora: Option<AuroraState>,
+    #[id(16)]
+    parallel: Option<u64>,
 }
 
 impl PcfxMachine {
@@ -246,6 +294,8 @@ impl PcfxMachine {
             rainbow: self.bus.rainbow.0.state(),
             sound: self.bus.sound,
             psg: self.bus.psg.scalars(),
+            aurora: self.bus.fxga.as_ref().map(|fxga| fxga.aurora.state()),
+            parallel: self.bus.fxga.as_ref().map(|fxga| fxga.parallel),
         }
     }
 }
@@ -295,6 +345,12 @@ impl Stateful for PcfxMachine {
         self.bus.rainbow.0.load_scalars(&s.rainbow);
         self.bus.sound = s.sound;
         self.bus.psg.load_scalars(&s.psg);
+        if let Some(fxga) = &mut self.bus.fxga {
+            fxga.aurora
+                .load_state(&s.aurora.expect("validated FXGA profile"))
+                .expect("validated Aurora continuation");
+            fxga.parallel = s.parallel.expect("validated FXGA profile");
+        }
         // The presentation integrator restarts from the loaded history.
         if let Some((_, monitor)) = &mut self.monitor {
             *monitor = s.mixer;
@@ -307,6 +363,12 @@ impl Stateful for PcfxMachine {
 
     fn validate(s: &PcfxScalars, config: &Parameters) -> Result<(), StateError> {
         cpu(s)?;
+        if config.fxga() != s.aurora.is_some() || config.fxga() != s.parallel.is_some() {
+            return Err(StateError::InvalidScalar);
+        }
+        if let Some(aurora) = &s.aurora {
+            aurora.validate()?;
+        }
         s.king.validate()?;
         s.cd.validate()?;
         Rainbow::validate(&s.rainbow, &())?;
@@ -389,6 +451,7 @@ impl Stateful for PcfxMachine {
             vdc_lines |= u8::from(level) << irq;
         }
         let lines = vdc_lines
+            | (u8::from(s.aurora.as_ref().is_some_and(AuroraState::irq_line)) << PCFX_IRQ_HUC6273)
             | (u8::from(s.king.irq_level()) << PCFX_IRQ_KING)
             | (u8::from(s.input.irq) << PCFX_IRQ_KPORT)
             | (u8::from(s.board.gates.timer.irq()) << PCFX_IRQ_TIMER);
@@ -397,7 +460,7 @@ impl Stateful for PcfxMachine {
         }
         if let Some(receipt) = c.receipt {
             let beat = receipt.grant().beat;
-            if !BoardBus::validate_receipt(receipt, s.board.gates, edge, c.ordinal)
+            if !BoardBus::validate_receipt(receipt, s.board.gates, edge, c.ordinal, config.fxga())
                 || (receipt.result.is_none() && c.cpu_at != receipt.effect)
                 || (beat.write.is_some() && receipt.result.is_some_and(|data| data != 0))
             {
@@ -421,6 +484,9 @@ impl Stateful for PcfxMachine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        if let Some(fxga) = &self.bus.fxga {
+            fxga.aurora.memory().into_iter().for_each(&mut f);
+        }
         f(&self.bus.internal.cells);
         if let Some(card) = &self.bus.card {
             f(&card.cells);
@@ -437,6 +503,9 @@ impl Stateful for PcfxMachine {
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Some(fxga) = &mut self.bus.fxga {
+            fxga.aurora.memory_mut().into_iter().for_each(&mut f);
+        }
         f(&mut self.bus.internal.cells);
         if let Some(card) = &mut self.bus.card {
             f(&mut card.cells);
@@ -464,15 +533,20 @@ impl Stateful for PcfxMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe(w, true);
+        describe(w, true, false);
     }
 
     fn describe_positional<W: Put>(&self, w: &mut W) {
-        describe(w, self.params.profile.fxbmp());
+        describe(w, self.params.profile.fxbmp(), self.params.fxga());
     }
 
     fn positional_scalar_len(&self) -> usize {
-        PcfxScalars::WIRE_LEN - <Option<u64>>::WIRE_LEN
+        PcfxScalars::WIRE_LEN - 2 * <Option<u64>>::WIRE_LEN - <Option<AuroraState>>::WIRE_LEN
+            + if self.params.fxga() {
+                u64::WIRE_LEN + AuroraState::WIRE_LEN
+            } else {
+                0
+            }
             + if self.params.profile.fxbmp() {
                 u64::WIRE_LEN
             } else {
@@ -497,6 +571,12 @@ impl Stateful for PcfxMachine {
         s.encoder.put(w);
         s.vdc.put(w);
         s.video.put(w);
+        if let Some(aurora) = &s.aurora {
+            aurora.put(w);
+        }
+        if let Some(parallel) = s.parallel {
+            parallel.put(w);
+        }
     }
 
     fn get_positional<R: Get>(&self, s: &mut PcfxScalars, r: &mut R) -> Result<(), StateError> {
@@ -518,7 +598,16 @@ impl Stateful for PcfxMachine {
         s.sound.get(r)?;
         s.encoder.get(r)?;
         s.vdc.get(r)?;
-        s.video.get(r)
+        s.video.get(r)?;
+        s.aurora = self.bus.fxga.as_ref().map(|fxga| fxga.aurora.state());
+        s.parallel = None;
+        if let Some(aurora) = &mut s.aurora {
+            aurora.get(r)?;
+            let mut parallel = 0u64;
+            parallel.get(r)?;
+            s.parallel = Some(parallel);
+        }
+        Ok(())
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &PcfxScalars, f: F) {
@@ -553,9 +642,15 @@ fn hash(s: &PcfxScalars, mut f: impl FnMut([u8; 4], [u8; 4], u64)) {
         one(&mut f, path, Vdc::CHUNK_ID, scalar);
     }
     one(&mut f, CLOCK_PATH, CLOCK_CHUNK, &s.video);
+    if let Some(aurora) = &s.aurora {
+        one(&mut f, AURORA_PATH, top_huc6273::CHUNK, aurora);
+    }
+    if let Some(parallel) = s.parallel {
+        one(&mut f, FXGA_PATH, FXGA_SCHEMA.tag, &parallel);
+    }
 }
 
-fn describe(w: &mut impl Put, card: bool) {
+fn describe(w: &mut impl Put, card: bool, fxga: bool) {
     fn one<T: Pod>(w: &mut impl Put, path: [u8; 4], tag: [u8; 4], version: u16) {
         w.put(&path);
         w.put(&tag);
@@ -586,6 +681,10 @@ fn describe(w: &mut impl Put, card: bool) {
         one::<VdcScalars>(w, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION);
     }
     one::<VideoClock>(w, CLOCK_PATH, CLOCK_CHUNK, 1);
+    if fxga {
+        one::<AuroraState>(w, AURORA_PATH, top_huc6273::CHUNK, top_huc6273::VERSION);
+        one::<u64>(w, FXGA_PATH, FXGA_SCHEMA.tag, FXGA_SCHEMA.version);
+    }
 }
 
 impl FileMachine for PcfxMachine {
@@ -598,6 +697,13 @@ impl FileMachine for PcfxMachine {
             s.card = Some(s.card.unwrap_or_default());
         } else {
             s.card = None;
+        }
+        if let Some(fxga) = &self.bus.fxga {
+            s.aurora.get_or_insert_with(|| fxga.aurora.state());
+            s.parallel.get_or_insert(0);
+        } else {
+            s.aurora = None;
+            s.parallel = None;
         }
         visit(s, v)
     }
@@ -650,7 +756,14 @@ fn visit(s: &mut PcfxScalars, v: &mut impl Visitor) -> Result<(), Error> {
     for (path, scalar) in VDC_PATHS.into_iter().zip(&mut s.vdc) {
         one(v, path, Vdc::CHUNK_ID, Vdc::CHUNK_VERSION, scalar)?;
     }
-    one(v, CLOCK_PATH, CLOCK_CHUNK, 1, &mut s.video)
+    one(v, CLOCK_PATH, CLOCK_CHUNK, 1, &mut s.video)?;
+    if let Some(aurora) = &mut s.aurora {
+        v.instance(AURORA_PATH, &top_huc6273::SCHEMA, aurora)?;
+    }
+    if let Some(parallel) = &mut s.parallel {
+        v.instance(FXGA_PATH, &FXGA_SCHEMA, parallel)?;
+    }
+    Ok(())
 }
 
 pub struct PcfxFileTools {

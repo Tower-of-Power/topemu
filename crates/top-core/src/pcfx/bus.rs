@@ -19,7 +19,8 @@ use super::{
         PCFX_IRQ_KING, PCFX_IRQ_KPORT, PCFX_IRQ_TIMER, PCFX_IRQ_VDC_A, PCFX_IRQ_VDC_B,
     },
     cd::Drive,
-    devices::{BoardPart, ConsolePart, Device},
+    devices::Device,
+    fxga::Fxga,
     huc6261::Huc6261,
     input::KPort,
     interrupt::Interrupt,
@@ -102,24 +103,29 @@ pub(super) struct BoardBus {
     pub sound: SoundBox,
     pub psg: Psg,
     pub drive: Drive,
-    pub part: ConsolePart,
+    pub fxga: Option<Box<Fxga>>,
 }
 
 impl Bus for BoardBus {
     fn word_bus(&self, space: Space, address: u32, write: bool) -> WordBus {
-        self.part.claim(space, address, write).unwrap_or({
-            match (space, address >> 24, write) {
-                (Space::Io, ..) => WordBus::Split16,
-                (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => WordBus::Native32,
-                _ => WordBus::Split16,
-            }
-        })
+        self.fxga
+            .as_ref()
+            .and_then(|_| Fxga::claim(space, address))
+            .unwrap_or({
+                match (space, address >> 24, write) {
+                    (Space::Io, ..) => WordBus::Split16,
+                    (_, 0, _) | (_, 0xa0..=0xaf, true) | (_, 0xb0..=0xbf, false) => {
+                        WordBus::Native32
+                    }
+                    _ => WordBus::Split16,
+                }
+            })
     }
 }
 
 impl BoardBus {
     fn decode(&self, space: Space, address: u32, width: Width, write: bool) -> Target {
-        if self.part.claim(space, address, write).is_some() {
+        if self.fxga.is_some() && Fxga::claim(space, address).is_some() {
             return Target::Part;
         }
         Self::decode_console(space, address, width, write, self.card.is_some())
@@ -175,9 +181,6 @@ impl BoardBus {
     fn wait(&self, beat: Beat, page: u32) -> u8 {
         let write = beat.write.is_some();
         let target = self.decode(beat.space, beat.address, beat.width, write);
-        if matches!(target, Target::Part) {
-            return self.part.wait(beat.space, beat.address, beat.width, write);
-        }
         Self::console_wait(beat, target, page)
     }
 
@@ -218,15 +221,25 @@ impl BoardBus {
         }
     }
 
-    pub fn validate_receipt(receipt: Receipt, gates: Gates, cut: u64, next_token: u64) -> bool {
+    pub fn validate_receipt(
+        receipt: Receipt,
+        gates: Gates,
+        cut: u64,
+        next_token: u64,
+        fxga: bool,
+    ) -> bool {
         let beat = receipt.beat;
-        let target = Self::decode_console(
-            beat.space,
-            beat.address,
-            beat.width,
-            beat.write.is_some(),
-            false,
-        );
+        let target = if fxga && Fxga::claim(beat.space, beat.address).is_some() {
+            Target::Part
+        } else {
+            Self::decode_console(
+                beat.space,
+                beat.address,
+                beat.width,
+                beat.write.is_some(),
+                false,
+            )
+        };
         let is_dram = matches!(target, Target::Dram | Target::DramHole);
         let page = if is_dram {
             dram_page(beat.address)
@@ -284,11 +297,19 @@ impl BoardBus {
         self.sound.reset(at / PcfxTimebase::CLOCK);
         self.psg.reset();
         self.drive.chip.reset();
-        self.part.reset(at);
+        if let Some(fxga) = &mut self.fxga {
+            fxga.reset();
+            Fxga::king_mode(&mut self.king);
+            self.gates.irq = Interrupt::fxga();
+        }
     }
 
     pub fn lines(&self) -> u8 {
-        (u8::from(self.part.irq()) << PCFX_IRQ_HUC6273)
+        (u8::from(
+            self.fxga
+                .as_ref()
+                .is_some_and(|fxga| fxga.aurora.irq_line()),
+        ) << PCFX_IRQ_HUC6273)
             | (u8::from(self.vdc[1].irq()) << PCFX_IRQ_VDC_B)
             | (u8::from(self.king.irq_level()) << PCFX_IRQ_KING)
             | (u8::from(self.vdc[0].irq()) << PCFX_IRQ_VDC_A)
@@ -365,7 +386,7 @@ impl BoardBus {
             }
             Target::Internal => u32::from(self.internal.read(address, width)),
             Target::Card => u32::from(self.card.as_ref()?.read(address, width)),
-            Target::Part => self.part.peek_access(space, address, width),
+            Target::Part => self.fxga.as_ref()?.read(space, address, width),
         };
         Some(value)
     }
@@ -504,12 +525,6 @@ impl BoardBus {
                         .and_then(|device| device.read(port, width, at));
                     chip_value(chip, port, width, raw)
                 }
-                Target::Part => {
-                    Some(
-                        self.part
-                            .read_access(beat.space, beat.address, beat.width, at),
-                    )
-                }
                 _ => self.peek_target(target, beat.space, beat.address, beat.width, at),
             };
             if let Target::KPort(port) = target {
@@ -563,9 +578,11 @@ impl BoardBus {
                     card.write(beat.address, beat.width, bytes[0], self.gates.backup);
                 }
             }
-            Target::Part => self
-                .part
-                .write_access(beat.space, beat.address, beat.width, data, at),
+            Target::Part => {
+                if let Some(fxga) = &mut self.fxga {
+                    fxga.write(beat.space, beat.address, beat.width, data);
+                }
+            }
             _ => {}
         }
     }

@@ -20,6 +20,7 @@ fn bios() -> PcfxBios {
 
 fn boot(fxbmp: bool) -> PcfxSession {
     let boot = PcfxBoot {
+        program: None,
         bios: bios(),
         fxbmp,
         discs: Vec::new(),
@@ -38,6 +39,7 @@ fn boot_discs() -> PcfxSession {
         top_core::CdMedia::try_new(vec![track].into_boxed_slice(), lead_out).unwrap()
     };
     let boot = PcfxBoot {
+        program: None,
         bios: bios(),
         fxbmp: false,
         discs: vec![disc(152), disc(153)],
@@ -345,3 +347,58 @@ fn fixture_firmware_earns_no_integrity_claim() {
 }
 
 mod debugger;
+
+fn upload(first: u8, last: u8) -> PcfxSession {
+    let a = fixture::huexe_image(0xe00, 1, &[first]);
+    let b = fixture::huexe_image(0xe00, 1, &[last]);
+    let mut asm = fixture::Asm::new();
+    asm.op16(0x1a, 0, 0);
+    let code = fixture::huexe_image(0x8000, 2, &asm.finish());
+    let program = HuExeProgram::parse([a, b, code]).unwrap();
+    let bios = bios();
+    let system = System::pcfx_power_on_with_program(
+        PcfxProfile::fxga(&bios, true),
+        bios,
+        NonZeroU64::MIN,
+        &program,
+    )
+    .unwrap();
+    PcfxSession::from_pcfx_system(system)
+}
+
+#[test]
+fn fxga_upload_states_rewind_movies_and_power_cycle_share_launch_identity() {
+    let mut session = upload(1, 2);
+    let initial = session.save_bytes(StateContext::File).unwrap();
+    let mut different = upload(2, 1);
+    assert!(different.load_bytes(StateContext::File, &initial).is_err());
+
+    session.begin_movie().unwrap();
+    field(&mut session);
+    let movie = session.finish_movie().unwrap();
+    assert!(different.play_movie(&movie).is_err());
+    let mut replay = upload(1, 2);
+    replay.play_movie(&movie).unwrap();
+    field(&mut replay);
+    assert_eq!(replay.state_hash().unwrap(), session.state_hash().unwrap());
+
+    assert!(session.configure_rewind(32 << 20, 8));
+    let before = session.state_hash().unwrap();
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    field(&mut session);
+    let capture = session.capture_rewind().unwrap().unwrap();
+    assert!(session.accept_rewind(capture.compress().unwrap()));
+    session.rewind(1).unwrap();
+    assert_eq!(session.state_hash().unwrap(), before);
+
+    assert!(session.system.pcfx_edit_storage(&[
+        (top_core::pcfx::PcfxStorage::InternalBackup, 64, &[0x21]),
+        (top_core::pcfx::PcfxStorage::FxBmp, 64, &[0x43]),
+    ]));
+    session.reset(ResetKind::PowerOn).unwrap();
+    assert_eq!(session.system.pcfx_v810().pc(), 0x8000);
+    assert_eq!(session.system.pcfx_dram()[0xe00], 2);
+    assert_eq!(session.backup(PcfxSaveStore::Internal).unwrap().0[64], 0x21);
+    assert_eq!(session.backup(PcfxSaveStore::FxBmp).unwrap().0[64], 0x43);
+}
