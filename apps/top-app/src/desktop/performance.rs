@@ -178,12 +178,18 @@ impl System {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
+            Stage::Scheduler if matches!(self, Self::Atari7800) => {
+                "Console (board, RIOT, cartridge)"
+            }
             Stage::Scheduler if matches!(self, Self::Atari5200) => {
                 "Console (6502, ANTIC, GTIA, POKEY)"
             }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
+            Stage::Scheduler if matches!(self, Self::GameBoyAdvance) => {
+                "Console (ARM7TDMI, PPU, APU)"
+            }
             Stage::Scheduler if matches!(self, Self::Snes) => "Coordination (board, DMA, audio)",
             Stage::Scheduler if matches!(self, Self::Nes) => "Console (2A03/2A07, PPU, APU)",
             _ => stage.label(),

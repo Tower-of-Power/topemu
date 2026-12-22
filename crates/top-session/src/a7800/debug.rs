@@ -23,21 +23,24 @@ use super::A7800Session;
 pub mod audio;
 mod collect;
 pub mod cpu_bus;
+mod disassembly;
 pub mod display_list;
 pub mod dma_budget;
 pub mod graphics;
 pub mod guest;
 pub mod memory;
+pub mod mutation;
 pub mod symbols;
 
 pub use collect::Capture;
-use collect::{Collectors, Marks};
+use collect::{Collector as _, Collectors, Marks};
 
 type Predicate = dyn Fn(BoardEvent) -> Option<(DebugPhase, StopDetail)> + Send + Sync;
 
 pub(super) struct RuleCapture {
     pub(super) original: Rule,
     pub(super) matches: Box<Predicate>,
+    pub(super) condition: Option<top_probe::expression::Expression>,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +49,14 @@ pub(super) enum Step {
         id: RuleId,
         target: Time,
     },
+    Opcode {
+        id: RuleId,
+        unit: StepUnit,
+        skip: Option<u16>,
+        line: Option<(usize, u32)>,
+        destination: Option<(u16, Option<u8>)>,
+        return_progress: Option<ReturnProgress>,
+    },
     Event {
         id: RuleId,
         unit: StepUnit,
@@ -53,10 +64,49 @@ pub(super) enum Step {
     },
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReturnProgress {
+    calls: u32,
+    interrupts: u32,
+    software_entry: bool,
+    ready: bool,
+}
+
+impl ReturnProgress {
+    fn record(&mut self, event: BoardEvent) {
+        use top_core::a7800::SallyAccessKind;
+        match event {
+            BoardEvent::CpuInterrupt { .. } if !self.software_entry => {
+                self.interrupts = self.interrupts.saturating_add(1);
+            }
+            BoardEvent::CpuIssue { proposal, .. } if proposal.kind == SallyAccessKind::Opcode => {
+                self.software_entry = false;
+            }
+            BoardEvent::CpuStrobe { proposal, data, .. }
+                if proposal.kind == SallyAccessKind::Opcode =>
+            {
+                match data {
+                    0x00 => {
+                        self.interrupts = self.interrupts.saturating_add(1);
+                        self.software_entry = true;
+                    }
+                    0x20 => self.calls = self.calls.saturating_add(1),
+                    0x60 if self.calls != 0 => self.calls -= 1,
+                    0x60 if self.interrupts == 0 => self.ready = true,
+                    0x40 if self.interrupts != 0 => self.interrupts -= 1,
+                    0x40 if self.calls == 0 => self.ready = true,
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 impl Step {
     pub(super) const fn id(self) -> RuleId {
         match self {
-            Self::Field { id, .. } | Self::Event { id, .. } => id,
+            Self::Field { id, .. } | Self::Event { id, .. } | Self::Opcode { id, .. } => id,
         }
     }
 
@@ -70,6 +120,22 @@ impl Step {
             {
                 DebugPhase::Before
             }
+            (
+                StepUnit::Beam(top_host_api::BeamTarget::Position { line, clock }),
+                BoardEvent::MariaDot { sample, .. },
+            ) if sample.beam.line == line
+                && sample.beam.dot == clock
+                && event.edge() > start.edge =>
+            {
+                DebugPhase::Before
+            }
+            (
+                StepUnit::Beam(top_host_api::BeamTarget::Wsync),
+                BoardEvent::CpuHold {
+                    wait: top_core::a7800::CpuWait::Rdy,
+                    ..
+                },
+            ) => DebugPhase::After,
             (StepUnit::MariaZone, BoardEvent::DmaRead { zone: Some(_), .. })
             | (StepUnit::MariaDli, BoardEvent::Dli { .. }) => DebugPhase::After,
             _ => return None,
@@ -89,40 +155,87 @@ pub struct A7800SharedObserver {
     pub(super) rules: BTreeMap<RuleId, RuleCapture>,
     pub(super) step: Option<Step>,
     waived: Vec<(BoardEvent, RuleId)>,
+    pub(super) symbols: symbols::A7800Symbols,
 }
 
 /// Reversible append positions for the registered collectors.
-pub struct ObserverMark(Marks);
+pub struct ObserverMark(Marks, Option<Step>);
 
 impl Rewind for A7800SharedObserver {
     type Mark = ObserverMark;
 
     fn mark(&mut self) -> Self::Mark {
-        ObserverMark(self.collectors.mark())
+        ObserverMark(self.collectors.mark(), self.step)
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.collectors.rewind(&mark.0);
+        self.step = mark.1;
     }
 }
 
 impl DebugObserver for A7800SharedObserver {
     type Reason = StopDetail;
 
+    fn guest_evidence(&self) -> bool {
+        self.collectors.guest.active() || self.collectors.cpu_bus.active()
+    }
+
     fn event(
         &mut self,
         event: BoardEvent,
         matching: bool,
+        inspection: Option<&dyn A7800Probe>,
         matches: &mut Vec<DebugMatch<StopDetail>>,
     ) {
         self.collectors.record(event);
-        if matching {
+        if let Some(Step::Opcode {
+            id,
+            unit,
+            skip,
+            line,
+            destination,
+            return_progress,
+        }) = &mut self.step
+            && let Some((pc, image)) = symbols::opcode(event)
+            && skip.take() != Some(pc)
+            && matching
+            && return_progress.is_none_or(|progress| progress.ready && progress.interrupts == 0)
+            && destination.is_none_or(|(target, stack)| {
+                matches!(event, BoardEvent::CpuIssue { registers, .. }
+                    if target == pc && stack.is_none_or(|s| s == registers.s))
+            })
+            && (line.is_none()
+                || symbols::line_key(&self.symbols, pc, image)
+                    .is_some_and(|next| Some(next) != *line))
+        {
+            matches.push(DebugMatch {
+                rule: *id,
+                phase: DebugPhase::Before,
+                reason: StopDetail::Step(*unit),
+            });
+        }
+        if let Some(Step::Opcode {
+            return_progress: Some(progress),
+            ..
+        }) = &mut self.step
+        {
+            progress.record(event);
+        }
+        if matching && !matches!(event, BoardEvent::Guest { .. }) {
             if let Some(step) = self.step.and_then(|step| step.matches(event)) {
                 matches.push(step);
             }
             for (&rule, capture) in &self.rules {
                 if !self.waived.contains(&(event, rule))
                     && let Some((phase, reason)) = (capture.matches)(event)
+                    && capture.condition.as_ref().is_none_or(|condition| {
+                        inspection.is_some_and(|view| {
+                            condition
+                                .evaluate(&top_probe::expression::Context::A7800(view))
+                                .is_ok_and(|value| value != 0)
+                        })
+                    })
                 {
                     matches.push(DebugMatch {
                         rule,
@@ -137,7 +250,8 @@ impl DebugObserver for A7800SharedObserver {
 
 impl A7800SharedObserver {
     fn stopping(&self) -> bool {
-        !self.rules.is_empty() || matches!(self.step, Some(Step::Event { .. }))
+        !self.rules.is_empty()
+            || matches!(self.step, Some(Step::Event { .. } | Step::Opcode { .. }))
     }
 
     fn active(&self) -> bool {
@@ -165,6 +279,7 @@ pub(super) struct Debugger {
     pub(super) observer: A7800SharedObserver,
     workspace: Option<Box<DebugWorkspace>>,
     next_id: RuleId,
+    mutation: mutation::Journal,
 }
 
 impl Debugger {
@@ -178,17 +293,28 @@ impl Debugger {
     }
 
     pub(super) fn clear_field(&mut self, cut: Time) {
+        self.observer.collectors.memory.finish_field();
         self.observer.collectors.clear(cut);
     }
 
     pub(super) fn clear_history(&mut self, cut: Time) {
+        // Clear the old field before discarding the evidence it contributes.
         self.clear_field(cut);
+        self.observer.collectors.memory.reset_history();
+        self.mutation.restored();
+        self.observer.collectors.guest.restart(false);
         self.invalidate_resume();
         self.observer.step = None;
     }
 
-    pub(super) fn power_cycled(&mut self) {
+    pub(super) fn clear_freezes(&mut self) {
+        self.mutation.freezes.clear();
+    }
+
+    pub(super) fn power_cycled(&mut self, unpatched: bool) {
         self.workspace = None;
+        self.observer.collectors.guest.restart(unpatched);
+        self.mutation = mutation::Journal::default();
     }
 
     pub(super) fn invalidate_resume(&mut self) {
@@ -228,7 +354,7 @@ impl A7800Session {
     /// Refuses a speculative cut, movie recording or active run-ahead.
     pub fn open_debugger(&mut self) -> Result<&mut dyn Probe, DebugError> {
         self.check_debug_cut()?;
-        self.integrity_gate.leave();
+        self.leave_integrity_claim();
         Ok(self)
     }
 
@@ -247,35 +373,23 @@ impl A7800Session {
         Ok(())
     }
 
-    /// The currently held claim, if any.
-    #[must_use]
-    pub const fn active_integrity_claim(&self) -> Option<crate::IntegrityClaim> {
-        self.integrity_gate.active_claim()
-    }
-
-    /// Admit the runtime's local Hardcore claim at a qualified cold boot.
+    /// The runtime's integrity switch. Enabling asks for Hardcore.
     ///
     /// # Errors
-    /// Refuses unqualified content, an altered timeline or a debugger session.
+    /// Same as [`Self::enter_integrity_claim`].
     pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if !enabled {
-            self.integrity_gate.leave();
-            return Ok(());
+        if enabled {
+            self.enter_integrity_claim(crate::IntegrityClaim::Hardcore, None)
+        } else {
+            self.leave_integrity_claim();
+            Ok(())
         }
-        self.integrity_gate.check_entry(self.cut().edge)?;
-        self.check_debug_cut()?;
-        if !self.catalogued_stock || !self.patches.is_empty() || self.debug_active() {
-            return Err(DebugError::Refused);
-        }
-        self.disable_rewind();
-        self.integrity_gate.enter(crate::IntegrityClaim::Hardcore);
-        Ok(())
     }
 
     pub(super) fn debug_active(&self) -> bool {
-        self.debugger
-            .as_ref()
-            .is_some_and(|debugger| debugger.active())
+        self.capture.audio_mix().is_some()
+            || self.has_debug_freezes()
+            || self.debugger.as_deref().is_some_and(Debugger::active)
     }
 
     pub(super) fn debugger(&mut self) -> &mut Debugger {
@@ -289,13 +403,46 @@ impl A7800Session {
     ) -> Result<(), DebugError> {
         self.admit_debug()?;
         let cut = self.cut();
+        let start_dma = page == A7800Page::DmaBudget
+            && enabled
+            && self
+                .debugger
+                .as_ref()
+                .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active());
         if enabled || self.debugger.is_some() {
-            self.debugger()
-                .observer
-                .collectors
-                .set_enabled(page, enabled, cut);
+            let patched = !self.patches.is_empty();
+            let collectors = &mut self.debugger().observer.collectors;
+            collectors.set_enabled(page, enabled, cut);
+            if page == A7800Page::Guest && patched {
+                collectors.guest.forget_ram();
+            }
+        }
+        if start_dma {
+            self.seed_dma_budget();
         }
         Ok(())
+    }
+
+    pub(super) fn seed_dma_budget(&mut self) {
+        if self
+            .debugger
+            .as_ref()
+            .is_none_or(|debugger| !debugger.observer.collectors.dma_budget.active())
+        {
+            return;
+        }
+        let config = self.system.a7800_cartridge().configuration();
+        let ticks = self.nominal_maria_field_ticks();
+        let cut = self.cut();
+        let slot = self.system.a7800_debug_cpu_slot();
+        let zone = self.zone();
+        if let Some(debugger) = &mut self.debugger {
+            debugger
+                .observer
+                .collectors
+                .dma_budget
+                .configure(config, ticks, cut, slot, zone);
+        }
     }
 
     pub(super) fn advance_debug(&mut self, target: Time, pixels: bool) -> DebugRun<StopDetail> {
@@ -312,12 +459,13 @@ impl A7800Session {
                 workspace,
             )
         } else if debugger.observer.collectors.active() {
-            let run = self
-                .capture
-                .run_observed(&mut self.system, target, pixels, &mut |event| {
-                    debugger.observer.collectors.record(event);
-                    ControlFlow::Continue(())
-                });
+            let guest = debugger.observer.guest_evidence();
+            let run =
+                self.capture
+                    .run_observed(&mut self.system, target, pixels, guest, &mut |event| {
+                        debugger.observer.collectors.record(event);
+                        ControlFlow::Continue(())
+                    });
             DebugRun {
                 board: run,
                 hits: Vec::new(),
@@ -328,6 +476,11 @@ impl A7800Session {
                 hits: Vec::new(),
             }
         };
+        debugger
+            .observer
+            .collectors
+            .dma_budget
+            .finish(self.system.cut());
         debugger.observer.finish_run(self.system.cut(), &run.hits);
         run
     }
@@ -340,10 +493,30 @@ impl A7800Probe for A7800Session {
             .a7800_device_byte(device, u16::try_from(address).ok()?)
     }
 
+    fn memory_cut(&self) -> Option<Time> {
+        self.admit_debug().ok()?;
+        Some(self.cut())
+    }
+
+    fn region_len(&self, region: top_host_api::A7800MemoryRegion) -> Option<usize> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_len(region)
+    }
+
+    fn region_byte(&self, region: top_host_api::A7800MemoryRegion, offset: usize) -> Option<u8> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_byte(region, offset)
+    }
+
     fn beam(&self) -> Option<(u16, u16)> {
         self.admit_debug().ok()?;
         let beam = self.system.a7800_maria().beam();
         Some((beam.dot, beam.line))
+    }
+
+    fn frame(&self) -> Option<u64> {
+        self.admit_debug().ok()?;
+        Some(self.cut().edge / self.system.a7800_timebase().maria_field())
     }
 
     fn zone(&self) -> Option<u16> {
@@ -396,6 +569,8 @@ fn ordering(event: BoardEvent) -> (A7800Device, u8, u16) {
         BoardEvent::DmaRead { access, .. } => (Maria, 3, access.ordinal),
         BoardEvent::DmaComplete { .. } => (Maria, 4, 0),
         BoardEvent::Input { ordinal, .. } => (Riot, 0, u16::from(ordinal)),
+        BoardEvent::Guest { .. } => (Sally, 4, 0),
+        BoardEvent::CpuInterrupt { .. } => (Sally, 5, 0),
     }
 }
 

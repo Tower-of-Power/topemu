@@ -66,6 +66,7 @@ pub(crate) enum ListedDisc {
     Tdo,
     PcFx,
     MegaLd,
+    PceLd,
     PceCd,
     JaguarCd,
     Ambiguous,
@@ -86,8 +87,10 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
 
 impl Listed {
     pub fn title(&self) -> String {
-        if (matches!(self.disc, Some(ListedDisc::MegaLd | ListedDisc::Tdo))
-            || is_spc_path(&self.source.path)
+        if (matches!(
+            self.disc,
+            Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
+        ) || is_spc_path(&self.source.path)
             || is_nsf_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
@@ -221,7 +224,11 @@ fn inspect(
                     None,
                     None,
                 );
-                game.disc = Some(ListedDisc::MegaLd);
+                game.disc = Some(if info.system == top_content::mmi::LdSystem::LdRom2 {
+                    ListedDisc::PceLd
+                } else {
+                    ListedDisc::MegaLd
+                });
                 game.details.header_name = Some(info.name);
                 game.details.code = info.catalog_id;
                 game.region = info.region_code.map(|code| match code.as_str() {
@@ -561,6 +568,9 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
             }
         }
     }
+    if family == Some(Family::GameBoyAdvance) {
+        refine_gba_entry(&mut game, size);
+    }
     if family == Some(Family::Lynx) && !refine_lynx_entry(&mut game, system) {
         return None;
     }
@@ -574,6 +584,27 @@ fn cartridge(source: Source, head: &[u8], size: u64, system: Option<&str>) -> Op
         return None;
     }
     Some(game)
+}
+
+/// Badge a GBA multiboot image or Video pak. The hash catalog alone tells a
+/// pak apart, so only a file of the pak size is read and hashed
+/// (`top_cart::gba`).
+fn refine_gba_entry(game: &mut Listed, size: u64) {
+    let kind = top_content::gba::ImageKind::of(game.source.game_path());
+    if let Some(badge) = kind.badge() {
+        game.details.console_badge = Some(badge.into());
+        return;
+    }
+    if size != top_content::gba::VIDEO_PAK_BYTES as u64 {
+        return;
+    }
+    let Ok((bytes, _)) = game.source.read_library_payload() else {
+        return;
+    };
+    let digest: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&bytes).into();
+    if top_content::gba::catalog_record(&digest).is_some_and(|record| record.video_pak) {
+        game.details.console_badge = Some("Video".into());
+    }
 }
 
 /// Inspect a Super Nintendo library candidate (loose file or archive member)
@@ -963,6 +994,20 @@ const GB_ROWS: [(Button, &str); 8] = [
     (Button::Start, "Start"),
 ];
 
+/// Game Boy Advance pad: the Game Boy rows plus `L` and `R`.
+const GBA_ROWS: [(Button, &str); 10] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "B"),
+    (Button::A, "A"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+];
+
 const NGCD_ROWS: [(Button, &str); 10] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
@@ -989,6 +1034,29 @@ const A26_ROWS: [(Button, &str); 7] = [
 ];
 const A26_CONSOLE: [(Button, &str); 2] =
     [(Button::Start, "Game Reset"), (Button::Select, "Select")];
+
+/// Every button an Atari 7800 jack can take: the stick and the `ProLine` pad's
+/// two buttons, then those of a SNES pad on a SNES2Atari adapter, which the
+/// page drops for every other controller.
+const A78_ROWS: [(Button, &str); 12] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "Left button"),
+    (Button::A, "Right button"),
+    (Button::Y, "Y"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+    (Button::X, "X"),
+    (Button::L, "L"),
+    (Button::R, "R"),
+];
+const A78_CONSOLE: [(Button, &str); 3] = [
+    (Button::Start, "Pause"),
+    (Button::Select, "Select"),
+    (Button::X, "Reset"),
+];
 
 /// An Atari 5200 port: the stick, its two fire buttons, Start and Pause. The
 /// rest of the keypad has fixed keys and the on-screen keypad.
@@ -1102,6 +1170,9 @@ pub(crate) fn binding_section(
     if layout == Layout::Atari2600 && index == 2 {
         return Some((Port::One, "Console", &A26_CONSOLE));
     }
+    if layout == Layout::Atari7800 && index == 2 {
+        return Some((Port::One, "Console", &A78_CONSOLE));
+    }
     let &(port, ..) = PORTS.get(index).filter(|_| index < layout.ports())?;
     let rows = match layout {
         Layout::MegaDrive => ROWS.as_slice(),
@@ -1109,9 +1180,11 @@ pub(crate) fn binding_section(
         Layout::GameGear => GG_ROWS.as_slice(),
         Layout::NeoGeoCd | Layout::NeoGeo => NGCD_ROWS.as_slice(),
         Layout::Atari2600 => A26_ROWS.as_slice(),
+        Layout::Atari7800 => A78_ROWS.as_slice(),
         Layout::Atari5200 => A52_ROWS.as_slice(),
         Layout::NeoGeoPocket => NGP_ROWS.as_slice(),
         Layout::GameBoy => GB_ROWS.as_slice(),
+        Layout::GameBoyAdvance => GBA_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
         Layout::PcEngine => PCE_ROWS.as_slice(),
@@ -1190,12 +1263,13 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::GameGear, _) => "Game Gear pad",
         (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::GameBoy, _) => "Game Boy pad",
+        (Layout::GameBoyAdvance, _) => "Game Boy Advance pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
         (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
-        (Layout::Atari2600, Port::One) => "Left jack",
-        (Layout::Atari2600, Port::Two) => "Right jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::One) => "Left jack",
+        (Layout::Atari2600 | Layout::Atari7800, Port::Two) => "Right jack",
     }
 }
 
@@ -1219,10 +1293,16 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
     {
         return (*label).into();
     }
-    if layout == Layout::Atari2600
-        && let Some((_, label)) = A26_CONSOLE
-            .iter()
-            .find(|(candidate, _)| *candidate == button)
+    let console = match layout {
+        Layout::Atari2600 => Some(A26_CONSOLE.as_slice()),
+        Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
+        _ => None,
+    };
+    // The console's buttons are the left jack's; on the 7800 the right jack
+    // has its own Start, Select and X for a SNES2Atari adapter.
+    if let Some(rows) = console
+        && (layout != Layout::Atari7800 || port == Port::One)
+        && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)
     {
         return (*label).into();
     }
@@ -1334,6 +1414,9 @@ where
                 Layout::Atari2600 => top_session::A2600_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
+                Layout::Atari7800 => top_runtime::launch::a7800::A7800_PORT_KEYS
+                    .get(index)
+                    .map(|key| (*key).into()),
                 Layout::Snes => top_session::SNES_PORT_KEYS
                     .get(index)
                     .map(|key| (*key).into()),
@@ -1350,6 +1433,7 @@ where
                 | Layout::NeoGeo
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
+                | Layout::GameBoyAdvance
                 | Layout::Lynx
                 | Layout::Libretro => None,
             };

@@ -514,6 +514,8 @@ fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
         .start_movie(A5200Movie::decode(&movie.encode()).unwrap(), false)
         .unwrap();
 }
+
+mod chips;
 mod debugger;
 
 mod memory_tools;

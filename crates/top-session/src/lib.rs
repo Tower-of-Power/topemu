@@ -32,10 +32,10 @@ pub use top_core::a2600::{PowerOnError as A2600PowerOnError, TapeMedia as A2600T
 pub use top_core::profile;
 pub use top_core::{PRO_SD_IDENTITY_FIELD, ProBattery, ProFpgaModel, ProLoadError, ProMount};
 pub use top_probe::{
-    a2600 as a2600_symbols,
+    a2600 as a2600_symbols, a5200 as a5200_symbols,
     listing::Cpu as SymbolCpu,
     ngp as ngp_symbols, snes_symbols,
-    symbols::{Symbols, pce as pce_symbols, v810 as v810_symbols},
+    symbols::{Symbols, gba as gba_symbols, pce as pce_symbols, v810 as v810_symbols},
 };
 mod board_choice;
 mod debug;

@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0, inicial)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, inicial)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = Ejecutar como en un GBA
+    .help = Juega en una Game Boy Advance, sea cual sea el modelo de hardware. L o R alterna entre imagen centrada y estirada, y los colores siguen el modelo de pantalla de GBA.
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Preferir Game Boy Color
     .help = Cuando Modelo de hardware es Automático, ejecuta juegos monocromos en Game Boy Color con colorización DMG.
@@ -688,6 +692,150 @@ option-pce-lcd-off = Desactivada
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Activada
 
+## Atari 7800.
+
+# Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
+option-a7800-region = Estándar de TV
+    .help = Automático usa el estándar que registra el juego, y NTSC si no registra ninguno. Cada estándar necesita su propia BIOS.
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-auto = Automático
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-ntsc = NTSC
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-pal = PAL
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-1 = Puerto izquierdo
+    .help = Lo que está conectado en este puerto.
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-auto = Según el juego
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-proline = Mando ProLine
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-joystick = Joystick Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-paddles = Paddles Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-lightgun = Pistola de luz XG-1
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-driving = Mando de conducción
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-keypad = Teclado Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-st-mouse = Ratón de Atari ST
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-amiga-mouse = Ratón de Amiga
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-snes2atari = Adaptador SNES2Atari
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-none = Nada
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-2 = Puerto derecho
+    .help = Lo que está conectado en este puerto.
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-auto = Según el juego
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-proline = Mando ProLine
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-joystick = Joystick Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-paddles = Paddles Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-lightgun = Pistola de luz XG-1
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-driving = Mando de conducción
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-keypad = Teclado Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-st-mouse = Ratón de Atari ST
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-amiga-mouse = Ratón de Amiga
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-snes2atari = Adaptador SNES2Atari
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-atarivox = SaveKey / AtariVox
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-none = Nada
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-left = Dificultad izquierda
+    .help = El interruptor de dificultad al encender. Una consola sale de fábrica en B (Amateur).
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-b = B (Amateur)
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-a = A (Pro)
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-right = Dificultad derecha
+    .help = El interruptor de dificultad al encender. Una consola sale de fábrica en B (Amateur).
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-b = B (Amateur)
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-a = A (Pro)
+
+# Context: Atari 7800 General tab, speculative run-ahead depth. Room: ~24 characters.
+option-a7800-run-ahead = Run-ahead
+    .help = Muestra la imagen uno o dos campos por delante de los controles para ocultar el retardo. Cada campo cuesta el mismo tiempo de proceso otra vez.
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-0 = Desactivado
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-1 = 1 campo
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-2 = 2 campos
+
+# Context: Atari 7800 Video tab, how much of the picture to show. Room: ~24 characters.
+option-a7800-crop = Imagen visible
+    .help = Cuánta imagen se muestra.
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-stock = Televisor
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-safe = Área segura de TV
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-full = Cuadro completo
+
+# Context: Atari 7800 Cartridge section, the sound chip on the cartridge. POKEY is a chip name. Room: ~24 characters.
+option-a7800-sound = Chip de sonido
+    .help = Qué chip POKEY lleva el cartucho. Según el juego sigue su cabecera o la base de datos de cartuchos.
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-auto = Según el juego
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-none = Ninguno
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0440 = POKEY en $0440
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0450 = POKEY en $0450
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-dual = Dos POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0800 = POKEY en $0800
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-4000 = POKEY en $4000
+
+# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
+option-a7800-hsc = High Score Cartridge
+    .help = Conecta el High Score Cartridge bajo el juego para que los juegos compatibles guarden sus puntuaciones. Según el juego sigue su cabecera o la base de datos de cartuchos. Necesita la ROM del cartucho.
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-auto = Según el juego
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-on = Sí
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-off = No
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = Paleta
+    .help = Tabla de colores con la que se muestran los códigos de color de la consola.
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = Estándar de la consola
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL
+
 ## PC Engine controller port (#568).
 
 # Context: PC Engine settings, controller port device. Room: ~30 characters.
@@ -978,3 +1126,89 @@ option-a5200-aspect = Relación de aspecto
 option-a5200-aspect-television = Televisor
 # Context: Aspect choice. Room: ~24 characters.
 option-a5200-aspect-square = Píxeles cuadrados
+
+## Game Boy Advance settings.
+
+# Context: Game Boy Advance General tab, which BIOS to run. Room: ~24 characters.
+option-gba-bios = BIOS
+    .help = Automático usa tu volcado de BIOS si hay uno en Ajustes → BIOS; si no, la BIOS abierta integrada.
+# Context: Game Boy Advance BIOS choice. Room: ~24 characters.
+option-gba-bios-auto = Automático
+# Context: Game Boy Advance BIOS choice: the dump of the original BIOS. Room: ~24 characters.
+option-gba-bios-stock = BIOS original
+# Context: Game Boy Advance BIOS choice: the built-in replacement. Room: ~24 characters.
+option-gba-bios-open = BIOS abierta
+# Context: Game Boy Advance General tab, how a game starts. Room: ~24 characters.
+option-gba-boot = Arranque
+    .help = Intro muestra el inicio de la BIOS antes del juego. Directo empieza en el cartucho.
+# Context: Game Boy Advance boot path choice: play the startup animation. Room: ~24 characters.
+option-gba-boot-intro = Intro
+# Context: Game Boy Advance boot path choice: skip to the cartridge. Room: ~24 characters.
+option-gba-boot-direct = Directo
+# Context: Game Boy Advance General tab, the kind of save memory on the cartridge. Room: ~24 characters.
+option-gba-save-type = Tipo de guardado
+    .help = Cámbialo solo si un juego no conserva su partida. El juego debe reiniciarse para usarlo.
+# Context: Game Boy Advance save type choice: use the detected type. Room: ~28 characters.
+option-gba-save-type-auto = Automático (detectado)
+# Context: Game Boy Advance save type choice: no save memory. Room: ~28 characters.
+option-gba-save-type-none = Sin guardado
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-sram = SRAM 32 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash64 = Flash 64 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash128 = Flash 128 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom512 = EEPROM 512 B
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom8k = EEPROM 8 KiB
+# Context: Game Boy Advance General tab, whether the cartridge has a real-time clock chip. Room: ~24 characters.
+option-gba-clock = Reloj del cartucho
+    .help = Actívalo para un juego con reloj en tiempo real que Automático no reconoce.
+# Context: Game Boy Advance cartridge clock choice. Room: ~24 characters.
+option-gba-clock-auto = Automático
+# Context: Game Boy Advance cartridge clock choice: the cartridge has a clock. Room: ~24 characters.
+option-gba-clock-on = Presente
+# Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
+option-gba-clock-off = Ausente
+# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
+option-gba-rtc = Hora inicial del reloj
+    .help = La hora del equipo adelanta el reloj guardado según el tiempo transcurrido. Fija empieza siempre en la misma fecha y no guarda nada.
+# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
+option-gba-rtc-host = Hora del equipo
+# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
+option-gba-rtc-fixed = Fija (2000-01-01)
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = Registro de depuración
+    .help = Añade los puertos de registro de mGBA y no$gba, que la consola no tiene; los mensajes aparecen en la consola del depurador. El juego debe reiniciarse para usarlo.
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = No
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = Sí
+# Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
+option-gba-screen = Modelo de pantalla
+    .help = La pantalla que imita la imagen. Por ahora todos los modelos muestran colores sin filtrar: aún no hay perfiles medidos.
+# Context: Game Boy Advance screen model choice: the original handheld. Room: ~32 characters.
+option-gba-screen-agb = Game Boy Advance (AGB)
+# Context: Game Boy Advance screen model choice: GBA SP with front light. Room: ~32 characters.
+option-gba-screen-ags001 = GBA SP (AGS-001)
+# Context: Game Boy Advance screen model choice: GBA SP with backlight. Room: ~32 characters.
+option-gba-screen-ags101 = GBA SP (AGS-101)
+# Context: Game Boy Advance screen model choice: Game Boy Micro. Room: ~32 characters.
+option-gba-screen-oxy = Game Boy Micro (OXY)
+# Context: Game Boy Advance screen model choice: the GameCube adapter. Room: ~32 characters.
+option-gba-screen-gbp = Game Boy Player
+# Context: Game Boy Advance Video tab, LCD frame blending. Room: ~24 characters.
+option-gba-blend = Mezcla de fotogramas
+    .help = Mezcla cada fotograma con el anterior, como hacía el LCD lento. La necesitan los juegos que parpadean a propósito.
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-off = Desactivada
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-quarter = 25%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-half = 50%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-three-quarters = 75%
+# Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-gba = Presentación LCD
+    .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. El modelo de pantalla y la mezcla están aparte en esta página.

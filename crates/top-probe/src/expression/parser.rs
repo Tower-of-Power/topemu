@@ -229,6 +229,11 @@ impl<'a> Parser<'a> {
             let space = SnesSpace::parse(name)
                 .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
             PeekSpace::Snes(space)
+        } else if self.selector == Selector::Gba {
+            if name != "arm" {
+                return Err(self.error(ParseError::Expected("arm")));
+            }
+            PeekSpace::Gba
         } else if self.selector == Selector::Pcfx {
             PeekSpace::Pcfx {
                 io: match name {
@@ -291,8 +296,9 @@ impl<'a> Parser<'a> {
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
         } else if self.selector == Selector::A7800 {
             match token {
-                "beam_x" => Op::A7800Position(A7800Position::BeamX),
-                "beam_y" => Op::A7800Position(A7800Position::BeamY),
+                "beam_x" | "cycle" => Op::A7800Position(A7800Position::BeamX),
+                "beam_y" | "line" => Op::A7800Position(A7800Position::BeamY),
+                "frame" => Op::A7800Position(A7800Position::Frame),
                 "zone" => Op::A7800Position(A7800Position::Zone),
                 name => {
                     let device =
@@ -300,6 +306,8 @@ impl<'a> Parser<'a> {
                     Op::Constant(i64::from(device as u8))
                 }
             }
+        } else if self.selector == Selector::Gba {
+            gba_operand(token).ok_or_else(|| error(ParseError::UnknownName))?
         } else if self.selector == Selector::Pcfx {
             if let Some(reg) = super::pcfx::register(token) {
                 Op::PcfxOperand(reg)
@@ -369,6 +377,23 @@ impl<'a> Parser<'a> {
         };
         self.node(start, op, 1)
     }
+}
+
+fn gba_operand(token: &str) -> Option<Op> {
+    Some(match token {
+        "sp" => Op::GbaRegister(13),
+        "lr" => Op::GbaRegister(14),
+        "pc" => Op::GbaRegister(15),
+        "cpsr" => Op::GbaRegister(16),
+        "tick" => Op::Field(Field::Tick),
+        name => {
+            let register = name.strip_prefix('r')?.parse::<usize>().ok()?;
+            if register >= 16 {
+                return None;
+            }
+            Op::GbaRegister(register)
+        }
+    })
 }
 
 fn binary(token: &str) -> Option<(u8, Binary)> {

@@ -684,6 +684,23 @@ pub fn decode<S: FileMachine>(
     directory: &mut Directory,
     policy: MediaPolicy,
 ) -> Result<LoadReport, Error> {
+    decode_checked(machine, id, input, scratch, directory, policy, |_| Ok(()))
+}
+
+/// Decode a File with an additional host-side check on its declared
+/// machine cut, before committing any state.
+///
+/// # Errors
+/// As for [`decode`], or the error returned by the host check.
+pub fn decode_checked<S: FileMachine>(
+    machine: &mut Synced<S>,
+    id: &Identity<'_>,
+    input: &[u8],
+    scratch: &mut Scratch<S>,
+    directory: &mut Directory,
+    policy: MediaPolicy,
+    check_cut: impl FnOnce(Time) -> Result<(), Error>,
+) -> Result<LoadReport, Error> {
     let (epoch, source_schema, b) = header(input, machine.behaviour_epoch)?;
     format::directory(input, b, &mut directory.0)?;
     let mut r = Reader {
@@ -710,6 +727,7 @@ pub fn decode<S: FileMachine>(
         fingerprint,
         r.fixed(IDENTITY, xxh64(0, ID_FORMAT))?,
     )?;
+    check_cut(cut)?;
     machine.sys.save_scalars(&mut scratch.0);
     machine.sys.visit_configured(&mut scratch.0, &mut r)?;
     S::validate_image(&scratch.0, machine.sys.config(), cut)?;

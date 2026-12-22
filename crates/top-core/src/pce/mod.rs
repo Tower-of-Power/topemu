@@ -41,7 +41,7 @@ pub use state::PceFileTools;
 pub use top_bus::pce_observe::{
     AccessSample as PceAccessSample, Address as PceAddress, BankAddress as PceBankAddress,
     CaptureDetail as PceCaptureDetail, CpuSample as PceCpuSample, PceFact, PceObservation,
-    StorageByte, TransferPhase, VideoOwner,
+    StorageByte, TransferPhase, VdcLine, VideoOwner,
 };
 pub use video::PCE_BLANK;
 

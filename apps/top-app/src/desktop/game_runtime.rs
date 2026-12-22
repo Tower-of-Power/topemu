@@ -162,6 +162,85 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let a7800_display_list = game.family == top_content::Family::Atari7800
+            && request
+                .as_ref()
+                .is_some_and(ViewRequest::a7800_display_list);
+        if !status.rewinding && a7800_display_list != game.a7800_display_list_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DisplayList,
+                a7800_display_list,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_display_list_capture = a7800_display_list,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_cpu_bus = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_cpu_bus);
+        if !status.rewinding && a7800_cpu_bus != game.a7800_cpu_bus_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::CpuBus,
+                a7800_cpu_bus,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_cpu_bus_capture = a7800_cpu_bus,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_memory = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_memory);
+        if !status.rewinding && a7800_memory != game.a7800_memory_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Memory,
+                a7800_memory,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_memory_capture = a7800_memory,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_dma_budget = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_dma_budget);
+        if !status.rewinding && a7800_dma_budget != game.a7800_dma_budget_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DmaBudget,
+                a7800_dma_budget,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_dma_budget_capture = a7800_dma_budget,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_guest = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_guest);
+        if !status.rewinding && a7800_guest != game.a7800_guest_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Guest,
+                a7800_guest,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_guest_capture = a7800_guest,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_audio = game.family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_audio);
+        if !status.rewinding && a7800_audio != game.a7800_audio_panel {
+            let action = top_host_api::WorkspaceCommand::A7800AudioPanel(a7800_audio);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_audio_panel = a7800_audio,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let jag_bus_timeline = request.as_ref().is_some_and(ViewRequest::jag_bus_timeline);
+        if !status.rewinding && jag_bus_timeline != game.jag_bus_timeline_capture {
+            let action = top_host_api::WorkspaceCommand::JagBusTimeline(jag_bus_timeline);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.jag_bus_timeline_capture = jag_bus_timeline,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
@@ -450,7 +529,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         ))),
                     ) if game.cd.as_ref().is_some_and(|cd| {
                         cd.reading.kind != top_ui::shell::DiscKind::Fds
-                    }) && game.hosted.is_none() => {
+                    }) && game.hosted.is_none() && !crate::launch::jag::game_key(&game.key) => {
                         let set = game.cd.as_ref().expect("CD session").reading.detail.clone();
                         self.report(format!("Slot {} needs the same ordered disc set, console region, BIOS and machine settings. This session: {set}", slot.get()));
                     }
@@ -469,6 +548,21 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
                         ))),
                     ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SAVES),
+                        ))),
+                    ) => self.report(t!("jaguar-state-save-mismatch", slot = slot.get())),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(error))),
+                    ) if crate::launch::jag::game_key(&game.key) => {
+                        self.report(match error {
+                            top_host_api::StateError::Incompatible => t!("jaguar-state-machine-mismatch", slot = slot.get()),
+                            _ => t!("jaguar-state-invalid", slot = slot.get()),
+                        });
+                    }
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).
@@ -513,6 +607,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 if kdebug_halt && self.audience.is_developer() {
                     self.show_debugger = true;
                 }
+                // The 7800 board stops itself when the BIOS refuses the
+                // cartridge (code 1) or selects the 2600's video (code 2).
+                let a7800_refusal = (game.family == top_content::Family::Atari7800)
+                    .then(|| stop.device_errors.first().map(|fault| fault.code))
+                    .flatten();
                 game.reader = None;
                 // A breakpoint or an instruction step stops inside a field;
                 // a pause and a frame step finish theirs.
@@ -527,6 +626,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         path.display()
                     ));
                     self.notify(error, 6.);
+                }
+                if let Some(code @ (1 | 2)) = a7800_refusal {
+                    self.report(if code == 1 {
+                        top_i18n::t!("error-a7800-signature-refused")
+                    } else {
+                        top_i18n::t!("error-a7800-2600-video")
+                    });
                 }
                 if kdebug_halt && !self.audience.is_developer() {
                     self.notify(
@@ -650,6 +756,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         top_content::Family::S32x
                             | top_content::Family::Atari5200
                             | top_content::Family::Lynx
+                            | top_content::Family::GameBoyAdvance
                             | top_content::Family::Snes
                             | top_content::Family::Nes
                             | top_content::Family::Fds
@@ -753,6 +860,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Switch::Colour => Action::ToggleColour,
                         Switch::LeftDifficulty => Action::ToggleLeftDifficulty,
                         Switch::RightDifficulty => Action::ToggleRightDifficulty,
+                        Switch::Pause => Action::Pause,
                     }),
                     None,
                 )
@@ -760,12 +868,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             ShellCommand::Reset => (
                 Command::Input(top_host_api::HostEvent {
                     at: None,
-                    // Atari 2600 and Atari Lynx have no soft reset (ADR-0027 D11).
-                    // Reset here is the power switch.
+                    // Atari 2600, Atari 7800 and Atari Lynx have no soft reset
+                    // (ADR-0027 D11, ADR-0038). Reset here is the power switch.
                     kind: top_host_api::HostEventKind::Reset(
                         if matches!(
                             game.family,
-                            top_content::Family::Atari2600 | top_content::Family::Lynx
+                            top_content::Family::Atari2600
+                                | top_content::Family::Atari7800
+                                | top_content::Family::Lynx
                         ) {
                             top_host_api::ResetKind::PowerOn
                         } else {

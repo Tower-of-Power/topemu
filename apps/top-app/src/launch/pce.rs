@@ -119,6 +119,12 @@ impl PceStart {
         }
     }
 
+    /// Read the debugger sidecars beside `image` for a disc whose boot
+    /// program is placed by `layout`.
+    pub(super) fn load_disc_symbols(&mut self, image: &Path, layout: ImageLayout) {
+        (self.symbols, self.symbol_diagnostics) = symbol_sidecars(image, layout);
+    }
+
     /// The headerless CPU-order image the session runs, the media identity of
     /// a `HuCard`. A disc has none.
     pub(super) fn canonical_rom_bytes(&self) -> &[u8] {
@@ -132,7 +138,7 @@ impl PceStart {
     pub(super) fn disc_sha1(&self) -> Option<&str> {
         match &self.machine {
             Machine::Card(_) => None,
-            Machine::Disc(disc) => Some(&disc.sha1),
+            Machine::Disc(disc) => disc.prepared.ld().is_none().then_some(&disc.sha1),
         }
     }
 
@@ -166,7 +172,13 @@ impl PceStart {
         ];
         let names = std::array::from_fn(|i| {
             present[i].then(|| {
-                pce_save_filename(profile.base, profile.region, unit, PceSaveStore::ALL[i])
+                if i == 0
+                    && matches!(&self.machine, Machine::Disc(disc) if disc.prepared.ld().is_some())
+                {
+                    top_session::pce::pce_ld_bram_filename(profile.region)
+                } else {
+                    pce_save_filename(profile.base, profile.region, unit, PceSaveStore::ALL[i])
+                }
             })
         });
         (self.save_dir.clone(), names)
@@ -180,7 +192,11 @@ impl PceStart {
             return None;
         };
         Some(Media {
-            system: super::pcecd::NAME,
+            system: if disc.prepared.ld().is_some() {
+                super::pceld::NAME
+            } else {
+                super::pcecd::NAME
+            },
             region: Some(self.console().into()),
             firmware: vec![Firmware::Known(
                 disc.card_name.into(),
@@ -190,8 +206,11 @@ impl PceStart {
                 ),
             )],
             discs: vec![Disc::from_toc(disc.prepared.disc())],
+            mld: disc
+                .prepared
+                .ld()
+                .map(|media| crate::diagnostic_log::MldMedia::from_set(Some(media))),
             is_disc_boot: true,
-            ..Media::default()
         })
     }
 
@@ -227,7 +246,7 @@ const fn console_name(base: PceBase) -> &'static str {
     }
 }
 
-fn symbol_sidecars(image: &Path, rom_len: u32) -> (Arc<PceSymbols>, Vec<String>) {
+fn symbol_sidecars(image: &Path, layout: ImageLayout) -> (Arc<PceSymbols>, Vec<String>) {
     let mut files = Vec::new();
     let mut diagnostics = Vec::new();
     for extension in ["map", "sym", "dbg"] {
@@ -254,7 +273,7 @@ fn symbol_sidecars(image: &Path, rom_len: u32) -> (Arc<PceSymbols>, Vec<String>)
             .iter()
             .map(|(name, text)| (name.as_str(), text.as_str()))
             .collect(),
-        ImageLayout::HuCard { len: rom_len },
+        layout,
     );
     diagnostics.extend(messages);
     symbols.load_sources(|recorded, limit| super::source::read_beside(image, recorded, limit));
@@ -647,7 +666,8 @@ pub(crate) fn stage(
     let save_dir = folders.path(DataFolder::Saves, config);
     let board = board_status(&prepared, resolution);
     let rom_len = u32::try_from(prepared.card().rom.len()).unwrap_or_default();
-    let (symbols, symbol_diagnostics) = symbol_sidecars(&source.path, rom_len);
+    let (symbols, symbol_diagnostics) =
+        symbol_sidecars(&source.path, ImageLayout::HuCard { len: rom_len });
     Ok(Staged {
         trace: crate::load_trace::Trace::start(),
         discovery: None,
@@ -682,7 +702,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let image = directory.path().join("demo");
         std::fs::write(image.with_extension("sym"), "huc6280 00:E000 Entry\n").unwrap();
-        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        let (symbols, diagnostics) = symbol_sidecars(&image, ImageLayout::HuCard { len: 0x2000 });
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(symbols.entries().len(), 1);
         assert!(symbols.named("Entry").is_some());
@@ -693,7 +713,7 @@ mod tests {
             "huc6280 F8:2200 Buffer\n",
         )
         .unwrap();
-        let (symbols, diagnostics) = symbol_sidecars(&image, 0x2000);
+        let (symbols, diagnostics) = symbol_sidecars(&image, ImageLayout::HuCard { len: 0x2000 });
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         assert_eq!(symbols.entries().len(), 2);
         assert!(symbols.named("Buffer").is_some());

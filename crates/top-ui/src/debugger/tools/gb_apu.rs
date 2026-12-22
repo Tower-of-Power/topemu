@@ -75,24 +75,36 @@ pub(super) fn show(ui: &mut Ui, view: Option<&GbApuView>) -> Option<WorkspaceCom
 }
 
 fn mix_controls(ui: &mut Ui, mix: GbApuMix, channel: GbApuChannel) -> Option<GbApuMix> {
-    let mut next = None;
-    let muted = mix.muted(channel);
-    let soloed = mix.soloed(channel);
-    if ui
-        .selectable_label(muted, "M")
-        .on_hover_text("Mute channel (host playback only)")
-        .clicked()
-    {
-        next = Some(mix.with_mute(channel, !muted));
-    }
-    if ui
-        .selectable_label(soloed, "S")
-        .on_hover_text("Solo channel (overrides mute)")
-        .clicked()
-    {
-        next = Some(next.unwrap_or(mix).with_solo(channel, !soloed));
-    }
-    next
+    let mut muted = mix.muted(channel);
+    let mut solo = mix.soloed(channel);
+    mix_buttons(
+        ui,
+        &mut muted,
+        &mut solo,
+        "Mute channel (host playback only)",
+        "Solo channel (overrides mute)",
+    )
+    .then(|| mix.with_mute(channel, muted).with_solo(channel, solo))
+}
+
+pub(super) fn mix_buttons(
+    ui: &mut Ui,
+    muted: &mut bool,
+    solo: &mut bool,
+    mute_label: &str,
+    solo_label: &str,
+) -> bool {
+    let mute_click = ui
+        .selectable_label(*muted, "M")
+        .on_hover_text(mute_label)
+        .clicked();
+    let solo_click = ui
+        .selectable_label(*solo, "S")
+        .on_hover_text(solo_label)
+        .clicked();
+    *muted ^= mute_click;
+    *solo ^= solo_click;
+    mute_click || solo_click
 }
 
 fn voice_details(ui: &mut Ui, voice: &GbApuVoice, channel: GbApuChannel) {

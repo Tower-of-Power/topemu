@@ -3,11 +3,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 mod a5200;
+mod a7800;
 mod atari;
 mod profiles;
 pub use a5200::{
     A5200_DEAD_ZONE, A5200_JACKS, A5200Method, A5200Stick, StickCalibration, Sticks,
     a5200_stick_source,
+};
+pub use a7800::{
+    A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
+    A7800_LIGHT_GUN, A7800_PADDLES, A7800_PROLINE, A7800_SNES2ATARI, A7800_ST_MOUSE,
+    A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};
@@ -98,6 +104,8 @@ pub enum Layout {
     NeoGeo,
     /// Game Boy and Game Boy Color: D-pad, B, A, Select and Start.
     GameBoy,
+    /// Game Boy Advance: D-pad, B, A, L, R, Select and Start.
+    GameBoyAdvance,
     /// Atari Lynx: D-pad, B, A, Option 1, Option 2 and Pause.
     Lynx,
     /// Super Nintendo / Super Famicom: D-pad, B, Y, A, X, L, R, Start, Select.
@@ -109,6 +117,9 @@ pub enum Layout {
     /// PC Engine / `TurboGrafx`-16: D-pad, II, I, Select and Run, plus III to
     /// VI for the Avenue pads.
     PcEngine,
+    /// Atari 7800: D-pad, the two `ProLine` buttons, and the console's
+    /// Pause, Select and Reset.
+    Atari7800,
     /// PC-FX pad: D-pad, I-VI, Select, Run and the two MODE switches; or the
     /// PC-FX mouse.
     PcFx,
@@ -117,7 +128,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::MegaDrive,
         Self::MasterSystem,
         Self::GameGear,
@@ -126,11 +137,13 @@ impl Layout {
         Self::NeoGeoPocket,
         Self::NeoGeo,
         Self::GameBoy,
+        Self::GameBoyAdvance,
         Self::Lynx,
         Self::Snes,
         Self::Libretro,
         Self::Nes,
         Self::PcEngine,
+        Self::Atari7800,
         Self::PcFx,
         Self::Atari5200,
     ];
@@ -139,7 +152,12 @@ impl Layout {
     pub const fn ports(self) -> usize {
         match self {
             // The `TurboTap`'s other players come from its device profile.
-            Self::GameGear | Self::NeoGeoPocket | Self::GameBoy | Self::Lynx | Self::PcEngine => 1,
+            Self::GameGear
+            | Self::NeoGeoPocket
+            | Self::GameBoy
+            | Self::GameBoyAdvance
+            | Self::Lynx
+            | Self::PcEngine => 1,
             _ => 2,
         }
     }
@@ -151,9 +169,11 @@ impl Layout {
             Self::GameGear => ("gg_bindings", "game_gg_bindings"),
             Self::NeoGeoCd => ("ngcd_bindings", "game_ngcd_bindings"),
             Self::Atari2600 => ("a26_bindings", "game_a26_bindings"),
+            Self::Atari7800 => ("a78_bindings", "game_a78_bindings"),
             Self::NeoGeoPocket => ("ngp_bindings", "game_ngp_bindings"),
             Self::NeoGeo => ("neogeo_bindings", "game_neogeo_bindings"),
             Self::GameBoy => ("gb_bindings", "game_gb_bindings"),
+            Self::GameBoyAdvance => ("gba_bindings", "game_gba_bindings"),
             Self::Lynx => ("lynx_bindings", "game_lynx_bindings"),
             Self::Snes => ("snes_bindings", "game_snes_bindings"),
             Self::Libretro => ("libretro_bindings", "game_libretro_bindings"),
@@ -189,6 +209,9 @@ impl Layout {
         if self == Self::Atari2600 {
             return default_a26_bindings();
         }
+        if self == Self::Atari7800 {
+            return default_a78_bindings();
+        }
         if self == Self::Atari5200 {
             return default_a52_bindings();
         }
@@ -197,6 +220,9 @@ impl Layout {
         }
         if self == Self::GameBoy {
             return default_gb_bindings();
+        }
+        if self == Self::GameBoyAdvance {
+            return default_gba_bindings();
         }
         if self == Self::Lynx {
             return default_lynx_bindings();
@@ -419,6 +445,17 @@ pub(crate) fn default_gb_bindings() -> Vec<Binding> {
     bindings
 }
 
+/// Game Boy Advance rows: the Game Boy rows plus `L` and `R` on the pad's
+/// shoulder buttons (`Q` and `W` on the keyboard).
+pub(crate) fn default_gba_bindings() -> Vec<Binding> {
+    let mut bindings = default_gb_bindings();
+    for (button, key) in [(Button::L, 0x14), (Button::R, 0x1a)] {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+        bindings.push(Binding::new(Control::Key(key), Port::One, button));
+    }
+    bindings
+}
+
 /// PC Engine rows: the D-pad, `II` and `I` on the pad's south and east
 /// buttons, as on the original pad, then Select and Run. III to VI are on the
 /// other face and shoulder buttons, and on D, Q, W and E.
@@ -452,6 +489,51 @@ pub(crate) fn default_lynx_bindings() -> Vec<Binding> {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
         bindings.push(Binding::new(Control::Key(key), Port::One, button));
     }
+    bindings
+}
+
+/// Atari 7800 rows: the stick, the `ProLine` pad's left and right buttons on
+/// `B` and `A`, and on the first port the console's Pause on `Start`, Select
+/// on `Select` and Reset on `X`. Reset has no key: its hotkey presses it.
+/// A controller also carries the other SNES buttons, which only a SNES2Atari
+/// adapter reads.
+pub(crate) fn default_a78_bindings() -> Vec<Binding> {
+    let buttons = [
+        Button::Up,
+        Button::Down,
+        Button::Left,
+        Button::Right,
+        Button::B,
+        Button::A,
+    ];
+    let mut bindings = Vec::new();
+    for (slot, port, keys) in [
+        (0, Port::One, [0x52, 0x51, 0x50, 0x4f, 0x04, 0x16]),
+        (1, Port::Two, [0x0c, 0x0e, 0x0d, 0x0f, 0x11, 0x10]),
+    ] {
+        for (button, key) in buttons.into_iter().zip(keys) {
+            bindings.push(Binding::new(Control::Gamepad(slot, button), port, button));
+            bindings.push(Binding::new(Control::Key(key), port, button));
+        }
+    }
+    for button in [Button::Start, Button::Select, Button::X] {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+    }
+    for button in [Button::Y, Button::L, Button::R] {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+    }
+    for button in [
+        Button::Y,
+        Button::Select,
+        Button::Start,
+        Button::X,
+        Button::L,
+        Button::R,
+    ] {
+        bindings.push(Binding::new(Control::Gamepad(1, button), Port::Two, button));
+    }
+    bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
+    bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
     bindings
 }
 
@@ -912,6 +994,13 @@ pub trait InputProvider: Send {
         TrackballInput::default()
     }
     fn set_mouse(&self, _input: Option<TrackballInput>) {}
+    /// The sensor sample of a Game Boy Advance cartridge for the next field.
+    fn gba_sensors(&mut self) -> Option<crate::gba_sensors::GbaSensorSample> {
+        None
+    }
+    /// `None` leaves the cartridge with its last sample. Only a running
+    /// session with sensors publishes one.
+    fn set_gba_sensors(&self, _sample: Option<crate::gba_sensors::GbaSensorSample>) {}
     fn trackball(&mut self) -> TrackballInput {
         TrackballInput::default()
     }
@@ -975,6 +1064,7 @@ pub struct Input {
     keyboard_capacity: usize,
     adapter_keys: BTreeMap<(usize, u16), u8>,
     atari: atari::State,
+    a7800: a7800::State,
     a5200: a5200::State,
 }
 
@@ -1013,6 +1103,7 @@ impl Input {
             keyboard_capacity: 16,
             adapter_keys: BTreeMap::new(),
             atari: atari::State::default(),
+            a7800: a7800::State::default(),
             a5200: a5200::State::default(),
         }
     }
@@ -1100,6 +1191,7 @@ impl Input {
         self.clear_gun_pulses();
         self.adapter_keys.clear();
         self.atari.loaded();
+        self.a7800.loaded();
         self.a5200.loaded();
         self.last_field = None;
     }
@@ -1170,6 +1262,9 @@ impl Input {
         }
         if self.layout == Layout::Atari2600 {
             return self.latch_atari(field, cut, devices, push);
+        }
+        if self.layout == Layout::Atari7800 {
+            return self.latch_a7800(field, cut, devices, push);
         }
         if self.layout == Layout::Atari5200 {
             return self.latch_a5200(field, cut, push);
@@ -1324,6 +1419,9 @@ impl Input {
             if !sent[port] {
                 push(pad(port, buttons))?;
             }
+        }
+        if let Some(sample) = self.provider.gba_sensors() {
+            push(sample.event(cut))?;
         }
         if self.layout == Layout::MegaDrive && !self.pbc {
             for (port, device) in [0, 1].into_iter().zip(devices) {

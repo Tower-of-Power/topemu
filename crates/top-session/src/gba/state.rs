@@ -62,6 +62,7 @@ impl GbaSession {
     pub fn restore_checkpoint(&mut self, checkpoint: &mut GbaCheckpoint) -> Result<(), StateError> {
         self.allow_external_load()?;
         self.restore_private(checkpoint)?;
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         self.clear_rewind();
@@ -123,6 +124,7 @@ impl GbaSession {
     pub fn load_bytes(&mut self, ctx: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.allow_external_load()?;
         self.install_bytes(ctx, bytes)?;
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         self.clear_rewind();
@@ -164,15 +166,22 @@ impl GbaSession {
     }
 
     fn after_restore(&mut self) {
+        if let Some(faults) = &mut self.faults {
+            faults.restored();
+        }
         self.capture.field = None;
         self.capture.prefix = None;
         self.capture.pcm.clear();
+        self.capture.log.clear();
         self.picture.layout = None;
         self.predicted.layout = None;
+        self.display.invalidate();
+        self.cadence = None;
         self.stats = GbaFieldEvidence::default();
         self.debug_state = None;
+        let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {
-            debugger.clear_history();
+            debugger.clear_history(cut);
         }
     }
 
@@ -194,6 +203,12 @@ impl GbaSession {
 
     pub fn disable_rewind(&mut self) {
         self.history = None;
+    }
+
+    /// Restore points, retained bytes and whether the byte limit bounds them.
+    #[must_use]
+    pub fn rewind_storage(&self) -> (usize, usize, bool) {
+        self.history.as_ref().map_or((0, 0, false), Ring::usage)
     }
 
     pub(super) fn clear_rewind(&mut self) {
@@ -253,6 +268,7 @@ impl GbaSession {
                 .map_err(positional_error)
         })?;
         self.after_restore();
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         if let Some(picture) = picture {

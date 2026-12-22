@@ -249,13 +249,13 @@ shell-menu-tools = Ferramentas
 shell-menu-debug = Depurar
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = Ajuda
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = Console
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = Pausar
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = Continuar
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = Ligar/desligar
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Pareamento do Mega CD
@@ -471,16 +471,18 @@ shell-hotkey-volume-up = Aumentar volume
 shell-hotkey-volume-down = Diminuir volume
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = Alternar exibição de vídeo do 32X
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 tipo de TV (Cor / P&B)
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 dificuldade esquerda (A / B)
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 dificuldade direita (A / B)
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari dificuldade esquerda (A / B)
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari dificuldade direita (A / B)
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket Power
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -930,7 +932,7 @@ shell-menu-tape = Fita
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = Carga { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = Chaves do console
@@ -944,6 +946,12 @@ shell-console-press-hint = Pressione e solte.
 shell-console-secam = Um console SECAM ignora esta chave.
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = Pressione e solte. O jogo decide o que este botão faz.
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1082,6 +1090,112 @@ shell-pce-message-in = Entrada de mensagens
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM da Arcade Card
 shell-pce-arcade-ports = Portas da Arcade Card
+
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = Os visualizadores do GTIA não estão disponíveis neste corte.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Registradores de cor
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Players e mísseis
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Objeto
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Posição
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Largura
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Gráficos
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = Os mísseis formam um quinto player.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Players sobrepostos misturam as cores.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Colisões
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Renderização de depuração
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Mostrar a renderização de depuração
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = Uma imagem paralela com cores fixas por objeto. Nunca altera a imagem do jogo nem a emulação.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Área visível
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Todos os ciclos de cor
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Execute um campo para ver o quadro.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Fundo
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = Dados de modo GTIA
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Apagamento
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Conflito de prioridade
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = Os visualizadores do POKEY não estão disponíveis neste corte.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Canal { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Mudo
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Mudo e solo afetam apenas a reprodução. Solo prevalece sobre mudo.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Limpar mudo e solo
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Tom puro
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Tom com porta
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Ruído de polinômio longo
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = Ruído de 4 bits
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Somente volume
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Volume { $volume } · Saída { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Clock { $clock } · Contador { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = entrada do chip
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = canal pareado
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Metade baixa de um par encadeado
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Período { $clocks } ciclos
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupções
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Habilitada
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Pendente
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Entradas de potenciômetro
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = contando
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = acima do limiar
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Estado do teclado e da serial
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Erro de enquadramento serial
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Estouro do teclado
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Estouro da serial
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Entrada serial em nível alto
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift pressionado
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = Uma tecla está pressionada
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Entrada serial ocupada
+
 
 ## PC Engine debugger symbols and guest output
 
@@ -1324,6 +1438,119 @@ debug-a5200-fault-value = Valor { $value }
 debug-a5200-fault-pc = Instrução da CPU { $pc }
 debug-a5200-prompt-observation = Ajude-me a verificar se esse comportamento do Atari 5200 é intencional e explique o que o console faz.
 debug-a5200-prompt-fault = Ajude-me a rastrear a causa desse resultado no Atari 5200 e sugira uma mudança se for necessário.
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = Lista de exibição da MARIA
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Aguardando o DMA da MARIA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zonas
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Linhas de varredura
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objetos
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Prévia do objeto (índices da paleta)
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = Passo no código-fonte
+shell-debugger-step-source-help = Executar até a próxima linha do código, entrando nas chamadas
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = Símbolos e código-fonte
+debug-a7800-fetch-address = Endereço SALLY
+debug-a7800-fetch-offset = Deslocamento na ROM
+debug-a7800-fetch-empty = Nenhuma busca de opcode foi capturada neste campo.
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = Gráficos
+debug-a7800-gfx-unavailable = Os visualizadores gráficos não estão disponíveis neste ponto.
+debug-a7800-gfx-frame = Quadro
+debug-a7800-gfx-sheet = Gráficos e caracteres
+debug-a7800-gfx-palettes = Paletas
+debug-a7800-gfx-lines = Buffers de linha
+debug-a7800-gfx-dropped = { $count } registros não couberam na captura.
+debug-a7800-gfx-objects = Contornos de objetos
+debug-a7800-gfx-zones = Contornos de zonas
+debug-a7800-gfx-tia = Algumas linhas capturadas mostraram vídeo da TIA e aparecem em preto aqui.
+debug-a7800-gfx-wait = Inicie a captura e execute ou avance para ver o quadro.
+debug-a7800-gfx-hide = Ocultar apenas nesta visualização
+debug-a7800-gfx-show-all = Mostrar tudo
+debug-a7800-gfx-zone = Zona { $address }
+debug-a7800-gfx-characters = Caracteres
+debug-a7800-gfx-address = Endereço
+debug-a7800-gfx-bytes = Bytes de largura
+debug-a7800-gfx-rows = Linhas
+debug-a7800-gfx-palette = Paleta
+debug-a7800-gfx-shown = Na tela
+debug-a7800-gfx-building = Em construção
+debug-a7800-memory = Memória do Atari 7800
+debug-a7800-ram = RAM do console e espelhos
+debug-a7800-riot-ram = RAM do RIOT
+debug-a7800-riot-io = Registradores do RIOT
+debug-a7800-maria = Registradores do MARIA
+debug-a7800-tia-shadow = Espelho de escrita do TIA
+debug-a7800-cart-rom = ROM do cartucho
+debug-a7800-cart-ram = RAM do cartucho
+debug-a7800-bios = ROM da BIOS
+debug-a7800-hsc-rom = ROM do HSC
+debug-a7800-hsc-sram = SRAM do HSC
+debug-a7800-xm-ram = RAM do XM
+debug-a7800-trace = Rastreamento
+debug-a7800-cdl = Código / dados
+debug-a7800-cdl-key = 01 opcode da CPU · 02 operando da CPU · 04 dados da CPU · 08 DLL · 10 DL · 20 mapa do MARIA · 40 gráficos do MARIA
+debug-a7800-profile-columns = PC · Armazenamento · Instruções · Pulsos
+debug-a7800-find-byte = Buscar byte hexadecimal
+debug-a7800-last-writer = Última escrita
+debug-a7800-no-writer = Nenhuma escrita no histórico capturado
+debug-a7800-bank = Banco
+debug-a7800-dropped = Registros descartados
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = Orçamento de DMA e eventos
+debug-a7800-dma-wait = Execute ou avance o Atari 7800 passo a passo para capturar a atividade de DMA e dos registradores.
+debug-a7800-dma-partial = Captura parcial · { $lost } registros descartados
+debug-a7800-dma-grid = Grade de eventos
+debug-a7800-dma-halt = HALT do MARIA
+debug-a7800-dma-overrun = Limite do orçamento
+debug-a7800-dma-line = Linha
+debug-a7800-dma-line-budget = DMA { $dma } pontos · CPU { $cpu } ciclos concedidos · { $slow } ciclos lentos · { $seen } pulsos observados
+debug-a7800-dma-zone = Mostrar eventos da DLL { $address }
+debug-a7800-dma-timing = Temporização de DMA e CPU
+debug-a7800-dma-clear-zone = Limpar filtro de DLL ({ $address })
+debug-a7800-dma-grid-axis = Linha × pulso de referência dentro da linha
+debug-a7800-dma-show-all = Mostrar todos os eventos (seleção { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = Registradores de banco
+debug-a7800-dma-terminator = Terminador
+debug-a7800-dma-header-cutoff = O orçamento acabou antes do próximo cabeçalho
+debug-a7800-dma-graphics-cutoff = Objeto atual truncado
+debug-a7800-dma-pass = DMA solicitado em { $request } · { $dots } pontos · liberação prevista em { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA liberou HALT
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = Ciclo lento de CPU
+
+# Atari 7800 guest observations
+debug-a7800-guest = Falhas do programa
+debug-a7800-guest-again = Relatar novamente
+debug-a7800-guest-ram = Desligue e ligue o console com este painel aberto para acompanhar a inicialização da RAM.
+debug-a7800-guest-empty = Nenhuma observação até agora.
+debug-a7800-guest-copy = Copiar prompt
+debug-a7800-audio = Áudio do 7800
+debug-a7800-channel = Canal
+debug-a7800-timer = Temporizador
+debug-a7800-dac = DAC
+debug-a7800-pitch = Altura
+debug-a7800-mute = Silenciar
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = As notas do POKEY usam o clock rápido Φ2 nominal. Ciclos lentos do barramento podem baixar a altura das notas.
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -1385,3 +1612,378 @@ debug-a5200-unbanked = Sem banco
 debug-a5200-profile-interrupts = Rotinas de interrupção
 debug-a5200-bank-cost = { $name } · { $instructions } instruções · { $ticks } ciclos do relógio mestre
 debug-a5200-handler-cost = { $source } em { $address } · { $entries } entradas · { $ticks } ciclos mestre, com sub-rotinas
+
+## PC Engine video viewers (#597).
+
+# Context: Video debugger tab of a PC Engine game. Room: ~10 characters.
+shell-debugger-pce-tab = Vídeo
+# Context: PC Engine video panel while the other video chip is being read. Room: one line.
+shell-debugger-pce-reading = Lendo a sessão…
+# Context: PC Engine video panel when the viewers cannot be read. Room: one line.
+shell-debugger-pce-unavailable = Os visualizadores de vídeo não estão disponíveis neste ponto.
+# Context: Button that picks one of the two video chips of a SuperGrafx; VDC is the chip name. Room: ~8 characters.
+shell-debugger-pce-vdc = VDC { $number }
+# Context: Page button in the PC Engine video panel: tile graphics. Room: ~12 characters.
+shell-debugger-pce-tiles = Tiles
+# Context: Page button and table column: color palette. Room: ~12 characters.
+shell-debugger-pce-palette = Paleta
+# Context: Page button: chip registers. Room: ~12 characters.
+shell-debugger-pce-registers = Registradores
+# Context: Page button: per-line raster information. Room: ~12 characters.
+shell-debugger-pce-raster = Raster
+# Context: Choice of which tiles to show: the background's. Room: ~24 characters.
+shell-debugger-pce-background-tiles = Tiles de fundo
+# Context: Choice of which tiles to show: the 16×16 sprite blocks. Room: ~24 characters.
+shell-debugger-pce-sprite-cells = Blocos de sprites
+# Context: Palette picker entry; $number is 0–15. Room: ~14 characters.
+shell-debugger-pce-palette-number = Paleta { $number }
+# Context: Checkbox: draw sprite cells from the second pair of bit planes. Room: ~28 characters.
+shell-debugger-pce-plane-pair = Segundo par de planos
+# Context: Tooltip of a sprite cell; $cell and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-cell-hover = Bloco { $cell } · palavra { $address } da VRAM
+# Context: Tooltip of a background tile; $tile and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-tile-hover = Tile { $tile } · palavra { $address } da VRAM
+# Context: Size of the background map (BAT) in tiles. Room: one line.
+shell-debugger-pce-bat-size = BAT: { $width }×{ $height } tiles
+# Context: Legend of the outline drawn on the map; BXR and BYR are register names. Room: one line.
+shell-debugger-pce-bat-window = Contorno: janela da tela em BXR/BYR, dando a volta nas bordas do mapa
+# Context: Tooltip of a map cell; $tile is a hexadecimal number. Room: one line.
+shell-debugger-pce-bat-hover = Coluna { $column }, linha { $row } · tile { $tile } · paleta { $palette }
+# Context: Sprite page: no screen line exceeds the sprite limit. Room: one line.
+shell-debugger-pce-no-overflow = Nenhuma linha tem mais de 16 blocos de sprite.
+# Context: Sprite page warning; $lines is a list such as 3–5, 9. Room: one line.
+shell-debugger-pce-overflow-lines = Linhas acima do limite de sprites: { $lines }
+# Context: Slider that picks the screen line to inspect. Room: ~20 characters.
+shell-debugger-pce-display-line = Linha da tela
+# Context: Sprite use of the chosen screen line. Room: one line.
+shell-debugger-pce-line-load = Linha { $line }: { $cells } blocos pedidos, no máximo { $limit } exibidos
+# Context: Note under the sprite counts; SATB is the sprite table. Room: two lines.
+shell-debugger-pce-selection-note = Seleção na ordem da SATB. Um apagamento curto pode descartar mais blocos.
+# Context: Sprite table column: the sprite picture. Room: ~10 characters.
+shell-debugger-pce-image = Imagem
+# Context: Sprite table column: width and height. Room: ~10 characters.
+shell-debugger-pce-size = Tamanho
+# Context: Sprite table column: pattern number. Room: ~10 characters.
+shell-debugger-pce-pattern = Padrão
+# Context: Sprite table column: priority over the background. Room: ~12 characters.
+shell-debugger-pce-priority = Prioridade
+# Context: Sprite table column: mirroring. Room: ~10 characters.
+shell-debugger-pce-flip = Espelho
+# Context: Sprite table column: state on the chosen screen line. Room: ~14 characters.
+shell-debugger-pce-on-line = Nesta linha
+# Context: Sprite priority value: drawn over the background. Room: ~10 characters.
+shell-debugger-pce-front = Na frente
+# Context: Sprite priority value: drawn behind the background. Room: ~10 characters.
+shell-debugger-pce-behind = Atrás
+# Context: Sprite state on the line: displayed. Room: ~12 characters.
+shell-debugger-pce-shown = Exibido
+# Context: Sprite state on the line: cut by the sprite limit. Room: ~12 characters.
+shell-debugger-pce-sprite-dropped = Descartado
+# Context: Sprite state on the line: half cut by the sprite limit. Room: ~16 characters.
+shell-debugger-pce-partly-dropped = Metade cortada
+# Context: Heading over the background colors. Room: ~28 characters.
+shell-debugger-pce-background-palettes = Paletas de fundo
+# Context: Heading over the sprite colors. Room: ~28 characters.
+shell-debugger-pce-sprite-palettes = Paletas de sprites
+# Context: Tooltip of a color; $index and $value are hexadecimal numbers. Room: one line.
+shell-debugger-pce-entry = Entrada { $index } · valor { $value }
+# Context: Raster page: where the beam stopped; clocks are master clocks. Room: one line.
+shell-debugger-pce-beam = Linha { $line }, clock { $clocks }, contador de raster { $counter }
+# Context: Programmed horizontal display window in dots. Room: one line.
+shell-debugger-pce-horizontal = Horizontal: sinc. { $sync }, início { $start }, largura { $width }, fim { $end } pontos
+# Context: Programmed vertical display window in lines. Room: one line.
+shell-debugger-pce-vertical = Vertical: sinc. { $sync }, início { $start }, altura { $height }, fim { $end } linhas
+# Context: Burst mode (display off for the whole field) is active. Room: one line.
+shell-debugger-pce-burst-on = Modo burst: ligado
+# Context: Burst mode is not active. Room: one line.
+shell-debugger-pce-burst-off = Modo burst: desligado
+# Context: Registers of the VRAM copy (DMA); values are hexadecimal. Room: one line.
+shell-debugger-pce-vram-dma = DMA de VRAM: origem { $source }, destino { $destination }, tamanho { $length }
+# Context: Sprite table copy that runs when requested. Room: one line.
+shell-debugger-pce-satb-once = DMA da SATB: origem { $source }, sob pedido
+# Context: Sprite table copy that runs every field. Room: one line.
+shell-debugger-pce-satb-repeat = DMA da SATB: origem { $source }, a cada campo
+# Context: Button that starts recording per-line information. Room: ~20 characters.
+shell-debugger-pce-start-capture = Iniciar captura
+# Context: Button that stops the recording. Room: ~20 characters.
+shell-debugger-pce-stop-capture = Parar captura
+# Context: Button that empties the recording. Room: ~20 characters.
+shell-debugger-pce-clear-capture = Limpar histórico
+# Context: Note under the recording buttons. Room: two lines.
+shell-debugger-pce-capture-hint = Execute ou avance após iniciar. Parar ou carregar um estado descarta as linhas.
+# Context: Checkbox: show the field before the one in progress. Room: ~28 characters.
+shell-debugger-pce-previous-field = Mostrar campo anterior
+# Context: Heading of the recorded lines; $field is the field number. Room: one line.
+shell-debugger-pce-field = Campo { $field }
+# Context: Raster table column: video line. Room: ~8 characters.
+shell-debugger-pce-line = Linha
+# Context: Raster table column: the chip's raster counter. Room: ~10 characters.
+shell-debugger-pce-counter = Contador
+# Context: Raster table column: display, blanking or burst. Room: ~10 characters.
+shell-debugger-pce-state = Estado
+# Context: Raster table column: clock of the line where the raster interrupt fired. Room: ~12 characters.
+shell-debugger-pce-compare-clock = Clock do RCR
+# Context: Raster table value: burst mode. Room: ~10 characters.
+shell-debugger-pce-burst = Burst
+# Context: Raster table value: picture lines. Room: ~10 characters.
+shell-debugger-pce-display = Imagem
+# Context: Raster table value: lines outside the picture. Room: ~10 characters.
+shell-debugger-pce-blanking = Apagado
+# Context: SuperGrafx priority chip: width of one of its two windows. Room: one line.
+shell-debugger-pce-window = Largura da janela { $number }: { $width }
+# Context: SuperGrafx: which video chip the ST0, ST1 and ST2 instructions write. Room: one line.
+shell-debugger-pce-st-target = ST0–ST2 escrevem no VDC { $number }
+# Context: Button that saves the shown graphics as a PNG file. Room: ~16 characters.
+shell-debugger-pce-save-png = Salvar PNG…
+# Context: Context menu item: copy the picture. Room: ~24 characters.
+shell-debugger-pce-copy-image = Copiar imagem
+# Context: Context menu item: save the picture. Room: ~24 characters.
+shell-debugger-pce-save-image = Salvar imagem…
+
+# Game Boy Advance debugger panels
+debug-gba-active = Ativo
+debug-gba-apply = Aplicar
+debug-gba-audio = Áudio do GBA
+debug-gba-bitmap = Páginas de bitmap
+debug-gba-charblock = Bloco de caracteres
+debug-gba-clear = Limpar histórico
+debug-gba-dma = DMA
+debug-gba-dropped = Eventos descartados
+debug-gba-envelope = Envelope
+debug-gba-events = Eventos do GBA
+debug-gba-field = Campo
+debug-gba-fifo-request = Solicitação de recarga do FIFO
+debug-gba-hblank = HBlank
+debug-gba-io = E/S do GBA
+debug-gba-io-write = Escrita de E/S
+debug-gba-irq = Solicitação de IRQ
+debug-gba-latest = Campo mais recente
+debug-gba-layers = Camadas
+debug-gba-line = Linha
+debug-gba-line-preview = Recompor a linha visível atual
+debug-gba-map = Mapa de tiles
+debug-gba-mute = Silenciar na reprodução
+debug-gba-no-events = Execute ou avance um passo para capturar eventos.
+debug-gba-no-image = Esta imagem está indisponível no modo atual.
+debug-gba-oam = Objetos
+debug-gba-obj-cost = Demanda / orçamento de OAM por linha (ciclos)
+debug-gba-open-engine = Abrir unidade
+debug-gba-open-instruction = Abrir instrução
+debug-gba-palette = Paleta
+debug-gba-palette-banks = BG acima, OBJ abaixo
+debug-gba-period = Período
+debug-gba-pipe-bytes = bytes no buffer de reprodução
+debug-gba-ppu = PPU do GBA
+debug-gba-prefetch = Pré-busca do Game Pak
+debug-gba-raster-axis = Linha ↓ · Ponto → · D+ciclo nos detalhes
+debug-gba-ready = Disponível no ciclo do oscilador
+debug-gba-reload = Recarga
+debug-gba-remaining = Restante
+debug-gba-runnable = Pronto para executar
+debug-gba-save = Salvar PNG…
+debug-gba-sequencer = Passo do sequenciador
+debug-gba-solo = Solo na reprodução
+debug-gba-start = Iniciar captura
+debug-gba-stop = Parar captura
+debug-gba-tiles = Tiles
+debug-gba-timer = Estouro do temporizador
+debug-gba-wave = RAM de onda
+debug-gba-window-preview = Retângulos das janelas e janela OBJ amostrada na linha atual
+debug-gba-windows = Janelas e mistura de cores
+debug-gba-mode = Modo
+debug-gba-page = Página
+debug-gba-hblank-obj = Acesso a OBJ durante HBlank
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Branco forçado
+debug-gba-vcount-match = Coincidência de VCOUNT
+debug-gba-priority = Prioridade
+debug-gba-mosaic = Mosaico
+debug-gba-screenblock = Bloco de tela
+debug-gba-wrap = Repetição
+debug-gba-size = Tamanho
+debug-gba-dst-mode = Modo de destino
+debug-gba-src-mode = Modo de origem
+debug-gba-repeat = Repetição
+debug-gba-start-timing = Disparo
+debug-gba-enable = Habilitação
+debug-gba-prescaler = Pré-escalador
+debug-gba-cascade = Cascata
+debug-gba-pak-type = Tipo de Game Pak
+debug-gba-fifo-refill = Recarga do FIFO por DMA
+debug-gba-blend-none = Sem efeito de cor
+debug-gba-blend-alpha = Mistura alfa
+debug-gba-blend-light = Clarear
+debug-gba-blend-dark = Escurecer
+debug-gba-edit = Editar
+debug-gba-offset = Deslocamento em bytes (hex)
+debug-gba-word = Meia palavra (hex)
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU e barramento
+debug-a7800-step-zone = Próxima zona
+debug-a7800-next-dli = Próxima DLI
+debug-a7800-bus-events = Eventos do barramento
+debug-a7800-instructions = Instruções
+debug-a7800-cpu-bus-waiting = Retome a execução para capturar a atividade da CPU e do barramento.
+debug-a7800-bus-coverage = Captura a partir do tique { $since } · { $dropped } descartados
+debug-a7800-bytes-unavailable = Bytes da instrução indisponíveis
+debug-a7800-grant = concessão
+debug-a7800-hold = { $pin } mantém ${ $address } até o tique { $until }
+debug-a7800-bus-release = MARIA libera o barramento
+debug-a7800-dli-delivered = DLI entregue
+debug-a7800-interrupt-latency = Entrada de { $pin } · { $ticks } tiques
+debug-a7800-interrupt-unavailable = Entrada de { $pin } · latência indisponível
+debug-a7800-gdb-client = Conecte-se com um cliente GDB local compatível com MOS 6502.
+
+debug-a7800-dasm-copy = Copiar código-fonte DASM
+debug-a7800-dasm-copied = A desmontagem do cartucho foi copiada para a área de transferência.
+debug-a7800-dasm-error = Não foi possível exportar a desmontagem do cartucho.
+
+debug-a7800-score-editor = Editor de recordes
+debug-a7800-score-sram = Os jogos compartilham este salvamento. As alterações do depurador ficam nesta sessão.
+debug-a7800-pause-to-edit = Pause para editar ou congelar bytes.
+debug-a7800-select-to-edit = Selecione um byte na grade para editar ou congelar um intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimais
+debug-a7800-write-bytes = Gravar bytes
+debug-a7800-freeze-length = Bytes a congelar
+debug-a7800-freeze-bytes = Congelar bytes atuais
+debug-a7800-unfreeze = Descongelar
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objetos
+debug-jag-video-line-buffers = Buffers de linha
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Temporização de vídeo
+debug-jag-video-unavailable = Os visualizadores de vídeo não estão disponíveis neste ponto.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } linhas gravadas
+debug-jag-video-no-pass = Ainda não houve passagem de objetos. Execute o jogo ou avance passo a passo.
+debug-jag-video-start-frame = Inicie a captura e execute um quadro.
+debug-jag-video-click-pixel = Clique em um pixel para achar o objeto que o desenhou. Uma fileira por linha gravada.
+debug-jag-video-save-png = Salvar PNG…
+debug-jag-video-line-cost = Custo por linha (ticks do sistema)
+debug-jag-video-line-row = VC { $vc } · { $objects } objetos · { $phrases } frases · { $ticks } ticks
+debug-jag-video-line-running = em andamento
+debug-jag-video-line-cut-off = interrompida
+debug-jag-video-list-at = Lista de objetos em VC { $vc }
+debug-jag-video-omitted = Mais { $count } objetos não listados.
+debug-jag-video-col-address = Endereço
+debug-jag-video-col-type = Tipo
+debug-jag-video-col-height = Altura
+debug-jag-video-col-depth = Profundidade
+debug-jag-video-col-scale = Escala
+debug-jag-video-col-flags = Flags
+debug-jag-video-col-words = Palavras
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Desvio
+debug-jag-video-second-half = 2ª metade
+debug-jag-video-never = nunca
+debug-jag-video-taken = { $condition } → ${ $target } tomado
+debug-jag-video-not-taken = { $condition } → ${ $target } não tomado
+debug-jag-video-object-head = { $kind } em ${ $address } · cabeçalho ${ $header } · link ${ $link }
+debug-jag-video-object-data = Dados ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = O OP não chegou às linhas deste objeto.
+debug-jag-video-no-bitmap = Sem prévia do bitmap.
+debug-jag-video-bitmap = Bitmap { $width }×{ $height } da memória atual
+debug-jag-video-pick-object = VC { $vc } palavra { $word }: objeto { $index }, { $kind } em ${ $address }
+debug-jag-video-pick-past = VC { $vc } palavra { $word }: desenhada por um objeto além do limite da lista
+debug-jag-video-pick-none = VC { $vc } palavra { $word }: nenhum objeto a gravou
+debug-jag-video-lines-help = 720 palavras cada, decodificadas pelo VMODE atual. Clique em uma palavra.
+debug-jag-video-buffer-scan = Buffer { $name } · em varredura
+debug-jag-video-buffer-write = Buffer { $name } · buffer de escrita do OP
+debug-jag-video-word = Palavra { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entrada { $index } · ${ $value }
+debug-jag-video-beam = Feixe: HC { $hc } (metade { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-irq-at = em: HC { $hc } (metade { $half }) · VC { $vc } (campo { $field })
+debug-jag-video-int-enabled = INT1 habilitadas: { $sources }
+debug-jag-video-int-pending = INT1 pendentes: { $sources }
+debug-jag-video-source-video = Vídeo
+debug-jag-video-source-op-stop = Parada do OP
+debug-jag-video-none = nenhuma
+debug-jag-video-irqs = Interrupções geradas, mais recentes primeiro
+debug-jag-video-irqs-empty = Nenhuma gravada.
+debug-jag-video-irqs-start = Inicie a captura para gravá-las.
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = Eventos PCE
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Iniciar captura
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Parar captura
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Limpar histórico
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Inicie a captura e rode ou avance o jogo para coletar eventos.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Lendo a sessão…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = Nenhum evento ainda. Rode ou avance o jogo.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Último campo completo
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Campo
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Campo { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Parcial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } eventos passaram do limite do campo
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } eventos exibidos
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = Grade de eventos do campo do PC Engine
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Linha ↓ · Clock mestre →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = Durante a instrução em { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Ver na listagem
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = Escritas no VDC
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = Escritas no VCE
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = Escritas no PSG
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupções
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = Setores de CD
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = Nibbles ADPCM
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = Status do { $chip } { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } ativada
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } liberada
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Pedido do timer ativado
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Pedido do timer limpo
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Vetor de interrupção { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Setor de dados { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = Setor CD-DA { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
+
+debug-jag-bus-timeline = Arbitragem do barramento
+debug-jag-bus-unavailable = A linha do tempo do barramento não está disponível neste ponto.
+debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+debug-jag-bus-truncated = A linha do tempo atingiu o limite de registro. A ocupação abrange todo o campo.
+debug-jag-bus-refresh = Atualização da DRAM
+debug-jag-bus-columns = Ciclos de referência · Dono do barramento · Mestres em espera
+debug-jag-bus-idle = Ocioso
+debug-jag-bus-page = Banco de DRAM { $bank } · Abertura da linha { $row }
+debug-jag-bus-address = Endereço da DRAM (hex)
+debug-jag-bus-invalid-address = Insira um endereço da DRAM entre $000000 e $1FFFFF.
+debug-jag-bus-writer-pc = Ir para a última instrução de escrita em { $pc }
+debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no ciclo { $at }
+debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
+debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.

@@ -51,6 +51,23 @@ pub enum VideoOwner {
     SatbDma,
 }
 
+/// What a raster viewer needs from one VDC when a line starts. `line` in the
+/// matching `Raster` fact is the VCE line.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct VdcLine {
+    /// The raster counter before the comparator's `$40` bias.
+    pub relative: u16,
+    /// The RCR, CR, BXR and BYR registers.
+    pub rcr: u16,
+    pub cr: u16,
+    pub bxr: u16,
+    pub byr: u16,
+    /// The vertical display phase is active.
+    pub display: bool,
+    /// Burst mode is latched.
+    pub burst: bool,
+}
+
 /// Additional retained facts whose collection can be enabled independently.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CaptureDetail {
@@ -91,6 +108,23 @@ pub enum PceFact {
     Raster {
         field: u64,
         line: u16,
+    },
+    /// Registers and display state of one VDC (0 or 1) at the start of a
+    /// line, after the matching `Raster` fact.
+    VdcLine {
+        chip: u8,
+        line: VdcLine,
+    },
+    /// The drive delivered a sector: a data sector into its FIFO, or the
+    /// first sample pair of a CD-DA sector.
+    CdSector {
+        lba: u32,
+        audio: bool,
+    },
+    /// The ADPCM decoder consumed one nibble of the byte at `address`.
+    AdpcmNibble {
+        address: u16,
+        nibble: u8,
     },
     /// Completed transfer on the single VDC word bus. Absent storage denotes
     /// an unpopulated address. A populated write covers both byte lanes.

@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0・初期)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0・初期)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = GBAで動かす
+    .help = ハードウェアモデルの設定にかかわらず、ゲームボーイアドバンスで遊びます。LまたはRで中央表示と引き伸ばし表示を切り替え、色はGBAの画面モデルに従います。
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Game Boy Color を優先
     .help = ハードウェアモデルが自動のとき、モノクロの Game Boy ソフトも DMG 着色付きで Game Boy Color で実行します。
@@ -688,6 +692,150 @@ option-pce-lcd-off = オフ
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = オン
 
+## Atari 7800.
+
+# Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
+option-a7800-region = TV 方式
+    .help = 「自動」はゲームに記録された方式を使い、記録がなければ NTSC にします。方式ごとに専用の BIOS が必要です。
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-auto = 自動
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-ntsc = NTSC
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-pal = PAL
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-1 = 左の端子
+    .help = この端子につなぐ機器です。
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-proline = ProLine パッド
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-joystick = Atari ジョイスティック
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-paddles = Atari パドル
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-lightgun = XG-1 光線銃
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-none = なし
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-2 = 右の端子
+    .help = この端子につなぐ機器です。
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-proline = ProLine パッド
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-joystick = Atari ジョイスティック
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-paddles = Atari パドル
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-lightgun = XG-1 光線銃
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-atarivox = SaveKey / AtariVox
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-none = なし
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-left = 左の難易度
+    .help = 電源を入れたときの難易度スイッチです。出荷時は B（アマチュア）です。
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-b = B（アマチュア）
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-a = A（プロ）
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-right = 右の難易度
+    .help = 電源を入れたときの難易度スイッチです。出荷時は B（アマチュア）です。
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-b = B（アマチュア）
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-a = A（プロ）
+
+# Context: Atari 7800 General tab, speculative run-ahead depth. Room: ~24 characters.
+option-a7800-run-ahead = 先読み (Run-ahead)
+    .help = 操作より 1～2 フィールド先の映像を表示して入力遅延を隠します。1 フィールドごとに同じ処理時間が追加でかかります。
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-0 = オフ
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-1 = 1 フィールド
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-2 = 2 フィールド
+
+# Context: Atari 7800 Video tab, how much of the picture to show. Room: ~24 characters.
+option-a7800-crop = 表示範囲
+    .help = 映像のどこまでを表示するかを選びます。
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-stock = テレビ相当
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-safe = テレビの安全領域
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-full = 全ラスター
+
+# Context: Atari 7800 Cartridge section, the sound chip on the cartridge. POKEY is a chip name. Room: ~24 characters.
+option-a7800-sound = サウンドチップ
+    .help = カートリッジに載っている POKEY です。「ゲームに合わせる」はヘッダーかカートリッジデータベースに従います。
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-none = なし
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0440 = $0440 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0450 = $0450 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-dual = POKEY 2 個
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0800 = $0800 の POKEY
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-4000 = $4000 の POKEY
+
+# Context: Atari 7800 General tab, the High Score Cartridge, a product name: an add-on that keeps games' scores. Room: ~24 characters.
+option-a7800-hsc = High Score Cartridge
+    .help = High Score Cartridge をゲームの下に挿し、対応ゲームのスコアを保存します。「ゲームに合わせる」はヘッダーかカートリッジデータベースに従います。このカートリッジの ROM が必要です。
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-auto = ゲームに合わせる
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-on = オン
+# Context: Choice of the Atari 7800 High Score Cartridge option. Room: ~28 characters.
+option-a7800-hsc-off = オフ
+
+# Context: Atari 7800 Video tab, the color table. Room: ~24 characters.
+option-a7800-palette = パレット
+    .help = 本体のカラーコードを表示するための色表です。
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-auto = 本体の方式
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-ntsc = NTSC
+# Context: Choice of the Atari 7800 palette option. Room: ~28 characters.
+option-a7800-palette-pal = PAL
+
 ## PC Engine controller port (#568).
 
 # Context: PC Engine settings, controller port device. Room: ~30 characters.
@@ -978,3 +1126,89 @@ option-a5200-aspect = 画面の比率
 option-a5200-aspect-television = テレビ
 # Context: Aspect choice. Room: ~24 characters.
 option-a5200-aspect-square = 正方形ピクセル
+
+## Game Boy Advance settings.
+
+# Context: Game Boy Advance General tab, which BIOS to run. Room: ~24 characters.
+option-gba-bios = BIOS
+    .help = 自動では、設定 → BIOS に BIOS ダンプがあればそれを使い、なければ内蔵のオープン BIOS を使います。
+# Context: Game Boy Advance BIOS choice. Room: ~24 characters.
+option-gba-bios-auto = 自動
+# Context: Game Boy Advance BIOS choice: the dump of the original BIOS. Room: ~24 characters.
+option-gba-bios-stock = 純正 BIOS
+# Context: Game Boy Advance BIOS choice: the built-in replacement. Room: ~24 characters.
+option-gba-bios-open = オープン BIOS
+# Context: Game Boy Advance General tab, how a game starts. Room: ~24 characters.
+option-gba-boot = 起動方法
+    .help = イントロはゲームの前に BIOS の起動画面を再生します。直接はカートリッジから始めます。
+# Context: Game Boy Advance boot path choice: play the startup animation. Room: ~24 characters.
+option-gba-boot-intro = イントロ
+# Context: Game Boy Advance boot path choice: skip to the cartridge. Room: ~24 characters.
+option-gba-boot-direct = 直接
+# Context: Game Boy Advance General tab, the kind of save memory on the cartridge. Room: ~24 characters.
+option-gba-save-type = セーブ方式
+    .help = ゲームがセーブを保持しない場合にのみ変更してください。反映にはゲームの再起動が必要です。
+# Context: Game Boy Advance save type choice: use the detected type. Room: ~28 characters.
+option-gba-save-type-auto = 自動（検出）
+# Context: Game Boy Advance save type choice: no save memory. Room: ~28 characters.
+option-gba-save-type-none = セーブなし
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-sram = SRAM 32 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash64 = フラッシュ 64 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash128 = フラッシュ 128 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom512 = EEPROM 512 B
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom8k = EEPROM 8 KiB
+# Context: Game Boy Advance General tab, whether the cartridge has a real-time clock chip. Room: ~24 characters.
+option-gba-clock = カートリッジの時計
+    .help = 自動で認識されないリアルタイムクロック搭載ゲームでは有効にします。
+# Context: Game Boy Advance cartridge clock choice. Room: ~24 characters.
+option-gba-clock-auto = 自動
+# Context: Game Boy Advance cartridge clock choice: the cartridge has a clock. Room: ~24 characters.
+option-gba-clock-on = あり
+# Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
+option-gba-clock-off = なし
+# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
+option-gba-rtc = 時計の開始時刻
+    .help = 本体の時刻は、経過時間の分だけ保存された時計を進めます。固定は毎回同じ日付から始まり、何も保存しません。
+# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
+option-gba-rtc-host = 本体の時刻
+# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
+option-gba-rtc-fixed = 固定（2000-01-01）
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = 自作ソフトのデバッグログ
+    .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = オフ
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = オン
+# Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
+option-gba-screen = 画面モデル
+    .help = 映像が再現する液晶パネルです。実測プロファイルがまだないため、現在はどのモデルも色を加工せず表示します。
+# Context: Game Boy Advance screen model choice: the original handheld. Room: ~32 characters.
+option-gba-screen-agb = Game Boy Advance (AGB)
+# Context: Game Boy Advance screen model choice: GBA SP with front light. Room: ~32 characters.
+option-gba-screen-ags001 = GBA SP (AGS-001)
+# Context: Game Boy Advance screen model choice: GBA SP with backlight. Room: ~32 characters.
+option-gba-screen-ags101 = GBA SP (AGS-101)
+# Context: Game Boy Advance screen model choice: Game Boy Micro. Room: ~32 characters.
+option-gba-screen-oxy = Game Boy Micro (OXY)
+# Context: Game Boy Advance screen model choice: the GameCube adapter. Room: ~32 characters.
+option-gba-screen-gbp = Game Boy Player
+# Context: Game Boy Advance Video tab, LCD frame blending. Room: ~24 characters.
+option-gba-blend = フレームブレンド
+    .help = 応答の遅い LCD のように、各フレームを直前のフレームと混ぜます。意図的に点滅させるゲームに必要です。
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-off = オフ
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-quarter = 25%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-half = 50%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-three-quarters = 75%
+# Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-gba = LCD 表示
+    .help = メニューではなく画面上に適用するプリセットです。OpenGL が必要で、無い場合はそのまま描画します。画面モデルとフレームブレンドはこのページの別項目です。

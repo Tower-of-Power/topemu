@@ -207,6 +207,33 @@ error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }
 
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } não foi encontrada. Escolha o arquivo em Configurações → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = O arquivo escolhido para { $slot } não é a imagem esperada. Escolha uma verificada em Configurações → BIOS.
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = Mais de um arquivo na pasta de BIOS pode ser { $slot }. Escolha um em Configurações → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } não foi encontrada. Escolha o arquivo em Configurações → BIOS, ou desligue o cartucho High Score nas configurações.
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = Este arquivo é uma BIOS de console ou a ROM do cartucho High Score, não um jogo.
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = O cabeçalho do cartucho está danificado ou indica um hardware que o { -product-name } não conhece.
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = Este cartucho usa um hardware que o { -product-name } ainda não suporta.
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = Nada neste arquivo diz qual placa de cartucho ele usa. Escolha uma na seção Cartucho das configurações do jogo.
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = Nenhuma placa de cartucho suportada pelo { -product-name } serve para um arquivo deste tamanho.
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = O cabeçalho do arquivo e o banco de dados de cartuchos discordam sobre a placa. Escolha uma na seção Cartucho das configurações do jogo.
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = A BIOS do console recusou este cartucho e mudou para o modo Atari 2600, então o jogo não roda. O arquivo pode estar danificado ou sem assinatura; só a BIOS NTSC verifica assinatura.
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = O jogo mudou o console para o vídeo do Atari 2600, então não pode continuar como jogo de Atari 7800.
+
 ## PC Engine CD.
 
 # Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
@@ -262,3 +289,14 @@ error-a5200-cart-wrong-choice = O tipo de cartucho escolhido para este jogo não
 error-a5200-cart-size = Este arquivo tem { $bytes } bytes, que não é o tamanho de um cartucho de Atari 5200.
 # Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
 error-a5200-cart-ambiguous = Este arquivo serve em dois tipos de cartucho. Escolha o tipo nas configurações do jogo.
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } não foi encontrada. Escolha o seu dump de 16 KiB em Configurações → BIOS, ou mude BIOS para Automático ou BIOS aberta.
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = O arquivo selecionado para { $slot } tem { $found } bytes, mas são necessários { $expected } bytes. Escolha a imagem correspondente em Configurações → BIOS.
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = O arquivo selecionado para { $slot } não corresponde a um resumo SHA-1 conhecido. Escolha uma imagem verificada em Configurações → BIOS.
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } não conseguiu ler { $slot }. Verifique o arquivo em Configurações → BIOS. { $detail }

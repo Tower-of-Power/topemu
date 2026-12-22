@@ -60,6 +60,9 @@ pub struct GbaConfirmedField {
     pub cut: GbaCut,
     pub evidence: GbaFieldEvidence,
     pub state_hash: top_state::StateHash,
+    /// Motor duty of the field on rumble boards. Only confirmed fields reach
+    /// the host, so a rolled-back field never drives the motor.
+    pub rumble: Option<u16>,
     pub backup: Box<[u8]>,
     pub rtc: Option<RtcSeed>,
     picture: Picture,
@@ -96,6 +99,8 @@ struct Pending {
     input: Box<[GbaInput]>,
     actual: bool,
     output: GbaConfirmedField,
+    /// Log-port lines, printed only once the field is confirmed.
+    log: super::console::Log,
 }
 
 /// The defining input of a field is an ordered list sampled at its opening
@@ -283,6 +288,8 @@ impl GbaNetplay {
     ) -> Result<Pending, GbaNetplayError> {
         let mut start = self.session.checkpoint()?;
         let cut = self.session.cut();
+        let on_before = self.session.system.gba_motor_on_edges().unwrap_or_default();
+        let mut log = super::console::Log::default();
         let run = (|| {
             for &input in input {
                 self.session
@@ -292,6 +299,7 @@ impl GbaNetplay {
             self.session
                 .run_unobserved(None)
                 .map_err(GbaNetplayError::Run)?;
+            log = core::mem::take(&mut self.session.capture.log);
             let evidence = self
                 .session
                 .adopt_field()
@@ -305,11 +313,13 @@ impl GbaNetplay {
                 return Err(error);
             }
         };
+        let rumble = self.session.rumble_strength(cut, on_before);
         let output = GbaConfirmedField {
             index,
             cut: self.session.cut(),
             evidence,
             state_hash,
+            rumble,
             backup: self.session.system.gba_backup_bytes().into(),
             rtc: self.session.system.gba_rtc(),
             picture: self.session.picture.clone(),
@@ -321,6 +331,7 @@ impl GbaNetplay {
             input: input.into(),
             actual,
             output,
+            log,
         })
     }
 
@@ -347,7 +358,8 @@ impl GbaNetplay {
         } else {
             self.session.save_bytes(StateContext::Netplay)?
         };
-        for pending in self.pending.drain(..count) {
+        for mut pending in self.pending.drain(..count) {
+            self.session.publish_console(&mut pending.log);
             self.confirmed = pending.output.index + 1;
             self.confirmed_cut = pending.output.cut;
             self.confirmed_inputs

@@ -385,6 +385,10 @@ settings-master-volume-slider = Volume
 settings-master-mute = Mudo
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100% usa o nível padrão de cada sistema. Picos altos são suavizados para reduzir a distorção.
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = Luz do sol
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = Luz que chega ao sensor solar do jogo em execução, do escuro ao sol pleno.
 
 ## Controls tab: help, reset and the How to use card's notes.
 
@@ -429,6 +433,10 @@ settings-cartridge-heading = Cartucho
 settings-cartridge-help-neogeo = Auto usa a BIOS mundial MVS MV-1 (ou AES para conjuntos só AES). Variantes de placa indisponíveis explicam por que ainda não iniciam.
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = Auto lê o esquema do catálogo de cartuchos, depois do nome do arquivo e da própria imagem. Escolha um esquema quando o jogo não iniciar ou a imagem quebrar.
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = Auto
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = Auto lê a placa do cabeçalho do arquivo ou do banco de dados de cartuchos. Escolha uma placa quando nenhum dos dois a descreve. Chip de som diz qual POKEY o cartucho tem.
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = Escolha uma placa de cartucho se você souber qual o jogo usa.
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -739,6 +747,12 @@ settings-ngcd-prepare-card-help = Inicia o Universe BIOS em segundo plano para s
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de inicialização do Atari Lynx
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = BIOS NTSC do Atari 7800
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = BIOS PAL do Atari 7800
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = ROM do cartucho High Score do Atari 7800
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -968,6 +982,13 @@ pcfx-exe-invalid = Não foi possível carregar o programa de PC-FXGA: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Escolha outro arquivo. O console grava a memória de backup neste.
 
+settings-bios-slot-pce-nec-pac = NEC PAC do LaserActive
+pce-ld-bios-missing = Nenhum firmware do NEC PAC foi encontrado.
+pce-ld-bios-invalid = Escolha uma imagem verificada de 512 KiB do firmware do NEC PAC.
+pce-ld-bios-region = O firmware selecionado ({ $found }) é de outra região.
+pce-ld-bios-required = O LD-ROM² precisa do firmware do NEC PAC desta região.
+pce-ld-media-invalid = Não foi possível abrir a imagem do LD-ROM².
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
@@ -975,3 +996,8 @@ settings-cartridge-help-a5200 = Automático usa o que se sabe sobre o arquivo. E
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = BIOS original do Atari 5200
 settings-bios-detail-a5200-stock-bios = Necessária para o modo BIOS original e os modos de integridade.
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = BIOS do Game Boy Advance

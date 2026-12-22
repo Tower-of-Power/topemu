@@ -541,15 +541,37 @@ impl<B: GfxBackend> Runner<'_, B> {
                 Some(&bios),
                 Some(&saves),
             )?;
-            self.game = Some(GameRuntime::new(
-                prepared.spawn(MonotonicClock::default(), RuntimeOptions::default())?,
-            ));
+            let (symbols, diagnostics) = if source.member.is_none() {
+                crate::launch::a7800_symbols::discover(&source.path)
+            } else {
+                Default::default()
+            };
+            for message in diagnostics {
+                eprintln!("{message}");
+            }
+            self.game = Some(GameRuntime::new(prepared.spawn_with_symbols(
+                MonotonicClock::default(),
+                RuntimeOptions::default(),
+                symbols,
+            )?));
             self.field_step_only = true;
             return Ok(());
         }
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
             return self.open_lynx(config, &key, &rom);
+        }
+        if resolution.payload.family == top_content::Family::GameBoyAdvance {
+            let config = config.unwrap_or(&defaults);
+            self.game = Some(GameRuntime::new(crate::launch::gba::headless(
+                config,
+                &key,
+                rom,
+                self.saves.as_deref(),
+                top_content::gba::ImageKind::of(source.game_path()),
+            )?));
+            self.field_step_only = true;
+            return Ok(());
         }
         if resolution.payload.family == top_content::Family::Atari5200 {
             return self.open_a5200(config.unwrap_or(&defaults), &key, &rom);
@@ -1146,7 +1168,8 @@ impl<B: GfxBackend> Runner<'_, B> {
         let (rom, source) = source.read(top_content::CartridgeKind::MegaDrive)?;
         if source.game_path().extension().is_some_and(|ext| {
             [
-                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb",
+                "sms", "gg", "sg", "sg1000", "sc", "sc3000", "gb", "gbc", "cgb", "sgb", "gba",
+                "agb",
             ]
             .into_iter()
             .any(|known| ext.eq_ignore_ascii_case(known))

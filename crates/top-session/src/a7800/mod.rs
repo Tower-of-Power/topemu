@@ -21,10 +21,11 @@ use top_host_api::{
     StateSource, StateToken, VideoOut,
 };
 
-use crate::{FrameDigests, PauseHandle};
+use crate::{FrameDigests, IntegrityClaim, PauseHandle};
 use durable::Battery;
 use presentation::{Capture, Picture, field_info, ratio};
 
+mod claims;
 pub mod debug;
 mod durable;
 mod input;
@@ -35,9 +36,10 @@ mod state;
 #[cfg(test)]
 mod tests;
 
+pub use claims::{A7800ClaimIdentity, A7800Sealed};
 pub use durable::{battery_filename, eeprom_filename, hsc_filename};
 pub use movie::{A7800Movie, MovieEvent};
-pub use options::{CROP_KEY, RUN_AHEAD_KEY};
+pub use options::{CROP_KEY, PALETTE_KEY, RUN_AHEAD_KEY};
 pub use presentation::{Crop, Presentation};
 pub use state::A7800Checkpoint;
 
@@ -84,6 +86,16 @@ impl core::fmt::Display for LaunchError {
 }
 impl core::error::Error for LaunchError {}
 
+/// The 7800's console switches: the three momentary buttons as held, and the
+/// two difficulty switches, true in position A, left then right.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleState {
+    pub reset: bool,
+    pub select: bool,
+    pub pause: bool,
+    pub difficulty_a: [bool; 2],
+}
+
 struct Cold {
     config: Config,
     payload: Box<[u8]>,
@@ -117,8 +129,12 @@ pub struct A7800Session {
     speculative: bool,
     debugger: Option<Box<debug::Debugger>>,
     integrity_gate: crate::IntegrityGate,
-    catalogued_stock: bool,
     cartridge_conflicts: Conflicts,
+    qualification: claims::Qualification,
+    /// Input queued since power-on, which a claim entry must not inherit.
+    input_submitted: bool,
+    ranked_peer: Option<A7800ClaimIdentity>,
+    verification: Option<Box<claims::Verification>>,
     info: CoreInfo,
 }
 
@@ -228,10 +244,13 @@ impl A7800Session {
             instance,
         };
         let mut session = Self::from_system(system, hash.finalize().into());
+        session.qualification = claims::Qualification {
+            catalogued: resolved.is_catalogued_game(),
+            forced_standard: resolved.forced_region(),
+            stock_seed: claims::Qualification::stock_seed(power.seed),
+        };
         session.cold = Some(cold);
         session.patches = patches;
-        session.catalogued_stock =
-            resolved.is_catalogued_game() && power.seed == Config::default().seed;
         session.cartridge_conflicts = resolved.conflicts;
         session.battery = key
             .zip(session.system.a7800_cartridge_battery())
@@ -270,8 +289,11 @@ impl A7800Session {
             speculative: false,
             debugger: None,
             integrity_gate: crate::IntegrityGate::default(),
-            catalogued_stock: false,
             cartridge_conflicts: Conflicts::default(),
+            qualification: claims::Qualification::unqualified(),
+            input_submitted: false,
+            ranked_peer: None,
+            verification: None,
             info: CoreInfo {
                 name: "Tower of Power Atari 7800".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -290,6 +312,18 @@ impl A7800Session {
     #[must_use]
     pub const fn region(&self) -> A7800TimingProfile {
         self.system.a7800_timebase().profile()
+    }
+
+    /// The console switches the board reads at the current cut.
+    #[must_use]
+    pub const fn console_switches(&self) -> ConsoleState {
+        let port_b = self.system.a7800_console_switches();
+        ConsoleState {
+            reset: port_b & 0x01 == 0,
+            select: port_b & 0x02 == 0,
+            pause: port_b & 0x08 == 0,
+            difficulty_a: [port_b & 0x40 != 0, port_b & 0x80 != 0],
+        }
     }
 
     #[must_use]
@@ -352,7 +386,7 @@ impl A7800Session {
     }
 
     fn power_cycle(&mut self) -> Result<(), EventError> {
-        if self.movie.is_some() || self.speculative {
+        if self.movie.is_some() || self.speculative || self.active_integrity_claim().is_some() {
             return Err(EventError::Refused);
         }
         let cold = self.cold.as_mut().ok_or(EventError::Unsupported)?;
@@ -375,11 +409,12 @@ impl A7800Session {
         cold.instance = instance;
         self.system = system;
         self.states.power_cycled(&self.system);
-        if let Some(debugger) = &mut self.debugger {
-            debugger.power_cycled();
-        }
+        self.input_submitted = false;
         self.picture = Picture::default();
         self.after_restore();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.power_cycled(self.patches.is_empty());
+        }
         Ok(())
     }
 
@@ -387,7 +422,10 @@ impl A7800Session {
         if ctl.audio
             && let Some(pcm) = self.native_pcm()
         {
-            out.audio.push(pcm);
+            out.audio.push(PcmBatch {
+                frames: self.capture.listening_frames(),
+                ..pcm
+            });
         }
         if ctl.phase == ExecutionPhase::Retained && !self.speculative {
             self.confirm_battery();
@@ -423,7 +461,16 @@ impl A7800Session {
         self.predicted = None;
         let cut = self.cut();
         let debug = self.debug_active();
-        if ctl.phase == ExecutionPhase::Speculative && (self.movie.is_some() || debug) {
+        // A claim runs confirmed fields only; Verify may also run them as a
+        // replay, and stops at its sealed end.
+        let refused = match self.active_integrity_claim() {
+            None => ctl.phase == ExecutionPhase::Speculative && (self.movie.is_some() || debug),
+            Some(claim) => {
+                ctl.phase != ExecutionPhase::Retained
+                    && !(claim == IntegrityClaim::Verify && ctl.phase == ExecutionPhase::Replay)
+            }
+        };
+        if refused || self.verification_ended() || !self.feed_verification() {
             return RunOutcome::Stopped(crate::system::stopped(cut, cut));
         }
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
@@ -452,6 +499,9 @@ impl A7800Session {
         }
         if self.capture.prefix.is_none() && !self.capture.incomplete {
             Self::apply_ram(&mut self.system, &self.patches);
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_debug_freezes();
+            }
         }
         // Capture MARIA independently of delivery. A headless caller can run
         // through a TIA selection with PCM only.
@@ -475,6 +525,9 @@ impl A7800Session {
             .a7800_boundary()
             .filter(|b| b.end == self.cut().edge && b.end > cut.edge);
         if let Some(boundary) = boundary {
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_debug_freezes();
+            }
             let mut info = field_info(boundary, region);
             if let Some((codes, digests)) = self.capture.finish(boundary, region) {
                 self.picture.codes = codes;
@@ -589,6 +642,9 @@ impl CoreSession for A7800Session {
             HostEventKind::Option { key, value } if ev.at.is_none_or(|at| at == self.cut()) => {
                 self.set_option(&key, &value)
             }
+            _ if self.active_integrity_claim() == Some(IntegrityClaim::Verify) => {
+                Err(EventError::Refused)
+            }
             event => self
                 .submit_input(ev.at.unwrap_or_else(|| self.cut()), event)
                 .map_err(input::event_error),
@@ -643,7 +699,23 @@ impl CoreSession for A7800Session {
 
     fn integrity(&self) -> IntegrityReport {
         let mut report = IntegrityReport::default();
-        if !self.patches.is_empty() || self.run_ahead.is_some() {
+        if let Some(claim) = self.active_integrity_claim() {
+            report
+                .options
+                .push(("a7800_claim".into(), alloc::format!("{claim:?}")));
+        }
+        if self.capture.audio_mix().is_some() {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+        }
+        if !self.patches.is_empty()
+            || self.run_ahead.is_some()
+            || self.has_debug_freezes()
+            || self.qualification.forced_standard
+            || !self.qualification.stock_seed
+            || self.outside_writes() != 0
+        {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }
         report

@@ -237,6 +237,11 @@ fn gpu_object_suspends_releases_and_can_expire() {
         sys.machine.sys.board.gpu.read_local(0xf0_2114).unwrap() & (1 << 9),
         0
     );
+    super::assert_round_trips(&mut sys, |sys| {
+        op_mmio(sys, 0x26, Some(0));
+        run_ticks(sys, 160);
+        assert_eq!(op_mmio(sys, 0x10, None), Some(0x0c));
+    });
     let snapshot = position(&sys);
     let mut restored = fixture();
     restored
@@ -594,14 +599,9 @@ fn scaled_slot_order_release_deadline_and_exact_play_restore() {
     ] {
         let mut sliced = timed_scaled(false);
         run(&mut sliced, &mut Play, cut);
-        let mut restored = timed_scaled(false);
-        let mut tools = sliced.jag_file_tools().unwrap();
-        let mut file = vec![0; tools.bound];
-        let len = sliced.jag_save_file(&mut file, &mut tools).unwrap();
-        let mut tools = restored.jag_file_tools().unwrap();
-        restored.jag_load_file(&file[..len], &mut tools).unwrap();
-        run(&mut restored, &mut Play, end);
-        assert_eq!(position(&restored), position(&dense));
+        super::assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
     }
 
     // At HDB, the earlier header write survives and the tied remainder
@@ -689,14 +689,9 @@ fn op_fetch_ahead_writeback_and_exact_play_restore() {
     ] {
         let mut sliced = timed_bitmap();
         run(&mut sliced, &mut Play, cut);
-        let mut restored = timed_bitmap();
-        let mut tools = sliced.jag_file_tools().unwrap();
-        let mut file = vec![0; tools.bound];
-        let len = sliced.jag_save_file(&mut file, &mut tools).unwrap();
-        let mut tools = restored.jag_file_tools().unwrap();
-        restored.jag_load_file(&file[..len], &mut tools).unwrap();
-        run(&mut restored, &mut Play, end);
-        assert_eq!(position(&restored), position(&dense));
+        super::assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
     }
 }
 
@@ -735,6 +730,8 @@ fn hdb_revokes_tied_plot_and_writeback() {
             .tom
             .raster
             .write(0x3a, u16::try_from(hdb).unwrap(), u16::MAX);
+        run_ticks(&mut sys, hdb);
+        super::assert_round_trips(&mut sys, |sys| run_ticks(sys, hdb + 1));
         run_ticks(&mut sys, hdb + 1);
         let words = words(&sys, 0x800, 0, 128);
         assert!(words[..pixels].iter().all(|&word| word == 0x1234));
@@ -779,5 +776,74 @@ fn y_and_height_bound_writeback_to_one_row_per_pass() {
     assert_eq!(
         &sys.jag_dram()[LIST as usize..LIST as usize + 8],
         &bitmap(DATA + 24, STOP, 1, 0).to_be_bytes()
+    );
+}
+
+#[derive(Default)]
+struct OpEvents(Vec<DebugEvent>);
+
+impl crate::jag::debug::Debugger for OpEvents {
+    fn check(&mut self, _: u64, _: &[DebugEvent]) -> Option<u64> {
+        None
+    }
+
+    fn retain(&mut self, _: u64, events: &[DebugEvent]) {
+        self.0.extend_from_slice(events);
+    }
+}
+
+#[test]
+fn op_observation_reports_the_list_and_keeps_the_play_state() {
+    let mut observed = timed_bitmap();
+    let mut reference = timed_bitmap();
+    let end = 720 * observed.jag_timebase().system_period().get();
+    let mut capture = OpEvents::default();
+    let mut recovery = observed.slot();
+    let cut = observed
+        .jag_run_debug_until_av(
+            Time::jag(end),
+            &mut recovery,
+            &mut capture,
+            &mut (),
+            &mut (),
+        )
+        .unwrap();
+    run(&mut reference, &mut Play, end);
+    assert_eq!(cut.edge, end);
+    assert_eq!(position(&observed), position(&reference));
+
+    let pass: Vec<_> = capture
+        .0
+        .iter()
+        .skip_while(|event| !matches!(event, DebugEvent::OpPass { .. }))
+        .take_while(|event| !matches!(event, DebugEvent::OpPassEnd { .. }))
+        .collect();
+    assert!(matches!(pass[0], DebugEvent::OpPass { olp: LIST, .. }));
+    assert!(pass.iter().any(|event| matches!(
+        event,
+        DebugEvent::OpPhrase {
+            address: LIST,
+            next: None,
+            ..
+        }
+    )));
+    // The writeback finishes the bitmap and continues at the stop object.
+    assert!(pass.iter().any(|event| matches!(
+        event,
+        DebugEvent::OpPhrase {
+            next: Some(STOP),
+            ..
+        }
+    )));
+    assert_eq!(
+        pass.iter()
+            .filter(|event| matches!(event, DebugEvent::OpWrite { .. }))
+            .count(),
+        128
+    );
+    assert!(
+        capture
+            .0
+            .contains(&DebugEvent::OpPassEnd { cut_off: false })
     );
 }

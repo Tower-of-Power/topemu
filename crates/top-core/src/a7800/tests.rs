@@ -279,7 +279,8 @@ fn bus_trace_switches_speed_on_the_next_grant_and_resolves_sram_aliases() {
             None,
             super::slots::Trace {
                 target: 4000,
-                callback: Some(&mut |event| {
+                guest: false,
+                callback: Some(&mut |event, _| {
                     if let super::BoardEvent::CpuStrobe {
                         at, proposal, data, ..
                     } = event

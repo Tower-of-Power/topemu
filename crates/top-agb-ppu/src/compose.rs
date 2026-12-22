@@ -220,8 +220,14 @@ impl AgbPpu {
             return;
         }
 
+        let mix = self.layers_at(x, obj, 0x1f, self.state.compose.bg_x);
+        self.state.compose.mix = mix;
+        self.state.base.top_color = mix.layers[0].color.sample(self);
+    }
+
+    fn layers_at(&self, x: usize, obj: ObjPixel, visibility: u8, bg_phase: u8) -> Mix {
         let window = self.window_at(x);
-        let mask = self.window_mask(window);
+        let mask = self.window_mask(window) & visibility;
         let mut mix = Mix {
             window,
             ..Mix::default()
@@ -238,7 +244,7 @@ impl AgbPpu {
         }
         for bg in 0..4_u8 {
             if self.enabled(0x100 << bg) && mask & (1 << bg) != 0 {
-                let (color, priority) = self.background_at(usize::from(bg), x);
+                let (color, priority) = self.background_at(usize::from(bg), x, bg_phase);
                 mix.add(Layer {
                     color,
                     id: bg,
@@ -247,18 +253,13 @@ impl AgbPpu {
                 });
             }
         }
-        self.state.compose.mix = mix;
-        self.state.base.top_color = mix.layers[0].color.sample(self);
+        mix
     }
 
-    fn background_at(&self, bg: usize, x: usize) -> (Color, u8) {
+    fn background_at(&self, bg: usize, x: usize, phase: u8) -> (Color, u8) {
         let control = self.state.base.regs[4 + bg];
         let priority = control.to_le_bytes()[0] & 3;
-        let phase = if control & 0x40 != 0 {
-            self.state.compose.bg_x
-        } else {
-            0
-        };
+        let phase = if control & 0x40 != 0 { phase } else { 0 };
         let Some(src) = x.checked_sub(usize::from(phase)) else {
             return (Color::default(), priority);
         };
@@ -274,17 +275,13 @@ impl AgbPpu {
     }
 
     fn mosaic_object(&mut self, x: usize) -> ObjPixel {
-        let current = self.state.base.obj_display[x];
         let compose = &mut self.state.compose;
-        let latch = &mut compose.obj_latch;
-        if compose.obj_x == 0
-            || !current.mosaic
-            || !latch.mosaic
-            || current.priority < latch.priority
-        {
-            *latch = current;
-        }
-        *latch
+        compose.obj_latch = mosaic_object(
+            compose.obj_latch,
+            self.state.base.obj_display[x],
+            compose.obj_x,
+        );
+        compose.obj_latch
     }
 
     fn window_at(&self, x: usize) -> u8 {
@@ -348,30 +345,138 @@ impl AgbPpu {
         if mix.blank {
             return color & 0x7fff;
         }
-        let [top, under] = mix.layers;
-        let control = self.state.base.regs[40];
-        let effect = (control >> 6) & 3;
-        let top_target = control & (1 << top.id) != 0;
-        let under_target = control & (0x100 << under.id) != 0;
-        let enabled = self.window_mask(mix.window) & 0x20 != 0 && top_target;
-        if under_target && (top.alpha || (enabled && effect == 1)) {
-            let second = under.color.sample(self);
-            let [a, b] = self.state.base.regs[41].to_le_bytes().map(coefficient);
-            mix_components(color, second, |v, w, max| {
-                ((v * a + w * b + 8) / 16).min(max)
-            })
-        } else if enabled && effect >= 2 {
-            let y = coefficient(self.state.base.regs[42].to_le_bytes()[0]);
-            mix_components(color, 0, |v, _, max| {
-                if effect == 2 {
-                    v + ((max - v) * y + 8) / 16
-                } else {
-                    v - (v * y + 7) / 16
-                }
-            })
-        } else {
-            color & 0x7fff
+        let regs = &self.state.base.regs;
+        apply_effect(
+            mix,
+            color,
+            self.window_mask(mix.window),
+            [regs[40], regs[41], regs[42]],
+            |under| under.sample(self),
+        )
+    }
+
+    /// Recompose settled pixels of the visible line from the current fetch
+    /// buffers and palette. Visibility applies only to this preview.
+    #[must_use]
+    pub fn preview_line(&self, visibility: u8) -> [Option<u16>; WIDTH] {
+        let (line, cycle) = self.raster();
+        let mut latch = ObjPixel::default();
+        let bg_width = usize::from(self.mosaic_dimension(0));
+        let obj_width = usize::from(self.mosaic_dimension(8));
+        let regs = &self.state.base.regs;
+        let sample = |color: Color| {
+            let code = color.code;
+            let [lo, hi, ..] = code.to_le_bytes();
+            if code >= 0x1_0000 {
+                u16::from_le_bytes([lo, hi])
+            } else {
+                let index = code - 1;
+                self.palette_color(index >= 256, index.to_le_bytes()[0])
+            }
+        };
+        core::array::from_fn(|x| {
+            if line >= crate::HEIGHT || usize::from(cycle) < 49 + 4 * x {
+                return None;
+            }
+            if self.forced_blank() {
+                return Some(0x7fff);
+            }
+            latch = mosaic_object(
+                latch,
+                self.state.base.obj_display[x],
+                u8::try_from(x % obj_width).unwrap_or_default(),
+            );
+            let mix = self.layers_at(
+                x,
+                latch,
+                visibility,
+                u8::try_from(x % bg_width).unwrap_or_default(),
+            );
+            Some(apply_effect(
+                mix,
+                sample(mix.layers[0].color),
+                self.window_mask(mix.window),
+                [regs[40], regs[41], regs[42]],
+                sample,
+            ))
+        })
+    }
+
+    /// Window rectangle geometry and the sampled OBJ window on the current line.
+    #[must_use]
+    pub fn preview_window(&self, x: u8, y: u8) -> u8 {
+        let regs = &self.state.base.regs;
+        let enabled = regs[0] >> 13;
+        for i in 0..2 {
+            if enabled & (1 << i) != 0 && in_window(regs[32 + i], x) && in_window(regs[34 + i], y) {
+                return u8::try_from(i).unwrap_or_default();
+            }
         }
+        if enabled & 4 != 0
+            && y == self.raster().0
+            && self.enabled(0x1000)
+            && self
+                .state
+                .base
+                .obj_display
+                .get(usize::from(x))
+                .is_some_and(|obj| obj.window)
+        {
+            3
+        } else if enabled == 0 {
+            4
+        } else {
+            2
+        }
+    }
+}
+
+fn in_window(bounds: u16, position: u8) -> bool {
+    let [end, start] = bounds.to_le_bytes();
+    if start <= end {
+        (start..end).contains(&position)
+    } else {
+        position >= start || position < end
+    }
+}
+
+fn mosaic_object(latch: ObjPixel, current: ObjPixel, phase: u8) -> ObjPixel {
+    if phase == 0 || !current.mosaic || !latch.mosaic || current.priority < latch.priority {
+        current
+    } else {
+        latch
+    }
+}
+
+fn apply_effect(
+    mix: Mix,
+    color: u16,
+    mask: u8,
+    [control, alpha, brightness]: [u16; 3],
+    sample: impl FnOnce(Color) -> u16,
+) -> u16 {
+    let [top, under] = mix.layers;
+    let effect = (control >> 6) & 3;
+    let top_target = control & (1 << top.id) != 0;
+    let under_target = control & (0x100 << under.id) != 0;
+    let enabled = mask & 0x20 != 0 && top_target;
+    if under_target && (top.alpha || (enabled && effect == 1)) {
+        let second = sample(under.color);
+        let [a, b] = alpha.to_le_bytes().map(coefficient);
+        mix_components(color, second, |v, w, max| {
+            ((v * a + w * b + 8) / 16).min(max)
+        })
+    } else if enabled && effect >= 2 {
+        let y = coefficient(brightness.to_le_bytes()[0]);
+        mix_components(color, 0, |v, _, max| {
+            if effect == 2 {
+                v + ((max - v) * y + 8) / 16
+            } else {
+                v - (v * y + 7) / 16
+            }
+        })
+    } else {
+        color & 0x7fff
     }
 }
 

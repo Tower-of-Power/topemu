@@ -15,7 +15,7 @@ use top_content::firmware::{gb as firmware, snes as firmware_snes};
 pub use top_core::cartridge::gb::{ResolveError, UnsupportedMapper};
 pub use top_core::gb::{BootClass, BootSource, GbProfile};
 pub use top_core::snes::SgbModel;
-pub use top_session::gb::{GbLcdCorrection, GbMovie, GbPalette, GbPresentation};
+pub use top_session::gb::{GbLcdCorrection, GbMovie, GbPalette, GbPresentation, GbScreen};
 
 use top_core::{
     System,
@@ -40,6 +40,8 @@ use crate::session::{FieldCadence, FixedVsyncField, RuntimeRewind, RuntimeSessio
 
 /// Hardware model choice (`auto`, `dmg`, `mgb`, `sgb`, `sgb2`, `cgb`, `agb`, `dmg0`, `cgb0`).
 pub const GB_MODEL_KEY: &str = "gb.model";
+/// Run the cartridge as on a Game Boy Advance (`off`, `on`); overrides `gb.model`.
+pub const GB_ON_GBA_KEY: &str = "gb.on_gba";
 /// Global preference to run DMG-only cartridges on Game Boy Color when `gb.model` is `auto`.
 pub const GB_PREFER_CGB_KEY: &str = "gb.prefer_cgb";
 /// Boot ROM selection policy (`auto`, `official`, `open`, `fast`).
@@ -938,6 +940,16 @@ pub fn gb_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             enhancement: Some(EnhancementClass::Configuration),
         },
         OptionDef {
+            key: GB_ON_GBA_KEY.into(),
+            label: "Run as on a GBA".into(),
+            description: "Play on a Game Boy Advance, whatever the hardware model. L or R switches between a centred and a stretched picture, and colours follow the GBA screen model.".into(),
+            category: Some("general".into()),
+            values: vec![val("off", "Off"), val("on", "On")],
+            default: "off".into(),
+            takes_effect_on_load: true,
+            enhancement: Some(EnhancementClass::Configuration),
+        },
+        OptionDef {
             key: GB_PREFER_CGB_KEY.into(),
             label: "Prefer Game Boy Color".into(),
             description: "When Hardware model is Auto, run monochrome Game Boy games on Game Boy Color with DMG colourisation.".into(),
@@ -1135,7 +1147,9 @@ impl GbDesktop {
     /// Current live presentation settings.
     #[must_use]
     pub const fn presentation(&self) -> GbPresentation {
-        self.presentation
+        let mut presentation = self.presentation;
+        presentation.screen = self.session.presentation().screen;
+        presentation
     }
 
     /// Begin recording a deterministic Game Boy movie from the current cut.
@@ -1174,6 +1188,8 @@ impl GbDesktop {
 
     fn apply_live_option(&mut self, key: &str, value: &str) -> Result<(), EventError> {
         let profile = self.session.system().gb_profile();
+        // `L`/`R` switch the GBA view inside the session; keep that choice.
+        self.presentation.screen = self.session.presentation().screen;
         match key {
             GB_PALETTE_KEY => {
                 self.palette_auto = value == "auto";
@@ -1401,7 +1417,10 @@ impl RuntimeSession for GbDesktop {
     }
 
     fn active_lines(&self) -> Option<u32> {
-        Some(144)
+        Some(match self.session.presentation().screen {
+            GbScreen::Native => 144,
+            GbScreen::Centred | GbScreen::Stretched => 160,
+        })
     }
 
     fn save_ram_write(&mut self) -> Option<(u64, Vec<u8>)> {
@@ -1688,6 +1707,7 @@ mod tests {
                 correction: GbLcdCorrection::Cgb,
                 blend: 128,
                 crop: [0; 4],
+                screen: GbScreen::Native,
             },
             custom_palette: parsed,
             palette_auto: false,

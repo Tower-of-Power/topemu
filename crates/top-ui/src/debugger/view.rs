@@ -23,12 +23,76 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 7800 DMA budget and event page is visible.
+    #[must_use]
+    pub fn a7800_dma_budget(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_dma_budget)
+    }
+
+    /// Whether the Atari 7800 guest tool needs retained diagnostic evidence.
+    #[must_use]
+    pub fn a7800_guest(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_guest)
+    }
+
+    /// Whether the Atari 7800 audio inspector is visible.
+    #[must_use]
+    pub fn a7800_audio(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_audio)
+    }
+
+    /// Whether the Jaguar arbitration timeline is visible.
+    #[must_use]
+    pub fn jag_bus_timeline(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::jag_bus_timeline)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {
         self.tools
             .as_ref()
             .is_some_and(super::tools::Request::a5200_video)
+    }
+
+    /// Whether the Atari 7800 CPU and bus page needs retained evidence.
+    #[must_use]
+    pub fn a7800_cpu_bus(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_cpu_bus)
+    }
+
+    /// Whether the MARIA display list browser needs its observer.
+    #[must_use]
+    pub fn a7800_display_list(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_display_list)
+    }
+
+    /// Whether the SALLY symbols and source page is requesting fetch history.
+    #[must_use]
+    pub fn a7800_symbols(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_symbols)
+    }
+
+    /// Whether the Atari 7800 memory page needs capture.
+    #[must_use]
+    pub fn a7800_memory(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_memory)
     }
 
     /// Whether a `SoundBox` or KING CD panel is selected in this request.
@@ -201,10 +265,15 @@ impl WriterView {
     }
 }
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "one flag per probe capability"
+)]
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
     navigation: bool,
     conditional_access: bool,
+    labels: bool,
     interrupt_breaks: &'static [(&'static str, top_host_api::RuleTrigger)],
     io_mask: u64,
     listing_pc: Option<u32>,
@@ -238,6 +307,7 @@ impl CpuView {
             history,
             navigation,
             conditional_access: probe.supports_conditional_access(master),
+            labels: probe.supports_labels(master),
             interrupt_breaks: probe.interrupt_breaks(master),
             io_mask: probe.io_address_mask(master),
             listing_pc,
@@ -360,6 +430,9 @@ impl Probe for View {
         source: SourceId,
     ) -> &'static [(&'static str, top_host_api::RuleTrigger)] {
         self.cpu(source).map_or(&[], |view| view.interrupt_breaks)
+    }
+    fn supports_labels(&self, source: SourceId) -> bool {
+        self.cpu(source).is_ok_and(|view| view.labels)
     }
     fn supports_conditional_access(&self, source: SourceId) -> bool {
         self.cpu(source).is_ok_and(|view| view.conditional_access)

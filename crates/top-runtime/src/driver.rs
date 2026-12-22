@@ -52,6 +52,7 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    GbaRtc,
     PcfxBackup(PcfxSaveStore),
     Pce(top_session::pce::PceSaveStore),
 }
@@ -1583,6 +1584,7 @@ impl Driver<'_> {
                 .min(1);
             input.set_keyboard_capacity(capacity);
             input.observe_console(self.session.console_switches());
+            input.observe_a7800(self.session.a7800_observed());
             if let Err(error) = input.latch(self.field, cut, devices, |event| {
                 if let Some(capture) = &mut self.diagnostics {
                     let buttons = Buttons::from_event(&event.kind);
@@ -2144,6 +2146,7 @@ impl Driver<'_> {
             port_one_device: self.session.port_one_device(),
             port_two_device: self.session.port_two_device(),
             console: self.session.console_switches(),
+            a7800_console: self.session.a7800_observed().map(|seen| seen.console),
             tape: self.session.tape(),
             slot_ready: self.session.slot_ready(),
             gg_audio_focus: self.session.gg_audio_focus(),
@@ -2287,6 +2290,9 @@ impl SaveRam {
             Some(AuxiliarySave::SnesRtc) => session
                 .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::GbaRtc) => session
+                .gba_rtc_write(force)
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2340,6 +2346,7 @@ impl SaveRam {
                     session.acknowledge_pcfx_backup(store, id, ack);
                 }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
+                Some(AuxiliarySave::GbaRtc) => session.acknowledge_gba_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }

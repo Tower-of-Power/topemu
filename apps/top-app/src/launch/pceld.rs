@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MPL-2.0
+//! `LaserActive` NEC PAC firmware admission and LD-ROM² launch.
+
+use std::{fs, io, path::Path, sync::Arc};
+
+use sha1::{Digest, Sha1};
+use top_content::{
+    Family, Source,
+    mmi::{MediaInfo, MmiSet},
+};
+use top_i18n::t;
+use top_runtime::{
+    NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, PreparedPceCd, config::Config, identify_nec_pac,
+};
+use top_session::CdRegion;
+use top_ui::{
+    game_list::System,
+    settings::{BiosRow, DataFolder},
+};
+
+use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, pce};
+use crate::{folders::Folders, load_error::Problem};
+
+pub(crate) const NAME: &str = "LD-ROM²";
+pub(crate) const BIOS: &str = "pce-nec-pac";
+
+pub(crate) fn game_key(key: &str) -> bool {
+    key.starts_with("pceld-")
+}
+
+fn key(info: &MediaInfo) -> String {
+    format!(
+        "pceld-{:x}",
+        sha2::digest::Output::<sha2::Sha256>::from(info.manifest_sha256)
+    )
+}
+
+pub(crate) fn key_at(path: &Path) -> io::Result<String> {
+    MediaInfo::probe(path)
+        .map(|info| key(&info))
+        .map_err(io::Error::other)
+}
+
+fn read_firmware(path: &Path) -> io::Result<(NecPac, Vec<u8>)> {
+    if path.metadata()?.len() != NEC_PAC_BIOS_LEN as u64 {
+        return Err(io::Error::other(t!("pce-ld-bios-invalid")));
+    }
+    let bytes = fs::read(path)?;
+    let row =
+        identify_nec_pac(&bytes).ok_or_else(|| io::Error::other(t!("pce-ld-bios-invalid")))?;
+    Ok((row, bytes))
+}
+
+pub(crate) fn inspect_bios(path: &Path) -> io::Result<()> {
+    read_firmware(path).map(drop)
+}
+
+fn resolve_firmware(
+    config: &Config,
+    folder: &Path,
+    region: Option<CdRegion>,
+) -> io::Result<(NecPac, Vec<u8>)> {
+    if let Some(path) = crate::bios::path(config, BIOS) {
+        let (row, bytes) = read_firmware(path)?;
+        if region.is_some_and(|region| row.region != region) {
+            return Err(io::Error::other(t!("pce-ld-bios-region", found = row.name)));
+        }
+        return Ok((row, bytes));
+    }
+    let mut paths: Vec<_> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    paths.sort_unstable();
+    let found: Vec<_> = paths
+        .iter()
+        .filter_map(|path| read_firmware(path).ok())
+        .collect();
+    NEC_PACS
+        .iter()
+        .filter(|row| region.is_none_or(|want| row.region == want))
+        .find_map(|row| found.iter().find(|(found, _)| found == row))
+        .cloned()
+        .ok_or_else(|| io::Error::other(t!("pce-ld-bios-missing")))
+}
+
+pub(crate) fn bios_row(config: &Config, folder: &Path) -> BiosRow {
+    let (status, warning) = match resolve_firmware(config, folder, None) {
+        Ok((row, _)) => (row.name.to_owned(), false),
+        Err(error) => (error.to_string(), true),
+    };
+    BiosRow {
+        key: BIOS,
+        label: "LaserActive NEC PAC",
+        status,
+        detail: "PAC-N10, PAC-N1, PCE-LP1".into(),
+        overridden: crate::bios::path(config, BIOS).is_some(),
+        warning,
+        alternative_boot: None,
+        candidates: Vec::new(),
+    }
+}
+
+pub(super) fn stage(
+    config: &Config,
+    folders: &Folders,
+    source: &Source,
+    trace: &crate::load_trace::Trace,
+    info: &MediaInfo,
+) -> Result<Staged, Refusal> {
+    let key = key(info);
+    let refuse = |problem| Refusal::new(source, Some(key.clone()), problem);
+    let media_error = |detail: String| refuse(Problem::new(t!("pce-ld-media-invalid"), detail));
+    let region = match info.region_code.as_deref() {
+        Some("U") => Some(CdRegion::Usa),
+        Some("J") => Some(CdRegion::Japan),
+        _ => None,
+    };
+    let bios = folders.path(DataFolder::Bios, config);
+    let (pac, firmware) = resolve_firmware(config, &bios, region).map_err(|error| {
+        let mut problem = Problem::new(t!("pce-ld-bios-required"), error.to_string());
+        problem.firmware = true;
+        problem.firmware_system = Some(System::PcEngineLd);
+        refuse(problem)
+    })?;
+    let staging = folders
+        .path(DataFolder::Root, config)
+        .join("Cache")
+        .join("ld-rom2");
+    fs::create_dir_all(&staging).map_err(|error| media_error(error.to_string()))?;
+    let media =
+        MmiSet::open(&source.path, &staging).map_err(|error| media_error(error.to_string()))?;
+    if media.manifest.sha256 != info.manifest_sha256 {
+        return Err(media_error(
+            "The MMI manifest changed during launch.".into(),
+        ));
+    }
+    let firmware_hash = Sha1::digest(&firmware).into();
+    let prepared =
+        PreparedPceCd::new_ld(firmware, Arc::new(media), pce::live_options(config, &key))
+            .map_err(|error| media_error(format!("{error:?}")))?;
+    let mut accessories = pce::accessories(config, &key);
+    accessories.tennokoe2 = false;
+    prepared
+        .boot_with_accessories(accessories, std::num::NonZeroU64::MIN)
+        .map_err(|error| media_error(format!("{error:?}")))?;
+    let files = pce::save_files(folders, config, &key);
+    Ok(Staged {
+        trace: trace.clone(),
+        discovery: None,
+        mdplus_off: None,
+        mdplus: None,
+        patch_title: Some(info.name.clone()),
+        source: source.clone(),
+        key,
+        files,
+        board: BoardStatus {
+            short: NAME.into(),
+            full: format!("LaserActive · {}", pac.name),
+            source: BoardSource::Explicit,
+            sms_profile: None,
+        },
+        svp_cartridge_boot: false,
+        family: Family::PcEngine,
+        disc_targets: Vec::new(),
+        launch: Launch::Pce(Box::new(pce::PceStart::disc(
+            prepared,
+            accessories,
+            folders.path(DataFolder::Saves, config),
+            String::new(),
+            (pac.name, firmware_hash),
+        ))),
+        save_enabled: false,
+        bytes: Vec::new(),
+    })
+}

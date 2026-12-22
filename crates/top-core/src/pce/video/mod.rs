@@ -189,13 +189,14 @@ impl Video {
         at: u64,
         sink: &mut dyn FrameSink,
         observe: bool,
+        pac: Option<&mut super::ld::Pac>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
         if self.next_edge() != at {
             return (None, [0; 2]);
         }
         let raster = match self {
             Self::Blank(raster) => raster,
-            Self::Fitted(chips) => return chips.edge(at, sink, observe),
+            Self::Fitted(chips) => return chips.edge(at, sink, observe, pac),
         };
         let line = (raster.dot == 0).then_some((raster.field, raster.line));
         if sink.wants_pixels() {

@@ -472,6 +472,10 @@ fn routed_shares(stems: &PsgStems, cnt_h: u16, pcm: [i8; 2]) -> [[i32; 2]; 6] {
 /// once per side.
 fn mix(stems: &PsgStems, cnt_h: u16, pcm: [i8; 2]) -> [i32; 2] {
     let shares = routed_shares(stems, cnt_h, pcm);
+    mix_shares(&shares)
+}
+
+fn mix_shares(shares: &[[i32; 2]; 6]) -> [i32; 2] {
     core::array::from_fn(|side| {
         let psg: i32 = shares[..4].iter().map(|share| share[side]).sum();
         let direct: i32 = shares[4..].iter().map(|share| share[side]).sum();
@@ -502,6 +506,59 @@ const fn fifo_of(offset: u16) -> Option<usize> {
         Some(((offset - FIFO_A) / 4) as usize)
     } else {
         None
+    }
+}
+
+/// Source contributions sampled at the PWM latch, before guest I/O on the
+/// same edge can change the mixer registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorPwm {
+    shares: [[i32; 2]; 6],
+    bias: u16,
+    powered: bool,
+}
+
+/// Presentation mixer. Its integration state is session-owned and never
+/// enters canonical audio, movie evidence or a savestate.
+pub struct SoundMonitor(Sound);
+
+impl SoundMonitor {
+    #[must_use]
+    pub const fn new(sound: &Sound) -> Self {
+        Self(*sound)
+    }
+
+    /// Consume an accepted edge, publishing before any same-edge level change.
+    pub fn advance(
+        &mut self,
+        at: GbaCut,
+        sound: &Sound,
+        pwm: Option<MonitorPwm>,
+        mask: u8,
+    ) -> Option<PcmSample> {
+        let sample = if self.0.next_sample_edge() == at {
+            self.0.publish_sample(at)
+        } else {
+            None
+        };
+        self.0.integrate(sound.state.at);
+        self.0.state.stopped = sound.state.stopped;
+        if !sound.psg.enabled() {
+            self.0.state.hold = [0; 2];
+        } else if let Some(pwm) = pwm {
+            let mut shares = pwm.shares;
+            for (index, share) in shares.iter_mut().enumerate() {
+                if mask & (1 << index) == 0 {
+                    *share = [0; 2];
+                }
+            }
+            self.0.state.hold = if pwm.powered && mask != 0 {
+                mix_shares(&shares).map(|level| pwm_level(level, pwm.bias))
+            } else {
+                [0; 2]
+            };
+        }
+        sample
     }
 }
 
@@ -605,6 +662,14 @@ impl Sound {
             requests.b = self.state.fifos[1].pop();
         }
         requests
+    }
+
+    pub(super) fn monitor_pwm(&self) -> MonitorPwm {
+        MonitorPwm {
+            shares: self.stems().routed,
+            bias: self.state.bias,
+            powered: self.psg.enabled(),
+        }
     }
 
     /// The pending PWM latch, at `at == next_deadline()`. Returns the level

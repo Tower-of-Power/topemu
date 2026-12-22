@@ -382,6 +382,10 @@ settings-master-volume-slider = Volume
 settings-master-mute = Mute
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100% uses the default level for each system. Loud peaks are softened to reduce distortion.
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = Sunlight
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = Light reaching the solar sensor of the running game, from dark to full sun.
 
 ## Controls tab: help, reset and the How to use card's notes.
 
@@ -426,6 +430,10 @@ settings-cartridge-heading = Cartridge
 settings-cartridge-help-neogeo = Auto uses the MVS MV-1 world BIOS (or AES for AES-only sets). Unavailable board variants explain why they cannot boot yet.
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = Auto reads the scheme from the cartridge catalogue, then the file name and the image itself. Choose a scheme when the game does not start or its picture breaks.
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = Auto
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = Auto reads the board from the file's header or the cartridge database. Choose a board when neither describes it. Sound chip says which POKEY the cartridge carries.
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = Choose a cartridge board if you know which one the game uses.
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -736,6 +744,12 @@ settings-ngcd-prepare-card-help = Starts Universe BIOS in the background to sele
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx boot ROM
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = Atari 7800 NTSC BIOS
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = Atari 7800 PAL BIOS
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = Atari 7800 High Score Cartridge ROM
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -965,6 +979,13 @@ pcfx-exe-invalid = The PC-FXGA program could not be loaded: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Choose another file. The console is saving its backup memory to this one.
 
+settings-bios-slot-pce-nec-pac = LaserActive NEC PAC
+pce-ld-bios-missing = No NEC PAC firmware found.
+pce-ld-bios-invalid = Choose a verified 512 KiB NEC PAC firmware image.
+pce-ld-bios-region = The selected firmware ({ $found }) belongs to another region.
+pce-ld-bios-required = LD-ROM² requires NEC PAC firmware for this region.
+pce-ld-media-invalid = The LD-ROM² image could not be opened.
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
@@ -972,3 +993,8 @@ settings-cartridge-help-a5200 = Auto uses what is known about the file. Choose a
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS
 settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integrity claims.
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = Game Boy Advance BIOS

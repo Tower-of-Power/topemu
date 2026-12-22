@@ -196,13 +196,13 @@ pub enum GuestDiagnosticKind {
     TdoPbusRewrite = 67,
     /// An ARM60 transfer reaches an unclaimed board address.
     TdoBadDecode = 68,
-    /// A MARIA object descriptor was truncated.
+    /// A MARIA object was cut short by the DMA budget.
     A7800MariaObjectTruncated = 69,
     /// A MARIA display list exceeded its bound before termination.
     A7800MariaListOverrun = 70,
     /// A MARIA display list or list-list fetch reached unfitted RAM or ROM.
     A7800MariaFetchUnmapped = 71,
-    /// A mode change occurred while MARIA DMA was pending.
+    /// MARIA CTRL changed the mode or effective DMA enable outside VBLANK.
     A7800ModeChangeDuringDma = 72,
     /// A DLI arrived while an earlier DLI was pending or active.
     A7800DliOverlap = 73,
@@ -214,7 +214,7 @@ pub enum GuestDiagnosticKind {
     A7800HeaderCatalogueConflict = 76,
     /// Volatile RAM was read before the first guest write.
     A7800UninitialisedRam = 77,
-    /// A dummy cartridge access switched banks.
+    /// A dummy or indexed cartridge access switched banks.
     A7800DummyBankSwitch = 78,
     /// Sally executed a JAM opcode.
     A7800SallyJam = 79,
@@ -247,11 +247,41 @@ pub enum GuestDiagnosticKind {
     A5200Jam = 92,
     /// An indexed store or dummy write changed the mapped cartridge bank.
     A5200HotspotWrite = 93,
+    /// An OAM byte write was ignored.
+    GbaOamByteWrite = 94,
+    /// An OBJ VRAM byte write was ignored.
+    GbaObjVramByteWrite = 95,
+    /// A BG VRAM byte was driven onto both halfword lanes.
+    GbaBgVramByteWrite = 96,
+    /// A palette byte was driven onto both halfword lanes.
+    GbaPaletteByteWrite = 97,
+    /// A wide SRAM access reached the byte-wide bus.
+    GbaWideSram = 98,
+    /// A CPU data read received the protected BIOS latch.
+    GbaProtectedBiosRead = 99,
+    /// A DMA read from BIOS returned the DMA latch.
+    GbaDmaBiosRead = 100,
+    /// An EEPROM command burst does not fit the wired chip.
+    GbaEepromDmaLength = 101,
+    /// A configured save chip has no SDK identification marker.
+    GbaMissingSaveMarker = 102,
+    /// Guest code consumed WRAM before writing it.
+    GbaUninitialisedRam = 103,
+    /// An ARM word transfer used a misaligned address.
+    GbaMisalignedWord = 104,
+    /// A timer equality loop saw its target with prefetch and skipped it without.
+    GbaPrefetchSensitiveWait = 105,
 }
 
-const _: () = assert!((GuestDiagnosticKind::A5200HotspotWrite as u32) < u128::BITS);
+const _: () = assert!((GuestDiagnosticKind::GbaPrefetchSensitiveWait as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    /// Whether this rule belongs to the Game Boy Advance detector set.
+    #[must_use]
+    pub const fn is_gba(self) -> bool {
+        matches!(self as u8, 94..=105)
+    }
+
     /// Whether this rule belongs to the Atari 5200 detector set.
     #[must_use]
     pub const fn is_a5200(self) -> bool {
@@ -265,6 +295,12 @@ impl GuestDiagnosticKind {
             self,
             Self::A5200ListWrap | Self::A5200ScreenWrap | Self::A5200BaseBits
         )
+    }
+
+    /// Whether this rule belongs to the Atari 7800 detector set.
+    #[must_use]
+    pub const fn is_a7800(self) -> bool {
+        matches!(self as u8, 69..=80)
     }
 
     /// Whether this rule applies to the Atari Lynx family.
@@ -390,6 +426,10 @@ impl GuestDiagnosticKind {
 
     /// Stable identifier for logs and settings.
     #[must_use]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "The append-only diagnostic identifiers use one exhaustive mapping."
+    )]
     pub const fn id(self) -> &'static str {
         match self {
             Self::X32RvWindowFetch => "x32-rv-window-fetch",
@@ -486,6 +526,18 @@ impl GuestDiagnosticKind {
             Self::A5200StackOverflow => "a5200-stack-overflow",
             Self::A5200Jam => "a5200-jam",
             Self::A5200HotspotWrite => "a5200-hotspot-write",
+            Self::GbaOamByteWrite => "gba-oam-byte-write",
+            Self::GbaObjVramByteWrite => "gba-obj-vram-byte-write",
+            Self::GbaBgVramByteWrite => "gba-bg-vram-byte-write",
+            Self::GbaPaletteByteWrite => "gba-palette-byte-write",
+            Self::GbaWideSram => "gba-wide-sram",
+            Self::GbaProtectedBiosRead => "gba-protected-bios-read",
+            Self::GbaDmaBiosRead => "gba-dma-bios-read",
+            Self::GbaEepromDmaLength => "gba-eeprom-dma-length",
+            Self::GbaMissingSaveMarker => "gba-missing-save-marker",
+            Self::GbaUninitialisedRam => "gba-uninitialised-ram",
+            Self::GbaMisalignedWord => "gba-misaligned-word",
+            Self::GbaPrefetchSensitiveWait => "gba-prefetch-sensitive-wait",
         }
     }
 
@@ -581,6 +633,24 @@ pub struct GuestDiagnostic {
     pub detail: GuestDetail,
 }
 
+/// Retained-only GBA evidence destined for the debugger's host collector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GbaGuestFact {
+    Diagnostic(GuestDiagnostic),
+    /// An applied WRAM beat. The offset includes the physical bank, so CPU
+    /// aliases and DMA share the same initialization history.
+    Wram {
+        offset: usize,
+        diagnostic: GuestDiagnostic,
+    },
+    TimerPoll {
+        diagnostic: GuestDiagnostic,
+        target: u16,
+        control: u16,
+        prefetch: bool,
+    },
+}
+
 /// SNES engine that generated a physical access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnesFaultSource {
@@ -668,6 +738,13 @@ pub enum GuestDetail {
         line: u16,
         slot: u8,
     },
+    /// ARM instruction and committed bus evidence from the GBA.
+    Gba {
+        pc: Option<u32>,
+        value: u32,
+        width: u8,
+        dma: Option<u8>,
+    },
     /// ECR cause of a fatal V810 exception.
     PcfxFatal { code: u16 },
     /// Atari Lynx observation and the instruction responsible, when available.
@@ -720,6 +797,57 @@ pub enum GuestDetail {
         line: u16,
         dot: u16,
         mapper: Option<&'static str>,
+    },
+    /// Atari 7800 evidence from committed board and CPU edges.
+    A7800 {
+        pc: Option<u16>,
+        evidence: A7800Evidence,
+    },
+}
+
+/// Facts retained for Atari 7800 guest observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A7800Evidence {
+    DmaBudget {
+        request_dot: u64,
+        charged_dots: u16,
+    },
+    DmaPointer {
+        dll: bool,
+        value: u8,
+    },
+    Ctrl {
+        old: u8,
+        value: u8,
+        dma_changed: bool,
+    },
+    Dli {
+        prior_pending: bool,
+    },
+    Inptctrl {
+        old: u8,
+        value: u8,
+    },
+    Fallback {
+        value: u8,
+    },
+    Header {
+        conflicts: u8,
+    },
+    Ram {
+        value: u8,
+    },
+    Bank {
+        old: u8,
+        new: u8,
+        dummy: bool,
+    },
+    Jam {
+        opcode: u8,
+    },
+    Pokey {
+        chip: usize,
+        audc: u8,
     },
 }
 

@@ -33,10 +33,12 @@ pub enum System {
     NeoGeoCd,
     Unidentified,
     Atari2600,
+    Atari7800,
     NeoGeoPocket,
     NeoGeoPocketColor,
     GameBoy,
     GameBoyColor,
+    Gba,
     Lynx,
     Nes,
     Fds,
@@ -44,6 +46,7 @@ pub enum System {
     Tdo,
     PcEngine,
     PcEngineCd,
+    PcEngineLd,
     SuperGrafx,
     PcFx,
     Atari5200,
@@ -74,18 +77,21 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 28] = [
+    pub const ROWS: [Self; 31] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
         Self::Lynx,
+        Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
         Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,
+        Self::Gba,
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,
@@ -132,6 +138,13 @@ impl System {
                 Color32::from_rgb(204, 139, 94),
                 "2600",
             ),
+            Self::Atari7800 => info(
+                "atari.7800",
+                "Atari - 7800",
+                "Atari 7800",
+                Color32::from_rgb(168, 116, 138),
+                "7800",
+            ),
             Self::Atari5200 => info(
                 "atari.5200",
                 "Atari - 5200",
@@ -153,6 +166,13 @@ impl System {
                 Color32::from_rgb(222, 112, 72),
                 "PCE",
             ),
+            Self::PcEngineLd => info(
+                "nec.pceld",
+                "NEC - LD-ROM² (LaserActive)",
+                "LD-ROM²",
+                Color32::from_rgb(182, 136, 74),
+                "LD²",
+            ),
             Self::PcEngineCd => info(
                 "nec.pcecd",
                 "NEC - PC Engine CD / TurboGrafx-CD",
@@ -173,6 +193,13 @@ impl System {
                 "Game Boy",
                 Color32::from_rgb(134, 168, 114),
                 "GB",
+            ),
+            Self::Gba => info(
+                "nintendo.gba",
+                "Nintendo - Game Boy Advance",
+                "Game Boy Advance",
+                Color32::from_rgb(98, 170, 180),
+                "GBA",
             ),
             Self::GameBoyColor => info(
                 "nintendo.gbc",
@@ -267,17 +294,20 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 26] = [
+    pub const CATALOG: [Self; 29] = [
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
         Self::Lynx,
+        Self::PcEngineLd,
         Self::PcEngine,
         Self::PcEngineCd,
         Self::PcFx,
         Self::SuperGrafx,
         Self::Fds,
         Self::GameBoy,
+        Self::Gba,
         Self::GameBoyColor,
         Self::Nes,
         Self::Snes,

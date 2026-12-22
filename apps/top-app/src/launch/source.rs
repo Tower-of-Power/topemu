@@ -7,7 +7,7 @@ use std::{
 };
 
 const EXTENSIONS: &[&str] = &[
-    "c", "h", "s", "asm", "inc", "i", "cpp", "cc", "hpp", "x68", "68k", "z80", "bas", "lst",
+    "c", "h", "s", "asm", "inc", "i", "cpp", "cc", "hpp", "rs", "x68", "68k", "z80", "bas", "lst",
 ];
 
 /// Read a source file that a sidecar names, from the directory beside it. The
