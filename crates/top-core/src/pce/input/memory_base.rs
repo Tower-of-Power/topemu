@@ -12,8 +12,9 @@ use top_state::{MemBlock, MemClass, MemId, Pod};
 pub(in crate::pce) const PATH: [u8; 4] = *b"MBAS";
 pub(in crate::pce) const CHUNK: [u8; 4] = *b"PCMB";
 pub(in crate::pce) const RAM: MemId = MemId { path: PATH, key: 1 };
-pub(in crate::pce) const LEN: usize = 128 * 1024;
-const BIT_MASK: u32 = (LEN as u32 * 8) - 1;
+const ADDRESS_BITS: u32 = 17;
+pub(in crate::pce) const LEN: usize = 1 << ADDRESS_BITS;
+const BIT_MASK: u32 = (1 << (ADDRESS_BITS + 3)) - 1;
 const HEADER: u8 = 33;
 
 #[derive(Clone, Copy, PartialEq, Eq, Pod)]

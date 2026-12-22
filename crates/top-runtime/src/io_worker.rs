@@ -12,7 +12,8 @@ use std::{
 };
 
 mod ngcd_card;
-use ngcd_card::{CardConflict, ProfileCard};
+pub(crate) use ngcd_card::CardConflict;
+use ngcd_card::ProfileCard;
 pub use ngcd_card::{ngcd_card_is_blank, save_prepared_ngcd_card_if_blank};
 
 enum SaveSource {
@@ -278,13 +279,12 @@ fn open_pce(path: &Path, length: usize) -> io::Result<(ProfileCard, Option<Vec<u
     })
 }
 
-pub(crate) fn card_conflict(error: &io::Error) -> Option<Option<Vec<u8>>> {
+pub(crate) fn card_conflict(error: &io::Error) -> Option<&CardConflict> {
     error
         .get_ref()
         .and_then(|error| error.downcast_ref::<SaveIoError>())
         .and_then(|error| error.source.get_ref())
         .and_then(|error| error.downcast_ref::<CardConflict>())
-        .map(|conflict| conflict.0.clone())
 }
 
 pub(crate) fn worker_gone<T>(_: T) -> io::Error {

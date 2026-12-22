@@ -224,7 +224,13 @@ fn read_image(path: &Path, length: usize) -> io::Result<Option<Vec<u8>>> {
 }
 
 #[derive(Debug)]
-pub(super) struct CardConflict(pub(super) Option<Vec<u8>>);
+pub(crate) struct CardConflict(Option<Vec<u8>>);
+
+impl CardConflict {
+    pub(crate) fn primary(&self) -> Option<&[u8]> {
+        self.0.as_deref()
+    }
+}
 
 impl std::fmt::Display for CardConflict {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

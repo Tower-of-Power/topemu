@@ -159,7 +159,9 @@ impl SlotCard {
                 PortRead::stored(self.rom[index], storage(ROM, index))
             }
             (PageTarget::Ram(bank), Fitted::Populous(card)) => card.peek(bank, offset),
-            (PageTarget::Ram(_), Fitted::Tennokoe(card)) => card.peek(offset as u32),
+            (PageTarget::Ram(_), Fitted::Tennokoe(card)) => {
+                card.peek(u32::try_from(offset).expect("8 KiB page offset"))
+            }
             (PageTarget::Ram(_) | PageTarget::Open, _) => PortRead::OPEN,
         }
     }

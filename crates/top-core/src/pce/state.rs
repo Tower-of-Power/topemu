@@ -361,20 +361,43 @@ pub struct PceScalars {
 }
 
 #[derive(Clone, Copy)]
+enum ExpansionLayout {
+    Absent,
+    Backup,
+    Cd,
+    SuperCd,
+}
+
+impl ExpansionLayout {
+    fn new(bram: bool, cd: bool, super_ram: bool) -> Self {
+        match (bram, cd, super_ram) {
+            (_, true, true) => Self::SuperCd,
+            (_, true, false) => Self::Cd,
+            (true, false, _) => Self::Backup,
+            _ => Self::Absent,
+        }
+    }
+
+    fn has_cd(self) -> bool {
+        matches!(self, Self::Cd | Self::SuperCd)
+    }
+
+    fn has_bram(self) -> bool {
+        !matches!(self, Self::Absent)
+    }
+}
+
+#[derive(Clone, Copy)]
 struct Layout {
-    bram: bool,
-    cd: bool,
+    expansion: ExpansionLayout,
     memory_base: bool,
-    super_ram: bool,
     card_version: u16,
 }
 
 impl Layout {
     const BASE: Self = Self {
-        bram: false,
-        cd: false,
+        expansion: ExpansionLayout::Absent,
         memory_base: false,
-        super_ram: false,
         card_version: mapper::VERSION,
     };
 }
@@ -382,10 +405,12 @@ impl Layout {
 impl Parameters {
     fn layout(&self) -> Layout {
         Layout {
-            bram: self.cd.is_some() || self.accessories.tennokoe2,
-            cd: self.cd.is_some(),
+            expansion: ExpansionLayout::new(
+                self.accessories.tennokoe2,
+                self.cd.is_some(),
+                self.has_super_ram(),
+            ),
             memory_base: self.accessories.memory_base,
-            super_ram: self.has_super_ram(),
             card_version: mapper::version(self.profile.mapper),
         }
     }
@@ -394,14 +419,14 @@ impl Parameters {
 macro_rules! instances {
     ($visit:ident, $layout:expr) => {
         let layout = $layout;
-        if layout.cd {
+        if layout.expansion.has_cd() {
             $visit!(adpcm, AdpcmView, adpcm::PATH, adpcm::CHUNK, VERSION);
         }
-        if layout.bram {
+        if layout.expansion.has_bram() {
             $visit!(optional bram, BramState, BRAM_PATH, BRAM_CHUNK, VERSION);
         }
         $visit!(card, CardState, mapper::PATH, mapper::CHUNK, layout.card_version);
-        if layout.cd {
+        if layout.expansion.has_cd() {
             $visit!(optional cd, CdState, cd::PATH, cd::CHUNK, VERSION);
         }
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
@@ -412,7 +437,7 @@ macro_rules! instances {
         $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
         $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
-        if layout.super_ram {
+        if matches!(layout.expansion, ExpansionLayout::SuperCd) {
             $visit!(super_ram, SuperState, SUPER_PATH, SUPER_CHUNK, VERSION);
         }
         $visit!(video, Raster, video::PATH, video::CHUNK, VERSION);
@@ -486,7 +511,7 @@ impl Stateful for Machine {
             || s.input.pins > 3
             || s.cd.is_some() != config.cd.is_some()
             || !s.super_ram.valid(config.cd)
-            || s.bram.is_some() != config.layout().bram
+            || s.bram.is_some() != config.layout().expansion.has_bram()
             || s.memory_base.is_some() != config.accessories.memory_base
             || s.memory_base.is_some_and(|base| !base.valid(s.input.pins))
             || s.board.irq > 1
@@ -638,8 +663,8 @@ impl Stateful for Machine {
 
     fn get_positional<R: Get>(&self, s: &mut PceScalars, r: &mut R) -> Result<(), StateError> {
         let layout = self.params.layout();
-        s.cd = layout.cd.then(CdState::default);
-        s.bram = layout.bram.then(BramState::default);
+        s.cd = layout.expansion.has_cd().then(CdState::default);
+        s.bram = layout.expansion.has_bram().then(BramState::default);
         s.memory_base = layout.memory_base.then(MemoryBaseState::default);
         macro_rules! get {
             (optional $field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
@@ -673,10 +698,12 @@ impl Stateful for Machine {
         instances!(
             hash,
             Layout {
-                bram: s.bram.is_some(),
-                cd: s.cd.is_some(),
+                expansion: ExpansionLayout::new(
+                    s.bram.is_some(),
+                    s.cd.is_some(),
+                    s.super_ram.present()
+                ),
                 memory_base: s.memory_base.is_some(),
-                super_ram: s.super_ram.present(),
                 card_version: mapper::VERSION,
             }
         );

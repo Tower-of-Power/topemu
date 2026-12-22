@@ -46,7 +46,11 @@ impl Tennokoe {
         match (address / PAGE, address % PAGE) {
             (0x78..=0x7f, 0) => self.open = data != 0,
             (0x40..=0x47, offset) if self.open => {
-                return write_ram(&mut self.ram, offset as u32, data);
+                return write_ram(
+                    &mut self.ram,
+                    u32::try_from(offset).expect("8 KiB page offset"),
+                    data,
+                );
             }
             _ => {}
         }

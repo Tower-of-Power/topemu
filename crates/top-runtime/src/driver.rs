@@ -2217,11 +2217,11 @@ impl SaveRam {
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }
-        if let Some(primary) = result.as_ref().err().and_then(io_worker::card_conflict) {
+        if let Some(conflict) = result.as_ref().err().and_then(io_worker::card_conflict) {
             if let Some(AuxiliarySave::Pce(store)) = self.auxiliary
                 && let Some(pce) = session.pce_session()
             {
-                pce.detach_save_conflict(store, primary);
+                pce.detach_save_conflict(store, conflict.primary());
             } else {
                 session.detach_save_card();
             }

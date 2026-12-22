@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host-owned PC Engine save stores (ADR-0033, Shared save ownership).
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String};
 
 use top_core::pce::{PceBase, PceError, PceRegion, PceSaveStore, cd::CdUnit};
 use top_host_api::{
@@ -169,11 +169,11 @@ impl PceSession {
     }
 
     /// Keep a private working image when a different writer has taken over.
-    pub fn detach_save_conflict(&mut self, store: PceSaveStore, primary: Option<Vec<u8>>) {
+    pub fn detach_save_conflict(&mut self, store: PceSaveStore, primary: Option<&[u8]>) {
         if let Some(save) = &mut self.saves[store as usize]
             && let Some(bytes) = primary.filter(|bytes| bytes.len() == store.byte_len())
         {
-            save.image.confirmed = bytes;
+            save.image.confirmed.copy_from_slice(bytes);
         }
         self.detach_save(store, PceSaveDetachReason::CompetingWriter);
     }
