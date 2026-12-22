@@ -988,7 +988,7 @@ use super::{
 };
 use crate::profile::{Hooks, Stage};
 use top_bus::{CycleKind, CycleReq, CycleStatus, Received, Receiving, Size, Transaction};
-use top_lspc::{Graphics, Lanes, Lspc, PALETTE_BANK_BYTES};
+use top_lspc::{Graphics, Lspc, PALETTE_BANK_BYTES};
 use top_ngcd::irq::Irq;
 use top_state::{MemBlock, MemClass, MemId, pod_struct};
 use top_time::Time;
@@ -1095,6 +1095,8 @@ pub(super) struct Controls {
     requests: u8,
     sprite_bank: u8,
     pcm_bank: u8,
+    /// Bit 0 is the immediate VRAM hypothesis. Bit 1 belonged to the retired
+    /// HACK-0025: older states can carry it, and it is never set or reported.
     pub(super) video_hacks_fired: u8,
     pub(super) dma: Dma,
     pub(super) decoder: Decoder,
@@ -1729,20 +1731,11 @@ impl Memory {
                     c.irq.acknowledge_video(ack);
                 }
             }
-            0x40_0000..=0x7f_ffff if word => {
-                self.video
-                    .palette_word_write(addr, u16::from_be_bytes([hi, lo]));
-            }
             0x40_0000..=0x7f_ffff => {
-                // NGCD lane rule: the byte lands in the half chosen by A1 of the
-                // addressed word, the high half when clear (single-source (Geolith),
-                // U-0734). The shared palette store only takes the lane.
-                let (value, lanes) = if addr & 2 == 0 {
-                    (u16::from(lo) << 8, Lanes::HIGH)
-                } else {
-                    (u16::from(lo), Lanes::LOW)
-                };
-                self.video.palette_write(addr, value, lanes);
+                // A byte write stores the byte in both halves of the addressed
+                // word, at an even or an odd address (LSPC §4, U-0734).
+                self.video
+                    .palette_word_write(addr, u16::from_be_bytes([if word { hi } else { lo }, lo]));
             }
             0x80_0000..=0xbf_ffff => {
                 assert!(self.ram[CARD].set((addr >> 1) & (CARD_LEN - 1), lo));

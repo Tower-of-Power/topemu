@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Two independent CPU buses, shared board effects ordered by the scheduler.
 use super::{
-    Grid, MAIN, NgcdMachine, PALETTE_HYPOTHESIS, SOUND, VRAM_HYPOTHESIS,
+    Grid, MAIN, NgcdMachine, SOUND, VRAM_HYPOTHESIS,
     board::{Controls, Memory},
     dma::{self, Dma, Start},
     later,
@@ -88,15 +88,19 @@ impl NgcdMachine {
         }
         let req = *record.req();
         let hooks = exec.exec.hooks();
-        if master == MAIN
-            && let Some((id, bit)) = self.video_hypothesis(req, at)
-        {
-            if self.stop_without_hypothesis(exec, at, id) {
+        if master == MAIN && self.immediate_vram(req, at) {
+            if self.stop_without_hypothesis(exec, at, VRAM_HYPOTHESIS) {
                 return None;
             }
-            self.controls.video_hacks_fired |= bit;
+            self.controls.video_hacks_fired |= 1;
             if X::OBSERVED {
-                exec.event(MAIN, &Event::HardwareHypothesis { id, at });
+                exec.event(
+                    MAIN,
+                    &Event::HardwareHypothesis {
+                        id: VRAM_HYPOTHESIS,
+                        at,
+                    },
+                );
             }
         }
         if master == MAIN && Dma::is_start(&req) {
@@ -205,25 +209,21 @@ impl NgcdMachine {
         true
     }
 
-    fn video_hypothesis(&self, req: CycleReq, at: u64) -> Option<(HackId, u8)> {
+    fn immediate_vram(&self, req: CycleReq, at: u64) -> bool {
         let addr = req.addr as usize & 0xff_ffff;
         let write = req.kind.is_write();
         let word = req.size == Size::Word;
         if req.kind == CycleKind::Pin || req.kind == CycleKind::Iack {
-            return None;
-        }
-        if (0x40_0000..=0x7f_ffff).contains(&addr) && !word && write {
-            return Some((PALETTE_HYPOTHESIS, 2));
+            return false;
         }
         if !(0x3c_0000..=0x3c_000e).contains(&addr) || addr & 1 != 0 || !word && !write {
-            return None;
+            return false;
         }
         let [lo, hi, ..] = req.data.to_le_bytes();
         let value = u16::from_be_bytes([if word { hi } else { lo }, lo]);
         self.memory
             .video
             .needs_immediate_vram(addr & 15, write, value, at)
-            .then_some((VRAM_HYPOTHESIS, 1))
     }
 }
 

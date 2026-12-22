@@ -373,8 +373,8 @@
 //! palette aperture update the full entry. A CPU **byte write stores the byte in
 //! both halves** of the addressed word, at an even or an odd address. The
 //! 68000 drives a written byte on D15–D8 and D7–D0 together (M68000 User's
-//! Manual, data strobe control table, which calls it implementation-specific), and the wiki
-//! reports that the two palette RAM /WE pins are tied, so one strobe writes
+//! Manual, data strobe control table, which calls it implementation-specific),
+//! and the wiki reports that the two palette RAM /WE pins are tied, so one strobe writes
 //! both halves (\[21]). The AES and MV2B buffer forms that strobe from the
 //! palette decode and R/W alone, without UDS or LDS (\[45]). MAME agrees: the
 //! CD machine inherits the cartridge palette handler, which stores the full bus
@@ -385,7 +385,7 @@
 //! The CD evidence is by design continuity. The wiki lists palette RAM as a
 //! separate part on the top-loading boards with NEO-GRC and NEO-GRZ (\[46],
 //! \[47]). NEO-GRZ is also described as integrating palette RAM on the CDZ. No
-//! schematic or readback of a CD board is published, so [U-0734] stays open.
+//! CD board schematic or readback was found, so [U-0734] stays open.
 //! Two divergences are recorded and not followed. Geolith, the reference
 //! emulator for this system, picks one half from the **word index** parity,
 //! which matches no 68000 strobe. `NeoCD` and `FBNeo` replace the half named by
@@ -1668,8 +1668,9 @@ impl Lspc {
     /// Replace the selected lanes of one word through the selected CPU
     /// aperture. The aperture offset mirrors every 8 KiB and a byte offset
     /// inside a word addresses that word. The chip never chooses the lanes: a
-    /// byte write picks them in the board that calls this (by A1 on the Neo Geo
-    /// CD), and `value` carries the byte in the lane that is replaced.
+    /// byte write picks them in the board that calls this (both on the Neo Geo
+    /// CD, which replicates the byte), and `value` carries the data of each lane
+    /// that is replaced.
     pub fn palette_write(&mut self, aperture_offset: usize, value: u16, lanes: Lanes) {
         self.palette.write(
             self.bank_offset() + (aperture_offset & (PALETTE_BANK_BYTES - 2)),

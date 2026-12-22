@@ -27,7 +27,8 @@
 //! # Events
 //!
 //! - **LSPC and palette** ([`NeoEventKind::LspcWrite`], [`NeoEventKind::PaletteWrite`]):
-//!   the 68000's writes. A palette byte write names its lane in `lanes`.
+//!   the 68000's writes. `lanes` names the halves a palette
+//!   write stored: both for a word or a byte that the Neo Geo CD replicates.
 //! - **Interrupts** ([`NeoEventKind::Irq`], [`NeoEventKind::IrqAccepted`]): the level the
 //!   68000's pins moved to (0 is none) with the requests pending behind it, and the
 //!   acknowledge cycle with the vector the board supplied.
@@ -200,8 +201,9 @@ impl NeoEventCategory {
 pub enum NeoEventKind {
     /// The 68000 wrote an LSPC port (`port` is the byte offset in the window).
     LspcWrite { port: u8, value: u16 },
-    /// The 68000 wrote the palette aperture at byte `offset`. `lanes` is `0b11` for a
-    /// word, `0b10` for the high byte and `0b01` for the low byte of `value`.
+    /// The 68000 wrote the palette aperture at byte `offset`. `lanes` is `0b11`
+    /// when both halves are stored (a word, or a byte the board replicates), `0b10`
+    /// for the high byte and `0b01` for the low byte of `value`.
     PaletteWrite { offset: u32, value: u16, lanes: u8 },
     /// The Z80 wrote the sound chip's port `port` (0 to 3).
     YmWrite { port: u8, value: u8 },
