@@ -40,8 +40,8 @@ where
     /// Discard output written since the checkpoint.
     fn rewind_output(&mut self, mark: &Self::OutputMark);
 
-    /// Execute the pass indicated by [Execution::pass]. During discovery, record
-    /// speculative work with [Execution::verify_cut] or [Execution::note_executed].
+    /// Execute the pass indicated by [`Execution::pass`]. During discovery, record
+    /// speculative work with [`Execution::verify_cut`] or [`Execution::note_executed`].
     /// The retained pass must reach its exclusive target. The ties pass must
     /// write no retained output.
     ///
