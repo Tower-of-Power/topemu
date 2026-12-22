@@ -219,8 +219,7 @@ No further MARIA boundary controls publication. If the video mux has
 selected MARIA while bit 1 is clear and locked, emit blank MARIA codes
 on that source while using TIA timing to discover boundaries. This retains bit 3 as the
 independent video select, even on an unusual lock value. The stock
-`$FD` path selects TIA. Before #731, stop on the published fallback
-latch with a typed unsupported-mode result instead of running past it.
+`$FD` path selects TIA.
 
 In the 2600 regime use [ADR-0020] §2.1 exactly in TIA clocks. Use real wraps
 including RSYNC, qualify a falling VSYNC after two wraps high, and force
@@ -249,9 +248,8 @@ beginning of an interval that can change source. If it does change,
 encode each raster unoccluded and express the selection as maximal runs
 in reference ticks relative to the frame regime's line origins, split
 at each line boundary. Fixed-source intervals serialize only their
-selected source. Before #731 a request to present TIA video is typed
-unsupported, while the latch and TIA timing still take effect. Present an ordinary fixed-source interval in
-that source's geometry. For a partial hand-off or an interval with more
+selected source. Present an ordinary fixed-source interval in that source's
+geometry. For a partial hand-off or an interval with more
 than one output source, record its timed video, deliver the preceding
 complete picture (blank if absent), and publish its elapsed time and
 indexed PCM normally. A mid-field file restore with no matching capture

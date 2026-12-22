@@ -30,6 +30,7 @@ mod io_tests;
 #[cfg(test)]
 mod tests;
 
+use alloc::boxed::Box;
 use core::{fmt, num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
@@ -80,13 +81,13 @@ pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
 pub const MACHINE_TAG: [u8; 4] = *b"A780";
-pub const BEHAVIOUR_EPOCH: u32 = 3;
+pub const BEHAVIOUR_EPOCH: u32 = 5;
 pub const TIE_REVISION: u16 = 2;
-pub const POSITIONAL_REVISION: u16 = 7;
+pub const POSITIONAL_REVISION: u16 = 9;
 pub const FRAME_CUT_REVISION: u16 = 3;
 
 const POLICY: &[u8] =
-    b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v1/io-v2";
+    b"A780/cart-v1/tie-v2/inptctrl-v1/pokey-phi2-v1/pcm-v2/frame-cut-v3/optical-v2/io-v2/compat-v1";
 const SRAM_LEN: usize = 4096;
 
 static TABLE: ResourceTable =
@@ -195,6 +196,7 @@ pub enum PowerOnError {
     BiosAmbiguous(BiosRole),
     UnsupportedScheme(BoardConfig),
     CartConfiguration(top_cart::a7800::Malformed),
+    CompatibilityCart(top_cart::A2600MapperError),
     BatterySize {
         expected: Option<usize>,
         actual: usize,
@@ -230,6 +232,7 @@ impl fmt::Display for PowerOnError {
             Self::CartConfiguration(error) => {
                 write!(f, "invalid Atari 7800 cartridge configuration: {error:?}")
             }
+            Self::CompatibilityCart(error) => error.fmt(f),
             Self::BatterySize { expected, actual } => write!(
                 f,
                 "cartridge battery image has {actual} bytes, expected {expected:?}"
@@ -430,7 +433,7 @@ impl System<A7800> {
         )
     }
 
-    /// Power on with firmware and working SRAM for a fitted High Score Cartridge.
+    /// Power on with firmware and working High Score SRAM for HSC or XM.
     ///
     /// # Errors
     /// Refuses invalid or missing firmware, invalid cartridge and save geometry,
@@ -475,6 +478,45 @@ impl System<A7800> {
         )
     }
 
+    /// Connect an Atari 2600 cartridge to a stock Atari 7800 and run its BIOS.
+    ///
+    /// # Errors
+    /// Refuses unqualified firmware, unsupported cartridge schemes and invalid
+    /// controller or cartridge media.
+    pub fn a7800_power_on_2600_cart(
+        config: Config,
+        scheme: top_cart::A2600Scheme,
+        payload: &[u8],
+        bios_candidates: &[&[u8]],
+        instance: NonZeroU64,
+        eeprom: Option<&[u8]>,
+    ) -> Result<Self, PowerOnError> {
+        let BoardConfig {
+            region,
+            controllers,
+            ..
+        } = config.cartridge;
+        if config.cartridge
+            != (BoardConfig {
+                region,
+                controllers,
+                ..BoardConfig::default()
+            })
+        {
+            return Err(PowerOnError::UnsupportedScheme(config.cartridge));
+        }
+        Self::assemble(
+            config,
+            payload,
+            Bios::resolve(config.timing(), bios_candidates)?,
+            instance,
+            None,
+            None,
+            eeprom,
+            Some(scheme),
+        )
+    }
+
     fn power_on_expanded(
         config: Config,
         payload: &[u8],
@@ -485,14 +527,24 @@ impl System<A7800> {
     ) -> Result<Self, PowerOnError> {
         use top_cart::a7800::Expansion;
 
-        let hsc = if config.cartridge.expansion == Expansion::HighScore {
-            Some(expansion::HighScore::new(media.hsc, true)?)
-        } else {
-            None
+        let hsc = match config.cartridge.expansion {
+            Expansion::None => None,
+            Expansion::HighScore => Some(expansion::HighScore::new(media.hsc, true)?),
+            Expansion::Xm => Some(expansion::HighScore::new(media.hsc, false)?),
         };
-        Self::assemble(config, payload, bios, instance, battery, hsc, media.eeprom)
+        Self::assemble(
+            config,
+            payload,
+            bios,
+            instance,
+            battery,
+            hsc,
+            media.eeprom,
+            None,
+        )
     }
 
+    #[allow(clippy::too_many_arguments)] // Immutable launch media for both slot types.
     fn assemble(
         config: Config,
         payload: &[u8],
@@ -501,9 +553,22 @@ impl System<A7800> {
         battery: Option<&[u8]>,
         hsc: Option<expansion::HighScore>,
         initial_eeprom: Option<&[u8]>,
+        scheme_2600: Option<top_cart::A2600Scheme>,
     ) -> Result<Self, PowerOnError> {
         let power = config.power();
-        let cart = cart::Slot::new(config.cartridge, payload, power, battery)?;
+        let slot_payload = if scheme_2600.is_some() {
+            &[][..]
+        } else {
+            payload
+        };
+        let cart = cart::Slot::new(config.cartridge, slot_payload, power, battery)?;
+        let compat_cart = scheme_2600
+            .map(|scheme| cart::compatibility_cart(scheme, payload, power))
+            .transpose()?;
+        let geometry = compat_cart.as_ref().map(|cart| top_a2600::cart::Geometry {
+            banks: cart.bank_count(),
+            ram_banks: cart.ram_bank_count(),
+        });
         let controllers = config.cartridge.controllers;
         ports::validate_controllers(controllers)?;
         let fitted = controllers[1] == top_cart::a7800::Controller::AtariVox;
@@ -515,6 +580,7 @@ impl System<A7800> {
             cart.battery(),
             hsc.as_ref(),
             image.as_ref().map(MemBlock::bytes),
+            scheme_2600.zip(geometry),
         );
         let identity = MachineIdentity {
             fingerprint: parameters.fingerprint(),
@@ -571,7 +637,10 @@ impl System<A7800> {
                 A7800TimingProfile::Pal => top_bus::av::VideoStandard::Pal,
             },
             cart,
+            compat_cart,
             hsc,
+            xm: (config.cartridge.expansion == top_cart::a7800::Expansion::Xm)
+                .then(|| Box::new(expansion::Xm::new())),
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
             #[cfg(test)]
@@ -633,7 +702,7 @@ impl System<A7800> {
     /// Inspect cartridge wiring and mapping without issuing a bus strobe.
     #[must_use]
     pub fn a7800_cartridge(&self) -> &dyn CartridgeInspect {
-        &self.machine.sys.bus.cart
+        &self.machine.sys.bus
     }
 
     /// Battery RAM working bytes at the current cut. The session writer
@@ -676,18 +745,19 @@ impl System<A7800> {
         self.machine.sys.board.boundary
     }
 
+    /// Next fixed boundary or the latest possible detected TIA boundary.
     #[must_use]
     pub fn a7800_next_frame_cut(&self) -> Option<Time> {
         let m = &self.machine.sys;
         let cut = Time::a7800(m.next_frame(self.cut().edge));
-        (!m.bus.control.fallback() && A7800Timebase::is_live(cut)).then_some(cut)
+        A7800Timebase::is_live(cut).then_some(cut)
     }
 
     /// Advance without capture, returning a typed Atari 7800 stop.
     ///
     /// # Errors
     /// Refuses invalid target times or provisional state, and returns a
-    /// typed stop on fallback or time exhaustion.
+    /// typed stop on time exhaustion.
     pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
         self.run_board(
             None,
@@ -699,11 +769,11 @@ impl System<A7800> {
         )
     }
 
-    /// Advance the board and stream native MARIA spans and indexed PCM.
+    /// Advance the board and stream native MARIA and TIA spans and indexed PCM.
     ///
     /// # Errors
     /// Refuses invalid target times or provisional state, and returns a
-    /// typed stop at the current cut on fallback, TIA video or time exhaustion.
+    /// typed stop at the current cut on time exhaustion.
     pub fn a7800_run_until_av(
         &mut self,
         target: Time,
@@ -776,15 +846,10 @@ impl System<A7800> {
         output: Option<&mut dyn FrameSink>,
         trace: slots::Trace<'_>,
     ) -> Result<Time, RunError> {
-        let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let from = self.cut();
         self.machine.begin_provisional();
         let m = &mut self.machine.sys;
         let (cut, stop) = match m.advance(from.edge, output, trace) {
-            Ok(edge) if m.bus.control.fallback() => (Time::a7800(edge), Some(Stop::Atari2600Mode)),
-            Ok(edge) if present_video && m.bus.control.tia_video() => {
-                (Time::a7800(edge), Some(Stop::TiaVideo))
-            }
             Ok(edge) => (Time::a7800(edge), None),
             Err((edge, reason)) => (Time::a7800(edge), Some(reason)),
         };
