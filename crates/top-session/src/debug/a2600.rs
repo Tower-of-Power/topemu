@@ -987,6 +987,7 @@ impl A2600Debugger {
                     (Goal::Instruction, None, false)
                 }
             }
+            StepUnit::MariaZone | StepUnit::MariaDli => return Err(DebugError::Unsupported),
             StepUnit::Line => (Goal::Line, None, false),
             StepUnit::Field => (Goal::Field, None, false),
             StepUnit::Beam(BeamTarget::Wsync) => (Goal::Wsync, None, true),

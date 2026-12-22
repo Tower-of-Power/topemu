@@ -690,7 +690,8 @@ pub(crate) fn sms_settings(
         | Family::Snes
         | Family::Nes
         | Family::Fds
-        | Family::GameBoyAdvance => {
+        | Family::GameBoyAdvance
+        | Family::Atari7800 => {
             return Err(top_session::UnsupportedCartridgeFamily(family.label()));
         }
     };
@@ -1530,6 +1531,14 @@ fn stage_bytes_with_key(
     }
     let resolution = resolution.payload;
     report_conflicting_hints(resolution);
+    if resolution.family == Family::Atari7800 {
+        return Err(refuse(
+            Some(&key),
+            load_error::unsupported_family(top_session::UnsupportedCartridgeFamily(
+                resolution.family.label(),
+            )),
+        ));
+    }
     if resolution.family == Family::Atari2600 {
         return a2600::stage(config, folders, source, key, bytes, resolution);
     }
