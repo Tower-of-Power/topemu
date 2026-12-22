@@ -1684,6 +1684,37 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
+fn atari_5200_core1_file_layout() {
+    use top_core::a5200::{Config, FirmwareRole};
+    use top_core::cartridge::a5200::Scheme;
+    use top_state::file;
+
+    let system = System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear4,
+        &[0; 4096],
+        FirmwareRole::Testboot,
+        Some(&[0; 2048]),
+        INSTANCE,
+    )
+    .unwrap();
+    let mut tools = system.a5200_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
+    let chunks = file_chunks(&bytes[..len]);
+    for (tag, version, layout) in [
+        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"6502", 1, 0x0d08_9419_8535_c90f),
+        (*b"ANTC", 1, 0xf112_b374_a108_93fc),
+        (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
+        (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
@@ -1714,6 +1745,47 @@ fn pce_core1_identity() {
         assert!(
             chunks.contains(&expected),
             "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn pce_cd1_identity() {
+    use top_core::pce::{
+        PceProfile,
+        cd::{CdBoard, CdBoot, CdUnit, FirmwareRole},
+    };
+
+    let rom = [0; 8192];
+    let boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let sys = System::new_pce_cd(PceProfile::default(), boot, INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xfc, 0x15, 0xac, 0xfd, 0x61, 0x7c, 0xb5, 0x66, 0xd7, 0x4f, 0x9e, 0xfe, 0xfa, 0x16,
+            0x54, 0x05
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for expected in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
+        (*b"PCMX", 2, 0x7d59_5a3f_dbfa_26f4),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE CD instance {expected:?}"
         );
     }
 }
