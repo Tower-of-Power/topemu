@@ -330,6 +330,7 @@
 //! - U-3301 — Main-bus pull-up population by 65XE/800XE board revision.
 //! - U-3302 — Physical RNMI button sampling and pulse timing on 400/800.
 //! - U-3303 — Unused PORTB input decay on unmeasured board variants.
+//! - U-3306 — Hardware reset qualification within an XL/XE bus slot.
 //!
 //! ## References
 //!
@@ -386,15 +387,21 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+mod input;
 mod machine;
+mod run;
 mod state;
+mod video;
 
+pub use input::{ConsoleInput, InputError};
 pub use machine::{Config, Machine};
+pub use run::{A8, A8Ext, FieldTarget, PowerOnError};
 pub use state::{Parameters, Scalars};
 pub use top_a8::{
     MACHINE_TAG,
     board::BusSample,
-    mmu::{BusMaster, RomImages},
+    console::ConsoleKey,
+    mmu::{BusMaster, Region, RomImages},
     profile::{BoardProfile, Boot, LaunchError, Model, VideoStandard},
 };
 

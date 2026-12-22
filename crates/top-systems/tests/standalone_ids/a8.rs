@@ -29,7 +29,7 @@ fn a8_xl_xe_resource_and_cold_identity() {
     assert_eq!(identity.behaviour_epoch, 1);
     assert_eq!(
         identity.fingerprint,
-        0xcf5f_8c8e_78d1_f883_ae08_77e6_6b92_4ca0_u128.to_be_bytes()
+        0x2a27_be81_8807_6f61_2abf_37a3_1daa_e472_u128.to_be_bytes()
     );
 
     let mut changed = config;
@@ -87,6 +87,8 @@ fn a8_xl_xe_file_instances_are_registered() {
     Machine::visit(&mut machine.scalars(), &mut layouts).unwrap();
     assert_eq!(layouts.0[0], ([0; 4], *b"A8BD"));
     assert_eq!(layouts.0[5], ([5, 0, 0, 0], *b"PIA "));
-    assert_eq!(layouts.0.len(), 6);
+    assert_eq!(layouts.0[6], ([6, 0, 0, 0], *b"A8IO"));
+    assert_eq!(layouts.0[7], ([7, 0, 0, 0], *b"A8AV"));
+    assert_eq!(layouts.0.len(), 8);
     assert!(layouts.0.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }

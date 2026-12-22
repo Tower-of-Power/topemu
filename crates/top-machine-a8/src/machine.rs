@@ -2,7 +2,9 @@
 //! XL/XE motherboard assembly. The board owns the address map and the
 //! distinction between retained bus data and the byte sampled by ANTIC.
 
-use top_6502::{Cpu, Registers, Sally};
+use core::num::NonZeroU32;
+
+use top_6502::{Cpu, Direction, Registers, Sally};
 use top_a8::{
     board::{Board, apply_boot_inputs},
     console::ConsolePanel,
@@ -14,17 +16,21 @@ use top_a8::{
     pia_wiring,
     sio_port::SioPort,
 };
-use top_antic::{Antic, Timing};
+use top_antic::{Antic, Beam, SLOTS_PER_LINE, Timing};
 use top_cart::a8::{CartEdge, Driven, Slot};
 use top_core::{Resource, ResourceTable};
 use top_gtia::{Gtia, Standard, Variant};
+use top_pia::{C2Drive, Side};
 use top_pokey::{Pokey, PotInput};
+use top_sio::bus::HostLines;
 use top_state::{MemId, file::PowerOn, xxh64};
 use top_time::Time;
 
 use crate::{
-    BoardProfile, Boot, BusMaster, BusSample, LaunchError, Model, Parameters, RomImages,
-    VideoStandard, state::BusCycle,
+    BoardProfile, Boot, BusMaster, BusSample, LaunchError, Model, Parameters, Region, RomImages,
+    VideoStandard,
+    input::Inputs,
+    state::{BusCycle, OutputState},
 };
 
 pub(super) const BOARD_PATH: [u8; 4] = [0; 4];
@@ -36,6 +42,8 @@ pub(super) const RAM: MemId = MemId {
 };
 pub(super) const COLOUR_TICKS: u64 = 45;
 pub(super) const SLOT_TICKS: u64 = 2 * COLOUR_TICKS;
+pub(super) const LINE_TICKS: u64 = SLOTS_PER_LINE as u64 * SLOT_TICKS;
+pub(super) const MAX_CUT: u64 = u64::MAX - SLOT_TICKS;
 
 static TABLE: ResourceTable =
     ResourceTable::exact::<1, { Resource::Global as usize + 1 }>(|seed| {
@@ -63,6 +71,11 @@ pub struct Machine {
     pub(super) keyboard: KeyboardConnector,
     pub(super) ports: [ControllerDevice; 4],
     pub(super) sio: SioPort,
+    pub(super) inputs: Inputs,
+    pub(super) output: OutputState,
+    // Both phases of a strobe run at the same tick. This flag is clear at
+    // every exclusive cut, including cuts between the two slot edges.
+    pub(super) publish_pins: bool,
 }
 
 impl Machine {
@@ -121,13 +134,14 @@ impl Machine {
             keyboard: KeyboardConnector::Fixed(KeyboardMatrix::default()),
             ports: [ControllerDevice::Empty; 4],
             sio: SioPort::new(DiskShelf::default()),
+            inputs: Inputs::COLD,
+            output: OutputState::COLD,
+            publish_pins: false,
         };
         apply_boot_inputs(profile, config.boot, machine.keyboard, &mut machine.console);
         // The computer starts with the CONSOL latch clear (GTIA note 31).
         let _ = machine.gtia.write(0, 0x1f, 0);
-        machine
-            .gtia
-            .set_console_inputs(machine.console.consol_levels() | 8);
+        machine.publish_console();
         machine.publish_triggers();
         machine.drive_pots();
         machine.pokey.set_serial_inputs(machine.sio.data_in(), true);
@@ -146,6 +160,18 @@ impl Machine {
         self.board.profile()
     }
 
+    /// The SALLY register file at the retained cut.
+    #[must_use]
+    pub fn cpu_registers(&self) -> Registers {
+        self.cpu.registers()
+    }
+
+    /// The slot currently offered by ANTIC.
+    #[must_use]
+    pub const fn beam(&self) -> Beam {
+        self.antic.beam()
+    }
+
     /// Inspect the given CPU or ANTIC view at a local tick. The peek never
     /// acknowledges a PIA flag, strobes a mapper or changes bus retention.
     #[must_use]
@@ -157,20 +183,22 @@ impl Machine {
                 address,
             },
             pia_wiring::samples(self.profile(), self.ports),
-            |io| self.peek_chip(io),
+            |io| read_chip(&self.gtia, &self.pokey, &self.antic, io),
         )
     }
 
-    fn peek_chip(&self, io: Io) -> Driven {
-        match io {
-            Io::Gtia(reg) => Driven::byte(self.gtia.read(u16::from(reg))),
-            Io::Pokey(reg) => Driven::byte(self.pokey.read(reg)),
-            Io::Antic(reg) => Driven::byte(self.antic.read(u16::from(reg))),
-            Io::Pia(_) | Io::Expansion => Driven::OPEN,
-        }
+    /// The bytes ANTIC has fetched for the current text or bitmap line.
+    #[must_use]
+    pub const fn line_buffer(&self) -> &[u8; 48] {
+        self.antic.line_buffer()
     }
 
-    fn publish_triggers(&mut self) {
+    pub(super) fn publish_console(&mut self) {
+        self.gtia
+            .set_console_inputs(self.console.consol_levels() | 8);
+    }
+
+    pub(super) fn publish_triggers(&mut self) {
         let mut levels = 0;
         for (port, level) in self
             .board
@@ -183,13 +211,123 @@ impl Machine {
         self.gtia.set_triggers(levels);
     }
 
-    fn drive_pots(&mut self) {
+    pub(super) fn drive_pots(&mut self) {
         let inputs = pot_lines(self.profile(), self.ports).map(|line| match line {
             PotLine::Grounded => PotInput::Grounded,
             PotLine::Jack(PotDrive::Open) => PotInput::Open,
             PotLine::Jack(PotDrive::Position(position)) => PotInput::from_position(position),
         });
         self.pokey.set_pot_inputs(inputs);
+    }
+
+    #[inline]
+    pub(super) fn read_bus(&mut self, master: BusMaster, at: u64, address: u16) -> BusSample {
+        let edge = CartEdge {
+            time: Time::md(at),
+            address,
+        };
+        let samples = pia_wiring::samples(self.profile(), self.ports);
+        self.board.read(master, edge, samples, |io| {
+            read_chip(&self.gtia, &self.pokey, &self.antic, io)
+        })
+    }
+
+    #[inline]
+    pub(super) fn cpu_transfer(&mut self, at: u64, address: u16, direction: Direction) -> u8 {
+        let (region, value) = match direction {
+            Direction::Read => {
+                let sample = self.read_bus(BusMaster::Cpu, at, address);
+                (sample.region, sample.value)
+            }
+            Direction::Write(value) => {
+                let edge = CartEdge {
+                    time: Time::md(at),
+                    address,
+                };
+                let region = self.board.write(edge, value, |io, byte| match io {
+                    Io::Gtia(reg) => {
+                        let cycle = self.antic.beam().cycle;
+                        if let Some(latch) = self.gtia.write(cycle, u16::from(reg), byte) {
+                            self.output.audio.set_speaker(latch & 8 != 0);
+                        }
+                    }
+                    Io::Pokey(reg) => self.pokey.write(reg, byte),
+                    Io::Antic(reg) => self.antic.write(u16::from(reg), byte),
+                    Io::Pia(_) | Io::Expansion => {}
+                });
+                (region, value)
+            }
+        };
+        self.publish_pins |= changes_pins(region);
+        self.bus.shared = value;
+        value
+    }
+
+    pub(super) fn publish_mapping(&mut self) {
+        self.board.publish_after_strobe();
+        self.publish_triggers();
+    }
+
+    pub(super) fn sio_transmit(&mut self, at: u64) {
+        let sid = self.sio.transmit(at);
+        self.pokey.set_serial_inputs(sid, true);
+    }
+
+    pub(super) fn sio_receive(&mut self, at: u64) {
+        let pia = self.board.pia();
+        let sid = self.sio.receive(
+            at,
+            HostLines {
+                sod: self.pokey.serial_output(),
+                command: pia.c2(Side::B) != C2Drive::Low,
+                motor: pia.c2(Side::A) != C2Drive::Low,
+            },
+        );
+        self.pokey.set_serial_inputs(sid, true);
+    }
+}
+
+#[inline]
+fn read_chip(gtia: &Gtia, pokey: &Pokey, antic: &Antic, io: Io) -> Driven {
+    match io {
+        Io::Gtia(reg) => Driven::byte(gtia.read(u16::from(reg))),
+        Io::Pokey(reg) => Driven::byte(pokey.read(reg)),
+        Io::Antic(reg) => Driven::byte(antic.read(u16::from(reg))),
+        Io::Pia(_) | Io::Expansion => Driven::OPEN,
+    }
+}
+
+#[inline]
+pub(super) const fn changes_pins(region: Region) -> bool {
+    matches!(region, Region::Io(Io::Pia(_)) | Region::Cartridge(_))
+}
+
+pub(super) const fn grid(standard: VideoStandard) -> NonZeroU32 {
+    match standard {
+        VideoStandard::Ntsc => NonZeroU32::new(161_079_525).unwrap(),
+        VideoStandard::Pal => NonZeroU32::new(159_610_272).unwrap(),
+    }
+}
+
+pub(super) const fn previous(beam: Beam, standard: VideoStandard) -> Beam {
+    if beam.cycle != 0 {
+        Beam {
+            line: beam.line,
+            cycle: beam.cycle - 1,
+        }
+    } else {
+        let line = if beam.line == 0 {
+            match standard {
+                VideoStandard::Ntsc => 261,
+                VideoStandard::Pal => 311,
+            }
+        } else {
+            beam.line - 1
+        };
+        Beam {
+            line,
+            cycle: SLOTS_PER_LINE - 1,
+        }
     }
 }
 

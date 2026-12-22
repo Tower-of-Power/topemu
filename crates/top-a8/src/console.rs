@@ -22,6 +22,8 @@ pub enum ConsoleKey {
     Reset = 3,
 }
 
+top_state::pod_enum!(ConsoleKey: u8 { Start = 0, Select = 1, Option = 2, Reset = 3 });
+
 /// Held console panel contacts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConsolePanel {

@@ -5,3 +5,6 @@
 # XL/XE motherboard pins, bus continuation and console panel (ADR-0039).
 # File descriptor computed independently; pending verification by the gate.
 41384244 1 2e06f5c32d53b65c
+# Timestamped console inputs and pending reset. NTSC/PAL native GTIA and PCM continuation.
+4138494f 1 ee7cee4875e19732
+41384156 1 e343c21d59246cea

@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use top_6502::{Cpu, Lines, Registers, Sally, Snapshot, Timing};
 use top_a8::{board::BoardState, console::ConsolePanel, pia_wiring};
 use top_antic::{Antic, AnticState};
+use top_audio::a5200::{Mixer, PROFILE as AUDIO_PROFILE};
 use top_gtia::{Gtia, State as GtiaState};
 use top_pia::{Pia, PiaState};
 use top_pokey::{Pokey, PokeyState};
@@ -18,9 +19,12 @@ use top_time::{DomainId, Time};
 use crate::{
     BEHAVIOUR_EPOCH, Boot, Config, MACHINE_TAG, Machine, Model, RomImages, TIE_REVISION,
     VideoStandard,
+    input::{CAPACITY, Inputs},
     machine::{
-        BOARD_PATH, COLOUR_TICKS, CPU_PATH, PIA_PATH, SLOT_TICKS, antic_timing, gtia_config,
+        BOARD_PATH, COLOUR_TICKS, CPU_PATH, MAX_CUT, PIA_PATH, SLOT_TICKS, antic_timing, grid,
+        gtia_config, previous,
     },
+    video::Video,
 };
 
 const BOARD_CHUNK: [u8; 4] = *b"A8BD";
@@ -32,7 +36,7 @@ const WIRING: &[u8] = b"SALLY/ANTIC/GTIA/POKEY/PIA; fixed keyboard, console, emp
 pub struct Parameters {
     config: Config,
     medium: [Medium; 2],
-    geometry: [u8; 5],
+    geometry: [u8; 6],
     tables: u64,
     fingerprint: [u8; 16],
 }
@@ -57,7 +61,7 @@ impl Parameters {
             Boot::Basic => 1,
             Boot::Game => 2,
         };
-        let geometry = [model, standard, ram_hi, ram_lo, boot];
+        let geometry = [model, standard, ram_hi, ram_lo, boot, AUDIO_PROFILE];
         let medium = [&rom.os, &rom.basic].map(|image| {
             image.as_ref().map_or(
                 Medium {
@@ -224,6 +228,27 @@ struct BoardScalars {
     console: ConsolePanel,
 }
 
+#[derive(Clone, Copy, Pod)]
+pub(super) struct OutputState {
+    #[id(1)]
+    pub(super) fields: u64,
+    #[id(2)]
+    pub(super) retime: u64,
+    #[id(3)]
+    pub(super) video: Video,
+    #[id(4)]
+    pub(super) audio: Mixer,
+}
+
+impl OutputState {
+    pub(super) const COLD: Self = Self {
+        fields: 0,
+        retime: 0,
+        video: Video::COLD,
+        audio: Mixer::POWER_ON,
+    };
+}
+
 /// Saved board continuation and one scalar instance per chip.
 #[derive(Clone, Copy, Pod)]
 pub struct Scalars {
@@ -239,6 +264,10 @@ pub struct Scalars {
     gtia: GtiaState,
     #[id(6)]
     pia: PiaState,
+    #[id(7)]
+    inputs: Inputs,
+    #[id(8)]
+    output: OutputState,
 }
 
 macro_rules! instances {
@@ -267,6 +296,8 @@ macro_rules! instances {
         );
         $visit!(gtia, GtiaState, [4, 0, 0, 0], Gtia::CHUNK, Gtia::VERSION);
         $visit!(pia, PiaState, PIA_PATH, Pia::CHUNK, Pia::VERSION);
+        $visit!(inputs, Inputs, [6, 0, 0, 0], *b"A8IO", 1_u16);
+        $visit!(output, OutputState, [7, 0, 0, 0], *b"A8AV", 1_u16);
     };
 }
 
@@ -279,7 +310,7 @@ impl Machine {
             behaviour_epoch: BEHAVIOUR_EPOCH as u32,
             tables: self.params.tables,
             continuations: &[],
-            host_event_capacity: 0,
+            host_event_capacity: CAPACITY,
         }
     }
 
@@ -303,6 +334,8 @@ impl Machine {
             pokey,
             gtia: self.gtia.snapshot(),
             pia,
+            inputs: self.inputs,
+            output: self.output,
         }
     }
 }
@@ -333,6 +366,9 @@ impl Stateful for Machine {
         self.antic.load_scalars(&s.antic);
         self.pokey.load_scalars(&s.pokey);
         self.gtia.load_scalars(&s.gtia);
+        self.inputs = s.inputs;
+        self.output = s.output;
+        self.publish_pins = false;
     }
 
     fn validate(s: &Scalars, params: &Parameters) -> Result<(), StateError> {
@@ -356,16 +392,30 @@ impl Stateful for Machine {
         Self::validate(s, params)?;
         let bus = s.board.bus;
         let open = bus.phase != SlotPhase::Closed;
+        let standard = params.config.profile.video();
+        let mut gtia = Gtia::power_on(gtia_config(standard));
+        gtia.load_scalars(&s.gtia);
         let mut pokey = Pokey::new();
         pokey.load_scalars(&s.pokey);
+        let beam = s.antic.beam();
+        let last = if open { beam } else { previous(beam, standard) };
         if cut.domain != DomainId::Md
-            || cut.edge > u64::MAX - SLOT_TICKS
+            || cut.edge > MAX_CUT
             || bus.next_half != cut.edge.div_ceil(COLOUR_TICKS) * COLOUR_TICKS
             || open != (bus.next_half % SLOT_TICKS != 0)
             || !s.antic.valid_board_cut(open)
             || s.gtia.next_clock() != 2 * s.antic.beam().cycle + u8::from(open)
             || pokey.half_clock() != bus.next_half / COLOUR_TICKS
             || !bus.valid_cpu(&s.cpu)
+            || !s.inputs.valid_at(cut.edge)
+            || s.output.audio.speaker() != (gtia.console_output() & 8 != 0)
+            || !s.output.audio.valid_at_rate(grid(standard), cut.edge)
+            || !s.output.video.valid_at(
+                cut.edge,
+                last.line,
+                2 * last.cycle + u8::from(!open),
+                gtia.held_clock(),
+            )
         {
             return Err(StateError::InvalidScalar);
         }
