@@ -150,7 +150,11 @@ impl Capture {
                 at: event.at.edge,
                 cause: None,
                 detail: GuestDetail::A5200 {
-                    pc: self.pc,
+                    pc: match kind {
+                        Kind::A5200ListWrap | Kind::A5200ScreenWrap => None,
+                        Kind::A5200DliOverlap | Kind::A5200VbiOverrun => Some(address),
+                        _ => self.pc,
+                    },
                     value,
                     frame: event.position.frame,
                     line: event.position.scanline,
