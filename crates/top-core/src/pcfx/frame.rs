@@ -20,6 +20,14 @@ pub struct PcfxField {
     reset: u64,
 }
 
+impl PcfxField {
+    /// Whether the interval opens on a field boundary (or at power-on).
+    #[must_use]
+    pub const fn aligned(self) -> bool {
+        self.aligned
+    }
+}
+
 /// A sink capable of rewinding both A/V streams during stop discovery.
 pub trait PcfxOutput: FrameSink {
     type Mark: Copy;
