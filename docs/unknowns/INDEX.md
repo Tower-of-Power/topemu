@@ -155,7 +155,7 @@ U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805
 | IDs | Scope |
 |---|---|
 | U-3300..U-3314 | Board, banking, reset, keyboard and ROMs |
-| U-3315..U-3319 | PIA |
+| U-3315..U-3319 | PIA ([U-3315, C2 mode-change edge history](U-3315-pia-c2-mode-change-history.md)) |
 | U-3320..U-3339 | SIO and drives |
 | U-3340..U-3349 | Media formats |
 | U-3350..U-3364 | Cartridges |
