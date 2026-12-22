@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "LED displays and EL marquee"
+question: "Do the display strobes act on the falling edge as MAME models, what do the digit decoders show for nibble values 10 to 15, what do the displays and the marquee..."
+impact: low
+impact_note: cabinet outputs shown by the frontend only
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2456 — LED displays and EL marquee
 

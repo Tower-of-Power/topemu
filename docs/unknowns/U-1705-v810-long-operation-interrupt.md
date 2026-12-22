@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "DIV and FPP abort windows and latency"
+question: "At which internal clocks are pending interrupts accepted during DIV/DIVU and FPP, and do operand classes change the acceptance window or trap priority?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1705 — DIV and FPP abort windows and latency
 

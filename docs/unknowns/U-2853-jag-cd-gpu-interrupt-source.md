@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: interrupt controller / CD"
+question: "Is the interrupt the CD BIOS redirects to the GPU the serial port's (enable 5) or the external input's (enable 0)?"
+impact: medium
+impact_note: "the CD read path depends on it"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2853 — Which Jerry source the CD BIOS GPU handler takes
 

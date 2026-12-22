@@ -1,3 +1,11 @@
+---
+system: all
+component: "Bus cycle / reset"
+question: "If a master is reset between bus grant and effect, does the target still complete the cycle?"
+impact: medium
+impact_note: "a granted cycle whose master is reset mid-way"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0123 — Reset of a master between bus grant and effect
 
 - System: `all`

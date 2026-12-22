@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Family BASIC Keyboard (`HVC-007`)"
+question: "What are the exact RC settling durations after `OUT0`/`OUT1` writes, and which multi-key chords produce phantom matrix ghosting without isolation diodes?"
+impact: low
+impact_note: "fast homebrew scan loops and simultaneous multi-key chords"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1175 — Family BASIC Keyboard (`HVC-007`) parasitic capacitance and matrix ghosting
 

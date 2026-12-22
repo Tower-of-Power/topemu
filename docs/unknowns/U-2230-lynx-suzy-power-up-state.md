@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy register reset"
+question: "Which sprite words, remapped pens and math sign latches have repeatable power-on or warm-reset values on each board?"
+impact: medium
+impact_note: "Power-up register array, pen table and sign latches"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2230 — Power-up register array, pen table and sign latches
 

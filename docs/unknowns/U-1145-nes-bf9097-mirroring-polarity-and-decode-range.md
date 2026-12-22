@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Camerica `BF9097` (Mapper 71.1)"
+question: "Is `BF9097` 1-screen mirroring decoded on `$8000–$9FFF` or `$8000–$BFFF`, and does bit 4 = `1` select `CIRAM A10 = 1` or `0`?"
+impact: low
+impact_note: "*Fire Hawk* (`BF9097`) and mapper 71.1 homebrew"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1145 — Camerica BF9097 mirroring polarity and register decode range
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TV standards / timebase"
+question: "Decided by ADR-0020 — board-local Md epoch at 160,312,500 ticks/s."
+impact: high
+impact_note: "SECAM scheduling; rounding silently respeeds every timed effect"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1450 — SECAM colour clock in the Md time domain
 

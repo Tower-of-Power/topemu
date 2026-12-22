@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Drive mechanics"
+question: "How do seek latency, lead-out and buffer-overrun recovery differ between original, Super and Duo mechanisms?"
+impact: medium
+impact_note: "stream deadlines and read retries."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1664: CD seek, sector read and overrun timing by mechanism
 
 ## Question

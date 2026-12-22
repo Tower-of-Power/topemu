@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Pad contacts"
+question: "Can a stock pad close opposite contacts and when does the register see a transition?"
+impact: medium
+impact_note: "synthetic opposites and sub-frame input polling"
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2260 — D-pad opposite contacts and transition timing
 

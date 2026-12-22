@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey palette"
+question: "How many 16 MHz ticks after a `GREENn`/`BLUEREDn` write does the new colour appear on `D0–D3`, and can a write take effect between two nibbles of one byte?"
+impact: medium
+impact_note: "Mid-line and mid-frame raster palette splits"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2215 — Palette write visibility window relative to pixel transfer and DMA fetch
 

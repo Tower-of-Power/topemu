@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Does a ROM command with a bank number beyond the physical image wrap, expose open bus, or select RAM on each 3E-family board?"
+impact: medium
+impact_note: "Partial-sized images and malformed bank values can expose incorrect RAM or ROM."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1445 — 3E family out-of-range bank decode
 

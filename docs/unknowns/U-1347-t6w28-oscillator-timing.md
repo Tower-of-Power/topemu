@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "T6W28 oscillators"
+question: "What are the reload, feedback and reset rules?"
+impact: medium
+impact_note: pitch and noise
+---
 # U-1347 — T6W28 counter timing, noise feedback and reset
 
 - System: `ngp`

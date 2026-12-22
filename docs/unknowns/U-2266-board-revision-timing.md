@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Board revision timing"
+question: "Which chip and PCB revisions match the two reference profiles, and are further timing differences measurable?"
+impact: medium
+impact_note: board selection and cycle timing
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2266 — Lynx board revision IDs and timing profiles
 

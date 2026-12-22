@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-015)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Works in BizHawk 2.9.1, fails in ..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0072 — Undiagnosed divergence: After Armageddon Gaiden [CD-015]
 
 - System: `mcd`

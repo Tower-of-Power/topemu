@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "Matrix and MAC timing and state"
+question: "What is MMULT’s setup, per-element cost and visible ACC state, and what happens outside the documented input range?"
+impact: medium
+impact_note: "Repeated matrix instructions and DSP saturation observe hidden state as well as GPR results."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2827 — Jaguar RISC matrix and mac timing and state
 
 **Question.** What is MMULT’s setup, per-element cost and visible ACC state, and what happens outside the documented input range?

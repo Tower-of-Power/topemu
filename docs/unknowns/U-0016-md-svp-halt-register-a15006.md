@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP (SSP1601)"
+question: "What does the SVP halt/control register at $A15006 do on real SSP1601 silicon: halt, restart, or status behaviour?"
+impact: medium
+impact_note: "SVP is in M2 scope (official library)"
+---
 # U-0016 — SVP halt register $A15006 semantics
 
 - System: `md`

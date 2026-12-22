@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge RAM / flash"
+question: "What exact Bank-1 wiring and fill byte did *Eye of the Beholder* 8 KiB NVRAM use, how are `LNX2` RAM banks wired, and does any title write NOR flash in-console?"
+impact: medium
+impact_note: "*Eye of the Beholder* saves and homebrew flash carts; Gearlynx 8 KiB Bank-1 RAM (`32 B` pages, `$00` fill), flash read-only"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2256 — On-board cartridge RAM/NVRAM and homebrew parallel NOR flash writes
 

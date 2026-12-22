@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprites"
+question: "What does the VDP draw for a sprite with an index of 80 or more?"
+impact: low
+impact_note: past the walk limit only
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0128 — Sprites with an index of 80 or more
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "OPNB FM strobes and DAC"
+question: "Where do pitch latches and operator writes take effect across the four OPNB channel paths? Which clock edges latch the stereo serial words after mixing, and what are the exact clip codes and zero crossings?"
+impact: low
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0754 — OPNB FM strobes and serial DAC apertures
 
 - **Question** — Where do pitch latches and operator writes take effect across the four OPNB channel paths? Which clock edges latch the stereo serial words after mixing, and what are the exact clip codes and zero crossings?

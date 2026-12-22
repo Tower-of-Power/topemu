@@ -1,3 +1,11 @@
+---
+system: snes
+component: "S-SMP timers"
+question: "Do T0OUT–T2OUT ($FD–$FF) power on as $0F across all revisions, and how does silicon arbitrate a read-clear landing on the exact bus cycle of a Stage-2 match?"
+impact: low
+impact_note: "cold-boot probes and edge-timed timer polling loops."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1554 — S-SMP timer cold power-on value and exact-edge $FD–$FF read-clear
 

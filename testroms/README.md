@@ -329,6 +329,11 @@ Use the [cc65 V2.19 tools installed for NES](#nes-ca65) for future fixtures in
 when the test needs a different cartridge layout. cc65 is a host build tool
 for these ROMs and adds no linked dependency to TopEmu.
 
+## Atari 8-bit computers (ca65 + ld65)
+
+See [the Atari 8-bit fixture setup](a8/README.md) for assembling and linking
+project-authored XEX fixtures into out-of-tree output.
+
 ## Atari 7800 (ca65 + ld65)
 
 The [Atari 7800 cartridges](a7800/README.md) use the same cc65 tools and are

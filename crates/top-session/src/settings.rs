@@ -234,6 +234,8 @@ pub const INTERLACE_KEY: &str = "md_interlace";
 pub const APERTURE_KEY: &str = "md_aperture";
 pub const TMSS_KEY: &str = "md_tmss";
 pub const PAD_KEYS: [&str; 2] = ["md_pad_1", "md_pad_2"];
+/// Resolution of Mega CD graphics operations (ADR-0005 §8.2).
+pub const MCD_RESOLUTION_KEY: &str = "mcd_internal_resolution";
 pub(crate) const DAC_PROFILE_KEY: &str = "dac_profile";
 const DAC_PROFILES: [(DacProfile, &str); 2] = [
     (MEASURED, "Measured (stock Mega Drive colours)"),
@@ -537,6 +539,7 @@ impl MdSettings {
     pub fn new(board: Board, machine: MdOptions) -> Self {
         let mut settings = Self::shared(board, machine, false);
         settings.add_run_ahead();
+        settings.add_mcd_resolution();
         settings
     }
 
@@ -805,6 +808,31 @@ impl MdSettings {
         });
         self.selected.push(0);
         self.active.push(0);
+    }
+
+    fn add_mcd_resolution(&mut self) {
+        self.schema.push(OptionDef {
+            description: "Draws the pictures the Mega CD rotates or scales with more detail. Uses more CPU. Not accurate to real hardware. Suspended while integrity mode is on. No effect on cartridge or 32X CD games.".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(EnhancementClass::InformedPresentation),
+            ..option(
+                MCD_RESOLUTION_KEY,
+                "Mega CD scaling detail",
+                "video",
+                &[("native", "Native"), ("2x", "2×"), ("4x", "4×")],
+                0,
+            )
+        });
+        self.selected.push(0);
+        self.active.push(0);
+    }
+
+    pub(crate) fn internal_resolution(&self) -> Option<top_enhance::Scale> {
+        match self.value(MCD_RESOLUTION_KEY) {
+            Some("2x") => Some(top_enhance::Scale::Two),
+            Some("4x") => Some(top_enhance::Scale::Four),
+            _ => None,
+        }
     }
 
     /// Narrow the pre-load catalog once the machine's cartridge is known.
@@ -1521,7 +1549,9 @@ impl MdSettings {
             .iter()
             .zip(&self.active)
             .map(|(option, &value)| {
-                let value = if (forced && option.category.as_deref() == Some("audio"))
+                let value = if (forced
+                    && (option.category.as_deref() == Some("audio")
+                        || option.key == MCD_RESOLUTION_KEY))
                     || (option.key == SVP_CLOCK_KEY
                         && !video_hacks.used(HackId::SvpClockMultiplier))
                     || (option.key == X32_FAST_CARTRIDGE_ROM_KEY

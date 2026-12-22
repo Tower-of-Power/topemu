@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI Thumb branch"
+question: "Is the Thumb conditional branch with condition 1110 undefined or an always-taken branch on the ARM7TDMI?"
+impact: low
+impact_note: "no compiler emits it."
+filed_from: "the ARM core implementation (issue #418) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1466 — Thumb conditional branch with condition 1110
 

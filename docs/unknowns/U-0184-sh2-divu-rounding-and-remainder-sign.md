@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 DIVU"
+question: "Which way does a normal DIVU quotient round, and which sign does the remainder take? H §10 does not say toward zero"
+impact: medium
+impact_note: "every non-overflow signed division"
+---
 # U-0184 — DIVU rounding direction and remainder sign
 
 - System: `32x`

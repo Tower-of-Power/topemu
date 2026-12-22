@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA read pins"
+question: "Do unused D6 and D7 outputs actively drive zero or merely decay low on each board?"
+impact: medium
+impact_note: software that reads unused bits can branch on the wrong bus value
+---
 # U-1414 — TIA read pins
 
 **Question** — Do unused D6 and D7 outputs actively drive zero or merely decay low on each board?

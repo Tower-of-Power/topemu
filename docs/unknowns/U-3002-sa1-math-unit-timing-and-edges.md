@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 arithmetic unit"
+question: "What intermediate `MR`/`OF` states appear before 5/6 cycles, what do divide-by-zero and negative exact-multiple division return, and does `$2250` bit 1 clear `OF`?"
+impact: medium
+impact_note: math routines without wait padding, negative/zero division, and overflow checks
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3002 — SA-1 arithmetic unit intermediate states, negative division, divide-by-zero, and overflow edge cases
 

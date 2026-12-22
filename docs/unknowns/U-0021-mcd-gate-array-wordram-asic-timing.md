@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate array / Word RAM / ASIC"
+question: "What are the gate-array (315-5548) register side effects, Word RAM arbitration timing (including access by the non-owner), graphics-ASIC cycle cost..."
+impact: high
+impact_note: "Mode 1 and ASIC homebrew hit exactly this"
+---
 # U-0021 — Mega CD gate-array internals: Word RAM arbitration, ASIC cycle cost, timers
 
 - System: `mcd`

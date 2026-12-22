@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "VDP power-on"
+question: "Which display registers, memory bits, port latches and counters have repeatable cold values before the first firmware write on each revision?"
+impact: medium
+impact_note: boot state
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0403 — Cold VDP state before startup software
 

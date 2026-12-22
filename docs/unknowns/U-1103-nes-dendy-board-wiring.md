@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Dendy controller, reset and audio wiring"
+question: "Which discrete UA6527P ÷15 / UA6538 Dendy boards expose which I/O lines, mic and detachable ports, and how do they route /OE, PPU reset and cartridge audio?"
+impact: medium
+impact_note: "A timing designation alone cannot identify the controller bit mask, valid emulated connector changes, clock edge count or expansion-audio path."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1103 — Dendy controller, reset and audio wiring
 

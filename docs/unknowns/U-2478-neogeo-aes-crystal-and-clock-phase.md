@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "AES crystal and clock phases"
+question: "What is the exact frequency of the AES crystal on each console revision, what is its tolerance, and what are the phase relations of the 24, 12, 8, 6 and 4 MHz clocks..."
+impact: medium
+impact_note: "the AES frame and audio rates, and PAL AES"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2478 — AES crystal and clock phases
 

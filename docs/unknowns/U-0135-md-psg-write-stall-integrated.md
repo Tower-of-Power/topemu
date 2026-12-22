@@ -1,3 +1,10 @@
+---
+system: md
+component: "Integrated PSG write timing and lane decode"
+question: "Does the integrated PSG add write waits, and when and on which lanes does a bus write take effect?"
+impact: medium
+impact_note: "probe byte lanes, DTACK, arbiter waits and write-to-audio delay"
+---
 # U-0135 — Integrated PSG write timing and lane decode
 
 - System: `md`

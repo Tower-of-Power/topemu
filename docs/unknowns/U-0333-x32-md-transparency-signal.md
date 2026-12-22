@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "MD transparency at the mux"
+question: "Which register-7 backdrop indices, borders and gain/operator pixels assert YS?"
+impact: high
+impact_note: "behind-MD overlays"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0333 — MD transparency presented to the 32X video mux
 

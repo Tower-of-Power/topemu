@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 interrupt / VDP"
+question: "Can a VDP register mask the Z80 interrupt, or is the line asserted regardless?"
+impact: low
+impact_note: "drivers gate the interrupt with DI/EI"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0096 — Can a VDP register mask the Z80 interrupt?
 
 - System: `md`

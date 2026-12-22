@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Pocket Sonar echo conversion"
+question: "When are samples ready, and what determines their data bits and update rate?"
+impact: high
+impact_note: "Host echoes cannot yet be calibrated to the bus"
+filed_from: "[Barcode Boy](../../crates/top-core/src/gb/barcode.rs) and [Pocket Sonar](../../crates/top-core/src/gb/cart/sonar.rs) specs (issue #821)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2022 — Pocket Sonar echo timing and data conversion
 

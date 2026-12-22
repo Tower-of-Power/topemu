@@ -1,3 +1,10 @@
+---
+system: gba
+component: "STOP wake"
+question: "Which oscillators and devices stop, which external sources wake, and what restart delay applies to each board?"
+impact: medium
+impact_note: "Standby software can observe frozen clocks and missed wake sources."
+---
 # U-2624 — STOP wake
 
 **Question.** Which oscillators and devices stop, which external sources wake, and what

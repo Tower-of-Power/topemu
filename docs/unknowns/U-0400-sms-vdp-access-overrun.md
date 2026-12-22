@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "VDP access slots"
+question: "What aligns an external access slot and its visible effect to an output pixel on SMS2 and GG?"
+impact: high
+impact_note: "mid-line VRAM and palette updates"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0400 — VRAM and CRAM writes that overlap a pending access
 

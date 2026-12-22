@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 timers"
+question: "Do the SA-1 H/V and 18-bit linear timers synchronize with PPU short/long scanlines, what is the exact `CTR` phase reset, and do timers run while SA-1 is halted or in reset?"
+impact: high
+impact_note: "raster-aligned SA-1 timer IRQs and linear cycle budgeting; Mesen2 omits timers"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3001 — SA-1 H/V and 18-bit linear timer PPU synchronization, phase, and halt behavior
 

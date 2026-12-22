@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 bus sharing"
+question: "How do the two 32X SH-2s share the single external bus (total-slave vs partial-share semantics), and what does master/slave handover cost, includin..."
+impact: high
+impact_note: "the core contention model for all 32X rendering"
+---
 # U-0043 — SH-2 bus sharing mode and master/slave handover cost on 32X
 
 - System: `32x`

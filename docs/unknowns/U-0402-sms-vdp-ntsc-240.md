@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "NTSC extended height"
+question: "What H/V sequence, sync waveform and IRQ timing actually repeat after selecting 240 lines on NTSC SMS2 or GG?"
+impact: medium
+impact_note: "240-line timing"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0402 — Counter period and sync in NTSC 240-line selection
 

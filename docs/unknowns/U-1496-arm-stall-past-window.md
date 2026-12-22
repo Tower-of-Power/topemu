@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Harmony time"
+question: "What does the 6507 see when a stall outlasts the space left in the cartridge window?"
+impact: high
+impact_note: "it fixes the bus pattern of every long call near the window end."
+filed_from: "the ARM cartridge implementation (issue #420)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1496 — What the 6507 sees when a stall outlasts the cartridge window
 

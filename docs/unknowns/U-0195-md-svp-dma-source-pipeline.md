@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP VDP-DMA source"
+question: "What does the first DMA beat from SVP ROM/DRAM deliver, and does the delayed word persist across transfers and windows?"
+impact: medium
+impact_note: four models disagree on the first word
+---
 # U-0195 — SVP VDP-DMA source pipeline (first-beat delay)
 
 - System: `md`

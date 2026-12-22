@@ -1,3 +1,11 @@
+---
+system: a2600
+component: cartridge
+question: "What accumulator value and which D and I flags does a game see after a real load, and do they depend on the tape?"
+impact: low
+impact_note: "A seeds random numbers in some titles; a host-dependent value would break determinism."
+filed_from: "Supercharger finished-load contract ([`top-a2600` cartridge specification](../../crates/top-a2600/src/cart/mod.rs), note 20, issue #1145) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3103 — Accumulator, flags and completion-frame count at the loader handoff
 

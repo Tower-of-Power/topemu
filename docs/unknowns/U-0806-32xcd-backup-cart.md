@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: backup cartridge
+question: "How does a non-bootable backup cartridge affect SH CART and Main decode across RV and ADEN?"
+impact: medium
+impact_note: saved data
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0806 — 32X CD backup cartridge
 

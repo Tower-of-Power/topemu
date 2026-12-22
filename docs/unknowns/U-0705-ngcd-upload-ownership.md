@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Neo Geo CD upload ownership and consumer visibility"
+question: "How do request/release strobes, upload enable, bank bounds and DMA interact with the four memory consumers?"
+impact: high
+impact_note: upload during boot and streaming
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0705 — Neo Geo CD upload ownership and consumer visibility
 

@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC horizontal and raster phase"
+question: "What are the exact latch and IRQ phases at each dot speed, including tiny HDW, omitted HDE and internal sync?"
+impact: high
+impact_note: "line splits and raster IRQ placement."
+---
 # U-1625 — VDC horizontal and raster phase
 
 ## Question

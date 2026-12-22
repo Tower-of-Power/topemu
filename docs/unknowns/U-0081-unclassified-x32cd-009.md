@@ -1,3 +1,10 @@
+---
+system: 32xcd
+component: "Unclassified (known-bugs 32XCD-009)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Opening audio glitches, drops out..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0081 — Undiagnosed divergence: Fahrenheit (32X CD) [32XCD-009]
 
 - System: `32xcd`

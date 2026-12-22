@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Z80 command, NMI and reply protocol and the BIOS handshake"
+question: "Is the Z80 NMI a level (pending AND enabled) or a one-shot pulse at the 68000 write, what does the 68000 read at 320000 while a command is pending, and which commands..."
+impact: high
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2405 — Z80 command, NMI and reply protocol and the BIOS handshake
 

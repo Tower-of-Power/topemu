@@ -1,3 +1,10 @@
+---
+system: 32xcd
+component: "32X CD combined system"
+question: "How do the 32X and Mega CD interact beyond Technical Bulletins #13/#33: combined memory maps, boot acceptance per region/BIOS combination (pure dis..."
+impact: high
+impact_note: "32X CD is the project's defining configuration"
+---
 # U-0058 — 32X + Mega CD interaction, regional boot, and CD streaming behaviour
 
 - System: `32xcd`

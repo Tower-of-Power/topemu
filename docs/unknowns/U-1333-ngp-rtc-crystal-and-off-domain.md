@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "RTC clock domain"
+question: "Is the RTC oscillator 32.768 kHz on each board, and what advances or wakes the system in HALT, STOP and while off?"
+impact: medium
+impact_note: "alarm wake, time replay and RTC phase"
+---
 # U-1333 — RTC clock domain
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "How are waveform and sample addresses bounded and the sample nibble masked (Stella restricts and masks, Gopher2600 reads any mapped address without masking)?"
+impact: low
+impact_note: "out-of-range pointers and unmasked samples only."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1494 — CDF digital audio and waveform addressing
 
