@@ -41,7 +41,7 @@ pub enum BoxAspect {
     /// 32X, the CD add-ons in their tall cases and the Neo Geo AES box.
     Tall,
     /// 3:4, the shorter card box or case: Game Gear, SG-1000, SC-3000,
-    /// Atari 2600, Neo Geo Pocket, Neo Geo CD, Mega LD, and a system this
+    /// Atari 2600 and 7800, Neo Geo Pocket, Neo Geo CD, Mega LD, and a system this
     /// build does not know.
     Standard,
 }
@@ -62,6 +62,7 @@ impl BoxAspect {
             | System::Sg1000
             | System::Sc3000
             | System::Atari2600
+            | System::Atari7800
             | System::GameBoy
             | System::GameBoyColor
             | System::Nes
@@ -97,6 +98,7 @@ fn system_of(system: &str) -> System {
         "Mega Drive" | "Genesis" => System::MegaDrive,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
+        "Atari 7800" | "Atari - 7800" => System::Atari7800,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
@@ -457,6 +459,7 @@ mod tests {
             System::Sg1000,
             System::Sc3000,
             System::Atari2600,
+            System::Atari7800,
             System::GameBoy,
             System::GameBoyColor,
             System::Nes,

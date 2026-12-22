@@ -207,6 +207,8 @@ pub struct CartridgePage {
     pub sms_family: bool,
     /// An Atari 2600 cartridge: the choice is a bank-switching scheme.
     pub a2600_scheme: bool,
+    /// The Atari 7800 layouts, whose sound chip row sits above the board.
+    pub a7800: bool,
     /// A Neo Geo AES/MVS cartridge: the choice is a board variant row (I-NG-VARIANTS).
     pub neogeo_board: bool,
     pub coprocessor: Option<CartridgeCoprocessor>,
@@ -2565,6 +2567,8 @@ fn cartridge_page(
             t!("settings-cartridge-help-neogeo")
         } else if page.a2600_scheme {
             t!("settings-cartridge-help-a2600")
+        } else if page.a7800 {
+            t!("settings-cartridge-help-a7800")
         } else if page.sms_family {
             t!("settings-cartridge-help-sms")
         } else {
@@ -2993,7 +2997,12 @@ fn is_advanced_option(key: &str) -> bool {
 fn is_run_ahead_key(key: &str) -> bool {
     matches!(
         key,
-        "run_ahead" | "ngcd_run_ahead" | "ngp.run_ahead" | "a2600_run_ahead" | "gb.run_ahead"
+        "run_ahead"
+            | "ngcd_run_ahead"
+            | "ngp.run_ahead"
+            | "a2600_run_ahead"
+            | "a7800_run_ahead"
+            | "gb.run_ahead"
     )
 }
 
