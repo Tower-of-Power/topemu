@@ -2,8 +2,7 @@
 //! Synthetic Jaguar workloads on the board's own reset path. All guest bytes
 //! are project-authored. No console, CD or wave ROM is read.
 //!
-//! A workload that cannot run yet gets its program in [`Workload::program`],
-//! which is the only hook.
+//! Each workload's program comes from [`Workload::program`].
 
 use std::{
     collections::BTreeMap,
@@ -67,34 +66,28 @@ impl Workload {
         }
     }
 
-    /// The program for this workload, or why the board cannot run it yet.
-    fn program(self) -> Result<Program, &'static str> {
-        let unpinned = Pins {
-            state: None,
-            max_instructions_per_second: None,
+    fn program(self) -> Program {
+        let guest = match self {
+            Self::Arbiter => Guest::Arbiter,
+            Self::GpuSram => Guest::GpuSram,
+            Self::ObjectList => Guest::ObjectList,
+            Self::Blitter => Guest::Blitter,
+            Self::Fifo => Guest::Audio,
         };
-        match self {
-            Self::Arbiter => Ok(Program {
-                console: console(Guest::Arbiter),
-                progress: &[CPU_PROGRESS, GPU_PROGRESS],
-                pins: unpinned,
-            }),
-            Self::GpuSram => Ok(Program {
-                console: console(Guest::GpuSram),
-                progress: &[GPU_PROGRESS],
-                pins: unpinned,
-            }),
-            Self::Fifo => Ok(Program {
-                console: console(Guest::Audio),
-                progress: &[DSP_PROGRESS],
-                pins: unpinned,
-            }),
-            Self::ObjectList => Err(
-                "nothing releases the GPU reset lock that disables the Object Processor (U-2806)",
-            ),
-            Self::Blitter => {
-                Err("nothing releases the GPU reset lock that disables the blitter (U-2806)")
-            }
+        let progress: &[usize] = match self {
+            Self::Arbiter => &[CPU_PROGRESS, GPU_PROGRESS],
+            Self::GpuSram => &[GPU_PROGRESS],
+            Self::ObjectList => &[CPU_PROGRESS],
+            Self::Blitter => &[BLIT_DESTINATION as usize],
+            Self::Fifo => &[DSP_PROGRESS],
+        };
+        Program {
+            console: console(guest),
+            progress,
+            pins: Pins {
+                state: None,
+                max_instructions_per_second: None,
+            },
         }
     }
 }
@@ -110,18 +103,19 @@ const LTXD: u32 = 0x00f1_a148;
 const RTXD: u32 = 0x00f1_a14c;
 const SRAM: u32 = 0x00f0_3000;
 const SRAM_SCRATCH: u32 = 0x00f0_3800;
-/// The reset-locked GPU starts at `$FF0008`, which reads this console offset.
-const GPU_BOOT: usize = 0x1_0008;
+/// The Object Processor list: one full-screen 16-bit bitmap and a stop.
+const LIST: u32 = 0x5000;
+const BITMAP: u32 = 0x1_0000;
+const BLIT_SOURCE: u32 = 0x2_0000;
+const BLIT_DESTINATION: u32 = 0x4_0000;
 
 // JRISC opcode numbers.
 const ADD: u16 = 0;
 const ADDQ: u16 = 2;
-const ADDQT: u16 = 3;
 const SUBQ: u16 = 6;
 const MOVEI: u16 = 38;
 const LOAD: u16 = 41;
 const STORE: u16 = 47;
-const JUMP: u16 = 52;
 const JR: u16 = 53;
 const NOP: u16 = 57 << 10;
 /// Condition code "not equal". Zero is "always".
@@ -171,20 +165,6 @@ fn gpu_loop(contend: bool) -> Vec<u16> {
     code
 }
 
-/// Console ROM code that copies `program` into SRAM and jumps to it.
-fn gpu_boot(program: &[u16]) -> Vec<u16> {
-    let mut code = Vec::new();
-    movei(&mut code, 11, SRAM);
-    for pair in program.chunks(2) {
-        let low = pair.get(1).copied().unwrap_or(NOP);
-        movei(&mut code, 10, (u32::from(pair[0]) << 16) | u32::from(low));
-        code.extend([ins(STORE, 11, 10), ins(ADDQT, 4, 11)]);
-    }
-    movei(&mut code, 12, SRAM);
-    code.extend([ins(JUMP, 12, 0), NOP, NOP]);
-    code
-}
-
 /// The DSP loop: one DRAM sample read, both transmit registers and a DRAM
 /// progress store per iteration.
 fn dsp_loop() -> Vec<u16> {
@@ -217,10 +197,132 @@ fn move_word(cpu: &mut Vec<u16>, value: u16, address: u32) {
     ]);
 }
 
+/// 68000 `MOVE.L #value,address`.
+fn move_long(cpu: &mut Vec<u16>, value: u32, address: u32) {
+    let [a, b, c, d] = value.to_be_bytes();
+    let [e, f, g, h] = address.to_be_bytes();
+    cpu.extend([
+        0x23fc,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+        u16::from_be_bytes([e, f]),
+        u16::from_be_bytes([g, h]),
+    ]);
+}
+
+/// `addq.w #1,address`.
+fn count(cpu: &mut Vec<u16>, address: u32) {
+    let [a, b, c, d] = address.to_be_bytes();
+    cpu.extend([
+        0x5279,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+    ]);
+}
+
+/// Append a 68000 short branch to word index `target`. `opcode` holds the
+/// condition byte.
+fn branch(cpu: &mut Vec<u16>, opcode: u16, target: usize) {
+    let words =
+        isize::try_from(target).expect("index") - isize::try_from(cpu.len() + 1).expect("index");
+    let bytes = i8::try_from(2 * words).expect("short branch");
+    cpu.push(opcode | u16::from(bytes.to_be_bytes()[0]));
+}
+
+/// Show a 320 by 240 bitmap. The Object Processor consumes the header as it
+/// draws, so the 68000 restores it whenever it has changed.
+fn object_list(cpu: &mut Vec<u16>) {
+    // YPOS is the first visible half-line.
+    let header =
+        u64::from(BITMAP / 8) << 43 | u64::from((LIST + 16) / 8) << 24 | 240 << 14 | 38 << 3;
+    // 16 bits per pixel, pitch 1, 80 phrases wide.
+    let attributes: u64 = 4 << 12 | 1 << 15 | 80 << 18 | 80 << 28;
+    let halves = |value: u64| {
+        let [a, b, c, d, e, f, g, h] = value.to_be_bytes();
+        (
+            u32::from_be_bytes([a, b, c, d]),
+            u32::from_be_bytes([e, f, g, h]),
+        )
+    };
+    let (high, low) = halves(header);
+    for (at, value) in [(LIST, header), (LIST + 8, attributes), (LIST + 16, 4)] {
+        let (high, low) = halves(value);
+        move_long(cpu, high, at);
+        move_long(cpu, low, at + 4);
+    }
+    for (value, register) in [
+        (u16::try_from(LIST).expect("low list"), 0x20), // OLP
+        (0, 0x22),
+        (203, 0x38),    // HDB1
+        (203, 0x3a),    // HDB2
+        (1665, 0x3c),   // HDE
+        (38, 0x46),     // VDB
+        (518, 0x48),    // VDE
+        (0x07ff, 0x4e), // VI: never.
+        (0x06c1, 0x28), // VMODE
+    ] {
+        move_word(cpu, value, 0x00f0_0000 + register);
+    }
+    let top = cpu.len();
+    let [a, b, c, d] = (LIST + 4).to_be_bytes();
+    cpu.extend([
+        0x2039,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+    ]); // move.l,d0
+    let [a, b, c, d] = low.to_be_bytes();
+    cpu.extend([
+        0x0c80,
+        u16::from_be_bytes([a, b]),
+        u16::from_be_bytes([c, d]),
+    ]); // cmpi.l
+    let skip = cpu.len();
+    cpu.push(0);
+    count(cpu, u32::try_from(CPU_PROGRESS).expect("DRAM"));
+    move_long(cpu, high, LIST);
+    move_long(cpu, low, LIST + 4);
+    let after = cpu.len();
+    cpu[skip] = 0x6700 | u16::try_from(2 * (after - skip - 1)).expect("short branch"); // beq.s
+    branch(cpu, 0x6000, top);
+}
+
+/// Copy 64 lines of 320 16-bit pixels in phrase mode, over and over. The
+/// first source word changes before every launch.
+fn blit_loop(cpu: &mut Vec<u16>) {
+    // Width 320, 16 bits per pixel, one phrase per step.
+    let flags = 0x4220;
+    // Back by the width, down one line.
+    let step = 0x0001_fec0;
+    for (register, value) in [
+        (0x00, BLIT_DESTINATION),
+        (0x04, flags),
+        (0x10, step),
+        (0x24, BLIT_SOURCE),
+        (0x28, flags),
+        (0x34, step),
+        (0x3c, 0x0040_0140), // 64 lines of 320.
+    ] {
+        move_long(cpu, value, 0x00f0_2200 + register);
+    }
+    let top = cpu.len();
+    count(cpu, BLIT_SOURCE);
+    move_long(cpu, 0, 0x00f0_220c); // A1_PIXEL
+    move_long(cpu, 0, 0x00f0_2230); // A2_PIXEL
+    // SRCEN, UPDA1, UPDA2, LFU copy.
+    move_long(cpu, 0x0180_0601, 0x00f0_2238);
+    let wait = cpu.len();
+    cpu.extend([0x3039, 0x00f0, 0x223a]); // move.w B_CMD low,d0
+    cpu.extend([0x0800, 0x0000]); // btst #0,d0
+    branch(cpu, 0x6700, wait); // beq.s
+    branch(cpu, 0x6000, top);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Guest {
     Arbiter,
     GpuSram,
+    ObjectList,
+    Blitter,
     Audio,
 }
 
@@ -236,29 +338,40 @@ fn console(guest: Guest) -> Vec<u8> {
     let mut cpu = Vec::new();
     move_word(&mut cpu, 0x0019, 0x00f0_0000); // MEMCON1: ROMHI.
     move_word(&mut cpu, 0x140c, 0x00f0_0002); // MEMCON2: 64-bit DRAM, refresh on.
-    if guest == Guest::Audio {
-        for (address, word) in (0..).map(|n| DSP_SRAM + 2 * n).zip(dsp_loop()) {
-            move_word(&mut cpu, word, address);
+    match guest {
+        Guest::Audio => {
+            for (address, word) in (0..).map(|n| DSP_SRAM + 2 * n).zip(dsp_loop()) {
+                move_word(&mut cpu, word, address);
+            }
+            move_word(&mut cpu, 0x0015, 0x00f1_a156); // SMODE: internal serial clock.
+            move_word(&mut cpu, 0x0000, 0x00f1_a114); // D_CTRL high half.
+            move_word(&mut cpu, 0x0001, 0x00f1_a116); // D_CTRL: GO.
         }
-        move_word(&mut cpu, 0x0015, 0x00f1_a156); // SMODE: internal serial clock.
-        move_word(&mut cpu, 0x0000, 0x00f1_a114); // D_CTRL high half.
-        move_word(&mut cpu, 0x0001, 0x00f1_a116); // D_CTRL: GO.
-    } else {
-        move_word(&mut cpu, 0x0001, 0x00f0_2116); // G_CTRL: GO.
-        put(
-            &mut rom,
-            GPU_BOOT,
-            &gpu_boot(&gpu_loop(guest == Guest::Arbiter)),
-        );
+        Guest::Arbiter | Guest::GpuSram => {
+            let mut program = gpu_loop(guest == Guest::Arbiter);
+            // A host longword takes both halves.
+            if program.len() % 2 != 0 {
+                program.push(NOP);
+            }
+            for (address, word) in (0..).map(|n| SRAM + 2 * n).zip(program) {
+                move_word(&mut cpu, word, address);
+            }
+            move_word(&mut cpu, 0x0000, 0x00f0_2114); // G_CTRL high half.
+            move_word(&mut cpu, 0x0001, 0x00f0_2116); // G_CTRL: GO, at G_PC.
+        }
+        Guest::ObjectList => object_list(&mut cpu),
+        Guest::Blitter => blit_loop(&mut cpu),
     }
-    if guest == Guest::Arbiter {
-        cpu.extend([
-            0x5279, 0x0000, 0x1000, // addq.w #1,CPU_PROGRESS
-            0x23f9, 0x0000, 0x2000, 0x0000, 0x2004, // move.l $2000,$2004
-            0x60ee, // bra.s to the addq
-        ]);
-    } else {
-        cpu.extend([0x4e72, 0x2700, 0x60fa]); // stop #$2700; bra.s
+    match guest {
+        Guest::Arbiter => {
+            count(&mut cpu, u32::try_from(CPU_PROGRESS).expect("DRAM"));
+            cpu.extend([
+                0x23f9, 0x0000, 0x2000, 0x0000, 0x2004, // move.l $2000,$2004
+                0x60ee, // bra.s to the addq
+            ]);
+        }
+        Guest::GpuSram | Guest::Audio => cpu.extend([0x4e72, 0x2700, 0x60fa]), // stop #$2700; bra.s
+        Guest::ObjectList | Guest::Blitter => {}
     }
     put(&mut rom, 0x100, &cpu);
     rom
@@ -419,9 +532,7 @@ fn bus_rows(counts: &BusOccupancy, ticks: u64) -> BTreeMap<&'static str, BusRow>
 
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn run(workload: Workload, opts: &Options, cpu: Option<usize>) -> Result<(), String> {
-    let program = workload
-        .program()
-        .map_err(|why| format!("{}: not available: {why}", opts.workload))?;
+    let program = workload.program();
     let sha1 = format!("{:x}", Sha1::digest(&program.console));
     let mut machine = Machine::new(&program.console)?;
     machine.run(opts.warmup, None)?;
@@ -552,22 +663,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unavailable_workloads_name_their_blocker() {
-        for (name, blocker) in [("jag-op", "U-2806"), ("jag-blitter", "U-2806")] {
-            let why = Workload::parse(name).unwrap().program().err().unwrap();
-            assert!(why.contains(blocker), "{name}: {why}");
-        }
-    }
-
-    #[test]
     fn synthetic_workloads_progress_and_replay_under_observation() {
         // Masters by `BUS_MASTERS` index: 68000 0, GPU 1, DSP 2, refresh 5.
         for (name, busy) in [
             ("jag-arbiter", [0, 1, 5].as_slice()),
             ("jag-gpu-sram", &[1, 5]),
+            // The Object Processor is 3 and the blitter 4.
+            ("jag-op", &[0, 3, 5]),
+            ("jag-blitter", &[0, 4, 5]),
             ("jag-fifo", &[2, 5]),
         ] {
-            let program = Workload::parse(name).unwrap().program().ok().unwrap();
+            let program = Workload::parse(name).unwrap().program();
             let mut plain = Machine::new(&program.console).unwrap();
             let mut observed = Machine::new(&program.console).unwrap();
             plain.run(4, None).unwrap();

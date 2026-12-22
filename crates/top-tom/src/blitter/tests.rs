@@ -4,8 +4,8 @@ use super::{Action, Blitter, Slot, Transfer, registers::halves};
 
 fn write(blitter: &mut Blitter, offset: u32, data: u32) {
     let (high, low) = halves(data);
-    blitter.write_word(offset, high, 0xffff, true);
-    blitter.write_word(offset + 2, low, 0xffff, true);
+    blitter.write_word(offset, high, 0xffff);
+    blitter.write_word(offset + 2, low, 0xffff);
 }
 
 const FLAGS: u32 = 3 << 3 | 3 << 11;
@@ -104,7 +104,7 @@ fn launch_strobes_diagnostic_and_phrase_hang() {
     let mut blitter = Blitter::default();
     write(&mut blitter, 0x3c, 0x1_0001);
     write(&mut blitter, 0x38, PATTERN | (1 << 7));
-    blitter.write_word(0x3a, 0, 0x00ff, true);
+    blitter.write_word(0x3a, 0, 0x00ff);
     assert_eq!(blitter.action(), Action::Idle);
 
     for (reg, flags, a1, a2) in [(0x04, 6 << 3, true, false), (0x28, 3 << 16, false, true)] {
@@ -136,7 +136,7 @@ fn aliases_follow_phrase_halves_with_partial_writes() {
     write(&mut blitter, 0x68, 0x1122_3344);
     write(&mut blitter, 0x6c, 0x5566_7788);
     write(&mut blitter, 0x88, 0x00ab_cdef);
-    blitter.write_word(0x8a, 0x0300, 0xff00, true);
+    blitter.write_word(0x8a, 0x0300, 0xff00);
     assert_eq!(blitter.read_word(0x6c), 0x55ab);
     assert_eq!(blitter.read_word(0x44), 0x03ef);
     assert_eq!(blitter.read_word(0x8a), 0x03ef);
@@ -578,7 +578,7 @@ fn collision_strobes_hold_or_retire_one_slot_with_abort_priority() {
         assert_eq!(blitter.read_word(0x06), 1);
 
         // A byte write to the upper lane cannot strobe the low controls.
-        blitter.write_word(0x7a, 7, 0xff00, true);
+        blitter.write_word(0x7a, 7, 0xff00);
         assert_eq!(blitter.action(), Action::Stopped);
         write(&mut blitter, 0x0c, 0x5555);
         write(&mut blitter, 0x40, 0xffff);
@@ -589,11 +589,11 @@ fn collision_strobes_hold_or_retire_one_slot_with_abort_priority() {
         assert!(!blitter.complete(0));
 
         let mut aborted = blitter;
-        aborted.write_word(0x7a, 7, 0x00ff, true);
+        aborted.write_word(0x7a, 7, 0x00ff);
         assert_eq!(aborted.status(), 0x805);
         assert_eq!(aborted.read_word(0x06), 1);
 
-        blitter.write_word(0x7a, 5, 0x00ff, true);
+        blitter.write_word(0x7a, 5, 0x00ff);
         assert_eq!(blitter.status(), 0x1_1200);
         assert_eq!(Blitter::from_image(&blitter.image()), Some(blitter));
         assert_eq!(blitter.action(), Action::Tick);
