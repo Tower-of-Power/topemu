@@ -169,7 +169,7 @@ fn board_paths(
     (save, rtc)
 }
 
-fn slot_paths(states_dir: &Path, key: &str) -> [PathBuf; 4] {
+fn slot_paths(states_dir: &Path, key: &str) -> [PathBuf; 10] {
     std::array::from_fn(|i| states_dir.join(format!("gba-{key}.slot{}.state", i + 1)))
 }
 

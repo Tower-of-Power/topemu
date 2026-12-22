@@ -914,7 +914,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let a2600_key = change.key.starts_with("a2600_");
         let gb_key = change.key.starts_with("gb.");
         let lynx_key = change.key.starts_with("lynx.");
-        let gba_key = change.key.starts_with("gba.");
+        let advance_key = change.key.starts_with("gba.");
         let ngp_key = change.key.starts_with("ngp.");
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
@@ -1035,7 +1035,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             && (a2600_key == (game.family == Family::Atari2600))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
-            && (gba_key == (game.family == Family::GameBoyAdvance))
+            && (advance_key == (game.family == Family::GameBoyAdvance))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
             && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
