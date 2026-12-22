@@ -3,8 +3,8 @@
 use super::ProfileSymbols;
 use egui::{ScrollArea, TextStyle, Ui};
 use top_host_api::{
-    A2600ProfilerView, DebugCpu, MdProfilerView, NgpProfileCpu, NgpProfilerView, Probe,
-    ProfileAddress, ProfileCpu, ProfileLoss, ProfilerView, SourceId,
+    A2600ProfilerView, DebugCpu, GbaWaitCost, MdProfilerView, NgpProfileCpu, NgpProfilerView,
+    Probe, ProfileAddress, ProfileCpu, ProfileLoss, ProfilerView, SourceId,
 };
 
 fn location(address: ProfileAddress, digits: usize) -> String {
@@ -41,7 +41,7 @@ pub(super) fn show(ui: &mut Ui, cpu: &DebugCpu, view: &MdProfilerView, hot: &mut
         data.total.executions, data.total.ticks, data.resets, view.gaps
     ));
     ui.weak("Ticks include instruction waits. The two CPUs can overlap.");
-    table(ui, cpu, data, hot, &|_| None);
+    table(ui, cpu, data, hot, &|_| None, &[]);
 }
 
 /// The Atari 2600's one CPU. A row with a bank is a cartridge ROM bank, and a name
@@ -73,7 +73,7 @@ pub(super) fn show_a2600(
                 }
             })
     };
-    table(ui, cpu, data, hot, &name);
+    table(ui, cpu, data, hot, &name, &[]);
 }
 
 /// The Pocket's two CPUs. The workspace's CPU tab chooses which rows are shown.
@@ -109,7 +109,7 @@ pub(super) fn show_ngp(
                 }
             })
     };
-    table(ui, cpu, data, hot, &name);
+    table(ui, cpu, data, hot, &name, &[]);
 }
 
 /// Any family using the generic per-CPU [`ProfilerView`] keyed by [`SourceId`].
@@ -120,6 +120,7 @@ pub(super) fn show_generic(
     view: &ProfilerView,
     symbols: &ProfileSymbols,
     hot: &mut bool,
+    waits: &[(u32, GbaWaitCost)],
 ) {
     ui.heading(format!("{} profile", cpu.name));
     let Some(data) = view.cpu(cpu.source) else {
@@ -149,7 +150,7 @@ pub(super) fn show_generic(
                 }
             })
     };
-    table(ui, cpu, data, hot, &name);
+    table(ui, cpu, data, hot, &name, waits);
 }
 
 /// `name` gives the label of a hot address, where the system has names.
@@ -159,6 +160,7 @@ fn table(
     data: &ProfileCpu,
     hot: &mut bool,
     name: &dyn Fn(ProfileAddress) -> Option<String>,
+    waits: &[(u32, GbaWaitCost)],
 ) {
     coverage(ui, &data.loss);
     ui.horizontal(|ui| {
@@ -206,7 +208,7 @@ fn table(
                     } else {
                         " "
                     };
-                    ui.monospace(format!(
+                    let response = ui.monospace(format!(
                         "{:>12} {:>12} {:>10}   {approx}{}  {}",
                         row.self_cost.ticks,
                         row.inclusive_cost.ticks,
@@ -214,6 +216,18 @@ fn table(
                         location(row.entry, digits),
                         row.symbol.as_deref().unwrap_or("")
                     ));
+                    if let Ok(index) =
+                        waits.binary_search_by_key(&row.entry.pc, |&(entry, _)| entry)
+                    {
+                        let (_, cost) = waits[index];
+                        response.on_hover_text(format!(
+                            "Extra bus cycles   IWRAM {}   EWRAM {}   ROM {}\nPrefetch hits {}",
+                            cost.iwram_cycles,
+                            cost.ewram_cycles,
+                            cost.rom_cycles,
+                            cost.prefetch_hits
+                        ));
+                    }
                 }
             }
         });

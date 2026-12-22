@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 
+use super::a7800_disassembly;
 use egui::{ComboBox, DragValue, Ui};
 use top_host_api::{
     A7800Cdl, A7800MemoryAccess, A7800MemoryAddress, A7800MemoryRegion as Region,
-    A7800MemoryTransfer, A7800ProfilePc, A7800ProfileRow, LastWriter, Probe,
+    A7800MemoryTransfer, A7800ProfilePc, A7800ProfileRow, AddressSpace, FreezeEntry, LastWriter,
+    Probe, WorkspaceCommand as Action,
 };
 
 const PAGE: usize = 0x4000;
@@ -50,6 +52,7 @@ enum Tab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Request {
     tab: Tab,
+    copy_dasm: bool,
     region: Region,
     bank: usize,
     selected: Option<usize>,
@@ -59,6 +62,7 @@ impl Default for Request {
     fn default() -> Self {
         Self {
             tab: Tab::Memory,
+            copy_dasm: false,
             region: Region::ConsoleRam,
             bank: 0,
             selected: None,
@@ -66,18 +70,31 @@ impl Default for Request {
     }
 }
 
-pub(super) struct Snapshot {
+pub(in crate::debugger) struct Snapshot {
     request: Request,
     regions: Vec<(Region, usize)>,
     data: Data,
+    export: Option<a7800_disassembly::Result>,
 }
 
 enum Data {
-    Memory(Vec<Option<u8>>, Option<LastWriter>),
+    Memory(MemoryView),
     Trace(Vec<A7800MemoryTransfer>, usize),
     Cdl(A7800Cdl, usize),
     Profile(Vec<(A7800ProfilePc, A7800ProfileRow)>, usize),
     Pending,
+}
+
+struct MemoryView {
+    bytes: Vec<Option<u8>>,
+    writer: Option<LastWriter>,
+    editor: Option<EditorView>,
+}
+
+struct EditorView {
+    space: AddressSpace,
+    len: usize,
+    freezes: Vec<FreezeEntry>,
 }
 
 impl Request {
@@ -93,10 +110,8 @@ impl Request {
         let data = match self.tab {
             Tab::Memory => {
                 let start = self.bank.saturating_mul(PAGE);
-                let end = board
-                    .region_len(self.region)
-                    .unwrap_or(0)
-                    .min(start.saturating_add(PAGE));
+                let len = board.region_len(self.region).unwrap_or(0);
+                let end = len.min(start.saturating_add(PAGE));
                 let bytes = (start..end)
                     .map(|offset| board.region_byte(self.region, offset))
                     .collect();
@@ -106,7 +121,22 @@ impl Request {
                         offset,
                     })
                 });
-                Data::Memory(bytes, writer)
+                let editor = probe
+                    .a7800_memory_edit_space(self.region)
+                    .map(|space| EditorView {
+                        space,
+                        len,
+                        freezes: probe
+                            .freezes()
+                            .into_iter()
+                            .filter(|entry| entry.space == space)
+                            .collect(),
+                    });
+                Data::Memory(MemoryView {
+                    bytes,
+                    writer,
+                    editor,
+                })
             }
             Tab::Trace => probe.a7800_memory_trace().map_or(Data::Pending, |trace| {
                 Data::Trace(trace.rows, trace.dropped)
@@ -124,6 +154,7 @@ impl Request {
             request: self,
             regions,
             data,
+            export: self.copy_dasm.then(|| probe.a7800_disassembly_export()),
         })
     }
 }
@@ -132,6 +163,10 @@ impl Request {
 pub(super) struct Page {
     request: Request,
     search: String,
+    disassembly: a7800_disassembly::Controls,
+    edit_bytes: String,
+    freeze_len: u16,
+    cdl_bank: usize,
 }
 
 impl Page {
@@ -139,7 +174,12 @@ impl Page {
         self.request
     }
 
-    pub(super) fn show(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        snapshot: &Snapshot,
+        running: bool,
+    ) -> Option<Action> {
         ui.horizontal_wrapped(|ui| {
             for (tab, id) in [
                 (Tab::Memory, "shell-palette-memory"),
@@ -150,11 +190,14 @@ impl Page {
                 ui.selectable_value(&mut self.request.tab, tab, top_i18n::t!(id));
             }
         });
+        if self.request.tab != Tab::Cdl {
+            self.request.copy_dasm = false;
+        }
         if self.request.tab != snapshot.request.tab {
-            return;
+            return None;
         }
         match &snapshot.data {
-            Data::Memory(bytes, writer) => self.show_memory(ui, snapshot, bytes, *writer),
+            Data::Memory(view) => return self.show_memory(ui, snapshot, view, running),
             Data::Trace(rows, lost) => {
                 loss(ui, *lost);
                 let height = ui.text_style_height(&egui::TextStyle::Monospace);
@@ -170,11 +213,13 @@ impl Page {
                 );
             }
             Data::Cdl(cdl, lost) => {
+                self.disassembly
+                    .show(ui, &mut self.request.copy_dasm, snapshot.export.as_ref());
                 loss(ui, *lost);
                 ui.monospace(top_i18n::t!("debug-a7800-cdl-key"));
-                let last = cdl.last_key_value().map_or(0, |(&offset, _)| offset / PAGE);
-                bank(ui, &mut self.request.bank, last);
-                let start = self.request.bank * PAGE;
+                let max_bank = cdl.last_key_value().map_or(0, |(&offset, _)| offset / PAGE);
+                bank(ui, &mut self.cdl_bank, max_bank);
+                let start = self.cdl_bank * PAGE;
                 let rows: Vec<_> = cdl.range(start..start + PAGE).collect();
                 let height = ui.text_style_height(&egui::TextStyle::Monospace);
                 egui::ScrollArea::vertical().max_height(380.0).show_rows(
@@ -208,15 +253,16 @@ impl Page {
             }
             Data::Pending => {}
         }
+        None
     }
 
     fn show_memory(
         &mut self,
         ui: &mut Ui,
         snapshot: &Snapshot,
-        bytes: &[Option<u8>],
-        writer: Option<LastWriter>,
-    ) {
+        view: &MemoryView,
+        running: bool,
+    ) -> Option<Action> {
         ui.horizontal_wrapped(|ui| {
             ComboBox::from_id_salt("a7800 memory region")
                 .selected_text(label(self.request.region))
@@ -228,6 +274,7 @@ impl Page {
                         {
                             self.request.bank = 0;
                             self.request.selected = None;
+                            self.edit_bytes.clear();
                         }
                     }
                 });
@@ -240,6 +287,7 @@ impl Page {
             bank(ui, &mut self.request.bank, len.saturating_sub(1) / PAGE);
             if self.request.bank != old_bank {
                 self.request.selected = None;
+                self.edit_bytes.clear();
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.search)
@@ -250,10 +298,10 @@ impl Page {
         if (self.request.region, self.request.bank)
             != (snapshot.request.region, snapshot.request.bank)
         {
-            return;
+            return None;
         }
         if self.request.selected == snapshot.request.selected
-            && let Some(writer) = writer
+            && let Some(writer) = view.writer
         {
             match writer {
                 LastWriter::Covered { write, .. } => {
@@ -267,7 +315,12 @@ impl Page {
         }
         let start = snapshot.request.bank * PAGE;
         let wanted = u8::from_str_radix(self.search.trim().trim_start_matches('$'), 16).ok();
-        let rows: Vec<_> = bytes
+        let action = view
+            .editor
+            .as_ref()
+            .and_then(|editor| self.show_editor(ui, editor, running));
+        let rows: Vec<_> = view
+            .bytes
             .chunks(16)
             .enumerate()
             .filter(|(_, chunk)| wanted.is_none_or(|value| chunk.contains(&Some(value))))
@@ -280,7 +333,11 @@ impl Page {
                 for &(row, chunk) in &rows[range] {
                     ui.horizontal(|ui| {
                         let row_at = start + row * 16;
-                        ui.monospace(format!("{row_at:05X}"));
+                        if self.request.region == Region::HscSram {
+                            ui.monospace(format!("{:04X}", row_at + 0x1000));
+                        } else {
+                            ui.monospace(format!("{row_at:05X}"));
+                        }
                         for (i, &byte) in chunk.iter().enumerate() {
                             let offset = row_at + i;
                             let value =
@@ -294,12 +351,91 @@ impl Page {
                                 .clicked()
                                 && byte.is_some()
                             {
+                                if self.request.selected != Some(offset) {
+                                    self.edit_bytes.clear();
+                                }
                                 self.request.selected = Some(offset);
                             }
                         }
                     });
                 }
             });
+        action
+    }
+
+    fn show_editor(&mut self, ui: &mut Ui, editor: &EditorView, running: bool) -> Option<Action> {
+        let hsc = self.request.region == Region::HscSram;
+        if hsc {
+            ui.heading(top_i18n::t!("debug-a7800-score-editor"));
+            ui.label(top_i18n::t!("debug-a7800-score-sram"));
+        }
+        let selected = self.request.selected.filter(|&offset| offset < editor.len);
+        if running {
+            ui.label(top_i18n::t!("debug-a7800-pause-to-edit"));
+        } else if selected.is_none() {
+            ui.label(top_i18n::t!("debug-a7800-select-to-edit"));
+        }
+        let mut action = None;
+        if let Some(offset) = selected {
+            let at = offset as u64;
+            let remaining = editor.len - offset;
+            let displayed = if hsc { offset + 0x1000 } else { offset };
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.monospace(format!("{displayed:04X}"));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.edit_bytes)
+                            .char_limit(12288)
+                            .desired_width(100.0)
+                            .hint_text(top_i18n::t!("debug-a7800-edit-bytes")),
+                    );
+                    let data = super::inspection::bytes(&self.edit_bytes)
+                        .filter(|data| data.len() <= remaining);
+                    if ui
+                        .add_enabled(
+                            data.is_some(),
+                            egui::Button::new(top_i18n::t!("debug-a7800-write-bytes")),
+                        )
+                        .clicked()
+                        && let Some(data) = data
+                    {
+                        action = Some(Action::Write(editor.space, at, data));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let max = u16::try_from(remaining).unwrap_or(u16::MAX);
+                    self.freeze_len = self.freeze_len.clamp(1, max);
+                    ui.label(top_i18n::t!("debug-a7800-freeze-length"));
+                    ui.add(DragValue::new(&mut self.freeze_len).range(1..=max));
+                    let len = u64::from(self.freeze_len);
+                    let overlaps = editor.freezes.iter().any(|entry| {
+                        at < entry.address + entry.bytes.len() as u64 && entry.address < at + len
+                    });
+                    if ui
+                        .add_enabled(
+                            !overlaps,
+                            egui::Button::new(top_i18n::t!("debug-a7800-freeze-bytes")),
+                        )
+                        .clicked()
+                    {
+                        action = Some(Action::Freeze(editor.space, at, len));
+                    }
+                });
+            });
+        }
+        for entry in &editor.freezes {
+            let start = entry.address + if hsc { 0x1000 } else { 0 };
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace(format!(
+                    "{start:04X}–{:04X}",
+                    start + entry.bytes.len() as u64 - 1
+                ));
+                if ui.button(top_i18n::t!("debug-a7800-unfreeze")).clicked() {
+                    action = Some(Action::RemoveFreeze(entry.id));
+                }
+            });
+        }
+        action
     }
 }
 

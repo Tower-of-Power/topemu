@@ -330,7 +330,7 @@ impl Composition for A7800 {
         _: Time,
     ) -> Result<(), (Time, RunFault)> {
         let limit = exec.stop_at;
-        let mut trace = |event| {
+        let mut trace = |event, _: Option<&Machine>| {
             if let BoardEvent::CpuStrobe {
                 at,
                 proposal,
@@ -741,7 +741,7 @@ impl System<A7800> {
     ///
     /// # Errors
     /// Returns the same typed stops and validation errors as
-    /// [Self::a7800_run_observed].
+    /// [`Self::a7800_run_observed`].
     pub fn a7800_run_observed_with_guest(
         &mut self,
         target: Time,
@@ -750,7 +750,7 @@ impl System<A7800> {
         observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
     ) -> Result<Time, RunError> {
         let target = self.live_target(target)?;
-        let mut callback = |event| match observe(event) {
+        let mut callback = |event, _: Option<&Machine>| match observe(event) {
             ControlFlow::Continue(()) => slots::TraceControl::Continue,
             ControlFlow::Break(()) => slots::TraceControl::BreakDma,
         };

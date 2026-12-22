@@ -115,6 +115,17 @@ pub enum PceFact {
         chip: u8,
         line: VdcLine,
     },
+    /// The drive delivered a sector: a data sector into its FIFO, or the
+    /// first sample pair of a CD-DA sector.
+    CdSector {
+        lba: u32,
+        audio: bool,
+    },
+    /// The ADPCM decoder consumed one nibble of the byte at `address`.
+    AdpcmNibble {
+        address: u16,
+        nibble: u8,
+    },
     /// Completed transfer on the single VDC word bus. Absent storage denotes
     /// an unpopulated address. A populated write covers both byte lanes.
     VideoBus {

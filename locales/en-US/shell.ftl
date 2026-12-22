@@ -1082,6 +1082,112 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
 
+## Atari chip debugger pages (GTIA and POKEY).
+
+# Context: GTIA page when the registers cannot be read. Room: one line.
+shell-gtia-unavailable = The GTIA viewers are unavailable at this cut.
+# Context: GTIA page heading over the colour register swatches. Room: ~24 characters.
+shell-gtia-colours = Colour registers
+# Context: GTIA page heading over the player and missile table. Room: ~30 characters.
+shell-gtia-objects = Players and missiles
+# Context: Column heading: the player or missile. Room: ~10 characters.
+shell-gtia-object = Object
+# Context: Column heading: horizontal position. Room: ~10 characters.
+shell-gtia-position = Position
+# Context: Column heading: size multiplier. Room: ~10 characters.
+shell-gtia-width = Width
+# Context: Column heading: graphics bits. Room: ~10 characters.
+shell-gtia-graphics = Graphics
+# Context: Shown when the four missiles act as a fifth player. Room: one line.
+shell-gtia-fifth = The missiles form a fifth player.
+# Context: Shown when overlapping players mix their colours. Room: one line.
+shell-gtia-multicolour = Overlapping players mix their colours.
+# Context: GTIA page heading over the collision matrix. Room: ~24 characters.
+shell-gtia-collisions = Collisions
+# Context: GTIA page heading of the debug render. Room: ~24 characters.
+shell-gtia-render = Debug render
+# Context: Checkbox that turns the debug render on. Room: ~40 characters.
+shell-gtia-render-show = Show the debug render
+# Context: Note under the debug render checkbox. Room: a paragraph.
+shell-gtia-render-note = A parallel picture in fixed colours per object. It never changes the game's picture or the emulation.
+# Context: Debug render view choice: visible area only. Room: ~20 characters.
+shell-gtia-render-window = Picture window
+# Context: Debug render view choice: whole raster. Room: ~24 characters.
+shell-gtia-render-raw = Every colour clock
+# Context: Shown before the first frame exists. Room: one line.
+shell-gtia-render-waiting = Run a field to see the frame.
+# Context: Debug render layer toggle. Room: ~20 characters.
+shell-gtia-layer-background = Background
+# Context: Debug render layer toggle for data of GTIA modes 9 and 11. Room: ~24 characters.
+shell-gtia-layer-mode-data = GTIA mode data
+# Context: Legend of the debug render: blanked area. Room: ~20 characters.
+shell-gtia-render-blank = Blank
+# Context: Legend of the debug render: priority conflict drawn black by the chip. Room: ~24 characters.
+shell-gtia-render-conflict = Priority conflict
+# Context: POKEY page when the chip cannot be read. Room: one line.
+shell-pokey-unavailable = The POKEY viewers are unavailable at this cut.
+# Context: Heading of one sound channel; $number is 1 to 4. Room: ~16 characters.
+shell-pokey-channel = Channel { $number }
+# Context: Checkbox that silences a channel. Room: ~10 characters.
+shell-pokey-mute = Mute
+# Context: Checkbox that plays only the chosen channels. Room: ~10 characters.
+shell-pokey-solo = Solo
+# Context: Note above the channels. Room: one line.
+shell-pokey-mix-note = Mute and solo affect playback only. Solo overrides mute.
+# Context: Button that clears mute and solo. Room: ~30 characters.
+shell-pokey-reset = Reset mute and solo
+# Context: Channel waveform: a plain square wave. Room: ~24 characters.
+shell-pokey-tone-pure = Pure tone
+# Context: Channel waveform: a square wave with gaps. Room: ~24 characters.
+shell-pokey-tone-gated = Gated tone
+# Context: Channel waveform: noise from the 9 or 17 bit generator. Room: ~30 characters.
+shell-pokey-noise-long = Long-polynomial noise
+# Context: Channel waveform: noise from the 4 bit generator. Room: ~24 characters.
+shell-pokey-noise-poly4 = 4-bit noise
+# Context: Channel holds its level without a waveform. Room: ~24 characters.
+shell-pokey-volume-only = Volume only
+# Context: Channel volume and current output level, both 0 to 15. Room: one line.
+shell-pokey-volume = Volume { $volume } · Output { $level }
+# Context: Channel divider clock and current count. Room: one line.
+shell-pokey-clock = Clock { $clock } · Counter { $counter }
+# Context: Value of the divider clock: the chip's own clock. Room: ~20 characters.
+shell-pokey-clock-input = chip input
+# Context: Value of the divider clock: the paired channel. Room: ~20 characters.
+shell-pokey-clock-linked = paired channel
+# Context: Channel is the low byte of a 16-bit pair. Room: one line.
+shell-pokey-low-of-pair = Low half of a linked pair
+# Context: Input clocks between two pulses of a channel. Room: one line.
+shell-pokey-period = Period { $clocks } clocks
+# Context: POKEY page heading over the interrupt table. Room: ~24 characters.
+shell-pokey-irq = Interrupts
+# Context: Column heading: interrupt enabled. Room: ~12 characters.
+shell-pokey-enabled = Enabled
+# Context: Column heading: interrupt waiting. Room: ~12 characters.
+shell-pokey-pending = Pending
+# Context: POKEY page heading over the paddle inputs. Room: ~24 characters.
+shell-pokey-pots = Pot inputs
+# Context: A pot input is still being measured. Room: ~14 characters.
+shell-pokey-pot-tracking = counting
+# Context: A pot input has crossed its threshold. Room: ~20 characters.
+shell-pokey-pot-above = above threshold
+# Context: POKEY page heading over keyboard and serial status. Room: ~40 characters.
+shell-pokey-keyboard = Keyboard and serial status
+# Context: Status flag set. Room: one line.
+shell-pokey-framing-error = Serial framing error
+# Context: Status flag set. Room: one line.
+shell-pokey-key-overrun = Keyboard overrun
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-overrun = Serial overrun
+# Context: The serial input pin reads high. Room: one line.
+shell-pokey-serial-high = Serial input is high
+# Context: Status flag set. Room: one line.
+shell-pokey-shift-down = Shift is down
+# Context: Status flag set. Room: one line.
+shell-pokey-key-down = A key is down
+# Context: Status flag set. Room: one line.
+shell-pokey-serial-busy = Serial input is busy
+
+
 ## PC Engine debugger symbols and guest output
 
 shell-debugger-pce-step-source = Step source
@@ -1677,3 +1783,159 @@ shell-debugger-pce-save-png = Save PNG…
 shell-debugger-pce-copy-image = Copy image
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Save image…
+
+## Atari 7800 CPU and bus
+
+debug-a7800-cpu-bus = CPU and bus
+debug-a7800-step-zone = Step zone
+debug-a7800-next-dli = Next DLI
+debug-a7800-bus-events = Bus events
+debug-a7800-instructions = Instructions
+debug-a7800-cpu-bus-waiting = Run to capture CPU and bus activity.
+debug-a7800-bus-coverage = Capture from tick { $since } · { $dropped } dropped
+debug-a7800-bytes-unavailable = Instruction bytes unavailable
+debug-a7800-grant = grant
+debug-a7800-hold = { $pin } holds ${ $address } until tick { $until }
+debug-a7800-bus-release = MARIA releases the bus
+debug-a7800-dli-delivered = DLI delivered
+debug-a7800-interrupt-latency = { $pin } entry · { $ticks } ticks
+debug-a7800-interrupt-unavailable = { $pin } entry · latency unavailable
+debug-a7800-gdb-client = Connect with a local GDB client that supports MOS 6502.
+
+debug-a7800-dasm-copy = Copy DASM source
+debug-a7800-dasm-copied = Copied the cartridge disassembly to the clipboard.
+debug-a7800-dasm-error = Could not export the cartridge disassembly.
+
+debug-a7800-score-editor = High-score editor
+debug-a7800-score-sram = Games share this save. Debugger changes stay in this session.
+debug-a7800-pause-to-edit = Pause to edit or freeze bytes.
+debug-a7800-select-to-edit = Select a byte in the grid to edit or freeze a range.
+debug-a7800-edit-bytes = Hex bytes
+debug-a7800-write-bytes = Write bytes
+debug-a7800-freeze-length = Bytes to freeze
+debug-a7800-freeze-bytes = Freeze current bytes
+debug-a7800-unfreeze = Remove freeze
+
+## Atari Jaguar video viewers
+
+debug-jag-video-objects = Objects
+debug-jag-video-line-buffers = Line buffers
+debug-jag-video-clut = CLUT
+debug-jag-video-timing = Video timing
+debug-jag-video-unavailable = The video viewers are unavailable at this cut.
+debug-jag-video-status = OLP ${ $olp } · OBF { $flag } · { $lines } lines recorded
+debug-jag-video-no-pass = No object pass yet. Run or step the game.
+debug-jag-video-start-frame = Start capture, then run a frame.
+debug-jag-video-click-pixel = Click a pixel to find the object that drew it. One row per recorded line.
+debug-jag-video-save-png = Save PNG…
+debug-jag-video-line-cost = Cost per line (system ticks)
+debug-jag-video-line-row = VC { $vc } · { $objects } objects · { $phrases } phrases · { $ticks } ticks
+debug-jag-video-line-running = running
+debug-jag-video-line-cut-off = cut off
+debug-jag-video-list-at = Object list at VC { $vc }
+debug-jag-video-omitted = { $count } more objects not listed.
+debug-jag-video-col-address = Address
+debug-jag-video-col-type = Type
+debug-jag-video-col-height = Height
+debug-jag-video-col-depth = Depth
+debug-jag-video-col-scale = Scale
+debug-jag-video-col-flags = Flags
+debug-jag-video-col-words = Words
+debug-jag-video-col-ticks = Ticks
+debug-jag-video-col-branch = Branch
+debug-jag-video-second-half = 2nd half
+debug-jag-video-never = never
+debug-jag-video-taken = { $condition } → ${ $target } taken
+debug-jag-video-not-taken = { $condition } → ${ $target } not taken
+debug-jag-video-object-head = { $kind } at ${ $address } · header ${ $header } · link ${ $link }
+debug-jag-video-object-data = Data ${ $data } · pitch { $pitch } · dwidth { $dwidth } · iwidth { $iwidth } · index { $index } · firstpix { $first }
+debug-jag-video-no-rows = The OP did not reach this object's rows.
+debug-jag-video-no-bitmap = No bitmap preview.
+debug-jag-video-bitmap = Bitmap { $width }×{ $height } from memory now
+debug-jag-video-pick-object = VC { $vc } word { $word }: object { $index }, { $kind } at ${ $address }
+debug-jag-video-pick-past = VC { $vc } word { $word }: drawn by an object past the list bound
+debug-jag-video-pick-none = VC { $vc } word { $word }: no object stored it
+debug-jag-video-lines-help = 720 words each, decoded under the current VMODE. Click a word.
+debug-jag-video-buffer-scan = Buffer { $name } · scanning out
+debug-jag-video-buffer-write = Buffer { $name } · OP write buffer
+debug-jag-video-word = Word { $word } · A ${ $a } · B ${ $b }
+debug-jag-video-entry = Entry { $index } · ${ $value }
+debug-jag-video-beam = Beam: HC { $hc } (half { $half }) · VC { $vc } (field { $field })
+debug-jag-video-irq-at = at: HC { $hc } (half { $half }) · VC { $vc } (field { $field })
+debug-jag-video-int-enabled = INT1 enabled: { $sources }
+debug-jag-video-int-pending = INT1 pending: { $sources }
+debug-jag-video-source-video = Video
+debug-jag-video-source-op-stop = OP stop
+debug-jag-video-none = none
+debug-jag-video-irqs = Interrupts raised, newest first
+debug-jag-video-irqs-empty = None recorded.
+debug-jag-video-irqs-start = Start capture to record them.
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = PCE events
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Start capture
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Stop capture
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Clear history
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Start the capture, then run or step the game to collect events.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Reading session…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = No events yet. Run or step the game.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Latest complete field
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Field
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Field { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Partial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } events exceeded the field limit
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } events shown
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = PC Engine field event grid
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Line ↓ · Master clock →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = During the instruction at { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Show in listing
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = VDC writes
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = VCE writes
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = PSG writes
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupts
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = CD sectors
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = ADPCM nibbles
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = { $chip } status { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } asserted
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } released
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Timer request set
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Timer request cleared
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Interrupt vector { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Data sector { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = CD-DA sector { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = ADPCM nibble { $value } from { $address }
