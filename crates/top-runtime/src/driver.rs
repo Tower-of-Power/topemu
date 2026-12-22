@@ -7,6 +7,7 @@ use std::{
     thread,
     time::Duration,
 };
+use top_core::pcfx::PcfxSaveStore;
 use top_gfx::FramePacket;
 use top_host_api::{
     ControlError, DebugError, Effect, EffectSink, EventError, ExecutionPhase, FrameOutputs,
@@ -49,6 +50,7 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    PcfxBackup(PcfxSaveStore),
     Pce(top_session::pce::PceSaveStore),
 }
 
@@ -56,6 +58,7 @@ pub(crate) enum SavePath {
     Regular(PathBuf),
     Pcb(PathBuf, usize),
     NgcdCard(PathBuf),
+    PcfxInternal(PathBuf),
     PceDirectory(PathBuf),
 }
 
@@ -68,9 +71,18 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
     audio_config: AudioConfig,
     ready: &mpsc::SyncSender<io::Result<(Option<PauseHandle>, crate::audio::AudioMonitor)>>,
 ) -> io::Result<()> {
+    let mut pcfx_open_errors = Vec::new();
     let auxiliary = auxiliary
         .map(|(path, store)| {
-            let (worker, bytes) = SaveWorker::start(path.clone())?;
+            let (worker, bytes) = if let AuxiliarySave::PcfxBackup(store) = store {
+                let Some(opened) = open_pcfx_backup(path.clone(), store, &mut pcfx_open_errors)
+                else {
+                    return Ok(None);
+                };
+                opened
+            } else {
+                SaveWorker::start(path.clone())?
+            };
             if matches!(store, AuxiliarySave::CdBram)
                 && let Some(bytes) = &bytes
                 && bytes.len() != top_core::CD_BRAM_LEN
@@ -82,11 +94,11 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
                     bytes.len()
                 )));
             }
-            Ok(((worker, store), bytes))
+            Ok(Some(((worker, store), bytes)))
         })
         .transpose();
     let auxiliary = match auxiliary {
-        Ok(auxiliary) => auxiliary,
+        Ok(auxiliary) => auxiliary.flatten(),
         Err(error) => {
             let _ = ready.send(Err(error));
             return Ok(());
@@ -98,16 +110,23 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         Some(SavePath::PceDirectory(dir)) => (None, Some(dir)),
         path => (path, None),
     };
+    let pcfx_internal = matches!(&path, Some(SavePath::PcfxInternal(_)));
     let save = path
         .map(|path| match path {
-            SavePath::Regular(path) => SaveWorker::start(path),
-            SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity),
-            SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path),
+            SavePath::Regular(path) => SaveWorker::start(path).map(Some),
+            SavePath::Pcb(path, capacity) => SaveWorker::start_pcb(path, capacity).map(Some),
+            SavePath::NgcdCard(path) => SaveWorker::start_profile_card(path).map(Some),
+            SavePath::PcfxInternal(path) => Ok(open_pcfx_backup(
+                path,
+                PcfxSaveStore::Internal,
+                &mut pcfx_open_errors,
+            )),
             SavePath::PceDirectory(_) => {
                 unreachable!("PC Engine save directory handled separately")
             }
         })
-        .transpose();
+        .transpose()
+        .map(Option::flatten);
     let (mut driver, pause) = match setup(
         clock,
         save,
@@ -125,6 +144,14 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
             return Ok(());
         }
     };
+    if pcfx_internal && let Some(save) = driver.saves.first_mut() {
+        save.auxiliary = Some(AuxiliarySave::PcfxBackup(PcfxSaveStore::Internal));
+    }
+    for (store, error) in pcfx_open_errors {
+        driver.session.detach_pcfx_backup(store);
+        driver.emit(Event::SaveFailed(error));
+    }
+    driver.publish_save_notice();
     if let Some((worker, store)) = auxiliary {
         let mut save = SaveRam::new(GgSeat::A, worker);
         save.auxiliary = Some(store);
@@ -143,6 +170,20 @@ pub(crate) fn start<S: RuntimeSession + 'static>(
         Ok(())
     };
     run.and(driver.close_saves(false))
+}
+
+fn open_pcfx_backup(
+    path: PathBuf,
+    store: PcfxSaveStore,
+    errors: &mut Vec<(PcfxSaveStore, io::Error)>,
+) -> Option<(SaveWorker, Option<Vec<u8>>)> {
+    match SaveWorker::start_pcfx_backup(path, store) {
+        Ok(opened) => Some(opened),
+        Err(error) => {
+            errors.push((store, error));
+            None
+        }
+    }
 }
 
 fn setup_meganet(
@@ -2165,6 +2206,9 @@ impl SaveRam {
             Some(AuxiliarySave::XbandGame) => session
                 .xband_game_write()
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::PcfxBackup(store)) => session
+                .pcfx_backup_write(store)
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::SnesRtc) => session
                 .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2215,6 +2259,9 @@ impl SaveRam {
                 Some(AuxiliarySave::LynxLink(seat, store)) => {
                     session.acknowledge_lynx_link_save(seat, store, id, ack);
                 }
+                Some(AuxiliarySave::PcfxBackup(store)) => {
+                    session.acknowledge_pcfx_backup(store, id, ack);
+                }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
@@ -2224,6 +2271,8 @@ impl SaveRam {
                 && let Some(pce) = session.pce_session()
             {
                 pce.detach_save_conflict(store, conflict.primary());
+            } else if let Some(AuxiliarySave::PcfxBackup(store)) = self.auxiliary {
+                session.detach_pcfx_backup(store);
             } else {
                 session.detach_save_card();
             }

@@ -62,6 +62,10 @@ runtime_rewind!(
     top_session::TdoSession,
     top_session::TdoSession::integrity_mode
 );
+runtime_rewind!(
+    top_session::PcfxSession,
+    top_session::PcfxSession::integrity_mode
+);
 runtime_rewind!(DebugSession, DebugSession::integrity_mode);
 runtime_rewind!(
     top_session::NativeSession<top_core::S32xProfile<false, true, PEER>>,
@@ -427,6 +431,23 @@ pub trait RuntimeSession {
     fn acknowledge_pcb_battery(&mut self, _id: u64, _ack: WriteAck) {}
 
     fn acknowledge_save_ram(&mut self, _id: u64, _ack: WriteAck) {}
+
+    fn pcfx_backup_write(
+        &mut self,
+        _store: top_core::pcfx::PcfxSaveStore,
+    ) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_pcfx_backup(
+        &mut self,
+        _store: top_core::pcfx::PcfxSaveStore,
+        _id: u64,
+        _ack: WriteAck,
+    ) {
+    }
+
+    fn detach_pcfx_backup(&mut self, _store: top_core::pcfx::PcfxSaveStore) {}
 
     fn detach_save_card(&mut self) {}
 

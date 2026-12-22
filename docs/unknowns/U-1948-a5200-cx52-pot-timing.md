@@ -26,4 +26,6 @@ Capture the capacitor voltage and compare slow and fast POT/ALLPOT observations.
 ## Current implementation choice
 
 Use Altirra's nominal full-scale stick targets and an emulated-tick charge accumulator.
-Preserve changes in slope through the current scan.
+Preserve changes in slope through the current scan. A change between two POKEY input
+clocks splits that step at its timestamp: the board gives the chip the time-weighted
+mean rate for the one step, rounded down.
