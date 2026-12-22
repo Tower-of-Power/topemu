@@ -163,8 +163,8 @@ pub enum Layer {
 /// Indexed video output for one VDC dot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pixel {
-    index: u16,
-    layer: Layer,
+    pub(crate) index: u16,
+    pub(crate) layer: Layer,
 }
 
 impl Pixel {

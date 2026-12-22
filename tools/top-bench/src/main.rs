@@ -17,13 +17,14 @@ mod a5200;
 #[path = "../../../crates/top-core/tests/support/mod.rs"]
 mod fixture;
 mod gb;
+mod jag;
 mod lynx;
 mod nes;
 mod ngp;
 mod snes;
 mod tdo;
 
-const USAGE: &str = "top-bench [idle|dual|gb|lynx|a5200-blank|a5200-wide|a5200-midline|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
+const USAGE: &str = "top-bench [idle|dual|gb|lynx|a5200-blank|a5200-wide|a5200-midline|ngp|ngpc|nes-idle-nrom|nes-scroll-sprites-midframe|nes-heavy-oam-dmc-dma|nes-mmc3-a12|nes-mmc3-a12-exp-audio|snes-light-lorom|snes-hdma-heavy|snes-sa1|snes-superfx|tdo-cel|tdo-dspp|jag-arbiter|jag-gpu-sram|jag-op|jag-blitter|jag-fifo|SHA1] [--warmup FIELDS] [--fields FIELDS] [--json FILE] [--compare BASELINE] [--threshold PERCENT] [--wall-only] [--exhaustive]\nSNES options: --snes-export FILE, --snes-hold";
 struct Options {
     workload: String,
     warmup: u32,
@@ -352,6 +353,9 @@ fn run() -> Result<(), String> {
     }
     if let Some(scene) = tdo::Scene::parse(&opts.workload) {
         return tdo::run(scene, &opts, cpu);
+    }
+    if let Some(workload) = jag::Workload::parse(&opts.workload) {
+        return jag::run(workload, &opts, cpu);
     }
     if opts.workload == "gb" {
         gb::run(&opts, cpu)
