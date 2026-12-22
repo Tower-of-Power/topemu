@@ -415,7 +415,8 @@
 //!     the header entry HB loads; P/G/M start at `$0400` (M maps cart ROM
 //!     over IROM despite declaring an image), A models separate IROM.
 //!     This crate without an image takes HB's bootstrap result instead of
-//!     the P/G/M fixed entry, and keeps their overlay for the library only.
+//!     the P/G/M fixed entry, and keeps an overlay like M's for the library
+//!     only.
 //!     A vs AL resolved for selector 3 = high word, F = low word (only
 //!     superseded T2007 disagrees). ST/arithmetic: HF establishes MACS,
 //!     six conditional flag/input selectors and some OP/L/OV; complete
