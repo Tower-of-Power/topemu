@@ -942,3 +942,30 @@ fn games_express_constructor_rejects_unsupported_parts() {
         Some(PceError::RomSize)
     );
 }
+
+#[test]
+fn debugger_data_sector_timestamp_matches_the_read_deadline() {
+    let mut w = Witness::new();
+    assert!(w.drive.debug.trace.is_none());
+    w.drive.debug.trace = Some(Box::default());
+    w.drive.trace_phase(w.at);
+    w.command(&[8, 0, 0, 0, 1, 0]);
+    let scheduled = w.drive.transfer();
+    assert_eq!(scheduled.next_lba, 0);
+    assert_eq!(scheduled.remaining, 1);
+    let at = scheduled.deadline.unwrap();
+    w.next(at);
+    let trace = w.drive.debug.trace.as_ref().unwrap();
+    let sector = trace.sectors.back().unwrap();
+    assert_eq!((sector.at, sector.lba, sector.readable), (at, 0, true));
+    assert_eq!(
+        trace
+            .phases
+            .iter()
+            .map(|row| row.phase)
+            .collect::<alloc::vec::Vec<_>>(),
+        [BusPhase::BusFree, BusPhase::Command, BusPhase::DataIn]
+    );
+    assert_eq!(w.drive.transfer().fifo_bytes, 2047);
+    assert_eq!(w.drive.transfer().deadline, None);
+}
