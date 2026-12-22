@@ -219,6 +219,49 @@ impl AgbPpu {
         Some(sprite)
     }
 
+    /// Texture preview in untransformed OBJ coordinates. Index zero is transparent.
+    #[must_use]
+    pub fn sprite_color(&self, sprite: SpriteView, x: u8, y: u8) -> Option<u16> {
+        let (width, height) = sprite.texture_size();
+        if x >= width || y >= height {
+            return None;
+        }
+        let addr = sprite.pattern_address(x, y, self.state.base.regs[0] & 0x40 != 0);
+        if addr < super::memory::obj_boundary(self.video_mode()) {
+            return None;
+        }
+        let byte = self.vram.get(usize::try_from(addr).ok()?)?;
+        let (bank, index) = if sprite.depth8() {
+            (0, byte)
+        } else {
+            (
+                sprite.attr2.to_le_bytes()[1] & 0xf0,
+                (byte >> ((x & 1) * 4)) & 15,
+            )
+        };
+        (index != 0).then(|| self.palette_color(true, bank | index))
+    }
+
+    /// Uncapped OBJ evaluation demand for a line using the current OAM.
+    /// Returns master cycles and the available budget. Mid-line writes can
+    /// change actual demand. Evaluation and drawing overlap as in ObjEngine.
+    #[must_use]
+    pub fn object_line_cost(&self, line: u8) -> (u16, u16) {
+        let free = self.state.base.regs[0] & 0x20 != 0;
+        let mut engine = ObjEngine {
+            target: line,
+            free,
+            ..ObjEngine::default()
+        };
+        let mut cycles = 0;
+        while engine.next_entry < 128 || engine.pending.is_some() || engine.draw.is_some() {
+            engine.draw = engine.draw.and_then(Draw::next);
+            self.evaluate_slot(&mut engine);
+            cycles += 2;
+        }
+        (cycles, engine.budget())
+    }
+
     fn attributes(&self, addr: u32) -> SpriteView {
         SpriteView {
             attr0: halfword(&self.oam, addr),
@@ -239,8 +282,7 @@ impl AgbPpu {
 
     pub(super) fn object_slot(&mut self, s: u16) {
         let mut engine = self.state.base.objects;
-        let limit = if engine.free { 964 } else { 1232 };
-        if s >= limit {
+        if s >= engine.budget() {
             return;
         }
         if s == 1192 {
@@ -249,26 +291,27 @@ impl AgbPpu {
         if let Some(draw) = engine.draw {
             engine.draw = self.draw_slot(draw, engine.target);
         }
-        self.evaluate_slot(&mut engine);
+        if self.evaluate_slot(&mut engine) {
+            self.state.base.busy |= OAM_BUSY;
+        }
         self.state.base.objects = engine;
     }
 
-    fn evaluate_slot(&mut self, engine: &mut ObjEngine) {
+    fn evaluate_slot(&self, engine: &mut ObjEngine) -> bool {
         if engine.overlap {
             engine.overlap = false;
         } else if engine.hold != 0 {
             engine.hold -= 1;
-            return;
+            return false;
         }
 
         if let Some(mut pending) = engine.pending {
-            self.state.base.busy |= OAM_BUSY;
             if engine.matrix_cells_due == 0 {
                 pending.attr2 = halfword(&self.oam, (u32::from(engine.next_entry) - 1) * 8 + 4);
                 if pending.affine() {
                     engine.matrix_cells_due = 4;
                     engine.pending = Some(pending);
-                    return;
+                    return true;
                 }
             } else {
                 let j = 4 - engine.matrix_cells_due;
@@ -278,22 +321,23 @@ impl AgbPpu {
                 engine.matrix_cells_due -= 1;
                 if engine.matrix_cells_due != 0 {
                     engine.pending = Some(pending);
-                    return;
+                    return true;
                 }
             }
             engine.start_draw(pending);
         } else if engine.next_entry < 128 {
-            self.state.base.busy |= OAM_BUSY;
             let attrs = self.attributes(u32::from(engine.next_entry) * 8);
             engine.next_entry += 1;
             engine.pending = attrs.active_on(engine.target).then_some(attrs);
+        } else {
+            return false;
         }
+        true
     }
 
-    fn draw_slot(&mut self, mut draw: Draw, line: u8) -> Option<Draw> {
+    fn draw_slot(&mut self, draw: Draw, line: u8) -> Option<Draw> {
         if draw.delay {
-            draw.delay = false;
-            return Some(draw);
+            return draw.next();
         }
         let sprite = draw.sprite;
         if let Some((x, y)) = sprite.texel_coords(draw.pos, line, self.state.compose.obj_sample_y) {
@@ -316,8 +360,7 @@ impl AgbPpu {
                 self.plot_object(sprite, draw.pos + 1, second);
             }
         }
-        draw.pos += if sprite.affine() { 1 } else { 2 };
-        (draw.pos < sprite.bounds().0).then_some(draw)
+        draw.next()
     }
 
     fn plot_object(&mut self, sprite: SpriteView, pos: u8, raw: u8) {
@@ -346,10 +389,25 @@ impl AgbPpu {
     }
 }
 
+impl Draw {
+    fn next(mut self) -> Option<Self> {
+        if self.delay {
+            self.delay = false;
+        } else {
+            self.pos += if self.sprite.affine() { 1 } else { 2 };
+        }
+        (self.pos < self.sprite.bounds().0).then_some(self)
+    }
+}
+
 impl ObjEngine {
+    fn budget(self) -> u16 {
+        if self.free { 964 } else { 1232 }
+    }
+
     fn start_draw(&mut self, sprite: SpriteView) {
-        let clipped = u8::try_from((-sprite.x()).max(0)).unwrap_or(u8::MAX);
         let affine = sprite.affine();
+        let clipped = u8::try_from((-sprite.x()).max(0)).unwrap_or(u8::MAX);
         let pos = if affine { clipped } else { clipped & !1 };
         let width = sprite.bounds().0;
         debug_assert!(pos < width);

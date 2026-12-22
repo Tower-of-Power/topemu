@@ -719,7 +719,7 @@ pub(super) struct Board {
     #[id(1)]
     pub(super) tick: u64,
     #[id(2)]
-    waitcnt: u16,
+    pub(super) waitcnt: u16,
     #[id(3)]
     wram: u32,
     #[id(6)]
@@ -733,7 +733,7 @@ pub(super) struct Board {
     #[id(10)]
     irq: Irq,
     #[id(11)]
-    prefetch: Prefetch,
+    pub(super) prefetch: Prefetch,
     #[id(12)]
     posted: Option<Posted>,
     #[id(13)]
@@ -1275,13 +1275,14 @@ impl Machine {
         edge: u64,
         out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
         let wire = self.devices.sio.resolve_detached(shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
-        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
+        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
@@ -1328,6 +1329,7 @@ impl Machine {
         serial: SioSignals,
         cart_irq: u16,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> BusPhase {
         let at = self.board.tick;
         let was_stopped = self.firmware.power.stopped;
@@ -1337,7 +1339,7 @@ impl Machine {
             oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
         self.apply_cheats(edge, field, trace);
         let result = if oscillator {
-            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
+            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace, pwm)
         } else {
             let cart_irq = cart_irq | self.cart_edge(edge);
             if self.firmware.power.waiting() {
@@ -1371,6 +1373,7 @@ impl Machine {
         input_irq: u16,
         out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> Option<(Transfer, u32)> {
         let cycle = MasterCycle(at);
         if self.firmware.power.waiting() {
@@ -1396,6 +1399,12 @@ impl Machine {
                 self.board.field_start = edge;
             }
             raises |= signals.irq_bits;
+            if signals.hblank_start {
+                emit(trace, || GbaEvent::Peripheral {
+                    at: GbaCut::new(edge),
+                    kind: super::debug::PeripheralEdge::HBlank,
+                });
+            }
             for (active, request) in [
                 (signals.vblank, DmaRequest::VBlank),
                 (signals.hblank, DmaRequest::HBlank),
@@ -1418,6 +1427,13 @@ impl Machine {
         self.timers.step(at, |id, bits| {
             raises |= bits;
             let requests = self.devices.sound.timer_overflow(cycle, id);
+            emit(trace, || GbaEvent::Peripheral {
+                at: GbaCut::new(edge),
+                kind: super::debug::PeripheralEdge::Timer {
+                    channel: id as u8,
+                    fifo_requests: u8::from(requests.a) | (u8::from(requests.b) << 1),
+                },
+            });
             if requests.a {
                 self.dma.request(cycle, DmaRequest::FifoA);
             }
@@ -1427,6 +1443,9 @@ impl Machine {
         });
         if self.devices.sound.next_deadline() == Some(cycle) {
             self.devices.sound.latch_pwm(cycle);
+            if let Some(pwm) = pwm {
+                *pwm = Some(self.devices.sound.monitor_pwm());
+            }
         }
         raises |= self.prefetch_edge(at, trace);
 

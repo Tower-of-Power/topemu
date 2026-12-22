@@ -3,6 +3,7 @@
 
 mod cdl;
 mod flow;
+mod panels;
 mod probe;
 
 use alloc::{collections::VecDeque, vec::Vec};
@@ -316,6 +317,8 @@ pub struct GbaDebugMux {
     flow: Flow,
     cdl: cdl::Cdl,
     last_stop: Option<GbaStop>,
+    raster: panels::RasterCapture,
+    pub(super) monitor: panels::AudioMonitor,
 }
 
 impl GbaDebugMux {
@@ -356,6 +359,8 @@ impl GbaDebugMux {
         self.step = None;
         self.flow.clear();
         self.cdl.clear();
+        self.raster.clear();
+        self.monitor.clear();
     }
 
     fn id(&mut self) -> Result<RuleId, DebugError> {
@@ -436,6 +441,27 @@ impl GbaProbeSink for GbaDebugMux {
             || self.exception_detail(event).is_some()
     }
 
+    fn raster_capture(&self) -> bool {
+        self.raster.enabled
+    }
+
+    fn raster_events(&mut self, field: u64, line: u8, cycle: u16, events: &[GbaEvent]) {
+        self.raster.observe(field, line, cycle, events);
+    }
+
+    fn audio_monitor(&self) -> bool {
+        self.monitor.active()
+    }
+
+    fn monitor_audio_edge(
+        &mut self,
+        at: GbaCut,
+        sound: &top_core::gba::Sound,
+        pwm: Option<top_core::gba::sound::MonitorPwm>,
+    ) {
+        self.monitor.advance(at, sound, pwm);
+    }
+
     fn committed(&mut self, event: GbaEvent) {
         if let GbaEvent::Flow { at, event, .. } = event {
             self.flow.observe(at, event);
@@ -510,6 +536,7 @@ impl GbaSession {
             .capture
             .field
             .get_or_insert_with(|| self.system.gba_field());
+        let cut = self.cut();
         let Some(mux) = &mut self.debugger else {
             return Err(GbaRunError::PastCut);
         };
@@ -517,10 +544,12 @@ impl GbaSession {
             .debug_state
             .get_or_insert_with(|| self.system.gba_run_state());
         mux.host_stops.clear();
+        mux.monitor.initialize(self.system.gba_sound(), cut);
         let mut sink = self.capture.sink();
         let stop = self
             .system
             .run_gba_field_stoppable(field, target, state, &mut sink, mux)?;
+        mux.monitor.retain(stop.cut);
         mux.report(&stop, self.system.gba_field_target(field) == stop.cut);
         Ok(mux.last_stop.insert(stop))
     }

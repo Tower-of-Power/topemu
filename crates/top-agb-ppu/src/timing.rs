@@ -124,6 +124,7 @@ impl AgbPpu {
             HBLANK => {
                 self.state.base.regs[2] |= 2;
                 self.state.base.pending_irq |= (self.state.base.regs[2] >> 3) & 2;
+                signals.hblank_start = true;
                 signals.hblank |= line < HEIGHT;
             }
             _ => {}

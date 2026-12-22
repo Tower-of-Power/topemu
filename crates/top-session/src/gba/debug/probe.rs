@@ -599,6 +599,82 @@ impl Probe for GbaSession {
         Ok(())
     }
 
+    fn gba_panels_supported(&self) -> bool {
+        self.debugger_permitted()
+    }
+
+    fn gba_graphics_view(
+        &self,
+        request: top_host_api::GbaGraphicsRequest,
+    ) -> Result<top_host_api::GbaGraphicsView, DebugError> {
+        self.permit_debug()?;
+        Ok(self.graphics_panel(request))
+    }
+
+    fn gba_io_panel(&self) -> Result<top_host_api::GbaIoPanel, DebugError> {
+        self.permit_debug()?;
+        Ok(self.io_panel())
+    }
+
+    fn gba_audio_view(&self) -> Result<top_host_api::GbaAudioView, DebugError> {
+        self.permit_debug()?;
+        Ok(self.audio_panel())
+    }
+
+    fn gba_events_enabled(&self) -> bool {
+        self.debugger_permitted() && self.debugger.as_ref().is_some_and(|mux| mux.raster.enabled)
+    }
+
+    fn gba_events_view(&self) -> Result<top_host_api::GbaEventsView, DebugError> {
+        self.permit_debug()?;
+        self.debugger
+            .as_ref()
+            .filter(|mux| mux.raster.enabled)
+            .map(|mux| mux.raster.view())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn set_gba_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let mux = self.debugger().map_err(|_| DebugError::Refused)?;
+        if mux.raster.enabled != enabled {
+            mux.raster.clear();
+            mux.raster.enabled = enabled;
+        }
+        Ok(())
+    }
+
+    fn clear_gba_events(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        self.debugger()
+            .map_err(|_| DebugError::Refused)?
+            .raster
+            .clear();
+        Ok(())
+    }
+
+    fn gba_edit_palette(&mut self, index: u16, value: u16) -> Result<(), DebugError> {
+        if index >= 512 || value > 0x7fff {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.write(
+            GBA_ARM_BUS,
+            0x0500_0000 + 2 * u64::from(index),
+            3,
+            u64::from(value),
+            self.cut().into(),
+        )
+    }
+
+    fn set_gba_audio_mix(&mut self, muted: u8, solo: u8) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        self.debugger()
+            .map_err(|_| DebugError::Refused)?
+            .monitor
+            .configure(muted, solo);
+        Ok(())
+    }
+
     fn gba_swi_tracking(&self) -> Option<bool> {
         self.debugger_permitted().then(|| {
             self.debugger

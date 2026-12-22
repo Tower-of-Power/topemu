@@ -187,7 +187,7 @@ impl System<Gba> {
                 self.machine.set_cut(target.into());
                 return Ok(target);
             }
-            self.machine.sys.step(edge, out, None);
+            self.machine.sys.step(edge, out, None, None);
         }
     }
 

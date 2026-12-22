@@ -104,6 +104,11 @@ pub struct GbaGrant {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaEvent {
+    /// An actual device edge, independent of interrupt enable.
+    Peripheral {
+        at: GbaCut,
+        kind: PeripheralEdge,
+    },
     /// CPU logical events, with reference timestamps.
     Arm {
         at: GbaCut,
@@ -131,6 +136,12 @@ pub enum GbaEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeripheralEdge {
+    HBlank,
+    Timer { channel: u8, fifo_requests: u8 },
+}
+
 impl GbaEvent {
     #[must_use]
     pub const fn at(self) -> GbaCut {
@@ -138,7 +149,8 @@ impl GbaEvent {
             Self::Arm { at, .. }
             | Self::Flow { at, .. }
             | Self::Retired { at }
-            | Self::IrqRequest { at, .. } => at,
+            | Self::IrqRequest { at, .. }
+            | Self::Peripheral { at, .. } => at,
             Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
         }
@@ -165,7 +177,7 @@ impl GbaEvent {
             Self::Beat(beat) => (beat.writer, 2),
             Self::Arm { .. } | Self::Flow { .. } => (GbaWriter::Arm, 3),
             Self::Retired { .. } => (GbaWriter::Arm, 4),
-            Self::IrqRequest { .. } => (GbaWriter::Prefetch, 5),
+            Self::IrqRequest { .. } | Self::Peripheral { .. } => (GbaWriter::Prefetch, 5),
             Self::Grant(receipt) => (receipt.writer, 6),
         }
     }
@@ -268,6 +280,26 @@ pub trait GbaProbeSink {
     }
 
     fn committed(&mut self, _event: GbaEvent) {}
+
+    fn audio_monitor(&self) -> bool {
+        false
+    }
+
+    fn monitor_audio_edge(
+        &mut self,
+        _at: GbaCut,
+        _sound: &Sound,
+        _pwm: Option<super::sound::MonitorPwm>,
+    ) {
+    }
+
+    fn raster_capture(&self) -> bool {
+        false
+    }
+
+    /// Events at the accepted scheduler edge, with the oscillator raster
+    /// after device settlement. Reference time may include STOP intervals.
+    fn raster_events(&mut self, _field: u64, _line: u8, _cycle: u16, _events: &[GbaEvent]) {}
 }
 
 #[derive(Debug)]
@@ -286,6 +318,12 @@ impl System<Gba> {
                 top_time::Time::gba(self.machine.sys.firmware.power.edge(request.request.edge));
         }
         snapshot
+    }
+
+    /// Frozen PPU latches and physical-memory decoders.
+    #[must_use]
+    pub const fn gba_ppu(&self) -> &top_agb_ppu::AgbPpu {
+        &self.machine.sys.devices.ppu
     }
 
     /// Board sound for observers: per-channel stems, FIFO levels and the PSG.
@@ -390,5 +428,70 @@ impl System<Gba> {
 impl From<top_state::StateError> for RunError {
     fn from(error: top_state::StateError) -> Self {
         Self::State(error)
+    }
+}
+
+/// Snapshot of board engine latches. Programmed values and transfer cursors
+/// are both visible even where the CPU register is write-only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GbaDmaLatches {
+    pub source: u32,
+    pub destination: u32,
+    pub count: u16,
+    pub control: u16,
+    pub current_source: u32,
+    pub current_destination: u32,
+    pub remaining: u32,
+    pub ready: Option<u64>,
+    pub runnable: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GbaEngineLatches {
+    pub waitcnt: u16,
+    pub prefetch_head: u32,
+    pub prefetch_fill: u32,
+    pub prefetch_count: u8,
+    pub prefetch_width: u8,
+    pub prefetch_remaining: u8,
+    pub prefetch_force_n: bool,
+    pub dma: [GbaDmaLatches; 4],
+    pub dma_owner: Option<u8>,
+    /// Current count, reload and control, in channel order.
+    pub timers: [(u16, u16, u8); 4],
+}
+
+impl System<Gba> {
+    /// Frozen board engine latches at this cut.
+    #[must_use]
+    pub fn gba_engines(&self) -> GbaEngineLatches {
+        let m = &self.machine.sys;
+        let prefetch = m.board.prefetch;
+        let cycle = m.devices.ppu.settled_cycle().0;
+        GbaEngineLatches {
+            waitcnt: m.board.waitcnt,
+            prefetch_head: prefetch.head,
+            prefetch_fill: prefetch.fill,
+            prefetch_count: prefetch.count,
+            prefetch_width: prefetch.width,
+            prefetch_remaining: prefetch.remaining,
+            prefetch_force_n: prefetch.force_n,
+            dma: m.dma.channels.map(|ch| GbaDmaLatches {
+                source: ch.sad,
+                destination: ch.dad,
+                count: ch.count,
+                control: ch.control,
+                current_source: ch.source,
+                current_destination: ch.dest,
+                remaining: ch.remaining,
+                ready: ch.ready,
+                runnable: ch.runnable,
+            }),
+            dma_owner: m.dma.unit,
+            timers: m
+                .timers
+                .channels
+                .map(|tm| (tm.sample(cycle), tm.reload, tm.control)),
+        }
     }
 }

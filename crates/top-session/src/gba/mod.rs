@@ -482,6 +482,7 @@ struct Capture {
     arena: GbaVideoArena,
     prefix: Option<av::FieldPrefix>,
     pcm: Vec<[i16; 2]>,
+    monitor_pcm: Vec<[i16; 2]>,
     first_pcm: u64,
 }
 

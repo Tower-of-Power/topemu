@@ -528,3 +528,53 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
         }
     }
 }
+
+#[test]
+fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
+    use top_host_api::{GbaGraphicsRequest, GbaRasterEventKind, Probe, WorkspaceCommand};
+
+    let mut session = launch(1);
+    WorkspaceCommand::GbaEvents(true)
+        .apply(&mut session)
+        .unwrap();
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    let view = session.gba_events_view().unwrap();
+    assert!(
+        view.fields
+            .iter()
+            .flat_map(|field| &field.events)
+            .any(|event| {
+                event.line == 0 && event.cycle == 1007 && event.kind == GbaRasterEventKind::HBlank
+            })
+    );
+    assert!(
+        WorkspaceCommand::GbaEditPalette {
+            index: 512,
+            value: 0
+        }
+        .apply(&mut session)
+        .is_err()
+    );
+    session.pause().unwrap();
+    WorkspaceCommand::GbaEditPalette {
+        index: 257,
+        value: 0x03e0,
+    }
+    .apply(&mut session)
+    .unwrap();
+    let patch = |session: &GbaSession| {
+        session
+            .gba_graphics_view(GbaGraphicsRequest::Palettes)
+            .unwrap()
+            .image
+            .unwrap()
+            .colors[257]
+    };
+    assert_eq!(patch(&session), Some(0));
+    assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
+    assert_eq!(patch(&session), Some(0x03e0));
+    WorkspaceCommand::ClearGbaEvents
+        .apply(&mut session)
+        .unwrap();
+    assert!(session.gba_events_view().unwrap().fields.is_empty());
+}
