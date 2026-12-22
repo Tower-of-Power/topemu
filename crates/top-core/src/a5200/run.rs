@@ -327,9 +327,7 @@ impl Machine {
         }
         if let Some(address) = self.antic.playfield_address() {
             let owner = if X::OBSERVED {
-                let owner = owner(self.antic.transfer_dma());
-                self.observe(run, at, beam, Detail::Slot { owner });
-                owner
+                owner(self.antic.transfer_dma())
             } else {
                 Owner::Idle
             };

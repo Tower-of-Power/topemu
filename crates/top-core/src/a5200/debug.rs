@@ -112,7 +112,7 @@ impl Machine {
             SlotPhase::Granted => Owner::Cpu,
             SlotPhase::Rdy => Owner::Wsync,
             SlotPhase::Reset | SlotPhase::Closed => Owner::Idle,
-            SlotPhase::Dma => return, // An outstanding transfer identifies its owner at phi2.
+            SlotPhase::Dma => owner(self.antic.transfer_dma()),
         };
         self.observe(run, at, beam, Detail::Slot { owner });
     }

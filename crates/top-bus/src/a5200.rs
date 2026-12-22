@@ -45,6 +45,7 @@ pub enum Chip {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Detail {
+    /// Primary owner at the slot opening. A second strobe has its own read record.
     Slot {
         owner: Owner,
     },
