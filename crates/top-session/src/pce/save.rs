@@ -55,6 +55,7 @@ impl PceSession {
                 let console = match profile.base {
                     PceBase::PcEngine => "pce",
                     PceBase::TurboGrafx16 => "tg16",
+                    PceBase::SuperGrafx => "sgx",
                 };
                 let region = match profile.region {
                     PceRegion::Japan => "jp",

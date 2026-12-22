@@ -16,6 +16,7 @@ pub const MARIA_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::Maria;
 mod audio;
 mod decode;
 mod ports;
+mod session;
 mod slots;
 mod state;
 mod video;

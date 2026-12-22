@@ -246,3 +246,11 @@ status = "active"
 component = "top-core"
 issue = 401
 default = true
+
+[[hacks]]
+id = "HACK-0030"
+title = "Atari Jaguar 68000 ROM idle-loop skip"
+status = "active"
+component = "top-core"
+issue = 681
+default = false

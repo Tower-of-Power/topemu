@@ -964,7 +964,7 @@ mod scsi_pio;
 mod sound;
 mod state;
 
-pub use bg::{Affine, BgPixel, LayerView};
+pub use bg::{Affine, BgFetch, BgPixel, LayerView};
 pub use king::{
     ACTIVE_START, CLOCK_HZ, CLOCKS_PER_LINE, FIRST_ACTIVE_RASTER, King, KingDebugView, KramAddress,
     KramBank, KramClient, KramOperation, KramPage, LAST_ACTIVE_RASTER, LINE_PIXELS,

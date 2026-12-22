@@ -66,25 +66,7 @@ impl GbaMovie {
         self.validate()?;
         let mut bytes = MAGIC.to_vec();
         bytes.extend(self.manifest.machine);
-        let rtc = self.manifest.cold.rtc;
-        bytes.extend([
-            rtc.year,
-            rtc.month,
-            rtc.day,
-            rtc.weekday,
-            rtc.hour,
-            rtc.minute,
-            rtc.second,
-            rtc.control,
-        ]);
-        bytes.extend(rtc.subsecond.to_le_bytes());
-        let save = self.manifest.cold.save.as_deref().unwrap_or(&[]);
-        bytes.extend(
-            u32::try_from(save.len())
-                .map_err(|_| GbaMovieError::Invalid)?
-                .to_le_bytes(),
-        );
-        bytes.extend(save);
+        put_cold(&mut bytes, &self.manifest.cold)?;
         bytes.extend(self.end.edge().to_le_bytes());
         for entry in &self.events {
             bytes.extend(entry.admitted_at.edge().to_le_bytes());
@@ -120,28 +102,7 @@ impl GbaMovie {
                 .ok_or(GbaMovieError::Incompatible)?,
         );
         let machine = reader.take()?;
-        let [year, month, day, weekday, hour, minute, second, control] = reader.take()?;
-        let rtc = RtcSeed {
-            year,
-            month,
-            day,
-            weekday,
-            hour,
-            minute,
-            second,
-            control,
-            subsecond: u32::from_le_bytes(reader.take()?),
-        };
-        let len = u32::from_le_bytes(reader.take()?) as usize;
-        let (save, rest) = reader
-            .0
-            .split_at_checked(len)
-            .ok_or(GbaMovieError::Invalid)?;
-        reader.0 = rest;
-        let cold = GbaCartInputs {
-            rtc,
-            save: (!save.is_empty()).then(|| save.into()),
-        };
+        let cold = reader.cold()?;
         let end = GbaCut::new(reader.u64()?);
         let mut events = Vec::new();
         while !reader.0.is_empty() {
@@ -186,13 +147,7 @@ impl GbaMovie {
 
     fn validate(&self) -> Result<(), GbaMovieError> {
         if self.manifest.version != GBA_MOVIE_VERSION
-            || !self.manifest.cold.rtc.is_valid()
-            || self
-                .manifest
-                .cold
-                .save
-                .as_ref()
-                .is_some_and(|save| !matches!(save.len(), 512 | 8_192 | 32_768 | 65_536 | 131_072))
+            || !valid_cold(&self.manifest.cold)
             || self.end.edge() == u64::MAX
         {
             return Err(GbaMovieError::Invalid);
@@ -231,21 +186,81 @@ impl GbaMovie {
     }
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(super) fn put_cold(bytes: &mut Vec<u8>, cold: &GbaCartInputs) -> Result<(), GbaMovieError> {
+    let rtc = cold.rtc;
+    bytes.extend([
+        rtc.year,
+        rtc.month,
+        rtc.day,
+        rtc.weekday,
+        rtc.hour,
+        rtc.minute,
+        rtc.second,
+        rtc.control,
+    ]);
+    bytes.extend(rtc.subsecond.to_le_bytes());
+    let save = cold.save.as_deref().unwrap_or(&[]);
+    bytes.extend(
+        u32::try_from(save.len())
+            .map_err(|_| GbaMovieError::Invalid)?
+            .to_le_bytes(),
+    );
+    bytes.extend(save);
+    Ok(())
+}
+
+pub(super) fn valid_cold(cold: &GbaCartInputs) -> bool {
+    cold.rtc.is_valid()
+        && cold
+            .save
+            .as_ref()
+            .is_none_or(|save| valid_save_len(save.len()))
+}
+
+const fn valid_save_len(len: usize) -> bool {
+    matches!(len, 512 | 8_192 | 32_768 | 65_536 | 131_072)
+}
+
+pub(super) struct Reader<'a>(pub(super) &'a [u8]);
 
 impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], GbaMovieError> {
+    pub(super) fn take<const N: usize>(&mut self) -> Result<[u8; N], GbaMovieError> {
         let (head, rest) = self.0.split_first_chunk().ok_or(GbaMovieError::Invalid)?;
         self.0 = rest;
         Ok(*head)
     }
 
-    fn byte(&mut self) -> Result<u8, GbaMovieError> {
+    pub(super) fn byte(&mut self) -> Result<u8, GbaMovieError> {
         Ok(self.take::<1>()?[0])
     }
 
-    fn u64(&mut self) -> Result<u64, GbaMovieError> {
+    pub(super) fn u64(&mut self) -> Result<u64, GbaMovieError> {
         Ok(u64::from_le_bytes(self.take()?))
+    }
+
+    pub(super) fn cold(&mut self) -> Result<GbaCartInputs, GbaMovieError> {
+        let [year, month, day, weekday, hour, minute, second, control] = self.take()?;
+        let rtc = RtcSeed {
+            year,
+            month,
+            day,
+            weekday,
+            hour,
+            minute,
+            second,
+            control,
+            subsecond: u32::from_le_bytes(self.take()?),
+        };
+        let len = u32::from_le_bytes(self.take()?) as usize;
+        if len != 0 && !valid_save_len(len) {
+            return Err(GbaMovieError::Invalid);
+        }
+        let (save, rest) = self.0.split_at_checked(len).ok_or(GbaMovieError::Invalid)?;
+        self.0 = rest;
+        Ok(GbaCartInputs {
+            rtc,
+            save: (!save.is_empty()).then(|| save.into()),
+        })
     }
 
     fn patch(&mut self) -> Result<GbaRawPatch, GbaMovieError> {
@@ -311,8 +326,9 @@ impl GbaSession {
 
     /// # Errors
     /// Playback requires matching cold evidence and a structurally valid stream.
+    /// An active claim refuses it: a movie may carry cheats and device input.
     pub fn start_playback(&mut self, movie: GbaMovie) -> Result<(), GbaMovieError> {
-        if !self.movie_available() {
+        if self.gate.forced || !self.movie_available() {
             return Err(GbaMovieError::Busy);
         }
         movie.validate()?;
@@ -326,6 +342,9 @@ impl GbaSession {
     pub fn stop_playback(&mut self) {
         if self.replay.take().is_some() {
             self.saves_detached = true;
+            if self.verification.is_some() {
+                self.leave_integrity_claim();
+            }
         }
     }
 

@@ -3,7 +3,9 @@
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 
-use super::header::{HEADER_BYTES, declared_payload, has_magic};
+#[cfg(feature = "identify")]
+use super::header::declared_payload;
+use super::header::{HEADER_BYTES, has_magic};
 use super::{
     BoardConfig, Controller, Expansion, Header, HeaderError, Image, Irq, Mapper, Pokey, Ram,
     RamDecode, Region, Window,

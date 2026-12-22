@@ -232,13 +232,17 @@ fn audio_sample_subcode_pause_and_reset() {
     for _ in 0..487 {
         assert_eq!(drive.clock(Some(&disc)).unwrap(), DriveOutput::default());
     }
+    let mut read = None;
     assert_eq!(
-        drive.clock(Some(&disc)).unwrap(),
+        drive
+            .clock_with_sectors(Some(&disc), Some(&mut |sector| read = Some(sector)))
+            .unwrap(),
         DriveOutput {
             pcm: Some([0x1234, -0x1234]),
             subcode: Some(0)
         }
     );
+    assert_eq!(read, Some(SectorRead::Audio(3)));
     let mut restored = CdDrive::power_on();
     restored.restore(drive.state(), drive.buffer()).unwrap();
     let mut symbols = Vec::new();
