@@ -1680,3 +1680,4 @@ shell-debugger-pce-save-image = Save image…
 
 debug-a7800-dasm-copy = Copy DASM source
 debug-a7800-dasm-copied = Copied the cartridge disassembly to the clipboard.
+debug-a7800-dasm-error = Could not export the cartridge disassembly.

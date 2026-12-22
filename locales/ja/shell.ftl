@@ -1625,3 +1625,4 @@ shell-debugger-pce-save-image = 画像を保存…
 
 debug-a7800-dasm-copy = DASM ソースをコピー
 debug-a7800-dasm-copied = カートリッジの逆アセンブリをクリップボードにコピーしました。
+debug-a7800-dasm-error = カートリッジの逆アセンブリをエクスポートできませんでした。

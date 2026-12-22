@@ -1628,3 +1628,4 @@ shell-debugger-pce-save-image = Bild speichern…
 
 debug-a7800-dasm-copy = DASM-Quelltext kopieren
 debug-a7800-dasm-copied = Der disassemblierte Modulcode wurde in die Zwischenablage kopiert.
+debug-a7800-dasm-error = Der disassemblierte Modulcode konnte nicht exportiert werden.

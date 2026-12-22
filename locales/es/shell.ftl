@@ -1628,3 +1628,4 @@ shell-debugger-pce-save-image = Guardar imagen…
 
 debug-a7800-dasm-copy = Copiar código fuente DASM
 debug-a7800-dasm-copied = Se copió el desensamblado del cartucho al portapapeles.
+debug-a7800-dasm-error = No se pudo exportar el desensamblado del cartucho.

@@ -218,6 +218,7 @@ impl Debugger {
     }
 
     pub(super) fn clear_history(&mut self, cut: Time) {
+        // Clear the old field before discarding the evidence it contributes.
         self.clear_field(cut);
         self.observer.collectors.memory.reset_history();
         self.mutation.restored();

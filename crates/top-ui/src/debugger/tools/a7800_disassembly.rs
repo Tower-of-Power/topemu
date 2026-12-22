@@ -19,7 +19,7 @@ impl Controls {
                     ui.ctx().copy_text(export.source.clone());
                     "debug-a7800-dasm-copied"
                 }
-                Err(_) => "shell-pce-cdl-export-error",
+                Err(_) => "debug-a7800-dasm-error",
             });
         }
         if ui

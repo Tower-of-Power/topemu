@@ -1628,3 +1628,4 @@ shell-debugger-pce-save-image = Salvar imagem…
 
 debug-a7800-dasm-copy = Copiar código-fonte DASM
 debug-a7800-dasm-copied = A desmontagem do cartucho foi copiada para a área de transferência.
+debug-a7800-dasm-error = Não foi possível exportar a desmontagem do cartucho.
