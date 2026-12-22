@@ -1625,3 +1625,13 @@ shell-debugger-pce-save-png = Guardar PNG…
 shell-debugger-pce-copy-image = Copiar imagen
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Guardar imagen…
+
+debug-a7800-score-editor = Editor de récords
+debug-a7800-score-sram = Los juegos comparten este guardado. Los cambios del depurador se quedan en esta sesión.
+debug-a7800-pause-to-edit = Pausa para editar o congelar bytes.
+debug-a7800-select-to-edit = Selecciona un byte de la cuadrícula para editar o congelar un intervalo.
+debug-a7800-edit-bytes = Bytes hexadecimales
+debug-a7800-write-bytes = Escribir bytes
+debug-a7800-freeze-length = Bytes para congelar
+debug-a7800-freeze-bytes = Congelar bytes actuales
+debug-a7800-unfreeze = Descongelar

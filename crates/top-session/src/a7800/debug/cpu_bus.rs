@@ -563,6 +563,16 @@ impl Probe for A7800Session {
         self.source_excerpt(pc, interleaved)
     }
 
+    fn a7800_memory_edit_space(
+        &self,
+        region: top_host_api::A7800MemoryRegion,
+    ) -> Option<AddressSpace> {
+        self.admit_debug().ok()?;
+        let space = mutation::region_space(region)?;
+        self.memory_len(space)?;
+        Some(space)
+    }
+
     fn a7800_physical_writer(
         &self,
         address: top_host_api::A7800MemoryAddress,

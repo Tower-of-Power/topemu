@@ -20,7 +20,7 @@ use top_host_api::{
     A7800Page, A7800Probe, AppliedWrite, DebugError, LastWriter, SourceId, WriterOrigin,
 };
 
-use super::collect::{Capture, Collect, Collector as _, Mark};
+use super::collect::{Capture, Collect, Mark};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Event(pub BoardEvent);

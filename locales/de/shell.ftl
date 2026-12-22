@@ -1625,3 +1625,13 @@ shell-debugger-pce-save-png = PNG speichern…
 shell-debugger-pce-copy-image = Bild kopieren
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Bild speichern…
+
+debug-a7800-score-editor = Highscore-Editor
+debug-a7800-score-sram = Spiele teilen sich diesen Spielstand. Änderungen im Debugger bleiben in dieser Sitzung.
+debug-a7800-pause-to-edit = Zum Bearbeiten oder Einfrieren von Bytes pausieren.
+debug-a7800-select-to-edit = Ein Byte im Raster auswählen, um einen Bereich zu bearbeiten oder einzufrieren.
+debug-a7800-edit-bytes = Hexadezimale Bytes
+debug-a7800-write-bytes = Bytes schreiben
+debug-a7800-freeze-length = Einzufrierende Bytes
+debug-a7800-freeze-bytes = Aktuelle Bytes einfrieren
+debug-a7800-unfreeze = Einfrieren beenden
