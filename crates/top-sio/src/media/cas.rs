@@ -4,8 +4,8 @@
 //! Gaps and FSK pulses are constant-level spans. Data spans retain their
 //! bytes and baud rate, including across contiguous equal-rate chunks.
 //! Both representations expose the same 56-cycle sample stream. The
-//! leader and trailer follow U-3345. The format map and source citations
-//! are in the parent module header.
+//! leader and trailer follow U-3345. PWM decoding is reserved for #1836
+//! (quirk 27). The format map and source citations are in the parent header.
 
 use alloc::{sync::Arc, vec::Vec};
 
@@ -39,7 +39,8 @@ impl TapeImage {
     ///
     /// # Errors
     /// Rejects a missing signature, truncated payload, invalid chunk ID,
-    /// zero baud, odd FSK payload length or unsupported PWM chunk.
+    /// zero baud or odd FSK payload length. A complete PWM chunk returns
+    /// `UnsupportedPwm` without interpreting its parameters.
     /// Returns `TooLarge` if the tape exceeds the CAS sample limit.
     pub fn parse(bytes: &[u8]) -> Result<Self, MediaError> {
         if !bytes.starts_with(b"FUJI") {
