@@ -105,6 +105,9 @@ fn probe_context<X: Exec>(
     beat: Option<Beat>,
     value: Option<u32>,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -143,6 +146,9 @@ pub(super) fn issue<X: Exec>(
     beat: Beat,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     probe_context(
         run,
         machine,
@@ -165,6 +171,9 @@ pub(super) fn storage_write<X: Exec>(
     pc: Option<u32>,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -191,6 +200,9 @@ pub(super) fn storage_write<X: Exec>(
 }
 
 pub(super) fn granted<X: Exec>(run: &mut Execution<'_, X>, receipt: Receipt) {
+    if !X::OBSERVED {
+        return;
+    }
     let grant = receipt.grant();
     run.reserve(
         resource(grant.beat),
@@ -212,6 +224,9 @@ pub(super) fn applied<X: Exec>(
     receipt: Receipt,
     open: bool,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     let beat = receipt.grant().beat;
     let status = if open {
         CycleStatus::OpenBus
@@ -296,6 +311,9 @@ pub(super) fn instruction<X: Exec>(
     at: u64,
     handler: Option<u32>,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if handler == Some(pc) {
         run.probe(&ProbeEvent::HandlerEntry {
             master: CPU,
@@ -318,6 +336,9 @@ pub(super) fn instruction<X: Exec>(
 }
 
 pub(super) fn cache_eviction<X: Exec>(run: &mut Execution<'_, X>, cpu: &top_v810::Cpu) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run
         .exec
         .observer()
@@ -336,6 +357,9 @@ pub(super) fn retired<X: Exec>(
     machine: &PcfxMachine,
     at: u64,
 ) {
+    if !X::OBSERVED {
+        return;
+    }
     if let Some(obs) = run.exec.observer() {
         let mut backing = [None; 4];
         if obs.wants_pcfx_backing() {
@@ -370,6 +394,9 @@ pub(super) fn retired<X: Exec>(
 }
 
 pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exception, at: u64) {
+    if !X::OBSERVED {
+        return;
+    }
     run.last_commit[usize::from(CPU)] = at;
     run.pcfx_application(
         CPU_EXCEPTION,
@@ -397,6 +424,9 @@ pub(super) fn exception<X: Exec>(run: &mut Execution<'_, X>, exception: Exceptio
 }
 
 pub(super) fn progress<X: Exec>(run: &mut Execution<'_, X>, at: u64) {
+    if !X::OBSERVED {
+        return;
+    }
     run.apply(
         STRING_PROGRESS,
         &Apply {

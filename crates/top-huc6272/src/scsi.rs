@@ -194,6 +194,47 @@ pod_struct!(DriveState {
 });
 
 impl DriveState {
+    /// Bus free, tray closed, nothing queued.
+    fn idle() -> Self {
+        Self {
+            phase: ScsiPhase::BusFree as u8,
+            req: false,
+            host_ack: false,
+            db: 0,
+            rst: false,
+            awaiting_ack_low: false,
+            selected: false,
+            cdb: [0; 12],
+            cdb_pos: 0,
+            status: 0,
+            sense: [0; 3],
+            tray_open: false,
+            changed: false,
+            fifo_read: 0,
+            fifo_len: 0,
+            read_lba: 0,
+            read_left: 0,
+            read_timer: 0,
+            header_pending: false,
+            mode: modes::Mode::default(),
+            q_last: [0; 12],
+            q_by_adr: [[0; 12]; 16],
+            audio_state: 0,
+            audio_mode: 0,
+            audio_reverse: false,
+            audio_start: 0,
+            audio_next: 0,
+            audio_end: 0,
+            scan_end: 0,
+            sample_index: 0,
+            sample_acc: 0,
+            audio_data: false,
+            filter_in: [0; 2],
+            filter_out: [0; 2],
+            mute_pending: false,
+        }
+    }
+
     /// # Errors
     /// Rejects inconsistent phase, FIFO and mode state.
     pub fn validate(self) -> Result<(), StateError> {
@@ -257,10 +298,7 @@ impl CdDrive {
     #[must_use]
     pub fn power_on() -> Self {
         Self {
-            state: DriveState {
-                phase: ScsiPhase::BusFree as u8,
-                ..DriveState::default()
-            },
+            state: DriveState::idle(),
             buffer: MemBlock::new(BUFFER_ID, MemClass::Volatile, BUFFER),
         }
     }
@@ -337,10 +375,9 @@ impl CdDrive {
     /// Guest reset keeps the physical tray position and media-change latch.
     pub fn reset(&mut self) {
         self.state = DriveState {
-            phase: ScsiPhase::BusFree as u8,
             tray_open: self.state.tray_open,
             changed: self.state.changed,
-            ..DriveState::default()
+            ..DriveState::idle()
         };
         let _ = self.buffer.fill(0, BUFFER, 0);
     }
