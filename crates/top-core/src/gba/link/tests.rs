@@ -156,11 +156,14 @@ fn multiplayer_order_and_atomic_midround_restore() {
         assert_eq!(read(&system, 0, 0x128, Size::Byte) & 0x80, 0x80);
         run(&mut system, end);
         for i in 0..count {
-            assert_eq!(read(&system, i, 0x128, Size::Byte) & 0xf0, (i as u32) << 4);
+            assert_eq!(
+                read(&system, i, 0x128, Size::Byte) & 0xf0,
+                u32::from(seat_id(i).0) << 4
+            );
             for (j, word) in words.into_iter().enumerate() {
                 let expect = if j < count { word } else { u16::MAX };
                 assert_eq!(
-                    read(&system, i, 0x120 + 2 * j as u32, Size::Word),
+                    read(&system, i, 0x120 + 2 * u32::from(seat_id(j).0), Size::Word),
                     u32::from(expect),
                 );
             }
@@ -170,6 +173,12 @@ fn multiplayer_order_and_atomic_midround_restore() {
             );
         }
         let expected = positional(&system);
+        assert!(
+            system
+                .load_gba_link_file(&file[..len - 1], &mut tools)
+                .is_err()
+        );
+        assert_eq!(positional(&system), expected);
 
         system.load_gba_link_slot(&mut slot).unwrap();
         assert_eq!(positional(&system), mid);
@@ -302,7 +311,7 @@ fn single_pak_boots_downloaded_code_through_guest_bios() {
     write_control(&mut system, 0, 10, 0x1000);
     let mut cycle = 20_000;
     run(&mut system, after(cycle));
-    let header: Vec<u16> = (0..0x60).map(|i| 0x1100 ^ i * 19).collect();
+    let header: Vec<u16> = (0..0x60).map(|i| 0x1100 ^ (i * 19)).collect();
     send_header(&mut system, &mut cycle, &header);
     let sender = &mut system.machine.sys.seats[0];
     let mut params = [0; 0x4c];

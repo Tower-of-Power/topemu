@@ -54,7 +54,9 @@
 //!    connector. Serial IRQ events set IF bit 7; IE, IME and CPSR.I govern
 //!    wake/entry separately. At a completion edge, commit data/status and
 //!    clear busy before posting IF. Repeated starts while busy do not
-//!    schedule another transfer. Exact abort/readback edges are U-2677.
+//!    schedule another transfer. Pending U-2677, changing effective mode
+//!    or clock source cancels the Normal continuation without an IRQ.
+//!    Clearing Normal busy explicitly also cancels it.
 //! 2. **Normal controls** (single-source, GBATEK, latency consensus
 //!    \[1]\[2]\[4]). SIOCNT bits 0/1 select external/internal SC
 //!    (1=internal on bit 0) and slow/fast rate (1=fast on bit 1).
@@ -371,7 +373,10 @@ impl Sio {
 
     pub(super) fn drive(&self) -> SioDrive {
         let (mask, levels) = match self.mode() {
-            Mode::Gpio => ((self.rcnt >> 4) as u8 & 15, self.rcnt as u8 & 15),
+            Mode::Gpio => {
+                let gpio = self.rcnt.to_le_bytes()[0];
+                (gpio >> 4, gpio & 15)
+            }
             Mode::Normal8 | Mode::Normal32 => {
                 let so = if self.remaining == 0 {
                     self.control & 8 != 0
