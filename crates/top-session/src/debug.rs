@@ -12,6 +12,7 @@ mod access_observer;
 mod audio;
 mod bus_irq;
 pub(crate) mod cdl;
+mod cpu_profile;
 mod dma_fifo;
 pub(crate) mod gb;
 pub(crate) mod gb_apu;

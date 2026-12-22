@@ -38,13 +38,15 @@ pub use machine::{
     PcfxProfile,
 };
 pub use state::{PcfxFileTools, PcfxScalars};
-pub use top_bus::{PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
+pub use top_bus::{PcfxBusRegion, PcfxProbeContext, PcfxRetirement, PcfxStorage, PcfxStorageWrite};
 pub use top_huc6271::Pixel as PcfxRainbowPixel;
 pub use top_huc6272::{
     BgPixel as PcfxKingPixel, FIRST_ACTIVE_RASTER as KING_FIRST_RASTER,
     LAST_ACTIVE_RASTER as KING_LAST_RASTER, LINE_PIXELS as KING_LINE_PIXELS,
 };
-pub use top_v810::{Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth};
+pub use top_v810::{
+    BusState as PcfxBusState, Cpu as PcfxCpu, Space as PcfxSpace, Width as PcfxWidth,
+};
 
 pub use top_time::PcfxTimebase;
 

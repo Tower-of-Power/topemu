@@ -705,7 +705,7 @@ impl PcfxMachine {
         }
         if before != pins {
             if X::OBSERVED {
-                debug::signal(run, at, CPU, debug::IRQ_LINES, order, u32::from(lines));
+                debug::irq_lines(run, at, order, lines, pins.irq);
             }
             if self.clock.cpu_at == u64::MAX && pins.irq.is_some() {
                 // A device can assert a line between CPU clocks.
@@ -887,6 +887,9 @@ impl PcfxMachine {
             if !self.complete_due(run, at) {
                 return;
             }
+            if X::OBSERVED {
+                debug::cache_eviction(run, &self.cpu);
+            }
             let event = {
                 let _scope = run.exec.hooks().scope(Stage::PcfxCpu);
                 self.cpu.advance(&self.bus)
@@ -946,7 +949,7 @@ impl PcfxMachine {
                 Event::Retired(retirement) => {
                     run.exec.hooks().work(Stage::PcfxCpu, 1);
                     if X::OBSERVED {
-                        debug::retired(run, retirement, self.cpu.registers()[3], at);
+                        debug::retired(run, retirement, self, at);
                     }
                 }
                 Event::Exception(exception) => self.cpu_exception(run, at, exception),

@@ -35,6 +35,7 @@
 #![no_std]
 #![forbid(unsafe_code)]
 
+pub mod a5200;
 pub mod a7800;
 pub mod arbitration;
 pub mod arm;
@@ -1450,6 +1451,23 @@ pub struct PcfxProbeContext<'a> {
     pub value: Option<u32>,
 }
 
+/// Decoded PC-FX target classes, including memory aliases of device ports.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PcfxBusRegion {
+    Dram,
+    DramHole,
+    Bios,
+    InternalBackup,
+    FxBmp,
+    ChipIo,
+    ControlIo,
+    UnmappedIo,
+    ApertureRead,
+    ApertureWrite,
+    Expansion,
+    Open,
+}
+
 /// A completed V810 instruction, including the actual words used by the CPU.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcfxRetirement {
@@ -1459,6 +1477,9 @@ pub struct PcfxRetirement {
     pub extension: Option<u16>,
     pub sp: u32,
     pub at: Time,
+    /// Physical byte addresses of the opcode and extension, when requested.
+    /// Undriven lanes and device registers have no backing.
+    pub backing: [Option<(PcfxBusRegion, u32)>; 4],
 }
 
 /// Byte-addressable PC-FX storage writable on the console.
@@ -1634,6 +1655,19 @@ pub trait Observer {
     fn pcfx_probe_context(&mut self, _: &ProbeEvent, _: PcfxProbeContext<'_>) {}
     /// Delivered immediately before the corresponding `InsnEnd` probe.
     fn pcfx_retired(&mut self, _: PcfxRetirement) {}
+    fn wants_pcfx_bus_detail(&self) -> bool {
+        false
+    }
+    fn wants_pcfx_backing(&self) -> bool {
+        false
+    }
+    /// Decoded region and optional data-read backing, immediately before the bus application.
+    fn pcfx_bus_detail(&mut self, _: PcfxBusRegion, _: Option<(u32, Size)>, _: Time) {}
+    fn wants_pcfx_cache_evictions(&self) -> bool {
+        false
+    }
+    /// Valid sub-blocks displaced by a completed demand refill.
+    fn pcfx_cache_eviction(&mut self, _: u8) {}
     fn wants_pcfx_storage_writes(&self) -> bool {
         false
     }
@@ -1641,6 +1675,34 @@ pub trait Observer {
     fn event(&mut self, master: MasterId, event: &Event);
     fn apply(&mut self, resource: ResourceId, event: &Apply);
     fn reserve(&mut self, _resource: ResourceId, _reservation: &Reservation) {}
+    /// Receive a physical Atari 5200 observation from the observed board loop.
+    fn a5200_event(&mut self, _event: a5200::Event) {}
+
+    /// Match an exclusive beam coordinate before its next colour clock.
+    fn a5200_timing(
+        &mut self,
+        _position: a5200::Position,
+        _clock: u16,
+        _at: Time,
+    ) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+
+    /// Evaluate a SALLY probe with synchronous, side-effect-free operands.
+    fn a5200_probe<P: Fn(u16) -> u8>(
+        &mut self,
+        event: &ProbeEvent,
+        _context: &a5200::Context<P>,
+        resumed: bool,
+        _waived: &[u64],
+    ) -> Flow<Self::Reason> {
+        if Self::ENABLED {
+            self.probe(event, resumed)
+        } else {
+            Flow::Continue
+        }
+    }
+
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason>;
 }
 

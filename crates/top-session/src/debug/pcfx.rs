@@ -7,9 +7,12 @@ use alloc::{
     vec::Vec,
 };
 use top_core::{
-    Apply, CycleKind, CycleStatus, Event, Flow, Inspect, Observer, ProbeEvent, Rewind, RuleMatch,
-    SourceId as BusSource, Time,
-    pcfx::{CPU_EXCEPTION, PCFX_CPU_MASTER, PcfxProbeContext, PcfxRetirement, PcfxStorageWrite},
+    Apply, CycleKind, CycleStatus, Event, Flow, Inspect, Observer, ProbeEvent, Reservation, Rewind,
+    RuleMatch, Size, SourceId as BusSource, Time,
+    pcfx::{
+        CPU_EXCEPTION, PCFX_CPU_MASTER, PcfxBusRegion, PcfxProbeContext, PcfxRetirement,
+        PcfxStorageWrite, PcfxTraceItem,
+    },
 };
 use top_host_api::{
     AccessFilter, AccessKind, AccessPhase, AccessSpace, DebugError, Rule, RuleAction, RuleHit,
@@ -22,6 +25,11 @@ use top_probe::expression::{
 use top_probe::listing::v810::{ControlFlow, control_flow, exception_active};
 
 use crate::pcfx::{PCFX_IO, PCFX_MEMORY, PCFX_V810};
+
+pub(crate) mod capture;
+mod timing;
+
+use capture::{Capture, CaptureMark};
 
 pub(crate) const MAX_RULES: usize = 256;
 pub(crate) const MAX_HITS: usize = 128;
@@ -402,6 +410,7 @@ pub(crate) struct PcfxObserver {
     pub rules: BTreeMap<RuleId, InstalledRule>,
     pub tracking_writes: bool,
     pub writes: Vec<WriteEffect>,
+    pub capture: Capture,
     runtime: Runtime,
     retirement: Option<PcfxRetirement>,
     evaluated: Vec<Evaluation>,
@@ -449,6 +458,7 @@ impl PcfxObserver {
     pub(crate) fn reset_timeline(&mut self) {
         self.runtime = Runtime::default();
         self.writes.clear();
+        self.capture.discontinuity();
     }
 
     pub(crate) fn reset_rules(&mut self) {
@@ -536,13 +546,28 @@ impl Observer for PcfxObserver {
 
     fn event(&mut self, _: u8, _: &Event) {}
 
-    fn apply(&mut self, resource: u16, event: &Apply) {
-        if resource == CPU_EXCEPTION
-            && event.source == BusSource::Master(PCFX_CPU_MASTER)
-            && event.sampled != 0
-            && let Some(step) = self.runtime.step.as_mut()
-        {
-            step.exception();
+    fn reserve(&mut self, space: u16, grant: &Reservation) {
+        self.capture.timing_event(PcfxTraceItem::Grant {
+            space,
+            grant: *grant,
+        });
+    }
+
+    fn apply(&mut self, space: u16, effect: &Apply) {
+        if effect.source != BusSource::Master(PCFX_CPU_MASTER) {
+            return;
+        }
+        self.capture.timing_event(PcfxTraceItem::Apply {
+            space,
+            effect: *effect,
+        });
+        if space == CPU_EXCEPTION {
+            self.capture.exception(*effect);
+            if effect.sampled != 0
+                && let Some(step) = self.runtime.step.as_mut()
+            {
+                step.exception();
+            }
         }
     }
 
@@ -556,13 +581,39 @@ impl Observer for PcfxObserver {
         }
     }
 
+    fn wants_pcfx_bus_detail(&self) -> bool {
+        self.capture.timing_enabled() || self.wants_pcfx_backing()
+    }
+
+    fn wants_pcfx_backing(&self) -> bool {
+        self.capture.cdl_config().is_some()
+    }
+
+    fn pcfx_bus_detail(&mut self, region: PcfxBusRegion, read: Option<(u32, Size)>, at: Time) {
+        self.capture.bus_detail(region, read, at);
+    }
+
+    fn wants_pcfx_cache_evictions(&self) -> bool {
+        self.capture.timing_enabled()
+    }
+
+    fn pcfx_cache_eviction(&mut self, blocks: u8) {
+        self.capture.cache_eviction(blocks);
+    }
+
     fn wants_pcfx_probe_context(&self) -> bool {
-        !self.rules.is_empty()
+        !self.rules.is_empty() || self.capture.wants_registers()
     }
 
     fn pcfx_probe_context(&mut self, event: &ProbeEvent, ctx: PcfxProbeContext<'_>) {
         self.evaluated.clear();
         self.evaluated_site = None;
+        if self.capture.wants_registers() {
+            self.capture.registers(event, &ctx);
+        }
+        if self.rules.is_empty() {
+            return;
+        }
         let Some(site) = Site::new(*event, &ctx) else {
             return;
         };
@@ -594,18 +645,23 @@ impl Observer for PcfxObserver {
     }
 
     fn pcfx_retired(&mut self, retirement: PcfxRetirement) {
+        self.capture.retired(retirement);
         self.retirement = Some(retirement);
     }
 
     fn wants_pcfx_storage_writes(&self) -> bool {
-        self.tracking_writes
+        self.tracking_writes || self.wants_pcfx_backing()
     }
 
     fn pcfx_storage_write(&mut self, write: PcfxStorageWrite) {
-        self.writes.push(WriteEffect::Write(write));
+        self.capture.storage_write(write);
+        if self.tracking_writes {
+            self.writes.push(WriteEffect::Write(write));
+        }
     }
 
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        self.capture.probe(*event);
         let mut matched = Vec::new();
         if let Some((site, at)) = self.evaluated_site
             && site == *event
@@ -663,12 +719,18 @@ impl Observer for PcfxObserver {
 }
 
 impl Rewind for PcfxObserver {
-    type Mark = (Runtime, usize, Option<super::pcfx_events::Mark>);
+    type Mark = (
+        Runtime,
+        usize,
+        CaptureMark,
+        Option<super::pcfx_events::Mark>,
+    );
 
     fn mark(&mut self) -> Self::Mark {
         (
             self.runtime.clone(),
             self.writes.len(),
+            self.capture.mark(),
             self.events
                 .as_deref()
                 .map(super::pcfx_events::Capture::mark),
@@ -678,7 +740,8 @@ impl Rewind for PcfxObserver {
     fn rewind(&mut self, mark: &Self::Mark) {
         self.runtime.clone_from(&mark.0);
         self.writes.truncate(mark.1);
-        if let (Some(capture), Some(mark)) = (self.events.as_deref_mut(), mark.2) {
+        self.capture.rewind(&mark.2);
+        if let (Some(capture), Some(mark)) = (self.events.as_deref_mut(), mark.3) {
             capture.rewind(mark);
         }
     }
