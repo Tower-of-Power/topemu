@@ -81,6 +81,16 @@ impl core::fmt::Display for LaunchError {
 }
 impl core::error::Error for LaunchError {}
 
+/// The 7800's console switches: the three momentary buttons as held, and the
+/// two difficulty switches, true in position A, left then right.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConsoleState {
+    pub reset: bool,
+    pub select: bool,
+    pub pause: bool,
+    pub difficulty_a: [bool; 2],
+}
+
 struct Cold {
     config: Config,
     payload: Box<[u8]>,
@@ -219,6 +229,18 @@ impl A7800Session {
     #[must_use]
     pub const fn region(&self) -> A7800TimingProfile {
         self.system.a7800_timebase().profile()
+    }
+
+    /// The console switches the board reads at the current cut.
+    #[must_use]
+    pub const fn console_switches(&self) -> ConsoleState {
+        let port_b = self.system.a7800_console_switches();
+        ConsoleState {
+            reset: port_b & 0x01 == 0,
+            select: port_b & 0x02 == 0,
+            pause: port_b & 0x08 == 0,
+            difficulty_a: [port_b & 0x40 != 0, port_b & 0x80 != 0],
+        }
     }
 
     #[must_use]
