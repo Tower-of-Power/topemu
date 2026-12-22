@@ -18,4 +18,8 @@ Run the bounded resolver and a firmware boot witness for each admitted combinati
 
 ## Current implementation choice
 
-Require named Games Express evidence beyond generic ISO, and select firmware by verified digest and board configuration.
+Require specific Games Express evidence and select the firmware revision by
+normalized size and SHA-1. Admit blue and green cards in Japanese PC Engine
+profiles with IFU-30, Super CD-ROM² or Duo. Synthetic witnesses cover slot
+mirroring and CD RAM ownership for each combination. Commercial boot results
+remain open.

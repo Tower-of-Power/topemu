@@ -15,7 +15,7 @@ use super::{
 };
 
 pub(super) const CHUNK: ([u8; 4], [u8; 4]) = (*b"JOPR", [3, 2, 0, 0]);
-pub(super) const VERSION: u16 = 1;
+pub(super) const VERSION: u16 = 2;
 
 #[derive(Clone, Copy, Default, Pod)]
 pub(super) struct ObjectProcessor {
@@ -160,8 +160,8 @@ impl ObjectProcessor {
 }
 
 impl crate::System<super::Jag> {
-    /// The latest Object Processor entry skipped for a deferred or invalid
-    /// format. The diagnostic remains available until reset.
+    /// The latest active bitmap skipped for undefined depth or alignment.
+    /// The diagnostic remains available until reset.
     #[must_use]
     pub const fn jag_op_unsupported(&self) -> Option<super::JagOpUnsupported> {
         self.machine.sys.board.op.engine.unsupported()

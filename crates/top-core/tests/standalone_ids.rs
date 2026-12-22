@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 8);
+    assert_eq!(BEHAVIOUR_EPOCH, 9);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -189,6 +189,7 @@ fn jaguar_core_state_identity() {
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
+    assert_eq!(locked_layout(*b"JOPR", 2), Some(0xa96f_913a_66f8_e7d5));
 }
 
 #[test]
@@ -1907,7 +1908,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 3);
+    assert_eq!(base.behaviour_epoch(), 4);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1926,6 +1927,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),
         (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
         (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
     ] {
         assert!(
             chunks.contains(&expected),
@@ -1973,7 +1975,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 2, 2, 3, 3)
+        (*b"A780", 2, 2, 4, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -1986,7 +1988,7 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7RI", 1),
             (*b"A7IO", 1),
             (*b"A7AU", 1),
-            (*b"A7CT", 1),
+            (*b"A7CT", 2),
             (*b"A7PK", 1),
         ]
     );
@@ -2009,4 +2011,32 @@ fn gba_sound_identity() {
     let psg = file::layout::<AgbApu>();
     assert_eq!(psg, 0x1bcc_edc1_422a_0f1c);
     file::assert_locked_layout(AgbApu::CHUNK, AgbApu::VERSION, psg);
+}
+
+#[test]
+fn pce_save_accessory_layouts() {
+    use top_core::pce::{PceAccessories, PceMapper, PceProfile};
+    use top_state::file;
+
+    let profile = PceProfile {
+        mapper: PceMapper::TennokoeBank,
+        ..PceProfile::default()
+    };
+    let accessories = PceAccessories {
+        tennokoe2: true,
+        memory_base: true,
+    };
+    let sys = System::new_pce_with_accessories(profile, &[0; 8192], accessories, INSTANCE).unwrap();
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for (tag, version, layout) in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCA", 3, 0xc0d8_58c9_9802_f473),
+        (*b"PCMB", 1, 0x3cff_23ec_9b69_2634),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
 }

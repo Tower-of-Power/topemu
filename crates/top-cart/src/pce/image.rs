@@ -38,19 +38,26 @@ const fn hex(text: &str) -> [u8; 20] {
     out
 }
 
+/// Length and SHA-1 of the headerless CPU-order Games Express blue firmware.
+pub const GAMES_EXPRESS_BLUE: (usize, [u8; 20]) =
+    (32_768, hex("014881a959e045e00f4db8f52955200865d40280"));
+/// Length and SHA-1 of the headerless CPU-order Games Express green firmware.
+pub const GAMES_EXPRESS_GREEN: (usize, [u8; 20]) =
+    (16_384, hex("2deab749901d41072fb8bd7380c61a161aaf8ec0"));
+
 macro_rules! dumps {
-    ($($name:literal, $len:literal, $region:ident, $cpu:literal, $reversed:literal;)*) => {
+    ($($name:literal, $cpu:expr, $region:ident, $reversed:literal;)*) => {
         &[$(
             KnownDump {
                 name: $name,
-                len: $len,
-                sha1: hex($cpu),
+                len: $cpu.0,
+                sha1: $cpu.1,
                 encoding: Encoding::CpuOrder,
                 region: Region::$region,
             },
             KnownDump {
                 name: $name,
-                len: $len,
+                len: $cpu.0,
                 sha1: hex($reversed),
                 encoding: Encoding::BitReversed,
                 region: Region::$region,
@@ -61,22 +68,22 @@ macro_rules! dumps {
 
 /// The firmware pool's boot cards, in both bit orders.
 pub const KNOWN_DUMPS: &[KnownDump] = dumps![
-    "CD-ROM System v1.0", 262_144, Japan,
-        "a39a66da7de6ba94ab84d04eef7afeec7d4ee66a", "64e56254b8410ee28e3e0865a13d54023a4efa96";
-    "CD-ROM System v2.0", 262_144, Japan,
-        "f92ea593c8a935f58f8e1c3b2fc730951ec4fa71", "1a6d08daefafa77bb0802bee1fabcdaa099316a6";
-    "CD-ROM System v2.1", 262_144, Japan,
-        "88da02e2503f7c32810f5d93a34849d470742b6d", "9a227e59237e956410a14e930e9c2bb7e6c8a62a";
-    "TurboGrafx CD System Card v2.0", 262_144, Us,
-        "2bea3dac98f84b2f2f469fa77ea720b8770d598d", "680c79fa64b8ce99647670554d6cd4d7582d5207";
-    "Super CD-ROM System v3.0", 262_144, Japan,
-        "79f5ff55dd10187c7fd7b8daab0b3ffbd1f56a2c", "cbad2dec0b5e1f0748736a55798ce3ae4faf5c49";
-    "Super System Card v3.0", 262_144, Us,
-        "d02611d99921986147c753df14c7349b31d71950", "7b3fa6c265d56687d6bff09da5d34caa92e8d2ce";
-    "Games Express blue card", 32_768, Japan,
-        "014881a959e045e00f4db8f52955200865d40280", "1ee7d3a4bc3d68eb02c8746799264ba8c56adfb9";
-    "Games Express green card", 16_384, Japan,
-        "2deab749901d41072fb8bd7380c61a161aaf8ec0", "0552885457dee306b3d5d212cd0f6bc5c2d2c97e";
+    "CD-ROM System v1.0", (262_144, hex("a39a66da7de6ba94ab84d04eef7afeec7d4ee66a")), Japan,
+        "64e56254b8410ee28e3e0865a13d54023a4efa96";
+    "CD-ROM System v2.0", (262_144, hex("f92ea593c8a935f58f8e1c3b2fc730951ec4fa71")), Japan,
+        "1a6d08daefafa77bb0802bee1fabcdaa099316a6";
+    "CD-ROM System v2.1", (262_144, hex("88da02e2503f7c32810f5d93a34849d470742b6d")), Japan,
+        "9a227e59237e956410a14e930e9c2bb7e6c8a62a";
+    "TurboGrafx CD System Card v2.0", (262_144, hex("2bea3dac98f84b2f2f469fa77ea720b8770d598d")), Us,
+        "680c79fa64b8ce99647670554d6cd4d7582d5207";
+    "Super CD-ROM System v3.0", (262_144, hex("79f5ff55dd10187c7fd7b8daab0b3ffbd1f56a2c")), Japan,
+        "cbad2dec0b5e1f0748736a55798ce3ae4faf5c49";
+    "Super System Card v3.0", (262_144, hex("d02611d99921986147c753df14c7349b31d71950")), Us,
+        "7b3fa6c265d56687d6bff09da5d34caa92e8d2ce";
+    "Games Express blue card", GAMES_EXPRESS_BLUE, Japan,
+        "1ee7d3a4bc3d68eb02c8746799264ba8c56adfb9";
+    "Games Express green card", GAMES_EXPRESS_GREEN, Japan,
+        "0552885457dee306b3d5d212cd0f6bc5c2d2c97e";
 ];
 
 /// Find a boot card by its headerless bytes' length and SHA-1.

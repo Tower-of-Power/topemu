@@ -43,6 +43,8 @@ struct Span {
 pub struct SourceLines {
     bus_16bit: bool,
     linear: bool,
+    /// Code is linked at address zero, so a sequence there is not discarded.
+    zero_mapped: bool,
     files: Vec<SourceFile>,
     paths: BTreeMap<String, usize>,
     spans: Vec<Span>,
@@ -56,6 +58,13 @@ impl SourceLines {
         Self {
             linear: true,
             ..Self::default()
+        }
+    }
+
+    pub(super) fn linear_from_zero() -> Self {
+        Self {
+            zero_mapped: true,
+            ..Self::linear()
         }
     }
 
@@ -308,11 +317,11 @@ impl SourceLines {
         };
         // GNU ld uses zero and LLD uses all ones or one less. Filter
         // tombstones before they can be projected into the 24-bit bus space.
-        if start == 0 || start >= DWARF32_TOMBSTONE {
+        if start == 0 && !self.zero_mapped || start >= DWARF32_TOMBSTONE {
             return Ok(());
         }
         if end > u64::from(u32::MAX) + 1 || end - start > u64::from(BUS_SIZE) {
-            return Err("DWARF source sequence outside 68000 address space".into());
+            return Err("DWARF source sequence longer than 16 MiB or above 32 bits".into());
         }
         for (index, &(address, location)) in sequence.iter().enumerate() {
             if address == end {
