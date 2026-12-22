@@ -578,7 +578,7 @@ impl FrameSink for Output<'_> {
         writer.raster_span(origin, span, codes);
     }
 
-    fn a7800_batch_raster(&self) -> bool {
+    fn relaxed_stream_order(&self) -> bool {
         true
     }
 

@@ -636,7 +636,7 @@ struct BatchCapture {
 type CapturedPixel = (u64, u16, u64, PixelCode, bool);
 
 impl FrameSink for BatchCapture {
-    fn a7800_batch_raster(&self) -> bool {
+    fn relaxed_stream_order(&self) -> bool {
         true
     }
 

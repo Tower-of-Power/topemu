@@ -6,7 +6,7 @@
 //! catches them up. The calendar in `slots` specifies equal-tick ordering.
 
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
-use top_maria::{ColourCode, DMA_DOT, DmaBus, DmaStep, LINE_CELLS, LINE_DOTS};
+use top_maria::{ColourCode, DMA_DOT, DmaBus, DmaStep, LINE_CELLS, LINE_DOTS, PackedLineRam};
 use top_time::A7800Timebase as Clock;
 
 use super::{CpuSlot, CpuWait, Machine, Stop, Target, Trace, video};
@@ -51,7 +51,7 @@ impl Machine {
                 .flatten()
                 .any(|edge| edge.attaches_gun())
             && output.is_none_or(|sink| {
-                sink.a7800_batch_raster() && sink.a7800_listening_mask().is_none()
+                sink.relaxed_stream_order() && sink.a7800_listening_mask().is_none()
             })
     }
 
@@ -429,7 +429,7 @@ impl Machine {
     fn batch_dma(&mut self, at: u64) {
         let mut memory = self.bus.dma_memory(self.maria.read_register(8), at);
         assert!(self.line_ram.update(0, 2 * LINE_CELLS, |ram| {
-            let ram = ram.try_into().expect("board Line RAM");
+            let ram: &mut PackedLineRam = ram.try_into().expect("board Line RAM");
             loop {
                 match self.maria.step_dma_in(ram, &mut memory) {
                     DmaStep::Read(..) => {}
