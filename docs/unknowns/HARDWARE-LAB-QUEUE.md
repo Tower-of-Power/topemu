@@ -249,10 +249,13 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 
 ## Neo Geo CD (`ngcd`)
 
-Only the DMA timing item is triaged here so far. The other Neo Geo CD unknowns
-(U-0700..U-0759) are not yet queued.
+Only the DMA timing and copy-protection items are triaged here so far. The other
+Neo Geo CD unknowns (U-0700..U-0759) are not yet queued.
 
 - [U-0709 — DMA bus ownership, cycle cost and completion edge](U-0709-ngcd-dma-bus-timing.md) (LC8953 / LC98000 DMA; impact medium — replaces HACK-0023 and decides the qualified CD speeds. Synthetic CD-R program with one-word and sector-length transfers, narrow destinations, a coincident VBlank and a decoder transfer end, on one board of each controller family. Logic analyser on BR, BG, BGACK, AS, UDS, LDS, DTACK and IPL. An LSPC line-counter delta is a coarse self-measuring check of the sector-length hold. Batch with [U-0708](U-0708-ngcd-dma-program-semantics.md) operand cases, [U-0722](U-0722-decoder-irq-lifetime.md) decoder IRQ phasing and [U-0737](U-0737-ngcd-graphics-bus-ownership.md) DMA uploads, and record [U-0700](U-0700-ngcd-board-and-late-top-firmware.md) board markings)
+- [U-0723 — disc recognition queries](U-0723-disc-recognition-queries.md) (CDZ drive serial link; impact high — replaces the recognition path of HACK-0026. Logic analyser on the drive serial bus of a CDZ, comparing an original pressing, a CD-R of the same layout and an authored homebrew CD-R)
+- [U-0727 — CDZ checksum and auxiliary sector](U-0727-cdz-checksum-and-auxiliary-sector.md) (CDZ decoder reads; impact medium — replaces the boot-record overlay of HACK-0026. Same discs and session as U-0723, plus the decoder register bus. It also supplies the original-pressing sector captures that [U-0726](U-0726-media-protection-evidence.md) compares with raw and cooked images)
+- [U-0728 — in-game checks and pressings](U-0728-in-game-checks-and-pressings.md) (data-track position index; impact medium — replaces the position-index path of HACK-0026. Full track-1 subcode Q capture of each listed pressing, then the drive position reports during play on a stock console)
 
 ## Neo Geo Pocket (`ngp`)
 

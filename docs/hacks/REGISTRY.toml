@@ -220,7 +220,7 @@ id = "HACK-0026"
 title = "Neo Geo CD copy-protection compatibility bypass"
 status = "active"
 component = "top-core"
-issue = 742
+issue = 270
 default = false
 
 [[hacks]]
