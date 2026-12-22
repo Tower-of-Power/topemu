@@ -106,6 +106,18 @@ fn tap_reads_f_for_an_empty_socket_and_drives_the_others_idle() {
 }
 
 #[test]
+fn a_pad_refuses_buttons_it_does_not_have() {
+    for (controller, missing) in [
+        (PceController::Digital, PceButtons::III),
+        (PceController::Socket(PceDevice::Pad), PceButtons::III),
+        (PceController::Socket(PceDevice::AvenuePad3), PceButtons::IV),
+    ] {
+        let mut sys = machine(controller);
+        refused(&mut sys, PceHostInput::Pad(PceButtons(missing)));
+    }
+}
+
+#[test]
 fn avenue_pad3_wires_iii_to_select_or_run() {
     let mut bench = Bench::new(PceController::Socket(PceDevice::AvenuePad3));
     bench.hold(0, PceButtons::III);

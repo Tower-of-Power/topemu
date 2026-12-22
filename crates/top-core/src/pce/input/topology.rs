@@ -32,9 +32,20 @@ impl PceDevice {
         matches!(self, Self::Pad | Self::AvenuePad3 | Self::AvenuePad6)
     }
 
+    /// The buttons the device physically has.
+    pub(super) const fn buttons(self) -> u16 {
+        match self {
+            Self::Empty => 0,
+            Self::Pad => 0x00ff,
+            Self::AvenuePad3 => 0x00ff | PceButtons::III,
+            Self::AvenuePad6 => PceButtons::ALL,
+            Self::Mouse => 3,
+        }
+    }
+
     pub(crate) const fn accepts(self, input: PceDeviceInput) -> bool {
         match input {
-            PceDeviceInput::Buttons(buttons) => self.is_pad() && buttons.0 <= PceButtons::ALL,
+            PceDeviceInput::Buttons(buttons) => self.is_pad() && buttons.0 & !self.buttons() == 0,
             PceDeviceInput::Turbo { .. } => self.is_pad(),
             PceDeviceInput::Pad3Switch(_) => matches!(self, Self::AvenuePad3),
             PceDeviceInput::Pad6Mode(_) => matches!(self, Self::AvenuePad6),

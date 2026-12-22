@@ -116,17 +116,14 @@ impl SlotState {
 
     fn valid(&self, device: PceDevice, cut: u64) -> bool {
         if device == PceDevice::Empty {
-            return *self == Self::default();
+            // An empty socket still records the levels the tap drives to it.
+            return self.lines <= IDLE && Self { lines: 0, ..*self } == Self::default();
         }
         let mouse = device == PceDevice::Mouse;
-        let buttons = match device {
-            PceDevice::Mouse => 3,
-            _ => PceButtons::ALL,
-        };
         let switched = matches!(device, PceDevice::AvenuePad3 | PceDevice::AvenuePad6);
         self.kind == device as u8
             && self.lines <= IDLE
-            && self.pressed & !buttons == 0
+            && self.pressed & !device.buttons() == 0
             && self.turbo_one <= PceTurbo::Slow as u8
             && self.turbo_two <= PceTurbo::Slow as u8
             && self.switch <= u8::from(switched)
