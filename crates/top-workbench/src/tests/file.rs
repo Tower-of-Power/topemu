@@ -614,10 +614,13 @@ fn a_bench_saves_only_at_a_cut_and_loads_out_of_a_fault() {
     assert_eq!((live.turns(), live.status()), (0, BenchStatus::Ready));
     assert_eq!(states(&live), states(&pair()));
     // Without a fault it is an error, and nothing was tried.
+    live.step(&mut host).unwrap();
+    let was = states(&live);
     assert_eq!(
         live.load(&start),
         Err(LoadError::Checkpoint(B, StateError::Unsupported))
     );
+    assert_eq!(states(&live), was);
     assert_eq!(
         live.save(),
         Err(SaveError::Seat(B, StateError::Unsupported))

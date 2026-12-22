@@ -29,7 +29,10 @@ pub struct HostSample {
 
 /// The host as the bench sees it.
 pub trait BenchHost {
-    /// Sample the controls. The bench asks at most once per distinct instant.
+    /// Sample the controls. The bench asks at most once per distinct instant
+    /// of one run. After [`Bench::load`] it asks afresh, also for an instant
+    /// that an earlier sample had covered: what a seat has not taken yet is
+    /// input to come, not state, and what it took is in the log.
     /// `due` lists the seats that begin a turn at `at`. A direct event for
     /// any other seat is refused, so the host keeps accumulating relative
     /// motion for a seat until that seat is due.
@@ -703,7 +706,8 @@ impl<S: Seat> Bench<S> {
     }
 
     /// Move the bench to the file's cut, all seats or none. Returns the log
-    /// of the timeline that was left. The new log starts at the file's cut.
+    /// of the timeline that was left. The new log starts at the file's cut
+    /// and the host is asked for new controls.
     ///
     /// # Errors
     /// Refuses a bench inside a turn and a file from another bench. If a seat

@@ -73,7 +73,7 @@
 //!
 //! Cables are fitted at power-on only (§2.7, C7), and a value that a cable
 //! puts on an end outside the bench goes nowhere (C9). Threads, pacing, audio
-//! and saves belong to `top-runtime` (§2.11, §2.12).
+//! and save slots belong to `top-runtime` (§2.11, §2.12).
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 
