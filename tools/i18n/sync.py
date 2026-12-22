@@ -26,7 +26,8 @@ Subcommands:
         frames of the surface when a `TOP_UI_DUMP` directory is given.
     lint    [--locale TAG] [--font TTF ...]
         Static checks of a translation against en-US: duplicate ids
-        (across files too, en-US included), leftover locks, attributes, `$variable` names, selector keys and plural categories,
+        (across files too, en-US included), messages without a
+        `# Context:` comment (en-US included), leftover locks, attributes, `$variable` names, selector keys and plural categories,
         message references, do-not-translate and glossary terms, and (with
         `--font`) glyph coverage of the given fonts. Exits 1 on a problem.
         Length over budget is printed as a warning only.
@@ -106,6 +107,9 @@ class Entry:
     def context(self) -> str:
         lines = [line for line in self.comment if line.strip()]
         return " ".join(lines)
+
+    def has_context(self) -> bool:
+        return any(line.lstrip().startswith("Context:") for line in self.comment)
 
     def patterns(self) -> list[tuple[str, str]]:
         """(`id` or `id.attr`, pattern) for the value and each attribute."""
@@ -541,6 +545,11 @@ def lint(tag: str, root: Path = LOCALES, fonts: list[Path] | None = None) -> Rep
     for catalogue in (source, target):
         for entry_id, file, line in catalogue.duplicates:
             report.errors.append(f"{catalogue.tag}/{file}:{line}: `{entry_id}` is defined twice")
+        for entry in catalogue.entries.values():
+            if not entry.is_term and not entry.has_context():
+                report.errors.append(
+                    f"{catalogue.tag}/{entry.file}:{entry.line}: `{entry.id}` has no `# Context:` comment"
+                )
     for path in leftover_locks(tag, root):
         report.errors.append(f"{tag}/{path.name}: no `.ftl` file beside it; run `sync.py lock`")
     for file, line, text in target.junk:

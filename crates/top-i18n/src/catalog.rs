@@ -91,6 +91,8 @@ pub fn source_message_ids() -> Vec<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::LocaleSnapshot;
     use crate::locale::ReviewStatus;
@@ -107,12 +109,12 @@ mod tests {
     /// The generated table holds exactly the `.ftl` files on disk, sorted.
     #[test]
     fn every_catalogue_file_is_embedded() {
-        let locales = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
+        let locales = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../locales");
         for locale in installed() {
             let mut on_disk: Vec<String> = std::fs::read_dir(locales.join(locale.tag))
                 .expect("the locale directory")
                 .map(|entry| entry.expect("an entry").file_name().into_string().unwrap())
-                .filter(|name| name.ends_with(".ftl"))
+                .filter(|name| Path::new(name).extension().is_some_and(|ext| ext == "ftl"))
                 .collect();
             on_disk.sort();
             let embedded: Vec<&str> = locale.files.iter().map(|(file, _)| *file).collect();

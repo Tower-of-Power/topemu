@@ -34,26 +34,34 @@ demo-count = { $count ->
         [one] One save state
        *[other] { $count } save states
     }
+# Context: x
 demo-console = Insert the Mega Drive cartridge
+# Context: x
 demo-button =
     .label = Open settings
 -brand = TopEmu
+# Context: x
 demo-about = About { -brand }
 """
 
 TARGET_FTL = """\
 ### Comentário do recurso.
 
+# Context: x
 demo-hello = Olá, { $name }!
+# Context: x
 demo-count = { $count ->
         [0] Nenhum estado salvo
         [one] { $count } estado salvo
        *[other] { $count } estados salvos
     }
+# Context: x
 demo-console = Insira o cartucho de Mega Drive
+# Context: x
 demo-button =
     .label = Abrir configurações
 -brand = TopEmu
+# Context: x
 demo-about = Sobre o { -brand }
 """
 
@@ -385,7 +393,7 @@ class FamilyFileTests(TreeCase):
     def setUp(self):
         super().setUp()
         write(self.root, "en-US/jag.ftl", "# Context: x\njag-bus = Memory bus of { -brand }\n")
-        write(self.root, "pt-BR/jag.ftl", "jag-bus = Barramento do { -brand }\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\n")
         self.target()
 
     def test_loads_lints_and_locks(self):
@@ -402,7 +410,7 @@ class FamilyFileTests(TreeCase):
 
         before = snapshot()
         write(self.root, "en-US/jag.ftl", "# Context: x\njag-bus = Memory bus of { -brand }\njag-new = New\n")
-        write(self.root, "pt-BR/jag.ftl", "jag-bus = Barramento do { -brand }\njag-new = Novo\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\njag-new = Novo\n")
         self.assertEqual(sync.status("pt-BR", self.root).stale, ["jag-new"])
         sync.write_locks("pt-BR", self.root)
         self.assertTrue(sync.status("pt-BR", self.root).clean)
@@ -411,9 +419,9 @@ class FamilyFileTests(TreeCase):
         self.assertEqual(changed, {"en-US/jag.ftl", "pt-BR/jag.ftl", "pt-BR/jag.lock"})
 
     def test_duplicate_across_files(self):
-        write(self.root, "pt-BR/jag.ftl", "jag-bus = B { -brand }\ndemo-hello = Oi, { $name }\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = B { -brand }\ndemo-hello = Oi, { $name }\n")
         errors = sync.lint("pt-BR", self.root).errors
-        self.assertTrue(any("pt-BR/jag.ftl:2: `demo-hello` is defined twice" in e for e in errors), errors)
+        self.assertTrue(any("pt-BR/jag.ftl:3: `demo-hello` is defined twice" in e for e in errors), errors)
 
     def test_duplicate_across_source_files(self):
         write(self.root, "en-US/zz.ftl", "jag-bus = Again\n")
@@ -424,7 +432,7 @@ class FamilyFileTests(TreeCase):
         write(self.root, "en-US/demo.ftl", SOURCE_FTL.replace("demo-console = Insert the Mega Drive cartridge\n", ""))
         write(self.root, "en-US/jag.ftl", "jag-bus = Memory bus of { -brand }\ndemo-console = Insert the Mega Drive cartridge\n")
         write(self.root, "pt-BR/demo.ftl", TARGET_FTL.replace("demo-console = Insira o cartucho de Mega Drive\n", ""))
-        write(self.root, "pt-BR/jag.ftl", "jag-bus = Barramento do { -brand }\ndemo-console = Insira o cartucho de Mega Drive\n")
+        write(self.root, "pt-BR/jag.ftl", "# Context: x\njag-bus = Barramento do { -brand }\ndemo-console = Insira o cartucho de Mega Drive\n")
         self.assertEqual(sync.status("pt-BR", self.root).stale, ["demo-console"])
         sync.write_locks("pt-BR", self.root)
         self.assertTrue(sync.status("pt-BR", self.root).clean)
@@ -490,6 +498,17 @@ class LintTests(TreeCase):
         errors = self.lint_errors(TARGET_FTL + "demo-extra = Extra\ndemo-hello = Oi\n")
         self.assertTrue(any("orphan `demo-extra`" in error for error in errors), errors)
         self.assertTrue(any("`demo-hello` is defined twice" in error for error in errors), errors)
+
+    def test_message_without_context(self):
+        self.target(TARGET_FTL.replace("# Context: x\ndemo-console", "# x\ndemo-console"))
+        write(self.root, "en-US/demo.ftl", SOURCE_FTL.replace("# Context: x\ndemo-about", "demo-about"))
+        errors = sync.lint("pt-BR", self.root).errors
+        self.assertEqual(len(errors), 2, errors)
+        self.assertRegex(errors[0], r"^en-US/demo.ftl:\d+: `demo-about` has no `# Context:` comment$")
+        self.assertRegex(errors[1], r"^pt-BR/demo.ftl:\d+: `demo-console` has no `# Context:` comment$")
+
+    def test_term_needs_no_context(self):
+        self.assertNotIn("-brand", " ".join(self.lint_errors(TARGET_FTL)))
 
     def test_junk_line(self):
         self.assert_error(TARGET_FTL + "isto não é fluent\n", "unparsed line")
