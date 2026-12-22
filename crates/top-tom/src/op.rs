@@ -676,6 +676,13 @@ impl ObjectProcessor {
         matches!(self.phase, Phase::Idle | Phase::Suspended)
     }
 
+    /// Whether a pixel edge can change the row or begin writeback.
+    #[must_use]
+    pub fn has_pixel_work(&self) -> bool {
+        self.phase == Phase::Pixels
+            && (self.row.cooldown || self.row.plot.is_some() || self.row.finished())
+    }
+
     #[must_use]
     pub fn holds_bus(&self) -> bool {
         matches!(

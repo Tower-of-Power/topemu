@@ -266,3 +266,66 @@ fn hdb_samples_before_tied_bank_and_mode_writes() {
         &[0x1100_abcd, 0x1101_0001, 0x1101_3e00, 0x1101_001f].map(PixelCode),
     );
 }
+
+#[test]
+fn scanout_runs_preserve_dot_spans_and_state_with_or_without_a_sink() {
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Capture {
+        enabled: bool,
+        spans: Vec<(Span, Vec<PixelCode>)>,
+    }
+
+    impl FrameSink for Capture {
+        fn wants_pixels(&self) -> bool {
+            self.enabled
+        }
+
+        fn span(&mut self, span: Span, codes: &[PixelCode]) {
+            assert!(self.enabled);
+            self.spans.push((span, codes.to_vec()));
+        }
+    }
+
+    for mode in [0, 2, 4, 6, 0x100] {
+        for width in [1, 3, 8] {
+            for enabled in [false, true] {
+                let mut plain = setup(mode);
+                plain.write(VMODE, mode | 1 | (width - 1) << 9, u16::MAX);
+                plain.write(HP, 23, u16::MAX);
+                plain.write(PIT0, 3, u16::MAX);
+                plain.write(PIT1, 7, u16::MAX);
+                let mut batch = plain;
+                let mut slow_out = Capture {
+                    enabled,
+                    ..Capture::default()
+                };
+                let mut fast_out = Capture {
+                    enabled,
+                    ..Capture::default()
+                };
+                let mut at = 0;
+                for cut in [1, 11, 23, 24, 43, 64, 99] {
+                    while at < cut {
+                        let clocks = batch.advance_scanout(at * 7, 7, cut - at, &mut fast_out);
+                        if clocks == 0 {
+                            assert_eq!(
+                                batch.tick(at * 7, 7, &mut fast_out),
+                                plain.tick(at * 7, 7, &mut slow_out)
+                            );
+                            assert_eq!(batch.tick_pit(), plain.tick_pit());
+                            at += 1;
+                        } else {
+                            for edge in at..at + clocks {
+                                assert!(!plain.tick(edge * 7, 7, &mut slow_out));
+                                assert!(!plain.tick_pit());
+                            }
+                            at += clocks;
+                        }
+                        assert_eq!(batch, plain, "mode {mode:#x}, width {width}, at {at}");
+                        assert_eq!(fast_out, slow_out);
+                    }
+                }
+            }
+        }
+    }
+}

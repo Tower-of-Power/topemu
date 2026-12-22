@@ -309,7 +309,10 @@ impl Arbiter {
     /// state, given that the caller already bounds the span by effects and
     /// the next refresh expiry. The OP must remain idle throughout.
     pub fn idle_limit(&self, at: u64, limit: u64) -> u64 {
-        if self.state.refresh_due != self.state.refresh_batch {
+        if self.state.refresh_due != self.state.refresh_batch
+            || self.state.receipts[usize::from(OP)].is_some()
+            || self.state.receipts[usize::from(BLITTER)].is_some()
+        {
             return at;
         }
         if self.state.active.is_none()

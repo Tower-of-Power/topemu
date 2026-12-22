@@ -64,8 +64,8 @@ impl ObjectProcessor {
 
     pub fn can_skip_clocks(&self, raster: &Raster, at: u64) -> bool {
         let pass = raster.pass();
-        self.idle()
-            && self.posted_at.is_none()
+        !self.engine.has_pixel_work()
+            && (self.posted_at.is_some() || self.engine.transfer().is_none())
             && pass.is_none_or(|pass| pass.start < at)
             && (self.engine.pass().is_none() || self.engine.pass() == pass)
     }

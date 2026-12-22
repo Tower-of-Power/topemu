@@ -304,6 +304,9 @@ impl Board {
         };
         if let Some(windows) = windows {
             windows.before_settle(self, signals.gpu, signals.jerry, bus.period);
+            if system_edge && self.tom.raster.field_edges(at, self.state.next_system).1 {
+                windows.sync_both(self, bus.period);
+            }
         }
         self.observe_irqs(signals, debug);
         self.settle(at, signals, bus);
@@ -456,7 +459,12 @@ impl JagMachine {
         }
         board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
-        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || !board.op.idle()) {
+        let pixels_due = if windows.is_some() {
+            board.op.engine.has_pixel_work()
+        } else {
+            !board.op.idle()
+        };
+        if board.state.next_system == at && (D::ENABLED || X::OBSERVED || pixels_due) {
             board.tick_pixels(at, debug);
         }
         board
@@ -724,14 +732,15 @@ impl JagMachine {
     ) -> Option<u64> {
         let period = self.bus.period;
         let span = self.play_quiet_limit(at, boundary, wait).saturating_sub(at);
-        if span <= period || !self.board.can_skip_board_clocks(at) {
+        if span == 0 || !self.board.can_skip_board_clocks(at) {
             return None;
         }
-        let clocks = self
-            .board
-            .tom
-            .raster
-            .advance_quiet_clocks(span.div_ceil(period));
+        let clocks = self.board.tom.raster.advance_scanout(
+            at,
+            period,
+            span.div_ceil(period),
+            &mut self.av.video,
+        );
         if clocks == 0 {
             return None;
         }

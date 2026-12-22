@@ -144,7 +144,9 @@ impl Blitter {
     }
 
     pub fn can_skip_clocks(&self) -> bool {
-        !self.active() && self.posted_at.is_none()
+        self.next_local.is_some()
+            || self.posted_at.is_some()
+            || matches!(self.engine.action(), Action::Idle | Action::Stopped)
     }
 
     /// The posted transfer with its sequence, read by a debugger before the

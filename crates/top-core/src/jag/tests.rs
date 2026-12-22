@@ -3535,3 +3535,26 @@ fn save_and_resume_between_risc_window_events() {
         edges = now;
     }
 }
+
+#[test]
+fn op_passes_and_refresh_interleave_with_play_windows() {
+    fn make() -> System<Jag> {
+        let mut fitted = startup_firmware();
+        // Keep the startup program, with the MEMCON2 refresh rate enabled.
+        fitted.console.bytes[0x10a..0x10c].copy_from_slice(&0x110c_u16.to_be_bytes());
+        fitted.console = Image::new(&fitted.console.bytes);
+        System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
+    }
+
+    let mut play = make();
+    let mut reference = make();
+    let period = play.jag_timebase().system_period().get();
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    for edge in [300 * period, 1300 * period + 1, 8192 * period] {
+        run(&mut play, &mut Play, edge);
+        run(&mut reference, &mut exact, edge);
+        assert_eq!(position(&play), position(&reference), "cut {edge}");
+    }
+    assert!(exact.obs.0.iter().any(|&(master, _)| master == REFRESH));
+    assert!(exact.obs.0.iter().any(|&(master, _)| master == OP));
+}
