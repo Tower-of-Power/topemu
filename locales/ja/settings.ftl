@@ -894,3 +894,28 @@ tdo-nvram-export-profile = 作業コピーには別の保存先を選んでく�
 tdo-control-fire = 発射
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = コイン
+
+## PC Engine CD.
+
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-v1 = CD-ROM² System Card 1.0
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-v2 = CD-ROM² System Card 2.x
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-v2-us = TurboGrafx CD System Card 2.0
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-v3 = Super CD-ROM² System Card 3.0
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-v3-us = Super System Card 3.0
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-gex-blue = Games Express 青カード
+# Context: Name of a PC Engine CD boot card, in the BIOS list and in messages. Room: ~44 characters.
+pce-card-gex-green = Games Express 緑カード
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = 見つかりません
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = サイズが違います: { $expected } KiB のはずが { $actual } バイトです
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = 不明なダンプです
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = これは { $found } です

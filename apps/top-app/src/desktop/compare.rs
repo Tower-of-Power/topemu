@@ -380,6 +380,19 @@ fn shares_files(running: &Running, staged: &launch::Staged) -> Option<String> {
             "Both screens would share one {store}. Choose a game for another system."
         ));
     }
+    // Every PC Engine game on a console shares its save memories.
+    if let (Some((saves, held)), Some((other, wanted))) = (&running.pce_saves, staged.pce_saves())
+        && *saves == other
+        && held
+            .iter()
+            .zip(wanted)
+            .any(|(held, wanted)| *held && wanted)
+    {
+        return Some(
+            "Both screens would share one PC Engine save memory. Choose a game for another system."
+                .into(),
+        );
+    }
     if staged.key == running.key || staged.files.save == running.files.save {
         return Some(
             "This game is already on the other screen. Choose another port to compare with.".into(),

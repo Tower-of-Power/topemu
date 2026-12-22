@@ -91,6 +91,23 @@ impl PceSession {
         Ok(())
     }
 
+    /// Replace a store with a file the player chose. The guest sees it at
+    /// once and it is offered for writing without waiting for a field. A
+    /// detached store refuses, since nothing of it reaches the file.
+    ///
+    /// # Errors
+    /// Rejects absent devices, wrong lengths and detached stores.
+    pub fn replace_save(&mut self, store: PceSaveStore, bytes: &[u8]) -> Result<(), PceError> {
+        if self.save_detach(store).is_some() {
+            return Err(PceError::SaveImage);
+        }
+        self.import_save(store, bytes)?;
+        if let Some(save) = &mut self.saves[store as usize] {
+            save.image.confirm(bytes);
+        }
+        Ok(())
+    }
+
     /// Seed the guest and persistence baseline from a cold-opened image.
     ///
     /// # Errors

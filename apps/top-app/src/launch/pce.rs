@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Starting a PC Engine, TurboGrafx-16 or `SuperGrafx` `HuCard` (ADR-0033,
-//! #542, #547).
+//! #542, #547), and the running start that [`super::pcecd`] shares.
 //!
 //! The console model with its region strap (`pce.model`), the bit order of the
 //! file (`pce.encoding`) and the save devices (`pce.tennokoe2`,
@@ -30,12 +30,16 @@ use top_content::{
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase,
-    PceLaunchOptions, PceLiveOptions, PceRegion, PceViewport, PreparedPce, Runtime, RuntimeOptions,
-    config::Config,
+    PceLaunchOptions, PceLiveOptions, PceRegion, PceViewport, PreparedPce, PreparedPceCd, Runtime,
+    RuntimeOptions, config::Config,
 };
 use top_ui::settings::DataFolder;
 
-use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, system_status};
+use super::{
+    BoardSource, BoardStatus, Launch, Refusal, Staged,
+    pcecd::{PCE_CD_UNIT_KEY, PCE_SYSTEM_CARD_KEY},
+    system_status,
+};
 use crate::{
     folders::{Folders, GameFiles},
     load_error::Problem,
@@ -50,21 +54,113 @@ pub(crate) const PCE_TENNOKOE2_KEY: &str = "pce.tennokoe2";
 /// The Memory Base 128 on the controller port, a power-on choice.
 pub(crate) const PCE_MEMORY_BASE_KEY: &str = "pce.memory_base";
 
-/// A prepared `HuCard` ready to start on the core thread.
+/// A prepared `HuCard` or disc ready to start on the core thread.
 pub(crate) struct PceStart {
-    prepared: PreparedPce,
+    machine: Machine,
     accessories: PceAccessories,
     save_dir: PathBuf,
 }
 
+#[derive(Clone)]
+enum Machine {
+    Card(PreparedPce),
+    Disc(Box<DiscStart>),
+}
+
+#[derive(Clone)]
+struct DiscStart {
+    prepared: PreparedPceCd,
+    /// The catalogue SHA-1 of the disc, in hex.
+    sha1: String,
+    card_name: &'static str,
+    card_sha1: [u8; 20],
+}
+
 impl PceStart {
-    /// The headerless CPU-order image the session runs, the media identity.
+    pub(super) fn disc(
+        prepared: PreparedPceCd,
+        accessories: PceAccessories,
+        save_dir: PathBuf,
+        sha1: String,
+        (card_name, card_sha1): (&'static str, [u8; 20]),
+    ) -> Self {
+        Self {
+            machine: Machine::Disc(Box::new(DiscStart {
+                prepared,
+                sha1,
+                card_name,
+                card_sha1,
+            })),
+            accessories,
+            save_dir,
+        }
+    }
+
+    /// The headerless CPU-order image the session runs, the media identity of
+    /// a `HuCard`. A disc has none.
     pub(super) fn canonical_rom_bytes(&self) -> &[u8] {
-        &self.prepared.card().rom
+        match &self.machine {
+            Machine::Card(prepared) => &prepared.card().rom,
+            Machine::Disc(_) => &[],
+        }
+    }
+
+    /// The catalogue identity of a disc.
+    pub(super) fn disc_sha1(&self) -> Option<&str> {
+        match &self.machine {
+            Machine::Card(_) => None,
+            Machine::Disc(disc) => Some(&disc.sha1),
+        }
     }
 
     pub(super) fn console(&self) -> &'static str {
-        console_name(self.prepared.profile().base)
+        console_name(match &self.machine {
+            Machine::Card(prepared) => prepared.profile().base,
+            Machine::Disc(disc) => disc.prepared.profile().base,
+        })
+    }
+
+    /// The saves folder, and which memories the machine has: backup RAM, the
+    /// Tennokoe Bank card and the Memory Base 128.
+    pub(super) fn saves(&self) -> (PathBuf, [bool; 3]) {
+        let (disc, bank) = match &self.machine {
+            Machine::Card(prepared) => (
+                false,
+                matches!(prepared.card().mapper(), Mapper::TennokoeBank),
+            ),
+            Machine::Disc(_) => (true, false),
+        };
+        (
+            self.save_dir.clone(),
+            [
+                disc || self.accessories.tennokoe2,
+                bank,
+                self.accessories.memory_base,
+            ],
+        )
+    }
+
+    /// What a diagnostic log records of a disc start.
+    pub(super) fn disc_diagnostics(&self) -> Option<crate::diagnostic_log::Media> {
+        use crate::diagnostic_log::{Disc, Firmware, Media};
+
+        let Machine::Disc(disc) = &self.machine else {
+            return None;
+        };
+        Some(Media {
+            system: super::pcecd::NAME,
+            region: Some(self.console().into()),
+            firmware: vec![Firmware::Known(
+                disc.card_name.into(),
+                format!(
+                    "SHA-1 {:x}",
+                    sha1::digest::Output::<sha1::Sha1>::from(disc.card_sha1)
+                ),
+            )],
+            discs: vec![Disc::from_toc(disc.prepared.disc())],
+            is_disc_boot: true,
+            ..Media::default()
+        })
     }
 
     pub(super) fn spawn(
@@ -72,12 +168,18 @@ impl PceStart {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
-        let prepared = self.prepared.clone();
+        let machine = self.machine.clone();
         let accessories = self.accessories;
         Runtime::spawn_pce_with_saves(clock, self.save_dir.clone(), options, move || {
-            prepared
-                .boot_with_accessories(accessories, NonZeroU64::MIN)
-                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
+            match &machine {
+                Machine::Card(prepared) => {
+                    prepared.boot_with_accessories(accessories, NonZeroU64::MIN)
+                }
+                Machine::Disc(disc) => disc
+                    .prepared
+                    .boot_with_accessories(accessories, NonZeroU64::MIN),
+            }
+            .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
         })
     }
 }
@@ -113,7 +215,7 @@ pub(crate) fn card_options(config: &Config, key: &str) -> HuCardOptions {
 }
 
 /// The console the player chose, or `None` for Auto.
-fn chosen_console(config: &Config, key: &str) -> Option<PceBase> {
+pub(super) fn chosen_console(config: &Config, key: &str) -> Option<PceBase> {
     match option(config, key, PCE_MODEL_KEY) {
         Some("japan") => Some(PceBase::PcEngine),
         Some("us") => Some(PceBase::TurboGrafx16),
@@ -123,7 +225,7 @@ fn chosen_console(config: &Config, key: &str) -> Option<PceBase> {
 }
 
 /// The save devices the player plugged in.
-fn accessories(config: &Config, key: &str) -> PceAccessories {
+pub(super) fn accessories(config: &Config, key: &str) -> PceAccessories {
     PceAccessories {
         tennokoe2: option(config, key, PCE_TENNOKOE2_KEY) == Some("on"),
         memory_base: option(config, key, PCE_MEMORY_BASE_KEY) == Some("on"),
@@ -131,7 +233,7 @@ fn accessories(config: &Config, key: &str) -> PceAccessories {
 }
 
 /// The US tag of a catalogue file name.
-fn us_name(source: &Source) -> Option<PceRegion> {
+pub(super) fn us_name(source: &Source) -> Option<PceRegion> {
     let name = source.game_path().file_stem()?.to_string_lossy();
     (name.contains("(USA") || name.contains("(U)")).then_some(PceRegion::UnitedStates)
 }
@@ -216,6 +318,46 @@ pub(crate) fn options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         ),
     ];
     rows.extend(top_runtime::pce_option_schema());
+    (categories, rows)
+}
+
+/// The rows of the PC Engine CD settings pages: the parts of the machine, then
+/// the session's live rows. The `HuCard` file order and the Tennokoe 2, which
+/// shares the CD unit's port, are not among them.
+pub(crate) fn disc_options() -> (Vec<OptionCategory>, Vec<OptionDef>) {
+    let (categories, mut rows) = options();
+    rows.retain(|row| ![PCE_ENCODING_KEY, PCE_TENNOKOE2_KEY].contains(&row.key.as_str()));
+    let parts = [
+        choice(
+            PCE_CD_UNIT_KEY,
+            "CD drive",
+            "The drive hardware of the console. A new choice starts the game again.",
+            &[
+                ("auto", "Auto"),
+                ("interface", "CD-ROM² / TurboGrafx-CD"),
+                ("super", "Super CD-ROM²"),
+                ("duo", "Duo / TurboDuo"),
+                ("lt", "PC Engine LT with PI-AD18"),
+            ],
+        ),
+        choice(
+            PCE_SYSTEM_CARD_KEY,
+            "CD System Card",
+            "The card that starts the disc. Add its file under BIOS. A new choice starts the game again.",
+            &[
+                ("auto", "Auto"),
+                ("v1", "System Card 1.0"),
+                ("v2", "System Card 2.x"),
+                ("v3", "System Card 3.0"),
+                ("arcade_pro", "Arcade Card Pro"),
+                ("arcade_duo", "Arcade Card Duo"),
+                ("gex_blue", "Games Express blue"),
+                ("gex_green", "Games Express green"),
+            ],
+        ),
+    ];
+    // After the console row.
+    rows.splice(1..1, parts);
     (categories, rows)
 }
 
@@ -345,7 +487,7 @@ pub(crate) fn stage(
         family: resolution.family,
         disc_targets: Vec::new(),
         launch: Launch::Pce(Box::new(PceStart {
-            prepared,
+            machine: Machine::Card(prepared),
             accessories,
             save_dir,
         })),

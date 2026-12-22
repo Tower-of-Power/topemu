@@ -35,6 +35,7 @@ pub mod ngp_desktop;
 pub mod ngp_store;
 mod observe;
 mod pacing;
+mod pce_cd;
 pub mod pcfx;
 pub mod performance;
 pub mod pro;
@@ -64,10 +65,14 @@ pub use ngp_desktop::{
 };
 pub use observe::{PacketIdentity, SharedObservation};
 pub use pacing::vsync_interval;
+pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
-pub use top_core::pce::{PceAccessories, PceBase, PceRegion};
+pub use top_core::pce::{
+    PceAccessories, PceBase, PceError, PceProfile, PceRegion,
+    cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
+};
 pub use top_session::pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
     PceSaveStore, PceSession, PceViewport, pce_option_schema,
@@ -155,6 +160,10 @@ pub enum Command {
     UndoLoad,
     ImportCdBram(Vec<u8>),
     ExportCdBram,
+    /// Replace a PC Engine save memory with the player's file.
+    ImportPceSave(top_session::pce::PceSaveStore, Vec<u8>),
+    /// The current bytes of a PC Engine save memory.
+    ExportPceSave(top_session::pce::PceSaveStore),
     Rewind {
         fields: usize,
     },

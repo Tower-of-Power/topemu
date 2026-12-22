@@ -69,6 +69,7 @@ impl BoxAspect {
             | System::Snes
             | System::Lynx
             | System::PcEngine
+            | System::PcEngineCd
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
@@ -105,6 +106,9 @@ fn system_of(system: &str) -> System {
         "Atari - Lynx" | "Atari Lynx" | "LYNX" => System::Lynx,
         "PC Engine" | "TurboGrafx-16" | "PCE" | "NEC - PC Engine / TurboGrafx-16" => {
             System::PcEngine
+        }
+        "PC Engine CD" | "TurboGrafx-CD" | "PCCD" | "NEC - PC Engine CD / TurboGrafx-CD" => {
+            System::PcEngineCd
         }
         "SuperGrafx" | "SGX" | "NEC - SuperGrafx" => System::SuperGrafx,
         "Neo Geo" => System::NeoGeo,
@@ -427,6 +431,7 @@ mod tests {
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
             ("PC Engine", (System::PcEngine.info().color, "PCE")),
             ("SuperGrafx", (System::SuperGrafx.info().color, "SGX")),
+            ("PC Engine CD", (System::PcEngineCd.info().color, "PCCD")),
         ] {
             assert_eq!(system_mark(name), expected, "{name}");
         }
@@ -464,6 +469,7 @@ mod tests {
             System::Snes,
             System::Lynx,
             System::PcEngine,
+            System::PcEngineCd,
             System::SuperGrafx,
             System::NeoGeoPocket,
             System::NeoGeoPocketColor,
