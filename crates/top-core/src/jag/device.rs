@@ -11,6 +11,8 @@ pub(super) struct Signals {
     /// Asserted by the GPU-side bootstrap completion source, once qualified.
     pub gpu_bootstrap_complete: bool,
     pub jerry: u8,
+    /// External I²S levels published by the expansion before Jerry samples.
+    pub jerry_serial: Option<top_jerry::SerialInput>,
 }
 
 /// Adapters consume canonical ASIC offsets at their effect edge. Dormant

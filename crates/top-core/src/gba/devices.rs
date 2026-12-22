@@ -5,8 +5,8 @@
 //! edge/MMIO paths and state registration. The board owns bus timing throughout.
 
 //! - Video: `Machine::step` advances the raster, `apply_held` negotiates the
-//!   video port, and `effect` / `mmio` deliver committed transactions. Replace
-//!   the shell scalars and video blocks in `gba::state` when adding GBAV.
+//!   video port, and `effect` / `mmio` deliver committed transactions. GBAV
+//!   owns the PPU pipeline and its paged memories.
 //! - Audio: `Machine::step` opens sample boundaries and clocks PSG, timer
 //!   overflows and PWM in order. `Machine::mmio` forwards native FIFO writes.
 //!   The silent sample cursor lives in GBAB until GBAS owns sound.
@@ -15,7 +15,10 @@
 //!   answers like the open Game Pak bus when empty. `gba::state` registers
 //!   its latches as GBAC and its backup chip as a durable block.
 
-use top_agb_ppu::ports::{Mmio, MmioReply};
+use top_agb_ppu::{
+    AgbPpu,
+    ports::{Mmio, MmioReply},
+};
 use top_bus::av::{FrameSink, PcmBatch};
 use top_state::{MemBlock, Pod, Stateful};
 
@@ -23,12 +26,11 @@ use super::{
     GbaCut, GbaTimebase, MasterCycle, TimerId,
     cart::{CartScalars, Cartridge},
     ports::{ByteOp, CartAccess, CartSignals, FifoRequests, PakBeat, RomOp},
-    ppu_shell::PpuShell,
     sio::SerialBaseline,
 };
 
 pub(super) struct Devices {
-    pub(super) ppu: PpuShell,
+    pub(super) ppu: AgbPpu,
     pub(super) sound: SilentSound,
     pub(super) cart: Slot,
     pub(super) sio: SerialBaseline,
@@ -37,7 +39,7 @@ pub(super) struct Devices {
 impl Devices {
     pub(super) fn new(cart: Option<Cartridge>) -> Self {
         Self {
-            ppu: PpuShell::new(),
+            ppu: AgbPpu::new(),
             sound: SilentSound::default(),
             cart: Slot(cart),
             sio: SerialBaseline::default(),
@@ -80,12 +82,24 @@ impl SilentSound {
         }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn clock_psg(&mut self, _: MasterCycle) {}
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn timer_overflow(&mut self, _: MasterCycle, _: TimerId) -> FifoRequests {
         FifoRequests { a: false, b: false }
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) const fn latch_pwm(&mut self, _: MasterCycle) {}
 
     pub(super) fn peek_mmio(offset: u16, size: top_bus::Size) -> MmioReply {
@@ -117,6 +131,10 @@ impl SilentSound {
         })
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "The silent device retains the board audio seam"
+    )]
     pub(super) fn mmio(&mut self, _: MasterCycle, op: Mmio) -> MmioReply {
         match op {
             Mmio::Read { offset, size } => Self::peek_mmio(offset, size),
@@ -137,12 +155,6 @@ impl SilentSound {
     }
 }
 
-/// With no chip driving, the ROM bus still holds the halfword address.
-const fn open_bus(halfword_addr: u32) -> u16 {
-    let [low, high, ..] = halfword_addr.to_le_bytes();
-    u16::from_le_bytes([low, high])
-}
-
 /// The Game Pak slot.
 pub(super) struct Slot(pub(super) Option<Cartridge>);
 
@@ -153,9 +165,10 @@ impl Slot {
     }
 
     pub(super) fn peek_rom(&self, at: GbaCut, halfword: u32) -> u16 {
-        self.0
-            .as_ref()
-            .map_or_else(|| open_bus(halfword), |pak| pak.peek_rom(at, halfword))
+        self.0.as_ref().map_or_else(
+            || super::board::low_halfword(halfword),
+            |pak| pak.peek_rom(at, halfword),
+        )
     }
 
     pub(super) fn peek_backup(&self, raw_addr: u32) -> u8 {
@@ -168,7 +181,7 @@ impl Slot {
         match &mut self.0 {
             Some(pak) => pak.rom_beat(at, beat, op),
             None => CartAccess {
-                data: open_bus(beat.halfword_addr),
+                data: super::board::low_halfword(beat.halfword_addr),
                 signals: CartSignals::default(),
             },
         }

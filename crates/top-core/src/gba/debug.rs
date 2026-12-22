@@ -2,6 +2,7 @@
 //! Immutable debugger views and the stopped-cut mutation path.
 
 use alloc::vec::Vec;
+use top_agb_ppu::ports::VideoSpace;
 use top_arm::gba::GbaSnapshot;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
@@ -114,6 +115,8 @@ pub enum GbaEvent {
     Grant(GbaGrant),
     /// Physical beat about to sample or write its endpoint.
     BeforeBeat(GbaBeat),
+    /// A physical video-bank grant attempt denied by a PPU sample.
+    VideoRetry(GbaBeat),
     Beat(GbaBeat),
     /// Committed peripheral IRQ request, before publication latency.
     IrqRequest {
@@ -127,7 +130,7 @@ impl GbaEvent {
     pub const fn at(self) -> GbaCut {
         match self {
             Self::Arm { at, .. } | Self::Retired { at } | Self::IrqRequest { at, .. } => at,
-            Self::BeforeBeat(beat) | Self::Beat(beat) => beat.at,
+            Self::BeforeBeat(beat) | Self::VideoRetry(beat) | Self::Beat(beat) => beat.at,
             Self::Grant(receipt) => receipt.grant,
         }
     }
@@ -145,7 +148,7 @@ impl GbaEvent {
             Self::Arm {
                 committed: false, ..
             } => (GbaWriter::Arm, 0),
-            Self::BeforeBeat(beat) => (beat.writer, 1),
+            Self::BeforeBeat(beat) | Self::VideoRetry(beat) => (beat.writer, 1),
             Self::Beat(beat) => (beat.writer, 2),
             Self::Arm { .. } => (GbaWriter::Arm, 3),
             Self::Retired { .. } => (GbaWriter::Arm, 4),
@@ -280,9 +283,9 @@ impl System<Gba> {
             GbaRegion::Bios => &m.bios,
             GbaRegion::Ewram => m.ewram.bytes(),
             GbaRegion::Iwram => m.iwram.bytes(),
-            GbaRegion::Palette => m.devices.ppu.palette.bytes(),
-            GbaRegion::Vram => m.devices.ppu.vram.bytes(),
-            GbaRegion::Oam => m.devices.ppu.oam.bytes(),
+            GbaRegion::Palette => m.devices.ppu.video_memory(VideoSpace::Palette),
+            GbaRegion::Vram => m.devices.ppu.video_memory(VideoSpace::Vram),
+            GbaRegion::Oam => m.devices.ppu.video_memory(VideoSpace::Oam),
             GbaRegion::Rom => m.devices.cart.bytes(),
             GbaRegion::Io => return GbaDebugView::Io(GbaIoView(m)),
         })

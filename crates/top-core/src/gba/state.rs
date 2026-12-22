@@ -2,6 +2,7 @@
 //! Standalone GBA state composition (ADR-0003 and ADR-0034).
 
 use sha2::{Digest, Sha256};
+use top_agb_ppu::{AgbPpu, AgbPpuState};
 use top_arm::gba::{GbaCpu, GbaState};
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, Slot, StateError, Stateful,
@@ -14,29 +15,28 @@ use top_state::{
 use top_time::Time;
 
 use super::{
-    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, System,
+    BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
     board::{ARM, Board, Machine},
     cart::{CartScalars, Cartridge},
     devices::SilentSound,
     dma::Dma,
-    ppu_shell::Raster,
     sio::SerialBaseline,
     timers::Timers,
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 1;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 2;
+const BOARD_VERSION: u16 = 2;
 const BOARD: [u8; 4] = *b"GBAB";
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 
 #[derive(Clone, Copy, Pod)]
+#[retired(2)]
 struct BoardChunk {
     #[id(1)]
     board: Board,
-    #[id(2)]
-    raster: Raster,
     #[id(3)]
     sio: SerialBaseline,
     #[id(4)]
@@ -54,17 +54,24 @@ pub struct Scalars {
     #[id(4)]
     timers: Timers,
     #[id(5)]
+    ppu: AgbPpuState,
+    #[id(6)]
     cart: CartScalars,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 5] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 6] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
-        (BOARD, 1, file::layout::<BoardChunk>()),
+        (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
         (DMA, 1, file::layout::<Dma>()),
         (TIMER, 1, file::layout::<Timers>()),
+        (
+            AgbPpu::CHUNK,
+            AgbPpu::VERSION,
+            file::layout::<AgbPpuState>(),
+        ),
         (CART, 1, file::layout::<CartScalars>()),
     ]
 }
@@ -82,16 +89,18 @@ pub fn layout_identity() -> [u8; 32] {
 
 impl Machine {
     pub(super) fn scalars(&self) -> Scalars {
+        let mut ppu = AgbPpuState::default();
+        self.devices.ppu.save_scalars(&mut ppu);
         Scalars {
             cpu: self.cpu.save_state(),
             board: BoardChunk {
                 board: self.board,
-                raster: self.devices.ppu.raster,
                 sio: self.devices.sio,
                 sound: self.devices.sound,
             },
             dma: self.dma,
             timers: self.timers,
+            ppu,
             cart: self.devices.cart.scalars(),
         }
     }
@@ -161,7 +170,7 @@ impl Stateful for Machine {
     type Scalars = Scalars;
     type Config = GbaIdentity;
     const CHUNK: [u8; 4] = BOARD;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &GbaIdentity {
         &self.identity
@@ -174,7 +183,7 @@ impl Stateful for Machine {
     fn load_scalars(&mut self, src: &Scalars) {
         self.cpu.load_scalars(&src.cpu);
         self.board = src.board.board;
-        self.devices.ppu.raster = src.board.raster;
+        self.devices.ppu.load_scalars(&src.ppu);
         self.devices.sio = src.board.sio;
         self.devices.sound = src.board.sound;
         self.dma = src.dma;
@@ -186,28 +195,25 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.ewram);
         f(&self.iwram);
-        f(&self.devices.ppu.palette);
-        f(&self.devices.ppu.vram);
-        f(&self.devices.ppu.oam);
-        // Blocks stay in ascending (path, key) order.
-        self.devices.cart.blocks(f);
+        // Blocks stay in ascending (path, key) order: GBAB, GBAC, GBAV.
+        self.devices.cart.blocks(&mut f);
+        self.devices.ppu.blocks(f);
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
         f(&mut self.ewram);
         f(&mut self.iwram);
-        f(&mut self.devices.ppu.palette);
-        f(&mut self.devices.ppu.vram);
-        f(&mut self.devices.ppu.oam);
-        self.devices.cart.blocks_mut(f);
+        self.devices.cart.blocks_mut(&mut f);
+        self.devices.ppu.blocks_mut(f);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
         top_state::describe_instance::<GbaCpu, W>(GbaCpu::CHUNK, w);
-        descriptor::<BoardChunk, W>(BOARD, w);
-        descriptor::<Dma, W>(DMA, w);
-        descriptor::<Timers, W>(TIMER, w);
-        descriptor::<CartScalars, W>(CART, w);
+        descriptor::<BoardChunk, W>(BOARD, BOARD_VERSION, w);
+        descriptor::<Dma, W>(DMA, 1, w);
+        descriptor::<Timers, W>(TIMER, 1, w);
+        top_state::describe_instance::<AgbPpu, W>(AgbPpu::CHUNK, w);
+        descriptor::<CartScalars, W>(CART, 1, w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -219,11 +225,14 @@ impl Stateful for Machine {
         f(BOARD, BOARD, scalar_hash(BOARD, BOARD, &s.board));
         f(DMA, DMA, scalar_hash(DMA, DMA, &s.dma));
         f(TIMER, TIMER, scalar_hash(TIMER, TIMER, &s.timers));
+        let video = AgbPpu::CHUNK;
+        f(video, video, scalar_hash(video, video, &s.ppu));
         f(CART, CART, scalar_hash(CART, CART, &s.cart));
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
         GbaCpu::validate(&s.cpu, &ARM)?;
+        AgbPpu::validate(&s.ppu, &())?;
         s.cart.validate(config.save_hardware)?;
         if config.content == GbaContent::NoPak && s.cart != CartScalars::empty_slot() {
             return Err(StateError::InvalidScalar);
@@ -239,7 +248,8 @@ impl Stateful for Machine {
         cpu.restore_state(&s.cpu)?;
         if b.tick != cut.edge().div_ceil(GbaTimebase::MASTER_CYCLE)
             || !Self::valid_board(b, &s.dma, &s.timers, &cpu, cut)
-            || !s.board.raster.valid(b.tick)
+            || !s.ppu.matches_board_cycle(MasterCycle(b.tick))
+            || s.ppu.capture_armed() != s.dma.capture_armed()
             || !s.board.sio.valid(b.tick)
             || !s.board.sound.valid(cut.edge())
             || s.cart.deadline().is_some_and(|due| due < cut)
@@ -250,19 +260,20 @@ impl Stateful for Machine {
     }
 }
 
-fn descriptor<T: Pod, W: Put>(tag: [u8; 4], w: &mut W) {
+fn descriptor<T: Pod, W: Put>(tag: [u8; 4], version: u16, w: &mut W) {
     w.put(&tag);
     w.put(&tag);
-    1u16.put(w);
+    version.put(w);
     T::describe(w);
 }
 
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut Scalars, v: &mut V) -> Result<(), Error> {
         instance(v, GbaCpu::CHUNK, GbaCpu::VERSION, &mut s.cpu)?;
-        instance(v, BOARD, 1, &mut s.board)?;
+        instance(v, BOARD, BOARD_VERSION, &mut s.board)?;
         instance(v, DMA, 1, &mut s.dma)?;
         instance(v, TIMER, 1, &mut s.timers)?;
+        v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
         instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)
     }
 }

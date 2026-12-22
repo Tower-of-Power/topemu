@@ -380,7 +380,9 @@ impl GbaSaves {
                 found: save.payload.len(),
             });
         }
-        if !self.missing && self.ram.confirmed == save.payload && self.ram.persisted == save.payload
+        if !self.missing
+            && self.ram.confirmed[..] == save.payload[..]
+            && self.ram.persisted[..] == save.payload[..]
         {
             // The stored file already holds these bytes.
             return Ok(());
@@ -599,12 +601,12 @@ mod tests {
         let key = GbaSaveKey {
             media_sha256: [0; 32],
             hardware: SaveHardware::Eeprom512B,
-            seat: 0,
+            seat: SeatId(0),
         };
         let mut saves = GbaSaves::open(key, Some(&stored)).unwrap();
         saves
             .import(&ImportedSave {
-                payload: stored.to_vec(),
+                payload: stored.into(),
                 rtc: None,
                 converted: false,
             })
