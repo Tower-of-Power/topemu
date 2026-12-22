@@ -305,3 +305,58 @@ fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
         assert_eq!(field.spans[0].start, 120 * Grid::MASTER);
     }
 }
+
+#[test]
+fn debugger_breakpoint_stops_once_per_pass_and_leaves_the_machine_untouched() {
+    use top_host_api::{Rule, RuleSelector};
+
+    let mut plain = boot();
+    let mut debugged = boot();
+    frame(&mut plain, &mut Audio::default());
+    let rule = Rule {
+        source: PCE_CPU_SOURCE,
+        selector: RuleSelector::Instruction { pc: 0xe000 },
+    };
+    let probe = debugged.probe().expect("the PC Engine has a debugger");
+    let id = probe.set_rule(rule.clone()).unwrap();
+    assert_eq!(probe.set_rule(rule).unwrap(), id);
+    assert!(probe.armed());
+
+    let mut audio = Audio::default();
+    let mut run = |session: &mut PceSession| {
+        let mut out = FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut audio,
+            effects: &mut Effects,
+        };
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out,
+        )
+    };
+    let RunOutcome::Stopped(first) = run(&mut debugged) else {
+        panic!("expected the entry breakpoint");
+    };
+    assert_eq!(first.stops[0].rule_id, id);
+    let registers = debugged.probe().unwrap().registers(PCE_CPU_SOURCE).unwrap();
+    assert!(
+        registers
+            .iter()
+            .any(|register| register.name == "PC" && register.value == 0xe000)
+    );
+    // The loop comes back to the same address on its next pass, later.
+    let RunOutcome::Stopped(second) = run(&mut debugged) else {
+        panic!("expected the breakpoint again");
+    };
+    assert_ne!(first.stops[0].at, second.stops[0].at);
+
+    debugged.probe().unwrap().clear_rule(id).unwrap();
+    assert_eq!(run(&mut debugged), RunOutcome::FrameDone);
+    assert_eq!(debugged.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(debugged.digests(), plain.digests());
+}
