@@ -167,6 +167,38 @@ impl Board {
             });
     }
 
+    /// The blitter's local tick, the bus effects and its retired transfer.
+    /// A debugger sees each launch, transfer and end between them.
+    fn blitter_phase<X: Exec, D: Capture>(
+        &mut self,
+        bus: &mut Arbiter,
+        at: u64,
+        run: &mut Execution<'_, X>,
+        signals: &mut Signals,
+        debug: &mut D,
+    ) {
+        if !D::ENABLED {
+            self.blitter.effects(at, signals);
+            bus.effect_observed(at, self, run, debug);
+            self.blitter.finish_bus(bus, signals);
+            return;
+        }
+        let was = self.blitter.active();
+        self.blitter.effects(at, signals);
+        self.blitter
+            .observe_edge(was, false, &self.tom.raster, debug);
+        let was = self.blitter.active();
+        bus.effect_observed(at, self, run, debug);
+        self.blitter
+            .observe_edge(was, true, &self.tom.raster, debug);
+        let was = self.blitter.active();
+        let posted = self.blitter.posted();
+        self.blitter.finish_bus(bus, signals);
+        self.blitter.observe_transfer(posted, debug);
+        self.blitter
+            .observe_edge(was, false, &self.tom.raster, debug);
+    }
+
     fn observe_irqs<D: Capture>(&self, signals: &Signals, debug: &mut D) {
         if D::ENABLED && signals.tom != 0 {
             debug.push(DebugEvent::TomIrq {
@@ -247,9 +279,7 @@ impl JagMachine {
         board.cart.sample(at, &mut signals);
         board.ports.sample(at, &mut signals);
 
-        board.blitter.effects(at, &mut signals);
-        self.bus.effect_observed(at, board, run, debug);
-        board.blitter.finish_bus(&mut self.bus, &mut signals);
+        board.blitter_phase(&mut self.bus, at, run, &mut signals, debug);
         board.tom.effects(at, &mut signals);
         if board.state.next_system == at {
             board.tick_pixels(at, debug);

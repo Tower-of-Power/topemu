@@ -238,7 +238,7 @@ impl Viewer {
 }
 
 /// Wide enough for the rightmost stored word, in whole steps.
-fn picture(view: &JagVideoView) -> ColorImage {
+pub(super) fn picture(view: &JagVideoView) -> ColorImage {
     let used = view
         .lines
         .iter()

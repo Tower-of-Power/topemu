@@ -5720,6 +5720,29 @@ fn joystick_calibration_saves_only_a_full_circle() {
     );
 }
 
+/// A shaded copy into the sample bitmap's rows.
+fn jag_blit() -> top_host_api::JagBlit {
+    use top_host_api::{JagBlit, JagBlitEnd};
+
+    let mut registers = [0; top_host_api::JAG_BLIT_REGISTERS];
+    registers[0] = 0x3000;
+    registers[1] = 4 << 3 | 1 << 9 | 8 << 11;
+    registers[9] = 0x4000;
+    registers[10] = registers[1];
+    registers[14] = 1 | 1 << 12;
+    registers[15] = 8 << 16 | 32;
+    JagBlit {
+        vc: 500,
+        registers,
+        end: JagBlitEnd::Finished,
+        ticks: 120,
+        reads: 64,
+        writes: 64,
+        spans: vec![(0x3000, 64)],
+        ..JagBlit::default()
+    }
+}
+
 /// Two passes: a bitmap and a taken branch, one of them cut off.
 fn jag_sample() -> top_host_api::JagVideoView {
     use std::sync::Arc;
@@ -5783,6 +5806,11 @@ fn jag_sample() -> top_host_api::JagVideoView {
             hc: 0,
             vc: 507,
         }],
+        blits: top_host_api::JagBlitFrame {
+            blits: vec![Arc::new(jag_blit())],
+            omitted: 3,
+            whole: true,
+        },
         bitmap: Some(JagBitmap {
             width: 32,
             height: 8,
@@ -5830,6 +5858,16 @@ fn jag_clut_page_decodes_the_selected_entry() {
     let state = jag_page(top_ui::debugger::JagPage::Clut);
     state.node(Role::Label, "Entry 0 · $0000");
     state.dump("jag-clut");
+}
+
+#[test]
+fn jag_blit_page_lists_commands_and_says_when_the_log_was_cut() {
+    // GOLDEN: `design-jag-blits.png` via TOP_UI_DUMP. Not stored in the repo.
+    let state = jag_page(top_ui::debugger::JagPage::Blits);
+    state.node(Role::Label, "Commands: 1 · 120 ticks");
+    state.node(Role::Label, "Log cut: 3 more commands not kept.");
+    state.node(Role::Label, "Gouraud: on · Z: off");
+    state.dump("jag-blits");
 }
 
 #[test]

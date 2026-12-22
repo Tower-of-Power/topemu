@@ -664,6 +664,19 @@ impl Blitter {
         self.active.as_ref().is_some_and(|op| op.has(BUSHI))
     }
 
+    /// A command owns the engine, including one held at a collision stop.
+    #[must_use]
+    pub fn active(&self) -> bool {
+        self.active.is_some()
+    }
+
+    /// The programmed registers by longword offset from `$F02200`, for
+    /// observers. At launch these are the running command's settings.
+    #[must_use]
+    pub fn programmed(&self) -> &[u32; 31] {
+        &self.programmed.0
+    }
+
     /// Sticky through later commands, cleared by reset.
     #[must_use]
     pub fn unsupported(&self) -> Option<Unsupported> {
