@@ -558,7 +558,7 @@ fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
     session.pause().unwrap();
     WorkspaceCommand::GbaEditPalette {
         index: 257,
-        value: 0x03e0,
+        value: 0x83e0,
     }
     .apply(&mut session)
     .unwrap();
@@ -572,7 +572,7 @@ fn workspace_captures_hblank_and_admits_palette_edits_at_the_stopped_cut() {
     };
     assert_eq!(patch(&session), Some(0));
     assert_eq!(run(&mut session, true).0, RunOutcome::FrameDone);
-    assert_eq!(patch(&session), Some(0x03e0));
+    assert_eq!(patch(&session), Some(0x83e0));
     WorkspaceCommand::ClearGbaEvents
         .apply(&mut session)
         .unwrap();

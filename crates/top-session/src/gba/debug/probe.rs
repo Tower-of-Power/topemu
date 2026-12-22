@@ -654,7 +654,7 @@ impl Probe for GbaSession {
     }
 
     fn gba_edit_palette(&mut self, index: u16, value: u16) -> Result<(), DebugError> {
-        if index >= 512 || value > 0x7fff {
+        if index >= 512 {
             return Err(DebugError::InvalidTarget);
         }
         self.write(

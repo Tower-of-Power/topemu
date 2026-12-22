@@ -204,7 +204,7 @@ FIFO requests and the DMA bus beats they cause are separate events.
 
 **GBA PPU** reads physical graphics memory and the current PPU latches. Pick
 a character block, BG map, bitmap page, OBJ entry, or palette. Click a palette
-swatch and apply a BGR555 value while paused. The write takes effect when the
+swatch and apply a 16-bit palette word while paused. The write takes effect when the
 debugger's queued mutation enters the accepted prefix. Save PNG exports the
 selected preview. The Layers page recomposes settled pixels on the current
 visible line using the current palette and fetch buffers. Its toggles act on

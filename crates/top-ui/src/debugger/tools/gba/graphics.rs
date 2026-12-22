@@ -156,7 +156,7 @@ impl Viewer {
                 if response.clicked() {
                     self.swatch = u16::try_from(index).unwrap_or_default();
                     if let Some(Some(value)) = pixels.colors.get(index) {
-                        self.color = format!("{:04X}", value & 0x7fff);
+                        self.color = format!("{value:04X}");
                     }
                 }
                 response.on_hover_text(format!(
@@ -288,9 +288,7 @@ impl Viewer {
                 !running,
                 egui::TextEdit::singleline(&mut self.color).desired_width(64.),
             );
-            let value = u16::from_str_radix(self.color.trim().trim_start_matches('$'), 16)
-                .ok()
-                .filter(|value| *value <= 0x7fff);
+            let value = u16::from_str_radix(self.color.trim().trim_start_matches('$'), 16).ok();
             if ui
                 .add_enabled(
                     !running && value.is_some(),

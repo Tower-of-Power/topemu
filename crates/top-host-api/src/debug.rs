@@ -1538,10 +1538,15 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether the session admits the Game Boy Advance debugger panels.
     fn gba_panels_supported(&self) -> bool {
         false
     }
 
+    /// Frozen PPU storage and latches for the requested image.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn gba_graphics_view(
         &self,
         _request: GbaGraphicsRequest,
@@ -1549,34 +1554,63 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Frozen GBA I/O and engine state.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn gba_io_panel(&self) -> Result<GbaIoPanel, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Current source, waveform and FIFO state.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn gba_audio_view(&self) -> Result<GbaAudioView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Whether GBA raster capture is active.
     fn gba_events_enabled(&self) -> bool {
         false
     }
 
+    /// Retained fields of accepted GBA raster activity.
+    ///
+    /// # Errors
+    /// Requires active capture in an admitted GBA debug session.
     fn gba_events_view(&self) -> Result<GbaEventsView, DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Start or stop GBA raster capture. Stopping clears its history.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn set_gba_events(&mut self, _enabled: bool) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Discard the retained GBA raster events.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn clear_gba_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Queue a raw GBA palette halfword at the current cut.
+    ///
+    /// # Errors
+    /// Requires mutation admission and an index below 512.
     fn gba_edit_palette(&mut self, _index: u16, _value: u16) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
+    /// Select host playback sources. Solo takes priority over mute.
+    ///
+    /// # Errors
+    /// Requires an admitted GBA debug session.
     fn set_gba_audio_mix(&mut self, _muted: u8, _solo: u8) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
