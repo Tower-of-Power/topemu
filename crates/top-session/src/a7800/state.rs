@@ -118,7 +118,7 @@ impl A7800Session {
         self.integrity_gate.invalidate_cold_boot();
         self.detach_divergent_hsc();
         self.after_restore();
-        self.capture.clone_from(&checkpoint.capture);
+        self.capture.restore_prefix(&checkpoint.capture);
         self.picture.clone_from(&checkpoint.picture);
         self.picture.render(&self.presentation, self.region());
         Ok(())
@@ -242,6 +242,7 @@ impl A7800Session {
         }
         self.predicted = None;
         self.capture.clear();
+        self.capture.reset_listening_cut();
         self.capture.incomplete = !self.at_boundary();
         let cut = self.cut();
         if let Some(debugger) = &mut self.debugger {

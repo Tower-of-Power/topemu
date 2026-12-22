@@ -1244,3 +1244,12 @@ debug-fxga-no-commands = Seit Aufzeichnungsbeginn wurde kein Befehl abgeschlosse
 debug-fxga-capture-commands = Starte die Ereignisaufzeichnung, um abgeschlossene Befehle zu erfassen.
 debug-fxga-state = Aurora-Puffer { $buffer } · IRQ-Ursachen { $causes }
 debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
+
+debug-a7800-audio = 7800-Audio
+debug-a7800-channel = Kanal
+debug-a7800-timer = Timer
+debug-a7800-dac = DAC
+debug-a7800-pitch = Tonhöhe
+debug-a7800-mute = Stumm
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = POKEY-Noten beziehen sich auf den nominalen schnellen Φ2-Takt. Langsame Buszyklen können die Tonhöhe senken.

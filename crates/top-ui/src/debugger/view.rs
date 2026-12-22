@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 7800 audio inspector is visible.
+    #[must_use]
+    pub fn a7800_audio(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_audio)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {

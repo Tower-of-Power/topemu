@@ -387,7 +387,10 @@ impl A7800Session {
         if ctl.audio
             && let Some(pcm) = self.native_pcm()
         {
-            out.audio.push(pcm);
+            out.audio.push(PcmBatch {
+                frames: self.capture.listening_frames(),
+                ..pcm
+            });
         }
         if ctl.phase == ExecutionPhase::Retained && !self.speculative {
             self.confirm_battery();
@@ -643,6 +646,11 @@ impl CoreSession for A7800Session {
 
     fn integrity(&self) -> IntegrityReport {
         let mut report = IntegrityReport::default();
+        if self.capture.audio_mix().is_some() {
+            report
+                .enhancements
+                .push(EnhancementClass::InformedPresentation);
+        }
         if !self.patches.is_empty() || self.run_ahead.is_some() {
             report.enhancements.push(EnhancementClass::MachineAltering);
         }

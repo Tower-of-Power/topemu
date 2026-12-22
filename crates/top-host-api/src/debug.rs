@@ -84,6 +84,8 @@ pub use tdo_portfolio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
 pub use ym2610::*;
+mod a7800_audio;
+pub use a7800_audio::*;
 
 pub type RuleId = u64;
 
@@ -1507,6 +1509,19 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Passive audio snapshot at the current cut.
+    fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether Atari 5200 video observations are enabled, if supported.
     fn a5200_video_tracking(&self) -> Option<bool> {
         None

@@ -368,6 +368,18 @@ impl ConnectorSound {
         self.level
     }
 
+    pub(super) fn listening_level(&self, mask: u16) -> i32 {
+        self.chips
+            .iter()
+            .enumerate()
+            .filter_map(|(i, chip)| {
+                let chip = chip.as_ref()?;
+                let enabled = (mask >> (i * 4)) & 15;
+                Some(-i32::from(chip.audio().mixed_with_mask(enabled)))
+            })
+            .sum()
+    }
+
     fn irq(&self) -> Irq {
         let [one, two] = &self.chips;
         Irq {

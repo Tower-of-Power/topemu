@@ -273,9 +273,7 @@ impl A7800Session {
     }
 
     pub(super) fn debug_active(&self) -> bool {
-        self.debugger
-            .as_ref()
-            .is_some_and(|debugger| debugger.active())
+        self.capture.audio_mix().is_some() || self.debugger.as_ref().is_some_and(Debugger::active)
     }
 
     pub(super) fn debugger(&mut self) -> &mut Debugger {

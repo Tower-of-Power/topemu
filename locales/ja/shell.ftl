@@ -1241,3 +1241,12 @@ debug-fxga-no-commands = 記録中に完了したコマンドはありません�
 debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
 debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
 debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
+
+debug-a7800-audio = 7800 オーディオ
+debug-a7800-channel = チャンネル
+debug-a7800-timer = タイマー
+debug-a7800-dac = DAC
+debug-a7800-pitch = 音程
+debug-a7800-mute = ミュート
+debug-a7800-solo = ソロ
+debug-a7800-pitch-hint = POKEY の音名は公称の高速 Φ2 クロックに基づきます。低速バスサイクルでは音程が下がることがあります。

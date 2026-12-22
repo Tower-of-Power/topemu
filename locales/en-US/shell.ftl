@@ -1296,3 +1296,12 @@ debug-fxga-no-commands = No commands have retired during capture.
 debug-fxga-capture-commands = Start event capture to record completed commands.
 debug-fxga-state = Aurora buffer { $buffer } · IRQ causes { $causes }
 debug-fxga-command = Aurora command { $code } · { $words } body words
+
+debug-a7800-audio = 7800 audio
+debug-a7800-channel = Channel
+debug-a7800-timer = Timer
+debug-a7800-dac = DAC
+debug-a7800-pitch = Pitch
+debug-a7800-mute = Mute
+debug-a7800-solo = Solo
+debug-a7800-pitch-hint = POKEY notes use the nominal fast Φ2 clock. Slow bus cycles can lower the pitch.
