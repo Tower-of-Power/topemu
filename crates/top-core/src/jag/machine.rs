@@ -612,21 +612,24 @@ impl JagMachine {
     /// Return the cursor immediately after the last clock consumed. Leave
     /// every event edge to the ordinary sample/effect/settle/grant path.
     fn skip_idle_clocks(&mut self, at: u64, boundary: u64, wait: CpuWait) -> Option<u64> {
+        let cpu_period = self.params.grid.m68000_period();
+        // The last clocks use the single-edge path's saturation rules.
+        let boundary = boundary.min(u64::MAX - cpu_period);
         let limit = if wait == CpuWait::Clock {
             boundary.min(self.cpu.now())
         } else {
             boundary
         };
         let period = self.bus.period;
-        let limit = self.bus.idle_limit(at, limit);
-        if limit <= at + period || !self.board.can_skip_clocks(at) {
+        let span = self.bus.idle_limit(at, limit).saturating_sub(at);
+        if span <= period || !self.board.can_skip_clocks(at) {
             return None;
         }
         let clocks = self
             .board
             .tom
             .raster
-            .advance_quiet_clocks((limit - at).div_ceil(period));
+            .advance_quiet_clocks(span.div_ceil(period));
         if clocks == 0 {
             return None;
         }
@@ -637,7 +640,6 @@ impl JagMachine {
         let last = next - period;
         self.board.state.next_system = next;
         if wait == CpuWait::Dormant {
-            let cpu_period = self.params.grid.m68000_period();
             self.cpu
                 .skip_to(deadline(last - last % cpu_period, 1, cpu_period));
         }
