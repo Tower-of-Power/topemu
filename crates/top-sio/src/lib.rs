@@ -6,8 +6,8 @@
 //! Atari 400, 800, 600XL, 800XL, 65XE, 800XE, 130XE and XEGS, NTSC and PAL.
 //! The tags name the implementation phase; every device is specified here or
 //! with the unit that implements it. Recorder: Atari 410/1010, reading
-//! (writing later). Printer: capture of what the computer sends to `P1:`
-//! (later). This header owns the wire protocol and the behaviour and timing of
+//! (writing is unspecified, U-3336). Printer: capture of what the computer
+//! sends to `P1:`. This header owns the wire protocol and the behaviour and timing of
 //! the recorder and printer. The disk drives (their status, profiles, quirks
 //! 10-35 and vectors) are specified in `top_a8::drive`, which implements
 //! them. Image file layouts (ATR, XFD, ATX, CAS, XEX) belong to the media
@@ -177,7 +177,8 @@
 //!     picture is host presentation; the reference drops bit 7 and other control
 //!     codes and turns `$9B` into a newline \[2 `printer.cpp:759-840`]. Real
 //!     models differ: the 820 reports `80`, its last `AUX1`, `06`, `00` as
-//!     status \[2 `printer.cpp:881-890`].
+//!     status \[2 `printer.cpp:881-890`]. The model hands the line over when
+//!     the data frame passes its checksum (U-3330).
 //!
 //! # Test vectors
 //!
@@ -217,6 +218,7 @@
 //! - U-3329: which edge of the ACK byte the measured ACK delay refers to.
 //! - U-3330: printer response delays and unsupported commands.
 //! - U-3331: SIO sampling at coincident line and strobe boundaries.
+//! - U-3336: what `CSAVE` records, and the tape audio track.
 //!
 //! # References
 //!
