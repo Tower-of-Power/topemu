@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native video-source observations (ADR-0005 §§3, 7).
 pub mod jag;
+pub mod md_layers;
 pub mod md_raster;
 pub mod pcfx;
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -115,6 +116,8 @@ pub trait LayerSink {
     fn state(&mut self, _at: Position, _regs: &[u8; 24], _cram: &[u8]) {}
     /// A pixel the layer compositor must copy from the canonical source.
     fn native(&mut self, _at: Position, _code: PixelCode) {}
+    /// Mux inputs of an active dot that needs no canonical copy.
+    fn mux(&mut self, _dot: md_layers::MuxDot) {}
 
     /// Pattern words in low-byte-first order as seen by the fetch, borrowed for this call.
     fn fetch(&mut self, fetch: Fetch, bytes: &[u8]);

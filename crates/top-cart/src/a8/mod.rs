@@ -6,7 +6,10 @@
 //! Atari 400, 800, XL, XE and XEGS. Only the original 800 has the second,
 //! right-hand slot. The left slot can drive either memory window. The
 //! right-hand slot can drive the lower window and respond to cartridge
-//! control cycles. \[1] \[9] (consensus for the left slot and window decode).
+//! control cycles. On the 800 use the primary slot ahead of the right slot
+//! for overlapping reads, as in Altirra's separate layer priorities. CCTL
+//! write strobes reach both slots subject to downstream gating. \[1] \[9]
+//! (consensus for window decode; single-source \[12] for priority).
 //!
 //! ## Overview
 //!
@@ -50,9 +53,8 @@
 //!    are ASCII `CART`. The next three fields are big-endian u32 values:
 //!    type, wrapping sum of unsigned payload bytes, and reserved word.
 //!    The shared reader should only split the envelope, decode these
-//!    fields, and check its platform-neutral invariants. The current reader
-//!    is inside `a5200::resolve`. Extract its common mechanics when adding
-//!    the A8 resolver. Keep scheme lookup, exact accepted lengths,
+//!    fields, and check its platform-neutral invariants. Keep scheme lookup,
+//!    exact accepted lengths,
 //!    header evidence policy, hash catalogues, and raw detection in the
 //!    family resolvers. Preserve the existing 5200 rules for the zero
 //!    reserved word, truncated envelopes, rejection reasons and hashing
@@ -85,14 +87,14 @@
 //! | DB 32 | 5 / 32 KiB | L selected by A1:A0 on a CCTL **write**, with H fixed at bank 3. Banks are 8 KiB. | L 0, H 3 | single-source (Altirra write-only) \[3] \[7]. See U-3351. |
 //! | Williams | 76 / 16 KiB, 22 / 32 KiB, 8 / 64 KiB | H, 8 KiB banks. CCTL R/W uses low address bits modulo N, A3=1 disables. Altirra returns `$FF` on reads. | 0 | single-source (Altirra full-page decode) \[3] \[6] \[9]. See U-3351. |
 //! | Express, Diamond | 9, 10 / 64 KiB each | H, 8 KiB banks. Writes only, at `$D570–$D57F` for Express and `$D5D0–$D5DF` for Diamond. A3=0 selects 7 minus A2:A0, A3=1 disables. | 0 | single-source (Altirra write-only) \[3] \[7] \[9]. See U-3351. |
-//! | SpartaDOS X | 11 / 64 KiB, 43 / 128 KiB | H, 8 KiB banks. Writes only. See note 5 for address decode and pass-through. | 0, pass-through ROM windows blocked | single-source (Altirra write-only) \[3] \[7] \[9]. See U-3351. |
-//! | Atrax SDX | 48 / 64 KiB, 49 / 128 KiB | Same control addresses and 8 KiB windows as corresponding SpartaDOS X. A3=1 disables ROM with no pass-through mapping. Decode the raw image wiring in note 6. | 0 | single-source (Altirra) \[3] \[4] \[7]. See U-3351. |
+//! | `SpartaDOS` X | 11 / 64 KiB, 43 / 128 KiB | H, 8 KiB banks. Writes only. See note 5 for address decode and pass-through. | 0, pass-through ROM windows blocked | single-source (Altirra write-only) \[3] \[7] \[9]. See U-3351. |
+//! | Atrax SDX | 48 / 64 KiB, 49 / 128 KiB | Same control addresses and 8 KiB windows as corresponding `SpartaDOS` X. A3=1 disables ROM with no pass-through mapping. Decode the raw image wiring in note 6. | 0 | single-source (Altirra) \[3] \[4] \[7]. See U-3351. |
 //! | Atrax | 17, 68 / 128 KiB each | H, 8 KiB banks. CCTL write D3:D0 selects, D7 disables. 17 is already in CPU byte order, 68 needs note 6. | 0 | consensus \[3] \[4] \[6] |
 //! | Phoenix | 39 / 8 KiB | H. Any CCTL R/W drops RD5 until cold start. Read is undriven. | Fixed, enabled | consensus \[3] \[6] \[9] |
 //! | Blizzard | 46 / 4 KiB, 40 / 16 KiB | 46 mirrors a 4 KiB ROM twice in H. 40 spans L+H. Any CCTL R/W disables until cold start. Read is undriven. | Fixed, enabled | consensus \[3] \[6] \[9] |
 //! | Blizzard 32 | 60 / 32 KiB | H, 8 KiB banks. CCTL writes advance 0→1→2→3→off, off is absorbing. A CCTL read disables immediately and is undriven in Altirra. | 0 | single-source (Altirra read action) \[3] \[6] \[9]. See U-3352. |
-//! | Atarimax MaxFlash | 41 / 128 KiB | H, CCTL R/W at `$D500–$D50F` selects an 8 KiB bank, `$D510–$D51F` disables. Those reads return `$FF`. | 0 | consensus \[1] \[3] \[7] \[9] |
-//! | Atarimax MaxFlash | 42, 75 / 1 MiB each | H, CCTL R/W at `$D500–$D57F` selects an 8 KiB bank using A6:A0, `$D580–$D5FF` disables. Reads return `$FF`. | 127 for 42, 0 for 75 | consensus \[1] \[3] \[7] |
+//! | Atarimax `MaxFlash` | 41 / 128 KiB | H, CCTL R/W at `$D500–$D50F` selects an 8 KiB bank, `$D510–$D51F` disables. Those reads return `$FF`. | 0 | consensus \[1] \[3] \[7] \[9] |
+//! | Atarimax `MaxFlash` | 42, 75 / 1 MiB each | H, CCTL R/W at `$D500–$D57F` selects an 8 KiB bank using A6:A0, `$D580–$D5FF` disables. Reads return `$FF`. | 127 for 42, 0 for 75 | consensus \[1] \[3] \[7] |
 //! | SIC! | 54 / 128 KiB, 55 / 256 KiB, 56 / 512 KiB | 16 KiB bank split L+H. CCTL `$D500–$D51F` mirrors a latch with full byte readback. D4:D0 selects the bank modulo N, D5 enables L, D6 disables H, D7 arms flash writes in tier 2. Other addresses do not change the latch. | L off, H upper half of bank 0, latch `$00` | consensus \[1] \[3] \[6] \[9] |
 //!
 //! 4. **OSS (all four forms).** The two 4 KiB windows at `$A000–$AFFF`
@@ -112,7 +114,7 @@
 //!    byte of the two indicated pages. Atari800 returns FF for simultaneous
 //!    selects and initializes the larger OSS carts differently. The Altirra
 //!    rule is the contract. See U-3350.
-//! 5. **SpartaDOS X window arbitration.** Type 11 decodes `$D5E0–$D5EF`.
+//! 5. **`SpartaDOS` X window arbitration.** Type 11 decodes `$D5E0–$D5EF`.
 //!    Type 43 also decodes `$D5F0–$D5FF`. If A3=0, select 7 minus A2:A0.
 //!    For 43 add 8 when A4=0. If A3=1, drop the local ROM and enable the
 //!    downstream L/H windows only if A2=0. The pass-through control path
@@ -134,19 +136,19 @@
 //!
 //! | Scheme | Decimal CART ID / payload | Windows and hotspots | Cold state | Confidence |
 //! |---|---|---|---|---|
-//! | MaxFlash programming | 41 / 128 KiB, 42, 75 / 1 MiB | Keep tier 1 CCTL decode. Enabled H reads and writes go to the selected flash chip. See note 7. | Tier 1 banks, array read mode | single-source (Altirra reference profile) \[1] \[3] \[5] |
+//! | `MaxFlash` programming | 41 / 128 KiB, 42, 75 / 1 MiB | Keep tier 1 CCTL decode. Enabled H reads and writes go to the selected flash chip. See note 7. | Tier 1 banks, array read mode | single-source (Altirra reference profile) \[1] \[3] \[5] |
 //! | SIC! programming | 54–56 / 128, 256, 512 KiB | Keep tier 1 CCTL decode. Writes through either enabled half reach flash only with D7 set. Reads can see flash ID or status through an enabled half while the flash is in that mode. See note 7. | Tier 1 latch, array read mode | single-source (Altirra reference profile) \[1] \[3] \[5] |
 //! | The!Cart | 65 / 32 MiB, 66 / 64 MiB, 62 / 128 MiB | H and optional L, two independent 8 KiB banks in Flexi mode. Mode and chip registers are at `$D5A0–$D5AF`. See note 8. | H flash bank 0, L disabled, mode 1 | single-source (Altirra extended registers and modes) \[3] \[6] |
-//! | MegaMax | 61 / 2 MiB | L+H, 16 KiB bank. Any CCTL R/W selects A6:A0 or disables with A7 set. Reads return `$FF`. | 0 | consensus \[3] \[6] |
+//! | `MegaMax` | 61 / 2 MiB | L+H, 16 KiB bank. Any CCTL R/W selects A6:A0 or disables with A7 set. Reads return `$FF`. | 0 | consensus \[3] \[6] |
 //! | Turbosoft | 50 / 64 KiB, 51 / 128 KiB | H, 8 KiB bank. Any CCTL R/W selects A2:A0 or A3:A0 respectively. A4 disables, high address bits ignored. Reads return `$FF`. | 0 | consensus \[3] \[6] |
-//! | Ultracart (MicroCalc) | 52 / 32 KiB | H, 8 KiB bank. Any CCTL R/W cycles 0→1→2→3→off→0. Reads return `$FF`. | 0 | consensus \[3] \[6] \[9] |
+//! | Ultracart (`MicroCalc`) | 52 / 32 KiB | H, 8 KiB bank. Any CCTL R/W cycles 0→1→2→3→off→0. Reads return `$FF`. | 0 | consensus \[3] \[6] \[9] |
 //! | AST | 47 / 32 KiB | Page 0 initially repeats 32 times in H. CCTL read gives the byte at its low address in the selected 256-byte page, without changing banks. Any CCTL write drops RD5 and advances the CCTL page modulo 128. | H on, CCTL page 0 | single-source (Altirra; Atari800 code agrees on wrap, its format prose says 32) \[3] \[6] \[7] |
 //! | Corina | 84 / 1 MiB + 8 KiB, 85 / 512 KiB + 8 KiB | L+H, 16 KiB bank. Only `$D500` writes select, D7 disables. D6:D5 00 selects low ROM, 01 selects high ROM (84) or SRAM (85), using D4:D0 within each group. 10 selects the trailing EEPROM mirrored in L and H, writable without unlock. 11 drops the mapping. CCTL reads do not switch or return a latch. | ROM bank 0 and zero-filled SRAM (85) | single-source (Altirra reserved mode and startup) \[1] \[2] \[3] \[9] |
 //! | RAM-Cart | 94 / 64 KiB, 95 / 128 KiB, 96 / 256 KiB, 97–102 / 1, 2, 4, 8, 16, 32 MiB | L+H, independently visible halves of a 16 KiB battery-backed RAM bank. See note 9. | Control 0, bank 0, H on with write-protect switch | single-source (Atari800, Altirra has no CART mapping) \[2] \[6] \[7]. See U-3355. |
 //! | R-Time 8 | No CART ID or payload | Pass-through peripheral. R/W at `$D5B8–$D5BF` accesses one nibble port. No RD4/RD5 contribution. See note 10. | Idle phase, address 0 | single-source (Altirra for protocol defaults) \[1] \[8] \[9] |
 //!
 //! 7. **Flash commands.** Decode commands at the translated physical flash
-//!    address. A MaxFlash 1 MiB cart uses bank bit 6 to select one of two
+//!    address. A `MaxFlash` 1 MiB cart uses bank bit 6 to select one of two
 //!    independently commanded 512 KiB chips. SIC! uses the selected
 //!    16 KiB bank and CPU offset in L+H. The unlock pair is AA at the
 //!    first chip address below, then 55 at the second. A third write at
@@ -163,15 +165,15 @@
 //!
 //!    | CART ID | Default flash part | Mask and unlock addresses | Manufacturer/device ID |
 //!    |---|---|---|---|
-//!    | 41 | Am29F010 | $7FFF: $5555 / $2AAA | $01 / $20 |
-//!    | 42, 75 | Two Am29F040B | $07FF: $0555 / $02AA | $01 / $A4 |
-//!    | 54 | Am29F010B | $07FF: $0555 / $02AA | $01 / $20 |
-//!    | 55 | Am29F002BT | $07FF: $0555 / $02AA | $01 / $B0 |
-//!    | 56 | Am29F040B | $07FF: $0555 / $02AA | $01 / $A4 |
+//!    | 41 | `Am29F010` | $7FFF: $5555 / $2AAA | $01 / $20 |
+//!    | 42, 75 | Two `Am29F040B` | $07FF: $0555 / $02AA | $01 / $A4 |
+//!    | 54 | `Am29F010B` | $07FF: $0555 / $02AA | $01 / $20 |
+//!    | 55 | `Am29F002BT` | $07FF: $0555 / $02AA | $01 / $B0 |
+//!    | 56 | `Am29F040B` | $07FF: $0555 / $02AA | $01 / $A4 |
 //!
-//!    Altirra's Am29F010/F010B use 16 KiB erase sectors and an 89 CPU
-//!    cycle command window. Am29F040B uses 64 KiB sectors and 143 cycles.
-//!    The Am29F002BT top-boot sector sizes in ascending address order
+//!    Altirra's `Am29F010`/F010B use 16 KiB erase sectors and an 89 CPU
+//!    cycle command window. `Am29F040B` uses 64 KiB sectors and 143 cycles.
+//!    The `Am29F002BT` top-boot sector sizes in ascending address order
 //!    are 64, 64, 64, 32, 8, 8 and 16 KiB. \[5] (single-source, Altirra).
 //! 8. **The!Cart configuration.** A0/A1 and A3/A4 hold the primary and
 //!    secondary bank numbers respectively. The high fields have six bits.
@@ -189,9 +191,9 @@
 //!
 //!    Mode 00 drops both windows, 01 enables primary H only, 20 maps the
 //!    two independent windows, and 21 maps a 16 KiB pair (even primary
-//!    bank in L, next bank in H). Compatibility modes are 02/03 MaxFlash,
+//!    bank in L, next bank in H). Compatibility modes are 02/03 `MaxFlash`,
 //!    04 OSS M091, 08/09/0A SDX/Diamond/Express, 0C Atrax, 0D Williams,
-//!    22 MegaMax, 23 Blizzard 16, 24 SIC!, 28–2F MegaCart, 30–35 XEGS
+//!    22 `MegaMax`, 23 Blizzard 16, 24 SIC!, 28–2F MegaCart, 30–35 XEGS
 //!    and 38–3D switchable XEGS. They update only the bank bits wired by
 //!    the selected mode and retain the high bank bits that choose the
 //!    containing flash region. Altirra strobes address-based compatibility
@@ -211,7 +213,7 @@
 //!    throughout CCTL, with D2 locking the latch until cartridge reset.
 //!    D4:D3 (94) or D5:D3 (95) select the bank. 96 adds two physical
 //!    switches. In 2×128 KiB mode D2 still locks and a switch selects the
-//!    half. In 256 KiB mode D2 selects the half, XORed with the half-select
+//!    half. In 256 KiB mode D2 selects the half, inverted by the half-select
 //!    switch. In 97–99, the A/B/C switches replace D2/D6/D7 on stock
 //!    boards to select a 128 KiB module, and 98/99 have extra module
 //!    switches for the added capacity. Use D5:D3 within a module.
@@ -240,15 +242,18 @@
 //! - U-3351: read strobes and aliases on DB, Williams and SDX-derived boards.
 //! - U-3352: Blizzard 32 KiB read strobes.
 //! - U-3353: Flash MegaCart 4 MiB CCTL alias range.
-//! - U-3354: physical MaxFlash/SIC! chip profiles and busy behavior.
+//! - U-3354: physical `MaxFlash`/SIC! chip profiles and busy behavior.
 //! - U-3355: RAM-Cart latch readback and stock switch/jumper wiring.
 //! - U-3356: R-Time 8 writable clock registers and update status.
 //! - U-3357: alternate XEGS 64 KiB physical cold state.
+//! - U-3358: flash completion effects, busy status and F002BT timing.
+//! - U-3359: The!Cart chip profiles and compatibility interactions.
+//! - U-3360: R-Time 8 calendar layout and nibble boundaries.
 //!
 //! ## References
 //!
 //! 1. Avery Lee, [Altirra Hardware Reference Manual, 2026-01-02](https://virtualdub.org/downloads/Altirra%20Hardware%20Reference%20Manual.pdf),
-//!    §§1.1 and 2.8 (bus and RD5), 185–187 (slot, reset, DMA, MaxFlash),
+//!    §§1.1 and 2.8 (bus and RD5), 185–187 (slot, reset, DMA, `MaxFlash`),
 //!    191 (SIC!), 207–208 (Corina and R-Time 8).
 //! 2. [Altirra 4.40 source release](https://virtualdub.org/downloads/Altirra-4.40-src.7z),
 //!    `src/ATIO/source/cartridgetypes.cpp:26–140,270–389` (IDs and sizes).
@@ -275,7 +280,42 @@
 //!    `sparta.cpp:52–189`, `phoenix.cpp:35–133`, `maxflash.cpp:40–123`,
 //!    `sic.cpp:44–114`, `corina.cpp:46–135`, `ultracart.cpp:5–104`,
 //!    `rtime8.cpp:25–60` (board comparison).
-//! 10. TopEmu `crates/top-cart/src/a5200/resolve.rs:133–165`
-//!     and `crates/top-cart/src/a5200/mod.rs:89–112` (local CART policy).
+//! 10. TopEmu `crates/top-cart/src/cart_envelope.rs:4–38` (shared envelope),
+//!     `crates/top-cart/src/a5200/resolve.rs:133–152` and
+//!     `crates/top-cart/src/a5200/mod.rs:89–112` (5200 evidence policy).
 //! 11. [M-A8 epic #1805](https://github.com/Tower-of-Power/topemu/issues/1805),
 //!     D11 and the repository's determinism rule.
+//! 12. Altirra 4.40, `src/Altirra/source/simulator.cpp:3098–3104` and
+//!     `src/Altirra/h/memorymanager.h:110–125` (primary/right slot priorities).
+
+mod cartridge;
+mod edge;
+mod flash;
+mod oss;
+mod ram;
+#[cfg(feature = "identify")]
+mod resolve;
+mod rtime;
+mod scheme;
+mod sparta;
+mod state;
+mod the_cart;
+mod tier2;
+
+pub use cartridge::{Cartridge, CartridgeError};
+pub use edge::{CartEdge, Claims, Driven, Select, Slot};
+pub use flash::{FlashDelta, FlashDeltaError};
+pub use ram::RamCartOptions;
+#[cfg(feature = "identify")]
+pub use resolve::{
+    CandidateFamily, Fact, HeaderEvidence, HeaderRejection, Provenance, Resolution, ResolveError,
+    resolve, resolve_with_family_candidates,
+};
+pub use rtime::{ClockSeed, RTime8, RTime8State};
+pub use scheme::{Geometry, Scheme, SlotConstraint};
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod tier2_tests;

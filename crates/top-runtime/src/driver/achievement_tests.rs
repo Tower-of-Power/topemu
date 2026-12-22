@@ -15,8 +15,11 @@ use top_session::{DebugSession, EffectJournal, GuardError};
 #[derive(Default)]
 struct HookState {
     confirmed_frames: usize,
+    hosted_confirmed_frames: usize,
     last_console: Option<AchievementConsole>,
     last_byte: Option<u8>,
+    last_hosted_region_byte: Option<u8>,
+    last_hosted_system_byte: Option<u8>,
     idle_calls: usize,
     reset_calls: usize,
     media_changes: Vec<u32>,
@@ -36,6 +39,16 @@ impl AchievementHook for FakeHook {
         state.confirmed_frames += 1;
         state.last_console = memory.achievement_console();
         state.last_byte = memory.read_achievement_byte(0);
+    }
+
+    fn on_hosted_confirmed_frame(&mut self, memory: &top_libretro_host::HostedMemoryView<'_>) {
+        let mut state = self.0.lock().unwrap();
+        state.hosted_confirmed_frames += 1;
+        state.last_hosted_region_byte = memory
+            .regions
+            .first()
+            .and_then(|region| region.data.first().copied());
+        state.last_hosted_system_byte = memory.system_ram.first().copied();
     }
 
     fn on_idle(&mut self) {
@@ -295,6 +308,105 @@ fn idle_reset_and_media_changed_callbacks_fire_deterministically() {
     assert_eq!(hook.confirmed_frames, 1);
     assert_eq!(hook.last_console, Some(AchievementConsole::MasterSystem));
     assert_eq!(hook.last_byte, Some(0x5a));
+}
+
+struct HostedFixture {
+    core: top_test_pattern::TestPatternSession,
+    region_data: [u8; 4],
+    system_ram: [u8; 4],
+    stop_mid_field: bool,
+}
+
+impl RuntimeSession for HostedFixture {
+    fn core(&mut self) -> &mut dyn CoreSession {
+        &mut self.core
+    }
+
+    fn hosted_achievement_memory(&mut self) -> Option<top_libretro_host::HostedMemoryView<'_>> {
+        Some(top_libretro_host::HostedMemoryView {
+            regions: vec![top_libretro_host::MemoryRegionView {
+                flags: 1 << 2,
+                offset: 0,
+                start: 0x00ff_0000,
+                select: 0,
+                disconnect: 0,
+                len: self.region_data.len(),
+                data: &self.region_data,
+                addrspace: "WRAM",
+            }],
+            system_ram: &self.system_ram,
+            save_ram: &[],
+        })
+    }
+
+    fn run_field<'frame>(
+        &'frame mut self,
+        _journal: &mut EffectJournal,
+        _index: u64,
+        _control: RunControl,
+        _out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        if self.stop_mid_field {
+            RunOutcome::Stopped(StopReason {
+                cut: Time::md(0),
+                stops: Vec::new(),
+                device_errors: Vec::new(),
+                step_pending: false,
+                field_target: Time::md(0),
+                field_finalized: false,
+            })
+        } else {
+            RunOutcome::FrameDone
+        }
+    }
+
+    fn cut(&self) -> Time {
+        Time::md(0)
+    }
+
+    fn ticks_per_second(&self) -> NonZeroU64 {
+        NonZeroU64::MIN
+    }
+}
+
+#[test]
+fn hosted_confirmed_frame_fires_once_and_skips_mid_field_stop() {
+    let clock = VirtualClock::default();
+    let state = Arc::new(Mutex::new(HookState::default()));
+    let mut driver = driver_with(
+        &clock,
+        HostedFixture {
+            core: top_test_pattern::TestPatternSession::new(),
+            region_data: [0x3c, 0x4d, 0x5e, 0x6f],
+            system_ram: [0x91, 0x92, 0x93, 0x94],
+            stop_mid_field: false,
+        },
+        Arc::clone(&state),
+    );
+    driver.command(Command::Resume).unwrap();
+    driver.run(false);
+    {
+        let hook = state.lock().unwrap();
+        assert_eq!(hook.confirmed_frames, 0);
+        assert_eq!(hook.hosted_confirmed_frames, 1);
+        assert_eq!(hook.last_hosted_region_byte, Some(0x3c));
+        assert_eq!(hook.last_hosted_system_byte, Some(0x91));
+    }
+
+    let mid_state = Arc::new(Mutex::new(HookState::default()));
+    let mut mid_driver = driver_with(
+        &clock,
+        HostedFixture {
+            core: top_test_pattern::TestPatternSession::new(),
+            region_data: [0xaa; 4],
+            system_ram: [0xbb; 4],
+            stop_mid_field: true,
+        },
+        Arc::clone(&mid_state),
+    );
+    mid_driver.command(Command::Resume).unwrap();
+    mid_driver.run(false);
+    assert_eq!(mid_state.lock().unwrap().hosted_confirmed_frames, 0);
 }
 
 #[test]

@@ -185,6 +185,16 @@ option-md-aperture-active = Área activa
 # Context: Video area choice. Room: ~32 characters.
 option-md-aperture-aperture = Apertura completa
 
+# Context: Mega Drive Video tab, finer rendering of the pictures the Mega CD graphics chip rotates and scales. Room: ~24 characters.
+option-mcd-internal-resolution = Detalle de escalado Mega CD
+    .help = Dibuja con más detalle las imágenes que el Mega CD gira o escala. Usa más CPU. No es fiel al hardware real. Se suspende con el modo de integridad activo. No afecta a los juegos de cartucho ni de 32X CD.
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-native = Nativa
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-2x = 2×
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-4x = 4×
+
 ## Mega Drive family: audio.
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
@@ -1298,20 +1308,33 @@ option-jag-port-2-mouse-st = Ratón de Atari ST
 option-jag-port-2-mouse-amiga = Ratón de Amiga
 # Context: Jaguar settings, a choice of Controller port 2. Room: ~32 characters.
 option-jag-port-2-mouse-amiga-st = Ratón de Amiga en adaptador ST
+# Context: Heading of the Jaguar hardware options in the settings.
 option-category-jag-machine = Consola Jaguar
+# Context: Jaguar machine option with its help text: how fast the CD unit reads data.
 option-jag-cd-speed = Velocidad de datos del CD
     .help = Una velocidad fija requiere un firmware de CD verificado y solo afecta a los datos. El audio del CD sigue a 44,1 kHz.
+# Context: Value of CD data speed: the game chooses the speed.
 option-jag-cd-speed-native = Controlada por el juego
+# Context: Value of CD data speed: always single speed.
 option-jag-cd-speed-1x = Fija 1×
+# Context: Value of CD data speed: always double speed.
 option-jag-cd-speed-2x = Fija 2×
+# Context: Jaguar machine option with its help text: overclocks the whole console.
 option-jag-clock-scale = Reloj de la consola
     .help = Escala a la vez los relojes de la CPU, el bus, el vídeo y el audio interno.
+# Context: Value of Console clock: the original speed.
 option-jag-clock-scale-1-1 = Original (1/1)
+# Context: Value of Console clock: 25 percent faster, as a fraction.
 option-jag-clock-scale-5-4 = 5/4
+# Context: Jaguar machine option with its help text: a speed-up while the console waits. 68000 is a processor.
 option-jag-idle-loop-skip = Omitir bucles inactivos
     .help = Omite las lecturas de bus en un salto del 68000 a sí mismo en la ROM de la consola. Puede cambiar la contención.
+# Context: Jaguar option with its help text: shows the picture earlier to reduce input delay.
 option-jag-run-ahead = Run-ahead
     .help = Muestra un campo previsto; el audio y las partidas siguen en el campo retenido.
+# Context: Value of Run-ahead: disabled.
 option-jag-run-ahead-0 = Desactivado
+# Context: Value of Run-ahead: one field, a 60th or 50th of a second.
 option-jag-run-ahead-1 = 1 campo
+# Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 campos

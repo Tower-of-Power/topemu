@@ -193,6 +193,16 @@ option-md-aperture-active = Active area
 # Context: Video area choice. Room: ~32 characters.
 option-md-aperture-aperture = Full aperture
 
+# Context: Mega Drive Video tab, finer rendering of the pictures the Mega CD graphics chip rotates and scales. Room: ~24 characters.
+option-mcd-internal-resolution = Mega CD scaling detail
+    .help = Draws the pictures the Mega CD rotates or scales with more detail. Uses more CPU. Not accurate to real hardware. Suspended while integrity mode is on. No effect on cartridge or 32X CD games.
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-native = Native
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-2x = 2×
+# Context: Mega CD resolution choice. Room: ~32 characters.
+option-mcd-internal-resolution-4x = 4×
+
 ## Mega Drive family: audio.
 
 # Context: Mega Drive Audio tab, the measured console model whose FM/PSG balance is used. Model names stay in English. Room: ~24 characters.
@@ -819,23 +829,36 @@ option-pce-avenue6-mode-six = 6 buttons
 # Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
 option-pce-avenue6-mode-two = 2 buttons
 
+# Context: Heading of the Jaguar hardware options in the settings.
 option-category-jag-machine = Jaguar machine
+# Context: Jaguar machine option with its help text: how fast the CD unit reads data.
 option-jag-cd-speed = CD data speed
     .help = A fixed speed needs a verified CD firmware and applies only to data. CD audio stays at 44.1 kHz.
+# Context: Value of CD data speed: the game chooses the speed.
 option-jag-cd-speed-native = Guest-controlled
+# Context: Value of CD data speed: always single speed.
 option-jag-cd-speed-1x = Fixed 1×
+# Context: Value of CD data speed: always double speed.
 option-jag-cd-speed-2x = Fixed 2×
+# Context: Jaguar machine option with its help text: overclocks the whole console.
 option-jag-clock-scale = Console clock
     .help = Scales the CPU, system bus, video and internal audio clocks together.
+# Context: Value of Console clock: the original speed.
 option-jag-clock-scale-1-1 = Stock (1/1)
+# Context: Value of Console clock: 25 percent faster, as a fraction.
 option-jag-clock-scale-5-4 = 5/4
+# Context: Jaguar machine option with its help text: a speed-up while the console waits. 68000 is a processor.
 option-jag-idle-loop-skip = Idle-loop skip
     .help = Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.
 
+# Context: Jaguar option with its help text: shows the picture earlier to reduce input delay.
 option-jag-run-ahead = Run-ahead
     .help = Shows a predicted field while keeping audio and saves on the retained field.
+# Context: Value of Run-ahead: disabled.
 option-jag-run-ahead-0 = Off
+# Context: Value of Run-ahead: one field, a 60th or 50th of a second.
 option-jag-run-ahead-1 = 1 field
+# Context: Value of Run-ahead: two fields.
 option-jag-run-ahead-2 = 2 fields
 
 ## Atari 7800.

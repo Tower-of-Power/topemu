@@ -153,6 +153,54 @@ impl HostedMemoryRegion {
     }
 }
 
+/// Borrowed view of one libretro `SET_MEMORY_MAPS` descriptor and its backing
+/// byte slice, used to capture only the `rc_libretro`-mapped blocks on the
+/// core thread without copying unmapped descriptors such as large ROM windows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HostedMemoryRegionSlice<'a> {
+    /// Libretro `RETRO_MEMDESC_*` flag bitmask.
+    pub flags: u64,
+    /// Byte offset inside `data` corresponding to `start`.
+    pub offset: usize,
+    /// Guest bus start address of this memory region.
+    pub start: usize,
+    /// Libretro address-selection bitmask (`0` for direct `[start, start + len)` matching).
+    pub select: usize,
+    /// Libretro disconnected/mirrored address bits mask.
+    pub disconnect: usize,
+    /// Mapped byte length starting at `data[offset..]`.
+    pub len: usize,
+    /// Borrowed backing storage for this memory descriptor.
+    pub data: &'a [u8],
+    /// Optional libretro address space label.
+    pub addrspace: Option<&'a str>,
+}
+
+impl<'a> HostedMemoryRegionSlice<'a> {
+    /// Translates this borrowed region into a safe [`MemoryDescriptor`],
+    /// clamping `offset` and `len` against `self.data.len()`.
+    fn as_libretro_descriptor(&self) -> MemoryDescriptor<'a> {
+        let available = self.data.get(self.offset..).unwrap_or(&[]);
+        let effective_len = self.len.min(available.len());
+        MemoryDescriptor {
+            flags: self.flags,
+            data: &available[..effective_len],
+            offset: 0,
+            start: self.start,
+            select: self.select,
+            disconnect: self.disconnect,
+            len: effective_len,
+            addrspace: self.addrspace,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CapturedBlock {
+    size: usize,
+    data: Option<Vec<u8>>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum BackingMemory {
     MemoryMap(Vec<HostedMemoryRegion>),
@@ -160,6 +208,7 @@ enum BackingMemory {
         system_ram: Vec<u8>,
         save_ram: Vec<u8>,
     },
+    CapturedBlocks(Vec<CapturedBlock>),
 }
 
 /// Side-effect-free [`AchievementMemory`] adapter for hosted third-party
@@ -229,6 +278,62 @@ impl HostedAchievementMemory {
             }
         }
         Self::from_raw_memory(console, system_ram, save_ram)
+    }
+
+    /// Resolves `SET_MEMORY_MAPS` slices (or falls back to raw `SYSTEM_RAM` /
+    /// `SAVE_RAM` slices) through `rc_libretro_memory_init` and copies only the
+    /// mapped region blocks into owned storage, preserving null-filler gaps.
+    #[must_use]
+    pub fn capture_from_slices(
+        console: AchievementConsole,
+        regions: &[HostedMemoryRegionSlice<'_>],
+        system_ram: &[u8],
+        save_ram: &[u8],
+    ) -> Self {
+        let console_id = console.console_id();
+        let mapped = if regions.is_empty() {
+            None
+        } else {
+            let descs: Vec<MemoryDescriptor<'_>> = regions
+                .iter()
+                .map(HostedMemoryRegionSlice::as_libretro_descriptor)
+                .collect();
+            LibretroMemoryRegions::from_memory_map(console_id, &descs)
+        }
+        .or_else(|| {
+            if system_ram.is_empty() && save_ram.is_empty() {
+                return None;
+            }
+            LibretroMemoryRegions::from_core_memory(console_id, |mem_type| match mem_type {
+                memory_type::SYSTEM_RAM if !system_ram.is_empty() => Some(system_ram),
+                memory_type::SAVE_RAM if !save_ram.is_empty() => Some(save_ram),
+                _ => None,
+            })
+        });
+        if let Some(mapped) = mapped {
+            let blocks = mapped
+                .blocks()
+                .map(|(size, slice)| CapturedBlock {
+                    size,
+                    data: slice.map(<[u8]>::to_vec),
+                })
+                .collect();
+            Self {
+                console,
+                backing: BackingMemory::CapturedBlocks(blocks),
+                is_mapped: true,
+                mapped_region_count: mapped.count(),
+                total_size: mapped.total_size(),
+            }
+        } else {
+            Self {
+                console,
+                backing: BackingMemory::CapturedBlocks(Vec::new()),
+                is_mapped: false,
+                mapped_region_count: 0,
+                total_size: 0,
+            }
+        }
     }
 
     /// Returns the target `RetroAchievements` console.
@@ -308,6 +413,7 @@ impl HostedAchievementMemory {
                     )?;
                 Some(f(&mapped))
             }
+            BackingMemory::CapturedBlocks(_) => None,
         }
     }
 }
@@ -321,11 +427,39 @@ impl AchievementMemory for HostedAchievementMemory {
         if !self.is_mapped || out.is_empty() {
             return 0;
         }
-        let Ok(addr) = usize::try_from(address) else {
+        let Ok(mut remaining_addr) = usize::try_from(address) else {
             return 0;
         };
-        if addr >= self.total_size {
+        if remaining_addr >= self.total_size {
             return 0;
+        }
+        if let BackingMemory::CapturedBlocks(blocks) = &self.backing {
+            // Mirrors `rc_libretro_memory_read` (`rc_libretro.c:400-438`):
+            // advance across blocks, stop at null-filler gaps, and preserve
+            // trailing bytes of `out`.
+            let mut copied = 0usize;
+            for block in blocks {
+                if remaining_addr >= block.size {
+                    remaining_addr -= block.size;
+                    continue;
+                }
+                let Some(data) = block.data.as_deref() else {
+                    break;
+                };
+                let avail = data.len().saturating_sub(remaining_addr);
+                if avail == 0 {
+                    break;
+                }
+                let count = avail.min(out.len() - copied);
+                out[copied..copied + count]
+                    .copy_from_slice(&data[remaining_addr..remaining_addr + count]);
+                copied += count;
+                if copied == out.len() {
+                    break;
+                }
+                remaining_addr = 0;
+            }
+            return copied;
         }
         self.with_regions(|mapped| {
             let read = mapped.read(address, out);
@@ -1008,5 +1142,139 @@ mod tests {
         );
         assert!(!empty_raw.is_mapped());
         assert_eq!(empty_raw.read_achievement_memory(0, &mut out), 0);
+    }
+
+    #[test]
+    fn capture_from_slices_maps_blocks_and_skips_unmapped_rom() {
+        let wram_padded = pattern(0x1_0010, 29, 0x33);
+        let huge_rom = vec![0xaa; 0x20_0000];
+        let sram = vec![0x77; 0x4000];
+        let regions = [
+            HostedMemoryRegionSlice {
+                flags: 0,
+                offset: 0,
+                start: 0x0040_0000,
+                select: 0,
+                disconnect: 0,
+                len: huge_rom.len(),
+                data: &huge_rom,
+                addrspace: Some("ROM"),
+            },
+            HostedMemoryRegionSlice {
+                flags: RETRO_MEMDESC_SYSTEM_RAM,
+                offset: 16,
+                start: 0x00ff_0000,
+                select: 0,
+                disconnect: 0,
+                len: 0x1_0000,
+                data: &wram_padded,
+                addrspace: Some("WRAM"),
+            },
+        ];
+        let captured = HostedAchievementMemory::capture_from_slices(
+            AchievementConsole::MegaDrive,
+            &regions,
+            &[],
+            &sram,
+        );
+        assert!(captured.is_mapped());
+        assert_eq!(captured.total_size(), 0x02_0000);
+        assert_eq!(captured.read_achievement_byte(0), Some(wram_padded[16]));
+        assert_eq!(
+            captured.read_achievement_byte(0xffff),
+            Some(wram_padded[0x1_000f])
+        );
+        // Neither SRAM nor the unmapped ROM window at 0x0040_0000 matched the
+        // console map, so offset 0x01_0000 is null filler.
+        let mut out = [0xee; 4];
+        assert_eq!(captured.read_achievement_memory(0x0000_fffe, &mut out), 2);
+        assert_eq!(
+            out,
+            [wram_padded[0x1_000e], wram_padded[0x1_000f], 0xee, 0xee]
+        );
+        assert_eq!(captured.read_achievement_memory(0x01_0000, &mut out), 0);
+    }
+
+    #[test]
+    fn capture_from_slices_respects_gaps_and_raw_fallback() {
+        let wram_padded = pattern(0x1_0010, 29, 0x33);
+        let mut sram = vec![0x77; 0x4000];
+        sram[0] = 0x5c;
+        sram[1] = 0xc5;
+        // Null-filler gap between mapped WRAM (partial 0x8000) and mapped SRAM.
+        let gap_regions = [
+            HostedMemoryRegionSlice {
+                flags: RETRO_MEMDESC_SYSTEM_RAM,
+                offset: 0,
+                start: 0x00ff_0000,
+                select: 0,
+                disconnect: 0,
+                len: 0x8000,
+                data: &wram_padded[..0x8000],
+                addrspace: None,
+            },
+            HostedMemoryRegionSlice {
+                flags: RETRO_MEMDESC_SAVE_RAM,
+                offset: 0,
+                start: 0,
+                select: 0,
+                disconnect: 0,
+                len: sram.len(),
+                data: &sram,
+                addrspace: Some("SRAM"),
+            },
+        ];
+        let gapped = HostedAchievementMemory::capture_from_slices(
+            AchievementConsole::MegaDrive,
+            &gap_regions,
+            &[],
+            &[],
+        );
+        assert!(gapped.is_mapped());
+        assert_eq!(gapped.total_size(), 0x02_0000);
+        let mut gap_out = [0xdd; 4];
+        assert_eq!(gapped.read_achievement_memory(0x7ffe, &mut gap_out), 2);
+        assert_eq!(
+            gap_out,
+            [wram_padded[0x7ffe], wram_padded[0x7fff], 0xdd, 0xdd]
+        );
+        assert_eq!(gapped.read_achievement_memory(0x8000, &mut gap_out), 0);
+        assert_eq!(gapped.read_achievement_memory(0x1_0000, &mut gap_out), 4);
+        assert_eq!(gap_out, [0x5c, 0xc5, 0x77, 0x77]);
+
+        // Empty or unmappable descriptors fall back to raw RAM buffers.
+        let fallback_wram = pattern(0x1_0000, 11, 0x05);
+        let fallback_save = pattern(0x1_0000, 13, 0x09);
+        let fallback = HostedAchievementMemory::capture_from_slices(
+            AchievementConsole::MegaDrive,
+            &[HostedMemoryRegionSlice {
+                flags: RETRO_MEMDESC_SYSTEM_RAM,
+                offset: 0,
+                start: 0xdead_0000,
+                select: 0,
+                disconnect: 0,
+                len: 64,
+                data: &fallback_wram[..64],
+                addrspace: None,
+            }],
+            &fallback_wram,
+            &fallback_save,
+        );
+        assert!(fallback.is_mapped());
+        assert_eq!(fallback.read_achievement_byte(0), Some(fallback_wram[0]));
+        assert_eq!(
+            fallback.read_achievement_byte(0x1_0000),
+            Some(fallback_save[0])
+        );
+
+        let unmapped = HostedAchievementMemory::capture_from_slices(
+            AchievementConsole::MegaDrive,
+            &[],
+            &[],
+            &[],
+        );
+        assert!(!unmapped.is_mapped());
+        assert_eq!(unmapped.total_size(), 0);
+        assert_eq!(unmapped.read_achievement_memory(0, &mut gap_out), 0);
     }
 }
