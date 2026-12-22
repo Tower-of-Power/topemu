@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 7);
+    assert_eq!(BEHAVIOUR_EPOCH, 8);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -182,6 +182,7 @@ fn jaguar_core_state_identity() {
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
         (*b"JJRY", 0x408a_cc79_17d9_7298),
         (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
+        (*b"JCRT", 0xe203_d0cd_ca61_0512),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1726,7 +1727,7 @@ fn atari_5200_file_layout() {
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
-    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    let sys = System::new_pce_core1(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
@@ -1759,6 +1760,34 @@ fn pce_core1_identity() {
 }
 
 #[test]
+fn pce_single_video_identity() {
+    use top_core::pce::PceProfile;
+
+    let sys = System::new_pce(PceProfile::default(), &[0; 8192], INSTANCE).unwrap();
+    assert_eq!(
+        sys.pce_fingerprint(),
+        [
+            0xda, 0x7d, 0x2f, 0xf6, 0xf4, 0x96, 0x07, 0xe0, 0x9d, 0x77, 0x67, 0xc1, 0x25, 0x29,
+            0x74, 0x15
+        ]
+    );
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut image = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut image, &mut tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    for expected in [
+        (*b"6260", 1, 0xfa8b_b4d9_a03c_c310),
+        (*b"6270", 1, 0xcc12_951f_abd4_0b76),
+        (*b"PCVT", 2, 0x61c7_a434_9647_908f),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PCE instance {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn pce_cd2_identity() {
     use top_core::pce::{
         PceProfile,
@@ -1777,7 +1806,7 @@ fn pce_cd2_identity() {
         discs: Box::default(),
         bram: None,
     };
-    let sys = System::new_pce_cd(PceProfile::default(), boot, INSTANCE).unwrap();
+    let sys = System::new_pce_cd_core1(PceProfile::default(), boot, INSTANCE).unwrap();
     assert_eq!(
         sys.pce_fingerprint(),
         [
@@ -1804,6 +1833,26 @@ fn pce_cd2_identity() {
     file::assert_locked_layout(*b"PCAD", 1, 0x7d51_0249_35ff_4a3a);
     assert!(!chunks.iter().any(|&(tag, _, _)| tag == *b"PCSR"));
 
+    let live_boot = CdBoot {
+        board: CdBoard {
+            unit: CdUnit::Ifu30,
+            firmware: FirmwareRole::HuCard,
+        },
+        firmware: &rom,
+        discs: Box::default(),
+        bram: None,
+    };
+    let live = System::new_pce_cd(PceProfile::default(), live_boot, INSTANCE).unwrap();
+    assert_ne!(sys.pce_fingerprint(), live.pce_fingerprint());
+    assert!(live.pce_video().is_some());
+    let mut live_tools = live.pce_file_tools().unwrap();
+    let mut image = vec![0; live_tools.bound];
+    let len = live.pce_save_file(&mut image, &mut live_tools).unwrap();
+    let chunks = file_chunks(&image[..len]);
+    assert!(chunks.contains(&(*b"PCAD", 1, 0x7d51_0249_35ff_4a3a)));
+    assert!(chunks.contains(&(*b"PCCD", 1, 0xa851_d7bc_9c32_5434)));
+    assert!(chunks.contains(&(*b"6270", 1, 0xcc12_951f_abd4_0b76)));
+
     let super_cd = System::new_pce_cd(
         PceProfile::default(),
         CdBoot {
@@ -1821,7 +1870,9 @@ fn pce_cd2_identity() {
     let mut tools = super_cd.pce_file_tools().unwrap();
     let mut file = vec![0; tools.bound];
     let len = super_cd.pce_save_file(&mut file, &mut tools).unwrap();
-    assert!(file_chunks(&file[..len]).contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
+    let chunks = file_chunks(&file[..len]);
+    assert!(chunks.contains(&(*b"PCSR", 1, 0xbb07_c319_29b2_9a55)));
+    assert!(chunks.contains(&(*b"6270", 1, 0xcc12_951f_abd4_0b76)));
     file::assert_locked_layout(*b"PCSR", 1, 0xbb07_c319_29b2_9a55);
 }
 
@@ -1856,7 +1907,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
     assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 3);
+    assert_eq!(base.behaviour_epoch(), 4);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1875,6 +1926,7 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
         (*b"RBOW", 1, 0x729d_200d_5427_cb48),
         (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
         (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
     ] {
         assert!(
             chunks.contains(&expected),
@@ -1922,7 +1974,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 1, 1, 2, 3)
+        (*b"A780", 2, 2, 4, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -1935,7 +1987,8 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7RI", 1),
             (*b"A7IO", 1),
             (*b"A7AU", 1),
-            (*b"A7CT", 1)
+            (*b"A7CT", 2),
+            (*b"A7PK", 1),
         ]
     );
     for (tag, version, layout) in layouts {
@@ -1957,4 +2010,32 @@ fn gba_sound_identity() {
     let psg = file::layout::<AgbApu>();
     assert_eq!(psg, 0x1bcc_edc1_422a_0f1c);
     file::assert_locked_layout(AgbApu::CHUNK, AgbApu::VERSION, psg);
+}
+
+#[test]
+fn pce_save_accessory_layouts() {
+    use top_core::pce::{PceAccessories, PceMapper, PceProfile};
+    use top_state::file;
+
+    let profile = PceProfile {
+        mapper: PceMapper::TennokoeBank,
+        ..PceProfile::default()
+    };
+    let accessories = PceAccessories {
+        tennokoe2: true,
+        memory_base: true,
+    };
+    let sys = System::new_pce_with_accessories(profile, &[0; 8192], accessories, INSTANCE).unwrap();
+    let mut tools = sys.pce_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
+    let chunks = file_chunks(&file[..len]);
+    for (tag, version, layout) in [
+        (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
+        (*b"PCCA", 3, 0xc0d8_58c9_9802_f473),
+        (*b"PCMB", 1, 0x3cff_23ec_9b69_2634),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
 }
