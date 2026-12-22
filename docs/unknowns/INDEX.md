@@ -162,6 +162,8 @@ U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805
 | U-3365..U-3374 | Computer and PAL deltas for ANTIC, GTIA and POKEY |
 | U-3375..U-3379 | Spare |
 
+- [U-3315](U-3315-pia-c2-mode-change-history.md) — 6520 C2 mode-change edge history on silicon (#1810).
+
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
 U-2000..U-2079 are reserved for M-GB (Game Boy / Game Boy Color, epic #742, 2026-12-17): SM83 CPU U-2000..2009, PPU U-2010..2029, APU U-2030..2039, system U-2040..2049, cartridges U-2050..2064, peripherals and link U-2065..2071, Super Game Boy U-2072..2075, tools U-2076..2079. See [ADR-0025](../adr/0025-game-boy-family.md) for the family contract.
