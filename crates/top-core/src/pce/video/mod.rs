@@ -7,19 +7,15 @@
 mod single;
 
 use alloc::boxed::Box;
-use top_bus::{
-    arbitration::DmaChannel,
-    av::{FrameSink, PixelCode, SourceId, Span},
-};
+use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_huc6270::BusTransfer;
 use top_huc6280::{Access, Direction, Target};
 use top_state::Pod;
 use top_time::PceTimebase as Grid;
 
 use super::decode::{PortRead, PortWrite};
-use single::Single;
 pub(super) use single::{
-    Clock, PALETTE, SATB, Saved, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
+    Clock, PALETTE, SATB, Saved, Single, VCE_PATH, VDC_PATH, VRAM, VceImage, VdcImage,
 };
 
 pub(super) const PATH: [u8; 4] = *b"VIDT";
@@ -33,13 +29,6 @@ const _: () = {
 };
 
 pub const PCE_BLANK: PixelCode = PixelCode(SourceId::PceVce.pixel_tag() | PixelCode::SOURCE_BLANK);
-
-/// Which video resource supplies a device effect or contention check.
-#[derive(Clone, Copy)]
-pub(super) enum Channel {
-    Satb,
-    Vram,
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum Port {
@@ -180,7 +169,7 @@ impl Video {
                 ..
             } => physical.to_le_bytes()[0] & 3,
             Target::VdcPort(port) => port,
-            _ => return false,
+            Target::Mapped { .. } => return false,
         };
         let direction = match access.direction {
             Direction::Read => top_huc6270::Access::Read,
@@ -192,13 +181,6 @@ impl Video {
     pub fn transfers(&self) -> &[BusTransfer] {
         self.chips().map_or(&[], Single::transfers)
     }
-
-    pub const fn dma_edge(&self, _channel: DmaChannel<Channel>) -> Option<u64> {
-        // Both DMA engines service the chip's own master-clock lattice.
-        None
-    }
-
-    pub fn service_slot(&mut self, _channel: DmaChannel<Channel>, _at: u64) {}
 
     pub fn service_raster(
         &mut self,

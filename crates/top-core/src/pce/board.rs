@@ -490,16 +490,6 @@ register_masters!(PceMaster { Cpu, Video, Cd });
 pub(super) const CPU: u8 = PceMaster::Cpu as u8;
 pub(super) const VIDEO: u8 = PceMaster::Video as u8;
 pub(super) const CD: u8 = PceMaster::Cd as u8;
-pub(super) const VIDEO_DMA: [DmaChannel<super::video::Channel>; 2] = [
-    DmaChannel {
-        key: super::video::Channel::Satb,
-        master: VIDEO,
-    },
-    DmaChannel {
-        key: super::video::Channel::Vram,
-        master: VIDEO,
-    },
-];
 pub(super) const CD_DMA: DmaChannel<super::cd::Channel> = DmaChannel {
     key: super::cd::Channel::Adpcm,
     master: CD,

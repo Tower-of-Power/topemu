@@ -17,7 +17,7 @@ use top_time::{DomainId, PceTimebase as Grid, Time};
 
 use super::{
     Pce, PceHostInput,
-    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, VIDEO_DMA},
+    board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO},
     cpu_bus::{self, CpuBus, Effect},
     state::PceScalars,
     video,
@@ -59,9 +59,6 @@ impl Machine {
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
-        for channel in VIDEO_DMA {
-            next.include(self.devices.video.dma_edge(channel));
-        }
         next.include(self.devices.expansion.next_edge());
         next.include(self.devices.expansion.dma_edge(CD_DMA));
         next.next_at(cut)
@@ -185,11 +182,6 @@ impl Machine {
         let (line, status) = {
             let hooks = run.exec.hooks();
             let _guard = hooks.scope(Stage::PceVideo);
-            for channel in VIDEO_DMA {
-                if self.devices.video.dma_edge(channel) == Some(at) {
-                    self.devices.video.service_slot(channel, at);
-                }
-            }
             if due {
                 hooks.work(Stage::PceVideo, 1);
             }
@@ -456,7 +448,7 @@ impl Machine {
                 Direction::Write(_),
             ) = (access.target, access.direction)
             {
-                if physical & 7 == 0 {
+                if physical.trailing_zeros() >= 3 {
                     if let Some(chips) = self.devices.video.chips() {
                         fact(run, at, VIDEO, PceFact::VceControl(chips.vce.control()));
                     }
@@ -556,7 +548,7 @@ impl Machine {
                 let start = index * Grid::FIELD;
                 (index, start, start + Grid::FIELD)
             },
-            |chips| chips.field(),
+            video::Single::field,
         )
     }
 }

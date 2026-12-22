@@ -340,7 +340,7 @@ impl Machine {
         };
         PceScalars {
             core,
-            single: self.devices.video.chips().map(|chip| chip.save()),
+            single: self.devices.video.chips().map(video::Single::save),
         }
     }
 }
