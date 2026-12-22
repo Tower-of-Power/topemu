@@ -51,3 +51,5 @@
 36323730 1 cc12951fabd40b76
 # Hudson VCE scalar continuation (ADR-0033).
 36323630 1 fa8bb4d9a03cc310
+# Hudson HuC6202 SuperGrafx mixer, including its full-line dot cursor (ADR-0033).
+36323032 1 0302bd85ce6afd2a

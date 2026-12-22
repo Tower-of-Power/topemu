@@ -406,6 +406,8 @@ pub enum HostEventKind {
     },
     /// Four keypad rows in order. Column 1 is bit 0 (pin 5), column 2 is
     /// bit 1 (pin 9), and column 3 is bit 2 (pin 6), per R-IO §5.
+    /// The Jaguar pad's twelve keys use the same layout for ports 0 and 1:
+    /// rows `1 2 3`, `4 5 6`, `7 8 9`, `* 0 #`, left column in bit 0.
     AtariKeypad {
         port: u32,
         rows: [u8; 4],

@@ -118,13 +118,13 @@ fn byte(drive: &mut CdDrive, disc: Option<&Disc>, data: Option<u8>) -> ScsiTarge
 }
 
 fn begin(drive: &mut CdDrive, disc: Option<&Disc>, cdb: &[u8]) {
+    // The console target enters COMMAND on SEL even without a driven ID.
     assert_eq!(
         lines(
             drive,
             disc,
             ScsiInitiator {
                 sel: true,
-                data: Some(4),
                 ..ScsiInitiator::default()
             }
         )

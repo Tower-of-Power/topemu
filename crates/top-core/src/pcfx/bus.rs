@@ -5,6 +5,7 @@
 use alloc::boxed::Box;
 
 use top_huc6270::Vdc;
+use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
 use top_v810::{Beat, Bus, BusResult, BusState, Grant, Space, Width, WordBus};
@@ -23,7 +24,7 @@ use super::{
     interrupt::Interrupt,
     king::King,
     rainbow::Rainbow,
-    soundbox::SoundBox,
+    soundbox::{self, SoundBox},
     timer::Timer,
     vdc,
     video::VideoClock,
@@ -98,6 +99,7 @@ pub(super) struct BoardBus {
     pub king: King,
     pub rainbow: Rainbow,
     pub sound: SoundBox,
+    pub psg: Psg,
     pub drive: Drive,
     pub part: ConsolePart,
 }
@@ -279,6 +281,7 @@ impl BoardBus {
         self.king.reset();
         self.rainbow.reset(at);
         self.sound.reset(at / PcfxTimebase::CLOCK);
+        self.psg.reset();
         self.drive.chip.reset();
         self.part.reset(at);
     }
@@ -460,7 +463,7 @@ impl BoardBus {
             self.write(target, beat, data, at);
             Some((
                 BusResult::Written,
-                matches!(target, Target::DramHole | Target::MemHole),
+                matches!(target, Target::IoHole | Target::DramHole | Target::MemHole),
             ))
         } else {
             let value = match target {
@@ -484,7 +487,7 @@ impl BoardBus {
             }
             Some((
                 BusResult::Read(value.unwrap_or(mask(beat.width))),
-                value.is_none(),
+                value.is_none() || matches!(target, Target::IoHole),
             ))
         }
     }
@@ -501,6 +504,11 @@ impl BoardBus {
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
                 self.encoder
                     .write(port, if byte { u16::from(bytes[0]) } else { low });
+            }
+            Target::Chip(Chip::Sound, port) | Target::Data(Chip::Sound, port) => {
+                if let soundbox::Write::Psg { register, value } = self.sound.write(port, low) {
+                    self.psg.write(register, value);
+                }
             }
             Target::Chip(chip, port) | Target::Data(chip, port) => {
                 if let Some(device) = self.chip_mut(chip) {
@@ -613,6 +621,48 @@ mod tests {
         System,
         pcfx::{PcfxBios, PcfxProfile},
     };
+
+    #[test]
+    fn unmapped_io_reports_open_status_without_changing_zero_readback() {
+        let bios =
+            PcfxBios::synthetic(vec![0; super::super::board::PCFX_BIOS_SIZE].into_boxed_slice())
+                .unwrap();
+        let mut core =
+            System::pcfx_power_on(PcfxProfile::console(&bios, false), bios, NonZeroU64::MIN)
+                .unwrap();
+        let bus = &mut core.machine.sys.bus;
+        for (space, address) in [(Space::Io, 0x78_0000), (Space::Memory, 0x8078_0000)] {
+            let beat = Beat {
+                space,
+                address,
+                width: Width::Half,
+                ..Beat::default()
+            };
+            assert_eq!(bus.access(beat, 0), Some((BusResult::Read(0), true)));
+            assert_eq!(
+                bus.access(
+                    Beat {
+                        write: Some(1),
+                        ..beat
+                    },
+                    0
+                ),
+                Some((BusResult::Written, true))
+            );
+        }
+        for (address, value) in [(0xe800_0000, 0xffff), (0xffff_fff0, 0)] {
+            let beat = Beat {
+                space: Space::Memory,
+                address,
+                width: Width::Half,
+                ..Beat::default()
+            };
+            assert_eq!(
+                bus.access(beat, 0),
+                Some((BusResult::Read(value), value != 0))
+            );
+        }
+    }
 
     #[test]
     fn waits_match_decode_and_only_dram_grants_move_the_page() {

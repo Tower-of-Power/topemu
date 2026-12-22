@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Minimal native Jaguar session. The board owns guest time and devices.
+//! Native Jaguar session. The board owns guest time and devices.
 //! The session owns timed input, retained output and durable confirmation.
 
-use alloc::{collections::VecDeque, vec::Vec};
+use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
-    Play, Slot, System,
+    CdMedia, Play, Slot, System,
     jag::{
         Board, Cartridge, CartridgeFormat, Firmware, Jag, JagBootError, JagMachine, JagStandard,
         SaveImage, SaveKind,
@@ -38,10 +38,20 @@ const CAPS: SessionCaps = SessionCaps {
     preserves_state_on_load_failure: true,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Input {
     Reset,
-    Pad { port: u8, buttons: u16 },
+    Pad {
+        port: u8,
+        buttons: u16,
+    },
+    /// Twelve keypad levels, packed as [`input::with_keypad`] reads them.
+    Keypad {
+        port: u8,
+        keys: u16,
+    },
+    Tray(bool),
+    Disc(Option<u16>),
 }
 
 #[derive(Clone, Copy)]
@@ -51,7 +61,7 @@ struct FieldRun {
     cap: u64,
 }
 
-/// The native session for one Jaguar cartridge board or empty Jaguar CD.
+/// The native session for a Jaguar cartridge or CD board.
 pub struct JagSession {
     system: System<Jag>,
     recovery: Slot<JagMachine>,
@@ -61,6 +71,7 @@ pub struct JagSession {
     pause: PauseHandle,
     private: bool,
     saves: [Option<saves::Journal>; 3],
+    disc_count: u32,
     info: CoreInfo,
     pad: PortDevice,
 }
@@ -96,7 +107,32 @@ impl JagSession {
         label: &str,
         pad_label: &str,
     ) -> Result<Self, JagBootError> {
-        let system = System::jag_power_on_cartridge(firmware, cartridge, seed, instance)?;
+        Self::boot_with_discs(
+            firmware,
+            cartridge,
+            Arc::from([]),
+            seed,
+            instance,
+            label,
+            pad_label,
+        )
+    }
+
+    /// Start a CD session with the first admitted image inserted.
+    ///
+    /// # Errors
+    /// The firmware profile, media set or core allocation was refused.
+    pub fn boot_with_discs(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        seed: u64,
+        instance: NonZeroU64,
+        label: &str,
+        pad_label: &str,
+    ) -> Result<Self, JagBootError> {
+        let disc_count = u32::try_from(discs.len()).map_err(|_| JagBootError::CdMedia)?;
+        let system = System::jag_power_on_with_discs(firmware, cartridge, discs, seed, instance)?;
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
         Ok(Self {
@@ -108,6 +144,7 @@ impl JagSession {
             pause: PauseHandle::default(),
             private: false,
             saves,
+            disc_count,
             info: CoreInfo {
                 name: label.into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -211,13 +248,52 @@ impl JagSession {
             self.events.pop_front();
             match input {
                 Input::Pad { port, buttons } => {
-                    self.system.jag_set_pad(port, input::standard_pad(buttons));
+                    let pad = input::with_buttons(self.system.jag_pad(port), buttons);
+                    self.system.jag_set_pad(port, pad);
+                }
+                Input::Keypad { port, keys } => {
+                    let pad = input::with_keypad(self.system.jag_pad(port), keys);
+                    self.system.jag_set_pad(port, pad);
                 }
                 Input::Reset => {
                     let _ = self.system.jag_schedule_reset(at);
                 }
+                Input::Tray(open) => {
+                    if let Some((_, disc)) = self.system.jag_cd_tray() {
+                        self.system.jag_set_cd_tray(open, disc);
+                    }
+                }
+                Input::Disc(disc) => {
+                    if let Some((open, _)) = self.system.jag_cd_tray() {
+                        self.system.jag_set_cd_tray(open, disc);
+                    }
+                }
             }
         }
+    }
+
+    fn requested_tray(&self) -> (bool, Option<u16>) {
+        let mut tray = self.system.jag_cd_tray().unwrap_or_default();
+        for &(at, input) in &self.events {
+            if at != self.cut() {
+                break;
+            }
+            match input {
+                Input::Tray(open) => tray.0 = open,
+                Input::Disc(disc) => tray.1 = disc,
+                _ => {}
+            }
+        }
+        tray
+    }
+
+    fn media_input(&mut self, kind: HostEventKind) -> Result<(), ControlError> {
+        self.push_event(HostEvent { at: None, kind })
+            .map_err(|error| match error {
+                EventError::Unsupported => ControlError::Unsupported,
+                EventError::Full | EventError::Refused => ControlError::Refused,
+                EventError::Past => ControlError::Invalid,
+            })
     }
 
     fn stopped(&self, target: Time) -> RunOutcome {
@@ -319,7 +395,7 @@ impl CoreSession for JagSession {
         self
     }
     fn media(&mut self) -> Option<&mut dyn MediaControl> {
-        None
+        self.system.jag_cd_tray().is_some().then_some(self)
     }
     fn memory(&self) -> &dyn MemoryMap {
         &NoMemory
@@ -341,7 +417,22 @@ impl CoreSession for JagSession {
                 port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
                 buttons,
             },
+            HostEventKind::AtariKeypad { port, rows } if port < 2 => Input::Keypad {
+                port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
+                keys: input::keypad_keys(rows).ok_or(EventError::Unsupported)?,
+            },
             HostEventKind::Reset(ResetKind::Soft) => Input::Reset,
+            HostEventKind::DiscEjected(open) if self.system.jag_cd_tray().is_some() => {
+                Input::Tray(open)
+            }
+            HostEventKind::DiscIndex(index) if self.system.jag_cd_tray().is_some() => {
+                if index > self.disc_count {
+                    return Err(EventError::Unsupported);
+                }
+                Input::Disc(
+                    (index < self.disc_count).then(|| u16::try_from(index).unwrap_or_default()),
+                )
+            }
             _ => return Err(EventError::Unsupported),
         };
         if self.events.len() == INPUT_LIMIT {
@@ -403,6 +494,31 @@ impl CoreSession for JagSession {
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
+    }
+}
+
+impl MediaControl for JagSession {
+    fn ejected(&self) -> bool {
+        self.requested_tray().0
+    }
+
+    fn image_count(&self) -> u32 {
+        self.disc_count
+    }
+
+    fn image_index(&self) -> u32 {
+        self.requested_tray().1.map_or(self.disc_count, u32::from)
+    }
+
+    fn set_ejected(&mut self, open: bool) -> Result<(), ControlError> {
+        self.media_input(HostEventKind::DiscEjected(open))
+    }
+
+    fn set_image_index(&mut self, index: u32) -> Result<(), ControlError> {
+        if index > self.disc_count {
+            return Err(ControlError::Invalid);
+        }
+        self.media_input(HostEventKind::DiscIndex(index))
     }
 }
 

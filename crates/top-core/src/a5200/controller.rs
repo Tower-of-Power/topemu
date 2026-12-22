@@ -25,6 +25,35 @@ pub enum Device {
     Cx52 = 1,
     /// The CX53 Trak-Ball, with the same keypad and buttons.
     Trackball = 2,
+    /// Wico Command Control: an analog stick with the CX52's board signals.
+    Wico = 3,
+    /// Masterplay with a digital joystick: the CX52's board signals with
+    /// three positions per axis (U-1950).
+    Masterplay = 4,
+}
+
+impl Device {
+    /// Whether the jack's pots follow a stick on the `CONSOL[2]` supply.
+    const fn is_stick(self) -> bool {
+        matches!(self, Self::Cx52 | Self::Wico | Self::Masterplay)
+    }
+
+    /// Whether the device can put these guest positions on its pot lines. A
+    /// digital stick has its two ends, 0 and 255, and the centre, 128.
+    pub(super) const fn produces(self, axes: [u8; 2]) -> bool {
+        let [x, y] = axes;
+        !matches!(self, Self::Masterplay)
+            || (matches!(x, 0 | 128 | 255) && matches!(y, 0 | 128 | 255))
+    }
+
+    /// The adapter in front of the CX52 signals, as two identity bits.
+    const fn adapter_code(self) -> u8 {
+        match self {
+            Self::Wico => 1,
+            Self::Masterplay => 2,
+            Self::Disconnected | Self::Cx52 | Self::Trackball => 0,
+        }
+    }
 }
 
 impl Config {
@@ -34,6 +63,24 @@ impl Config {
             Some(&device) if port < self.model.ports() => device,
             _ => Device::Disconnected,
         }
+    }
+
+    /// The identity bytes for the four jacks, two bits each with jack 1
+    /// lowest. The first names the board signals, where an adapter counts as
+    /// a CX52. The second names the adapters and is zero without one.
+    pub(super) fn jack_identity(self) -> [u8; 2] {
+        (0..4).fold([0; 2], |[signals, adapters], port| {
+            let device = self.device(port);
+            let signal = if device.is_stick() {
+                Device::Cx52
+            } else {
+                device
+            };
+            [
+                signals | (signal as u8) << (2 * port),
+                adapters | device.adapter_code() << (2 * port),
+            ]
+        })
     }
 }
 
@@ -105,12 +152,12 @@ fn pot_rates(config: Config, pads: &[Pad; 4], consol: Option<u8>) -> [u32; 8] {
         let (port, axis) = (line / 2, line % 2);
         let pad = &pads[port];
         match config.device(port) {
-            Device::Cx52 if supply => charge_rate(cx52_count(pad.axes[axis])),
             Device::Trackball => {
                 let motion = if supply { pad.motion[axis] } else { 0 };
                 charge_rate(cx53_count(motion))
             }
-            Device::Cx52 | Device::Disconnected => 0,
+            device if device.is_stick() && supply => charge_rate(cx52_count(pad.axes[axis])),
+            _ => 0,
         }
     })
 }
