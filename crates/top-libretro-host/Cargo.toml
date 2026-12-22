@@ -17,7 +17,7 @@ required-features = ["loopback"]
 tempfile = "3"
 top-content = { path = "../top-content" }
 sha1 = { version = "0.10", default-features = false }
-top-core = { path = "../top-core" }
+top-core = { package = "top-systems", path = "../top-systems" }
 top-session = { path = "../top-session" }
 
 [dependencies]

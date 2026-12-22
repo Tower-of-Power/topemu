@@ -100,9 +100,15 @@ impl MdOptions {
         // HACK-0006 is retired and was on by default. Ignore its switch and
         // encode it as on: Files with other custom toggles keep their fingerprint.
         if pbc {
+            // HACK-0012 was replaced by the model and was on by default for
+            // the converter. It selects nothing now, and is encoded as on for
+            // the same reason.
             let video = self.pbc_vdp_hacks().with(HackId::OddSatWrite, false);
-            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT)
-                .then(|| video.with(HackId::OddSatWrite, true));
+            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then(|| {
+                video
+                    .with(HackId::OddSatWrite, true)
+                    .with(HackId::PbcMode4SlotPhase, true)
+            });
         }
         let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
         // HACK-0013 used to be encoded as a deviation from its default. It is

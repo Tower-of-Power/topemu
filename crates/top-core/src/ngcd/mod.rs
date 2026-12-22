@@ -691,7 +691,7 @@ impl NgcdMachine {
         self.memory.video.reset(at);
         self.main = M68000::power_on(
             MAIN_CPU,
-            crate::md::initial_main(),
+            crate::cpu_identity::initial_main(),
             Grid.align_up(&MAIN_CLOCK, Time::ngcd(at)),
         );
         self.sound = Z80::new(
@@ -1044,7 +1044,7 @@ impl System<Ngcd> {
                     options,
                     rules_digest,
                 },
-                main: M68000::power_on(MAIN_CPU, crate::md::initial_main(), 0),
+                main: M68000::power_on(MAIN_CPU, crate::cpu_identity::initial_main(), 0),
                 sound: Z80::new(SOUND_CPU, top_z80::Registers::power_on(), 0),
                 memory: Memory::new(firmware, card),
                 controls,
@@ -1059,7 +1059,7 @@ impl System<Ngcd> {
                 fingerprint,
                 behaviour_epoch: BEHAVIOUR_EPOCH,
                 tables: TABLE.fingerprint(),
-                continuations: &crate::md::continuation_identity(),
+                continuations: &crate::cpu_identity::continuation_identity(),
                 host_event_capacity: u16::try_from(HOST_CAPACITY)
                     .map_err(|_| StateError::Layout)?,
             },
