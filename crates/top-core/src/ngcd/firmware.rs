@@ -2,33 +2,7 @@
 use alloc::boxed::Box;
 use sha2::{Digest, Sha256};
 
-pub const SYSTEM_ROM_LEN: usize = 512 * 1024;
-pub const ZOOM_ROM_LEN: usize = 128 * 1024;
-pub const CARD_LEN: usize = 8 * 1024;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Board {
-    Front,
-    EarlyTop,
-    LateTop,
-    Cdz,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[repr(u8)]
-pub enum Region {
-    #[default]
-    Japan,
-    Usa,
-    Europe,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Profile {
-    pub board: Board,
-    pub region: Region,
-}
+use top_ngcd::profile::{SYSTEM_ROM_LEN, ZOOM_ROM_LEN};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FirmwareIdentity {
@@ -46,9 +20,9 @@ pub enum FirmwareSize {
 /// inputs and computes their canonical identity without doing host I/O.
 #[derive(Clone)]
 pub struct Firmware {
-    system: Box<[u8]>,
-    zoom: Box<[u8]>,
-    identity: FirmwareIdentity,
+    pub(super) system: Box<[u8]>,
+    pub(super) zoom: Box<[u8]>,
+    pub(super) identity: FirmwareIdentity,
 }
 
 impl Firmware {
@@ -74,18 +48,6 @@ impl Firmware {
             zoom,
             identity,
         })
-    }
-
-    /// Guest-ordered system ROM.
-    #[must_use]
-    pub fn system(&self) -> &[u8] {
-        &self.system
-    }
-
-    /// Guest-ordered zoom ROM.
-    #[must_use]
-    pub fn zoom(&self) -> &[u8] {
-        &self.zoom
     }
 
     #[must_use]

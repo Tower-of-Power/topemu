@@ -3737,7 +3737,6 @@ dependencies = [
 name = "top-ngcd"
 version = "0.1.0"
 dependencies = [
- "sha2 0.10.9",
  "top-bus",
  "top-state",
 ]
@@ -4056,14 +4055,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "top-systems"
-version = "0.1.0"
-dependencies = [
- "top-core",
- "top-state",
-]
-
-[[package]]
 name = "top-test-pattern"
 version = "0.1.0"
 dependencies = [
@@ -4075,6 +4066,14 @@ name = "top-tia"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+ "top-state",
+]
+
+[[package]]
+name = "top-systems"
+version = "0.1.0"
+dependencies = [
+ "top-core",
  "top-state",
 ]
 

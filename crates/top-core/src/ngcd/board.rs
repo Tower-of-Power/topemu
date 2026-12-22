@@ -1462,11 +1462,7 @@ impl Memory {
                 .try_into()
                 .expect("sprite RAM geometry"),
             fix: self.ram[FIX].bytes().try_into().expect("fix RAM geometry"),
-            zoom: self
-                .firmware
-                .zoom()
-                .first_chunk()
-                .expect("zoom ROM geometry"),
+            zoom: self.firmware.zoom.first_chunk().expect("zoom ROM geometry"),
         };
         let events = self.video.service_with_scopes(
             at,
@@ -1544,9 +1540,9 @@ impl Memory {
             return Some(req.data);
         }
         Some(u32::from(match addr {
-            0..=0x7f if c.rom_vectors => read(self.firmware.system(), addr, word),
+            0..=0x7f if c.rom_vectors => read(&self.firmware.system, addr, word),
             0..=0x1f_ffff => read(self.ram[PROGRAM].bytes(), addr, word),
-            0xc0_0000..=0xcf_ffff => read(self.firmware.system(), addr & 0x7ffff, word),
+            0xc0_0000..=0xcf_ffff => read(&self.firmware.system, addr & 0x7ffff, word),
             0xd0_0000..=0xdf_ffff => read(self.ram[SRAM].bytes(), addr & 0xffff, word),
             _ => return None,
         }))
@@ -1563,7 +1559,7 @@ impl Memory {
             u8::try_from(read_narrow(block, index, addr, false)).ok()
         };
         match addr {
-            0..=0x7f if c.rom_vectors => self.firmware.system().get(addr).copied(),
+            0..=0x7f if c.rom_vectors => self.firmware.system.get(addr).copied(),
             0..=0x1f_ffff => self.ram[PROGRAM].bytes().get(addr).copied(),
             0x40_0000..=0x7f_ffff => self
                 .video
@@ -1571,7 +1567,7 @@ impl Memory {
                 .get(palette(self.video.bank(), addr))
                 .copied(),
             0x80_0000..=0xbf_ffff => narrow(&self.ram[CARD], (addr >> 1) & (CARD_LEN - 1)),
-            0xc0_0000..=0xcf_ffff => self.firmware.system().get(addr & 0x7ffff).copied(),
+            0xc0_0000..=0xcf_ffff => self.firmware.system.get(addr & 0x7ffff).copied(),
             0xd0_0000..=0xdf_ffff => self.ram[SRAM].bytes().get(addr & 0xffff).copied(),
             0xe0_0000..=0xef_ffff => {
                 let Upload { block, index, .. } = upload(c, addr).filter(|u| u.requested(c))?;
