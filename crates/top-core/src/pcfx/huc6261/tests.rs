@@ -73,9 +73,11 @@ fn run_to(chip: &mut Huc6261, event: impl Fn(&Huc6261, LineEvent) -> bool) -> u6
     }
 }
 
+/// Reach a visible line whose first dot comes after its start, so that the
+/// caller supplies every dot.
 fn to_visible_start(chip: &mut Huc6261) {
     run_to(chip, |chip, line| {
-        line == LineEvent::Start && chip.visible_raster()
+        line == LineEvent::Start && chip.visible_raster() && chip.debug_view().vdc_dots == 0
     });
 }
 
@@ -322,7 +324,9 @@ fn interlace_alternates_from_the_short_field() {
             assert_eq!((chip.odd_field(), chip.field_lines()), (odd, lines));
             assert_eq!(chip.status() & 0x4000 != 0, odd);
             assert_eq!((chip.parity(), chip.picture_row()), (parity, None));
-            to_visible_start(&mut chip);
+            run_to(&mut chip, |chip, line| {
+                line == LineEvent::Start && chip.visible_raster()
+            });
             assert_eq!(chip.picture_row(), Some(top));
             run_to(&mut chip, |chip, line| {
                 line == LineEvent::Start && chip.raster() == 261

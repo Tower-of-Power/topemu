@@ -97,15 +97,19 @@ impl MdOptions {
     }
 
     pub(super) fn custom_hacks(self, pbc: bool) -> Option<VideoHacks> {
+        // HACK-0006 is retired and was on by default. Ignore its switch and
+        // encode it as on: Files with other custom toggles keep their fingerprint.
         if pbc {
-            let video = self.pbc_vdp_hacks();
-            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then_some(video);
+            let video = self.pbc_vdp_hacks().with(HackId::OddSatWrite, false);
+            return (!self.strict_video && video != VideoHacks::PBC_DEFAULT)
+                .then(|| video.with(HackId::OddSatWrite, true));
         }
-        let video = self.vdp_hacks();
+        let video = self.vdp_hacks().with(HackId::OddSatWrite, false);
         // HACK-0013 used to be encoded as a deviation from its default. It is
         // always clear now, so Files with other custom toggles keep their v3
         // configuration fingerprint.
-        (!self.strict_video && video != VideoHacks::DEFAULT).then_some(video)
+        (!self.strict_video && video != VideoHacks::DEFAULT)
+            .then(|| video.with(HackId::OddSatWrite, true))
     }
 }
 
@@ -1897,9 +1901,10 @@ impl Stateful for MdMachine {
             config.options.vdp_hacks()
         }
         .with(HackId::SvpCartridgeBoot, cartridge_boot)
-        // States from before HACK-0013 was replaced can record its firing.
-        // Boot code that sets R0.M4 before R1.M5 is enough to raise it.
-        .with(HackId::NativeMode4Timing, !config.is_pbc());
+        // Both retired, but older saves can carry their fired bits. Boot code
+        // that sets R0.M4 before R1.M5 was enough to raise HACK-0013.
+        .with(HackId::NativeMode4Timing, !config.is_pbc())
+        .with(HackId::OddSatWrite, true);
         if s.timing.hacks & !hacks.legacy_bits() != 0 {
             return Err(StateError::InvalidScalar);
         }
@@ -3117,6 +3122,42 @@ impl MdMachine {
             self.chips.cd_mix_mode == chips::CdMixMode::Combined
                 || self.chips.pwm_events.is_empty()
         );
+    }
+}
+
+#[cfg(test)]
+mod custom_hack_tests {
+    use super::*;
+
+    /// The custom mask is part of the File fingerprint, so it keeps the value
+    /// it had while HACK-0006 was on by default.
+    #[test]
+    fn retired_sat_hypothesis_does_not_move_the_fingerprint() {
+        let custom = |hacks, pbc| {
+            MdOptions {
+                video_hacks: Some(hacks),
+                ..MdOptions::default()
+            }
+            .custom_hacks(pbc)
+        };
+        for on in [false, true] {
+            let md = MdOptions::DEFAULT_HACKS.with(HackId::OddSatWrite, on);
+            let pbc = VideoHacks::PBC_DEFAULT.with(HackId::OddSatWrite, on);
+            assert_eq!(custom(md, false), None);
+            assert_eq!(custom(pbc, true), None);
+            let old = VideoHacks::STRICT
+                .with(HackId::OddSatWrite, true)
+                .with(HackId::DebugForcing, true)
+                .with(HackId::DebugUnresolved, true);
+            assert_eq!(
+                custom(md.with(HackId::DisplayTransition, false), false),
+                Some(old)
+            );
+            assert_eq!(
+                custom(pbc.with(HackId::DisplayTransition, false), true),
+                Some(old.with(HackId::PbcMode4SlotPhase, true))
+            );
+        }
     }
 }
 

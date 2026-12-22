@@ -279,13 +279,16 @@ fn vram_order_changes_with_m5() {
         assert_eq!(p.read_data(), PortRead::Word(0x1234), "{logical:#x}");
         assert_eq!(p.mode4_fetch(logical).0, 0x1234);
 
-        // Load in Mode 4, look at it in Mode 5.
-        p.write_control(0x4000 | logical);
-        assert!(p.write_data(0x5678));
-        let preview = p.head_commit().unwrap();
-        assert_eq!(preview.offset, u32::from(physical ^ 1), "{logical:#x}");
-        external(&mut p, 5);
-        assert_eq!(vram(&p, usize::from(physical)), 0x5678, "{logical:#x}");
+        // Load with M5 clear, look at it in Mode 5. M4 does not matter.
+        for (mode, data) in [(0x8000, 0x5678), (0x8004, 0x9abc)] {
+            p.write_control(mode);
+            p.write_control(0x4000 | logical);
+            assert!(p.write_data(data));
+            let preview = p.head_commit().unwrap();
+            assert_eq!(preview.offset, u32::from(physical ^ 1), "{logical:#x}");
+            external(&mut p, 5);
+            assert_eq!(vram(&p, usize::from(physical)), data, "{logical:#x}");
+        }
     }
 }
 

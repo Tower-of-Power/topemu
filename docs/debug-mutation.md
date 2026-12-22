@@ -1265,7 +1265,9 @@ Play when the feature is off):
   §8 method), plus: a session with A0-mut compiled but no mutation ever
   admitted produces savestate bytes, hashes and confirmed output
   identical to baseline at every common cut; `schemas/*.lock` is untouched
-  (git diff empty for it and for `crates/top-core/tests/standalone_ids.rs`).
+  (git diff empty for it and for the identity witnesses in
+  `crates/top-core/tests/standalone_ids.rs` and
+  `crates/top-systems/tests/standalone_ids/`).
 - Enabled-path costs (mutation latency, freeze application per field)
   are reported separately and must not be charged to Play's budget.
 

@@ -98,6 +98,9 @@ pub struct Vertex {
     pub z: u16,
     /// Intensity in the range 0–63.
     pub i: u16,
+    /// Texel intensity multiplier of a lit vertex, 32768 for one. Zero means
+    /// the vertex is unlit and `i` modulates the texel instead.
+    pub light: u16,
     /// Flat color field (low six bits) or palette index, from the last vertex.
     pub c: u16,
     /// Texture X, with the TE offset already applied.

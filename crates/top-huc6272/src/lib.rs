@@ -440,8 +440,12 @@
 //! consume R05 high low byte. Reading it grants ACK and clears DRQ.
 //! R06 reads the same latch without taking the byte. In DATA OUT assert
 //! bus drive, write R05 low to arm, wait for DRQ, then write the byte
-//! to R05 high. The controller raises ACK when presenting that byte and
-//! reasserts DRQ for the next byte. Release ACK once REQ falls. End by
+//! to R05 high. COMMAND and MESSAGE OUT take bytes the same way. The
+//! controller raises ACK when presenting that byte and
+//! reasserts DRQ for the next byte, the last one included. A byte written
+//! after the arm but before the first DRQ is kept: a retail game sends its
+//! CDBs like that and waits for DRQ after each byte
+//! (`single-source (corpus)`). Release ACK once REQ falls. End by
 //! clearing DMA mode and, on send, bus drive, then take status/message by
 //! PIO. Mednafen paces the automatic handshake on a ten-V810-clock pump.
 //! It accepts send starts even without mode set, checks only I/O in the

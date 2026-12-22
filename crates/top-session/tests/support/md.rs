@@ -903,7 +903,7 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
     for (key, value) in [
         ("md_region", "pal"),
         ("md_pad_2", "6"),
-        ("HACK-0006", "off"),
+        ("HACK-0009", "off"),
     ] {
         session
             .push_event(HostEvent {
@@ -928,7 +928,7 @@ fn port_selection_is_live_while_region_and_hardware_hacks_apply_on_load() {
         !next
             .system
             .video_hacks()
-            .used(top_core::HackId::OddSatWrite)
+            .used(top_core::HackId::DebugForcing)
     );
 }
 

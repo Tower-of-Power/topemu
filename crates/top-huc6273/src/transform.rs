@@ -242,14 +242,15 @@ impl Transform {
             } else {
                 vertex.color
             };
-            let intensity = self.shade(normal, material >> 6);
+            let [intensity, light] = self.shade(normal, material >> 6);
             let texels =
                 core::array::from_fn::<_, 2, _>(|i| i64::from(vertex.uv[i].wrapping_add(uv[i])));
             *target = Projected {
                 x,
                 y,
                 z,
-                intensity: i64::from(intensity) * UNIT,
+                intensity: intensity * UNIT,
+                light,
                 color,
                 u: texels[0] * UNIT,
                 v: texels[1] * UNIT,
@@ -312,19 +313,23 @@ impl Transform {
         core::array::from_fn(|i| signed(mac(&matrix[i * 3..][..3], &normal, 15)))
     }
 
-    fn shade(&self, normal: Option<[i16; 3]>, material: u16) -> u16 {
+    /// Vertex intensity and the multiplier for a lit texel (quirk 13).
+    fn shade(&self, normal: Option<[i16; 3]>, material: u16) -> [i64; 2] {
         let control = self.controls();
         if let Some(normal) = normal.filter(|_| control & (ICM | LTEN) == ICM | LTEN) {
-            light::intensity(
+            let level = light::level(
                 normal,
                 [self.get(LIGHT_ONE), self.get(LIGHT_TWO)].map(|v| v.map(signed)),
                 self.get(COEFFICIENT),
-                material,
                 control & NNF != 0,
                 control & SPEN != 0,
-            )
+            );
+            [
+                i64::from(light::intensity(level, material)),
+                light::texture_response(level),
+            ]
         } else {
-            material
+            [i64::from(material), 0]
         }
     }
 }
