@@ -29,7 +29,7 @@
 //! | Video cable and pixel switch | `video::scanout` | no, but takes the console's `MdOutput` |
 //! | Audio mix of PWM with the console | `crates/top-core/src/md/chips.rs` | yes: it is part of the console mixer |
 //! | Two SH7604, 256 KiB SDRAM, two boot ROMs, SCI cross-link | `top_sh7604` cores in `pair` | yes: `Execution`, `MasterSlot`, `Storage` |
-//! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `x32cd::ram_cart::PcbSlot` |
+//! | Mega `EverDrive` PRO: mapper and bus delivery | `pro` | no; held here by `x32cd::ram_cart::PcbSlot` and `MdOptions` |
 //! | Mega `EverDrive` PRO: FPGA renderers, SD card, MD+ music | `top_cart::x32` | no |
 //! | Mega `EverDrive` PRO: live M92 window | `top_x32::m92` | no |
 //!
@@ -38,11 +38,12 @@
 //! `pair::peer` (SH-2 executors), `peer` (saved peer turns), `devices` (device
 //! dispatch), `debugger` and `file`.
 //!
-//! Slot traffic, by what the adapter does with it: it answers `MARS` at $A130EC
-//! and adapter control at $A15100 always; with ADEN=1 it also answers the
-//! vector overlay, its registers, CRAM and framebuffer windows; it forwards
-//! cartridge cycles to the child at their own address (ADEN=0, or RV=1 above
-//! $0000FF) or through the $880000 and $900000 windows (RV=0). Every other cycle
+//! Slot traffic, by what the adapter does with it: it answers the `MARS` ID at
+//! $A130EC, adapter control at $A15100 and COMM whether or not ADEN is set. With
+//! ADEN=1 it also answers the vector overlay, its other registers, CRAM and the
+//! framebuffer windows. It passes cartridge cycles to the child at their own
+//! address (ADEN=0, or RV=1 from $000100) or through the $880000 and $900000
+//! windows (RV=0); with ADEN=1 the unselected view floats. Every other cycle
 //! belongs to the console.
 //!
 //! # Overview
