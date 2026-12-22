@@ -135,16 +135,8 @@ impl Server {
             })
     }
 
-    /// Check the arguments, run the tool and record the call.
+    /// Check the arguments, run the tool and record a call that worked.
     pub(crate) fn call(&mut self, tool: &Tool, given: &Map<String, Value>) -> Result<Output> {
-        if !tool.name.starts_with("script.")
-            && let Some(steps) = &mut self.recording
-        {
-            // The handle belongs to this run, so a replay must not carry it.
-            let mut arguments = given.clone();
-            arguments.remove("session");
-            steps.push(json!({"tool": tool.name, "arguments": arguments}));
-        }
         let args = Args::check(tool.name, tool.params, given)?;
         if let Some(handle) = args.text("session")
             && self.session.as_ref().map(|open| open.handle.as_str()) != Some(handle)
@@ -153,6 +145,16 @@ impl Server {
                 "The session `{handle}` is not open. Handles are never reused."
             )));
         }
-        (tool.run)(self, &args)
+        let output = (tool.run)(self, &args)?;
+        // A refused call would stop the replay.
+        if !tool.name.starts_with("script.")
+            && let Some(steps) = &mut self.recording
+        {
+            // The handle belongs to this run, so a replay must not carry it.
+            let mut arguments = given.clone();
+            arguments.remove("session");
+            steps.push(json!({"tool": tool.name, "arguments": arguments}));
+        }
+        Ok(output)
     }
 }

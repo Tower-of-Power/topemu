@@ -138,14 +138,23 @@ that a later step uses with a reference.
 
 ## Support by system
 
+Every system loads, runs, takes input, gives pictures and saves states. The
+debugger tools depend on the system:
+
 | System | Debugger tools |
 | --- | --- |
-| Most cartridge and disc systems | Available. Each system decides which rules, traces and edits it accepts, and a refusal says so. |
-| Game Boy Advance | Execution breakpoints, bus watchpoints, trace, code and data log on the ARM7TDMI |
-| NES and Famicom Disk System | None yet. Loading, frames, input, pictures and states work. |
-| 32X cartridge | Both SH-2s, with execution breakpoints only. No trace or code and data log. |
-| 32X CD | The main 68000 and the Z80 |
-| Atari 7800 | No generic instruction trace or code and data log |
+| Mega Drive, PC Engine, PC-FX, Game Boy, Game Boy Advance, Neo Geo, Neo Geo CD, Neo Geo Pocket, Atari 2600, Atari 5200, Atari Lynx | Breakpoints, watchpoints, steps, trace, code and data log |
+| Atari 7800 | Breakpoints, watchpoints and steps. No generic trace or code and data log. |
+| Master System, Game Gear, Jaguar | Breakpoints, watchpoints and steps. No trace or code and data log. |
+| 32X cartridge | Both SH-2s, with execution breakpoints and steps only |
+| 32X CD | Breakpoints and steps on the main 68000 and the Z80. No trace or code and data log. |
+| SNES | Registers and memory reads only. The session that plays games has no rules, steps, disassembly, trace, log or memory writes. |
+| NES, Famicom Disk System, 3DO | None |
+
+Within a row, each processor decides which watch shapes, conditions and step
+modes it accepts. For example, `line` and `source` steps and `over`, `out` and
+`run_to` exist only on some of them. A refusal says so. A watchpoint on a named
+memory may be refused where the same range on the processor's bus is accepted.
 
 `cpu.list` and `memory.list` show what an open game offers.
 

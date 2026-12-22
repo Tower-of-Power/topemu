@@ -13,7 +13,7 @@ use std::{
 use tempfile::TempDir;
 use top_content::{Family, Source};
 use top_gfx::{Rotation, reference::Reference};
-use top_host_api::{HostEvent, StopReason, Time};
+use top_host_api::{HostEvent, HostEventKind, StopReason, Time};
 use top_mcp::{
     LoadRequest, Machine, MachineInfo, Opener, Picture, ProbeOperation, Result, Server, ToolError,
 };
@@ -308,6 +308,19 @@ impl Session {
     }
 }
 
+impl Session {
+    /// Run a command after which the last picture is no longer the machine's.
+    /// The core may publish the restored one with its reply.
+    fn discontinuity(&mut self, command: Command) -> Result<()> {
+        let before = self.presenter.picture.take();
+        let result = self.command(command);
+        if result.is_err() && self.presenter.picture.is_none() {
+            self.presenter.picture = before;
+        }
+        result.map(drop)
+    }
+}
+
 impl Machine for Session {
     fn info(&self) -> MachineInfo {
         self.info.clone()
@@ -322,6 +335,9 @@ impl Machine for Session {
     }
 
     fn input(&mut self, event: HostEvent) -> Result<()> {
+        if matches!(event.kind, HostEventKind::Reset(_)) {
+            return self.discontinuity(Command::Input(event));
+        }
         self.command(Command::Input(event)).map(drop)
     }
 
@@ -337,7 +353,8 @@ impl Machine for Session {
     }
 
     fn picture(&mut self) -> Result<Picture> {
-        let composed = if self.composite {
+        // The composed picture has no reset of its own, so the frame decides.
+        let composed = if self.composite && self.presenter.picture.is_some() {
             match self.command(Command::NativeCapture)?.0 {
                 Reply::NativeCapture(frame) => frame,
                 _ => None,
@@ -374,7 +391,7 @@ impl Machine for Session {
     }
 
     fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
-        self.command(Command::Load(state)).map(drop)
+        self.discontinuity(Command::Load(state))
     }
 }
 

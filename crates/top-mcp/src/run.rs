@@ -159,6 +159,13 @@ impl Session {
         })?;
         self.stopped = None;
         self.seen.clear();
+        // input.set holds its buttons until the next call, across a reset too.
+        for (&port, &buttons) in &self.pads {
+            self.machine.input(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad { port, buttons },
+            })?;
+        }
         if kind == ResetKind::PowerOn {
             self.frame = 0;
         }

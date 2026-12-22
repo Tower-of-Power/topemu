@@ -27,7 +27,6 @@ struct Fake {
     step: Option<RuleId>,
     next: RuleId,
     cdl: Option<Vec<CdlFlags>>,
-    pad: u16,
 }
 
 impl Fake {
@@ -40,7 +39,6 @@ impl Fake {
             step: None,
             next: 0,
             cdl: None,
-            pad: 0,
         }
     }
 
@@ -271,7 +269,7 @@ impl Machine for Fake {
     }
     fn input(&mut self, event: HostEvent) -> Result<()> {
         match event.kind {
-            HostEventKind::Pad { buttons, .. } => self.pad = buttons,
+            HostEventKind::Pad { .. } => {}
             HostEventKind::Reset(_) => {
                 self.pc = 0x20;
                 self.fields = 0;
@@ -532,6 +530,7 @@ fn a_recording_replays_without_its_session() {
         json!({"session": "session-1", "frames": 2}),
     )
     .unwrap();
+    call(&mut server, "run.start", json!({})).unwrap_err();
     let recorded = call(&mut server, "script.record_stop", json!({})).unwrap();
     assert_eq!(
         recorded["script"]["steps"],
