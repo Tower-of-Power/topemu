@@ -18,13 +18,13 @@ use top_state::{
     },
 };
 use top_tdo::audio::{AUDIO_CHUNK, AUDIO_VERSION, TdoAudioState};
+use top_tdo::pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState};
 use top_time::{TdoStandard, TdoTimebase, Time};
 
 use super::{
     bus::{self, TdoBoardState},
     config::{ROM_LEN, TdoConfig, TdoFirmware},
     machine::{BEHAVIOUR_EPOCH, POLICY, Tdo, TdoMachine},
-    pbus_chain::{PBUS_CHUNK, PBUS_VERSION, TdoPbusState},
     xbus::{
         DRIVE_CHUNK, DRIVE_VERSION, MeiDriveState, TdoDisc, XBUS_CHUNK, XBUS_VERSION,
         XbusFabricState,
