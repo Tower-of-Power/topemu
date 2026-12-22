@@ -19,10 +19,12 @@ use super::{
     BiosImage, CartInput, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaInput, MasterCycle,
     System,
     board::{ARM, Board, Machine},
-    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState},
+    cart::{CartScalars, Cartridge, VideoPakState, ereader::ReaderState, sensors::SensorState},
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
+    log_ports::LogPortsState,
+    multiboot::GbaMultibootState,
     sio::Sio,
     sound::{Sound, SoundState},
     timers::Timers,
@@ -45,6 +47,15 @@ const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
 pub(super) const READER: [u8; 4] = *b"GBAE";
 const READER_VERSION: u16 = 1;
+/// Present only on boards with sensors or a motor, for the same reason.
+const SENSORS: [u8; 4] = *b"GBAN";
+const SENSORS_VERSION: u16 = 1;
+/// Present only on machines with a multiboot payload.
+const MULTIBOOT: [u8; 4] = *b"GBAM";
+const MULTIBOOT_VERSION: u16 = 1;
+/// Present only on machines with the developer log ports.
+const LOG_PORTS: [u8; 4] = *b"GBAL";
+const LOG_PORTS_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -82,6 +93,12 @@ pub struct Scalars {
     cheats: Cheats,
     #[id(13)]
     reader: Option<ReaderState>,
+    #[id(14)]
+    sensors: Option<SensorState>,
+    #[id(15)]
+    multiboot: Option<GbaMultibootState>,
+    #[id(16)]
+    log_ports: Option<LogPortsState>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -117,10 +134,37 @@ pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
     )
 }
 
+/// The optional sensor instance, outside [`layout_identity`] like the mapper.
+#[must_use]
+pub fn gba_sensor_layout() -> ([u8; 4], u16, u64) {
+    (SENSORS, SENSORS_VERSION, file::layout::<SensorState>())
+}
+
 /// Optional e-Reader instance, selected by the machine wiring.
 #[must_use]
 pub fn gba_ereader_layout() -> ([u8; 4], u16, u64) {
     (READER, READER_VERSION, file::layout::<ReaderState>())
+}
+
+/// The optional launch record of multiboot machines, outside
+/// [`layout_identity`] like the mapper: their content already separates them.
+#[must_use]
+pub fn gba_multiboot_layout() -> ([u8; 4], u16, u64) {
+    (
+        MULTIBOOT,
+        MULTIBOOT_VERSION,
+        file::layout::<GbaMultibootState>(),
+    )
+}
+
+/// Optional developer log ports, selected by the machine identity.
+#[must_use]
+pub fn gba_log_ports_layout() -> ([u8; 4], u16, u64) {
+    (
+        LOG_PORTS,
+        LOG_PORTS_VERSION,
+        file::layout::<LogPortsState>(),
+    )
 }
 
 #[must_use]
@@ -168,10 +212,17 @@ impl Machine {
             video_pak: self.devices.cart.video_pak().copied(),
             cheats: self.cheats,
             reader: self.devices.cart.0.as_ref().and_then(|cart| cart.reader),
+            sensors: self.devices.cart.sensors().copied(),
+            multiboot: GbaMultibootState::of(&self.identity),
+            log_ports: self.log_ports_state(),
         }
     }
 }
 impl Machine {
+    fn log_ports_state(&self) -> Option<LogPortsState> {
+        self.log_ports.as_ref().map(|ports| ports.state)
+    }
+
     fn reader_state(&self) -> Option<ReaderState> {
         self.devices.cart.0.as_ref().and_then(|cart| cart.reader)
     }
@@ -193,11 +244,39 @@ impl Machine {
         }
         Ok(())
     }
+
+    pub(super) fn describe_sensors<W: Put>(&self, w: &mut W) {
+        if self.devices.cart.sensors().is_some() {
+            descriptor::<SensorState, W>(SENSORS, SENSORS_VERSION, w);
+        }
+    }
+
+    pub(super) fn sensors_wire_len(&self) -> usize {
+        self.devices
+            .cart
+            .sensors()
+            .map_or(0, |_| SensorState::WIRE_LEN)
+    }
+
+    pub(super) fn get_sensors<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
+        s.sensors = self.devices.cart.sensors().copied();
+        if let Some(sensors) = &mut s.sensors {
+            sensors.get(r)?;
+        }
+        Ok(())
+    }
 }
 
 impl Scalars {
-    // The link composition keeps the pre-reader seat record byte-for-byte.
-    pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
+    // The link composition keeps the base seat record byte-for-byte: the
+    // optional reader and sensor records follow it only on their boards. The
+    // multiboot record is fixed by each seat's identity and stays out of it,
+    // and linked machines refuse the log ports.
+    pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN
+        - <Option<ReaderState>>::WIRE_LEN
+        - <Option<SensorState>>::WIRE_LEN
+        - <Option<GbaMultibootState>>::WIRE_LEN
+        - <Option<LogPortsState>>::WIRE_LEN;
 
     pub(super) fn put_link<W: Put>(&self, w: &mut W) {
         self.cpu.put(w);
@@ -213,6 +292,7 @@ impl Scalars {
         self.video_pak.put(w);
         self.cheats.put(w);
         self.put_reader(w);
+        self.put_sensors(w);
     }
 
     pub(super) fn get_link<R: Get>(&mut self, r: &mut R) -> Result<(), StateError> {
@@ -233,6 +313,12 @@ impl Scalars {
     fn put_reader<W: Put>(&self, w: &mut W) {
         if let Some(reader) = &self.reader {
             reader.put(w);
+        }
+    }
+
+    fn put_sensors<W: Put>(&self, w: &mut W) {
+        if let Some(sensors) = &self.sensors {
+            sensors.put(w);
         }
     }
 }
@@ -330,6 +416,13 @@ impl Stateful for Machine {
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.reader = src.reader;
         }
+        if let Some(sensors) = &src.sensors {
+            self.devices.cart.load_sensors(sensors);
+        }
+        if let (Some(ports), Some(state)) = (&mut self.log_ports, src.log_ports) {
+            ports.state = state;
+            ports.discard();
+        }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.install_overlay(&self.cheats.active);
@@ -372,17 +465,34 @@ impl Stateful for Machine {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
         self.describe_reader(w);
+        self.describe_sensors(w);
+        if GbaMultibootState::of(&self.identity).is_some() {
+            descriptor::<GbaMultibootState, W>(MULTIBOOT, MULTIBOOT_VERSION, w);
+        }
+        if self.log_ports.is_some() {
+            descriptor::<LogPortsState, W>(LOG_PORTS, LOG_PORTS_VERSION, w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let base =
-            Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
+        let base = Scalars::WIRE_LEN
+            - <Option<VideoPakState>>::WIRE_LEN
+            - <Option<ReaderState>>::WIRE_LEN
+            - <Option<SensorState>>::WIRE_LEN
+            - <Option<GbaMultibootState>>::WIRE_LEN
+            - <Option<LogPortsState>>::WIRE_LEN;
         base + self
             .devices
             .cart
             .video_pak()
             .map_or(0, |_| VideoPakState::WIRE_LEN)
             + self.reader_wire_len()
+            + self.sensors_wire_len()
+            + GbaMultibootState::of(&self.identity).map_or(0, |_| GbaMultibootState::WIRE_LEN)
+            + self
+                .log_ports
+                .as_ref()
+                .map_or(0, |_| LogPortsState::WIRE_LEN)
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -401,6 +511,13 @@ impl Stateful for Machine {
             mapper.put(w);
         }
         s.put_reader(w);
+        s.put_sensors(w);
+        if let Some(launch) = &s.multiboot {
+            launch.put(w);
+        }
+        if let Some(ports) = &s.log_ports {
+            ports.put(w);
+        }
     }
 
     fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
@@ -420,6 +537,15 @@ impl Stateful for Machine {
             mapper.get(r)?;
         }
         self.get_reader(s, r)?;
+        self.get_sensors(s, r)?;
+        s.multiboot = GbaMultibootState::of(&self.identity);
+        if let Some(launch) = &mut s.multiboot {
+            launch.get(r)?;
+        }
+        s.log_ports = self.log_ports_state();
+        if let Some(ports) = &mut s.log_ports {
+            ports.get(r)?;
+        }
         Ok(())
     }
 
@@ -462,6 +588,23 @@ impl Stateful for Machine {
                 scalar_hash(VIDEO_PAK, VIDEO_PAK, mapper),
             );
         }
+        if let Some(sensors) = &s.sensors {
+            f(SENSORS, SENSORS, scalar_hash(SENSORS, SENSORS, sensors));
+        }
+        if let Some(launch) = &s.multiboot {
+            f(
+                MULTIBOOT,
+                MULTIBOOT,
+                scalar_hash(MULTIBOOT, MULTIBOOT, launch),
+            );
+        }
+        if let Some(ports) = &s.log_ports {
+            f(
+                LOG_PORTS,
+                LOG_PORTS,
+                scalar_hash(LOG_PORTS, LOG_PORTS, ports),
+            );
+        }
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
@@ -470,9 +613,14 @@ impl Stateful for Machine {
         Sound::validate(&s.sound, &())?;
         AgbApu::validate(&s.psg, &())?;
         s.cart.validate(config.save_hardware)?;
+        if s.multiboot != GbaMultibootState::of(config) {
+            return Err(StateError::InvalidScalar);
+        }
         if !s.cheats.valid(config, s.video_pak.is_some())
             || s.reader.is_some_and(|reader| !reader.valid())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
+            || s.sensors.is_some_and(|sensors| !sensors.valid())
+            || s.log_ports.is_some_and(|ports| !ports.valid())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -485,7 +633,9 @@ impl Stateful for Machine {
     }
 
     fn validate_attachments(&self, s: &Scalars) -> Result<(), StateError> {
-        if s.reader.is_some() != self.reader_state().is_some() {
+        if s.reader.is_some() != self.reader_state().is_some()
+            || s.sensors.is_some() != self.devices.cart.sensors().is_some()
+        {
             return Err(StateError::InvalidScalar);
         }
         let scheduled = s.board.board.inputs.iter().flatten().filter_map(|input| {
@@ -564,6 +714,15 @@ impl FileMachine for Machine {
         instance(v, CHEATS, CHEATS_VERSION, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
+        }
+        if let Some(sensors) = &mut s.sensors {
+            instance(v, SENSORS, SENSORS_VERSION, sensors)?;
+        }
+        if let Some(launch) = &mut s.multiboot {
+            instance(v, MULTIBOOT, MULTIBOOT_VERSION, launch)?;
+        }
+        if let Some(ports) = &mut s.log_ports {
+            instance(v, LOG_PORTS, LOG_PORTS_VERSION, ports)?;
         }
         Ok(())
     }

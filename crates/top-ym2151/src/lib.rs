@@ -695,7 +695,21 @@ impl Ym2151 {
         Ok(())
     }
 
-    fn valid(&self) -> bool {
+    /// Inspect the stored register image without changing the address latch.
+    #[must_use]
+    pub const fn registers(&self) -> &[u8; 256] {
+        &self.registers
+    }
+
+    /// Number of input edges since the last stereo frame.
+    #[must_use]
+    pub const fn frame_phase(&self) -> u8 {
+        self.frame_clocks
+    }
+
+    /// Check the internal invariants of a decoded chip snapshot.
+    #[must_use]
+    pub fn valid(&self) -> bool {
         let control = self.registers[0x14];
         self.frame_clocks < 64
             && self.envelope_divider < 3

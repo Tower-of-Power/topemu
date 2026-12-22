@@ -146,9 +146,17 @@ pub struct Resolution<'a> {
     pub conflicts: Conflicts,
     board: BoardConfig,
     catalogued_game: bool,
+    forced_region: bool,
 }
 
 impl Resolution<'_> {
+    /// Whether the board's television standard differs from any the header
+    /// or catalogue names for the title.
+    #[must_use]
+    pub const fn forced_region(&self) -> bool {
+        self.forced_region
+    }
+
     /// Validated cartridge, pass-through and power-on configuration.
     #[must_use]
     pub const fn board(&self) -> &BoardConfig {
@@ -443,6 +451,11 @@ fn select(
         _ => board,
     };
     if let Some(expansion) = expansion_override {
+        if board.expansion == Expansion::Xm && expansion != Expansion::Xm {
+            // The YM2151 hint belonged to the displaced expansion.
+            board.ym2151 = false;
+            board.irq.ym2151 = false;
+        }
         board.expansion = expansion;
     }
     Ok((board, conflicts))
@@ -494,11 +507,15 @@ fn merge_facts(
         Conflict::Irq,
         &mut conflicts,
     );
-    // A clear HSC capability bit supplies no positive evidence against a
-    // catalogue HSC hint. Keep other expansion conflicts visible.
+    // A clear capability bit is not evidence against a catalogue expansion.
+    // The HSC hint is also compatible with the HSC embedded in an XM.
     let expansion = merge(
         config.map(|c| c.expansion).filter(|&value| {
-            value != Expansion::None || facts.expansion != Some(Expansion::HighScore)
+            !matches!(
+                (value, facts.expansion),
+                (Expansion::None, Some(Expansion::HighScore | Expansion::Xm))
+                    | (Expansion::HighScore, Some(Expansion::Xm))
+            )
         }),
         facts.expansion,
         defaults.expansion,
@@ -611,7 +628,12 @@ fn resolve_with_evidence(
     board
         .validate(payload.len())
         .map_err(|e| ResolveError::Header(e.into()))?;
+    let forced_region = [header.map(|(_, config)| config.region), facts.region]
+        .into_iter()
+        .flatten()
+        .any(|region| region != board.region);
     Ok(Resolution {
+        forced_region,
         image,
         role,
         board,
@@ -639,6 +661,24 @@ mod tests {
         bytes[1..10].copy_from_slice(b"ATARI7800");
         bytes[0x31..0x35].copy_from_slice(&size.to_be_bytes());
         bytes
+    }
+
+    #[test]
+    fn a_board_standard_against_the_title_evidence_is_forced() {
+        let bytes = image(4, 32_768);
+        let title = |region, choice| {
+            let facts = Facts {
+                region,
+                ..Facts::default()
+            };
+            let image = Image::parse(&bytes).unwrap();
+            resolve_with_evidence(image, MediaRole::Game, facts, choice, None)
+                .unwrap()
+                .forced_region()
+        };
+        assert!(!title(None, BoardChoice::Auto));
+        assert!(!title(Some(Region::Ntsc), BoardChoice::Auto));
+        assert!(title(Some(Region::Pal), BoardChoice::Header));
     }
 
     #[test]
@@ -812,7 +852,7 @@ mod tests {
             assert_eq!(raw.window, Window::ExRom);
             assert_eq!(raw.pokey, Pokey::At4000);
             assert_eq!(raw.region, region);
-            assert_eq!(raw.expansion, Expansion::None);
+            assert_eq!(raw.expansion, Expansion::Xm);
             let size = u32::try_from(size).unwrap();
             assert!(raw.pokey_4000_write_only(size as usize));
 

@@ -80,6 +80,36 @@ dialog-libretro-picker-launch = Launch
 dialog-nes-board-title = Choose a cartridge board for { $title }
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = This legacy cartridge image matches more than one board wiring ({ $reason }). Choose its board to start it.
+# Context: Title of the dialog asking which cartridge board an Atari 7800 image uses; $title is the game's title. Room: one line.
+dialog-a7800-board-title = Choose a cartridge board for { $title }
+# Context: Body of the Atari 7800 board dialog for a file that does not say which board it uses; $size is the file's size as a plain number. Room: two lines.
+dialog-a7800-board-body = Nothing in this { $size } KiB file says which board it uses. Choose one to start the game. The choice is kept for this game.
+# Context: Body of the Atari 7800 board dialog when the file's header and the cartridge database name different boards. Room: two lines.
+dialog-a7800-board-conflict-body = The file's header and the cartridge database disagree about this game's board. Choose the one to use. The choice is kept for this game.
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-header = Follow the file's header
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-catalogue = Follow the cartridge database
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear = Flat ROM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-ram16 = Flat ROM with 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame = SuperGame banks
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram16 = SuperGame with 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram32 = SuperGame with 32 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-exrom = SuperGame with an extra ROM bank
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-bankset = Bankset flat ROM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-bankset = Bankset SuperGame
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-activision = Activision banks
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-absolute = Absolute banks
 
 ## PC Engine card file order dialog (#542).
 

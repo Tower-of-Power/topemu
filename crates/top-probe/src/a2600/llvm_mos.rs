@@ -32,6 +32,44 @@ pub(super) struct Parsed {
     pub warnings: BTreeSet<String>,
 }
 
+/// Where a console puts the linked addresses of an ELF file. The ELF and DWARF
+/// reading is the same for every MOS 6502 console; only this differs.
+pub(crate) trait Placement {
+    type Place: Copy;
+    /// The place of a symbol's address. `rom` is false for a section with no
+    /// bytes in the file.
+    fn symbol(&self, vma: u64, rom: bool) -> Option<Self::Place>;
+    /// The place of a byte of code. `None` outside cartridge ROM.
+    fn code(&self, vma: u64) -> Option<Self::Place>;
+}
+
+/// A run of bytes of one source line.
+#[allow(clippy::struct_field_names, reason = "`line` is the source line")]
+pub(crate) struct Line<P> {
+    pub file: String,
+    pub line: u32,
+    pub place: P,
+    pub len: u32,
+}
+
+pub(crate) struct Image<P> {
+    pub symbols: Vec<(String, P)>,
+    pub rows: Vec<Line<P>>,
+    pub warnings: BTreeSet<String>,
+}
+
+impl Placement for Map {
+    type Place = Place;
+
+    fn symbol(&self, vma: u64, rom: bool) -> Option<Place> {
+        self.place(vma, rom)
+    }
+
+    fn code(&self, vma: u64) -> Option<Place> {
+        self.place(vma, true).filter(|place| place.image.is_some())
+    }
+}
+
 /// Whether `bytes` start an ELF file of the MOS 6502 back end. Nothing else is
 /// looked at.
 pub(super) fn is_elf(bytes: &[u8]) -> bool {
@@ -86,6 +124,33 @@ impl Map {
 }
 
 pub(super) fn parse(bytes: &[u8], layout: ImageLayout) -> Result<Parsed, String> {
+    let image = read(bytes, |banked| Map {
+        image_len: layout.image_len.max(1),
+        bank_len: layout.bank_len.max(1),
+        banked,
+    })?;
+    Ok(Parsed {
+        symbols: image.symbols,
+        rows: image
+            .rows
+            .into_iter()
+            .map(|row| RawRow {
+                file: row.file,
+                line: row.line,
+                place: row.place,
+                len: row.len,
+            })
+            .collect(),
+        warnings: image.warnings,
+    })
+}
+
+/// Read a linked llvm-mos ELF file. `placement` is told whether the program
+/// loads anything into a switchable bank.
+pub(crate) fn read<M: Placement>(
+    bytes: &[u8],
+    placement: impl FnOnce(bool) -> M,
+) -> Result<Image<M::Place>, String> {
     if bytes.len() > MAX_BYTES {
         return Err("file exceeds the debugger's size limit".into());
     }
@@ -103,11 +168,7 @@ pub(super) fn parse(bytes: &[u8], layout: ImageLayout) -> Result<Parsed, String>
                 && segment.p_vaddr >> KIND_SHIFT == u64::from(KIND_BANK)
         })
     });
-    let map = Map {
-        image_len: layout.image_len.max(1),
-        bank_len: layout.bank_len.max(1),
-        banked,
-    };
+    let map = placement(banked);
     let mut warnings = BTreeSet::new();
     let symbols = symbols(&elf, &map)?;
     let rows = match lines(&elf, &map) {
@@ -117,7 +178,7 @@ pub(super) fn parse(bytes: &[u8], layout: ImageLayout) -> Result<Parsed, String>
             Vec::new()
         }
     };
-    Ok(Parsed {
+    Ok(Image {
         symbols,
         rows,
         warnings,
@@ -126,7 +187,10 @@ pub(super) fn parse(bytes: &[u8], layout: ImageLayout) -> Result<Parsed, String>
 
 /// The names of the symbol table: functions and objects first, so that they
 /// are what a place is called when an untyped marker shares it.
-fn symbols(elf: &ElfBytes<AnyEndian>, map: &Map) -> Result<Vec<(String, Place)>, String> {
+fn symbols<M: Placement>(
+    elf: &ElfBytes<AnyEndian>,
+    map: &M,
+) -> Result<Vec<(String, M::Place)>, String> {
     let Some((table, names)) = elf.symbol_table().map_err(message)? else {
         return Ok(Vec::new());
     };
@@ -152,7 +216,7 @@ fn symbols(elf: &ElfBytes<AnyEndian>, map: &Map) -> Result<Vec<(String, Place)>,
             continue;
         }
         let rom = section.sh_type != abi::SHT_NOBITS;
-        let Some(place) = map.place(symbol.st_value, rom) else {
+        let Some(place) = map.symbol(symbol.st_value, rom) else {
             continue;
         };
         let rank = u8::from(symbol.st_symtype() == abi::STT_NOTYPE);
@@ -169,7 +233,7 @@ fn symbols(elf: &ElfBytes<AnyEndian>, map: &Map) -> Result<Vec<(String, Place)>,
 type Position = (String, u32);
 
 /// The line table, as rows that each cover the bytes of one run of one line.
-fn lines(elf: &ElfBytes<AnyEndian>, map: &Map) -> Result<Vec<RawRow>, String> {
+fn lines<M: Placement>(elf: &ElfBytes<AnyEndian>, map: &M) -> Result<Vec<Line<M::Place>>, String> {
     if elf
         .section_header_by_name(".debug_line")
         .map_err(message)?
@@ -294,7 +358,12 @@ fn file_path<'a>(
 
 /// Turn one sequence into rows. A row covers the bytes up to the next statement
 /// row, and rows of one line that touch are one row.
-fn finish(map: &Map, sequence: &[(u64, Option<Position>)], end: u64, rows: &mut Vec<RawRow>) {
+fn finish<M: Placement>(
+    map: &M,
+    sequence: &[(u64, Option<Position>)],
+    end: u64,
+    rows: &mut Vec<Line<M::Place>>,
+) {
     let mut last: Option<(usize, u64)> = None;
     for (index, (address, location)) in sequence.iter().enumerate() {
         let Some((file, line)) = location else {
@@ -306,10 +375,7 @@ fn finish(map: &Map, sequence: &[(u64, Option<Position>)], end: u64, rows: &mut 
         if next <= *address {
             continue;
         }
-        let Some(place) = map
-            .place(*address, true)
-            .filter(|place| place.image.is_some())
-        else {
+        let Some(place) = map.code(*address) else {
             last = None;
             continue;
         };
@@ -324,7 +390,7 @@ fn finish(map: &Map, sequence: &[(u64, Option<Position>)], end: u64, rows: &mut 
         {
             rows[at].len = rows[at].len.saturating_add(len);
         } else {
-            rows.push(RawRow {
+            rows.push(Line {
                 file: file.clone(),
                 line: *line,
                 place,

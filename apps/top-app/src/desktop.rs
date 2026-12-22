@@ -18,6 +18,7 @@ mod game_runtime;
 mod game_switch;
 mod gb_camera;
 mod gb_pair;
+mod gba_sensors;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) mod gl;
 mod guest;
@@ -512,6 +513,7 @@ fn event_loop(
             app.event(event);
         }
         app.sync_rumble(platform, window.has_input_focus());
+        app.sync_gba_sensors(platform, window);
         for event in batch.render {
             if app.gl_active() {
                 // SDL's renderer events; the window has no canvas now.
@@ -639,6 +641,8 @@ fn event_loop(
 
 #[allow(clippy::struct_excessive_bools)] // Independent launch, refresh and capture flags.
 struct Running {
+    /// Host settings of the sensors of a Game Boy Advance cartridge.
+    gba_sensors: Option<top_runtime::gba_sensors::GbaSensorHost>,
     live_m92: bool,
     diagnostic_run: crate::diagnostic_log::Run,
     diagnostic_media: crate::diagnostic_log::Media,
@@ -650,6 +654,8 @@ struct Running {
     patched: Option<std::sync::Arc<Vec<u8>>>,
     enhanced_psg: Option<bool>,
     family: top_content::Family,
+    /// A Game Boy cartridge on a GBA, so `L` and `R` reach it.
+    gb_on_gba: bool,
     /// The controllers in the jacks of a running Atari 5200, fixed at start.
     a5200: Option<a5200::A5200Running>,
     ngcd: bool,
@@ -664,6 +670,8 @@ struct Running {
     title: String,
     files: crate::folders::GameFiles,
     pcb_path: Option<PathBuf>,
+    /// An Atari 7800's locked stores, released before another game takes them.
+    a7800_stores: Vec<PathBuf>,
     core: crate::GameRuntime,
     audio_owner: Option<SdlAudio>,
     /// Open while this session takes the controllers (`compare`).
@@ -700,7 +708,9 @@ struct Running {
     a7800_memory_capture: bool,
     a7800_dma_budget_capture: bool,
     a7800_guest_capture: bool,
+    a7800_symbols_capture: bool,
     a7800_audio_panel: bool,
+    jag_bus_timeline_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -914,6 +924,12 @@ struct Desktop<I = SdlInput> {
     )>,
     /// A `HuCard` waiting for its bit order, with its game key.
     pce_order_prompt: Option<(top_content::Source, String)>,
+    /// An Atari 7800 image waiting for its cartridge layout.
+    a7800_board_prompt: Option<(
+        top_content::Source,
+        launch::a7800::BoardPrompt,
+        crate::load_error::Problem,
+    )>,
     /// Landscape window size remembered before rotating to portrait `av_info`
     /// (for example Atari Lynx `102×160`), restored when returning to landscape.
     saved_landscape_window: Option<[u32; 2]>,
@@ -1140,6 +1156,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a5200: a5200::A5200Desk::default(),
             nes_board_prompt: None,
             pce_order_prompt: None,
+            a7800_board_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1240,6 +1257,22 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .settings
             .game_boards
             .insert(key.to_owned(), choice.key().into());
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Save the Atari 7800 cartridge layout the player picked and open the
+    /// image again.
+    pub(super) fn apply_a7800_board_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        choice: &str,
+    ) {
+        self.config
+            .settings
+            .game_boards
+            .insert(key.to_owned(), choice.to_owned());
         self.save_config();
         self.request_open_source(source);
     }

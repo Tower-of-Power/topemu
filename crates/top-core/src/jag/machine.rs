@@ -56,7 +56,7 @@ pub const GPU: u8 = Slot::Gpu as u8;
 pub const DSP: u8 = Slot::Dsp as u8;
 pub const OP: u8 = Slot::Op as u8;
 pub const BLITTER: u8 = Slot::Blitter as u8;
-pub(super) const REFRESH: u8 = Slot::Refresh as u8;
+pub const REFRESH: u8 = Slot::Refresh as u8;
 
 #[derive(Clone, Copy)]
 enum Dma {
@@ -414,7 +414,7 @@ impl JagMachine {
             [gpu_dma, board.jerry.dma_enabled()],
             hold,
         ) {
-            self.bus.grant(at, owner, board);
+            self.bus.grant_observed(at, owner, board, debug);
             if debug.load_enabled() {
                 debug.push(DebugEvent::BusGrant {
                     master: owner,
@@ -444,6 +444,9 @@ impl JagMachine {
                     },
                 );
             }
+        }
+        if debug.bus_timeline_enabled() {
+            debug.bus_waiting(self.bus.debug_waiting(at));
         }
     }
 }

@@ -1238,7 +1238,7 @@ const fn pack_bgr555(r: u8, g: u8, b: u8) -> u16 {
     (b16 << 10) | (g16 << 5) | r16
 }
 
-const fn bgr555_to_color32(word: u16) -> Color32 {
+pub(super) const fn bgr555_to_color32(word: u16) -> Color32 {
     const fn expand(v: u8) -> u8 {
         let c = v & 0x1f;
         (c << 3) | (c >> 2)
@@ -1247,7 +1247,7 @@ const fn bgr555_to_color32(word: u16) -> Color32 {
     Color32::from_rgb(expand(r), expand(g), expand(b))
 }
 
-fn image_widget(
+pub(super) fn image_widget(
     ui: &mut Ui,
     texture: &mut Option<TextureHandle>,
     image: ColorImage,
@@ -1266,7 +1266,7 @@ fn image_widget(
     ui.add(egui::Image::new((handle.id(), size)).alt_text(label))
 }
 
-fn hover_cell(response: &Response, cells: [u16; 2]) -> Option<[usize; 2]> {
+pub(super) fn hover_cell(response: &Response, cells: [u16; 2]) -> Option<[usize; 2]> {
     if cells[0] == 0 || cells[1] == 0 {
         return None;
     }
@@ -1299,7 +1299,7 @@ fn export_png_menu(response: &Response, name: &str, image: &ColorImage) -> Optio
     command
 }
 
-fn encode_png_command(name: &str, image: &ColorImage) -> Command {
+pub(super) fn encode_png_command(name: &str, image: &ColorImage) -> Command {
     Command::SavePng {
         name: name.to_owned(),
         bytes: crate::vdp::png(image).unwrap_or_default(),

@@ -237,6 +237,11 @@ fn gpu_object_suspends_releases_and_can_expire() {
         sys.machine.sys.board.gpu.read_local(0xf0_2114).unwrap() & (1 << 9),
         0
     );
+    super::assert_round_trips(&mut sys, |sys| {
+        op_mmio(sys, 0x26, Some(0));
+        run_ticks(sys, 160);
+        assert_eq!(op_mmio(sys, 0x10, None), Some(0x0c));
+    });
     let snapshot = position(&sys);
     let mut restored = fixture();
     restored
@@ -594,14 +599,9 @@ fn scaled_slot_order_release_deadline_and_exact_play_restore() {
     ] {
         let mut sliced = timed_scaled(false);
         run(&mut sliced, &mut Play, cut);
-        let mut restored = timed_scaled(false);
-        let mut tools = sliced.jag_file_tools().unwrap();
-        let mut file = vec![0; tools.bound];
-        let len = sliced.jag_save_file(&mut file, &mut tools).unwrap();
-        let mut tools = restored.jag_file_tools().unwrap();
-        restored.jag_load_file(&file[..len], &mut tools).unwrap();
-        run(&mut restored, &mut Play, end);
-        assert_eq!(position(&restored), position(&dense));
+        super::assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
     }
 
     // At HDB, the earlier header write survives and the tied remainder
@@ -689,14 +689,9 @@ fn op_fetch_ahead_writeback_and_exact_play_restore() {
     ] {
         let mut sliced = timed_bitmap();
         run(&mut sliced, &mut Play, cut);
-        let mut restored = timed_bitmap();
-        let mut tools = sliced.jag_file_tools().unwrap();
-        let mut file = vec![0; tools.bound];
-        let len = sliced.jag_save_file(&mut file, &mut tools).unwrap();
-        let mut tools = restored.jag_file_tools().unwrap();
-        restored.jag_load_file(&file[..len], &mut tools).unwrap();
-        run(&mut restored, &mut Play, end);
-        assert_eq!(position(&restored), position(&dense));
+        super::assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
+        run(&mut sliced, &mut Play, end);
+        assert_eq!(position(&sliced), position(&dense));
     }
 }
 
@@ -735,6 +730,8 @@ fn hdb_revokes_tied_plot_and_writeback() {
             .tom
             .raster
             .write(0x3a, u16::try_from(hdb).unwrap(), u16::MAX);
+        run_ticks(&mut sys, hdb);
+        super::assert_round_trips(&mut sys, |sys| run_ticks(sys, hdb + 1));
         run_ticks(&mut sys, hdb + 1);
         let words = words(&sys, 0x800, 0, 128);
         assert!(words[..pixels].iter().all(|&word| word == 0x1234));

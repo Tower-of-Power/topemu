@@ -4,7 +4,10 @@ use core::num::{NonZeroU16, NonZeroU64};
 use top_core::{av, jag::JagStandard};
 use top_host_api::{Field, FieldInfo, FrameRef, Line, PcmBatch, Ratio, SourceId, Time};
 
-use crate::video::{PLACEHOLDER, Surface};
+use crate::{
+    HostedRewindPicture,
+    video::{PLACEHOLDER, Surface},
+};
 
 use super::FieldRun;
 
@@ -38,7 +41,7 @@ const SOURCE: SourceId = SourceId(av::SourceId::JagTom as u32);
 // pixel offsets and periods to that grid while leaving the canonical codes
 // and reference cut timestamps untouched.
 const UNIT: u64 = 6;
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Raster {
     lines: Vec<Line>,
     spans: Vec<av::SourceSpan>,
@@ -111,6 +114,7 @@ pub(super) struct Video {
     completed: Option<(Raster, u64)>,
     surface: Option<(NonZeroU16, NonZeroU16, Surface)>,
     info: Option<FieldInfo>,
+    restored: Option<HostedRewindPicture>,
 }
 
 impl Video {
@@ -125,6 +129,40 @@ impl Video {
     pub fn invalidate_prefix(&mut self) {
         *self = Self::default();
         self.open.incomplete = true;
+    }
+
+    pub fn copy_prefix_from(&mut self, retained: &Self) {
+        self.open.clone_from(&retained.open);
+        self.completed.clone_from(&retained.completed);
+        self.info = None;
+        self.restored = None;
+    }
+
+    pub fn checkpoint(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            clock: self.clock,
+            open: self.open.clone(),
+            completed: self.completed.clone(),
+            info: self.info,
+            restored: self.picture(),
+            ..Self::default()
+        }
+    }
+
+    pub fn picture(&self) -> Option<HostedRewindPicture> {
+        self.frame().map(|frame| HostedRewindPicture {
+            width: frame.width,
+            height: frame.height,
+            pitch: frame.pitch,
+            aspect: frame.aspect,
+            format: frame.format,
+            pixels: frame.pixels.into(),
+        })
+    }
+
+    pub fn restore_picture(&mut self, picture: Option<HostedRewindPicture>) {
+        self.restored = picture;
     }
 
     pub fn finish(&mut self, field: FieldRun, cut: Time, complete: bool, region: JagStandard) {
@@ -146,6 +184,7 @@ impl Video {
         region: JagStandard,
     ) {
         self.info = None;
+        self.restored = None;
         let Some(height) = raster
             .lines
             .last()
@@ -210,6 +249,11 @@ impl Video {
     }
 
     pub fn frame(&self) -> Option<FrameRef<'_>> {
+        if let Some(restored) = &self.restored {
+            let mut frame = restored.as_frame();
+            frame.field = self.info.as_ref();
+            return Some(frame);
+        }
         let (_, _, surface) = self.surface.as_ref()?;
         Some(surface.frame(self.info.as_ref()?))
     }

@@ -769,3 +769,32 @@ fn claim_eligibility_requires_official_boot_and_stock_inputs() {
         );
     }
 }
+
+#[test]
+fn shoulder_presses_switch_the_gba_view_and_leave_the_game_boy_view_alone() {
+    const L: u16 = 1 << 10;
+    const R: u16 = 1 << 11;
+    let press = |session: &mut GbSession, buttons| {
+        session
+            .push_event(HostEvent {
+                at: None,
+                kind: HostEventKind::Pad { port: 0, buttons },
+            })
+            .unwrap();
+        session.presentation().screen
+    };
+    let mut session = boot(0, 0, false);
+    assert_eq!(press(&mut session, L), GbScreen::Native);
+    press(&mut session, 0);
+    session
+        .set_presentation(GbPresentation {
+            screen: GbScreen::Centred,
+            ..session.presentation()
+        })
+        .unwrap();
+    assert_eq!(press(&mut session, L), GbScreen::Stretched);
+    // Holding the button, or adding A, is not another press.
+    assert_eq!(press(&mut session, L | 1 << 8), GbScreen::Stretched);
+    assert_eq!(press(&mut session, 0), GbScreen::Stretched);
+    assert_eq!(press(&mut session, R), GbScreen::Centred);
+}

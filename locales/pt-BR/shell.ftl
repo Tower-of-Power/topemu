@@ -249,13 +249,13 @@ shell-menu-tools = Ferramentas
 shell-menu-debug = Depurar
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = Ajuda
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = Console
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = Pausar
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = Continuar
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = Ligar/desligar
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Pareamento do Mega CD
@@ -471,16 +471,18 @@ shell-hotkey-volume-up = Aumentar volume
 shell-hotkey-volume-down = Diminuir volume
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = Alternar exibição de vídeo do 32X
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 tipo de TV (Cor / P&B)
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 dificuldade esquerda (A / B)
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 dificuldade direita (A / B)
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari dificuldade esquerda (A / B)
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari dificuldade direita (A / B)
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket Power
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -930,7 +932,7 @@ shell-menu-tape = Fita
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = Carga { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = Chaves do console
@@ -944,6 +946,12 @@ shell-console-press-hint = Pressione e solte.
 shell-console-secam = Um console SECAM ignora esta chave.
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = Pressione e solte. O jogo decide o que este botão faz.
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1732,6 +1740,83 @@ shell-debugger-pce-copy-image = Copiar imagem
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = Salvar imagem…
 
+# Game Boy Advance debugger panels
+debug-gba-active = Ativo
+debug-gba-apply = Aplicar
+debug-gba-audio = Áudio do GBA
+debug-gba-bitmap = Páginas de bitmap
+debug-gba-charblock = Bloco de caracteres
+debug-gba-clear = Limpar histórico
+debug-gba-dma = DMA
+debug-gba-dropped = Eventos descartados
+debug-gba-envelope = Envelope
+debug-gba-events = Eventos do GBA
+debug-gba-field = Campo
+debug-gba-fifo-request = Solicitação de recarga do FIFO
+debug-gba-hblank = HBlank
+debug-gba-io = E/S do GBA
+debug-gba-io-write = Escrita de E/S
+debug-gba-irq = Solicitação de IRQ
+debug-gba-latest = Campo mais recente
+debug-gba-layers = Camadas
+debug-gba-line = Linha
+debug-gba-line-preview = Recompor a linha visível atual
+debug-gba-map = Mapa de tiles
+debug-gba-mute = Silenciar na reprodução
+debug-gba-no-events = Execute ou avance um passo para capturar eventos.
+debug-gba-no-image = Esta imagem está indisponível no modo atual.
+debug-gba-oam = Objetos
+debug-gba-obj-cost = Demanda / orçamento de OAM por linha (ciclos)
+debug-gba-open-engine = Abrir unidade
+debug-gba-open-instruction = Abrir instrução
+debug-gba-palette = Paleta
+debug-gba-palette-banks = BG acima, OBJ abaixo
+debug-gba-period = Período
+debug-gba-pipe-bytes = bytes no buffer de reprodução
+debug-gba-ppu = PPU do GBA
+debug-gba-prefetch = Pré-busca do Game Pak
+debug-gba-raster-axis = Linha ↓ · Ponto → · D+ciclo nos detalhes
+debug-gba-ready = Disponível no ciclo do oscilador
+debug-gba-reload = Recarga
+debug-gba-remaining = Restante
+debug-gba-runnable = Pronto para executar
+debug-gba-save = Salvar PNG…
+debug-gba-sequencer = Passo do sequenciador
+debug-gba-solo = Solo na reprodução
+debug-gba-start = Iniciar captura
+debug-gba-stop = Parar captura
+debug-gba-tiles = Tiles
+debug-gba-timer = Estouro do temporizador
+debug-gba-wave = RAM de onda
+debug-gba-window-preview = Retângulos das janelas e janela OBJ amostrada na linha atual
+debug-gba-windows = Janelas e mistura de cores
+debug-gba-mode = Modo
+debug-gba-page = Página
+debug-gba-hblank-obj = Acesso a OBJ durante HBlank
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = Branco forçado
+debug-gba-vcount-match = Coincidência de VCOUNT
+debug-gba-priority = Prioridade
+debug-gba-mosaic = Mosaico
+debug-gba-screenblock = Bloco de tela
+debug-gba-wrap = Repetição
+debug-gba-size = Tamanho
+debug-gba-dst-mode = Modo de destino
+debug-gba-src-mode = Modo de origem
+debug-gba-repeat = Repetição
+debug-gba-start-timing = Disparo
+debug-gba-enable = Habilitação
+debug-gba-prescaler = Pré-escalador
+debug-gba-cascade = Cascata
+debug-gba-pak-type = Tipo de Game Pak
+debug-gba-fifo-refill = Recarga do FIFO por DMA
+debug-gba-blend-none = Sem efeito de cor
+debug-gba-blend-alpha = Mistura alfa
+debug-gba-blend-light = Clarear
+debug-gba-blend-dark = Escurecer
+debug-gba-edit = Editar
+debug-gba-offset = Deslocamento em bytes (hex)
+debug-gba-word = Meia palavra (hex)
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU e barramento
@@ -1842,3 +1927,87 @@ debug-jag-blit-registers = Registradores no início
 debug-jag-blit-overlay = Linhas de tela registradas. Os pixels marcados mostram bytes escritos por este comando; uma escrita de frase conta os oito bytes.
 debug-jag-blit-not-visible = Nenhuma linha de tela registrada mostra os bytes escritos.
 debug-jag-blit-spans-cut = As faixas escritas passaram do limite do registro; as marcas estão incompletas.
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = Eventos PCE
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = Iniciar captura
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = Parar captura
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = Limpar histórico
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = Inicie a captura e rode ou avance o jogo para coletar eventos.
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = Lendo a sessão…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = Nenhum evento ainda. Rode ou avance o jogo.
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = Último campo completo
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = Campo
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = Campo { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = Parcial
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } eventos passaram do limite do campo
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } eventos exibidos
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = Grade de eventos do campo do PC Engine
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = Linha ↓ · Clock mestre →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = Durante a instrução em { $address }
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = Ver na listagem
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = Escritas no VDC
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = Escritas no VCE
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = Escritas no PSG
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = Interrupções
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = Setores de CD
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = Nibbles ADPCM
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = Status do { $chip } { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } ativada
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } liberada
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = Pedido do timer ativado
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = Pedido do timer limpo
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = Vetor de interrupção { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = Setor de dados { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = Setor CD-DA { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = Nibble ADPCM { $value } de { $address }
+
+debug-jag-bus-timeline = Arbitragem do barramento
+debug-jag-bus-unavailable = A linha do tempo do barramento não está disponível neste ponto.
+debug-jag-bus-field = Campo · ciclos { $start }–{ $end }
+debug-jag-bus-truncated = A linha do tempo atingiu o limite de registro. A ocupação abrange todo o campo.
+debug-jag-bus-refresh = Atualização da DRAM
+debug-jag-bus-columns = Ciclos de referência · Dono do barramento · Mestres em espera
+debug-jag-bus-idle = Ocioso
+debug-jag-bus-page = Banco de DRAM { $bank } · Abertura da linha { $row }
+debug-jag-bus-address = Endereço da DRAM (hex)
+debug-jag-bus-invalid-address = Insira um endereço da DRAM entre $000000 e $1FFFFF.
+debug-jag-bus-writer-pc = Ir para a última instrução de escrita em { $pc }
+debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no ciclo { $at }
+debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
+debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.

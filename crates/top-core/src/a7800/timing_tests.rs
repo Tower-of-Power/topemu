@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_bus::av::{PixelCode, Span};
+use top_bus::av::{PcmBatch, PixelCode, Span};
 use top_maria::{Cutoff, FetchKind};
 use top_time::Time;
 

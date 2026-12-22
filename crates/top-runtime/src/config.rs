@@ -12,10 +12,10 @@ use crate::{
     AudioBufferTarget,
     input::{
         Binding, Layout, RowOverride, ScKeyBinding, default_a26_bindings, default_a52_bindings,
-        default_bindings, default_gb_bindings, default_gba_bindings, default_gg_bindings,
-        default_libretro_bindings, default_lynx_bindings, default_neogeo_bindings,
-        default_nes_bindings, default_ngcd_bindings, default_ngp_bindings, default_pce_bindings,
-        default_sms_bindings, default_snes_bindings,
+        default_a78_bindings, default_bindings, default_gb_bindings, default_gba_bindings,
+        default_gg_bindings, default_libretro_bindings, default_lynx_bindings,
+        default_neogeo_bindings, default_nes_bindings, default_ngcd_bindings, default_ngp_bindings,
+        default_pce_bindings, default_sms_bindings, default_snes_bindings,
     },
     io_worker::{SaveWorker, worker_gone},
 };
@@ -223,6 +223,8 @@ pub struct Config {
     pub nes_bindings: Vec<Binding>,
     #[serde(default = "default_pce_bindings")]
     pub pce_bindings: Vec<Binding>,
+    #[serde(default = "default_a78_bindings")]
+    pub a78_bindings: Vec<Binding>,
     /// The PC-FX pad's own rows, over its two ports.
     #[serde(default = "default_snes_bindings")]
     pub pcfx_bindings: Vec<Binding>,
@@ -273,6 +275,8 @@ pub struct Config {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_pce_bindings: BTreeMap<String, Vec<RowOverride>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub game_a78_bindings: BTreeMap<String, Vec<RowOverride>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub game_pcfx_bindings: BTreeMap<String, Vec<RowOverride>>,
     /// Hotkeys that differ from the shell's defaults, or that must be
     /// stored for a reload to give the session's table: action id to a
@@ -320,6 +324,7 @@ impl Default for Config {
             libretro_bindings: default_libretro_bindings(),
             nes_bindings: default_nes_bindings(),
             pce_bindings: default_pce_bindings(),
+            a78_bindings: default_a78_bindings(),
             pcfx_bindings: default_snes_bindings(),
             gg_bindings: default_gg_bindings(),
             sc_key_bindings: Vec::new(),
@@ -342,6 +347,7 @@ impl Default for Config {
             game_libretro_bindings: BTreeMap::new(),
             game_nes_bindings: BTreeMap::new(),
             game_pce_bindings: BTreeMap::new(),
+            game_a78_bindings: BTreeMap::new(),
             game_pcfx_bindings: BTreeMap::new(),
             game_gg_bindings: BTreeMap::new(),
             hotkeys: BTreeMap::new(),
@@ -372,6 +378,7 @@ impl Config {
             Layout::Libretro => &self.libretro_bindings,
             Layout::Nes => &self.nes_bindings,
             Layout::PcEngine => &self.pce_bindings,
+            Layout::Atari7800 => &self.a78_bindings,
             Layout::PcFx => &self.pcfx_bindings,
         }
     }
@@ -393,6 +400,7 @@ impl Config {
             Layout::Libretro => &mut self.libretro_bindings,
             Layout::Nes => &mut self.nes_bindings,
             Layout::PcEngine => &mut self.pce_bindings,
+            Layout::Atari7800 => &mut self.a78_bindings,
             Layout::PcFx => &mut self.pcfx_bindings,
         }
     }
@@ -415,6 +423,7 @@ impl Config {
             Layout::Libretro => &self.game_libretro_bindings,
             Layout::Nes => &self.game_nes_bindings,
             Layout::PcEngine => &self.game_pce_bindings,
+            Layout::Atari7800 => &self.game_a78_bindings,
             Layout::PcFx => &self.game_pcfx_bindings,
         }
     }
@@ -436,6 +445,7 @@ impl Config {
             Layout::Libretro => &mut self.game_libretro_bindings,
             Layout::Nes => &mut self.game_nes_bindings,
             Layout::PcEngine => &mut self.game_pce_bindings,
+            Layout::Atari7800 => &mut self.game_a78_bindings,
             Layout::PcFx => &mut self.game_pcfx_bindings,
         }
     }
@@ -833,6 +843,7 @@ impl ConfigFile {
             Layout::Libretro,
             Layout::Nes,
             Layout::PcEngine,
+            Layout::Atari7800,
             Layout::PcFx,
             Layout::Atari5200,
         ] {
