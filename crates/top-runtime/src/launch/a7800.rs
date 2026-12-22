@@ -109,6 +109,35 @@ fn resolve_firmware(
     slot.read(&image.path)
 }
 
+/// Resolve HSC firmware for the selected expansion. XM can boot without it.
+///
+/// # Errors
+/// Returns firmware validation or I/O errors, including a missing explicit file.
+pub fn resolve_expansion_hsc_rom(
+    expansion: Expansion,
+    explicit: Option<&Path>,
+    folder: Option<&Path>,
+) -> io::Result<Option<Vec<u8>>> {
+    if expansion == Expansion::None {
+        return Ok(None);
+    }
+    match resolve_hsc_rom(explicit, folder) {
+        Ok(rom) => Ok(Some(rom)),
+        Err(error)
+            if expansion == Expansion::Xm
+                && explicit.is_none()
+                && error.kind() == io::ErrorKind::NotFound
+                && error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<PowerOnError>())
+                    .is_some_and(|cause| matches!(cause, PowerOnError::HscRomMissing)) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// The TV standard override, `auto` for the header's or catalogue's.
 pub const A7800_REGION_KEY: &str = "a7800_region";
 /// The cartridge sound chip override, per game.
@@ -329,35 +358,6 @@ impl Settings {
     }
 }
 
-/// Resolve HSC firmware for the selected expansion. XM can boot without it.
-///
-/// # Errors
-/// Returns firmware validation or I/O errors, including a missing explicit file.
-pub fn resolve_expansion_hsc_rom(
-    expansion: Expansion,
-    explicit: Option<&Path>,
-    folder: Option<&Path>,
-) -> io::Result<Option<Vec<u8>>> {
-    if expansion == Expansion::None {
-        return Ok(None);
-    }
-    match resolve_hsc_rom(explicit, folder) {
-        Ok(rom) => Ok(Some(rom)),
-        Err(error)
-            if expansion == Expansion::Xm
-                && explicit.is_none()
-                && error.kind() == io::ErrorKind::NotFound
-                && error
-                    .get_ref()
-                    .and_then(|cause| cause.downcast_ref::<PowerOnError>())
-                    .is_some_and(|cause| matches!(cause, PowerOnError::HscRomMissing)) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
-    }
-}
-
 /// Cold launch selection for the cartridge-slot expansion.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -514,9 +514,14 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
     rows.push(at_start(def(
         "general",
         A7800_HSC_KEY,
-        "High Score Cartridge",
-        "Plug the High Score Cartridge under the game, so that games that support it keep their scores. From the game follows its header or the catalogue. It needs the cartridge's ROM.",
-        &[("auto", "From the game"), ("on", "On"), ("off", "Off")],
+        "Cartridge expansion",
+        "Choose the expansion plugged in under the game. From the game follows its header or the catalogue.",
+        &[
+            ("auto", "From the game"),
+            ("on", "High Score Cartridge"),
+            ("off", "Off"),
+            ("xm", "XM"),
+        ],
         EnhancementClass::MachineAltering,
     )));
     rows.push(def(
