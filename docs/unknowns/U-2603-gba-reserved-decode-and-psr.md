@@ -2,7 +2,7 @@
 system: gba
 component: "ISA edges"
 question: "Which reserved encodings alias valid instructions on AGB, and which invalid modes, PC operands and MSR-to-T cases retain their reference behaviour?"
-impact: unrated
+impact: low
 impact_note: "Synthetic tests can distinguish UND, internal waits, and unintended PC or bank changes."
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->

@@ -2,7 +2,7 @@
 system: gba
 component: "Can transparent or OBJ-window texels change saved OBJ priority or mosaic metadata, and does that change the horizontal mosaic latch"
 question: "Can transparent or OBJ-window texels change saved OBJ priority or mosaic metadata, and does that change the horizontal mosaic latch?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2636 — Can transparent or OBJ-window texels change saved OBJ priority or mosaic metadata, and does that change the horizontal mosaic latch

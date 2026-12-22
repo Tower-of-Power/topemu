@@ -2,7 +2,7 @@
 system: gba
 component: "Does retail hardware include bit 15 as the low green bit and use the stated rounding for alpha and brightness"
 question: "Does retail hardware include bit 15 as the low green bit and use the stated rounding for alpha and brightness?"
-impact: unrated
+impact: low
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2638 — Does retail hardware include bit 15 as the low green bit and use the stated rounding for alpha and brightness

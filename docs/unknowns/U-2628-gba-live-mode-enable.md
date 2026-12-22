@@ -2,7 +2,7 @@
 system: gba
 component: "How do live mode changes and enable transitions affect already fetched indices and the enable latch at cycle 40"
 question: "How do live mode changes and enable transitions affect already fetched indices and the enable latch at cycle 40?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-PPU (#468)"
 ---
 # U-2628 — How do live mode changes and enable transitions affect already fetched indices and the enable latch at cycle 40

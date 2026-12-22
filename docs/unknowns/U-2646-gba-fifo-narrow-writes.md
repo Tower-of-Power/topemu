@@ -2,7 +2,7 @@
 system: gba
 component: "FIFO byte and halfword writes"
 question: "Which lanes survive a byte or halfword store, and which register keeps those lanes across writes and ring wraps?"
-impact: unrated
+impact: low
 filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
 ---
 # U-2646 — FIFO byte and halfword writes

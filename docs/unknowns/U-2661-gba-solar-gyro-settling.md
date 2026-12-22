@@ -2,7 +2,7 @@
 system: gba
 component: "Solar/gyro conversion edges"
 question: "How are solar/RTC pin sharing, counter rollover and gyro conversion readiness gated in silicon?"
-impact: unrated
+impact: medium
 filed_from: "S-GBA-CART (#471)"
 ---
 # U-2661 — GBA Solar/gyro conversion edges
