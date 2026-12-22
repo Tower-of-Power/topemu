@@ -3,9 +3,9 @@
 mod a2600;
 mod a5200;
 mod a7800;
+mod a7800_audio;
 mod a7800_graphics;
 mod a7800_memory;
-mod a7800_audio;
 mod beam;
 mod faults;
 mod gb_apu;
