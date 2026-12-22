@@ -708,6 +708,16 @@ impl Driver<'_> {
                     self.debug_status();
                     self.publish_status();
                 }
+                Ok(Message::Debug(operation)) => {
+                    let probe = if self.status.paused && !self.status.rewinding {
+                        self.probe()
+                    } else {
+                        Err(CommandError::MustBePaused)
+                    };
+                    operation(probe);
+                    self.debug_status();
+                    self.publish_status();
+                }
                 Ok(Message::CommitSave(reply)) => {
                     let result = if self.status.rewinding && !self.saves.is_empty() {
                         Err(io::Error::new(

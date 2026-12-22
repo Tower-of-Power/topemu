@@ -1,0 +1,540 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The server against a small made-up machine: one processor that moves two
+//! bytes on per field and writes the field number to 0x10.
+
+use serde_json::{Value, json};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CdlConfig, CdlFlags, CdlSpaceSummary,
+    CdlSummary, DebugCpu, DebugError, DebugStop, DomainId, HostEvent, HostEventKind, LastWriter,
+    ListingLine, Location, Probe, Register, Rule, RuleId, RuleSelector, SourceId, StepUnit,
+    StopDetail, StopReason, Time,
+};
+
+use crate::{
+    LoadRequest, Machine, MachineInfo, Opener, Picture, ProbeOperation, Result, Server, ToolError,
+    serve,
+};
+
+const CPU: SourceId = SourceId(1);
+const BUS: AddressSpace = AddressSpace(0);
+const SIZE: usize = 0x100;
+
+struct Fake {
+    pc: u32,
+    fields: u64,
+    memory: Vec<u8>,
+    rules: Vec<(RuleId, Rule)>,
+    step: Option<RuleId>,
+    next: RuleId,
+    cdl: Option<Vec<CdlFlags>>,
+    pad: u16,
+}
+
+impl Fake {
+    fn new() -> Self {
+        Self {
+            pc: 0x20,
+            fields: 0,
+            memory: vec![0; SIZE],
+            rules: Vec::new(),
+            step: None,
+            next: 0,
+            cdl: None,
+            pad: 0,
+        }
+    }
+
+    fn time(&self) -> Time {
+        Time {
+            domain: DomainId::Md,
+            edge: self.fields * 100,
+        }
+    }
+
+    fn stop(&self, rule_id: RuleId, detail: StopDetail) -> DebugStop {
+        DebugStop {
+            source: CPU,
+            at: self.time(),
+            occurrence: 0,
+            rule_id,
+            pending: false,
+            detail,
+            location: None,
+            activity: None,
+        }
+    }
+}
+
+impl Probe for Fake {
+    fn set_rule(&mut self, rule: Rule) -> std::result::Result<RuleId, DebugError> {
+        match &rule.selector {
+            RuleSelector::Instruction { .. } | RuleSelector::Access { lanes: 1, .. } => {}
+            _ => return Err(DebugError::Unsupported),
+        }
+        self.next += 1;
+        self.rules.push((self.next, rule));
+        Ok(self.next)
+    }
+    fn clear_rule(&mut self, id: RuleId) -> std::result::Result<(), DebugError> {
+        let count = self.rules.len();
+        self.rules.retain(|(other, _)| *other != id);
+        if self.rules.len() == count {
+            return Err(DebugError::UnknownRule);
+        }
+        Ok(())
+    }
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.rules.clone()
+    }
+    fn step(&mut self, _: StepUnit) -> std::result::Result<RuleId, DebugError> {
+        self.next += 1;
+        self.step = Some(self.next);
+        Ok(self.next)
+    }
+    fn pause(&mut self) -> std::result::Result<Time, DebugError> {
+        Ok(self.time())
+    }
+    fn cpus(&self) -> &[DebugCpu] {
+        &[DebugCpu {
+            source: CPU,
+            name: "68000",
+            address_digits: 6,
+            space: BUS,
+            ram_start: 0,
+        }]
+    }
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[(BUS, "68000 bus")]
+    }
+    fn location(&self, _: SourceId) -> std::result::Result<Location, DebugError> {
+        Ok(Location {
+            pc: self.pc,
+            bytes: vec![0x4e, 0x71],
+            complete: true,
+            label: None,
+        })
+    }
+    fn listing(
+        &self,
+        _: SourceId,
+        pc: u32,
+        rows: usize,
+    ) -> std::result::Result<Vec<ListingLine>, DebugError> {
+        Ok((0..rows)
+            .map(|row| ListingLine {
+                pc: pc + u32::try_from(row).unwrap() * 2,
+                bytes: vec![0x4e, 0x71],
+                label: None,
+                text: "nop".into(),
+                target: None,
+            })
+            .collect())
+    }
+    fn peek(
+        &self,
+        _: AddressSpace,
+        address: u64,
+        out: &mut [u8],
+    ) -> std::result::Result<(), DebugError> {
+        let start = usize::try_from(address).unwrap();
+        let bytes = self
+            .memory
+            .get(start..start + out.len())
+            .ok_or(DebugError::Unavailable)?;
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
+    fn edit_memory(
+        &mut self,
+        _: AddressSpace,
+        address: u64,
+        bytes: &[u8],
+    ) -> std::result::Result<(), DebugError> {
+        let start = usize::try_from(address).unwrap();
+        self.memory
+            .get_mut(start..start + bytes.len())
+            .ok_or(DebugError::InvalidTarget)?
+            .copy_from_slice(bytes);
+        Ok(())
+    }
+    fn write(
+        &mut self,
+        _: AddressSpace,
+        _: u64,
+        _: u8,
+        _: u64,
+        _: Time,
+    ) -> std::result::Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn registers(&self, _: SourceId) -> std::result::Result<Vec<Register>, DebugError> {
+        Ok(vec![Register {
+            name: "PC",
+            value: self.pc.into(),
+            bits: 32,
+        }])
+    }
+    fn last_writer(&self, _: AddressSpace, _: u64) -> std::result::Result<LastWriter, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+    fn set_cdl_logging(
+        &mut self,
+        config: Option<CdlConfig>,
+    ) -> std::result::Result<(), DebugError> {
+        self.cdl = config.map(|_| vec![CdlFlags::from_bits(0); SIZE]);
+        Ok(())
+    }
+    fn cdl_read(
+        &self,
+        _: AddressSpace,
+        offset: u64,
+        len: usize,
+    ) -> std::result::Result<Vec<CdlFlags>, DebugError> {
+        let start = usize::try_from(offset).unwrap();
+        let log = self.cdl.as_ref().ok_or(DebugError::Unavailable)?;
+        Ok(log[start..start + len].to_vec())
+    }
+    fn cdl_summary(&self) -> std::result::Result<CdlSummary, DebugError> {
+        Ok(CdlSummary {
+            spaces: vec![CdlSpaceSummary {
+                space: BUS,
+                total_bytes: SIZE as u64,
+                code_bytes: 0,
+                operand_bytes: 0,
+                data_read_bytes: 0,
+                data_write_bytes: 0,
+                modified_code_bytes: 0,
+                unclassified_bytes: 0,
+            }],
+            ..CdlSummary::default()
+        })
+    }
+}
+
+impl Machine for Fake {
+    fn info(&self) -> MachineInfo {
+        MachineInfo {
+            system: "Mega Drive".into(),
+            game: "fake".into(),
+        }
+    }
+    fn cut(&self) -> Time {
+        self.time()
+    }
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        if let Some(log) = &mut self.cdl {
+            let at = self.pc as usize;
+            log[at..at + 2].fill(CdlFlags::CODE);
+            log[0x10] = CdlFlags::DATA_WRITE;
+        }
+        self.fields += 1;
+        self.pc += 2;
+        let value = u8::try_from(self.fields).unwrap();
+        self.memory[0x10] = value;
+        let mut stops: Vec<DebugStop> = self
+            .rules
+            .iter()
+            .filter_map(|(id, rule)| {
+                let detail = match &rule.selector {
+                    RuleSelector::Instruction { pc } if *pc == self.pc => {
+                        StopDetail::Instruction { pc: *pc }
+                    }
+                    RuleSelector::Access {
+                        addresses,
+                        kind: AccessKind::Write,
+                        ..
+                    } if addresses.contains(&0x10) => StopDetail::Access {
+                        space: AccessSpace::Architectural(BUS),
+                        address: 0x10,
+                        kind: AccessKind::Write,
+                        lanes: 1,
+                        phase: AccessPhase::Post,
+                        value: Some(value.into()),
+                        status: None,
+                    },
+                    _ => return None,
+                };
+                Some(self.stop(*id, detail))
+            })
+            .collect();
+        if let Some(id) = self.step.take() {
+            stops.push(self.stop(id, StopDetail::Step(StepUnit::Instruction { master: CPU })));
+        }
+        Ok((!stops.is_empty()).then(|| StopReason {
+            cut: self.time(),
+            stops,
+            device_errors: Vec::new(),
+            step_pending: false,
+            field_target: self.time(),
+            field_finalized: true,
+        }))
+    }
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        match event.kind {
+            HostEventKind::Pad { buttons, .. } => self.pad = buttons,
+            HostEventKind::Reset(_) => {
+                self.pc = 0x20;
+                self.fields = 0;
+            }
+            _ => return Err(ToolError::new("not here")),
+        }
+        Ok(())
+    }
+    fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        operation(self);
+        Ok(())
+    }
+    fn picture(&mut self) -> Result<Picture> {
+        Ok(Picture {
+            width: 2,
+            height: 1,
+            rgb: vec![0, 0, 0, 255, 255, 255],
+        })
+    }
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        Ok(vec![u8::try_from(self.pc).unwrap()])
+    }
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.pc = state[0].into();
+        Ok(())
+    }
+}
+
+struct FakeOpener;
+
+impl Opener for FakeOpener {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        if request.path.as_os_str() == "missing" {
+            return Err(ToolError::new("There is no game at missing."));
+        }
+        Ok(Box::new(Fake::new()))
+    }
+}
+
+/// Call a tool and return its result, or its error text.
+#[allow(clippy::needless_pass_by_value)] // Callers build the arguments in place.
+fn call(server: &mut Server, tool: &str, arguments: Value) -> std::result::Result<Value, String> {
+    let request = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments},
+    });
+    let reply = server.message(&request.to_string()).unwrap();
+    let text = reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no result: {reply}"));
+    let value: Value = serde_json::from_str(text).unwrap();
+    if reply["result"]["isError"] == true {
+        Err(value["error"].as_str().unwrap().to_owned())
+    } else {
+        Ok(value)
+    }
+}
+
+fn open() -> Server {
+    let mut server = Server::new(Box::new(FakeOpener));
+    let loaded = call(&mut server, "session.load_rom", json!({"path": "fake"})).unwrap();
+    assert_eq!(loaded["session"], "session-1");
+    assert_eq!(loaded["cpus"], json!(["m68k"]));
+    server
+}
+
+#[test]
+fn a_client_can_connect_and_list_the_tools() {
+    let mut server = Server::new(Box::new(FakeOpener));
+    let input = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        "\nnot json\n",
+    );
+    let mut output = Vec::new();
+    serve(&mut server, input.as_bytes(), &mut output).unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 3);
+    assert_eq!(replies[0]["result"]["protocolVersion"], "2025-03-26");
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    let mut names: Vec<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"breakpoint.create"));
+    let count = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), count);
+    assert_eq!(replies[2]["error"]["code"], -32700);
+}
+
+#[test]
+fn calls_need_an_open_game_and_known_arguments() {
+    let mut server = Server::new(Box::new(FakeOpener));
+    assert!(
+        call(&mut server, "run.step_frames", json!({}))
+            .unwrap_err()
+            .contains("session.load_rom")
+    );
+    assert!(
+        call(&mut server, "session.load_rom", json!({"path": "missing"}))
+            .unwrap_err()
+            .contains("missing")
+    );
+    let mut server = open();
+    assert!(
+        call(&mut server, "run.step_frames", json!({"frame": 1}))
+            .unwrap_err()
+            .contains("`frames`")
+    );
+    assert!(
+        call(&mut server, "run.status", json!({"session": "session-9"}))
+            .unwrap_err()
+            .contains("session-9")
+    );
+}
+
+#[test]
+fn a_breakpoint_ends_the_run_and_can_be_deleted() {
+    let mut server = open();
+    let point = call(&mut server, "breakpoint.create", json!({"address": "0x26"})).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+    assert_eq!(run["frames"], 3);
+    assert_eq!(run["breakpoint_hit"]["handle"], point["handle"]);
+    assert_eq!(run["breakpoint_hit"]["pc"], 0x26);
+    let list = call(&mut server, "breakpoint.list", json!({})).unwrap();
+    assert_eq!(list["breakpoints"][0]["armed"], true);
+    call(
+        &mut server,
+        "breakpoint.delete",
+        json!({"handle": point["handle"]}),
+    )
+    .unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+    assert_eq!(run["frames"], 10);
+    assert_eq!(run["breakpoint_hit"], Value::Null);
+}
+
+#[test]
+fn a_watchpoint_skips_hits_and_a_watch_only_logs() {
+    let mut server = open();
+    call(
+        &mut server,
+        "watchpoint.create",
+        json!({"address": 0x10, "on_write": true, "break_after_hits": 4}),
+    )
+    .unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+    assert_eq!(run["frames"], 5);
+    assert_eq!(run["breakpoint_hit"]["value"], 5);
+
+    let mut server = open();
+    call(&mut server, "watch.create", json!({"address": 0x10})).unwrap();
+    let run = call(&mut server, "run.step_frames", json!({"frames": 10})).unwrap();
+    assert_eq!(run["frames"], 10);
+    let watches = call(&mut server, "watch.list", json!({})).unwrap();
+    assert_eq!(watches["events"].as_array().unwrap().len(), 10);
+}
+
+#[test]
+fn a_step_reports_where_it_stopped() {
+    let mut server = open();
+    let step = call(&mut server, "run.step", json!({"count": 2})).unwrap();
+    assert_eq!(step["completed"], true);
+    assert_eq!(step["pc"], 0x24);
+    assert_eq!(step["instruction"], "nop");
+}
+
+#[test]
+fn memory_is_written_and_read_back() {
+    let mut server = open();
+    let write = call(
+        &mut server,
+        "memory.write",
+        json!({"address": "0x40", "bytes": "de ad"}),
+    )
+    .unwrap();
+    assert_eq!(write["verified"], true);
+    let read = call(
+        &mut server,
+        "memory.read",
+        json!({"address": 0x40, "length": 2}),
+    )
+    .unwrap();
+    assert_eq!(read["bytes"], json!([0xde, 0xad]));
+    assert!(
+        call(
+            &mut server,
+            "memory.read",
+            json!({"address": 0xff, "length": 2})
+        )
+        .unwrap_err()
+        .contains("0x100")
+    );
+}
+
+#[test]
+fn the_log_survives_its_stop() {
+    let mut server = open();
+    call(&mut server, "cdl.start", json!({})).unwrap();
+    call(&mut server, "run.step_frames", json!({"frames": 4})).unwrap();
+    call(&mut server, "cdl.stop", json!({})).unwrap();
+    let export = call(&mut server, "disasm.export", json!({})).unwrap();
+    let regions = export["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 2);
+    assert_eq!(regions[0]["kind"], "data");
+    assert_eq!(regions[1]["kind"], "code");
+    assert_eq!(regions[1]["start"], 0x20);
+    assert_eq!(regions[1]["end"], 0x28);
+    let listing = call(&mut server, "disasm.export", json!({"format": "asm"})).unwrap();
+    assert_eq!(listing["dialect"], "listing");
+    assert!(listing["listing"].as_str().unwrap().contains("nop"));
+}
+
+#[test]
+fn a_script_checks_results_and_stops_at_a_failure() {
+    let mut server = Server::new(Box::new(FakeOpener));
+    let steps = json!([
+        {"tool": "session.load_rom", "arguments": {"path": "fake"}},
+        {"tool": "breakpoint.create", "arguments": {"address": "0x24"}},
+        {
+            "tool": "run.step_frames",
+            "arguments": {"frames": 9},
+            "expect": {"breakpoint_hit": {"handle": "${1.handle}", "pc": 0x24}},
+        },
+        {"tool": "run.start", "expect_error": "run.step_frames"},
+        {"tool": "cpu.registers", "expect": {"pc": 0}},
+        {"tool": "run.status"},
+    ]);
+    let report = call(&mut server, "script.run", json!({"steps": steps})).unwrap();
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["completed"], 4);
+    assert!(
+        report["results"][4]["error"]
+            .as_str()
+            .unwrap()
+            .contains("result.pc")
+    );
+}
+
+#[test]
+fn a_recording_replays_without_its_session() {
+    let mut server = open();
+    call(&mut server, "script.record_start", json!({})).unwrap();
+    call(
+        &mut server,
+        "run.step_frames",
+        json!({"session": "session-1", "frames": 2}),
+    )
+    .unwrap();
+    let recorded = call(&mut server, "script.record_stop", json!({})).unwrap();
+    assert_eq!(
+        recorded["script"]["steps"],
+        json!([{"tool": "run.step_frames", "arguments": {"frames": 2}}])
+    );
+}

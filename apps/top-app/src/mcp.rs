@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The `topemu --mcp` host: games opened like the desktop opens them, on a
+//! core thread that only advances when a tool asks.
+
+use std::{
+    ffi::OsString,
+    io,
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
+};
+
+use tempfile::TempDir;
+use top_content::{Family, Source};
+use top_gfx::{Rotation, reference::Reference};
+use top_host_api::{HostEvent, StopReason, Time};
+use top_mcp::{
+    LoadRequest, Machine, MachineInfo, Opener, Picture, ProbeOperation, Result, Server, ToolError,
+};
+use top_runtime::{
+    Command, CommandError, Event, MonotonicClock, PlaybackConfig, Reply, RuntimeOptions,
+    config::Config,
+    content::{CARTRIDGE_SYSTEM, CARTRIDGE_SYSTEMS},
+};
+use top_ui::settings::DataFolder;
+
+use crate::{
+    GameRuntime,
+    folders::{self, Folders},
+    launch::{self, Staged},
+    load_trace::Trace,
+    presenter::Presenter,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Serve the standard streams until the client closes them.
+pub(crate) fn run(options: &[OsString]) -> io::Result<()> {
+    let mut server = Server::new(Box::new(Host::parse(options)?));
+    top_mcp::serve(&mut server, io::stdin().lock(), io::stdout().lock())
+}
+
+/// Run one script, print its report and fail when a step failed.
+pub(crate) fn run_script(path: &Path, options: &[OsString]) -> io::Result<()> {
+    let mut server = Server::new(Box::new(Host::parse(options)?));
+    let report = top_mcp::run_file(&mut server, path).map_err(io::Error::other)?;
+    serde_json::to_writer_pretty(io::stdout().lock(), &report)?;
+    println!();
+    if report["ok"] == true {
+        Ok(())
+    } else {
+        Err(io::Error::other("the script stopped at a failed step"))
+    }
+}
+
+struct Host {
+    config: Config,
+    bios_dir: Option<PathBuf>,
+}
+
+impl Host {
+    fn parse(options: &[OsString]) -> io::Result<Self> {
+        let mut host = Self {
+            config: Config::default(),
+            bios_dir: None,
+        };
+        for pair in options.chunks(2) {
+            match pair {
+                [key, path] if key == "--config" => {
+                    let path = Path::new(path);
+                    if !path.is_file() {
+                        return Err(io::Error::other(format!(
+                            "There is no settings file at {}.",
+                            path.display()
+                        )));
+                    }
+                    host.config = folders::read_toml(path)?;
+                }
+                [key, path] if key == "--bios-dir" => host.bios_dir = Some(path.into()),
+                _ => {
+                    return Err(io::Error::other(
+                        "Expected --config PATH or --bios-dir DIR.",
+                    ));
+                }
+            }
+        }
+        Ok(host)
+    }
+
+    /// The firmware folder: the call's, then the command line's, then the
+    /// one the desktop uses.
+    fn bios_folder(&self, request: &LoadRequest) -> Result<PathBuf> {
+        if let Some(bios) = &request.bios {
+            if bios.is_dir() {
+                return Ok(bios.clone());
+            }
+            if !bios.is_file() {
+                return Err(ToolError(format!(
+                    "There is no firmware at {}.",
+                    bios.display()
+                )));
+            }
+            return Ok(match bios.parent() {
+                Some(folder) if !folder.as_os_str().is_empty() => folder.to_owned(),
+                _ => PathBuf::from("."),
+            });
+        }
+        if let Some(folder) = &self.bios_dir {
+            return Ok(folder.clone());
+        }
+        Ok(folders::headless_folders()
+            .map_err(|error| ToolError(error.to_string()))?
+            .path(DataFolder::Bios, &self.config))
+    }
+}
+
+/// What `system` asks for.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum System {
+    /// A saved cartridge choice, by its settings key.
+    Cartridge(&'static str),
+    /// These follow from the file, so the request is only checked.
+    Mars,
+    MegaCd,
+    MarsCd,
+}
+
+fn system(name: &str) -> Result<Option<System>> {
+    let plain = |text: &str| -> String {
+        text.chars()
+            .filter(char::is_ascii_alphanumeric)
+            .map(|letter| letter.to_ascii_lowercase())
+            .collect()
+    };
+    let asked = plain(name);
+    Ok(Some(match asked.as_str() {
+        "auto" | "" => return Ok(None),
+        "genesis" | "segagenesis" | "segamegadrive" => System::Cartridge("md"),
+        "32x" | "mega32x" | "sega32x" => System::Mars,
+        "mcd" | "megacd" | "segacd" => System::MegaCd,
+        "32xcd" | "megacd32x" | "segacd32x" => System::MarsCd,
+        _ => CARTRIDGE_SYSTEMS
+            .iter()
+            .find(|(key, label)| plain(key) == asked || plain(label) == asked)
+            .map(|(key, _)| System::Cartridge(key))
+            .ok_or_else(|| {
+                let known: Vec<_> = CARTRIDGE_SYSTEMS.iter().map(|(key, _)| *key).collect();
+                ToolError(format!(
+                    "Unknown system `{name}`. Use one of {}, 32x, mcd or 32xcd.",
+                    known.join(", ")
+                ))
+            })?,
+    }))
+}
+
+fn check_system(asked: Option<System>, staged: &Staged) -> Result<()> {
+    let found = match asked {
+        None | Some(System::Cartridge(_)) => return Ok(()),
+        Some(System::Mars) => staged.family == Family::S32x && !staged.is_x32cd(),
+        Some(System::MegaCd) => staged.is_mega_cd(),
+        Some(System::MarsCd) => staged.is_x32cd(),
+    };
+    if found {
+        Ok(())
+    } else {
+        Err(ToolError(format!(
+            "The file is for {}. Omit `system` to open it.",
+            staged.system_label()
+        )))
+    }
+}
+
+impl Opener for Host {
+    fn open(&mut self, request: &LoadRequest) -> Result<Box<dyn Machine>> {
+        let failed = |error: io::Error| ToolError(error.to_string());
+        if !request.path.is_file() {
+            return Err(ToolError(format!(
+                "There is no game at {}.",
+                request.path.display()
+            )));
+        }
+        let asked = request.system.as_deref().map(system).transpose()?.flatten();
+        let (root, scratch) = if let Some(root) = &request.base_dir {
+            std::fs::create_dir_all(root).map_err(failed)?;
+            (root.clone(), None)
+        } else {
+            let scratch = tempfile::tempdir().map_err(failed)?;
+            (scratch.path().to_owned(), Some(scratch))
+        };
+        let mut config = self.config.clone();
+        crate::bios::set_path(
+            &mut config,
+            crate::bios::FOLDER,
+            Some(&self.bios_folder(request)?.to_string_lossy()),
+        );
+        let source = Source::file(&request.path);
+        if let Some(System::Cartridge(key)) = asked {
+            let game = launch::cartridge_key(&source)
+                .map_err(failed)?
+                .ok_or_else(|| {
+                    ToolError::new("A disc names its own system. Omit `system` to open it.")
+                })?;
+            config
+                .game_options
+                .entry(game)
+                .or_default()
+                .insert(CARTRIDGE_SYSTEM.into(), key.into());
+        }
+        let refused = |refusal: launch::Refusal| ToolError(refusal.problem.summary);
+        let staged = launch::stage_game_traced(
+            &config,
+            &Folders::legacy(root),
+            &source,
+            None,
+            &Trace::default(),
+        )
+        .map_err(refused)?;
+        check_system(asked, &staged)?;
+        let game = staged
+            .spawn(
+                MonotonicClock::default(),
+                RuntimeOptions {
+                    playback: PlaybackConfig {
+                        rewind_enabled: false,
+                        ..PlaybackConfig::default()
+                    },
+                    ..RuntimeOptions::default()
+                },
+            )
+            .map_err(refused)?;
+        Ok(Box::new(Session {
+            info: MachineInfo {
+                system: staged.system_label(),
+                game: request
+                    .path
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned(),
+            },
+            composite: staged.family == Family::S32x || staged.is_x32cd(),
+            game,
+            presenter: Presenter::new(Reference::default()),
+            _scratch: scratch,
+        }))
+    }
+}
+
+struct Session {
+    info: MachineInfo,
+    /// The 32X picture is composed on request.
+    composite: bool,
+    // Declared before `_scratch`, so the core stops before its folder goes.
+    game: GameRuntime,
+    presenter: Presenter<Reference>,
+    _scratch: Option<TempDir>,
+}
+
+fn refusal(error: CommandError) -> ToolError {
+    match error {
+        CommandError::Debug(error) => error.into(),
+        CommandError::MustBePaused => ToolError::new("The game is running."),
+        CommandError::Io(error) => ToolError(error.to_string()),
+        error => ToolError(format!("The session refused: {error:?}")),
+    }
+}
+
+impl Session {
+    fn command(&mut self, command: Command) -> Result<(Reply, Option<StopReason>)> {
+        let lost = |error: io::Error| ToolError(format!("The core thread failed: {error}"));
+        let tag = self.game.send(command).map_err(lost)?;
+        let deadline = Instant::now() + TIMEOUT;
+        let mut events = Vec::new();
+        let mut reply = None;
+        let mut stop = None;
+        loop {
+            // Read before the drain, so a last reply is not lost.
+            let gone = self.game.runtime.events().disconnected();
+            self.game.drain(&mut events);
+            for event in events.drain(..) {
+                match event {
+                    Event::Command {
+                        tag: received,
+                        result,
+                    } if received == tag => reply = Some(result.map_err(refusal)?),
+                    Event::Stopped(reason) => stop = Some(reason),
+                    Event::InputFailed(error) => {
+                        return Err(ToolError(format!("The input was refused: {error:?}")));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(reply) = reply.take() {
+                // The core queues a stop before the reply to the command.
+                self.presenter.take(&mut self.game.frames);
+                return Ok((reply, stop));
+            }
+            if gone {
+                return Err(ToolError::new(
+                    "The core thread stopped. Open the game again.",
+                ));
+            }
+            if Instant::now() >= deadline {
+                return Err(ToolError::new("The core did not answer in 30 seconds."));
+            }
+            thread::sleep(Duration::from_micros(100));
+        }
+    }
+}
+
+impl Machine for Session {
+    fn info(&self) -> MachineInfo {
+        self.info.clone()
+    }
+
+    fn cut(&self) -> Time {
+        self.game.runtime.status().cut
+    }
+
+    fn run_field(&mut self) -> Result<Option<StopReason>> {
+        self.command(Command::RunField).map(|(_, stop)| stop)
+    }
+
+    fn input(&mut self, event: HostEvent) -> Result<()> {
+        self.command(Command::Input(event)).map(drop)
+    }
+
+    fn probe(&mut self, operation: ProbeOperation) -> Result<()> {
+        let gone = "The core thread stopped. Open the game again.";
+        self.game
+            .runtime
+            .with_probe(operation)
+            .map_err(|_| ToolError::new(gone))?
+            .recv()
+            .map_err(|_| ToolError::new(gone))?
+            .map_err(refusal)
+    }
+
+    fn picture(&mut self) -> Result<Picture> {
+        let composed = if self.composite {
+            match self.command(Command::NativeCapture)?.0 {
+                Reply::NativeCapture(frame) => frame,
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let (frame, rotation) = match &composed {
+            Some(frame) => (Some(&**frame), Rotation::R0),
+            None => (
+                self.presenter.picture.as_ref(),
+                self.game.runtime.status().video_rotation,
+            ),
+        };
+        let frame = frame.ok_or_else(|| {
+            ToolError::new("No picture yet. Run at least one frame with run.step_frames.")
+        })?;
+        let ([width, height], rgb) =
+            Presenter::<Reference>::native_rgb(frame, self.presenter.gg_view, rotation)
+                .map_err(|error| ToolError(error.to_string()))?;
+        Ok(Picture { width, height, rgb })
+    }
+
+    fn save_state(&mut self) -> Result<Vec<u8>> {
+        match self
+            .command(Command::Save {
+                label: "mcp".into(),
+            })?
+            .0
+        {
+            Reply::State(state) => Ok(state),
+            _ => Err(ToolError::new("The session saved no state.")),
+        }
+    }
+
+    fn load_state(&mut self, state: Vec<u8>) -> Result<()> {
+        self.command(Command::Load(state)).map(drop)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn systems_are_named_by_key_label_or_common_name() {
+        assert_eq!(system("auto").unwrap(), None);
+        assert_eq!(system("md").unwrap(), Some(System::Cartridge("md")));
+        assert_eq!(system("Mega Drive").unwrap(), Some(System::Cartridge("md")));
+        assert_eq!(
+            system("Game Boy Advance").unwrap(),
+            Some(System::Cartridge("gba"))
+        );
+        assert_eq!(system("Mega CD 32X").unwrap(), Some(System::MarsCd));
+        assert!(system("toaster").unwrap_err().0.contains("gba"));
+    }
+
+    #[test]
+    fn options_come_in_known_pairs() {
+        let parse =
+            |options: &[&str]| Host::parse(&options.iter().map(OsString::from).collect::<Vec<_>>());
+        assert_eq!(
+            parse(&["--bios-dir", "firmware"]).unwrap().bios_dir,
+            Some("firmware".into())
+        );
+        assert!(parse(&["--bios-dir"]).is_err());
+        assert!(parse(&["--config", "/nonexistent/settings.toml"]).is_err());
+        assert!(parse(&["--gdb", "127.0.0.1:0"]).is_err());
+    }
+}
