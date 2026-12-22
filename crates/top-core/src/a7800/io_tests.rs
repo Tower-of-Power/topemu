@@ -247,8 +247,10 @@ fn latch_catches_an_unread_pulse_and_offscreen_aim_sees_nothing() {
     {
         let mut system = gun_screen(background);
         submit(&mut system, 0, aim(offscreen, false));
-        run(&mut system, 1000);
-        poke(&mut system, VBLANK, 0x40);
+        // Past the program's MARIA enable. `$0001` also lands in INPTCTRL while
+        // it is unlocked, so the value keeps bit 1 set.
+        run(&mut system, 3000);
+        poke(&mut system, VBLANK, 0x42);
         run(&mut system, sensed(Y + 20, 0));
         assert_eq!(high(&system, INPT4), !lit);
     }

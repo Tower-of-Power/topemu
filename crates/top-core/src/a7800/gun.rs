@@ -79,6 +79,7 @@ impl Gun {
         let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
         let dx = column - i32::from(self.x);
         let dy = i32::from(beam.line) - i32::from(self.y);
+        // The bounds first: a far-off aim would overflow the squares.
         self.aimed && dx.abs() < RADIUS && dy.abs() < RADIUS && dx * dx + dy * dy < RADIUS * RADIUS
     }
 
