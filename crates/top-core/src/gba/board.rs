@@ -527,7 +527,6 @@ impl GbaConfig {
             GbaContent::Cartridge(media) => {
                 !self.rom.is_empty()
                     && self.rom.len() <= 32 * 1024 * 1024
-                    && self.rom.len() % 2 == 0
                     && media.len == self.rom.len() as u64
                     && <[u8; 32]>::from(Sha256::digest(&self.rom)) == media.sha256
             }
@@ -588,14 +587,32 @@ pub(super) struct Mutation {
     pub(super) value: u32,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
+#[retired(3)]
 pub(super) struct Input {
     #[id(1)]
     pub(super) edge: u64,
     #[id(2)]
     pub(super) seq: u64,
-    #[id(3)]
-    pub(super) keys: Option<u16>,
+    #[id(4)]
+    pub(super) record: [u8; 41],
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self { edge: 0, seq: 0, record: [0; 41] }
+    }
+}
+
+impl Input {
+    pub(super) const fn is_reset(self) -> bool {
+        self.record[0] == 0
+    }
+
+    fn valid(self) -> bool {
+        super::GbaInput::from_record(self.record)
+            .is_some_and(|input| !matches!(input, super::GbaInput::ExternalSio(_)))
+    }
 }
 
 #[derive(Clone, Copy, Default, Pod)]
@@ -712,6 +729,7 @@ pub struct Machine {
     pub(super) dma: Dma,
     pub(super) timers: Timers,
     pub(super) mutation_admitted: bool,
+    pub(super) cheats: super::cheats::Cheats,
 }
 
 pub(super) const fn reference(at: u64) -> u64 {
@@ -1102,6 +1120,7 @@ impl Machine {
             dma: Dma::default(),
             timers: Timers::default(),
             mutation_admitted: false,
+            cheats: super::cheats::Cheats::default(),
         })
     }
 
@@ -1120,6 +1139,7 @@ impl Machine {
             )
             .min(self.board.inputs[0].map_or(u64::MAX, |input| input.edge))
             .min(self.board.mutation.map_or(u64::MAX, |write| write.edge))
+            .min(self.cheats.pending.map_or(u64::MAX, |set| set.at))
     }
 
     pub(super) fn resets_at(&self, edge: u64) -> bool {
@@ -1128,7 +1148,7 @@ impl Machine {
             .iter()
             .map_while(Option::as_ref)
             .take_while(|input| input.edge <= edge)
-            .any(|input| input.edge == edge && input.keys.is_none())
+            .any(|input| input.edge == edge && input.is_reset())
     }
 
     pub(super) fn next_frame(&self) -> u64 {
@@ -1170,19 +1190,29 @@ impl Machine {
         let cycle = MasterCycle(at);
         let oscillator = edge == reference(at);
         self.publish_audio(edge, out);
+        let mut input_irq = 0;
         while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[INPUT_SLOTS - 1] = None;
-            if let Some(keys) = input.keys {
-                self.board.irq.set_keys(keys);
-            } else {
-                self.reset();
+            use super::GbaInput;
+            match GbaInput::from_record(input.record) {
+                Some(GbaInput::Keys(keys)) => self.board.irq.set_keys(keys.bits()),
+                Some(GbaInput::Reset) => self.reset(),
+                Some(GbaInput::Cartridge(input)) => {
+                    if let Some(cart) = &mut self.devices.cart.0 {
+                        let signals = cart.apply_input(GbaCut::new(edge), &input);
+                        input_irq |= u16::from(signals.game_pak_irq) << 13;
+                    }
+                }
+                Some(GbaInput::ExternalSio(_)) | None => {}
             }
         }
+        let field = oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == cycle);
+        self.apply_cheats(edge, field, &mut trace);
         if !oscillator {
             // Key levels and stopped debugger effects are reference events.
             // Their device-local consequences start at the next oscillator edge.
-            let cart_irq = self.cart_edge(edge);
+            let cart_irq = input_irq | self.cart_edge(edge);
             self.board.irq.request(cart_irq);
             self.mutate(edge, at, &mut trace);
             return;
@@ -1192,7 +1222,7 @@ impl Machine {
         // new device requests. Expose the resulting pin only in phase four.
         let mut irq = self.board.irq;
         irq.step(at);
-        let mut raises = 0;
+        let mut raises = input_irq;
         if self.devices.ppu.next_deadline() == Some(cycle) {
             let field = self.devices.ppu.next_field_edge() == cycle;
             let signals = self
@@ -1295,6 +1325,52 @@ impl Machine {
             u16::from(self.devices.cart.advance(cut).game_pak_irq) << 13
         } else {
             0
+        }
+    }
+
+    fn apply_cheats(&mut self, edge: u64, field: bool, trace: &mut Option<&mut dyn FnMut(GbaEvent)>) {
+        use top_cheats::gba::{Target, Width};
+        let pending = self.cheats.pending.filter(|pending| pending.at == edge);
+        if let Some(pending) = pending {
+            self.cheats.pending = None;
+            self.cheats.active = pending.patches;
+            if self.devices.cart.0.as_mut().is_some_and(|cart| cart.install_overlay(&pending.patches)) {
+                self.board.prefetch.stop(false, false);
+                if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {
+                    // Preserve the accepted grant, but refresh the uncommitted opcode.
+                    let at = GbaCut::new(edge);
+                    let half = tx.req.addr >> 1;
+                    tx.data = u32::from(self.devices.cart.peek_rom(at, half));
+                    if tx.req.size == Size::Long {
+                        tx.data |= u32::from(self.devices.cart.peek_rom(at, half + 1)) << 16;
+                    }
+                    tx.buffered = true;
+                }
+            }
+        }
+        if !field && pending.is_none() {
+            return;
+        }
+        for patch in self.cheats.active.patches().filter(|patch| patch.kind == Target::Ram) {
+            let (block, addr) = if patch.address < 0x0300_0000 {
+                (&mut self.ewram, patch.address - 0x0200_0000)
+            } else {
+                (&mut self.iwram, patch.address - 0x0300_0000)
+            };
+            let size = match patch.width {
+                Width::Byte => Size::Byte,
+                Width::Half => Size::Word,
+                Width::Word => Size::Long,
+            };
+            ram_access(block, addr as usize, size, Some(patch.value));
+            let cut = GbaCut::new(edge);
+            emit(trace, || GbaEvent::Beat(GbaBeat {
+                at: cut, grant: cut, seat: super::SeatId(0), writer: GbaWriter::Cheat,
+                sequence: 0, address: patch.address, size,
+                lanes: ((1 << u32::from(size as u8)) - 1) << (patch.address & 3),
+                kind: CycleKind::Write, requested_sequential: false,
+                effective_sequential: false, wait: GbaWait::Internal, data: patch.value,
+            }));
         }
     }
 
@@ -2079,10 +2155,11 @@ impl Machine {
                 || b.held
                     .is_some_and(|tx| tx.dma_channel.is_none() && tx.end == Some(cpu.now())))
             && b.context == Context::from(snapshot)
+            && b.last_input.is_none_or(Input::valid)
             && b.inputs.iter().flatten().all(|i| {
                 i.edge >= edge
                     && i.edge < u64::MAX
-                    && i.keys.is_none_or(|keys| keys <= 0x03ff)
+                    && i.valid()
                     && b.last_input
                         .is_some_and(|last| (i.edge, i.seq) <= (last.edge, last.seq))
             })

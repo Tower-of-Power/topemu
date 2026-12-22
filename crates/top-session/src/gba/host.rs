@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Common host entry points for the standalone GBA session.
+
+use alloc::vec;
+use top_core::gba::{GbaContent, GbaCut, GbaDebugView, GbaInput, GbaRegion, InputError, KeyMask};
+use top_host_api::{
+    AddressSpace, AvInfo, ControlError, CoreInfo, CoreSession, EnhancementClass, EventError,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, PcmBatch,
+    PortDevice, PortSet, Probe, ResetKind, RunControl, RunOutcome, SessionCaps, StateContext,
+    StateError, StateSink, StateSource, StateToken, StopReason, VideoOut,
+};
+
+use super::{ASPECT, FPS, GbaSession, HEIGHT, JOYPAD, PCM_RATE, WIDTH};
+
+/// Convert the shared host pad layout to the GBA's active-high key mask.
+#[must_use]
+pub fn gba_keys_from_host_buttons(buttons: u16) -> KeyMask {
+    let order = [8, 0, 2, 3, 7, 6, 4, 5, 11, 10];
+    let mut keys = 0;
+    for (out, input) in order.into_iter().enumerate() {
+        keys |= ((buttons >> input) & 1) << out;
+    }
+    KeyMask::new(keys).unwrap_or_default()
+}
+
+impl CoreSession for GbaSession {
+    fn info(&self) -> &CoreInfo { &self.info }
+    fn caps(&self) -> &SessionCaps { &self.caps }
+
+    fn av_info(&self) -> AvInfo {
+        AvInfo {
+            width: WIDTH as u32, height: HEIGHT as u32,
+            max_width: WIDTH as u32, max_height: HEIGHT as u32,
+            aspect: ASPECT, fps: FPS, sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet { self }
+    fn ports(&mut self) -> &mut dyn PortSet { self }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> { None }
+    fn memory(&self) -> &dyn MemoryMap { self }
+    fn levels(&self) -> Option<&[Level]> { None }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let at = ev.at.map_or(Ok(self.cut()), GbaCut::try_from).map_err(|_| EventError::Unsupported)?;
+        let input = match ev.kind {
+            HostEventKind::Pad { port: 0, buttons } => GbaInput::Keys(gba_keys_from_host_buttons(buttons)),
+            HostEventKind::Reset(ResetKind::Soft) => GbaInput::Reset,
+            _ => return Err(EventError::Unsupported),
+        };
+        self.push_input(at, input).map_err(|error| match error {
+            InputError::OutsideTimeline | InputError::OutOfOrder => EventError::Past,
+            InputError::QueueFull => EventError::Full,
+            InputError::WrongSeat | InputError::UnsupportedInput => EventError::Unsupported,
+        })
+    }
+
+    fn run_frame<'frame>(&'frame mut self, ctl: RunControl, out: &mut FrameOutputs<'_, 'frame>) -> RunOutcome {
+        out.video = VideoOut::None;
+        let mut stopped = false;
+        let mut failed = false;
+        let complete = if self.replay.is_some() {
+            match self.run_movie_interval() {
+                Ok(complete) => complete,
+                Err(_) => {
+                    failed = true;
+                    false
+                }
+            }
+        } else {
+            if self.debugger.is_some() && ctl.phase == ExecutionPhase::Retained {
+                match self.run_debug(GbaCut::new(u64::MAX)) {
+                    Ok(stop) => stopped = !stop.reasons.is_empty(),
+                    Err(_) => failed = true,
+                }
+            } else {
+                failed = self.run_unobserved(None).is_err();
+            }
+            !failed && self.adopt_field().is_some()
+        };
+        if !failed && ctl.audio && complete && !self.capture.pcm.is_empty() {
+            out.audio.push(PcmBatch { first: self.capture.first_pcm, rate: PCM_RATE, frames: &self.capture.pcm });
+        }
+        let predicted = complete && !stopped && ctl.video && ctl.phase == ExecutionPhase::Retained
+            && self.predict() == Ok(true);
+        if ctl.video && complete {
+            let picture = if predicted { &self.predicted } else { &self.picture };
+            out.video = picture.frame().map_or(VideoOut::None, VideoOut::Software);
+        }
+        if failed || stopped || !complete {
+            return RunOutcome::Stopped(StopReason {
+                cut: self.system.cut(),
+                stops: vec![], device_errors: vec![], step_pending: false,
+                field_target: self.capture.field.map_or(self.system.cut(), |field| self.system.gba_field_target(field).into()),
+                field_finalized: complete,
+            });
+        }
+        RunOutcome::FrameDone
+    }
+
+    fn save_state(&mut self, ctx: StateContext, sink: &mut dyn StateSink) -> Result<StateToken, StateError> {
+        sink.write(&self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else { return Err(StateError::Unsupported) };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent { at: None, kind: HostEventKind::Reset(kind) })
+    }
+
+    fn integrity(&self) -> IntegrityReport {
+        let mut report = IntegrityReport::default();
+        if self.live_cheats() {
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
+    }
+
+    fn probe(&mut self) -> Option<&mut dyn Probe> { None }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> { None }
+}
+
+impl OptionSet for GbaSession {
+    fn categories(&self) -> &[OptionCategory] { &[] }
+    fn schema(&self) -> &[OptionDef] { &[] }
+    fn value(&self, _: &str) -> Option<&str> { None }
+}
+
+impl PortSet for GbaSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if port == 0 { &self.ports } else { &[] }
+    }
+
+    fn device(&self, port: u32) -> Option<u32> {
+        (port == 0).then_some(JOYPAD)
+    }
+
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if port == 0 && device == JOYPAD { Ok(()) } else { Err(ControlError::Unsupported) }
+    }
+}
+
+pub(super) fn memory_descriptors(content: GbaContent) -> [MemoryDescriptor; 3] {
+    let len = match content { GbaContent::Cartridge(media) => media.len, _ => 0 };
+    [
+        MemoryDescriptor { space: AddressSpace(0), start: 0x0200_0000, len: 256 * 1024, read_only: false, big_endian: false },
+        MemoryDescriptor { space: AddressSpace(1), start: 0x0300_0000, len: 32 * 1024, read_only: false, big_endian: false },
+        MemoryDescriptor { space: AddressSpace(2), start: 0x0800_0000, len, read_only: true, big_endian: false },
+    ]
+}
+
+impl MemoryMap for GbaSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] { &self.memory }
+
+    fn view(&self, region: usize) -> Option<&[u8]> {
+        let region = *[GbaRegion::Ewram, GbaRegion::Iwram, GbaRegion::Rom].get(region)?;
+        match self.system.debug_view(region) {
+            GbaDebugView::Raw(bytes) => Some(bytes),
+            GbaDebugView::Io(_) => None,
+        }
+    }
+}

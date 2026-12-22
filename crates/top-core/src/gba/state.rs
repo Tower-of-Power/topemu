@@ -19,6 +19,7 @@ use super::{
     BiosImage, Gba, GbaBoot, GbaContent, GbaCut, GbaIdentity, GbaTimebase, MasterCycle, System,
     board::{ARM, Board, Machine},
     cart::{CartScalars, Cartridge},
+    cheats::Cheats,
     dma::Dma,
     sio::SerialBaseline,
     sound::{Sound, SoundState},
@@ -26,11 +27,12 @@ use super::{
 };
 
 pub const GBA_MACHINE_TAG: [u8; 4] = *b"GBA1";
-pub const GBA_BEHAVIOR_EPOCH: u32 = 3;
+pub const GBA_BEHAVIOR_EPOCH: u32 = 4;
 const BOARD: [u8; 4] = *b"GBAB";
-const BOARD_VERSION: u16 = 3;
+const BOARD_VERSION: u16 = 4;
 const DMA: [u8; 4] = *b"GBAD";
 const TIMER: [u8; 4] = *b"GBAT";
+const CHEATS: [u8; 4] = *b"GBAP";
 const CART: [u8; 4] = <Cartridge as Stateful>::CHUNK;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
@@ -61,11 +63,13 @@ pub struct Scalars {
     psg: AgbApu,
     #[id(8)]
     cart: CartScalars,
+    #[id(9)]
+    cheats: Cheats,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
 #[must_use]
-pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 8] {
+pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 9] {
     [
         (GbaCpu::CHUNK, GbaCpu::VERSION, file::layout::<GbaState>()),
         (BOARD, BOARD_VERSION, file::layout::<BoardChunk>()),
@@ -79,6 +83,7 @@ pub fn gba_file_layouts() -> [([u8; 4], u16, u64); 8] {
         (Sound::CHUNK, Sound::VERSION, file::layout::<SoundState>()),
         (AgbApu::CHUNK, AgbApu::VERSION, file::layout::<AgbApu>()),
         (CART, 1, file::layout::<CartScalars>()),
+        (CHEATS, 1, file::layout::<Cheats>()),
     ]
 }
 
@@ -111,6 +116,7 @@ impl Machine {
             timers: self.timers,
             ppu,
             cart: self.devices.cart.scalars(),
+            cheats: self.cheats,
         }
     }
 }
@@ -199,6 +205,10 @@ impl Stateful for Machine {
         self.dma = src.dma;
         self.timers = src.timers;
         self.devices.cart.load_scalars(&src.cart);
+        self.cheats = src.cheats;
+        if let Some(cart) = &mut self.devices.cart.0 {
+            cart.install_overlay(&self.cheats.active);
+        }
         self.mutation_admitted = false;
     }
 
@@ -226,6 +236,7 @@ impl Stateful for Machine {
         top_state::describe_instance::<Sound, W>(Sound::CHUNK, w);
         top_state::describe_instance::<AgbApu, W>(AgbApu::CHUNK, w);
         descriptor::<CartScalars, W>(CART, 1, w);
+        descriptor::<Cheats, W>(CHEATS, 1, w);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &Scalars, mut f: F) {
@@ -250,6 +261,7 @@ impl Stateful for Machine {
             scalar_hash(AgbApu::CHUNK, AgbApu::CHUNK, &s.psg),
         );
         f(CART, CART, scalar_hash(CART, CART, &s.cart));
+        f(CHEATS, CHEATS, scalar_hash(CHEATS, CHEATS, &s.cheats));
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
@@ -258,6 +270,9 @@ impl Stateful for Machine {
         Sound::validate(&s.sound, &())?;
         AgbApu::validate(&s.psg, &())?;
         s.cart.validate(config.save_hardware)?;
+        if !s.cheats.valid(config) {
+            return Err(StateError::InvalidScalar);
+        }
         if config.content == GbaContent::NoPak && s.cart != CartScalars::empty_slot() {
             return Err(StateError::InvalidScalar);
         }
@@ -277,6 +292,7 @@ impl Stateful for Machine {
             || !s.board.sio.valid(b.tick)
             || !s.sound.valid_at(b.tick, cut.edge())
             || s.cart.deadline().is_some_and(|due| due < cut)
+            || s.cheats.pending.is_some_and(|pending| pending.at != cut.edge() || cut.edge() == u64::MAX)
         {
             return Err(StateError::InvalidScalar);
         }
@@ -300,7 +316,8 @@ impl FileMachine for Machine {
         v.instance(AgbPpu::CHUNK, &AgbPpu::SCHEMA, &mut s.ppu)?;
         instance(v, Sound::CHUNK, Sound::VERSION, &mut s.sound)?;
         instance(v, AgbApu::CHUNK, AgbApu::VERSION, &mut s.psg)?;
-        instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)
+        instance(v, CART, <Cartridge as Stateful>::VERSION, &mut s.cart)?;
+        instance(v, CHEATS, 1, &mut s.cheats)
     }
 }
 

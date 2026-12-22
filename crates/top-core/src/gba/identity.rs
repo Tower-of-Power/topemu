@@ -155,3 +155,64 @@ pub struct GbaInputEvent {
     pub seq: u64,
     pub input: GbaInput,
 }
+
+impl GbaInput {
+    /// Fixed-width input record for standalone movies and the board queue.
+    #[must_use]
+    pub fn to_record(self) -> [u8; 41] {
+        let mut bytes = [0; 41];
+        match self {
+            Self::Reset => {}
+            Self::Keys(keys) => {
+                bytes[0] = 1;
+                bytes[1..3].copy_from_slice(&keys.bits().to_le_bytes());
+            }
+            Self::Cartridge(CartInput::Sensors(sample)) => {
+                bytes[0] = 2;
+                bytes[1] = sample.solar;
+                bytes[2..4].copy_from_slice(&sample.gyro_z.get().to_le_bytes());
+                bytes[4..6].copy_from_slice(&sample.tilt_x.get().to_le_bytes());
+                bytes[6..8].copy_from_slice(&sample.tilt_y.get().to_le_bytes());
+            }
+            Self::Cartridge(CartInput::CardScan(card)) => {
+                bytes[0] = 3;
+                bytes[1..9].copy_from_slice(&card.len.to_le_bytes());
+                bytes[9..].copy_from_slice(&card.sha256);
+            }
+            Self::ExternalSio(pins) => {
+                bytes[0] = 4;
+                bytes[1] = u8::from(pins.sc) | u8::from(pins.sd) << 1
+                    | u8::from(pins.si) << 2 | u8::from(pins.so) << 3;
+            }
+        }
+        bytes
+    }
+
+    /// Check the tag, field ranges and unused lanes of an input record.
+    #[must_use]
+    pub fn from_record(bytes: [u8; 41]) -> Option<Self> {
+        let half = |n: usize| u16::from_le_bytes([bytes[n], bytes[n + 1]]);
+        let input = match bytes[0] {
+            0 => Self::Reset,
+            1 => Self::Keys(KeyMask::new(half(1))?),
+            2 => Self::Cartridge(CartInput::Sensors(SensorSample {
+                solar: bytes[1],
+                gyro_z: U12::new(half(2))?,
+                tilt_x: U12::new(half(4))?,
+                tilt_y: U12::new(half(6))?,
+            })),
+            3 => Self::Cartridge(CartInput::CardScan(CardId {
+                len: u64::from_le_bytes(bytes[1..9].try_into().ok()?),
+                sha256: bytes[9..].try_into().ok()?,
+            })),
+            4 => Self::ExternalSio(SioPins {
+                sc: bytes[1] & 1 != 0,
+                sd: bytes[1] & 2 != 0,
+                si: bytes[1] & 4 != 0,
+                so: bytes[1] & 8 != 0,
+            }),
+            _ => return None,
+        };
+        (input.to_record() == bytes).then_some(input)
+    }
+}

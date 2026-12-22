@@ -1632,7 +1632,7 @@ fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
 
-    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 3));
+    assert_eq!((GBA_MACHINE_TAG, GBA_BEHAVIOR_EPOCH), (*b"GBA1", 4));
     let layouts = gba_file_layouts();
     assert_eq!(
         layouts[1..]
@@ -1640,13 +1640,14 @@ fn gba_standalone_board_identity() {
             .map(|(tag, version, _)| (*tag, *version))
             .collect::<Vec<_>>(),
         [
-            (*b"GBAB", 3),
+            (*b"GBAB", 4),
             (*b"GBAD", 1),
             (*b"GBAT", 1),
             (*b"GBAV", 2),
             (*b"GBAS", 1),
             (*b"AGBP", 1),
-            (*b"GBAC", 1)
+            (*b"GBAC", 1),
+            (*b"GBAP", 1)
         ]
     );
     for (tag, version, layout) in layouts {

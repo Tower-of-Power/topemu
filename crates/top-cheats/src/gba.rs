@@ -409,3 +409,86 @@
 //!     <https://www.supercheats.com/gameboyadvance/pokemon-emerald/3170/ar-codes/cool-codes/>.
 //! 16. `SuperCheats`, Pokemon Ruby codes (wild level patch),
 //!     <https://www.supercheats.com/gameboyadvance/pokemonrubycodes.htm>.
+
+use crate::{DecodeError, Kind, hex_text, parse_hex};
+
+/// Width of one aligned, little-endian GBA access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Width {
+    Byte = 1,
+    Half = 2,
+    Word = 4,
+}
+
+/// One live GBA cheat. ROM addresses are CPU addresses in any Game Pak
+/// wait-state window. RAM cheats target canonical EWRAM or IWRAM.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RawPatch {
+    pub kind: Target,
+    pub address: u32,
+    pub width: Width,
+    pub value: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Target {
+    Ram,
+    Rom,
+}
+
+/// Decode `ADDRESS:VALUE` using two, four or eight hex value digits.
+///
+/// # Errors
+/// Rejects invalid syntax, alignment and targets outside the admitted regions.
+pub fn decode_raw(kind: Kind, code: &str) -> Result<RawPatch, DecodeError> {
+    let kind = match kind {
+        Kind::Ram => Target::Ram,
+        Kind::Rom => Target::Rom,
+        _ => return Err(DecodeError::OutOfRange("GBA raw cheat formats")),
+    };
+    let (address, value) = code
+        .split_once([':', '='])
+        .ok_or(DecodeError::MissingSeparator)?;
+    let address = hex_text(address);
+    let value = hex_text(value);
+    if address.len() != 8 {
+        return Err(DecodeError::WrongLength);
+    }
+    let width = match value.len() {
+        2 => Width::Byte,
+        4 => Width::Half,
+        8 => Width::Word,
+        _ => return Err(DecodeError::WrongLength),
+    };
+    let patch = RawPatch {
+        kind,
+        address: parse_hex(address, DecodeError::AddressTooWide)?,
+        width,
+        value: parse_hex(value, DecodeError::ValueTooWide)?,
+    };
+    patch.validate()?;
+    Ok(patch)
+}
+
+impl RawPatch {
+    /// # Errors
+    /// Rejects unaligned, out-of-range or oversized operations.
+    pub fn validate(self) -> Result<(), DecodeError> {
+        let bytes = u32::from(self.width as u8);
+        if self.address % bytes != 0 {
+            return Err(DecodeError::OddAddress);
+        }
+        let admitted = match self.kind {
+            Target::Ram => matches!(self.address, 0x0200_0000..=0x0203_ffff | 0x0300_0000..=0x0300_7fff),
+            Target::Rom => matches!(self.address, 0x0800_0000..=0x0dff_ffff),
+        };
+        if !admitted {
+            return Err(DecodeError::OutOfRange("GBA cheat memory"));
+        }
+        if self.width != Width::Word && self.value >= 1 << (bytes * 8) {
+            return Err(DecodeError::ValueTooWide);
+        }
+        Ok(())
+    }
+}

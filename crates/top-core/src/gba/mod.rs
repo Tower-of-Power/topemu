@@ -6,6 +6,7 @@
 
 pub mod board;
 pub mod cart;
+mod cheats;
 pub mod debug;
 mod devices;
 pub mod dma;
@@ -20,6 +21,8 @@ pub mod sound;
 pub mod state;
 pub mod timers;
 
+pub use top_arm::gba::GbaSnapshot;
+pub use top_bus::Size;
 pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
@@ -48,6 +51,7 @@ use crate::{
     exec::{Composition, Exec, Execution, ResourceTable, TableKind, static_table},
 };
 
+pub use cheats::{GBA_MAX_CHEATS, GbaCheatError};
 pub use board::{GbaCartConfig, GbaConfig, GbaConfigError};
 pub use debug::{
     GbaBeat, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaIoView, GbaProbeSink, GbaRegion,
@@ -133,8 +137,13 @@ pub enum RunError {
 
 /// Reusable private recovery image and the sink receiving the accepted prefix.
 pub struct GbaRunWorkspace<'a> {
-    recovery: GbaSlot,
+    state: GbaRunState,
     output: &'a mut dyn FrameSink,
+}
+
+/// Recovery and one-use stop context, independent of the output borrow.
+pub struct GbaRunState {
+    recovery: GbaSlot,
     reasons: Vec<GbaEvent>,
     resume: Option<Resume>,
 }
@@ -187,6 +196,19 @@ impl System<Gba> {
         self.machine.sys.identity
     }
 
+    #[must_use]
+    pub const fn gba_last_input_seq(&self) -> Option<u64> {
+        match self.machine.sys.board.last_input {
+            Some(input) => Some(input.seq),
+            None => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn gba_fingerprint(&self) -> [u8; 16] {
+        self.machine.identity_fingerprint()
+    }
+
     /// Canonical backup payload of the Game Pak, for persistence. Empty
     /// without writable backing.
     #[must_use]
@@ -219,12 +241,12 @@ impl System<Gba> {
 
     #[must_use]
     pub fn gba_workspace<'a>(&self, output: &'a mut dyn FrameSink) -> GbaRunWorkspace<'a> {
-        GbaRunWorkspace {
-            recovery: self.gba_slot(),
-            output,
-            reasons: Vec::new(),
-            resume: None,
-        }
+        GbaRunWorkspace { state: self.gba_run_state(), output }
+    }
+
+    #[must_use]
+    pub fn gba_run_state(&self) -> GbaRunState {
+        GbaRunState { recovery: self.gba_slot(), reasons: Vec::new(), resume: None }
     }
 
     /// # Errors
@@ -240,15 +262,16 @@ impl System<Gba> {
         }
         let b = &mut self.machine.sys.board;
         if b.last_input
-            .is_some_and(|last| (edge, input.seq) <= (last.edge, last.seq))
+            .is_some_and(|last| edge < last.edge || input.seq <= last.seq)
         {
             return Err(InputError::OutOfOrder);
         }
-        let keys = match input.input {
-            GbaInput::Keys(keys) => Some(keys.bits()),
-            GbaInput::Reset => None,
-            _ => return Err(InputError::UnsupportedInput),
-        };
+        if matches!(input.input, GbaInput::ExternalSio(_))
+            || matches!(input.input, GbaInput::Cartridge(_))
+                && self.machine.sys.devices.cart.0.is_none()
+        {
+            return Err(InputError::UnsupportedInput);
+        }
         let next = b
             .inputs
             .iter_mut()
@@ -257,7 +280,7 @@ impl System<Gba> {
         let event = board::Input {
             edge,
             seq: input.seq,
-            keys,
+            record: input.input.to_record(),
         };
         *next = Some(event);
         b.last_input = Some(event);
@@ -302,6 +325,32 @@ impl System<Gba> {
         workspace: &mut GbaRunWorkspace<'_>,
         probes: &mut dyn GbaProbeSink,
     ) -> Result<GbaStop, RunError> {
+        self.run_gba_observed(target, None, &mut workspace.state, workspace.output, probes)
+    }
+
+    /// Run to the retained field boundary, a caller limit, or an observed stop.
+    ///
+    /// # Errors
+    /// Invalid cuts and incompatible recovery slots leave the machine intact.
+    pub fn run_gba_field_stoppable(
+        &mut self,
+        field: GbaField,
+        limit: GbaCut,
+        state: &mut GbaRunState,
+        output: &mut dyn FrameSink,
+        probes: &mut dyn GbaProbeSink,
+    ) -> Result<GbaStop, RunError> {
+        self.run_gba_observed(limit, Some(field), state, output, probes)
+    }
+
+    fn run_gba_observed(
+        &mut self,
+        target: GbaCut,
+        field: Option<GbaField>,
+        state: &mut GbaRunState,
+        output: &mut dyn FrameSink,
+        probes: &mut dyn GbaProbeSink,
+    ) -> Result<GbaStop, RunError> {
         self.check_target(target)?;
         if target == self.gba_cut() {
             return Ok(GbaStop {
@@ -310,10 +359,10 @@ impl System<Gba> {
                 access: self.gba_pending_grant(),
             });
         }
-        top_state::save(&mut self.machine, &mut workspace.recovery)?;
-        workspace.reasons.clear();
+        top_state::save(&mut self.machine, &mut state.recovery)?;
+        state.reasons.clear();
         let revision = probes.rules_revision();
-        let mut pending = workspace
+        let mut pending = state
             .resume
             .take()
             .filter(|resume| {
@@ -328,6 +377,18 @@ impl System<Gba> {
         let mut accepted = target;
         loop {
             let edge = self.machine.sys.next();
+            let mut field_boundary = false;
+            if let Some(field) = field {
+                let bound = self.gba_field_target(field);
+                if edge >= bound.edge() {
+                    accepted = accepted.min(bound);
+                    if edge > accepted.edge() {
+                        break;
+                    }
+                    // Inspect the boundary once, without following the next interval.
+                    field_boundary = true;
+                }
+            }
             // Probe the accepted edge on disposable state for equal-cut
             // pre-phase reasons. Replay still excludes that entire edge.
             if edge == u64::MAX || edge > accepted.edge() {
@@ -347,13 +408,16 @@ impl System<Gba> {
                 }
                 if cut < accepted {
                     accepted = cut;
-                    workspace.reasons.clear();
+                    state.reasons.clear();
                 }
-                workspace.reasons.push(event);
+                state.reasons.push(event);
             };
             self.machine.sys.step(edge, &mut (), Some(&mut discover));
+            if field_boundary {
+                break;
+            }
         }
-        top_state::load(&mut self.machine, &mut workspace.recovery)?;
+        top_state::load(&mut self.machine, &mut state.recovery)?;
         let mut publish = |event| {
             if let Some(index) = resumed.iter().position(|key| *key == event) {
                 resumed.remove(index);
@@ -362,19 +426,19 @@ impl System<Gba> {
                 probes.committed(event);
             }
         };
-        self.replay_prefix(accepted, workspace.output, Some(&mut publish));
-        self.machine.sys.mutation_admitted = !workspace.reasons.is_empty();
-        workspace.reasons.sort_by_key(|event| event.rank());
+        self.replay_prefix(accepted, output, Some(&mut publish));
+        self.machine.sys.mutation_admitted = !state.reasons.is_empty();
+        state.reasons.sort_by_key(|event| event.rank());
         resumed.retain(|event| event.at() == accepted);
         resumed.extend(
-            workspace
+            state
                 .reasons
                 .iter()
                 .copied()
                 .filter(|event| !event.committed()),
         );
         if !resumed.is_empty() {
-            workspace.resume = Some(Resume {
+            state.resume = Some(Resume {
                 instance: self.machine.instance(),
                 cut: accepted,
                 history: self.debug_epoch,
@@ -385,7 +449,7 @@ impl System<Gba> {
         }
         Ok(GbaStop {
             cut: accepted,
-            reasons: core::mem::take(&mut workspace.reasons),
+            reasons: core::mem::take(&mut state.reasons),
             access: self.gba_pending_grant(),
         })
     }
