@@ -8,7 +8,8 @@ pub struct A7800DisplayListView {
     /// Row-major RGB. Missing dots (such as before a mid-field attach) are absent.
     pub pixels: Vec<Option<[u8; 3]>>,
     pub zones: Vec<A7800DisplayZone>,
-    /// Indexed by output raster line relative to `top_line`.
+    /// Indexed by output raster line relative to `top_line`. The final entry
+    /// covers the last DMA pass, whose pixels fall in vertical blanking.
     pub rows: Vec<A7800DisplayRow>,
 }
 
@@ -45,6 +46,7 @@ pub struct A7800DisplayRow {
 
 pub struct A7800DisplayObject {
     pub header: u16,
+    /// Raw graphics or character-map pointer from the header.
     pub source: u16,
     pub palette: u8,
     pub width: u8,

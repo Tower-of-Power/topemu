@@ -1185,6 +1185,9 @@ debug-a5200-screen = Pantalla
 debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
 debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.
 
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = Lista de visualización de MARIA
+
 # Context: Empty state of the MARIA display list debugger.
 debug-a7800-dl-wait = Esperando al DMA de MARIA…
 

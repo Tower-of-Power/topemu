@@ -146,9 +146,9 @@ impl Pass {
         let flags = self
             .dll
             .iter()
-            .find(|&(address, _)| *address == zone.dll)?
-            .1;
+            .find_map(|&(address, data)| (address == zone.dll).then_some(data));
         self.dll.clear();
+        let flags = flags?;
         let index = zones.len();
         zones.push(A7800DisplayZone {
             dll: zone.dll,

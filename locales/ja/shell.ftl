@@ -1182,6 +1182,9 @@ debug-a5200-screen = 画面
 debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
 debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
 
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA 表示リスト
+
 # Context: Empty state of the MARIA display list debugger.
 debug-a7800-dl-wait = MARIA の DMA を待機中…
 

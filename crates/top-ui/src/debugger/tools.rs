@@ -863,7 +863,7 @@ impl Tools {
             for (panel, id) in [
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
-                (Panel::A7800DisplayList, "debug-a5200-dl"),
+                (Panel::A7800DisplayList, "debug-a7800-dl"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));

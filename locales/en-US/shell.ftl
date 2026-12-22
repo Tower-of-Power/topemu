@@ -1202,6 +1202,9 @@ shell-debugger-jag-load-waiting = Run through a complete video field to see bus 
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
 
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA display list
+
 # Context: Empty state of the MARIA display list debugger.
 debug-a7800-dl-wait = Waiting for MARIA DMA…
 
