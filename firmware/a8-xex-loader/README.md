@@ -11,8 +11,8 @@ through DOSINI. The loader reads the remaining sectors through SIOV
 Sector 4 starts an ordered stream of records. Each record contains the
 little-endian start and inclusive end addresses, a byte that is 1 on the
 last record and 0 otherwise, and the payload. Zero padding fills the rest
-of the disk. The guest applies the RUNAD fallback and INITAD checks after
-each copy as specified by [media rules 30–31][media]. A failed SIO read
+of the disk. The guest checks the RUNAD fallback before each copy and
+checks INITAD after it, following [media rules 30–31][media]. A failed SIO read
 returns to the OS without transferring control through RUNAD.
 
 Version 1 accepts writes to $0800–$BFFF and $02E0–$02E3. Launch requires
