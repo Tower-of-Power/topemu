@@ -2610,12 +2610,12 @@ mod cd {
         let pair = grid.serial_pair_period(false);
         cd.sample_observed(seek, true, &mut pins, &mut events);
         cd.sample_observed(done, true, &mut pins, &mut events);
-        cd.sample_observed(
-            (done + turn).div_ceil(pair) * pair,
-            true,
-            &mut pins,
-            &mut events,
-        );
+        let reply_at = done + turn;
+        cd.sample_observed(reply_at, true, &mut pins, &mut events);
+        let playback_at = reply_at.div_ceil(pair) * pair;
+        if playback_at != reply_at {
+            cd.sample_observed(playback_at, true, &mut pins, &mut events);
+        }
         assert!(events.0.contains(&DebugEvent::DsaCommand(0x0101)));
         assert!(events.0.contains(&DebugEvent::DsaReply(0x0101)));
         assert!(events.0.contains(&DebugEvent::CdSector {
@@ -3101,6 +3101,22 @@ mod cd {
             jerry.read(0xa14e, end, grid.system_period().get()),
             Some(0x5249)
         );
+
+        // Jerry still receives routed media data when it drives its bit clock.
+        let system = grid.system_period().get();
+        access(&mut split, 0x10, Some(4)); // Leave FIFO enabled and turn off the serial route.
+        for (sys, routed) in [(&mut split, false), (&mut restored, true)] {
+            sys.machine
+                .sys
+                .board
+                .jerry
+                .chip
+                .write(0xa156, 0x15, 0xffff, end, system);
+            run(sys, &mut Play, end + 2048 * system);
+            for word in sys.jag_debug_audio().rx {
+                assert_eq!(word != 0 && word != u16::MAX, routed);
+            }
+        }
     }
 
     fn storage(part: Option<super::super::MemoryTrack>) -> System<Jag> {
