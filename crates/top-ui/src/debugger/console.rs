@@ -44,7 +44,9 @@ impl Debugger {
             if is_pce {
                 command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
             }
-            command = console_buttons(ui, console, is_pce, is_gb).or(command);
+            if let Some(action) = console_buttons(ui, console, is_pce, is_gb) {
+                command = Some(action);
+            }
             if console.dropped != 0 {
                 let dropped = ui.weak(if is_pce {
                     t!(

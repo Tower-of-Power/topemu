@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Project HuC6280 logical, bus and image addresses onto debugger sidecars.
+//! Project `HuC6280` logical, bus and image addresses onto debugger sidecars.
 
 use alloc::{string::String, sync::Arc};
 use top_core::{
@@ -117,9 +117,9 @@ pub(super) fn view(session: &PceSession, pc: Option<u32>, interleaved: bool) -> 
 
 pub(super) fn check_rom(system: &System<Pce>, address: PceCodeAddress) -> Result<(), DebugError> {
     if let PceCodeAddress::Rom(offset) = address
-        && !system
+        && system
             .pce_debug_bytes(PceSpace::Card)
-            .is_some_and(|bytes| (offset as usize) < bytes.len())
+            .is_none_or(|bytes| (offset as usize) >= bytes.len())
     {
         return Err(DebugError::InvalidTarget);
     }
