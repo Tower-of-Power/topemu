@@ -556,7 +556,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut audio_config = self.audio_config;
         audio_config.output = self.config.settings.master_volume;
         audio_config.output.muted |= !audible;
-        let layout = if staged.is_libretro() || staged.is_jag() {
+        let layout = if staged.is_libretro() {
             input::Layout::Libretro
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx

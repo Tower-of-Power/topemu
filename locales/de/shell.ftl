@@ -1987,3 +1987,12 @@ debug-jag-bus-writer-pc = Zum letzten Schreibbefehl bei { $pc }
 debug-jag-bus-writer-dma = Letzter Schreibzugriff: DMA-Transfer { $beat } bei Takt { $at }
 debug-jag-bus-writer-unknown = Der letzte Schreibzugriff wurde erfasst, der zugehörige Befehl ist unbekannt.
 debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf dieses Byte aufgezeichnet.
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Speicherbus je Prozessor
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Anteil jedes Halbbilds, in dem der Bus belegt ist. Das Zählen kostet etwas Tempo, solange dieses Fenster offen ist.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = Wartezeit { $percent }% · { $transfers } Übertragungen

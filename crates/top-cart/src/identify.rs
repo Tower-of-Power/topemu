@@ -38,7 +38,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "sgx", "gba", "agb",
+    "sgx", "gba", "agb", "j64", "jag",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -132,6 +132,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if gba_extension(name) {
         return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
+    }
+    if jaguar_extension(name) {
+        return Err(Foreign::OtherSystem(Family::Jaguar.label()));
     }
     identify_md(name, head, len).map_err(Foreign::from)
 }
@@ -314,6 +317,9 @@ pub enum Family {
     /// SuperGrafx `HuCard` software: the same native core and session as
     /// [`Self::PcEngine`], listed as its own library system.
     SuperGrafx,
+    /// Atari Jaguar cartridge software. Jaguar cartridges carry no
+    /// signature, so `.j64`, `.jag` or an explicit choice select it.
+    Jaguar,
 }
 
 impl From<sms::System> for Family {
@@ -363,6 +369,7 @@ impl Family {
             Self::Atari7800 => "Atari 7800",
             Self::PcEngine => PC_ENGINE_LABEL,
             Self::SuperGrafx => "SuperGrafx",
+            Self::Jaguar => "Jaguar",
         }
     }
 
@@ -619,6 +626,7 @@ impl FamilyCandidates {
                                 | Family::Fds
                                 | Family::PcEngine
                                 | Family::SuperGrafx
+                                | Family::Jaguar
                         )
                     })
                     .map(Family::label)
@@ -810,6 +818,9 @@ impl FamilyCandidates {
         if let Some(resolution) = self.resolve_lynx(choice) {
             return Ok(resolution);
         }
+        if let Some(resolution) = self.resolve_jaguar(choice) {
+            return Ok(resolution);
+        }
         if let Some(resolution) = self.resolve_pocket(choice)? {
             return Ok(resolution);
         }
@@ -867,6 +878,26 @@ impl FamilyCandidates {
                 || self
                     .declaration
                     .is_some_and(|family| family != Family::Lynx),
+        })
+    }
+
+    /// Jaguar cartridges have no header to sniff (`top_core::jag`), so only
+    /// the file name or the player's choice names them.
+    fn resolve_jaguar(self, choice: FamilyChoice) -> Option<FamilyResolution> {
+        let provenance = match choice {
+            FamilyChoice::Explicit(Family::Jaguar) => FamilyProvenance::Explicit,
+            FamilyChoice::Auto if self.extension == Some(Family::Jaguar) => {
+                FamilyProvenance::Extension
+            }
+            _ => return None,
+        };
+        Some(FamilyResolution {
+            family: Family::Jaguar,
+            provenance,
+            conflicting_hints: self.md_header
+                || self
+                    .declaration
+                    .is_some_and(|family| family != Family::Jaguar),
         })
     }
 
@@ -1426,6 +1457,10 @@ fn a5200_extension(name: FileName<'_>) -> bool {
     name.has_extension("a52") || name.has_extension("car")
 }
 
+fn jaguar_extension(name: FileName<'_>) -> bool {
+    name.has_extension("j64") || name.has_extension("jag")
+}
+
 fn extension_family(name: FileName<'_>) -> Option<Family> {
     sg_family(name).or_else(|| {
         name.extension.and_then(|ext| {
@@ -1451,6 +1486,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoyColor)
             } else if gba_extension(name) {
                 Some(Family::GameBoyAdvance)
+            } else if jaguar_extension(name) {
+                Some(Family::Jaguar)
             } else if ["sfc", "smc", "swc", "fig"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -2464,5 +2501,31 @@ mod tests {
                 Err(FamilyError::Foreign(Foreign::NotCartridge))
             );
         }
+    }
+
+    #[test]
+    fn jaguar_is_named_by_its_extension_or_the_players_choice() {
+        use super::{FamilyChoice, FileName, identify_family};
+        let mut rom = alloc::vec![0_u8; 0x2000];
+        rom[0x400..0x404].copy_from_slice(&[4; 4]);
+        let resolve = |file: &'static str, choice| {
+            let name = FileName {
+                base: Some(file),
+                extension: file.rsplit_once('.').map(|(_, ext)| ext),
+            };
+            identify_family(name, &rom, rom.len() as u64, None)
+                .unwrap()
+                .resolve(choice)
+                .map(|resolution| resolution.family)
+        };
+        for file in ["game.j64", "GAME.J64", "game.jag"] {
+            assert_eq!(resolve(file, FamilyChoice::Auto), Ok(Family::Jaguar));
+        }
+        assert_ne!(resolve("game.bin", FamilyChoice::Auto), Ok(Family::Jaguar));
+        assert_eq!(
+            resolve("game.bin", FamilyChoice::Explicit(Family::Jaguar)),
+            Ok(Family::Jaguar)
+        );
+        assert!(has_rom_extension("j64") && has_rom_extension("JAG"));
     }
 }

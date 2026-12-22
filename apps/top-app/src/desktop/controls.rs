@@ -254,6 +254,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
     match family {
         top_content::Family::S32x | top_content::Family::MegaDrive => Layout::MegaDrive,
         top_content::Family::Lynx => Layout::Lynx,
+        top_content::Family::Jaguar => Layout::Jaguar,
         top_content::Family::GameBoy | top_content::Family::GameBoyColor => Layout::GameBoy,
         top_content::Family::GameBoyAdvance => Layout::GameBoyAdvance,
         top_content::Family::MasterSystem
@@ -332,6 +333,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             if crate::launch::pcfx::game_key(&game.key) {
                 return [status.port_one_device, status.port_two_device]
                     .contains(&Some(top_session::PCFX_MOUSE));
+            }
+            if game.family == top_content::Family::Jaguar {
+                // The ST and Amiga mice, controller codes 5 to 7.
+                return [status.port_one_device, status.port_two_device]
+                    .into_iter()
+                    .flatten()
+                    .any(|device| (5..=7).contains(&device));
             }
             if game.family == top_content::Family::Snes {
                 return [status.port_one_device, status.port_two_device]
@@ -916,6 +924,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         if crate::launch::tdo::game_key(key) {
             return Some(System::Tdo);
         }
+        if crate::launch::jag::cd_game_key(key) {
+            return Some(System::JaguarCd);
+        }
         if crate::launch::pcfx::game_key(key) {
             return Some(System::PcFx);
         }
@@ -1005,6 +1016,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.binding_layer(input_layout_or_default(self.game_family(game)), Some(game))
     }
 
+    /// The devices on both Jaguar ports, for this game or globally.
+    pub(super) fn jag_devices(&self, game: Option<&str>) -> [u32; 2] {
+        crate::launch::jag::ports(&self.config.settings, game.unwrap_or_default())
+    }
+
     pub(super) fn port_setting(&self, game: Option<&str>, option: &str) -> Option<&str> {
         let config = &self.config.settings;
         game.and_then(|game| config.game_options.get(game))
@@ -1076,6 +1092,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 top_i18n::with_locale(self.bridge.locale(), crate::launch::tdo::options)
                     .into_iter()
                     .filter(|option| crate::launch::tdo::PORTS.contains(&option.key.as_str()))
+                    .collect()
+            } else if layout == Layout::Jaguar {
+                crate::launch::jag::options(false)
+                    .1
+                    .into_iter()
+                    .filter(|option| crate::launch::jag::PORTS.contains(&option.key.as_str()))
                     .collect()
             } else if layout == Layout::PcFx {
                 crate::launch::pcfx::options()
@@ -1160,6 +1182,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     });
                 }
             }
+            return page;
+        }
+        if layout == Layout::Jaguar {
+            // An empty port and the mice have no pad rows: the mouse moves
+            // the guest pointer and its two buttons.
+            let devices = self.jag_devices(game);
+            for (section, device) in page.ports.iter_mut().zip(devices) {
+                if device == 0 || device >= 5 {
+                    section.rows.clear();
+                }
+            }
+            self.player_cards(&mut page, layout, game);
             return page;
         }
         if layout == Layout::PcFx {
@@ -1772,6 +1806,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     | Layout::Snes
                     | Layout::Nes
                     | Layout::PcFx
+                    | Layout::Jaguar
             ) && let Some(options) = config.game_options.get_mut(game)
             {
                 let keys: &[&str] = match layout {
@@ -1781,6 +1816,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     Layout::Snes => &top_session::SNES_PORT_KEYS,
                     Layout::Nes => &top_session::NES_PORT_KEYS,
                     Layout::PcFx => &crate::launch::pcfx::PORTS,
+                    Layout::Jaguar => &crate::launch::jag::PORTS,
                     _ => &[],
                 };
                 for key in keys {
@@ -1796,6 +1832,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.bindings_changed();
             if layout == Layout::PcFx {
                 let devices = crate::launch::pcfx::ports(&self.config.settings, game);
+                if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
+                    for (port, device) in [0, 1].into_iter().zip(devices) {
+                        if let Err(error) = running
+                            .core
+                            .send(top_runtime::Command::SetPortDevice { port, device })
+                        {
+                            self.report(error);
+                            break;
+                        }
+                    }
+                }
+            }
+            if layout == Layout::Jaguar {
+                let devices = self.jag_devices(Some(game));
                 if let Some(running) = self.game.as_mut().filter(|running| running.key == game) {
                     for (port, device) in [0, 1].into_iter().zip(devices) {
                         if let Err(error) = running

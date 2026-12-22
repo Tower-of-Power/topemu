@@ -998,3 +998,56 @@ settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integri
 
 # Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
 settings-bios-slot-gba-bios = Game Boy Advance BIOS
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: BIOS settings row and launch-failure text: the Jaguar console boot ROM. Room: ~32 characters.
+settings-bios-slot-jag-boot = Jaguar boot ROM
+# Context: BIOS settings row and launch-failure text: the Jaguar DSP wave table ROM. Room: ~32 characters.
+settings-bios-slot-jag-wave = Jaguar DSP wave ROM
+# Context: BIOS settings row and launch-failure text: the retail Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios = Jaguar CD BIOS · Retail
+# Context: BIOS settings row and launch-failure text: the developer Jaguar CD BIOS. Room: ~32 characters.
+settings-bios-slot-jag-cd-bios-developer = Jaguar CD BIOS · Developer
+# Context: BIOS settings row and launch-failure text: the Memory Track save cartridge image. Room: ~32 characters.
+settings-bios-slot-jag-memory-track = Memory Track cartridge
+# Context: Title of the Jaguar save manager window. Room: ~28 characters.
+jag-saves-title = Jaguar saves
+# Context: Settings button that opens the Jaguar save manager. Room: ~32 characters.
+jag-saves-open = Manage Jaguar saves
+# Context: Button in the Jaguar save manager that reads the files again. Room: ~24 characters.
+jag-saves-reload = Refresh saves
+# Context: Help line under the Jaguar save images. Room: two lines.
+jag-saves-backup-note = Import and delete keep the previous file beside it, with .bak added to its name.
+# Context: Jaguar save manager: this save has no file yet. Room: ~40 characters.
+jag-saves-empty = Nothing saved yet.
+# Context: Jaguar save manager: file size; $bytes is a byte count. Room: ~24 characters.
+jag-saves-size = { $bytes } bytes
+# Context: Jaguar save manager: a running game holds this save. Room: two lines.
+jag-saves-in-use = Close the running game before importing or deleting this save.
+# Context: Button: copy one Jaguar save to a chosen file. Room: ~20 characters.
+jag-saves-export = Export save
+# Context: Button: replace one Jaguar save with a chosen file. Room: ~20 characters.
+jag-saves-import = Import save
+# Context: Button: delete one Jaguar save. Room: ~20 characters.
+jag-saves-delete = Delete save
+# Context: Second press that confirms deleting a Jaguar save. Room: ~24 characters.
+jag-saves-confirm-delete = Confirm deletion
+# Context: Name of the save memory inside the Jaguar CD unit. Room: one line.
+jag-saves-cd-eeprom = CD unit EEPROM (all discs)
+# Context: Name of the Memory Track save cartridge memory. Room: one line.
+jag-saves-memory-track = Memory Track (all discs)
+# Context: Name of the save memory on a Jaguar cartridge. Room: one line.
+jag-saves-cartridge = Cartridge EEPROM
+# Context: Jaguar save manager: the cartridge has no save memory. Room: one line.
+jag-saves-none = This cartridge has no save memory.
+# Context: Jaguar save manager opened without a game. Room: two lines.
+jag-saves-choose-game = Open a game's settings to manage its cartridge save.
+# Context: Import error: the chosen file has the wrong size; $expected and $found are byte counts. Room: two lines.
+jag-saves-wrong-size = The file has { $found } bytes, but this save needs { $expected }.
+# Context: Confirmation after exporting a Jaguar save. Room: one line.
+jag-saves-exported = Save exported.
+# Context: Confirmation after importing a Jaguar save. Room: one line.
+jag-saves-imported = Save imported.
+# Context: Confirmation after deleting a Jaguar save. Room: one line.
+jag-saves-deleted = Save deleted.

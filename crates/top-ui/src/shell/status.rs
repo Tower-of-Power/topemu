@@ -92,9 +92,10 @@ pub struct ShellStatus<'a> {
     pub fired_hacks: &'a [(&'a str, &'a str)],
     /// The cartridge board the game runs on (Q94).
     pub board: Option<&'a BoardReading<'a>>,
-    /// An Atari 5200 game is running: its on-screen keypad and joystick
-    /// calibration are offered.
+    /// The running game's controller has a keypad, offered on screen.
     pub keypad: bool,
+    /// An Atari 5200 game is running: joystick calibration is offered.
+    pub stick_calibration: bool,
     /// Why the chosen shader preset was turned off, if it was. View has
     /// the command that turns it back on (Q88).
     pub shader_off: Option<&'a str>,

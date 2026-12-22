@@ -352,6 +352,8 @@ fn system_name(running: &Running) -> &'static str {
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
         Family::Atari7800 => Family::Atari7800.label(),
+        Family::Jaguar if crate::launch::jag::cd_game_key(&running.key) => "Jaguar CD",
+        Family::Jaguar => Family::Jaguar.label(),
     }
 }
 
@@ -359,11 +361,18 @@ const MEGA_CD_BRAM: &str = "Mega CD backup RAM";
 const NGCD_CARD: &str = "Neo Geo CD memory card";
 const MLD_BRAM: &str = "Mega LD backup RAM";
 const PCFX_BACKUP: &str = "PC-FX backup memory";
+/// The CD unit's EEPROM and the Memory Track, shared by every Jaguar CD disc.
+const JAG_CD_SAVES: &str = "Jaguar CD save memory";
 
 /// The backup store a disc system shares across games, if any.
 fn shared_store(running: &Running) -> Option<&'static str> {
     if running.ngcd {
         return Some(NGCD_CARD);
+    }
+    if running.family == top_content::Family::Jaguar
+        && crate::launch::jag::cd_game_key(&running.key)
+    {
+        return Some(JAG_CD_SAVES);
     }
     running.cd.as_ref().and_then(|cd| {
         Some(match cd.reading.kind {
@@ -385,6 +394,10 @@ fn staged_store(staged: &launch::Staged) -> Option<&'static str> {
         Some(MLD_BRAM)
     } else if staged.pcfx().is_some() {
         Some(PCFX_BACKUP)
+    } else if staged.family == top_content::Family::Jaguar
+        && crate::launch::jag::cd_game_key(&staged.key)
+    {
+        Some(JAG_CD_SAVES)
     } else {
         None
     }

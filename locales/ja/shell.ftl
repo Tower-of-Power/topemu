@@ -1984,3 +1984,12 @@ debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
 debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
 debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
 debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = プロセッサー別のメモリバス
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = 各フィールドのうちバスを占有した割合です。このパネルを開いている間は、計測のぶん少し遅くなります。
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = 待ち { $percent }% · 転送 { $transfers } 回

@@ -300,3 +300,80 @@ error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $fou
 error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Launch-failure reason: no Jaguar boot ROM. Room: a paragraph.
+jaguar-need-boot = Jaguar のブートROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen boot ROM file does not match the Boot ROM setting. Room: a paragraph.
+jaguar-wrong-boot = Jaguar のブートROMファイルが「ブートROM」の設定と一致しません。設定 → BIOS で検証済みのイメージを選ぶか、「ブートROM」を「自動」にしてください。
+# Context: Launch-failure reason: no Jaguar DSP wave table ROM. Room: a paragraph.
+jaguar-need-wave = Jaguar の DSP 波形ROMが見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen DSP wave ROM file is another image. Room: a paragraph.
+jaguar-wrong-wave = Jaguar の DSP 波形ROMに選んだファイルは、必要なイメージではありません。設定 → BIOS で検証済みのものを選んでください。
+# Context: Launch-failure reason: no Jaguar CD BIOS. Room: a paragraph.
+jaguar-need-cd-bios = Jaguar CD の BIOS が見つかりません。設定 → BIOS で選んでください。
+# Context: Launch-failure reason: the chosen Jaguar CD BIOS file does not match the CD BIOS setting. Room: a paragraph.
+jaguar-wrong-cd-bios = Jaguar CD の BIOS に選んだファイルが「CD BIOS」の設定と一致しません。設定 → BIOS で検証済みのイメージを選んでください。
+# Context: Launch-failure reason: a developer boot ROM was combined with the retail CD BIOS. Room: a paragraph.
+jaguar-need-developer-bios = 選んだブートROMには開発用 CD BIOS が必要です。このゲームの設定で「CD BIOS」を「開発用」にするか、別のブートROMを選んでください。
+# Context: Status line naming the running console: console name, TV standard, boot ROM. Room: one line.
+jaguar-board-full = { $console } · { $region } · { $boot }
+# Context: Launch-failure reason and settings line: the file is not a Jaguar cartridge image. Room: a paragraph.
+jaguar-cartridge-invalid = このファイルは Jaguar のカートリッジイメージとして使えません。
+# Context: Game settings, cartridge line; $size is a whole number of megabytes. Room: ~32 characters.
+jaguar-cartridge-size = { $size } MB カートリッジ
+# Context: Error when a file is chosen for a Jaguar BIOS slot it does not fit; $role is the slot name. Room: a paragraph.
+jaguar-bios-invalid = このファイルは { $role } として使えません。
+# Context: Launch-failure reason: a firmware file could not be read; $role is the slot name. Room: a paragraph.
+jaguar-bios-unreadable = { -product-name } は { $role } を読み込めませんでした。設定 → BIOS でファイルを確認してください。
+# Context: Error: the chosen path is a folder or a device, not a file. Room: a paragraph.
+jaguar-bios-not-a-file = 選んだパスはファイルではありません。
+# Context: BIOS settings row, description of the console boot ROM. Room: one line.
+jaguar-bios-boot-detail = 本体のブートROM(128 KiB):Series K、Model M、または Stubulator。
+# Context: BIOS settings row, description of the DSP wave table ROM. Room: one line.
+jaguar-bios-wave-detail = DSP の波形テーブルROM(4 KiB)。すべての Jaguar ゲームの起動に必要です。
+# Context: BIOS settings row, description of the retail Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-detail = 市販版 CD ユニットの BIOS(256 KiB)。Jaguar CD のゲームに必要です。
+# Context: BIOS settings row, description of the developer Jaguar CD BIOS. Room: one line.
+jaguar-bios-cd-developer-detail = 開発用 CD ユニットの BIOS(256 KiB)。「CD BIOS」が「開発用」のときに使います。
+# Context: BIOS settings row, description of the Memory Track cartridge image. Room: one line.
+jaguar-bios-memory-track-detail = セーブ用カートリッジ Memory Track のプログラム。任意で、Jaguar CD が使います。
+# Context: BIOS settings row status: an optional file that was not chosen. Room: ~28 characters.
+jaguar-bios-optional = 任意 · 未選択
+# Context: BIOS settings row status: a required file that was not found. Room: ~28 characters.
+jaguar-bios-not-found = 見つかりません
+# Context: Launch-failure reason: the disc image lost its session layout. Room: a paragraph.
+jaguar-disc-flattened = このディスクイメージには Jaguar CD の2つのセッションが残っていないため、起動できません。フラット化された CHD で起こります。元の CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image is ambiguous. Room: a paragraph.
+jaguar-disc-ambiguous = このディスクイメージのセッション構成は複数の解釈ができます。セッションが記録された CUE/BIN ダンプを使ってください。
+# Context: Launch-failure reason: the session layout of the disc image contradicts its tracks. Room: a paragraph.
+jaguar-disc-contradictory = このディスクイメージのセッション構成はトラックと矛盾しています。検証済みのダンプを使ってください。
+# Context: Appended to the launch failure of a disc that looks like a plain audio CD. Room: a paragraph.
+jaguar-disc-flattened-hint = Jaguar CD のゲームの場合は、イメージからセッション構成が失われています(フラット化された CHD)。CUE/BIN ダンプを使ってください。
+jaguar-console = Jaguar
+jaguar-cd-console = Jaguar CD
+jaguar-standard-pad = Jaguar コントローラー
+jaguar-port-empty = 未接続
+jaguar-team-tap = Team Tap
+jaguar-rotary = ロータリーコントローラー
+jaguar-rotary-identified = ロータリーコントローラー(識別可能)
+jaguar-mouse-st = Atari ST マウス
+jaguar-mouse-amiga = Amiga マウス
+jaguar-mouse-amiga-st-adapter = ST アダプター経由の Amiga マウス
+jaguar-launch-usage = topemu --jaguar --console ファイル --wave ファイル [--cart ファイル] [--boot k|m|stub93|stub94|open] [--cd ファイル] [--cd-eeprom ファイル] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
+jaguar-launch-read = { $path } から { $role } を読み込めませんでした。{ $error }
+jaguar-firmware-pairing = { $profile } では、本体ファームウェア { $console } と拡張の選択 { $expansion } を組み合わせられません。
+jaguar-firmware-expected = { $profile } には { $role }({ $image }、{ $length } バイト)が必要です
+jaguar-firmware-missing = { $expected }。イメージが指定されていません。
+jaguar-firmware-mismatch = { $expected }。指定されたイメージは { $length } バイト、SHA-1 は { $hash } です。
+jaguar-start-failed = Jaguar を起動できませんでした。{ $error }
+jaguar-cd-eeprom-size = Jaguar CD の EEPROM イメージはちょうど 128 バイトである必要があります。
+jaguar-cd-speed-unqualified = CD の固定速度には、検証済みの Jaguar CD ファームウェアが必要です。続けるにはネイティブ速度を選んでください。
+jaguar-state-machine-mismatch = スロット { $slot } には、保存時と同じ Jaguar の基板、ファームウェア、メディア、マシン設定が必要です。
+jaguar-state-save-mismatch = スロット { $slot } には、元のセッション開始時の EEPROM と Memory Track のイメージが必要です。
+jaguar-state-invalid = スロット { $slot } を読み込めませんでした。Jaguar のステートが無効か破損しています。
+jaguar-claim-cd-speed = 整合性の証明には、CD データ速度がゲーム制御である必要があります。
+jaguar-claim-clock-scale = 整合性の証明には、Jaguar 本体の標準クロックが必要です。
+jaguar-claim-idle-loop = 整合性の証明には、Jaguar のアイドルループスキップがオフである必要があります。
+jaguar-claim-unqualified = この Jaguar のファームウェアとメディアの組み合わせは、整合性の証明の認定待ちです。

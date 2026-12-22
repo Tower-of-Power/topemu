@@ -44,6 +44,7 @@ pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
     IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, UNQUALIFIED_CLAIM_REFUSAL,
+    option_schema,
 };
 
 /// Stable identifier for host diagnostics on identity mismatch.

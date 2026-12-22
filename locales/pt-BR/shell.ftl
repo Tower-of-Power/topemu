@@ -1987,3 +1987,12 @@ debug-jag-bus-writer-pc = Ir para a última instrução de escrita em { $pc }
 debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no ciclo { $at }
 debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
 debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.
+
+## Atari Jaguar and Jaguar CD (issue #718).
+
+# Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
+shell-performance-jag-bus = Barramento por processador
+# Context: Performance panel note under the Jaguar bus heading. Room: two lines.
+shell-performance-jag-note = Parcela de cada campo com o barramento ocupado. A contagem custa um pouco de velocidade enquanto o painel está aberto.
+# Context: Performance panel line under one Jaguar processor; $percent of a field waiting for the bus, $transfers a count. Room: one line.
+shell-performance-jag-wait = espera { $percent }% · { $transfers } transferências

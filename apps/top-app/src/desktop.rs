@@ -26,6 +26,7 @@ mod gun;
 mod hack_browser;
 mod input_profiles;
 mod input_profiles_pads;
+mod jag_saves;
 mod layout;
 mod library_data;
 mod library_details;
@@ -744,7 +745,7 @@ impl Running {
     }
 
     fn input_layout(&self) -> top_runtime::input::Layout {
-        if self.hosted.is_some() || crate::launch::jag::game_key(&self.key) {
+        if self.hosted.is_some() {
             top_runtime::input::Layout::Libretro
         } else if self.is_tdo() {
             top_runtime::input::Layout::Snes
@@ -861,6 +862,7 @@ struct Desktop<I = SdlInput> {
     config_save_after: Option<Duration>,
     bios: crate::bios::Settings,
     tdo_nvram: tdo_nvram::Manager,
+    jag_saves: jag_saves::Manager,
     ngcd_card_prep: Option<Receiver<Result<PathBuf, String>>>,
     saved_view: LibraryView,
     folders: Folders,
@@ -1117,6 +1119,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             builds: gl::Builds::default(),
             bios: crate::bios::Settings::new(&config.settings, folders.default_bios()),
             tdo_nvram: tdo_nvram::Manager::default(),
+            jag_saves: jag_saves::Manager::default(),
             ngcd_card_prep: None,
             config,
             config_save_after: None,
@@ -1668,6 +1671,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.browse_folders(window);
         }
         if let Err(error) = self.pick_tdo_export(window) {
+            self.report(error);
+        }
+        if let Err(error) = self.pick_jag_save(window) {
             self.report(error);
         }
         if let Err(error) = self.bios.show_picker(window) {
