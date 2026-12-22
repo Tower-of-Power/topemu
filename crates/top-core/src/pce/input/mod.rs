@@ -20,6 +20,8 @@ mod tests;
 
 use alloc::boxed::Box;
 
+pub(super) mod memory_base;
+
 use top_state::Pod;
 
 pub use topology::{

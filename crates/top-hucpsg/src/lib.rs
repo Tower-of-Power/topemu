@@ -225,6 +225,19 @@
 //!     `6k ≤ T` (single-source \[3]). The remainder carries over; no tick is lost
 //!     or repeated around a write.
 //!
+//! ## `SoundBox` profile
+//!
+//! 20. [`Profile::SoundBox`] is the PC-FX `HuC6230` wiring. The board clocks it
+//!     at master/3, and the `SoundBox` specification (behaviour 1) decides
+//!     where it differs from the package: tone, noise and LFO periods count
+//!     twice as many ticks; the waveform counter keeps running in noise mode;
+//!     `TRG` holds channel 1 at any `CTL`; with `CTL` ≠ 0 channel 0 is
+//!     modulated by channel 1's current value even while channel 1 is off, and
+//!     while the modulation is live its period is at least
+//!     [`SOUND_BOX_MIN_LFO_PERIOD`] ticks; a sample `s` is `2s − 31` half
+//!     units. The saved layout is the same; the board's identity carries the
+//!     profile (single-source, U-1751).
+//!
 //! ## Reference divergences
 //!
 //! The project reference is \[3]. An oracle comparison will differ in these
@@ -295,8 +308,12 @@
 
 mod chip;
 
-pub use chip::{ChannelState, ChannelView, NoiseState, NoiseView, Psg, PsgScalars, Revision};
+pub use chip::{
+    ChannelState, ChannelView, NoiseState, NoiseView, Profile, Psg, PsgConfig, PsgScalars, Revision,
+};
 
+/// Shortest carrier period, in ticks, while [`Profile::SoundBox`] modulates.
+pub const SOUND_BOX_MIN_LFO_PERIOD: u32 = 7;
 /// Master clocks per PSG tick \[1].
 pub const CLOCK_DIVIDER: u32 = 6;
 /// Number of channels \[1].
