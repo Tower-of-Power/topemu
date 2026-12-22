@@ -38,8 +38,14 @@ with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
 allowed workspace edges beyond the foundation. A family may name only
 foundation crates, chip crates, `top-audio` and `top-sio`, and never
 `top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
-another family. Use the optional `foundation` list if the family needs fewer
+another family in `deps`. Use the optional `foundation` list if the family needs fewer
 than the default four foundation crates. Chips may name only foundation crates.
+
+A family crate may also carry `contains = ["top-<family>"]`, which allows an
+edge to another family crate. It states physical containment: the console has
+that family's hardware inside it, as the Atari 7800 has the Atari 2600's. It
+is not a way to share convenient code, and containment cannot form a cycle.
+Adding an entry needs the architecture guardian's agreement in the pull request.
 
 CD media types (`CdMedia`, `FrameSource`, `MediaFault`, disc layout, sector
 evidence, Mode 1 error correction and ISO 9660 discovery) live in `top-disc`,
