@@ -16,6 +16,7 @@ use super::{
 };
 use crate::symbols::ld65;
 
+pub use super::export::{MariaData, MariaRecord, export_a7800_dasm as export_dasm};
 pub use super::{Place, Sidecar, SourceMap, Symbol, detect};
 
 const WINDOW: Window = Window {

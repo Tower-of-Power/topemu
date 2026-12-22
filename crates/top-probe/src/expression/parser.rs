@@ -296,8 +296,9 @@ impl<'a> Parser<'a> {
             Op::Constant(i64::from_ne_bytes(n.to_ne_bytes()))
         } else if self.selector == Selector::A7800 {
             match token {
-                "beam_x" => Op::A7800Position(A7800Position::BeamX),
-                "beam_y" => Op::A7800Position(A7800Position::BeamY),
+                "beam_x" | "cycle" => Op::A7800Position(A7800Position::BeamX),
+                "beam_y" | "line" => Op::A7800Position(A7800Position::BeamY),
+                "frame" => Op::A7800Position(A7800Position::Frame),
                 "zone" => Op::A7800Position(A7800Position::Zone),
                 name => {
                     let device =
