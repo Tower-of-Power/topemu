@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey MAPCTL / SYSCTL1 / HREV"
+question: "What are the exact `MAPCTL` readback bits, `MIKEYHREV` values across all Lynx I/II steppings, `SYSCTL1.1 = 0` power-off effects, and cold-reset register defaults?"
+impact: medium
+impact_note: "Model detection, boot-ROM unmapping, and power-off handling"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2221 — MAPCTL readback, MIKEYHREV revisions, SYSCTL1 power-off, and cold-reset defaults
 

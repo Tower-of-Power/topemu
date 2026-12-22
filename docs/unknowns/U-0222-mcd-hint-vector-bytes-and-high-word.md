@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Gate array level-4 vector"
+question: "Do H-INT byte writes update one lane, and is the `$FFFF` at `$70` forced or boot-ROM data?"
+impact: medium
+impact_note: "every Main level-4 handler address"
+---
 # U-0222 — Mega CD H-INT byte writes and the high word at $70
 
 - System: `mcd`

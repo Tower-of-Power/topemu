@@ -144,11 +144,11 @@ fn run(session: &mut PceSession, fields: u64, options: &Options) -> Result<(), S
     Ok(())
 }
 
-fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
     atomic_replace(path, bytes).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn write_ppm(path: &Path, frame: FrameRef<'_>) -> Result<(), String> {
+pub(super) fn write_ppm(path: &Path, frame: FrameRef<'_>) -> Result<(), String> {
     let mut bytes = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
     for row in 0..frame.height as usize {
         let start = row * frame.pitch as usize;
@@ -163,7 +163,7 @@ fn write_ppm(path: &Path, frame: FrameRef<'_>) -> Result<(), String> {
     write_output(path, &bytes)
 }
 
-fn write_wav(path: &Path, frames: &[[i16; 2]]) -> Result<(), String> {
+pub(super) fn write_wav(path: &Path, frames: &[[i16; 2]]) -> Result<(), String> {
     const RATE: u32 = 48_000;
     let len = u32::try_from(frames.len())
         .ok()

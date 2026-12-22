@@ -1,0 +1,365 @@
+{
+  "version": 1,
+  "layouts": [
+    {
+      "pressing": "Battle Morph (USA)",
+      "source": {
+        "dat_revision": "Redump Atari Jaguar CD 2026-10-23",
+        "cue_revision": "sha1:137ca0bc64c6869ddd1f66223e6efa155335332f",
+        "disc_id": "64385",
+        "disc_page": "https://redump.info/disc/64385",
+        "captured": "2026-12-22",
+        "confidence": "Redump pressing unverified. CUE and disc page agree with the TopEmu P0 media audit."
+      },
+      "tracks": [
+        {
+          "bytes": 9699648,
+          "sha1": "0d3c73be5642e47383002ad4c32bf4e7e3d26e59",
+          "indices": [
+            [
+              1,
+              0
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 1053696,
+          "sha1": "d158a6e26dbf31326b50ff9adcb37fc0d322669e",
+          "indices": [
+            [
+              1,
+              0
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 138314064,
+          "sha1": "b7414923c18462ad45d13f7443b8cc566d1fba9c",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 52094448,
+          "sha1": "591101706e7459f1374515ab5f8b070320c0cb13",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 82762176,
+          "sha1": "c7c709231360a2b81082ec458ec6cb6a59a5b5ec",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 82644576,
+          "sha1": "103e8ecb65eb4e2572410562c5506f15f0529068",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 82809216,
+          "sha1": "4053fc1df2a76d0432bfa8803c8d9a272865965f",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 81997776,
+          "sha1": "4b5a5fdc5abb9d386b67071a5a9e9fbc5f79a1f7",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 82762176,
+          "sha1": "0cbf360e78b6798071b1b01a790729d4ee3645ab",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 1401792,
+          "sha1": "ceee0c8acb98bb043e8147ac668363eb63e592db",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        }
+      ],
+      "sessions": [
+        {
+          "first_track": 1,
+          "start_lba": 0,
+          "lead_out_lba": 4124
+        },
+        {
+          "first_track": 2,
+          "start_lba": 15524,
+          "lead_out_lba": 273109
+        }
+      ],
+      "missing_regions": [
+        "The CUE and BINs omit the first-track pregaps for both sessions. Their physical contents are unverified."
+      ]
+    },
+    {
+      "pressing": "Myst (USA)",
+      "source": {
+        "dat_revision": "Redump Atari Jaguar CD 2026-10-23",
+        "cue_revision": "sha1:97c3215e3bcbec0e52c9010d6e250b7d18baaeb3",
+        "disc_id": "64389",
+        "disc_page": "https://redump.info/disc/64389",
+        "captured": "2026-12-22",
+        "confidence": "Redump pressing verified. CUE and disc page agree with the TopEmu P0 media audit."
+      },
+      "tracks": [
+        {
+          "bytes": 16739184,
+          "sha1": "dbd5b96ae8a1f07dcc48e935571699c7cb6b0c74",
+          "indices": [
+            [
+              1,
+              0
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 1056048,
+          "sha1": "06dbf45723156e88a1bdd8575f8746e8bfa72fb1",
+          "indices": [
+            [
+              1,
+              0
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 2187360,
+          "sha1": "e3f88de76e8a37ed9bb8131d4488f5d861bccb2c",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 264912816,
+          "sha1": "ab62811220b17e8fb5691985dee603dd1ba5cb94",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              148
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 43681344,
+          "sha1": "4fcf5263601f1f63f563dc113d9c7ca114728f1f",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 84695520,
+          "sha1": "956e81bb6563d53bb60383c0058dd5679e8df4ce",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 34122816,
+          "sha1": "b3f9fc712714c48e6d47dfa297244538a9c59337",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 73921008,
+          "sha1": "9ddfd3868e4d8214be3b88e5a3d9650294ef3664",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 36634752,
+          "sha1": "21c4527d9c724c5c02c1e33b8ab24b9df26fcc78",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        },
+        {
+          "bytes": 1404144,
+          "sha1": "3170e4147b4ea17b1cebe23d79f8dd195150b78d",
+          "indices": [
+            [
+              0,
+              0
+            ],
+            [
+              1,
+              149
+            ]
+          ],
+          "virtual_pregap": 0,
+          "postgap": 0
+        }
+      ],
+      "sessions": [
+        {
+          "first_track": 1,
+          "start_lba": 0,
+          "lead_out_lba": 7117
+        },
+        {
+          "first_track": 2,
+          "start_lba": 18517,
+          "lead_out_lba": 249221
+        }
+      ],
+      "missing_regions": [
+        "The CUE and BINs omit the first-track pregaps for both sessions. Their physical contents are unverified."
+      ]
+    }
+  ]
+}

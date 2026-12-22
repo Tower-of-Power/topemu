@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 PSG LFO"
+question: "With channel 1 in DDA mode, is channel 0 modulated by the DDA latch or by the waveform entry? When both counters expire on one tick, does channel 0 see the old or new value?"
+impact: low
+impact_note: "unusual LFO setups"
+filed_from: "[HuC6280 PSG specification](../../crates/top-hucpsg/src/lib.rs) (S-PCE-PSG #477) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1622 — HuC6280 PSG LFO source value in DDA and sampling order
 

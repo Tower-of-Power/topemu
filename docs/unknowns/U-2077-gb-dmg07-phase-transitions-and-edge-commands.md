@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Four-Player Adapter (`DMG-07`)"
+question: "Can P2–P4 set `RATE`/`SIZE` or send `$AA`/`$FF`, how do unaligned `$AA`/`$FF` and repeating non-`$FF` patterns behave, what fills packet 0, and does `RATE` survive soft Ping restart?"
+impact: medium
+impact_note: "Multi-console start/exit authority and packet-0 discard semantics"
+filed_from: "[Game Boy Four-Player Adapter (`DMG-07`) spec](../../crates/top-core/src/gb/dmg07.rs) (issue #839) on 2026-12-20 (remapped from issue text `U-2065..U-2071`, which were already allocated by `#769` R-LINK)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2077 — DMG-07 phase-transition authority, unaligned commands and initial Ping-residual packet
 

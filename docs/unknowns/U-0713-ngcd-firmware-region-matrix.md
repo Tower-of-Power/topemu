@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD nationality straps and guest overrides"
+question: "Which stock regions shipped with each PCB and BIOS revision, and which guest-region values are emitted by stock, Universe and SMKDan firmware?"
+impact: medium
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0713 — Neo Geo CD nationality straps and guest overrides
 

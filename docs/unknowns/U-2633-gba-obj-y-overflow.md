@@ -1,3 +1,10 @@
+---
+system: gba
+component: "When an overflowing OBJ Y interval intersects both early and late visible lines, is the late part rendered"
+question: "When an overflowing OBJ Y interval intersects both early and late visible lines, is the late part rendered?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2633 — When an overflowing OBJ Y interval intersects both early and late visible lines, is the late part rendered
 
 - System: `gba`

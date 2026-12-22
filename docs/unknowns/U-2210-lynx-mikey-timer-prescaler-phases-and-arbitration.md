@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey timers / arbitration"
+question: "What are the exact silicon tap phases of Mikey's 1024-tick shared prescaler across 1–64 µs domains and the exact 16-tick round-robin register-access arbitration schedule for timers 0–7 and audio 0–3?"
+impact: high
+impact_note: "Timer enable ordering and register access timing (`timers2.lnx`)"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2210 — Shared timer prescaler phases and 16-tick register arbitration slots
 

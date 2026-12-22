@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Open bus, empty slot and unmapped writes"
+question: "What does the 68000 read from an unmapped range (360000, 3A0000, 3E0000, E00000 and above, the AES battery-RAM range, the card window with no card), from an empty..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2401 — Open bus, empty slot and unmapped writes
 

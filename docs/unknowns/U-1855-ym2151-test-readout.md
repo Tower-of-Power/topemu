@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "Diagnostic readout"
+question: "Which internal data and timing changes do the test bits select?"
+impact: low
+impact_note: "Diagnostic use."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1855 — YM2151 diagnostics and internal data readback
 

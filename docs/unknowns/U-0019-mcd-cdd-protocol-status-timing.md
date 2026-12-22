@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "CDD (MiCom) protocol"
+question: "What is the complete CDD (MiCom) protocol: full command set, status codes, and the timing of status reports?"
+impact: high
+impact_note: "every Mega CD disc interaction uses it"
+---
 # U-0019 — CDD protocol: full command set, status codes, status-report timing
 
 - System: `mcd`

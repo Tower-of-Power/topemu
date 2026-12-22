@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "BIOS role matrix per board and the 512 KiB BIOS"
+question: "Which BIOS images, SM1 and SFIX images does each board row accept and load, do the NEO-MVH MV-1B and MV-1C boards use the system SM1 at all, and does the 512 KiB..."
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2410 — BIOS role matrix per board and the 512 KiB BIOS
 

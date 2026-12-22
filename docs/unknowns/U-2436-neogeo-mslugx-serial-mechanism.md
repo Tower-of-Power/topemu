@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Metal Slug X serial protection mechanism"
+question: "How does the Metal Slug X PROG board compute the answer that all references serve by reading 68000 work RAM, and what do byte reads and a reset do?"
+impact: medium
+impact_note: "Metal Slug X; MAME plus a registered hack"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2436 — Metal Slug X serial protection mechanism
 

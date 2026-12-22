@@ -992,6 +992,7 @@ pce-ld-media-invalid = The LD-ROM² image could not be opened.
 settings-cartridge-help-a5200 = Auto uses what is known about the file. Choose a type when the game does not start or looks wrong.
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
 settings-bios-slot-a5200-stock-bios = Atari 5200 stock BIOS
+# Context: BIOS settings, detail text of the Atari 5200 stock BIOS row. "Stock BIOS" is the choice of the Boot BIOS option. Room: one or two lines.
 settings-bios-detail-a5200-stock-bios = Required for Stock BIOS mode and integrity claims.
 
 ## Game Boy Advance BIOS (Settings → BIOS).

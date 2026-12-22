@@ -1,3 +1,10 @@
+---
+system: md
+component: "MegaWiFi cartridge window"
+question: "What is the register subdecode, peer interface and NOR descriptor?"
+impact: medium
+impact_note: "MegaWiFi homebrew"
+---
 # U-0266 — MegaWiFi cartridge window and NOR profile
 
 - System: `md`

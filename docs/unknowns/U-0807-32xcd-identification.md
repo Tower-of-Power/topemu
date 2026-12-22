@@ -1,3 +1,11 @@
+---
+system: 32xcd
+component: disc target hints
+question: "Which additional designations or hybrid discs make the hardware field ambiguous or incomplete?"
+impact: medium
+impact_note: library classification
+filed_from: "[32X CD composition](../../crates/top-core/src/x32cd/mod.rs) (reference 792, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0807 — 32X CD disc target hints
 

@@ -1,3 +1,10 @@
+---
+system: a2600, nes
+component: "NMOS RDY"
+question: "Which strobes and pending edges survive a held read?"
+impact: medium
+impact_note: affects bank selection and interrupt timing
+---
 # U-1403 — Held NMOS reads, peripheral strobes and pending edges
 
 **Question** — During an extended read, which VCS devices observe repeated

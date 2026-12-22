@@ -234,6 +234,31 @@ fn library_media_failed_url_waits_an_hour_and_oversize_stays_in_memory() {
 }
 
 #[test]
+fn jaguar_covers_are_recovered_and_accounted_for_after_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("media");
+    let picture = png();
+    let keys = ["jag", "jagcd"].map(|system| {
+        let mut cover = key(1, 0);
+        cover.game.system = system;
+        cover
+    });
+    let mut disk = Disk::open(root.clone(), 1 << 20);
+    for cover in &keys {
+        assert!(disk.store_original(cover, &picture));
+    }
+    drop(disk);
+    let mut reopened = Disk::open(root, 1 << 20);
+    assert_eq!(reopened.status().0, 2 * picture.len() as u64);
+    for cover in &keys {
+        assert_eq!(
+            reopened.original(cover).unwrap().as_deref(),
+            Some(picture.as_slice())
+        );
+    }
+}
+
+#[test]
 fn library_media_clear_leaves_the_games_indexes_and_hashes_alone() {
     let temp = tempfile::tempdir().unwrap();
     let cache = temp.path().join("Cache");

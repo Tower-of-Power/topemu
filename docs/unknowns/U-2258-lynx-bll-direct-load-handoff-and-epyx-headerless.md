@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "BLL `.o` / boot bypass"
+question: "What exact post-load CPU, Mikey, `MAPCTL`, and RAM bounds state apply to BLL `.o` (`BS93`) direct loads (D8 hack) and Epyx headerless carts?"
+impact: medium
+impact_note: "homebrew `.o` executables; Gearlynx register init + strict pre-load bounds check (`< $FC00`)"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2258 — BLL `.o` direct-load handoff state and Epyx headerless cartridges
 

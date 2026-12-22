@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Memory control"
+question: "What is the cold $3E latch on each ASIC?"
+impact: high
+impact_note: boot memory map
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0441 — Memory-control reset and slot arbitration
 

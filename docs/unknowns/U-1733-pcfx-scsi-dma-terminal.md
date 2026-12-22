@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING SCSI DMA and PIO"
+question: "When do count, END, and KRAM visibility change relative to the final handshake, and why can interrupted PIO reads wedge?"
+impact: high
+impact_note: "BIOS and game paths alternate bounded DMA chunks and phase-driven completion. PIO failures can leave retry loops stuck."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1733 — KING SCSI DMA and PIO
 
 **Question**

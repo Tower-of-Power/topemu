@@ -1,3 +1,11 @@
+---
+system: pce
+component: "CD-to-ADPCM DMA"
+question: "When can D0 be armed, when does it clear, and how does DMA arbitrate against an occupied ADPCM write slot?"
+impact: high
+impact_note: "streaming and queued write recovery."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1669: CD-to-ADPCM DMA start, arbitration and auto-clear
 
 ## Question

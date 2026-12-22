@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA DMA address carry"
+question: "Does a double-wide character at low byte `$FF` cross into the next page, and which check applies to its second byte?"
+impact: low
+impact_note: "Wide character edges can cross a hole or mapper bank boundary."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1813 — MARIA DMA address carry
 
 **Question** — Does a double-wide character at low byte `$FF` cross into the next page, and which check applies to its second byte?

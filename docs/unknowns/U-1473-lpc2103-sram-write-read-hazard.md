@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 SRAM"
+question: "Does cartridge code observe the MAM.1 corruption (an SRAM write followed immediately by a read of the same location while the MAM is off or partial), and should the emulator model it?"
+impact: low
+impact_note: "the driver enables the MAM first in every known cartridge."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1473 — SRAM write then read after reset
 

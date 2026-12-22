@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND exceptions"
+question: "Which vector cycles qualify with D5 set, and when does the new map take effect?"
+impact: high
+impact_note: "returns into the XBAND OS from running games"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3061 — What does mapping control D5 qualify on the SNES bus?
 

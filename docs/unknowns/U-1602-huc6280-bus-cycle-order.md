@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Which slots fire real bus strobes on silicon in the HuC6280 instruction sequences where the references differ?"
+impact: high
+impact_note: "bus and interrupt side effects."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1602 — HuC6280 bus cycle order
 
 ## Question

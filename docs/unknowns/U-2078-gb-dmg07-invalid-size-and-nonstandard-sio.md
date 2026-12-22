@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Four-Player Adapter (`DMG-07`)"
+question: "What does `DMG-07` silicon do on `SIZE == 0` or `SIZE >= 5`, internal-clock (`SC.0 = 1`) collisions, unarmed/late-armed slaves (`SC.7 = 0`), and CGB fast/double-speed links?"
+impact: low
+impact_note: "Diagnostic probes, *Micro Machines* 1 malformed Ping replies and mixed DMG/CGB sessions"
+filed_from: "[Game Boy Four-Player Adapter (`DMG-07`) spec](../../crates/top-core/src/gb/dmg07.rs) (issue #839) on 2026-12-20 (remapped from issue text `U-2065..U-2071`, which were already allocated by `#769` R-LINK)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2078 — DMG-07 invalid SIZE values, internal-clock collisions and unarmed-slave edge cases
 

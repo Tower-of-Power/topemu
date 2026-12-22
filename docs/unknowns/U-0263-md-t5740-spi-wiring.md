@@ -1,3 +1,10 @@
+---
+system: md
+component: "T-5740 SPI"
+question: "What are the register, lane, pin and part mappings?"
+impact: medium
+impact_note: "T-5740 saves"
+---
 # U-0263 — T-5740 SPI EEPROM wiring
 
 - System: `md`

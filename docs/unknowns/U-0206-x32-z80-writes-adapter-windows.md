@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Z80 with 32X attached"
+question: "Mechanism of the documented Z80-write lock-up and the post-PSG phantom adapter access"
+impact: medium
+impact_note: "banked Z80 drivers"
+---
 # U-0206 — Z80 writes into 32X windows and the post-PSG phantom adapter access
 
 - System: `32x`

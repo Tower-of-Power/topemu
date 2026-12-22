@@ -1031,7 +1031,97 @@ fn atari7800_listening_mix_preserves_native_pcm_and_state() {
 }
 
 #[test]
+fn debugger_search_refines_physical_ram_samples_and_clears_results() {
+    use super::debug::mutation::BASE_RAM;
+    use top_host_api::{DebugError, MemorySearchRefinement, MemorySearchRequest};
+
+    let mut session = fixture(|_| {});
+    session.edit_memory(BASE_RAM, 4, &[7, 7, 8]).unwrap();
+    let cut = session.cut();
+    let writes = session.outside_writes();
+    let initial = session
+        .memory_search_start(MemorySearchRequest {
+            space: BASE_RAM,
+            address: 4,
+            len: 3,
+            format: top_host_api::MemorySearchFormat {
+                width: top_host_api::MemorySearchWidth::Byte,
+                endian: top_host_api::MemorySearchEndian::Little,
+                signedness: top_host_api::MemorySearchSignedness::Unsigned,
+            },
+            initial: top_host_api::MemorySearchInitial::Exact(7),
+        })
+        .unwrap();
+    assert_eq!(initial.total, 2);
+    let page = session.memory_search_page(1, 1).unwrap();
+    assert_eq!(page.rows.len(), 1);
+    assert_eq!((page.rows[0].address, page.rows[0].value), (5, 7));
+    assert_eq!(session.cut(), cut);
+    assert_eq!(session.outside_writes(), writes);
+
+    session.edit_memory(BASE_RAM, 4, &[7, 9, 7]).unwrap();
+    let refined = session
+        .memory_search_refine(MemorySearchRefinement::Changed)
+        .unwrap();
+    assert_eq!(refined.total, 1);
+    let page = session.memory_search_page(0, 8).unwrap();
+    assert_eq!((page.rows[0].address, page.rows[0].value), (5, 9));
+
+    session.memory_search_clear().unwrap();
+    assert_eq!(
+        session.memory_search_page(0, 8),
+        Err(DebugError::Unavailable)
+    );
+    assert_eq!(
+        session.memory_search_refine(MemorySearchRefinement::Changed),
+        Err(DebugError::Unavailable)
+    );
+}
+
+#[test]
+fn sally_breaks_at_a_unique_label_and_rejects_unknown_or_ambiguous_names() {
+    use super::debug::symbols::A7800Symbols;
+    use top_host_api::{DebugError, SourceId};
+
+    let mut session = fixture(|_| {});
+    let mut symbols = A7800Symbols::default();
+    symbols
+        .add_ld65(
+            "fixture.dbg",
+            "version\tmajor=2,minor=0\n\
+        seg\tid=0,name=\"CODE\",start=0xf008,size=7,ooffs=126984\n\
+        seg\tid=1,name=\"OTHER\",start=0xf008,size=7,ooffs=8\n\
+        sym\tid=0,name=\"main\",val=0xf008,seg=0,type=lab\n\
+        sym\tid=1,name=\"other\",val=0xf008,seg=1,type=lab\n\
+        sym\tid=2,name=\"duplicate\",val=0xf008,seg=0,type=lab\n\
+        sym\tid=3,name=\"duplicate\",val=0xf008,seg=1,type=lab\n",
+        )
+        .unwrap();
+    session.set_symbols(symbols);
+    let probe = session.open_debugger().unwrap();
+    assert!(probe.supports_labels(SourceId(0)));
+    assert_eq!(
+        probe.break_at_label("missing"),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(
+        probe.break_at_label("duplicate"),
+        Err(DebugError::InvalidTarget)
+    );
+    assert!(probe.rules().is_empty());
+
+    probe.break_at_label("other").unwrap();
+    let id = probe.break_at_label("main").unwrap();
+    let RunOutcome::Stopped(stop) = run_debug_frame(&mut session) else {
+        panic!("label breakpoint missed");
+    };
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, id);
+}
+
+#[test]
 fn sally_condition_and_bus_capture_retain_only_completed_fetches() {
+    use core::num::NonZeroU32;
     use top_host_api::{
         A7800Page, Rule, RuleOptions, RuleSelector, RuleTrigger, SourceId, StepUnit,
     };
@@ -1049,6 +1139,7 @@ fn sally_condition_and_bus_capture_retain_only_completed_fetches() {
                     condition: Some(
                         "frame == 0 && line == 0 && cycle > 0 && peek8(sally, $f008) == $a9".into(),
                     ),
+                    every: NonZeroU32::new(1),
                     ..RuleOptions::default()
                 },
             },

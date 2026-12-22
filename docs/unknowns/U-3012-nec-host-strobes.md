@@ -1,3 +1,10 @@
+---
+system: snes
+component: "NEC DR mode switches and bus strobes"
+question: "What is visible on the host bus when DRC changes mid-word or a strobe coincides with a DSP access?"
+impact: high
+impact_note: "DMA and exact cuts can observe byte-lane changes and RQM transitions even when ordinary polling is stable."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3012 — NEC DR mode switches and bus strobes
 

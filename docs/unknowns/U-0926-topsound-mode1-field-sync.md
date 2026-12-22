@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "TopSound Mode 1 field sync"
+question: "Main VBlank to Sub PCM strobe skew on boards"
+impact: medium
+impact_note: "physical PCM timing"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0926 — TopSound Mode 1 field synchronization on hardware
 

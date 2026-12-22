@@ -1,3 +1,11 @@
+---
+system: snes
+component: "5A22 HDMA"
+question: "Does V=0 HDMA init set DoTransfer on disabled channels, what lands in DASxL on last-channel NTRL=0 indirect reload, and does H=1104 run when all channels finished?"
+impact: medium
+impact_note: "mid-frame HDMA enable, indirect termination, and post-HDMA raster timing."
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1507 — 5A22 HDMA init `DoTransfer` on disabled channels, `NTRL=0` indirect low byte, and per-line entry gate
 

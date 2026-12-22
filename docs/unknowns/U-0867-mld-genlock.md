@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Genlock and parity"
+question: "What locks the PAC raster to playback, and which field is selected during lock changes?"
+impact: high
+impact_note: field drift can misalign the sight or switch programs
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0867 — Mega LD Genlock and parity
 

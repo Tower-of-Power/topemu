@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Atari/Amiga mouse"
+question: "Do the Stella quadrature tables match real mouse hardware and homebrew decoders?"
+impact: medium
+impact_note: mouse homebrew misreads axes if wrong
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1454 — Atari/Amiga mouse quadrature encodings on real hardware
 

@@ -12,6 +12,7 @@ mod launch;
 mod library;
 mod load_error;
 mod load_trace;
+mod mcp;
 mod pairing;
 mod presenter;
 mod shading;
@@ -32,6 +33,8 @@ use top_runtime::{Event, FrameReceiver, Runtime, config::Config};
 use top_session::{DebugSession, Format, MdLoadError, MdSettings};
 
 const USAGE_HELP: &str = "Usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH]\n       \
+topemu --mcp [--config PATH] [--bios-dir DIR]\n       \
+topemu --mcp-script FILE [--config PATH] [--bios-dir DIR]\n       \
 topemu --headless --script FILE\n       \
 topemu --headless-libretro CORE [ROM] [--fields N]\n       \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan]\n       \
@@ -41,6 +44,8 @@ topemu --headless ROM --device m92 [--cue PATH] [--fields N]\n       \
 topemu --headless XBAND --xband-game GAME [--fields N] [--no-offline-modem] [--keyboard]";
 
 const USAGE_INLINE: &str = "usage: topemu [ROM] [--gdb [ADDR]] [--gdb-read-only] [--gdb-write] [--living-room] [--core PATH], \
+topemu --mcp [--config PATH] [--bios-dir DIR], \
+topemu --mcp-script FILE [--config PATH] [--bios-dir DIR], \
 topemu --headless --script FILE, \
 topemu --headless-libretro CORE [ROM] [--fields N], \
 topemu --headless-mega-cd BIOS [FIELDS] [--region usa|europe|japan], \
@@ -414,11 +419,11 @@ fn run() -> io::Result<()> {
         [mode, xband, flag, game, rest @ ..] if mode == "--headless" && flag == "--xband-game" => {
             run_headless_xband_args(xband, game, rest)
         }
-        _ => run_desktop_mode(&args),
+        _ => run_other_mode(&args),
     }
 }
 
-fn run_desktop_mode(args: &[OsString]) -> io::Result<()> {
+fn run_other_mode(args: &[OsString]) -> io::Result<()> {
     match args {
         [mode, flag] if mode == "--jaguar" && flag == "--help" => {
             println!("{}", top_i18n::t!("jaguar-launch-usage"));
@@ -426,6 +431,10 @@ fn run_desktop_mode(args: &[OsString]) -> io::Result<()> {
         }
         [mode, rest @ ..] if mode == "--jaguar" => {
             desktop::run_jaguar(launch::jag::Args::parse(rest)?)
+        }
+        [mode, options @ ..] if mode == "--mcp" => mcp::run(options),
+        [mode, script, options @ ..] if mode == "--mcp-script" => {
+            mcp::run_script(Path::new(script), options)
         }
         _ => desktop::run(parse_desktop_args(args)?),
     }
@@ -824,6 +833,8 @@ mod cli_tests {
         assert_eq!(with_gdb.rom, Some(PathBuf::from("game.md")));
         assert!(with_gdb.gdb.is_some());
         assert!(parse(&["--living-rooms"]).is_err());
+        assert!(USAGE_HELP.contains("topemu --mcp ["));
+        assert!(USAGE_INLINE.contains("topemu --mcp-script FILE"));
         assert!(USAGE_HELP.contains("[--living-room]"));
         assert!(USAGE_INLINE.contains("[--living-room]"));
     }

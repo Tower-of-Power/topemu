@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "Mikey/Suzy ownership"
+question: "What is the exact handoff tick after CPUSLEEP, and which CPU access occurs first if a Mikey IRQ and Suzy completion overlap?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2209 — CPUSLEEP and Suzy wake races
 

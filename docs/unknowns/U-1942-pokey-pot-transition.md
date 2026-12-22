@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Pot transitions"
+question: "Which count latches on a comparator crossing during an increment?"
+impact: medium
+impact_note: analog control and fast scans
+---
 # U-1942 — POKEY pot count edges and charge history
 
 **Question** — Which value latches when the comparator crosses during a

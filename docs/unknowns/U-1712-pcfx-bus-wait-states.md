@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: bus timing
+question: "What does a bus access really cost on a PC-FX?"
+impact: medium
+filed_from: "[PC-FX board specification](../../crates/top-core/src/pcfx/board.rs) (S-FX-SYS #649) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1712 — What does a bus access really cost on a PC-FX
 

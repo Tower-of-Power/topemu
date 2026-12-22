@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Sprite serializer"
+question: "Which cartridges rely on the serializer on the mainboard and which carry their own (PRO-CT0, NEO-ZMC2 or NEO-CMC), and do the parts differ in any software-visible..."
+impact: low
+impact_note: any difference would show on cartridges that rely on the mainboard serializer
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2467 — Sprite serializer
 

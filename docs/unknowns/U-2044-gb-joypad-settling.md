@@ -1,3 +1,9 @@
+---
+system: gb
+component: "JOYP line settling and STOP wake"
+question: "How do the input filter and select lines settle on each revision, and how do asynchronous key transitions interact with STOP wake and IF?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2044 — JOYP line settling and STOP wake
 

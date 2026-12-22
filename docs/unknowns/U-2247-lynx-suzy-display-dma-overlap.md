@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy display arbitration"
+question: "Which request, safe grant and release cycles depend on FIFO occupancy and which internal sprite work can advance while Mikey owns RAM?"
+impact: high
+impact_note: "Display DMA overlap and bus grant placement"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2247 — Display DMA overlap and bus grant placement
 

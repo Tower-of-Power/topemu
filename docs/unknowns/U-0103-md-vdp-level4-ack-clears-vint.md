@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP interrupts"
+question: "Does a level-4 acknowledge clear a pending vertical interrupt?"
+impact: medium
+impact_note: "ares cites Fatal Rewind; no second source"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0103 — Does a level-4 acknowledge clear a pending vertical interrupt?
 
 - System: `md`

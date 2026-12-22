@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Portfolio OS kernel structs"
+question: "What are the exact struct sizes and private field offsets of `KernelBase`, `Task`, `Folio`, `MsgPort`, `Message`, `IOReq`, and `MemList` in Portfolio 1.0–1.4 (V20–V23) and stock ROM-app kernels vs V24/2.5?"
+impact: medium
+impact_note: "affects passive OS inspection of early retail 3DO titles and ROM-app mode"
+filed_from: "[Portfolio OS debugging spec](../specs/3do-portfolio-os-debug.md) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1080 — Pre-V24 Portfolio (1.0–1.4 / V20–V23) and ROM-app kernel struct layout deltas
 

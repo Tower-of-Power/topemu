@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "MV-1T, MV-1ACH and MV-6F board variant facts"
+question: "What are the chipset generation, card-slot, coin-lockout, mahjong-port, 8-pin header, LED-display and audio output facts for MV-1T and MV-1ACH, and is MV-6F Generation 1 or 2?"
+impact: low
+impact_note: "MV-1T and MV-1ACH stay unavailable; MV-6F stays unavailable pending #927"
+filed_from: "Neo Geo board variants table ([`variant.rs`](../../crates/top-neogeo/src/variant.rs), issue #929) on 2026-12-19"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2440 — MV-1T, MV-1ACH and MV-6F board variant facts
 
