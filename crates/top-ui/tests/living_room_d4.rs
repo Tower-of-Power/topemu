@@ -239,6 +239,7 @@ impl Room {
                 hotkeys: None,
                 cartridge: None,
                 playback: None,
+                solar_light: None,
                 master_volume: Some(MasterVolumePage {
                     percent: 50,
                     muted: false,

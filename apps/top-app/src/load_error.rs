@@ -43,6 +43,7 @@ pub(crate) enum ProblemKind {
     LynxFirmware(top_runtime::launch::lynx::LynxFirmwareError),
     GbaFirmware(top_runtime::launch::gba::GbaBiosError),
     FdsFirmware(top_runtime::nes::FdsFirmwareError),
+    A7800(A7800Problem),
     /// The Atari 5200 BIOS is missing or is not a known image.
     A5200Firmware(A5200FirmwareProblem),
     /// An Atari 5200 cartridge the resolver cannot start.
@@ -239,6 +240,7 @@ impl ProblemKind {
             Self::LynxFirmware(error) => lynx_firmware_text(locale, error),
             Self::GbaFirmware(error) => gba_firmware_text(locale, error),
             Self::FdsFirmware(error) => fds_firmware_text(locale, error),
+            Self::A7800(problem) => a7800_text(locale, *problem),
             Self::A5200Firmware(problem) => a5200_firmware_text(locale, problem),
             Self::A5200Cartridge(error) => a5200_cartridge_text(locale, *error),
             Self::MissingFile => t!(locale => "error-file-missing"),
@@ -394,6 +396,55 @@ fn lynx_firmware_text(
             slot = slot.as_str(),
             detail = message.as_str()
         ),
+    }
+}
+
+/// Why an Atari 7800 image cannot start.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum A7800Problem {
+    BiosMissing(top_runtime::firmware::Slot),
+    BiosWrong(top_runtime::firmware::Slot),
+    BiosAmbiguous(top_runtime::firmware::Slot),
+    /// The file is a BIOS or High Score Cartridge ROM.
+    FirmwareImage,
+    /// The header is damaged or names hardware this build does not know.
+    Header,
+    /// The board or media needs hardware this build does not emulate.
+    Unsupported,
+    /// Nothing identifies the cartridge layout; the player picks one.
+    BoardNeeded,
+    /// No layout the player could pick fits a file of this size.
+    NoLayout,
+    /// The header and the catalogue disagree about the cartridge.
+    Conflict,
+}
+
+fn a7800_text(locale: &LocaleSnapshot, problem: A7800Problem) -> String {
+    match problem {
+        A7800Problem::BiosMissing(slot) => {
+            let name = slot_name(locale, slot);
+            // The High Score Cartridge is optional hardware, so it can also
+            // be unplugged.
+            if slot == top_runtime::firmware::Slot::A7800HscRom {
+                t!(locale => "error-a7800-hsc-missing", slot = name.as_str())
+            } else {
+                t!(locale => "error-a7800-bios-missing", slot = name.as_str())
+            }
+        }
+        A7800Problem::BiosWrong(slot) => {
+            let slot = slot_name(locale, slot);
+            t!(locale => "error-a7800-bios-wrong", slot = slot.as_str())
+        }
+        A7800Problem::BiosAmbiguous(slot) => {
+            let slot = slot_name(locale, slot);
+            t!(locale => "error-a7800-bios-ambiguous", slot = slot.as_str())
+        }
+        A7800Problem::FirmwareImage => t!(locale => "error-a7800-firmware-image"),
+        A7800Problem::Header => t!(locale => "error-a7800-header"),
+        A7800Problem::Unsupported => t!(locale => "error-a7800-unsupported"),
+        A7800Problem::BoardNeeded => t!(locale => "error-a7800-board-needed"),
+        A7800Problem::NoLayout => t!(locale => "error-a7800-no-layout"),
+        A7800Problem::Conflict => t!(locale => "error-a7800-conflict"),
     }
 }
 
@@ -669,6 +720,20 @@ impl Problem {
             firmware: true,
             firmware_system: Some(top_ui::game_list::System::Lynx),
             ..Self::typed(ProblemKind::LynxFirmware(error), "", detail)
+        }
+    }
+
+    pub(crate) fn a7800(problem: A7800Problem, detail: impl Into<String>) -> Self {
+        let firmware = matches!(
+            problem,
+            A7800Problem::BiosMissing(_)
+                | A7800Problem::BiosWrong(_)
+                | A7800Problem::BiosAmbiguous(_)
+        );
+        Self {
+            firmware,
+            firmware_system: firmware.then_some(top_ui::game_list::System::Atari7800),
+            ..Self::typed(ProblemKind::A7800(problem), "", detail)
         }
     }
 
