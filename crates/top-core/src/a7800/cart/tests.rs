@@ -16,7 +16,7 @@ use crate::{
 };
 
 fn board(config: BoardConfig, payload: &[u8], battery: Option<&[u8]>) -> System<A7800> {
-    System::power_on(
+    System::<A7800>::power_on(
         Config {
             cartridge: config,
             ..Config::default()
