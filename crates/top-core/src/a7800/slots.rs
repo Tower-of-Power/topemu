@@ -141,6 +141,9 @@ pub enum BoardEvent {
         target: Option<DmaTarget>,
         /// Present on the final read of either a first or incoming DLL entry.
         zone: Option<Zone>,
+        /// CTRL and the write-mode latch after the logical read.
+        ctrl: u8,
+        write_mode: bool,
     },
     DmaComplete {
         at: u64,
@@ -616,6 +619,8 @@ impl Machine {
                                 data,
                                 target: memory.target(access),
                                 zone: enters_zone.then(|| self.maria.zone()),
+                                ctrl: self.maria.inspect_register(28).unwrap_or_default(),
+                                write_mode: self.maria.write_mode(),
                             })
                             .is_break()
                     {

@@ -1181,3 +1181,18 @@ debug-a5200-entry = 割り込みルーチン開始
 debug-a5200-screen = 画面
 debug-a5200-budget-description = CPU サイクル／記録したサイクル。DLI の走査線は画面の集計にも含まれます。
 debug-a5200-no-events = レジスタ書き込みや割り込みは記録されていません。
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = MARIA の DMA を待機中…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = ゾーン
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = 走査線
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = オブジェクト
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）

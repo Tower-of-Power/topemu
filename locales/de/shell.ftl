@@ -1184,3 +1184,18 @@ debug-a5200-entry = Interrupt-Eintritt
 debug-a5200-screen = Bildschirm
 debug-a5200-budget-description = CPU-Zyklen / erfasste Zyklen. DLI-Zeilen zählen auch zum Bildschirmbudget.
 debug-a5200-no-events = Keine Registerschreibzugriffe oder Interrupts erfasst.
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Warte auf MARIA-DMA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zonen
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Rasterzeilen
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objekte
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Objektvorschau (Palettenindizes)

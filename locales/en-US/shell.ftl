@@ -1201,3 +1201,18 @@ shell-debugger-jag-load-wait = Wait ticks
 shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
 shell-debugger-jag-object-processor = Object Processor
 shell-debugger-jag-blitter = Blitter
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = Waiting for MARIA DMA…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = Zones
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = Raster lines
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = Objects
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = Object preview (palette indices)

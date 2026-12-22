@@ -162,6 +162,20 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
+        let a7800_display_list = game.family == top_content::Family::Atari7800
+            && request
+                .as_ref()
+                .is_some_and(ViewRequest::a7800_display_list);
+        if !status.rewinding && a7800_display_list != game.a7800_display_list_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::DisplayList,
+                a7800_display_list,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_display_list_capture = a7800_display_list,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
