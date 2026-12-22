@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Canonical MARIA capture and downstream RGB presentation (ADR-0038).
+
+use alloc::{vec, vec::Vec};
+use core::num::NonZeroU64;
+use top_core::{
+    Time,
+    a7800::{A7800TimingProfile, FrameBoundary},
+    av::{self, FrameSink, PixelCode},
+};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+use top_time::A7800Timebase;
+
+use crate::FrameDigests;
+
+pub(super) const WIDTH: usize = 454;
+pub(super) const MAX_HEIGHT: usize = 313;
+const MAX_PCM: usize = 2_084;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Crop {
+    #[default]
+    Stock,
+    SafeTv,
+    Full,
+}
+
+/// The palette and framing have no effect on native codes or optical input.
+#[derive(Clone, Debug, Default)]
+pub struct Presentation {
+    pub crop: Crop,
+    pub aspect: Option<Ratio>,
+    pub palette: Option<[[u8; 3]; 256]>,
+}
+
+impl Presentation {
+    /// The crop as (x, y, width, height) in MARIA dots and native lines.
+    #[must_use]
+    pub const fn window(&self, region: A7800TimingProfile) -> (usize, usize, usize, usize) {
+        use A7800TimingProfile::{Ntsc, Pal};
+        match (self.crop, region) {
+            (Crop::Full, Ntsc) => (0, 0, WIDTH, 263),
+            (Crop::Full, Pal) => (0, 0, WIDTH, MAX_HEIGHT),
+            (Crop::Stock, Ntsc) => (134, 16, 320, 243),
+            (Crop::Stock, Pal) => (134, 16, 320, 293),
+            (Crop::SafeTv, Ntsc) => (134, 41, 320, 192),
+            (Crop::SafeTv, Pal) => (134, 42, 320, 240),
+        }
+    }
+
+    pub(super) fn aspect(&self) -> Ratio {
+        self.aspect.unwrap_or(ratio(4, 3))
+    }
+}
+
+pub(super) fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    Ratio {
+        numerator,
+        denominator: NonZeroU64::new(denominator).expect("positive AV denominator"),
+    }
+}
+
+pub(super) fn field_info(boundary: FrameBoundary, region: A7800TimingProfile) -> FieldInfo {
+    let info = boundary.field_info(region);
+    FieldInfo {
+        index: info.index,
+        start: Time::a7800(info.start),
+        end: Time::a7800(info.end),
+        parity: info.parity,
+        aligned: info.aligned,
+        complete: info.complete,
+        start_cut: info.start_cut,
+        standard: info.standard,
+        aperture: info.aperture,
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sealed {
+    info: av::FieldInfo,
+    lines: usize,
+    spans: usize,
+    codes: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct Capture {
+    lines: Vec<av::SourceLine>,
+    spans: Vec<av::SourceSpan>,
+    codes: Vec<PixelCode>,
+    pub(super) prefix: Option<av::FieldPrefix>,
+    pub(super) first: u64,
+    pub(super) pcm: Vec<[i16; 2]>,
+    pub(super) incomplete: bool,
+    sealed: Option<Sealed>,
+}
+
+impl Capture {
+    pub(super) fn new() -> Self {
+        Self {
+            lines: vec![av::SourceLine::default(); MAX_HEIGHT],
+            spans: vec![av::SourceSpan::default(); MAX_HEIGHT],
+            codes: vec![PixelCode(0); WIDTH * MAX_HEIGHT],
+            prefix: None,
+            first: 0,
+            pcm: Vec::with_capacity(MAX_PCM),
+            incomplete: false,
+            sealed: None,
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.prefix = None;
+        self.sealed = None;
+        self.first = 0;
+        self.pcm.clear();
+        self.incomplete = false;
+    }
+
+    pub(super) fn run(
+        &mut self,
+        system: &mut top_core::System<top_core::a7800::A7800>,
+        cut: Time,
+        pixels: bool,
+    ) -> Result<Time, top_core::a7800::RunError> {
+        let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
+        if let Some(prefix) = self.prefix {
+            writer.resume(prefix);
+        }
+        let mut output = Output {
+            writer,
+            first: &mut self.first,
+            pcm: &mut self.pcm,
+            pixels,
+        };
+        let result = system.a7800_run_until_av(cut, &mut output);
+        self.prefix = Some(output.writer.prefix());
+        result
+    }
+
+    pub(super) const fn sealed(&self) -> bool {
+        self.sealed.is_some()
+    }
+
+    pub(super) fn field(&self) -> Option<av::Field<'_>> {
+        let sealed = self.sealed?;
+        Some(av::Field {
+            info: sealed.info,
+            source: av::SourceId::Maria,
+            lines: &self.lines[..sealed.lines],
+            spans: &self.spans[..sealed.spans],
+            codes: &self.codes[..sealed.codes],
+            select: &[],
+        })
+    }
+
+    pub(super) fn finish(
+        &mut self,
+        boundary: FrameBoundary,
+        region: A7800TimingProfile,
+    ) -> Option<(Vec<PixelCode>, FrameDigests)> {
+        let prefix = self.prefix?;
+        let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
+        writer.resume(prefix);
+        let info = boundary.field_info(region);
+        let field = writer.finish(info);
+        let expected = usize::try_from((info.end - info.start) / A7800Timebase::MARIA_LINE).ok()?;
+        let complete = field.info.complete
+            && !self.incomplete
+            && field.lines.len() == expected
+            && field.codes.len() == WIDTH * expected;
+        self.sealed = Some(Sealed {
+            info: av::FieldInfo {
+                complete,
+                ..field.info
+            },
+            lines: field.lines.len(),
+            spans: field.spans.len(),
+            codes: field.codes.len(),
+        });
+        let field = self.field()?;
+        let vid2 = field.digest()?;
+        let aud1 = av::audio_digest(self.first, &self.pcm)?;
+        Some((field.codes.to_vec(), FrameDigests { vid2, aud1 }))
+    }
+}
+
+struct Output<'a> {
+    writer: av::FieldWriter<'a>,
+    first: &'a mut u64,
+    pcm: &'a mut Vec<[i16; 2]>,
+    pixels: bool,
+}
+
+impl FrameSink for Output<'_> {
+    fn wants_pixels(&self) -> bool {
+        self.pixels
+    }
+
+    fn span(&mut self, span: av::Span, codes: &[PixelCode]) {
+        let origin = span.start - span.start % A7800Timebase::MARIA_LINE;
+        self.writer.raster_span(origin, span, codes);
+    }
+
+    fn pcm(&mut self, batch: av::PcmBatch<'_>) {
+        if self.pcm.is_empty() {
+            *self.first = batch.first;
+        }
+        debug_assert_eq!(batch.first, *self.first + self.pcm.len() as u64);
+        self.pcm.extend_from_slice(batch.frames);
+    }
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Picture {
+    pub(super) codes: Vec<PixelCode>,
+    surface: Vec<u8>,
+    field: Option<FieldInfo>,
+}
+
+impl crate::rewind::RewindPicture for Picture {
+    fn retained_bytes(&self) -> usize {
+        self.surface.capacity() + self.codes.capacity() * core::mem::size_of::<PixelCode>()
+    }
+}
+
+impl Picture {
+    pub(super) fn render(&mut self, settings: &Presentation, region: A7800TimingProfile) {
+        let (x, y, width, height) = settings.window(region);
+        self.surface.clear();
+        self.surface.reserve(width * height * 4);
+        let calibration;
+        let palette = if let Some(palette) = &settings.palette {
+            palette
+        } else {
+            calibration = core::array::from_fn(|code| display_rgb(region, code.to_le_bytes()[0]));
+            &calibration
+        };
+        for row in y..y + height {
+            for col in x..x + width {
+                let rgb = self.codes.get(row * WIDTH + col).map_or([0; 3], |code| {
+                    let dac = code.0.to_le_bytes()[0];
+                    if code.0 & PixelCode::SOURCE_BLANK != 0 {
+                        return [0; 3];
+                    }
+                    palette[usize::from(dac)]
+                });
+                let [red, green, blue] = rgb;
+                self.surface
+                    .extend_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
+            }
+        }
+    }
+
+    pub(super) const fn stamp(&mut self, info: FieldInfo) {
+        self.field = Some(info);
+    }
+
+    pub(super) fn frame(
+        &self,
+        settings: &Presentation,
+        region: A7800TimingProfile,
+    ) -> Option<FrameRef<'_>> {
+        let (_, _, width, height) = settings.window(region);
+        (!self.surface.is_empty()).then_some(FrameRef {
+            pixels: &self.surface,
+            width: u32::try_from(width).ok()?,
+            height: u32::try_from(height).ok()?,
+            pitch: u32::try_from(width * 4).ok()?,
+            format: PixelFormat::Xrgb8888,
+            aspect: settings.aspect(),
+            field: self.field.as_ref(),
+        })
+    }
+}
+
+// Use the repository's regional Atari presentation palettes as endpoints
+// and interpolate the 7800's 16 luminance steps within each hue.
+fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
+    let palette = crate::a2600::regional_rgb_palette(region == A7800TimingProfile::Pal);
+    let hue = usize::from(code >> 4) * 8;
+    let scaled = usize::from(code & 15) * 7;
+    let step = scaled / 15;
+    let weight = scaled % 15;
+    let a = palette[hue + step];
+    let b = palette[hue + (step + 1).min(7)];
+    core::array::from_fn(|i| {
+        let mixed = (usize::from(a[i]) * (15 - weight) + usize::from(b[i]) * weight + 7) / 15;
+        mixed.to_le_bytes()[0]
+    })
+}

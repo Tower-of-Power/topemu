@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: MPL-2.0
+use super::*;
+use top_core::{
+    SubmitError,
+    cartridge::a7800::{Controller, Region},
+};
+
+struct Sink;
+impl top_host_api::AudioSink for Sink {
+    fn push(&mut self, _: PcmBatch<'_>) {}
+}
+impl top_host_api::EffectSink for Sink {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+fn fixture(change: impl FnOnce(&mut Config)) -> A7800Session {
+    let mut config = Config::default();
+    change(&mut config);
+    A7800Session::dma_fixture(config, NonZeroU64::MIN).unwrap()
+}
+
+fn run(session: &mut A7800Session) -> FrameDigests {
+    let outcome = session.run_frame(
+        RunControl {
+            video: true,
+            audio: true,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    );
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    session.digests().unwrap()
+}
+
+#[test]
+fn rewind_and_prediction_keep_the_authoritative_cut_and_digests() {
+    let mut left = fixture(|_| {});
+    let mut right = fixture(|_| {});
+    right.set_run_ahead(NonZeroU8::new(2));
+    assert!(left.configure_rewind(4 * 1024 * 1024, 8));
+    for _ in 0..3 {
+        assert_eq!(run(&mut left), run(&mut right));
+        assert_eq!(left.state_hash(), right.state_hash());
+        let Some(capture) = left.capture_rewind().unwrap() else {
+            panic!("no rewind cut")
+        };
+        if let Some(result) = capture.compress() {
+            assert!(left.accept_rewind(result));
+        }
+    }
+    left.rewind(1).unwrap();
+    assert_eq!(run(&mut left), right.digests().unwrap());
+    assert_eq!(left.state_hash(), right.state_hash());
+}
+
+#[test]
+fn file_and_positional_refusals_are_atomic() {
+    for context in [StateContext::File, StateContext::SameBinary] {
+        let mut original = fixture(|_| {});
+        run(&mut original);
+        let bytes = original.save_bytes(context).unwrap();
+        let mismatches: [fn(&mut Config); 5] = [
+            |config| config.seed ^= 1,
+            |config| config.left_difficulty_a = true,
+            |config| config.right_difficulty_a = true,
+            |config| config.cartridge.region = Region::Pal,
+            |config| config.cartridge.controllers[0] = Controller::None,
+        ];
+        for change in mismatches {
+            let mut other = fixture(change);
+            let before = other.state_hash();
+            assert_eq!(
+                other.load_bytes(context, &bytes),
+                Err(StateError::Incompatible)
+            );
+            assert_eq!(other.state_hash(), before);
+            assert_eq!(other.cut(), Time::a7800(0));
+        }
+        let mut same = fixture(|_| {});
+        let before = same.state_hash();
+        assert!(same.load_bytes(context, &bytes[..bytes.len() - 1]).is_err());
+        assert_eq!(same.state_hash(), before);
+        same.load_bytes(context, &bytes).unwrap();
+        assert_eq!(same.state_hash(), original.state_hash());
+    }
+}
+
+#[test]
+fn movie_keeps_future_inputs_and_same_edge_order() {
+    let mut original = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
+    let at = Time::a7800(44);
+    let press = HostEventKind::AtariPause { pressed: true };
+    original.submit_input(at, press.clone()).unwrap();
+    original.begin_movie().unwrap();
+    assert_eq!(
+        original.submit_input(
+            at,
+            HostEventKind::Pad {
+                port: 0,
+                buttons: 1
+            }
+        ),
+        Err(SubmitError::Invalid)
+    );
+    original
+        .submit_input(at, HostEventKind::AtariPause { pressed: false })
+        .unwrap();
+    original
+        .submit_input(
+            at,
+            HostEventKind::Gun {
+                port: 0,
+                secondary: false,
+                input: top_host_api::GunInput::default(),
+            },
+        )
+        .unwrap();
+    let movie = original.finish_movie().unwrap();
+    let movie = A7800Movie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(movie.entries().len(), 2);
+    assert_eq!(movie.entries()[1].ordinal, 1);
+    let mut replay = fixture(|config| config.cartridge.controllers[0] = Controller::LightGun);
+    movie.restore_start(&mut replay).unwrap();
+    movie.replay_due(&mut replay, &mut 0).unwrap();
+    assert_eq!(run(&mut original), run(&mut replay));
+    assert_eq!(original.state_hash(), replay.state_hash());
+}
+
+#[test]
+fn presentation_is_outside_movie_and_state_identity() {
+    let mut stock = fixture(|_| {});
+    let mut full = fixture(|_| {});
+    full.set_presentation(Presentation {
+        crop: Crop::Full,
+        palette: Some([[0x10, 0x20, 0x30]; 256]),
+        ..Presentation::default()
+    });
+    assert_eq!(stock.replay_identity(), full.replay_identity());
+    assert_eq!(run(&mut stock), run(&mut full));
+    assert_ne!(stock.av_info().width, full.av_info().width);
+    assert_eq!(stock.state_hash(), full.state_hash());
+}
+
+#[test]
+fn restore_detaches_only_a_divergent_battery_branch() {
+    use top_core::cartridge::a7800::{Ram, RamDecode, Window};
+
+    let mut session = fixture(|config| {
+        config.cartridge.window = Window::Ram(Ram {
+            capacity: 16_384,
+            decode: RamDecode::Full,
+            battery: true,
+        });
+    });
+    let cold = session.system.a7800_cartridge_battery().unwrap().to_vec();
+    session.battery = Some(Battery::new([1; 32], &cold));
+    let mut checkpoint = session.checkpoint().unwrap();
+    let mut wrong = session.save_bytes(StateContext::SameBinary).unwrap();
+    wrong[8] ^= 1;
+    assert_eq!(
+        session.load_bytes(StateContext::SameBinary, &wrong),
+        Err(StateError::Incompatible)
+    );
+    assert!(!session.battery_detached());
+    assert!(session.battery_write().is_none());
+
+    // A confirmed change has a distinct durable baseline. A save/load of a
+    // different working image from that baseline branches privately.
+    let mut confirmed = cold;
+    confirmed[0] = 0x42;
+    session.battery.as_mut().unwrap().writer.confirm(&confirmed);
+    assert!(session.battery_write().is_some());
+    session.restore_checkpoint(&mut checkpoint).unwrap();
+    assert!(session.battery_detached());
+    assert!(session.battery_write().is_none());
+}
+
+#[test]
+fn file_restore_inside_a_raster_publishes_the_available_native_suffix() {
+    let mut original = fixture(|_| {});
+    let at = Time::a7800(50_000);
+    original
+        .capture
+        .run(&mut original.system, at, true)
+        .unwrap();
+    let mut checkpoint = original.checkpoint().unwrap();
+    let file = original.save_bytes(StateContext::File).unwrap();
+    let expected = run(&mut original);
+
+    original.restore_checkpoint(&mut checkpoint).unwrap();
+    assert_eq!(run(&mut original), expected);
+
+    original.load_bytes(StateContext::File, &file).unwrap();
+    let outcome = original.run_frame(
+        RunControl {
+            video: true,
+            audio: false,
+            audio_never_needed: false,
+            phase: ExecutionPhase::Retained,
+        },
+        &mut FrameOutputs {
+            video: VideoOut::None,
+            audio: &mut Sink,
+            effects: &mut Sink,
+        },
+    );
+    assert_eq!(outcome, RunOutcome::FrameDone);
+    assert_eq!(original.digests(), None);
+    let partial = original.native_field().unwrap();
+    assert!(!partial.info.complete);
+    assert!(partial.spans[0].start > 0);
+    assert!(partial.lines[0].origin + partial.spans[0].start >= at.edge);
+}

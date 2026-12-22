@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Encoder and VDC board clocks, and the per-dot input seam for a board part.
 
-use top_bus::av::{FrameSink, Parity, SourceId};
+use top_bus::{
+    av::{FrameSink, Parity, SourceId},
+    pcfx_events::{PcfxBeam, PcfxEventKind},
+};
 use top_huc6270::RasterTick;
 use top_huc6272::BgPixel;
 use top_state::Pod;
@@ -10,7 +13,6 @@ use top_time::PcfxTimebase;
 use super::{
     Q,
     bus::BoardBus,
-    devices::Device,
     huc6261::{
         ACTIVE_CLOCKS, Huc6261, Huc6261State, KingBg, KingPixel, LINE_CLOCKS, LONG_FIELD_LINES,
         LineEvent, RASTER_STEP_CLOCK, RainbowPixel, SHORT_FIELD_LINES, VdcPixel, Yuv,
@@ -32,7 +34,7 @@ pub(super) struct VideoClock {
     #[id(4)]
     pub wrap: u64,
     #[id(5)]
-    opened: u64,
+    pub(super) opened: u64,
     #[id(6)]
     pub dot: [u64; 2],
 }
@@ -124,7 +126,12 @@ pub(super) fn next_field(encoder: &Huc6261) -> (u64, Parity) {
 impl BoardBus {
     // The VDC engines need whole-clock raster edges even between dots. A
     // service quantum is due independently for each port's attached chip.
-    pub(super) fn video_edge(&mut self, at: u64, sink: &mut impl FrameSink) -> Option<LineEvent> {
+    pub(super) fn video_edge(
+        &mut self,
+        at: u64,
+        sink: &mut impl FrameSink,
+        mut observe: Option<&mut impl FnMut(PcfxBeam, PcfxEventKind)>,
+    ) -> Option<LineEvent> {
         let position = u64::from(self.video.position(at));
         let divider = self.encoder.dot_divider().to_le_bytes()[0];
         let hsync_end = u64::from(self.encoder.hsync_end());
@@ -161,17 +168,26 @@ impl BoardBus {
                     VdcPixel::from_bits(pixel.index())
                 })
         });
+        // VDC memory work precedes the encoder step, including on the raster edge.
+        if let Some(emit) = observe.as_mut() {
+            let beam = self.event_beam_before_video(at);
+            self.vdc_dma_events(|event| emit(beam, event));
+        }
         if self.video.next_encoder(&self.encoder) != at {
             return None;
         }
         self.video.last_encoder = at;
         let edges = self.encoder.step();
+        let aurora = self
+            .fxga
+            .as_mut()
+            .and_then(|fxga| fxga.video_edge(&self.encoder, edges.dot));
         if edges.dot {
-            let lower = self.part.lower_vdc_dot(at).unwrap_or(dots[0]);
+            let lower = aurora.unwrap_or(dots[0]);
             self.encoder.vdc_dot(lower, dots[1]);
         }
         match edges.line? {
-            LineEvent::Start => self.latch_video(),
+            LineEvent::Start => self.latch_video(at, observe),
             LineEvent::HBlank => {
                 self.encoder.emit_line(
                     SourceId::PcfxMixer.pixel_tag(),
@@ -204,10 +220,36 @@ impl BoardBus {
         edges.line
     }
 
-    fn latch_video(&mut self) {
+    fn latch_video(&mut self, at: u64, observe: Option<&mut impl FnMut(PcfxBeam, PcfxEventKind)>) {
         let raster = self.encoder.raster();
         self.king.board_rainbow(raster, &mut self.rainbow);
-        self.king.board_latch_line();
+        if let Some(emit) = observe {
+            let beam = self.event_beam(at);
+            let decoder = self.rainbow.0.decoder_view();
+            if raster != 262 && decoder.window_remaining == 16 {
+                emit(
+                    beam,
+                    PcfxEventKind::RainbowBlock {
+                        marker: decoder.block_type,
+                        phase: decoder.phase as u8,
+                    },
+                );
+            }
+            self.king.board_latch_line_observed(Some(&mut |fetch| {
+                emit(
+                    beam,
+                    PcfxEventKind::Microprogram {
+                        fetch_dot: fetch.dot,
+                        slot: fetch.slot,
+                        instruction: fetch.instruction,
+                        word: fetch.address.map(super::events::word_address),
+                        bank_matches: fetch.bank_matches,
+                    },
+                );
+            }));
+        } else {
+            self.king.board_latch_line();
+        }
         let rainbow = if raster == 262 {
             [RainbowPixel::Transparent; 256]
         } else {
