@@ -132,7 +132,7 @@ impl Machine {
         let reset = self.board.reset_pending;
         if reset {
             if X::OBSERVED {
-                self.observe(run, at, beam, Detail::Reset);
+                self.observe(run, at, self.antic.beam(), Detail::Reset);
             }
             self.antic.warm_reset();
             self.cpu.reset(true);
