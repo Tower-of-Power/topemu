@@ -963,3 +963,122 @@ fn fxga_upload_runs_the_last_image_and_fills_unbacked_ram() {
         Some(HuExeError::Empty)
     );
 }
+
+/// Observes without stopping, which keeps the board on its per-clock path.
+struct Watcher;
+
+impl Observer for Watcher {
+    type Reason = ();
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<()> {
+        Flow::Continue
+    }
+}
+
+/// A loop over DRAM that reads the KING and VDC-A status ports on each turn,
+/// with both VDCs, the timer, the PSG and an ADPCM stream running.
+fn boot_busy() -> System<Pcfx> {
+    let mut asm = fixture::Asm::new();
+    asm.op32(0x28, 0, 1, 0x1000); // MOVEA: DRAM pointer.
+    let top = asm.offset();
+    asm.op16(0x11, 1, 2); // ADD
+    asm.op32(0x37, 1, 2, 0); // ST.W
+    asm.op32(0x33, 1, 3, 0); // LD.W
+    asm.op32(0x39, 0, 4, 0x600); // IN.H: KING.
+    asm.op32(0x37, 1, 3, 0x0ff8); // ST.W in the next DRAM page.
+    asm.op32(0x39, 0, 5, 0x400); // IN.H: VDC-A, which drops its IRQ.
+    asm.branch(
+        5,
+        i16::try_from(top).unwrap() - i16::try_from(asm.offset()).unwrap(),
+    );
+    let bios = fixture::boot_image(&asm.finish()).into_boxed_slice();
+    let bios = PcfxBios::synthetic(bios).unwrap();
+    let mut core =
+        System::pcfx_power_on(PcfxProfile::console(&bios, false), bios, NonZeroU64::MIN).unwrap();
+    let mut clock = 0;
+    for base in [0x400, 0x500] {
+        let mut vdc = |register, data| {
+            clock += 24; // Longer than a posted VRAM word waits.
+            io_write(&mut core, clock, base, register);
+            io_write(&mut core, clock, base + 4, data);
+        };
+        for (register, data) in [
+            (0x09, 0x0010),
+            (0x0a, 0x0202),
+            (0x0b, 0x041f),
+            (0x0c, 0x0302),
+            (0x0d, 0x00ef),
+            (0x0e, 0x0002),
+            (0x06, 0x0050),
+            (0x13, 0x0100),
+            (0x0f, 0x0011),
+            (0x00, 0x0100),
+        ] {
+            vdc(register, data);
+        }
+        // One sprite on relative line 40, then a tile row to copy.
+        for word in [104, 64, 0x20, 0x0181] {
+            vdc(2, word);
+        }
+        vdc(0x05, 0x00ce);
+    }
+    for (port, value) in [
+        (0x102, 0xff),
+        (0x106, 1),
+        (0x108, 0xdf),
+        (0x10a, 0xff),
+        (0x104, 0x31),
+        (0x122, 0x3f),
+        (0x124, 0x3f),
+        (0xf80, 500),
+        (0xf00, 3),
+    ] {
+        clock += 1;
+        io_write(&mut core, clock, port, value);
+    }
+    king_reg(&mut core, clock + 1, 0x59, 0);
+    king_reg(&mut core, clock + 1, 0x51, 1);
+    king_reg(&mut core, clock + 1, 0x50, 1);
+    run_clock(&mut core, clock + 2);
+    core
+}
+
+#[test]
+fn coasting_equals_visiting_every_clock() {
+    let saved = |core: &System<Pcfx>| {
+        let mut tools = core.pcfx_file_tools().unwrap();
+        let mut image = vec![0; tools.bound];
+        let len = core.pcfx_save_file(&mut image, &mut tools).unwrap();
+        image.truncate(len);
+        image
+    };
+    let (mut fast, mut exact) = (boot_busy(), boot_busy());
+    assert_eq!(saved(&fast), saved(&exact));
+    let (mut heard, mut expected) = (Pcm::default(), Pcm::default());
+    let mut watch = Inspect::trace(Watcher, TableKind::Exact);
+    let mut edge = fast.cut().edge;
+    // Cuts off the clock grid, from a few clocks to several lines apart.
+    for step in [1, 7, 97, 1009, 4099, 20_011, 65_537]
+        .into_iter()
+        .cycle()
+        .take(84)
+    {
+        edge += step * 1237;
+        let cut = Time::pcfx(edge);
+        assert_eq!(
+            fast.run_pcfx_with_output(&mut Play, cut, &mut heard),
+            RunOutcome::Reached(cut)
+        );
+        assert_eq!(
+            exact.run_pcfx_with_output(&mut watch, cut, &mut expected),
+            RunOutcome::Reached(cut)
+        );
+        assert!(saved(&fast) == saved(&exact), "state at edge {edge}");
+    }
+    assert!(heard.0 == expected.0);
+    assert!(heard.0.iter().any(|&pair| pair != [0; 2]));
+}

@@ -89,6 +89,53 @@ impl King {
         self.state.pio.mismatch = mismatch;
     }
 
+    /// Whether clocks alone change nothing here: no KRAM request, handshake or
+    /// DMA byte is in progress, and the pump would leave its latches as they
+    /// are. The caller has settled the bus since the last register access.
+    #[must_use]
+    pub fn board_quiet(&self, target: ScsiTarget) -> bool {
+        let regs = &self.state.regs;
+        let dma_byte = self.scsi_dma_active()
+            && target.req
+            && target.phase == ScsiPhase::DataIn
+            && self.scsi_phase_matches(target)
+            && regs[1] & RST == 0
+            && !self.scsi_ack();
+        self.state.requests.iter().all(Option::is_none)
+            && !self.state.dma.busy()
+            && !dma_byte
+            && self.pump_quiet(target)
+    }
+
+    /// Whether [`King::pump_scsi_pseudo_dma`] would change nothing.
+    fn pump_quiet(&self, target: ScsiTarget) -> bool {
+        let (regs, pio) = (&self.state.regs, &self.state.pio);
+        if pio.ack {
+            return false;
+        }
+        if regs[1] & (RST | ACK) != 0 || regs[0x0b] & DMA_ENABLE != 0 {
+            return true;
+        }
+        if pio.direction == SEND {
+            return !target.req
+                || target.phase.code() & 1 != 0
+                || regs[1] & 1 == 0
+                || (pio.outgoing.is_none() && pio.drq);
+        }
+        if !target.req || !self.scsi_phase_matches(target) {
+            return !pio.drq;
+        }
+        pio.direction != RECEIVE
+            || target.phase != ScsiPhase::DataIn
+            || regs[2] & DMA_MODE == 0
+            || (pio.drq && pio.latch == self.state.scsi_data)
+    }
+
+    /// Pass quiet clocks up to line position `position`.
+    pub const fn board_coast(&mut self, position: u16) {
+        self.state.clock = position;
+    }
+
     pub(crate) fn scsi_phase_matches(&self, target: ScsiTarget) -> bool {
         u32::from(target.phase.code()) == self.state.regs[3]
     }

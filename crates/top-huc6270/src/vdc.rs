@@ -3,6 +3,7 @@
 mod inspect;
 mod raster;
 mod render;
+mod span;
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemClass, MemId};
