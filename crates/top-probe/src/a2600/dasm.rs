@@ -13,14 +13,14 @@ use alloc::{
 };
 
 /// A symbol file starts with the sorted-list banner and ends with the footer.
-pub(super) fn is_symbol_file(text: &str) -> bool {
+pub(crate) fn is_symbol_file(text: &str) -> bool {
     text.lines()
         .find(|line| !line.trim().is_empty())
         .is_some_and(|line| line.starts_with("--- Symbol List"))
 }
 
 /// A listing starts with the file banner of its main source.
-pub(super) fn is_listing(text: &str) -> bool {
+pub(crate) fn is_listing(text: &str) -> bool {
     text.lines()
         .find(|line| !line.trim().is_empty())
         .is_some_and(|line| line.starts_with("------- FILE "))
@@ -49,7 +49,7 @@ fn names(raw: &str) -> (String, String) {
 
 /// Symbols with their bus values, and the count of values that are not
 /// 16-bit addresses.
-pub(super) fn symbols(text: &str) -> Result<(Vec<Named>, usize), String> {
+pub(crate) fn symbols(text: &str) -> Result<(Vec<Named>, usize), String> {
     if text.len() > MAX_BYTES {
         return Err("symbol file exceeds the debugger's size limit".to_string());
     }
@@ -85,7 +85,7 @@ pub(super) fn symbols(text: &str) -> Result<(Vec<Named>, usize), String> {
 
 /// The labels batari Basic numbers its statements with, `.L0`, `.L1` and so on.
 /// The listing already maps them to lines of the Basic source.
-pub(super) fn is_statement_label(name: &str) -> bool {
+pub(crate) fn is_statement_label(name: &str) -> bool {
     name.strip_prefix(".L")
         .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
@@ -114,7 +114,7 @@ fn basic_line(line: &str) -> Option<u32> {
     number.trim().parse().ok().filter(|&n| n != 0)
 }
 
-pub(super) fn listing(text: &str) -> Result<Listing, String> {
+pub(crate) fn listing(text: &str) -> Result<Listing, String> {
     if text.len() > MAX_BYTES {
         return Err("listing exceeds the debugger's size limit".to_string());
     }

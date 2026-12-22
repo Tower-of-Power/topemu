@@ -152,6 +152,10 @@ impl Registers {
 }
 
 #[derive(Clone, Copy, Default, Pod)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "The interrupt sequencer retains independent requests and pin levels"
+)]
 pub(super) struct Irq {
     #[id(1)]
     visible: Registers,
@@ -227,8 +231,8 @@ impl Irq {
     }
 
     pub(super) fn key_control(&mut self, lane: u16, size: top_bus::Size, value: u32) {
-        self.keycnt =
-            super::board::merge_bytes(u32::from(self.keycnt), lane, size, value) as u16 & 0xc3ff;
+        let next = super::board::merge_bytes(u32::from(self.keycnt), lane, size, value);
+        self.keycnt = super::board::low_halfword(next) & 0xc3ff;
         if self.keys_match() {
             self.request(1 << 12);
         }

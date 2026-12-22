@@ -68,7 +68,7 @@ fn cart_for(path: &str, expected_mapper: MapperKind) -> GbCart {
 fn mooneye_mapper_programs_pass() {
     let mut cases = 0;
     for (digest, path) in MANIFEST.lines().filter_map(|row| row.split_once("  ")) {
-        if !path.ends_with(".gb")
+        if std::path::Path::new(path).extension() != Some("gb".as_ref())
             || !(path.starts_with("mooneye-test-suite/emulator-only/mbc")
                 || path.starts_with("mooneye-test-suite-wilbertpol/emulator-only/mbc"))
         {

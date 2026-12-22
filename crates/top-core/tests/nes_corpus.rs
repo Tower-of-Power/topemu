@@ -760,10 +760,10 @@ fn blargg_dmc_suites_pass_via_6000_protocol() {
 
 /// Verify the inputs for the interactive portion of the APU acceptance check.
 ///
-/// For AccuracyCoin, run its APU/DMA rows and record the displayed results
+/// For `AccuracyCoin`, run its APU/DMA rows and record the displayed results
 /// for initial and reload DMA, DMA abort, DMA overlap, and frame/DMC IRQ.
 /// Also check the one-byte duplication row against the selected APU revision.
-/// For read_joy3, follow the pad prompts and record the displayed outcomes.
+/// For `read_joy3`, follow the pad prompts and record the displayed outcomes.
 /// Media verification alone provides no result for those rows.
 #[test]
 #[ignore = "requires $TOP_CORPUS_DIR/testroms/nes (read_joy3, AccuracyCoin)"]
