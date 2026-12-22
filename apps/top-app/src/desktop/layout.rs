@@ -68,6 +68,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Vec::new(),
             );
         }
+        if self.gba_link.open {
+            return (
+                self.layout_gba_link(input, events),
+                top_ui::shell::ShellOutput::default(),
+                Vec::new(),
+            );
+        }
         self.nav_sounds.tick(&self.audio);
         if self.living_room_front(&events) {
             return self.layout_living_room(input, events);
@@ -408,6 +415,10 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if ui.button("Link Atari Lynxes…").clicked() {
                         self.lynx_link.open = true;
+                        ui.ctx().request_repaint();
+                    }
+                    if ui.button(top_i18n::t!("gba-link-open")).clicked() {
+                        self.gba_link.open = true;
                         ui.ctx().request_repaint();
                     }
                 });

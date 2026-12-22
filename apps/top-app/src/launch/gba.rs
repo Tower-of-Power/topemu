@@ -161,12 +161,23 @@ pub(crate) fn params(
     clock: GbaClockStart,
     kind: ImageKind,
 ) -> Result<GbaLaunchParams, rt::GbaBiosError> {
+    let entry = match kind {
+        ImageKind::Multiboot => rt::GbaEntry::DirectMultiboot,
+        ImageKind::Cartridge => rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
+    };
+    params_from(config, key, bios_dir, clock, entry)
+}
+
+fn params_from(
+    config: &Config,
+    key: &str,
+    bios_dir: &Path,
+    clock: GbaClockStart,
+    entry: rt::GbaEntry,
+) -> Result<GbaLaunchParams, rt::GbaBiosError> {
     let bios = rt::resolve_firmware(
         rt::firmware_source(option(config, key, GBA_BIOS_KEY)),
-        match kind {
-            ImageKind::Multiboot => rt::GbaEntry::DirectMultiboot,
-            ImageKind::Cartridge => rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
-        },
+        entry,
         crate::bios::path(config, Slot::GbaBios.key()),
         bios_dir,
     )?;
@@ -180,6 +191,27 @@ pub(crate) fn params(
         ),
         log_ports: option(config, key, GBA_LOG_PORTS_KEY) == Some("on"),
     })
+}
+
+/// What a linked console boots with: the settings of the cartridge `key`
+/// names, or for an empty slot the global ones and the BIOS intro, which is
+/// what waits on the cable.
+///
+/// # Errors
+/// Returns the host clock or BIOS refusal.
+pub(crate) fn link_params(
+    config: &Config,
+    key: Option<&str>,
+    bios_dir: &Path,
+) -> io::Result<GbaLaunchParams> {
+    let empty = key.is_none();
+    let key = key.unwrap_or_default();
+    let entry = if empty {
+        rt::GbaEntry::Intro
+    } else {
+        rt::boot_entry(option(config, key, GBA_BOOT_KEY))
+    };
+    params_from(config, key, bios_dir, clock_start(config, key)?, entry).map_err(io::Error::other)
 }
 
 fn read_optional(path: Option<&Path>) -> io::Result<Option<Vec<u8>>> {

@@ -2097,6 +2097,89 @@ debug-jag-fault-jag-object-alignment = Ein aktiver Bitmap-Header war falsch ausg
 debug-jag-fault-jag-object-no-stop = Die Objektliste endete ohne STOP. Beende die durchlaufene Liste mit einem STOP-Objekt vom Typ 4.
 debug-jag-fault-jag-eeprom-protected = Ein Programmierbefehl erreichte ein schreibgeschütztes EEPROM. Sende vorher EWEN.
 
+## Game Boy Advance link desk (ADR-0034 D14).
+
+# Context: Library button: opens the desk that links two to four Game Boy Advances.
+gba-link-open = Game Boy Advance verbinden…
+# Context: Heading of the Game Boy Advance link desk.
+gba-link-title = Game-Boy-Advance-Verbindung
+# Context: Button: leave the link desk.
+gba-link-back = Zur Bibliothek
+# Context: Button: pause the linked consoles.
+gba-link-pause = Anhalten
+# Context: Button: continue the paused consoles.
+gba-link-resume = Weiter
+# Context: Button: power off every linked console.
+gba-link-end = Sitzung beenden
+# Context: Label of the console count selector.
+gba-link-consoles = Konsolen
+# Context: Name of one linked console; $number is 1 to 4.
+gba-link-console = Konsole { $number }
+# Context: Title over the screen of the focused console; $number is 1 to 4.
+gba-link-console-focus = Konsole { $number } · Fokus
+# Context: Label of the choice between one window and a window per console.
+gba-link-screens = Bildschirme
+# Context: Choice: every console in one window.
+gba-link-one-window = Ein Fenster
+# Context: Choice: each console in a window of its own.
+gba-link-windows = Ein Fenster pro Konsole
+# Context: Checkbox: the console whose window is active is the one heard.
+gba-link-follow-focus = Ton folgt dem aktiven Fenster
+# Context: Checkbox: the gamepad or keys of console 1 drive whichever console has the focus.
+gba-link-follow-controls = Steuerung von Konsole 1 folgt dem Fokus
+# Context: Label of the choice of the focused console, which is heard; F6 and Alt are key names.
+gba-link-focus = Fokus (F6 oder Alt+1–4)
+# Context: Title of one console's window; $number is 1 to 4.
+gba-link-window-title = Game Boy Advance — Konsole { $number }
+# Context: Title of the window of the focused console.
+gba-link-window-title-focus = Game Boy Advance — Konsole { $number } (Fokus)
+# Context: Notice after the player closed one console's window.
+gba-link-window-closed = Ein Konsolenfenster wurde geschlossen. Alle Konsolen werden wieder hier angezeigt.
+# Context: Error for a console window; $reason is English text from the system.
+gba-link-window-failed = Ein Konsolenfenster konnte nicht angezeigt werden: { $reason }
+# Context: Notice: the linked consoles stopped on an error.
+gba-link-stopped = Die Verbindungssitzung wurde angehalten.
+# Context: Notice: a command was not accepted; $reason is English text from the program.
+gba-link-refused = Die Verbindungssitzung hat den Befehl abgelehnt: { $reason }
+# Context: Notice: the session started without sound; $reason is English text from the system.
+gba-link-no-audio = Kein Audiogerät: { $reason }
+# Context: Button: put the cartridge of the first console in every console.
+gba-link-copy-cartridge = Modul von Konsole 1 überall verwenden
+# Context: Button on a console: opens the file picker.
+gba-link-choose-cartridge = Modul wählen…
+# Context: Button on a console: empty its cartridge slot.
+gba-link-remove-cartridge = Entfernen
+# Context: Under a console without a cartridge. Single-Pak is Nintendo's name for one-cartridge multiplayer.
+gba-link-empty-slot = Leerer Schacht: wartet auf einen Single-Pak-Download.
+# Context: Explains the empty cartridge slot, in the setup of the link.
+gba-link-download-hint = Eine Konsole ohne Modul startet das BIOS und kann ein Spiel von einer anderen empfangen.
+# Context: Shown instead of the start button while every slot is empty.
+gba-link-need-cartridge = Wähle ein Modul für mindestens eine Konsole.
+# Context: Error: a multiboot (.mb) program was chosen as a cartridge.
+gba-link-multiboot = Ein Multiboot-Programm ist kein Modul. Starte es aus der Bibliothek.
+# Context: Button: power on every console on the cable.
+gba-link-start = Verbindung starten
+# Context: Shown until the first picture of the linked consoles.
+gba-link-starting = Konsolen werden gestartet…
+# Context: Shown in the main window while each console has its own.
+gba-link-windows-live = Jede Konsole hat ihr eigenes Fenster.
+# Context: Label before the controller assigned to one console.
+gba-link-controls = Steuerung:
+# Context: Controller choice: a gamepad; $number is 1 to 4.
+gba-link-pad = Gamepad { $number }
+# Context: Controller choice: a keyboard layout; $number is 1 to 3.
+gba-link-keys = Tastatur { $number }
+# Context: Controller choice: a gamepad and a keyboard layout together.
+gba-link-pad-keys = Gamepad { $pad } + Tastatur { $keyboard }
+# Context: Controller choice: nothing drives this console.
+gba-link-unassigned = Nicht zugewiesen
+# Context: Keys of keyboard 1, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-first = Pfeile · Z X · A S · Rücktaste · Eingabe
+# Context: Keys of keyboard 2, in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-second = I J K L · N M · U O · H · P
+# Context: Keys of keyboard 3 (numeric keypad), in the order: directions, B A, L R, Select, Start.
+gba-link-keys-hint-third = Ziffernblock 8 4 6 2 · 0 . · 7 9 · + · Eingabe
+
 ## Atari Jaguar and Jaguar CD (issue #718).
 
 # Context: Performance panel heading: how the Jaguar processors share the memory bus. Room: ~32 characters.
