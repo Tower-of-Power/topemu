@@ -354,7 +354,7 @@ fn opening_the_atari_7800_debugger_ends_the_claim() {
     // The synthetic fixture has no catalogue entry. Inject only the host's
     // eligibility result to exercise claim admission and the workspace command.
     session.qualification.catalogued = true;
-    let approved = claims::HardcoreApproval {
+    let approved = crate::a7800::claims::HardcoreApproval {
         build: env!("CARGO_PKG_VERSION"),
         title: session.content_identity,
         configuration: session.system.a7800_fingerprint(),
