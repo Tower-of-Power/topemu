@@ -120,10 +120,14 @@
 //!
 //! - **Contacts (official).** Pins 1–4 carry code bits 0–3 in
 //!   electrical readback order. Pin 5 (POT B) carries the extension
-//!   bit, driven high for short count and low for timeout. Pin 6 is active-low data ready. Pin 9 is unused. PIA and
-//!   POT data persist after release. Atari documents a delay between
-//!   data ready and valid BPOT readback; use the normal POT conversion
-//!   interval. Pin 6 reads high without a valid key. [1, pp. 165–166][10]
+//!   bit, driven high for short count and low for timeout. Pin 6 is
+//!   active-low data ready. Pin 9 is unused. PIA and POT data persist
+//!   after release. Atari documents up to 150 µs between ready and
+//!   valid BPOT readback due to the computer's RC circuit. Software
+//!   obtains the extension bit by inverting the channel's ALLPOT bit
+//!   after settling. The compatibility profile changes the drive
+//!   with data ready and leaves conversion timing to POKEY.
+//!   \[1, pp. 165–166]\[10, pp. 3–5]
 //! - **Codes (official; consensus for the nominal POT values).**
 //!   The hex column is the five-bit software code, using bit 4 = 1
 //!   for a short POT B count. The low digit is the raw PIA nibble.
