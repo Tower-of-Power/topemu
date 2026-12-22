@@ -120,6 +120,10 @@ library-soundtrack-row-current = { $number }. { $title }, now playing, { $time }
 library-soundtrack-blocked-game = The game is using the sound. Pause it and go back to the library to listen here.
 # Context: Soundtrack tab, when Play is refused because the music editor is open. Room: two lines.
 library-soundtrack-blocked-music = Close the music editor to listen here.
+# Context: Soundtrack tab, when a GBA soundtrack file (GSF) cannot be read. Room: two lines.
+library-soundtrack-gsf-unreadable = No readable GSF tracks found.
+# Context: Soundtrack tab, when a GBA soundtrack track fails to start. $detail is the technical reason, in English. Room: two lines.
+library-soundtrack-gsf-failed = This GSF track cannot be played: { $detail }
 # Context: Accessible name of the Now playing bar at the bottom of the library, which keeps playing a game's soundtrack while the player browses. $title is that game's title. Read by screen readers only.
 library-now-playing-region = Soundtrack: { $title }
 # Context: Now playing bar: accessible name of the album area (cover and titles), which shows the game and its Soundtrack tab. $track is the track's title, $title the game's. Read by screen readers only.

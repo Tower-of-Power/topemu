@@ -74,6 +74,12 @@ pub struct Geometry {
     pub ram_banks: u16,
 }
 
+impl Default for Latches {
+    fn default() -> Self {
+        Self::cold(0)
+    }
+}
+
 impl Latches {
     const fn cold(game: u8) -> Self {
         Self {

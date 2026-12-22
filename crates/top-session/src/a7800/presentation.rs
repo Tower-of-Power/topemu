@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Canonical MARIA capture and downstream RGB presentation (ADR-0038).
+//! Canonical MARIA and TIA capture and downstream RGB presentation (ADR-0038).
 
 use alloc::{vec, vec::Vec};
 use core::{num::NonZeroU64, ops::ControlFlow};
@@ -23,6 +23,10 @@ use super::debug::A7800SharedObserver;
 pub(super) const WIDTH: usize = 454;
 pub(super) const MAX_HEIGHT: usize = 313;
 const MAX_PCM: usize = 2_084;
+const TIA_WIDTH: usize = 228;
+// A locked board can select blank MARIA during a full 675-wrap TIA interval.
+const MARIA_RASTERS: usize = 680;
+const TIA_RASTERS: usize = 676;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Crop {
@@ -32,7 +36,24 @@ pub enum Crop {
     Full,
 }
 
-/// The palette and framing have no effect on native codes or optical input.
+/// Composite artifact colours, mostly seen in MARIA's 320 modes, where a dot
+/// is half a colour clock. The strength and phase are an approximation, not a
+/// measurement (U-1819).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum A7800Artifact {
+    #[default]
+    Off,
+    Normal,
+    /// The two tints exchanged.
+    Reversed,
+}
+
+/// Red chroma of a full luminance swing inside one colour clock: the largest
+/// the Atari 5200's model adds, twice its ladder's 27463 over 128 (U-1819).
+const ARTIFACT_STRENGTH: i32 = 429;
+
+/// The palette, framing and artifact colours have no effect on native codes or
+/// optical input.
 #[derive(Clone, Debug, Default)]
 pub struct Presentation {
     pub crop: Crop,
@@ -41,6 +62,8 @@ pub struct Presentation {
     /// The region whose built-in colors to show, when there is no explicit
     /// palette; `None` follows the console's.
     pub palette_region: Option<A7800TimingProfile>,
+    /// Applied on an NTSC console only, whatever colors are chosen.
+    pub artifact: A7800Artifact,
 }
 
 impl Presentation {
@@ -91,19 +114,62 @@ fn host_info(info: av::FieldInfo) -> FieldInfo {
 #[derive(Clone, Copy)]
 struct Sealed {
     info: av::FieldInfo,
-    lines: usize,
-    spans: usize,
-    codes: usize,
+    source: av::SourceId,
+    mixed: bool,
+}
+
+#[derive(Clone)]
+struct Raster {
+    lines: Vec<av::SourceLine>,
+    spans: Vec<av::SourceSpan>,
+    codes: Vec<PixelCode>,
+    prefix: Option<av::FieldPrefix>,
+}
+
+impl Raster {
+    fn new(rows: usize, columns: usize) -> Self {
+        Self {
+            lines: vec![av::SourceLine::default(); rows],
+            spans: vec![av::SourceSpan::default(); rows],
+            codes: vec![PixelCode(0); rows * columns],
+            prefix: None,
+        }
+    }
+
+    fn writer(&mut self) -> av::FieldWriter<'_> {
+        let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
+        if let Some(prefix) = self.prefix {
+            writer.resume(prefix);
+        }
+        writer
+    }
+
+    fn field(&self, info: av::FieldInfo, source: av::SourceId) -> av::Field<'_> {
+        let prefix = self.prefix;
+        av::Field {
+            info: av::FieldInfo {
+                complete: info.complete && prefix.is_some_and(|p| p.complete()),
+                ..info
+            },
+            source,
+            lines: &self.lines[..prefix.map_or(0, |p| p.lines())],
+            spans: &self.spans[..prefix.map_or(0, |p| p.spans())],
+            codes: &self.codes[..prefix.map_or(0, |p| p.codes())],
+            select: &[],
+        }
+    }
 }
 
 #[derive(Clone)]
 pub(super) struct Capture {
-    lines: Vec<av::SourceLine>,
-    spans: Vec<av::SourceSpan>,
-    codes: Vec<PixelCode>,
-    /// The sealed lines in the host's time and source types.
+    maria: Raster,
+    tia: Raster,
     projected: Vec<Line>,
-    pub(super) prefix: Option<av::FieldPrefix>,
+    mixed_codes: Vec<PixelCode>,
+    mixed_spans: Vec<av::SourceSpan>,
+    mux: Vec<(u64, av::SourceId)>,
+    select: Vec<av::SelRun>,
+    host_select: Vec<top_host_api::SelectRun>,
     pub(super) first: u64,
     pub(super) pcm: Vec<[i16; 2]>,
     pub(super) incomplete: bool,
@@ -114,11 +180,14 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn new() -> Self {
         Self {
-            lines: vec![av::SourceLine::default(); MAX_HEIGHT],
-            spans: vec![av::SourceSpan::default(); MAX_HEIGHT],
-            codes: vec![PixelCode(0); WIDTH * MAX_HEIGHT],
+            maria: Raster::new(MARIA_RASTERS, WIDTH),
+            tia: Raster::new(TIA_RASTERS, TIA_WIDTH),
             projected: Vec::with_capacity(MAX_HEIGHT),
-            prefix: None,
+            mixed_codes: Vec::new(),
+            mixed_spans: Vec::new(),
+            mux: Vec::new(),
+            select: Vec::new(),
+            host_select: Vec::new(),
             first: 0,
             pcm: Vec::with_capacity(MAX_PCM),
             incomplete: false,
@@ -128,13 +197,23 @@ impl Capture {
     }
 
     pub(super) fn clear(&mut self) {
-        self.prefix = None;
+        self.maria.prefix = None;
+        self.tia.prefix = None;
         self.sealed = None;
         self.projected.clear();
+        self.mixed_spans.clear();
+        self.mixed_codes.clear();
+        self.mux.clear();
+        self.select.clear();
+        self.host_select.clear();
         self.first = 0;
         self.pcm.clear();
         self.listening.pcm.clear();
         self.incomplete = false;
+    }
+
+    pub(super) const fn started(&self) -> bool {
+        self.maria.prefix.is_some()
     }
 
     pub(super) fn run(
@@ -173,19 +252,19 @@ impl Capture {
     }
 
     fn with_output<T>(&mut self, pixels: bool, run: impl FnOnce(&mut Output<'_>) -> T) -> T {
-        let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
-        if let Some(prefix) = self.prefix {
-            writer.resume(prefix);
-        }
         let mut output = Output {
-            writer,
+            maria: self.maria.writer(),
+            tia: self.tia.writer(),
+            mux: &mut self.mux,
             first: &mut self.first,
             pcm: &mut self.pcm,
             listening: &mut self.listening,
             pixels,
         };
         let result = run(&mut output);
-        self.prefix = Some(output.writer.prefix());
+        let (maria, tia) = (output.maria.prefix(), output.tia.prefix());
+        self.maria.prefix = Some(maria);
+        self.tia.prefix = Some(tia);
         result
     }
 
@@ -235,25 +314,31 @@ impl Capture {
 
     pub(super) fn field(&self) -> Option<av::Field<'_>> {
         let sealed = self.sealed?;
-        Some(av::Field {
-            info: sealed.info,
-            source: av::SourceId::Maria,
-            lines: &self.lines[..sealed.lines],
-            spans: &self.spans[..sealed.spans],
-            codes: &self.codes[..sealed.codes],
-            select: &[],
-        })
+        let raster = match sealed.source {
+            av::SourceId::Tia => &self.tia,
+            _ => &self.maria,
+        };
+        Some(raster.field(sealed.info, sealed.source))
     }
 
     /// The sealed field as the debugger probe publishes it.
     pub(super) fn host_field(&self) -> Option<top_host_api::Field<'_>> {
         let sealed = self.sealed?;
+        let field = self.field()?;
         Some(top_host_api::Field {
             info: host_info(sealed.info),
             lines: &self.projected,
-            spans: &self.spans[..sealed.spans],
-            codes: &self.codes[..sealed.codes],
-            select: &[],
+            spans: if sealed.mixed {
+                &self.mixed_spans
+            } else {
+                field.spans
+            },
+            codes: if sealed.mixed {
+                &self.mixed_codes
+            } else {
+                field.codes
+            },
+            select: &self.host_select,
         })
     }
 
@@ -261,38 +346,148 @@ impl Capture {
         &mut self,
         boundary: FrameBoundary,
         region: A7800TimingProfile,
-    ) -> Option<(Vec<PixelCode>, FrameDigests)> {
-        let prefix = self.prefix?;
-        let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
-        writer.resume(prefix);
-        let info = boundary.field_info(region);
-        let field = writer.finish(info);
-        let expected = usize::try_from((info.end - info.start) / A7800Timebase::MARIA_LINE).ok()?;
-        let complete = field.info.complete
-            && !self.incomplete
-            && field.lines.len() == expected
-            && field.codes.len() == WIDTH * expected;
+    ) -> Option<Finished> {
+        let mut info = boundary.field_info(region);
+        let source = if boundary.tia_selected && !boundary.mixed {
+            av::SourceId::Tia
+        } else {
+            av::SourceId::Maria
+        };
+        let maria = self.maria.field(info, av::SourceId::Maria);
+        let tia = self.tia.field(info, av::SourceId::Tia);
+        let field = if source == av::SourceId::Tia {
+            &tia
+        } else {
+            &maria
+        };
+        let complete = |field: &av::Field<'_>, period| {
+            field.info.complete
+                && field
+                    .lines
+                    .first()
+                    .zip(field.spans.first())
+                    .is_some_and(|(line, span)| {
+                        line.origin + span.start == info.start.div_ceil(period) * period
+                    })
+        };
+        let primary_period = if source == av::SourceId::Tia {
+            A7800Timebase::TIA_COLOUR
+        } else {
+            A7800Timebase::MARIA_DOT
+        };
+        info.complete = !self.incomplete
+            && complete(field, primary_period)
+            && (!boundary.mixed || complete(&tia, A7800Timebase::TIA_COLOUR));
         self.sealed = Some(Sealed {
-            info: av::FieldInfo {
-                complete,
-                ..field.info
-            },
-            lines: field.lines.len(),
-            spans: field.spans.len(),
-            codes: field.codes.len(),
+            info,
+            source,
+            mixed: boundary.mixed,
         });
         self.projected.clear();
-        self.projected.extend(field.lines.iter().map(|line| Line {
-            source: SourceId(av::SourceId::Maria as u32),
-            raster: line.raster,
-            origin: top_host_api::Time::a7800(line.origin),
-            spans: line.first_span..line.first_span + line.span_count,
-        }));
+        if boundary.mixed {
+            append_source(&mut self.projected, &maria, 0);
+            append_source(&mut self.projected, &tia, maria.spans.len() as u32);
+            self.mixed_codes.extend_from_slice(maria.codes);
+            self.mixed_codes.extend_from_slice(tia.codes);
+            self.mixed_spans.extend_from_slice(maria.spans);
+            self.mixed_spans
+                .extend(tia.spans.iter().map(|span| av::SourceSpan {
+                    first: span.first + maria.codes.len() as u32,
+                    ..*span
+                }));
+            let sources = [maria, tia];
+            self.select = mux_runs(&self.mux, info);
+            self.host_select
+                .extend(self.select.iter().map(|run| top_host_api::SelectRun {
+                    raster: run.raster,
+                    start: run.start,
+                    len: run.len,
+                    pass: SourceId(run.pass as u32),
+                }));
+            return Some(Finished {
+                picture: None,
+                digests: FrameDigests {
+                    vid2: av::muxed_video_digest(info, &sources, &self.select)?,
+                    aud1: av::audio_digest(self.first, &self.pcm)?,
+                },
+            });
+        }
+        append_source(&mut self.projected, field, 0);
         let field = self.field()?;
         let vid2 = field.digest()?;
         let aud1 = av::audio_digest(self.first, &self.pcm)?;
-        Some((field.codes.to_vec(), FrameDigests { vid2, aud1 }))
+        let codes = if source == av::SourceId::Tia {
+            tia_grid(&field)
+        } else {
+            field.codes.to_vec()
+        };
+        Some(Finished {
+            picture: Some((codes, source)),
+            digests: FrameDigests { vid2, aud1 },
+        })
     }
+}
+
+fn mux_runs(mux: &[(u64, av::SourceId)], info: av::FieldInfo) -> Vec<av::SelRun> {
+    let width = A7800Timebase::MARIA_LINE;
+    let mut runs = Vec::new();
+    for (index, &(at, source)) in mux.iter().enumerate() {
+        let end = mux
+            .get(index + 1)
+            .map_or(info.end, |entry| entry.0)
+            .min(info.end);
+        let mut start = at.max(info.start);
+        while start < end {
+            let elapsed = start - info.start;
+            let x = elapsed % width;
+            let len = (end - start).min(width - x);
+            runs.push(av::SelRun {
+                raster: u16::try_from(elapsed / width).unwrap_or_default(),
+                start: u32::try_from(x).unwrap_or_default(),
+                len: u32::try_from(len).unwrap_or_default(),
+                pass: source,
+            });
+            start += len;
+        }
+    }
+    runs
+}
+
+fn append_source(lines: &mut Vec<Line>, field: &av::Field<'_>, offset: u32) {
+    lines.extend(field.lines.iter().map(|line| Line {
+        source: SourceId(field.source as u32),
+        raster: line.raster,
+        origin: top_host_api::Time::a7800(line.origin),
+        spans: line.first_span + offset..line.first_span + offset + line.span_count,
+    }));
+}
+
+fn tia_grid(field: &av::Field<'_>) -> Vec<PixelCode> {
+    let rows = field
+        .lines
+        .last()
+        .map_or(0, |line| usize::from(line.raster) + 1);
+    let mut grid = vec![PixelCode(PixelCode::SOURCE_BLANK); rows * TIA_WIDTH];
+    for line in field.lines {
+        for span in
+            &field.spans[line.first_span as usize..(line.first_span + line.span_count) as usize]
+        {
+            let col = (span.start / A7800Timebase::TIA_COLOUR) as usize;
+            let row = usize::from(line.raster) * TIA_WIDTH;
+            let first = span.first as usize;
+            let count = usize::from(span.count);
+            if col + count <= TIA_WIDTH {
+                grid[row + col..row + col + count]
+                    .copy_from_slice(&field.codes[first..first + count]);
+            }
+        }
+    }
+    grid
+}
+
+pub(super) struct Finished {
+    pub(super) picture: Option<(Vec<PixelCode>, av::SourceId)>,
+    pub(super) digests: FrameDigests,
 }
 
 /// Output-side integration and its retained PCM. Neither enters a board slot.
@@ -313,7 +508,9 @@ struct ListeningInterval {
 }
 
 struct Output<'a> {
-    writer: av::FieldWriter<'a>,
+    maria: av::FieldWriter<'a>,
+    tia: av::FieldWriter<'a>,
+    mux: &'a mut Vec<(u64, av::SourceId)>,
     first: &'a mut u64,
     pcm: &'a mut Vec<[i16; 2]>,
     listening: &'a mut Listening,
@@ -322,7 +519,9 @@ struct Output<'a> {
 
 #[derive(Clone, Copy)]
 struct OutputMark {
-    prefix: av::FieldPrefix,
+    maria: av::FieldPrefix,
+    tia: av::FieldPrefix,
+    mux_len: usize,
     first: u64,
     pcm_len: usize,
     listening_interval: ListeningInterval,
@@ -335,7 +534,9 @@ impl Retain for Output<'_> {
 
     fn mark(&self) -> Self::Mark {
         OutputMark {
-            prefix: self.writer.prefix(),
+            maria: self.maria.prefix(),
+            tia: self.tia.prefix(),
+            mux_len: self.mux.len(),
             first: *self.first,
             pcm_len: self.pcm.len(),
             listening_interval: self.listening.interval,
@@ -345,7 +546,9 @@ impl Retain for Output<'_> {
     }
 
     fn resume(&mut self, mark: Self::Mark) {
-        self.writer.resume(mark.prefix);
+        self.maria.resume(mark.maria);
+        self.tia.resume(mark.tia);
+        self.mux.truncate(mark.mux_len);
         *self.first = mark.first;
         self.pcm.truncate(mark.pcm_len);
         self.listening.interval = mark.listening_interval;
@@ -361,7 +564,26 @@ impl FrameSink for Output<'_> {
 
     fn span(&mut self, span: av::Span, codes: &[PixelCode]) {
         let origin = span.start - span.start % A7800Timebase::MARIA_LINE;
-        self.writer.raster_span(origin, span, codes);
+        self.maria.raster_span(origin, span, codes);
+    }
+
+    fn a7800_raster(&mut self, origin: u64, span: av::Span, codes: &[PixelCode], _: bool) {
+        let writer = if span.period == A7800Timebase::TIA_COLOUR {
+            &mut self.tia
+        } else {
+            &mut self.maria
+        };
+        writer.raster_span(origin, span, codes);
+    }
+
+    fn a7800_select(&mut self, at: u64, source: av::SourceId) {
+        if self.mux.last().is_none_or(|&(_, prior)| source != prior) {
+            self.mux.push((at, source));
+        }
+    }
+
+    fn a7800_stop_after_frame(&self) -> bool {
+        true
     }
 
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {
@@ -413,6 +635,7 @@ impl FrameSink for Output<'_> {
 #[derive(Clone, Default)]
 pub(super) struct Picture {
     pub(super) codes: Vec<PixelCode>,
+    pub(super) tia: bool,
     surface: Vec<u8>,
     field: Option<FieldInfo>,
 }
@@ -425,7 +648,8 @@ impl crate::rewind::RewindPicture for Picture {
 
 impl Picture {
     pub(super) fn render(&mut self, settings: &Presentation, region: A7800TimingProfile) {
-        let (x, y, width, height) = settings.window(region);
+        let (x, y, width, height) = picture_window(settings, region, self.tia);
+        let stride = if self.tia { TIA_WIDTH } else { WIDTH };
         self.surface.clear();
         self.surface.reserve(width * height * 4);
         let calibration;
@@ -433,23 +657,55 @@ impl Picture {
             palette
         } else {
             let colours = settings.palette_region.unwrap_or(region);
-            calibration = core::array::from_fn(|code| display_rgb(colours, code.to_le_bytes()[0]));
+            calibration = core::array::from_fn(|code| {
+                if self.tia {
+                    crate::a2600::regional_rgb_palette(colours == A7800TimingProfile::Pal)
+                        [code & 127]
+                } else {
+                    display_rgb(colours, code.to_le_bytes()[0])
+                }
+            });
             &calibration
+        };
+        let artifact = match (self.tia, region, settings.artifact) {
+            (false, A7800TimingProfile::Ntsc, A7800Artifact::Normal) => 1,
+            (false, A7800TimingProfile::Ntsc, A7800Artifact::Reversed) => -1,
+            _ => 0,
         };
         for row in y..y + height {
             for col in x..x + width {
-                let rgb = self.codes.get(row * WIDTH + col).map_or([0; 3], |code| {
+                let at = row * stride + col;
+                let rgb = self.codes.get(at).map_or([0; 3], |code| {
                     let dac = code.0.to_le_bytes()[0];
                     if code.0 & PixelCode::SOURCE_BLANK != 0 {
                         return [0; 3];
                     }
-                    palette[usize::from(dac)]
+                    let base = palette[usize::from(dac)];
+                    if artifact == 0 {
+                        base
+                    } else {
+                        tint(base, artifact * self.swing(at))
+                    }
                 });
                 let [red, green, blue] = rgb;
                 self.surface
                     .extend_from_slice(&u32::from_be_bytes([0, red, green, blue]).to_ne_bytes());
             }
         }
+    }
+
+    /// The left dot's luminance less the right dot's, in the colour clock
+    /// that holds `at`. Colour clocks start on even dots, as the cells of the
+    /// 160 modes do, so equal cell halves give zero.
+    fn swing(&self, at: usize) -> i32 {
+        let luma = |at: usize| {
+            self.codes
+                .get(at)
+                .filter(|code| code.0 & PixelCode::SOURCE_BLANK == 0)
+                .map_or(0, |code| i32::from(code.0.to_le_bytes()[0] & 15))
+        };
+        // A line is an even number of dots, so both stay on it.
+        luma(at & !1) - luma(at | 1)
     }
 
     pub(super) const fn stamp(&mut self, info: FieldInfo) {
@@ -461,7 +717,7 @@ impl Picture {
         settings: &Presentation,
         region: A7800TimingProfile,
     ) -> Option<FrameRef<'_>> {
-        let (_, _, width, height) = settings.window(region);
+        let (_, _, width, height) = picture_window(settings, region, self.tia);
         (!self.surface.is_empty()).then_some(FrameRef {
             pixels: &self.surface,
             width: u32::try_from(width).ok()?,
@@ -472,6 +728,46 @@ impl Picture {
             field: self.field.as_ref(),
         })
     }
+}
+
+pub(super) fn tia_window(region: A7800TimingProfile) -> (usize, usize, usize, usize) {
+    let layout = match region {
+        A7800TimingProfile::Ntsc => crate::Layout::Hz60,
+        A7800TimingProfile::Pal => crate::Layout::Hz50,
+    };
+    let window = layout.window();
+    (
+        68,
+        usize::from(window.first),
+        160,
+        usize::from(window.height),
+    )
+}
+
+fn picture_window(
+    settings: &Presentation,
+    region: A7800TimingProfile,
+    tia: bool,
+) -> (usize, usize, usize, usize) {
+    if tia {
+        tia_window(region)
+    } else {
+        settings.window(region)
+    }
+}
+
+/// Adds the chroma of a luminance swing, in the proportions of the Atari
+/// 5200's model. A zero swing returns `base`.
+fn tint(base: [u8; 3], swing: i32) -> [u8; 3] {
+    let chroma = swing * ARTIFACT_STRENGTH / 15;
+    let channel = |value: u8, add: i32| {
+        u8::try_from((i32::from(value) + add).clamp(0, 255)).expect("clamped channel")
+    };
+    [
+        channel(base[0], chroma),
+        channel(base[1], -chroma / 3),
+        channel(base[2], -chroma),
+    ]
 }
 
 // Use the repository's regional Atari presentation palettes as endpoints
@@ -488,4 +784,79 @@ pub(super) fn display_rgb(region: A7800TimingProfile, code: u8) -> [u8; 3] {
         let mixed = (usize::from(a[i]) * (15 - weight) + usize::from(b[i]) * weight + 7) / 15;
         mixed.to_le_bytes()[0]
     })
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+
+    const GREY: u32 = 0x08;
+
+    /// The XRGB words of the first `dots` of a line holding `codes`.
+    fn line(codes: &[u32], artifact: A7800Artifact, region: A7800TimingProfile) -> Vec<[u8; 3]> {
+        let mut picture = Picture {
+            codes: vec![PixelCode(PixelCode::SOURCE_BLANK); WIDTH * MAX_HEIGHT],
+            ..Picture::default()
+        };
+        for (dot, &code) in codes.iter().enumerate() {
+            picture.codes[dot] = PixelCode(code);
+        }
+        let settings = Presentation {
+            crop: Crop::Full,
+            artifact,
+            ..Presentation::default()
+        };
+        picture.render(&settings, region);
+        picture
+            .surface
+            .chunks_exact(4)
+            .take(codes.len())
+            .map(|pixel| {
+                let [_, red, green, blue] =
+                    u32::from_ne_bytes(pixel.try_into().unwrap()).to_be_bytes();
+                [red, green, blue]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn equal_cell_halves_keep_their_colour_across_an_edge() {
+        use A7800TimingProfile::Ntsc;
+        let cells = [0x0f, 0x0f, 0x00, 0x00, 0x36, 0x36, GREY, GREY];
+        let off = line(&cells, A7800Artifact::Off, Ntsc);
+        assert_eq!(line(&cells, A7800Artifact::Normal, Ntsc), off);
+        assert_eq!(line(&cells, A7800Artifact::Reversed, Ntsc), off);
+    }
+
+    #[test]
+    fn unequal_dots_of_a_colour_clock_gain_opposite_tints() {
+        use A7800TimingProfile::Ntsc;
+        let codes = [0x0c, 0x04];
+        let off = line(&codes, A7800Artifact::Off, Ntsc);
+        let normal = line(&codes, A7800Artifact::Normal, Ntsc);
+        let reversed = line(&codes, A7800Artifact::Reversed, Ntsc);
+        for dot in 0..codes.len() {
+            assert!(normal[dot][2] < off[dot][2] || off[dot][2] == 0);
+            assert!(normal[dot][0] >= off[dot][0]);
+            assert!(reversed[dot][0] < off[dot][0] || off[dot][0] == 0);
+            assert!(reversed[dot][2] >= off[dot][2]);
+        }
+        // Exchanging the two dots is the other phase.
+        assert_eq!(
+            tint(off[0], -8),
+            line(&[0x04, 0x0c], A7800Artifact::Normal, Ntsc)[1]
+        );
+    }
+
+    #[test]
+    fn a_pal_console_and_blank_dots_are_left_alone() {
+        use A7800TimingProfile::{Ntsc, Pal};
+        let codes = [0x0f, 0x00];
+        assert_eq!(
+            line(&codes, A7800Artifact::Normal, Pal),
+            line(&codes, A7800Artifact::Off, Pal)
+        );
+        let blank = [0x0f, PixelCode::SOURCE_BLANK];
+        assert_eq!(line(&blank, A7800Artifact::Normal, Ntsc)[1], [0; 3]);
+    }
 }
