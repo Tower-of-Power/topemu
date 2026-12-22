@@ -19,6 +19,7 @@ mod gba;
 mod guest_faults;
 mod huc6270;
 mod inspection;
+pub(super) mod jag;
 mod jag_metrics;
 mod lynx_audio;
 mod lynx_events;
@@ -143,6 +144,8 @@ pub(super) enum Panel {
     A7800Memory,
     A7800Guest,
     A7800Audio,
+    /// An Atari Jaguar viewer, registered in [`jag`].
+    Jag(jag::Page),
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -160,6 +163,7 @@ pub(super) struct Request {
     pce_chip: u8,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    jag: jag::Request,
     a5200_selected: Option<u16>,
     a7800_dma_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
@@ -322,6 +326,7 @@ pub(super) enum Data {
     A7800Memory(Box<a7800_memory::Snapshot>),
     A7800Guest(Box<GuestFaultsView>),
     A7800Audio(Box<top_host_api::A7800AudioView>),
+    Jag(jag::Data),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -492,6 +497,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
         panels.push(Panel::A7800Guest);
         panels.push(Panel::A7800Audio);
     }
+    panels.extend(jag::pages(probe).map(Panel::Jag));
     panels
 }
 
@@ -873,6 +879,7 @@ impl Request {
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
             Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
             Panel::A7800Audio => Data::A7800Audio(Box::new(probe.a7800_audio().ok()?)),
+            Panel::Jag(page) => Data::Jag(jag::capture(probe, page, self.jag)),
         })
     }
 }
@@ -919,6 +926,7 @@ pub(super) struct Tools {
     lspc: crate::lspc::Viewer,
     ym2610: ym2610::Ym2610Panel,
     neo_system: neo_system::NeoSystemPanel,
+    jag: jag::Viewers,
     /// The layout preset in effect (UX-A6), until a panel is chosen by hand.
     preset: Option<DebuggerPreset>,
     /// The preset waits for the session's panel list to pick its panel.
@@ -934,6 +942,7 @@ fn preset_layout(preset: DebuggerPreset, offered: &[Panel]) -> (Panel, Option<ng
         DebuggerPreset::Graphics => &[
             (Panel::Raster, None),
             (Panel::Lspc, None),
+            (Panel::Jag(jag::Page::Objects), None),
             (Panel::GbPpu, None),
             (Panel::SnesPpu, None),
             (Panel::PceVideo, None),
@@ -1022,6 +1031,7 @@ impl Tools {
     pub(super) fn request(&self) -> Request {
         let (lspc_sprite, lspc_fix, lspc_fix_bank) = self.lspc.tile_request();
         Request {
+            jag: self.jag.request(),
             panel: self.panel,
             offset: self.search.offset,
             cdl: (self.panel == Panel::Cdl)
@@ -1141,24 +1151,17 @@ impl Tools {
                 (Panel::PceFaults, "shell-pce-faults"),
                 (Panel::PceTiming, "shell-pce-timing"),
                 (Panel::PceCd, "shell-pce-cd"),
+                (Panel::A7800Graphics, "debug-a7800-gfx"),
+                (Panel::A7800Guest, "debug-a7800-guest"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
                 }
             }
-            if self.panels.contains(&Panel::A7800Graphics) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::A7800Graphics,
-                    top_i18n::t!("debug-a7800-gfx"),
-                );
-            }
-            if self.panels.contains(&Panel::A7800Guest) {
-                ui.selectable_value(
-                    &mut self.panel,
-                    Panel::A7800Guest,
-                    top_i18n::t!("debug-a7800-guest"),
-                );
+            for &panel in &self.panels {
+                if let Panel::Jag(page) = panel {
+                    ui.selectable_value(&mut self.panel, panel, page.label());
+                }
             }
         });
         if self.panel != before {
@@ -1542,6 +1545,7 @@ impl Tools {
                 };
                 self.a7800_graphics.show(ui, view)
             }
+            (Panel::Jag(page), Data::Jag(data)) => return self.jag.show(ui, page, data),
             (panel, Data::A2600(view)) => {
                 match view {
                     Ok(view) => match panel {
