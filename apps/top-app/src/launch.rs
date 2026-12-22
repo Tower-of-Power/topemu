@@ -2527,6 +2527,13 @@ impl Staged {
         }
     }
 
+    pub(crate) fn a5200_symbols(&self) -> Option<&top_session::a5200_symbols::A5200Symbols> {
+        match &self.launch {
+            Launch::A5200(start) => Some(start.symbols()),
+            _ => None,
+        }
+    }
+
     /// Why an Atari 5200 sidecar was not loaded.
     pub(crate) fn a5200_symbol_diagnostics(&self) -> Option<&[String]> {
         match &self.launch {

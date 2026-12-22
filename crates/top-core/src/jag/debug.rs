@@ -10,6 +10,7 @@ pub use top_bus::{InputKind, av::jag::JagSample};
 pub use top_jrisc::Cpu as RiscCpu;
 pub use top_jrisc::{Decoded, Disassembly, Op, Variant, decode, disassemble};
 pub use top_tom::{
+    blitter::Slot as BlitSlot,
     colour,
     op::Stage as OpStage,
     raster::{Bank, Raster},
@@ -46,6 +47,17 @@ pub enum DebugEvent {
         handler: Option<u32>,
     },
     Reset,
+    /// Stereo frame latched by Jerry before the output resampler.
+    I2sOutput([i16; 2]),
+    /// Audio frame put on the expansion serial input by the drive.
+    CdAudio([i16; 2]),
+    DsaCommand(u16),
+    DsaReply(u16),
+    CdSector {
+        disc: Option<u16>,
+        frame: u32,
+        readable: bool,
+    },
     GuestFault(top_bus::guest::GuestDiagnostic),
     FieldStart,
     FieldEnd {
@@ -133,6 +145,26 @@ pub enum DebugEvent {
     OpPassEnd {
         cut_off: bool,
     },
+    /// A blitter command launched. Its registers follow in the same phase.
+    BlitStart {
+        vc: u16,
+        hc: u16,
+    },
+    /// One programmed longword at launch, by offset from `$F02200` / 4.
+    BlitRegister {
+        index: u8,
+        value: u32,
+    },
+    /// The bus retired one of the running command's transfers.
+    BlitTransfer {
+        slot: BlitSlot,
+        address: u32,
+        width: u8,
+    },
+    /// The running command ended. `aborted` marks a `B_STOP` ABORT.
+    BlitEnd {
+        aborted: bool,
+    },
     /// Tom interrupt sources raised at this tick, as INT1 bits.
     TomIrq {
         sources: u8,
@@ -144,6 +176,14 @@ pub enum DebugEvent {
 /// A phase can be inspected at the current cut before it is retained.
 /// A returned stop edge may be this phase's edge or a later boundary.
 pub trait Debugger {
+    fn audio_enabled(&self) -> bool {
+        false
+    }
+
+    fn cd_enabled(&self) -> bool {
+        false
+    }
+
     fn faults_enabled(&self) -> bool {
         false
     }
@@ -173,6 +213,14 @@ pub(super) trait Capture {
 
     const ENABLED: bool;
     fn push(&mut self, event: DebugEvent);
+    fn audio_enabled(&self) -> bool {
+        false
+    }
+
+    fn cd_enabled(&self) -> bool {
+        false
+    }
+
     fn load_enabled(&self) -> bool {
         false
     }
@@ -184,9 +232,15 @@ impl Capture for () {
     fn push(&mut self, _: DebugEvent) {}
 }
 
+struct DeviceEvents {
+    audio: bool,
+    cd: bool,
+}
+
 struct Phase {
     events: Vec<DebugEvent>,
     load: bool,
+    devices: DeviceEvents,
     faults: bool,
     bus_timeline: bool,
     waiting: Option<u8>,
@@ -210,6 +264,14 @@ impl Capture for Phase {
 
     const ENABLED: bool = true;
 
+    fn audio_enabled(&self) -> bool {
+        self.devices.audio
+    }
+
+    fn cd_enabled(&self) -> bool {
+        self.devices.cd
+    }
+
     fn push(&mut self, event: DebugEvent) {
         if matches!(event, DebugEvent::Reset) {
             self.waiting = None;
@@ -229,13 +291,13 @@ const fn risc_master(variant: Variant) -> u8 {
     }
 }
 
-pub(super) fn observe_field(
-    debug: &mut impl Capture,
+pub(super) fn observe_field<D: Capture>(
+    debug: &mut D,
     raster: &top_tom::raster::Raster,
     at: u64,
     period: u64,
 ) {
-    if debug.load_enabled() {
+    if D::ENABLED {
         let end = super::bus::deadline(at, 1, period);
         let (started, ended) = raster.field_edges(at, end);
         if started {
@@ -347,6 +409,10 @@ impl JagMachine {
         let mut phase = Phase {
             events: Vec::new(),
             load: debugger.load_enabled(),
+            devices: DeviceEvents {
+                audio: debugger.audio_enabled(),
+                cd: debugger.cd_enabled(),
+            },
             faults: debugger.faults_enabled(),
             bus_timeline: debugger.bus_timeline_enabled(),
             waiting: None,
@@ -372,6 +438,71 @@ impl JagMachine {
         }
         self.board.jerry.audio.advance(cut);
         (cut, replay)
+    }
+}
+
+pub use super::ports::PortView;
+pub use top_butch::FifoView;
+pub use top_jerry::SerialOutput;
+
+/// Jerry's live serial configuration. Periods are expressed in Jaguar ticks.
+pub struct AudioStatus {
+    pub divider: u8,
+    pub mode: u8,
+    pub half_period: Option<u64>,
+    pub pins: SerialOutput,
+    pub rx: [u16; 2],
+}
+
+impl System<Jag> {
+    /// Debug observation of Jerry's pins, receive latches and selected clock.
+    #[must_use]
+    pub fn jag_debug_audio(&self) -> AudioStatus {
+        let machine = &self.machine.sys;
+        let board = &machine.board;
+        let system = machine.params.grid.system_period().get();
+        let chip = &board.jerry.chip;
+        let (divider, mode, internal) = chip.serial_debug(system);
+        let external = || {
+            let cd = board.cd.as_ref()?;
+            cd.chip.route_serial().then_some(())?;
+            cd.drive.active_half_period()
+        };
+        AudioStatus {
+            divider,
+            mode,
+            half_period: internal.or_else(external),
+            pins: chip.serial_output(),
+            rx: [0xa14e, 0xa14a].map(|offset| chip.read(offset, 0, system).unwrap_or_default()),
+        }
+    }
+
+    /// The fitted CD unit and its current FIFO, without acknowledging anything.
+    #[must_use]
+    pub fn jag_debug_cd(&self) -> Option<(bool, Option<u16>, FifoView)> {
+        let cd = self.machine.sys.board.cd.as_ref()?;
+        Some((
+            cd.drive.state.open,
+            cd.drive.state.disc,
+            cd.chip.fifo_view(),
+        ))
+    }
+
+    /// TOC metadata by zero-based session index, with absolute disc positions.
+    #[must_use]
+    pub fn jag_debug_toc(&self, index: u8) -> Option<(crate::CdSession, &[crate::CdTrack])> {
+        let media = self.machine.sys.board.cd.as_ref()?.drive.media()?;
+        let session = super::drive::Drive::session(media, index)?;
+        let first = usize::from(session.first_track.checked_sub(1)?);
+        let tracks = media.tracks().get(first..usize::from(session.last_track))?;
+        Some((session, tracks))
+    }
+
+    /// JOYSTICK latch, live JOYSTICK/JOYBUT reads, and both controller jacks.
+    #[must_use]
+    pub fn jag_debug_ports(&self) -> (u16, [u16; 2], [PortView; 2]) {
+        let machine = &self.machine.sys;
+        machine.board.ports.view(machine.params.profile.region)
     }
 }
 

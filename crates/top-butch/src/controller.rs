@@ -65,6 +65,15 @@ pub struct Butch {
     irq: bool,
 }
 
+/// FIFO contents in consumption order. Peeking leaves the halfword latch intact.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FifoView {
+    pub words: [u32; 16],
+    pub len: u8,
+    pub latched_low: Option<u16>,
+    pub status: u32,
+}
+
 impl Default for Butch {
     fn default() -> Self {
         Self {
@@ -205,9 +214,10 @@ impl Butch {
         self.queue_reply(LONG_TOC_END, at, turn);
     }
 
-    pub fn receive(&mut self, at: u64, turn: u64) {
+    /// Deliver a scheduled reply and return the word made visible to the guest.
+    pub fn receive(&mut self, at: u64, turn: u64) -> Option<u16> {
         if self.rx_at != Some(at) {
-            return;
+            return None;
         }
         let before = self.causes();
         self.rx_at = None;
@@ -223,6 +233,26 @@ impl Butch {
             self.dsa_irq |= RX;
         }
         self.raise(before);
+        Some(self.rx_word)
+    }
+
+    /// The current data FIFO, including a low word latched by a split read.
+    #[must_use]
+    pub fn fifo_view(&self) -> FifoView {
+        let mut words = [0; 16];
+        for (index, word) in words
+            .iter_mut()
+            .take(usize::from(self.fifo_count))
+            .enumerate()
+        {
+            *word = self.fifo[(usize::from(self.fifo_read) + index) % self.fifo.len()];
+        }
+        FifoView {
+            words,
+            len: self.fifo_count,
+            latched_low: self.fifo_low,
+            status: self.live(),
+        }
     }
 
     /// Fence off pending transactions and buffered data on a mechanism reset
@@ -458,6 +488,21 @@ mod tests {
     use super::*;
 
     // FIFO depth follows the single-source MiSTer baseline in Butch note 5.
+    #[test]
+    fn fifo_view_does_not_consume_words_or_the_split_read_latch() {
+        let mut chip = Butch::default();
+        chip.write(0x10, 5, u32::MAX, 0, 1);
+        chip.publish_pair([0x1111, 0x2222]);
+        chip.publish_pair([0x3333, 0x4444]);
+        assert_eq!(chip.read(0x24, 0xffff_0000, 0, 1), Some(0x1111_0000));
+        let before = chip;
+        let view = chip.fifo_view();
+        assert_eq!(view.latched_low, Some(0x2222));
+        assert_eq!(&view.words[..usize::from(view.len)], &[0x3333_4444]);
+        assert_eq!(chip, before);
+        assert_eq!(chip.read(0x28, 0x0000_ffff, 0, 1), Some(0x2222));
+    }
+
     #[test]
     fn fifo_alias_wrap_and_partial_access() {
         let mut chip = Butch::default();

@@ -25,7 +25,9 @@ mod gb_ppu;
 mod gba;
 mod gtia;
 mod huc6270;
+mod jag_blit;
 mod jag_bus;
+mod jag_devices;
 mod jag_load;
 mod jag_video;
 mod lspc;
@@ -76,7 +78,9 @@ pub use gb_ppu::*;
 pub use gba::*;
 pub use gtia::*;
 pub use huc6270::*;
+pub use jag_blit::*;
 pub use jag_bus::*;
+pub use jag_devices::*;
 pub use jag_load::*;
 pub use jag_video::*;
 pub use lspc::*;
@@ -2707,6 +2711,38 @@ pub trait Probe {
     fn clear_neo_events(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Whether the Jaguar device pages are offered, and whether CD is fitted.
+    fn jag_devices(&self) -> Option<bool> {
+        None
+    }
+
+    /// Subscribe to committed audio or CD events for the open page.
+    ///
+    /// # Errors
+    /// Unsupported when the corresponding device page is unavailable.
+    fn set_jag_device_capture(
+        &mut self,
+        _page: Option<JagDeviceCapture>,
+    ) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn jag_audio_view(&self) -> Option<JagAudioView> {
+        None
+    }
+
+    fn jag_cd_view(&self) -> Option<JagCdView> {
+        None
+    }
+
+    fn jag_save_view(&self, _device: JagSaveDevice) -> Option<JagSaveView> {
+        None
+    }
+
+    fn jag_ports_view(&self) -> Option<JagPortsView> {
+        None
+    }
+
     /// Whether Jaguar guest-fault diagnostics are enabled, if supported.
     fn jag_faults_tracking(&self) -> Option<bool> {
         None
@@ -3862,6 +3898,14 @@ pub trait Probe {
     /// `Unavailable` when CDL is disabled, or `InvalidTarget` when the image
     /// cannot be exported.
     fn cdl_export_source(&self) -> Result<String, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The Atari 5200 cartridge payload as MADS source.
+    ///
+    /// # Errors
+    /// The same availability and integrity checks as [`Self::cdl_export_source`].
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
         Err(DebugError::Unsupported)
     }
 }

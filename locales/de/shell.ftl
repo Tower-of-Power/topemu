@@ -1431,6 +1431,9 @@ debug-fxga-command = Aurora-Befehl { $code } · { $words } Datenwörter
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Programmfehler
+shell-a5200-cdl-copy-mads = MADS-Quelle kopieren
+shell-a5200-cdl-copied = Der Modulquelltext wurde in die Zwischenablage kopiert.
+
 debug-a5200-fault-start = Prüfungen starten
 debug-a5200-fault-stop = Prüfungen stoppen
 debug-a5200-fault-clear = Meldungen löschen
@@ -1869,6 +1872,47 @@ debug-a7800-unfreeze = Einfrieren beenden
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Jaguar-Audio
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Speichergeräte
+debug-jag-ports = Controlleranschlüsse
+debug-jag-device-unavailable = Dieses Gerät ist am aktuellen Zeitpunkt nicht verfügbar.
+debug-jag-sclk = Effektiver SCLK
+debug-jag-sclk-idle = Inaktiv
+debug-jag-sclk-internal = Jerry-Takt
+debug-jag-sclk-external = Externer Takt
+debug-jag-i2s-output = I²S-Ausgang
+debug-jag-cdda-input = CD-DA-Eingang
+debug-jag-no-audio = Warte auf Audio-Samples
+debug-jag-history-cut = { $count } ältere Einträge verworfen
+debug-jag-disc = Disc
+debug-jag-fifo = FIFO (32-Bit-Wörter)
+debug-jag-fifo-low = Gespeichertes niederwertiges Wort
+debug-jag-toc-session = TOC von Sitzung { $session }
+debug-jag-dsa = DSA-Befehls- und Antwortprotokoll
+debug-jag-dsa-command = Befehl
+debug-jag-dsa-response = Antwort
+debug-jag-sector-disc = Disc { $disc }
+debug-jag-cart-eeprom = Modul-EEPROM
+debug-jag-cd-eeprom = CD-EEPROM
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = Dieses Speichergerät ist nicht vorhanden.
+debug-jag-save-size = { $bytes } Byte · Generation { $generation }
+debug-jag-save-offset = Hex-Offset
+debug-jag-port-latch = Zeilenregister
+debug-jag-port = Anschluss { $port }
+debug-jag-port-empty = Leer
+debug-jag-port-pad = Jaguar-Pad
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Drehregler
+debug-jag-port-rotary-id = Drehregler mit ID-Diode
+debug-jag-port-mouse-st = ST-Maus
+debug-jag-port-mouse-amiga = Amiga-Maus
+debug-jag-port-mouse-amiga-st = Amiga-Maus am ST-Adapter
+debug-jag-port-encoder = Phase X/Y { $x }/{ $y } · ausstehend { $dx }/{ $dy } · Tasten { $buttons }
+debug-jag-port-matrix = Schaltermatrix Zeilen 0–3 · Pro-Tasten
+debug-jag-port-socket = Buchse { $socket }
+
 debug-jag-video-objects = Objekte
 debug-jag-video-line-buffers = Zeilenpuffer
 debug-jag-video-clut = CLUT
@@ -1921,6 +1965,30 @@ debug-jag-video-none = keine
 debug-jag-video-irqs = Ausgelöste Interrupts, neueste zuerst
 debug-jag-video-irqs-empty = Keine aufgezeichnet.
 debug-jag-video-irqs-start = Aufzeichnung starten, um sie zu erfassen.
+debug-jag-blit-log = Blitter-Log
+debug-jag-blit-last-field = Letztes ganzes Halbbild
+debug-jag-blit-running-field = Laufendes Halbbild
+debug-jag-blit-status = Befehle: { $blits } · { $ticks } Ticks
+debug-jag-blit-partial = Die Aufzeichnung begann mitten im Halbbild; frühere Befehle fehlen.
+debug-jag-blit-omitted = Gekürzt: { $count } Befehle fehlen.
+debug-jag-blit-empty = Kein Blitter-Befehl in diesem Halbbild.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } Ticks
+debug-jag-blit-aborted = abgebrochen
+debug-jag-blit-mode = Befehl ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = an
+debug-jag-blit-off = aus
+debug-jag-blit-source = Quelle A{ $generator }: Basis ${ $base } · Pixel ({ $x }, { $y }) · { $bpp } bpp · Breite { $width } · X-Schritt { $step }
+debug-jag-blit-destination = Ziel A{ $generator }: Basis ${ $base } · Pixel ({ $x }, { $y }) · { $bpp } bpp · Breite { $width } · X-Schritt { $step }
+debug-jag-blit-step-phrase = Phrase
+debug-jag-blit-step-pixel = Pixel
+debug-jag-blit-step-hold = fest
+debug-jag-blit-step-increment = Inkrement
+debug-jag-blit-cost = { $ticks } Systemticks · { $reads } Lesezugriffe · { $writes } Schreibzugriffe · gestartet bei HC { $hc } VC { $vc }
+debug-jag-blit-registers = Register beim Start
+debug-jag-blit-overlay = Aufgezeichnete Bildzeilen. Markierte Pixel zeigen Bytes, die dieser Befehl geschrieben hat; ein Phrasenzugriff zählt alle acht Bytes.
+debug-jag-blit-not-visible = Keine aufgezeichnete Bildzeile zeigt die geschriebenen Bytes.
+debug-jag-blit-spans-cut = Die Schreibbereiche überschritten die Grenze; die Markierungen sind unvollständig.
 
 ## PC Engine event viewer (#603).
 

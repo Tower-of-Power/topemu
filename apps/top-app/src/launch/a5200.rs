@@ -289,6 +289,10 @@ impl A5200Start {
         }
     }
 
+    pub(super) fn symbols(&self) -> &top_session::a5200_symbols::A5200Symbols {
+        &self.symbols.symbols
+    }
+
     /// Why a file beside the image was not loaded.
     pub(super) fn symbol_diagnostics(&self) -> &[String] {
         &self.symbols.diagnostics

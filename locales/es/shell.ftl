@@ -1431,6 +1431,9 @@ debug-fxga-command = Comando de Aurora { $code } · { $words } palabras de datos
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Fallos del juego
+shell-a5200-cdl-copy-mads = Copiar código MADS
+shell-a5200-cdl-copied = Se copió el código fuente del cartucho al portapapeles.
+
 debug-a5200-fault-start = Activar detectores
 debug-a5200-fault-stop = Parar detectores
 debug-a5200-fault-clear = Borrar resultados
@@ -1869,6 +1872,47 @@ debug-a7800-unfreeze = Descongelar
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Audio de Jaguar
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Dispositivos de guardado
+debug-jag-ports = Puertos de mando
+debug-jag-device-unavailable = Este dispositivo no está disponible en este punto.
+debug-jag-sclk = SCLK efectivo
+debug-jag-sclk-idle = Inactivo
+debug-jag-sclk-internal = Reloj de Jerry
+debug-jag-sclk-external = Reloj externo
+debug-jag-i2s-output = Salida I²S
+debug-jag-cdda-input = Entrada CD-DA
+debug-jag-no-audio = Esperando muestras de audio
+debug-jag-history-cut = Se descartaron { $count } entradas antiguas
+debug-jag-disc = Disco
+debug-jag-fifo = FIFO (palabras de 32 bits)
+debug-jag-fifo-low = Palabra baja retenida
+debug-jag-toc-session = TOC de la sesión { $session }
+debug-jag-dsa = Registro de comandos y respuestas DSA
+debug-jag-dsa-command = Comando
+debug-jag-dsa-response = Respuesta
+debug-jag-sector-disc = Disco { $disc }
+debug-jag-cart-eeprom = EEPROM del cartucho
+debug-jag-cd-eeprom = EEPROM del CD
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = Este dispositivo de guardado no está instalado.
+debug-jag-save-size = { $bytes } bytes · generación { $generation }
+debug-jag-save-offset = Desplazamiento hex.
+debug-jag-port-latch = Registro de fila
+debug-jag-port = Puerto { $port }
+debug-jag-port-empty = Vacío
+debug-jag-port-pad = Mando Jaguar
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Mando giratorio
+debug-jag-port-rotary-id = Mando giratorio con diodo de ID
+debug-jag-port-mouse-st = Ratón ST
+debug-jag-port-mouse-amiga = Ratón Amiga
+debug-jag-port-mouse-amiga-st = Ratón Amiga con adaptador ST
+debug-jag-port-encoder = Fase X/Y { $x }/{ $y } · pasos pendientes { $dx }/{ $dy } · botones { $buttons }
+debug-jag-port-matrix = Filas 0–3 de la matriz · botones Pro
+debug-jag-port-socket = Toma { $socket }
+
 debug-jag-video-objects = Objetos
 debug-jag-video-line-buffers = Búferes de línea
 debug-jag-video-clut = CLUT
@@ -1921,6 +1965,30 @@ debug-jag-video-none = ninguna
 debug-jag-video-irqs = Interrupciones generadas, las más recientes primero
 debug-jag-video-irqs-empty = Ninguna grabada.
 debug-jag-video-irqs-start = Inicia la captura para grabarlas.
+debug-jag-blit-log = Log del blitter
+debug-jag-blit-last-field = Último campo completo
+debug-jag-blit-running-field = Campo en curso
+debug-jag-blit-status = Órdenes: { $blits } · { $ticks } ticks
+debug-jag-blit-partial = La captura empezó a mitad del campo; faltan las órdenes anteriores.
+debug-jag-blit-omitted = Registro cortado: no se guardaron { $count } órdenes más.
+debug-jag-blit-empty = Ninguna orden del blitter en este campo.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+debug-jag-blit-aborted = abortada
+debug-jag-blit-mode = Orden ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = sí
+debug-jag-blit-off = no
+debug-jag-blit-source = Origen A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+debug-jag-blit-destination = Destino A{ $generator }: base ${ $base } · píxel ({ $x }, { $y }) · { $bpp } bpp · ancho { $width } · paso X { $step }
+debug-jag-blit-step-phrase = frase
+debug-jag-blit-step-pixel = píxel
+debug-jag-blit-step-hold = fijo
+debug-jag-blit-step-increment = incremento
+debug-jag-blit-cost = { $ticks } ticks del sistema · { $reads } lecturas · { $writes } escrituras · iniciada en HC { $hc } VC { $vc }
+debug-jag-blit-registers = Registros al iniciar
+debug-jag-blit-overlay = Líneas de pantalla registradas. Los píxeles marcados muestran bytes escritos por esta orden; una escritura de frase cuenta los ocho bytes.
+debug-jag-blit-not-visible = Ninguna línea de pantalla registrada muestra los bytes escritos.
+debug-jag-blit-spans-cut = Los rangos escritos superaron el límite del registro; las marcas están incompletas.
 
 ## PC Engine event viewer (#603).
 

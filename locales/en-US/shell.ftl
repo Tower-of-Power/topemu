@@ -1483,6 +1483,9 @@ debug-fxga-command = Aurora command { $code } · { $words } body words
 ## Atari 5200 guest diagnostics
 
 debug-guest-faults = Guest faults
+shell-a5200-cdl-copy-mads = Copy MADS source
+shell-a5200-cdl-copied = Copied the cartridge source to the clipboard.
+
 debug-a5200-fault-start = Start detectors
 debug-a5200-fault-stop = Stop detectors
 debug-a5200-fault-clear = Clear findings
@@ -1921,6 +1924,47 @@ debug-a7800-unfreeze = Remove freeze
 
 ## Atari Jaguar video viewers
 
+debug-jag-audio = Jaguar audio
+debug-jag-cd = Jaguar CD
+debug-jag-saves = Save devices
+debug-jag-ports = Controller ports
+debug-jag-device-unavailable = This device is unavailable at the current cut.
+debug-jag-sclk = Effective SCLK
+debug-jag-sclk-idle = Idle
+debug-jag-sclk-internal = Jerry clock
+debug-jag-sclk-external = External clock
+debug-jag-i2s-output = I²S output
+debug-jag-cdda-input = CD-DA input
+debug-jag-no-audio = Waiting for audio samples
+debug-jag-history-cut = { $count } older entries dropped
+debug-jag-disc = Disc
+debug-jag-fifo = FIFO (32-bit words)
+debug-jag-fifo-low = Latched low word
+debug-jag-toc-session = Session { $session } TOC
+debug-jag-dsa = DSA command and response log
+debug-jag-dsa-command = Command
+debug-jag-dsa-response = Response
+debug-jag-sector-disc = Disc { $disc }
+debug-jag-cart-eeprom = Cartridge EEPROM
+debug-jag-cd-eeprom = CD EEPROM
+debug-jag-memory-track = Memory Track
+debug-jag-save-unfitted = This save device is not fitted.
+debug-jag-save-size = { $bytes } bytes · generation { $generation }
+debug-jag-save-offset = Hex offset
+debug-jag-port-latch = Row latch
+debug-jag-port = Port { $port }
+debug-jag-port-empty = Empty
+debug-jag-port-pad = Jaguar pad
+debug-jag-port-tap = Team Tap
+debug-jag-port-rotary = Rotary controller
+debug-jag-port-rotary-id = Rotary controller with ID diode
+debug-jag-port-mouse-st = ST mouse
+debug-jag-port-mouse-amiga = Amiga mouse
+debug-jag-port-mouse-amiga-st = Amiga mouse on ST adapter
+debug-jag-port-encoder = Phase X/Y { $x }/{ $y } · pending { $dx }/{ $dy } · buttons { $buttons }
+debug-jag-port-matrix = Switch matrix rows 0–3 · Pro buttons
+debug-jag-port-socket = Socket { $socket }
+
 debug-jag-video-objects = Objects
 debug-jag-video-line-buffers = Line buffers
 debug-jag-video-clut = CLUT
@@ -1973,6 +2017,30 @@ debug-jag-video-none = none
 debug-jag-video-irqs = Interrupts raised, newest first
 debug-jag-video-irqs-empty = None recorded.
 debug-jag-video-irqs-start = Start capture to record them.
+debug-jag-blit-log = Blitter log
+debug-jag-blit-last-field = Last complete field
+debug-jag-blit-running-field = Field in progress
+debug-jag-blit-status = Commands: { $blits } · { $ticks } ticks
+debug-jag-blit-partial = Capture started mid-field, so earlier commands are missing.
+debug-jag-blit-omitted = Log cut: { $count } more commands not kept.
+debug-jag-blit-empty = No blitter command in this field.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+debug-jag-blit-aborted = aborted
+debug-jag-blit-mode = Command ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = on
+debug-jag-blit-off = off
+debug-jag-blit-source = Source A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · width { $width } · X step { $step }
+debug-jag-blit-destination = Destination A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · width { $width } · X step { $step }
+debug-jag-blit-step-phrase = phrase
+debug-jag-blit-step-pixel = pixel
+debug-jag-blit-step-hold = held
+debug-jag-blit-step-increment = increment
+debug-jag-blit-cost = { $ticks } system ticks · { $reads } reads · { $writes } writes · launched at HC { $hc } VC { $vc }
+debug-jag-blit-registers = Registers at launch
+debug-jag-blit-overlay = Recorded screen lines. Marked pixels show bytes this command wrote; a phrase write counts all eight bytes.
+debug-jag-blit-not-visible = No recorded screen line shows the written bytes.
+debug-jag-blit-spans-cut = Written ranges passed the record limit, so the marks are incomplete.
 
 ## PC Engine event viewer (#603).
 

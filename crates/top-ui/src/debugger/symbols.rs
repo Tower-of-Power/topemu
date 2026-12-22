@@ -17,6 +17,7 @@ pub(super) struct Browser {
     native_source: Option<u32>,
     focus: ListFocus<usize>,
     selected: Option<usize>,
+    a5200: bool,
 }
 
 struct Row {
@@ -29,6 +30,7 @@ struct Row {
 pub(super) enum Action {
     Listing(u32),
     Breakpoint(u32),
+    BreakAtLabel(String),
     Memory(AddressSpace, u32),
 }
 
@@ -91,6 +93,27 @@ impl Browser {
             .collect();
         Self {
             native: [(top_host_api::PCE_CPU_SOURCE.0, rows)].into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn a5200(symbols: &top_probe::a5200::A5200Symbols) -> Self {
+        let rows = symbols
+            .entries()
+            .map(|symbol| Row {
+                address: u32::from(symbol.place.address),
+                name: if symbol.place.bank == 0 || symbol.place.image.is_some() {
+                    symbol.name.into()
+                } else {
+                    format!("{:02X}:{}", symbol.place.bank, symbol.name)
+                },
+                origin: symbol.origin.into(),
+                note: None,
+            })
+            .collect();
+        Self {
+            native: [(0, rows)].into(),
+            a5200: true,
             ..Self::default()
         }
     }
@@ -344,14 +367,20 @@ impl Browser {
                     }
                     button.on_hover_text(label)
                 });
-            native_actions(ui, cpu, rows.get(self.selected?)?, pce)
+            native_actions(ui, cpu, rows.get(self.selected?)?, pce, self.a5200)
         })
         .body_returned
         .flatten()
     }
 }
 
-fn native_actions(ui: &mut Ui, cpu: &DebugCpu, entry: &Row, pce: bool) -> Option<Action> {
+fn native_actions(
+    ui: &mut Ui,
+    cpu: &DebugCpu,
+    entry: &Row,
+    pce: bool,
+    a5200: bool,
+) -> Option<Action> {
     let available = pce || u64::from(entry.address) <= super::last_address(cpu);
     let (space, memory) = match pce
         .then(|| PceCodeAddress::from_pc(entry.address))
@@ -383,7 +412,11 @@ fn native_actions(ui: &mut Ui, cpu: &DebugCpu, entry: &Row, pce: bool) -> Option
                 } else {
                     "Set breakpoint".into()
                 },
-                Action::Breakpoint(entry.address),
+                if a5200 {
+                    Action::BreakAtLabel(entry.name.clone())
+                } else {
+                    Action::Breakpoint(entry.address)
+                },
             ),
             (
                 if pce {
