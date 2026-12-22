@@ -610,10 +610,10 @@ use top_state::{MachineIdentity, MemBlock, MemId, Pod, StateError, Stateful, Syn
 use top_time::{DomainId, GbTimebase, Time};
 
 use super::{
-    BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, Gb, GbCart, GbOutput,
+    BootError, BootRom, BootSource, CART_RAM_ID, CartError, DurableImport, GbCart, GbOutput,
     GbParameters, GbPowerOnError, GbProfile, GbScalars, Machine, TABLE,
 };
-use crate::{Execution, Play, System};
+use crate::{Execution, Play};
 
 /// Oscillator connected to the ICD2 prescaler.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1690,26 +1690,5 @@ impl SgbCoreDevice {
             pins: self.pins,
             joyp_pending: self.joyp_pending,
         }
-    }
-}
-
-impl System<Gb> {
-    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
-    /// The provided boot stub must be project-authored test code.
-    ///
-    /// # Errors
-    /// Rejects an invalid test stub or cartridge.
-    pub fn gb_sgb_test_reference(
-        clock: SgbClock,
-        seed: u64,
-        stub: Box<[u8]>,
-        rom: Box<[u8]>,
-        instance: NonZeroU64,
-    ) -> Result<Self, GbPowerOnError> {
-        let profile = clock.profile();
-        let boot =
-            BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
-        let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
-        Self::gb_mount(profile, seed, boot, cart, instance)
     }
 }

@@ -6,17 +6,17 @@
 //!
 //! | Physical unit or connector | Implementation | Kernel contact |
 //! | --- | --- | --- |
-//! | DMG, Pocket, CGB and AGB compatibility board | `board`, `boot`, `timer`, `ppu_shell`; `Machine` in this module | Assembly only |
+//! | DMG, Pocket, CGB and AGB compatibility board | `top-gb` board, boot, timer and PPU adapter; `Machine` in this module | Assembly only |
 //! | SM83, LCD controller and APU | `top-sm83`, `top-gb-ppu`, `top-gb-apu` | None |
-//! | Built-in controls and JOYP port | `joypad` | None |
-//! | Cartridge slot and ROM/RAM or mapper boards | `cart`, with media resolution in `top-cart::gb` | Admission via `SubmitError` |
-//! | Cartridge RTC, rumble, tilt/EEPROM, flash and camera | `cart::mbc3`, `mbc5`, `mbc7`, `mbc6`, `camera`; HuC/TAMA clocks in `huc` and `tama5` | None in the mapper units |
+//! | Built-in controls and JOYP port | `top_gb::joypad` | None |
+//! | Cartridge slot and ROM/RAM or mapper boards | `cart` slot; media resolution and independent mappers in `top_cart::gb` | Admission via `SubmitError` |
+//! | Cartridge RTC, rumble, tilt/EEPROM, flash and camera | `top_cart::gb` modules `mbc3`, `mbc5`, `mbc7`, `mbc6`, `camera`, `huc` and `tama5` | None in the mapper units |
 //! | Sonar cartridge and sampled input | `cart::sonar` | Admission via `SubmitError` |
 //! | Barcode Boy reader | `barcode` | Admission via `SubmitError` |
-//! | Link port and shifter | `serial` | None |
-//! | Two-seat cable and infrared path (CGB, HuC1, HuC3) | `pair` | Pair assembly only |
-//! | Game Boy Printer | `pair` | None in the printer unit |
-//! | DMG-07 four-player adapter and link cables | `dmg07` | Quad assembly only |
+//! | Link port and shifter | `top_gb::serial` | None |
+//! | Two-seat cable and infrared path (CGB, HuC1, HuC3) | `top_gb::link` connector types and receiver; `pair` wiring | Wiring samples and drives the two machines |
+//! | Game Boy Printer | `top_gb::printer` | None |
+//! | DMG-07 four-player adapter and link cables | `top_gb::dmg07` hub; `dmg07` assembly | Quad assembly only |
 //! | Super Game Boy / SGB2 GB board and ICD2 interface | `sgb`; host ASIC in `snes::chips::sgb` | Embedded runner and state wiring |
 
 pub mod barcode;
@@ -1210,6 +1210,25 @@ impl System<Gb> {
             }
             _ => {}
         }
+    }
+
+    /// Synthetic SGB-profile reference on the standalone clock and A/V path.
+    /// The provided boot stub must be project-authored test code.
+    ///
+    /// # Errors
+    /// Rejects an invalid test stub or cartridge.
+    pub fn gb_sgb_test_reference(
+        clock: sgb::SgbClock,
+        seed: u64,
+        stub: Box<[u8]>,
+        rom: Box<[u8]>,
+        instance: NonZeroU64,
+    ) -> Result<Self, GbPowerOnError> {
+        let profile = clock.profile();
+        let boot =
+            BootRom::resolve(profile, BootSource::TestStub(stub)).map_err(GbPowerOnError::Boot)?;
+        let cart = GbCart::new(rom, None, CART_RAM_ID).map_err(GbPowerOnError::Cart)?;
+        Self::gb_mount(profile, seed, boot, cart, instance)
     }
 }
 
