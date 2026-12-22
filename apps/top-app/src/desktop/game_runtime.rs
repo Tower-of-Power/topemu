@@ -153,6 +153,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             request
         };
+        let a5200_video = game.family == top_content::Family::Atari5200
+            && request.as_ref().is_some_and(ViewRequest::a5200_video);
+        if !status.rewinding && a5200_video != game.a5200_video_capture {
+            let action = top_host_api::WorkspaceCommand::A5200Video(a5200_video);
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a5200_video_capture = a5200_video,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
         if game.reader.is_none()
             && (game.refresh || (request.is_some() && new_picture) || request != game.request)
         {
