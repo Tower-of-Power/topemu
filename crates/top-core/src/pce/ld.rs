@@ -471,7 +471,7 @@ pub enum LdBootMedia {
 pub struct LdBoot<'a> {
     pub firmware: Option<&'a [u8]>,
     pub media: LdBootMedia,
-    /// Optional CPU-order linear HuCard in the physical slot.
+    /// Optional CPU-order linear `HuCard` in the physical slot.
     pub hucard: Option<&'a [u8]>,
 }
 

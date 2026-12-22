@@ -358,7 +358,8 @@ impl Pac {
                 || state.end.is_some_and(|end| aba >= end)
             {
                 if state.end.is_some() && state.end_mode == 1 {
-                    self.install_position(state.audio_start, at, Some(disc));
+                    let restart = state.audio_start;
+                    self.install_position(restart, at, Some(disc));
                 } else {
                     state.playing = false;
                     finished = state.end_mode == 2;
