@@ -459,6 +459,27 @@ impl System<Pcfx> {
         self.machine.sys.bus.sound.view()
     }
 
+    /// The SoundBox PSG, for voice registers, waveforms and per-voice levels.
+    #[must_use]
+    pub fn pcfx_psg(&self) -> &top_hucpsg::Psg {
+        &self.machine.sys.bus.psg
+    }
+
+    /// The presented audio sources.
+    #[must_use]
+    pub fn pcfx_audio_mix(&self) -> super::soundbox::AudioMix {
+        self.machine
+            .sys
+            .monitor
+            .map_or(super::soundbox::AudioMix::ALL, |(mix, _)| mix)
+    }
+
+    /// Mute or solo sources from the current cut on. Presentation only: chip
+    /// state and saved states do not change.
+    pub fn set_pcfx_audio_mix(&mut self, mix: super::soundbox::AudioMix) {
+        self.machine.sys.set_audio_mix(mix);
+    }
+
     /// The mounted disc index and the drive's immutable staging bytes.
     #[must_use]
     pub fn pcfx_drive(&self) -> (Option<u8>, &[u8]) {

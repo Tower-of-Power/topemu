@@ -9,3 +9,6 @@ description = "Atari Jaguar CD Butch interface and drive for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }

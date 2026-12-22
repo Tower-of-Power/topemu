@@ -109,6 +109,8 @@ impl JagSession {
             let (port, buttons) = match *event {
                 Input::Pad { port, buttons } => (port, buttons),
                 Input::Reset => (2, 0),
+                Input::Tray(open) => (3, u16::from(open)),
+                Input::Disc(disc) => (4, disc.unwrap_or(u16::MAX)),
             };
             bytes.extend_from_slice(&at.edge.to_le_bytes());
             bytes.push(port);
@@ -195,7 +197,14 @@ impl JagSession {
         let (journal, tail) = bytes
             .split_at_checked(count * EVENT_SIZE)
             .ok_or(StateError::Invalid)?;
-        Ok((decode_events(journal)?, tail))
+        Ok((
+            decode_events(
+                journal,
+                self.system.jag_cd_tray().is_some(),
+                self.disc_count,
+            )?,
+            tail,
+        ))
     }
 }
 
@@ -208,7 +217,7 @@ fn journal_chunk(payload: &[u8]) -> SessionChunk<'_> {
     }
 }
 
-fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
+fn decode_events(bytes: &[u8], cd: bool, disc_count: u32) -> Result<InputQueue, StateError> {
     let mut pending = VecDeque::new();
     for record in bytes.chunks_exact(EVENT_SIZE) {
         let (edge, rest) = record.split_first_chunk().ok_or(StateError::Invalid)?;
@@ -225,6 +234,9 @@ fn decode_events(bytes: &[u8]) -> Result<InputQueue, StateError> {
         let event = match port {
             0 | 1 => Input::Pad { port, buttons },
             2 if buttons == 0 => Input::Reset,
+            3 if cd && buttons <= 1 => Input::Tray(buttons == 1),
+            4 if cd && buttons == u16::MAX => Input::Disc(None),
+            4 if cd && u32::from(buttons) < disc_count => Input::Disc(Some(buttons)),
             _ => return Err(StateError::Invalid),
         };
         pending.push_back((Time::jag(edge), event));

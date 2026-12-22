@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 
 use top_bus::PcfxStorage;
 use top_huc6270::Vdc;
+use top_hucpsg::Psg;
 use top_state::{MemBlock, Pod};
 use top_time::PcfxTimebase;
 use top_v810::{Beat, Bus, BusResult, BusState, Grant, Space, Width, WordBus};
@@ -24,7 +25,7 @@ use super::{
     interrupt::Interrupt,
     king::King,
     rainbow::Rainbow,
-    soundbox::SoundBox,
+    soundbox::{self, SoundBox},
     timer::Timer,
     vdc,
     video::VideoClock,
@@ -99,6 +100,7 @@ pub(super) struct BoardBus {
     pub king: King,
     pub rainbow: Rainbow,
     pub sound: SoundBox,
+    pub psg: Psg,
     pub drive: Drive,
     pub part: ConsolePart,
 }
@@ -280,6 +282,7 @@ impl BoardBus {
         self.king.reset();
         self.rainbow.reset(at);
         self.sound.reset(at / PcfxTimebase::CLOCK);
+        self.psg.reset();
         self.drive.chip.reset();
         self.part.reset(at);
     }
@@ -531,6 +534,11 @@ impl BoardBus {
             Target::Chip(Chip::Encoder, port) | Target::Data(Chip::Encoder, port) => {
                 self.encoder
                     .write(port, if byte { u16::from(bytes[0]) } else { low });
+            }
+            Target::Chip(Chip::Sound, port) | Target::Data(Chip::Sound, port) => {
+                if let soundbox::Write::Psg { register, value } = self.sound.write(port, low) {
+                    self.psg.write(register, value);
+                }
             }
             Target::Chip(chip, port) | Target::Data(chip, port) => {
                 if let Some(device) = self.chip_mut(chip) {

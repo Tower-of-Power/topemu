@@ -594,6 +594,9 @@ fn resolves_all_two_way_and_three_way_disc_family_collisions() {
 fn games_express_needs_specific_marker_or_corroborating_sector() {
     use DiscFamily::PceCd;
     use DiscIdentification::{Ambiguous, Identified, Unidentified};
+    use top_content::GamesExpressEvidence::{HackerMarker, IsoAndSectorCrc};
+    use top_content::pce::{GamesExpressBootError, resolve_games_express};
+    use top_core::pce::{PceProfile, cd::CdUnit};
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("games-express.iso");
@@ -603,30 +606,58 @@ fn games_express_needs_specific_marker_or_corroborating_sector() {
         let disc = stream_disc(&path, &options, &StreamOptions::default()).unwrap();
         let evidence = identify_disc(Some(&disc)).unwrap();
         assert_eq!(probe_disc_file(&path, &options).unwrap().evidence, evidence);
-        evidence.identification
+        evidence
     };
     let mut sectors = vec![[0u8; BLOCK]; 21];
     sectors[16][..8].copy_from_slice(b"\x01CD001\x01\x00");
-    assert_eq!(probe(&sectors), Unidentified);
+    let evidence = probe(&sectors);
+    assert_eq!(evidence.identification, Unidentified);
+    let resolve = |evidence| {
+        resolve_games_express(evidence, PceProfile::default(), Some(CdUnit::Ifu30), None)
+    };
+    assert_eq!(
+        resolve(evidence.pce_cd),
+        Err(GamesExpressBootError::MissingDiscEvidence)
+    );
 
     sectors[16][8..28].copy_from_slice(b"HACKER CD ROM SYSTEM");
-    assert_eq!(probe(&sectors[..17]), Identified(PceCd));
+    let evidence = probe(&sectors[..17]);
+    assert_eq!(evidence.identification, Identified(PceCd));
+    assert_eq!(evidence.pce_cd.games_express, Some(HackerMarker));
+    assert_eq!(
+        resolve(evidence.pce_cd),
+        Err(GamesExpressBootError::MissingFirmware)
+    );
+    sectors[1][32..55].copy_from_slice(b"PC Engine CD-ROM SYSTEM");
+    let evidence = probe(&sectors[..17]);
+    assert_eq!(evidence.identification, Identified(PceCd));
+    assert!(evidence.pce_cd.licensed);
+    assert_eq!(evidence.pce_cd.games_express, Some(HackerMarker));
+    assert_eq!(
+        resolve(evidence.pce_cd),
+        Err(GamesExpressBootError::ConflictingDiscEvidence)
+    );
+    sectors[1].fill(0);
     sectors[16][8..].fill(0);
 
     // Authored zero payload with a four-byte tail matching one spec CRC.
     sectors[20][BLOCK - 4..].copy_from_slice(&[0x8a, 0xb3, 0xa5, 0x7a]);
-    assert_eq!(probe(&sectors[..20]), Unidentified);
-    assert_eq!(probe(&sectors), Identified(PceCd));
+    assert_eq!(probe(&sectors[..20]).identification, Unidentified);
+    let evidence = probe(&sectors);
+    assert_eq!(evidence.identification, Identified(PceCd));
+    assert_eq!(evidence.pce_cd.games_express, Some(IsoAndSectorCrc));
     sectors[0][..14].copy_from_slice(b"SEGADISCSYSTEM");
+    let evidence = probe(&sectors);
     assert_eq!(
-        probe(&sectors),
+        evidence.identification,
         Ambiguous {
             candidates: DiscCandidates::pair(DiscFamily::Sega, PceCd)
         }
     );
+    assert_eq!(evidence.pce_cd.games_express, Some(IsoAndSectorCrc));
     sectors[16][1] = b'X';
     sectors[0].fill(0);
-    assert_eq!(probe(&sectors), Unidentified);
+    assert_eq!(probe(&sectors).identification, Unidentified);
 }
 
 #[path = "../../../testroms/disc/chd_fixture.rs"]
