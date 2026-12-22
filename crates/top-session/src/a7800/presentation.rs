@@ -272,7 +272,7 @@ impl Capture {
         self.listening.mix
     }
 
-    pub(super) fn configure_listening(&mut self, mix: Option<A7800AudioMix>, mask: Option<u16>) {
+    pub(super) fn configure_listening(&mut self, mix: Option<A7800AudioMix>, mask: Option<u32>) {
         self.listening.mix = mix;
         if self.listening.mask == mask {
             return;
@@ -296,6 +296,7 @@ impl Capture {
 
     pub(super) fn reset_listening_cut(&mut self) {
         self.listening.interval = ListeningInterval::default();
+        self.listening.ym = None;
         self.listening.pcm.clear();
     }
 
@@ -493,8 +494,9 @@ pub(super) struct Finished {
 #[derive(Clone, Default)]
 struct Listening {
     mix: Option<A7800AudioMix>,
-    mask: Option<u16>,
+    mask: Option<u32>,
     interval: ListeningInterval,
+    ym: Option<[i16; 2]>,
     pcm: Vec<[i16; 2]>,
 }
 
@@ -515,37 +517,43 @@ struct Output<'a> {
     pixels: bool,
 }
 
+#[derive(Clone, Copy)]
+struct OutputMark {
+    maria: av::FieldPrefix,
+    tia: av::FieldPrefix,
+    mux_len: usize,
+    first: u64,
+    pcm_len: usize,
+    listening_interval: ListeningInterval,
+    listening_ym: Option<[i16; 2]>,
+    listening_pcm_len: usize,
+}
+
 impl Retain for Output<'_> {
-    type Mark = (
-        av::FieldPrefix,
-        av::FieldPrefix,
-        usize,
-        u64,
-        usize,
-        ListeningInterval,
-        usize,
-    );
+    type Mark = OutputMark;
 
     fn mark(&self) -> Self::Mark {
-        (
-            self.maria.prefix(),
-            self.tia.prefix(),
-            self.mux.len(),
-            *self.first,
-            self.pcm.len(),
-            self.listening.interval,
-            self.listening.pcm.len(),
-        )
+        OutputMark {
+            maria: self.maria.prefix(),
+            tia: self.tia.prefix(),
+            mux_len: self.mux.len(),
+            first: *self.first,
+            pcm_len: self.pcm.len(),
+            listening_interval: self.listening.interval,
+            listening_ym: self.listening.ym,
+            listening_pcm_len: self.listening.pcm.len(),
+        }
     }
 
-    fn resume(&mut self, (maria, tia, mux_len, first, len, interval, listening_len): Self::Mark) {
-        self.maria.resume(maria);
-        self.tia.resume(tia);
-        self.mux.truncate(mux_len);
-        *self.first = first;
-        self.pcm.truncate(len);
-        self.listening.interval = interval;
-        self.listening.pcm.truncate(listening_len);
+    fn resume(&mut self, mark: Self::Mark) {
+        self.maria.resume(mark.maria);
+        self.tia.resume(mark.tia);
+        self.mux.truncate(mark.mux_len);
+        *self.first = mark.first;
+        self.pcm.truncate(mark.pcm_len);
+        self.listening.interval = mark.listening_interval;
+        self.listening.ym = mark.listening_ym;
+        self.listening.pcm.truncate(mark.listening_pcm_len);
     }
 }
 
@@ -595,8 +603,16 @@ impl FrameSink for Output<'_> {
         }
     }
 
-    fn a7800_listening_mask(&self) -> Option<u16> {
+    fn a7800_listening_mask(&self) -> Option<u32> {
         self.listening.mask
+    }
+
+    fn a7800_listening_ym(&self) -> Option<[i16; 2]> {
+        self.listening.ym
+    }
+
+    fn a7800_hold_listening_ym(&mut self, sample: [i16; 2]) {
+        self.listening.ym = Some(sample);
     }
 
     fn a7800_listening_interval(&mut self, ticks: u64, level: i32) {

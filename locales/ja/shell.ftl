@@ -1985,6 +1985,9 @@ debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 
 debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
 debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
 
+debug-a7800-ym-status = ステータス
+debug-a7800-ym-key-on = キーオン
+
 debug-jag-fault-start = 検出を開始
 debug-jag-fault-stop = 検出を停止
 debug-jag-fault-again = 再検出を許可

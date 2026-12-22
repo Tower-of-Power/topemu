@@ -1988,6 +1988,9 @@ debug-jag-bus-writer-dma = Última escritura: transferencia DMA { $beat } en el 
 debug-jag-bus-writer-unknown = Se registró la última escritura, pero se desconoce su instrucción de origen.
 debug-jag-bus-writer-missing = No se ha registrado ninguna escritura en este byte desde el ciclo { $from }.
 
+debug-a7800-ym-status = Estado
+debug-a7800-ym-key-on = Operadores activos
+
 debug-jag-fault-start = Iniciar detectores
 debug-jag-fault-stop = Detener detectores
 debug-jag-fault-again = Volver a informar
