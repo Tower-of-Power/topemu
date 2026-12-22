@@ -262,7 +262,7 @@ ALLOWED_WORKSPACE_DEPS: dict[str, set[str]] = {
     "top-ngcd": FOUNDATION,
     "top-ngp": FOUNDATION,
     "top-md": {"top-bus", "top-state"},
-    "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm", "top-tia"},
+    "top-a2600": FOUNDATION | {"top-6502", "top-arm", "top-cart", "top-cortexm", "top-io", "top-tia"},
     "top-sms": {"top-bus", "top-state", "top-time"},
     "top-sio": set(FOUNDATION),
     "top-core": FOUNDATION | CHIP_CRATES | {"top-sio", "top-audio", "top-neogeo", "top-ngcd", "top-ngp", "top-md", "top-a2600", "top-sms"},
