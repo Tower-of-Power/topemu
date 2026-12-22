@@ -3125,6 +3125,7 @@ dependencies = [
  "top-cart",
  "top-cortexm",
  "top-state",
+ "top-tia",
 ]
 
 [[package]]
