@@ -1,0 +1,456 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use super::*;
+use top_core::a5200::{FIRST_FIELD_CUT, Model};
+use top_core::cartridge::a5200::{Scheme, resolve};
+use top_host_api::{FieldInfo, TrackballInput, a5200::ControllerInput};
+
+const CONTROL: RunControl = RunControl {
+    video: true,
+    audio: true,
+    audio_never_needed: false,
+    phase: ExecutionPhase::Retained,
+};
+
+#[derive(Default)]
+struct Output(Vec<[i16; 2]>);
+impl top_host_api::AudioSink for Output {
+    fn push(&mut self, pcm: PcmBatch<'_>) {
+        self.0.extend_from_slice(pcm.frames);
+    }
+}
+impl top_host_api::EffectSink for Output {
+    fn stage(&mut self, _: top_host_api::Effect) {}
+}
+
+fn fixture_with(config: Config, seed: A5200Seed) -> A5200Session {
+    let mut image = [0; 4096];
+    image[..11].copy_from_slice(&[
+        0x78, 0xa9, 0x28, 0x8d, 0x1a, 0xc0, 0xe6, 0x80, 0x4c, 0x06, 0xb0,
+    ]);
+    let mut bios = [0; 2048];
+    bios[0x7fa..].copy_from_slice(&[0, 0xb0, 0, 0xb0, 0, 0xb0]);
+    A5200Session::boot(
+        &resolve(&image, None).unwrap(),
+        config,
+        FirmwareRole::Testboot,
+        Some(&bios),
+        seed,
+        NonZeroU64::MIN,
+    )
+    .unwrap()
+}
+
+fn fixture() -> A5200Session {
+    fixture_with(Config::default(), A5200Seed::Default)
+}
+
+fn field(session: &mut A5200Session) -> (u64, FrameDigests, Output, FieldInfo) {
+    let mut pcm = Output::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut Output::default(),
+    };
+    assert_eq!(session.run_frame(CONTROL, &mut out), RunOutcome::FrameDone);
+    assert!(matches!(out.video, VideoOut::Software(_)));
+    let info = session.native_field().unwrap().info;
+    (
+        session.state_hash().unwrap(),
+        session.digests().unwrap(),
+        pcm,
+        info,
+    )
+}
+
+#[test]
+fn rewind_and_runahead_keep_the_retained_timeline() {
+    let mut straight = fixture();
+    let mut rewind = fixture();
+    let mut ahead = fixture();
+    rewind.configure_rewind(3).unwrap();
+    ahead.set_run_ahead(NonZeroU8::new(2)).unwrap();
+
+    let mut last = None;
+    for n in 0..4 {
+        let (hash, digests, pcm, info) = field(&mut straight);
+        for session in [&mut rewind, &mut ahead] {
+            let (other, other_digests, other_pcm, other_info) = field(session);
+            assert_eq!(
+                (other, other_digests, other_pcm.0, other_info),
+                (hash, digests, pcm.0.clone(), info)
+            );
+        }
+        if n == 0 {
+            assert_eq!(straight.cut(), Time::md(FIRST_FIELD_CUT));
+            assert!(!info.aligned);
+        } else {
+            assert!(info.aligned);
+        }
+        last = Some((hash, digests, pcm.0, info));
+    }
+    rewind.rewind(1).unwrap();
+    let (hash, digests, pcm, info) = field(&mut rewind);
+    assert_eq!(Some((hash, digests, pcm.0, info)), last);
+}
+
+#[test]
+fn split_restored_and_stopped_fields_preserve_output_and_journal() {
+    let mut straight = fixture();
+    let mut split = fixture();
+    let mut stopped = fixture();
+    straight.inspect(true, None).unwrap();
+    split.inspect(true, None).unwrap();
+    stopped.inspect(true, Some(0x0080)).unwrap();
+
+    let (hash, digest, expected_pcm, info) = field(&mut straight);
+    let expected_journal = straight.observer_journal();
+    split.advance_to(Time::md(12_017)).unwrap();
+    let mut checkpoint = split.checkpoint().unwrap();
+    for _ in 0..2 {
+        let actual = field(&mut split);
+        assert_eq!(
+            (actual.0, actual.1, actual.2.0.as_slice(), actual.3),
+            (hash, digest, expected_pcm.0.as_slice(), info)
+        );
+        assert_eq!(split.observer_journal(), expected_journal);
+        split.restore_checkpoint(&mut checkpoint).unwrap();
+    }
+    let mut pcm = Output::default();
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio: &mut pcm,
+        effects: &mut Output::default(),
+    };
+    let RunOutcome::Stopped(reason) = stopped.run_frame(CONTROL, &mut out) else {
+        panic!("expected an exclusive bus stop");
+    };
+    assert_eq!(reason.field_target, Time::md(FIRST_FIELD_CUT));
+    assert_eq!(reason.stops.len(), 1);
+    assert!(pcm.0.is_empty());
+    stopped.inspect(true, None).unwrap();
+    let actual = field(&mut stopped);
+    assert_eq!(
+        (actual.0, actual.1, actual.2.0, actual.3),
+        (hash, digest, expected_pcm.0, info)
+    );
+    assert_eq!(stopped.observer_journal(), expected_journal);
+}
+
+#[test]
+fn foreign_file_and_movie_leave_the_existing_timeline_intact() {
+    let mut original = fixture();
+    original.begin_movie().unwrap();
+    field(&mut original);
+    let movie = original.finish_movie().unwrap().unwrap();
+    let file = original.save_bytes(StateContext::File).unwrap().to_vec();
+    let pos = original
+        .save_bytes(StateContext::SameBinary)
+        .unwrap()
+        .to_vec();
+    let mut wrong = fixture_with(
+        Config {
+            model: Model::UniversalTwoPort,
+            ..Config::default()
+        },
+        A5200Seed::Default,
+    );
+    let before = wrong.state_hash().unwrap();
+    assert_eq!(
+        wrong.start_movie(movie, false),
+        Err(StateError::Incompatible)
+    );
+    assert_eq!(wrong.state_hash().unwrap(), before);
+    wrong.inspect(true, None).unwrap();
+    let (before, digests, _, info) = field(&mut wrong);
+    let journal = wrong.observer_journal().to_vec();
+    for (ctx, bytes) in [(StateContext::File, file), (StateContext::SameBinary, pos)] {
+        assert_eq!(wrong.load_bytes(ctx, &bytes), Err(StateError::Incompatible));
+        assert_eq!(wrong.state_hash().unwrap(), before);
+        assert_eq!(wrong.digests(), Some(digests));
+        assert_eq!(wrong.native_field().unwrap().info, info);
+        assert_eq!(wrong.observer_journal(), journal);
+    }
+}
+
+#[test]
+fn trackball_movie_records_buttons_and_zero_motion_with_equal_tick_order() {
+    let mut config = Config::default();
+    config.jacks[0] = Device::Trackball;
+    let seed = A5200Seed::Host(17);
+    let mut session = fixture_with(config, seed);
+    session.begin_movie().unwrap();
+    session.advance_to(Time::md(47)).unwrap();
+    for (at, kind) in [
+        (
+            120,
+            HostEventKind::Atari5200(ControllerInput {
+                port: 0,
+                axes: [128; 2],
+                keys: 1,
+                lower_fire: false,
+                upper_fire: false,
+            }),
+        ),
+        (
+            120,
+            HostEventKind::Trackball {
+                port: 0,
+                input: TrackballInput {
+                    delta: [18, -9],
+                    buttons: 3,
+                },
+            },
+        ),
+        (
+            10_060,
+            HostEventKind::Trackball {
+                port: 0,
+                input: TrackballInput::default(),
+            },
+        ),
+    ] {
+        session
+            .push_event(HostEvent {
+                at: Some(Time::md(at)),
+                kind,
+            })
+            .unwrap();
+    }
+    let (hash, digests, pcm, info) = field(&mut session);
+    let bytes = session.finish_movie().unwrap().unwrap().encode();
+    let movie = A5200Movie::decode(&bytes).unwrap();
+    assert_eq!(movie.identity().seed, seed);
+    let mut replay = fixture_with(config, seed);
+    replay.start_movie(movie, false).unwrap();
+    let actual = field(&mut replay);
+    assert_eq!(
+        (actual.0, actual.1, actual.2.0, actual.3),
+        (hash, digests, pcm.0, info)
+    );
+}
+
+#[test]
+fn stock_launch_refuses_a_missing_or_unrecognized_monitor() {
+    let image = [0; 4096];
+    let resolved = resolve(&image, None).unwrap();
+    for (firmware, expected) in [
+        (None, Error::MissingFirmware),
+        (Some([0; 2048].as_slice()), Error::UnknownStockFirmware),
+        (Some([0; 10].as_slice()), Error::FirmwareLength),
+    ] {
+        assert!(matches!(
+            A5200Session::boot(&resolved, Config::default(), FirmwareRole::Stock, firmware,
+                A5200Seed::Default, NonZeroU64::MIN),
+            Err(error) if error == expected
+        ));
+    }
+}
+
+#[test]
+fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
+    let mut session = fixture();
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore, None),
+        Err(DebugError::Refused)
+    );
+    session.begin_movie().unwrap();
+    field(&mut session);
+    let movie = session.finish_movie().unwrap().unwrap();
+    assert_eq!(
+        fixture().start_movie(movie.clone(), true),
+        Err(StateError::Refused)
+    );
+
+    // Synthetic identity facts exercise the policy without shipping a BIOS
+    // or catalogued game. A real boot can only obtain Stock through validation.
+    for provenance in [
+        Provenance::Override,
+        Provenance::Header,
+        Provenance::Heuristic,
+        Provenance::Hash,
+    ] {
+        let mut session = fixture();
+        session.staging.firmware = FirmwareRole::Stock;
+        session.staging.provenance = provenance;
+        session.staging.catalogued = provenance == Provenance::Hash;
+        let peer = session.boot_identity().unwrap();
+        let entry = session.enter_integrity_claim(IntegrityClaim::Ranked, Some(peer));
+        if provenance != Provenance::Hash {
+            assert_eq!(entry, Err(DebugError::Refused));
+            continue;
+        }
+        assert_eq!(entry, Ok(()));
+        assert_eq!(session.rewind(1), Err(StateError::Refused));
+        assert_eq!(
+            session.load_bytes(StateContext::File, &[]),
+            Err(StateError::Refused)
+        );
+        assert_eq!(
+            session.set_patches(top_cheats::Patches::new()),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            session.set_run_ahead(NonZeroU8::new(1)),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(
+            session.inspect(false, Some(0xb000)),
+            Err(DebugError::Refused)
+        );
+        session.set_presentation(A5200Presentation {
+            artifact: A5200Artifact::Normal,
+            ..A5200Presentation::default()
+        });
+        assert_eq!(
+            session.active_integrity_claim(),
+            Some(IntegrityClaim::Ranked)
+        );
+        session.leave_integrity_claim();
+        assert_eq!(session.reset(ResetKind::Soft), Ok(()));
+        assert!(
+            session
+                .enter_integrity_claim(IntegrityClaim::Ranked, Some(peer))
+                .is_err()
+        );
+    }
+
+    let mut session = fixture_with(Config::default(), A5200Seed::User(12));
+    session.staging.firmware = FirmwareRole::Stock;
+    session.staging.provenance = Provenance::Hash;
+    session.staging.catalogued = true;
+    assert_eq!(
+        session.enter_integrity_claim(IntegrityClaim::Hardcore, None),
+        Err(DebugError::Refused)
+    );
+
+    let mut verify = fixture();
+    verify.staging.firmware = FirmwareRole::Stock;
+    verify.start_movie(movie, true).unwrap();
+    assert_eq!(
+        verify.active_integrity_claim(),
+        Some(IntegrityClaim::Verify)
+    );
+    assert_eq!(verify.reset(ResetKind::Soft), Err(EventError::Refused));
+    assert_eq!(verify.inspect(true, None), Ok(()));
+    assert_eq!(verify.inspect(true, Some(0xb000)), Err(DebugError::Refused));
+    field(&mut verify);
+}
+
+#[test]
+fn presentation_is_downstream_of_native_evidence() {
+    let mut reference = fixture();
+    let mut full = fixture();
+    full.set_presentation(A5200Presentation {
+        palette: A5200Palette::Custom(Box::new([0xab_cdef; 256])),
+        crop: A5200Crop::FullRaster,
+        aspect: A5200Aspect::SquarePixels,
+        artifact: A5200Artifact::Reversed,
+    });
+    let (hash, digests, pcm, _) = field(&mut reference);
+    let (other, other_digests, other_pcm, _) = field(&mut full);
+    assert_eq!((other, other_digests, other_pcm.0), (hash, digests, pcm.0));
+    assert_eq!(
+        reference.native_field().unwrap().codes,
+        full.native_field().unwrap().codes
+    );
+    assert_ne!(
+        reference.retained_picture().unwrap().width,
+        full.retained_picture().unwrap().width
+    );
+}
+
+#[test]
+fn rom_and_ram_patches_are_checked_before_installing() {
+    let mut session = fixture();
+    let decode =
+        |kind, code| top_cheats::decode(top_cheats::System::Atari5200, kind, code).unwrap();
+    let rom = decode(top_cheats::Kind::Rom, "0:B001:EA");
+    let invalid_bank = decode(top_cheats::Kind::Rom, "1:B001:00");
+    let ram = decode(top_cheats::Kind::Ram, "0123:77");
+    session
+        .set_patches(top_cheats::Patches::from_patches([rom, ram]))
+        .unwrap();
+    assert_eq!(session.machine().a5200_peek(0xb001), 0xea);
+    assert_eq!(
+        session.set_patches(top_cheats::Patches::from_patches([invalid_bank])),
+        Err(DebugError::InvalidTarget)
+    );
+    assert_eq!(session.machine().a5200_peek(0xb001), 0xea);
+    // Restore the program before running, keeping the RAM patch.
+    session
+        .set_patches(top_cheats::Patches::from_patches([ram]))
+        .unwrap();
+    field(&mut session);
+    assert_eq!(session.machine().a5200_peek(0x0123), 0x77);
+    assert_eq!(session.machine().a5200_peek(0xb001), 0xa9);
+}
+
+#[test]
+fn media_override_and_resolver_geometry_are_part_of_movie_admission() {
+    let bios = [0; 2048];
+    let cart = [0; 16384];
+    assert!(resolve(&cart, None).is_err());
+    let resolved = resolve(&cart, Some(Scheme::Linear16OneChip)).unwrap();
+    let mut session = A5200Session::boot(
+        &resolved,
+        Config::default(),
+        FirmwareRole::Testboot,
+        Some(&bios),
+        A5200Seed::Default,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    let expected = session.boot_identity().unwrap();
+    assert_eq!(expected.provenance, Provenance::Override);
+    let resolved = resolve(&cart, Some(Scheme::Linear16TwoChip)).unwrap();
+    let mut different = A5200Session::boot(
+        &resolved,
+        Config::default(),
+        FirmwareRole::Testboot,
+        Some(&bios),
+        A5200Seed::Default,
+        NonZeroU64::MIN,
+    )
+    .unwrap();
+    assert_ne!(
+        different.boot_identity().unwrap().fingerprint,
+        expected.fingerprint
+    );
+}
+
+#[test]
+fn full_input_queue_refuses_trackball_motion_and_fire_as_one_report() {
+    let mut config = Config::default();
+    config.jacks[0] = Device::Trackball;
+    let mut session = fixture_with(config, A5200Seed::Default);
+    for edge in 0..63 {
+        session
+            .push_event(HostEvent {
+                at: Some(Time::md(edge)),
+                kind: HostEventKind::Atari5200(ControllerInput {
+                    port: 0,
+                    axes: [128; 2],
+                    keys: 0,
+                    lower_fire: false,
+                    upper_fire: false,
+                }),
+            })
+            .unwrap();
+    }
+    let before = session.state_hash().unwrap();
+    assert_eq!(
+        session.push_event(HostEvent {
+            at: Some(Time::md(63)),
+            kind: HostEventKind::Trackball {
+                port: 0,
+                input: TrackballInput {
+                    delta: [-4, 2],
+                    buttons: 3
+                },
+            },
+        }),
+        Err(EventError::Full),
+    );
+    assert_eq!(session.state_hash().unwrap(), before);
+}

@@ -32,6 +32,10 @@ pub(super) fn fixture(region: A7800TimingProfile, program: &[u8]) -> System<A780
     sound_fixture(config(region), program, 0x8000)
 }
 
+pub(super) fn configured(config: Config, program: &[u8]) -> System<A7800> {
+    sound_fixture(config, program, 0x8000)
+}
+
 fn sound_fixture(config: Config, program: &[u8], payload_len: usize) -> System<A7800> {
     let region = config.timing();
     let len = BiosRole::for_region(region).len();

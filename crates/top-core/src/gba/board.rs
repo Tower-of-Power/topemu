@@ -397,7 +397,10 @@ use top_time::{DomainId, Time};
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
-    cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
+    cart::{
+        CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, ROM_MAX, RtcSeed,
+        video_pak,
+    },
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, Slot},
     dma::Dma,
@@ -464,6 +467,8 @@ pub struct GbaCartConfig {
     pub save: Option<Box<[u8]>>,
     /// Calendar at power-on, used by boards with an RTC.
     pub rtc: RtcSeed,
+    /// The board carries the 64 MiB Video Pak mapper.
+    pub video_pak: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -490,10 +495,18 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
     let gpio = cart.gpio.map_or(0, |gpio| {
         1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
     });
-    [chip, manufacturer, device, u8::from(cart.mirroring), gpio]
+    // Board layout bits. The mapper bit leaves older fingerprints unchanged.
+    let layout = u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1;
+    [chip, manufacturer, device, layout, gpio]
 }
 
 impl GbaConfig {
+    /// Canonical digest of the currently supported Game Pak wiring.
+    #[must_use]
+    pub fn wiring_digest(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 32] {
+        Sha256::digest(wiring_record(save, cart)).into()
+    }
+
     pub(super) fn validate(&self) -> Result<[u8; 16], GbaConfigError> {
         let id = self.identity;
         if (
@@ -528,11 +541,16 @@ impl GbaConfig {
             (GbaBoot::DirectMultiboot { .. }, GbaContent::Multiboot(_)) => 2,
             _ => return Err(GbaConfigError::Rom),
         };
+        let rom_max = if self.cartridge.video_pak {
+            video_pak::IMAGE_MAX
+        } else {
+            ROM_MAX
+        };
         if !match id.content {
             GbaContent::NoPak => self.rom.is_empty() && self.empty_pak(),
             GbaContent::Cartridge(media) => {
-                (2..=32 * 1024 * 1024).contains(&self.rom.len())
-                    && self.rom.len() % 2 == 0
+                (1..=rom_max).contains(&self.rom.len())
+                    && (!self.cartridge.video_pak || self.rom.len() >= 2 && self.rom.len() % 2 == 0)
                     && media_matches(media, &self.rom)
             }
             GbaContent::Multiboot(media) => {
@@ -567,6 +585,7 @@ impl GbaConfig {
             && !self.cartridge.mirroring
             && self.cartridge.gpio.is_none()
             && self.cartridge.save.is_none()
+            && !self.cartridge.video_pak
     }
 }
 
@@ -609,45 +628,34 @@ pub(super) struct Mutation {
     pub(super) value: u32,
 }
 
-#[derive(Clone, Copy, Default, Pod)]
+#[derive(Clone, Copy, Pod)]
+#[retired(3)]
 pub(super) struct Input {
     #[id(1)]
     pub(super) edge: u64,
     #[id(2)]
     pub(super) seq: u64,
-    #[id(3)]
-    pub(super) payload: Option<u16>,
+    #[id(4)]
+    pub(super) record: [u8; 41],
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            edge: 0,
+            seq: 0,
+            record: [0; 41],
+        }
+    }
 }
 
 impl Input {
-    const SIO_TAG: u16 = 0x0400;
-
-    pub(super) fn new(event: super::GbaInputEvent) -> Result<Self, super::InputError> {
-        let payload = match event.input {
-            GbaInput::Keys(keys) => Some(keys.bits()),
-            GbaInput::ExternalSio(pins) => Some(Self::SIO_TAG | u16::from(pins.bits())),
-            GbaInput::Reset => None,
-            GbaInput::Cartridge(_) => return Err(super::InputError::UnsupportedInput),
-        };
-        Ok(Self {
-            edge: event.at.edge(),
-            seq: event.seq,
-            payload,
-        })
-    }
-
-    fn event(self) -> GbaInput {
-        match self.payload {
-            Some(data) if data & Self::SIO_TAG != 0 => {
-                GbaInput::ExternalSio(super::SioPins::from_bits(data.to_le_bytes()[0]))
-            }
-            Some(data) => GbaInput::Keys(super::KeyMask::new(data).unwrap_or_default()),
-            None => GbaInput::Reset,
-        }
+    pub(super) const fn is_reset(self) -> bool {
+        self.record[0] == 0
     }
 
     fn valid(self) -> bool {
-        self.payload.is_none_or(|data| data < Self::SIO_TAG + 16)
+        GbaInput::from_record(self.record).is_some()
     }
 }
 
@@ -754,6 +762,7 @@ pub struct Machine {
     pub(super) dma: Dma,
     pub(super) timers: Timers,
     pub(super) mutation_admitted: bool,
+    pub(super) cheats: super::cheats::Cheats,
 }
 
 pub(super) struct BusPhase {
@@ -1117,6 +1126,7 @@ impl Machine {
                             save: config.identity.save_hardware,
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
+                            video_pak: config.cartridge.video_pak,
                         },
                         CartCold {
                             save: config.cartridge.save.as_deref(),
@@ -1151,6 +1161,7 @@ impl Machine {
             dma: Dma::default(),
             timers: Timers::default(),
             mutation_admitted: false,
+            cheats: super::cheats::Cheats::default(),
         };
         machine.apply_boot_preset();
         Ok(machine)
@@ -1176,6 +1187,7 @@ impl Machine {
             )
             .min(self.board.inputs[0].map_or(u64::MAX, |input| input.edge))
             .min(self.board.mutation.map_or(u64::MAX, |write| write.edge))
+            .min(self.cheats.pending.map_or(u64::MAX, |set| set.at))
     }
 
     pub(super) fn resets_at(&self, edge: u64) -> bool {
@@ -1184,7 +1196,7 @@ impl Machine {
             .iter()
             .map_while(Option::as_ref)
             .take_while(|input| input.edge <= edge)
-            .any(|input| input.edge == edge && input.payload.is_none())
+            .any(|input| input.edge == edge && input.is_reset())
     }
 
     pub(super) fn next_frame(&self) -> u64 {
@@ -1255,12 +1267,12 @@ impl Machine {
         out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
     ) {
-        let mut serial = self.begin_edge(edge, out, true);
+        let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
         let wire = self.devices.sio.resolve_detached(shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
-        let phase = self.bus_phase(edge, out, serial, &mut trace);
+        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
@@ -1272,7 +1284,7 @@ impl Machine {
         edge: u64,
         out: &mut dyn FrameSink,
         detached: bool,
-    ) -> SioSignals {
+    ) -> (SioSignals, u16) {
         self.publish_audio(edge, out);
         self.apply_inputs(edge, detached)
     }
@@ -1305,16 +1317,20 @@ impl Machine {
         edge: u64,
         out: &mut dyn FrameSink,
         serial: SioSignals,
+        cart_irq: u16,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> BusPhase {
         let at = self.board.tick;
         let was_stopped = self.firmware.power.stopped;
         let oscillator = edge == self.firmware.power.next(at);
         let sio_irq = if serial.serial_irq { SIO } else { 0 };
+        let field =
+            oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
+        self.apply_cheats(edge, field, trace);
         let result = if oscillator {
-            self.oscillator_bus(edge, at, sio_irq, out, trace)
+            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
         } else {
-            let cart_irq = self.cart_edge(edge);
+            let cart_irq = cart_irq | self.cart_edge(edge);
             if self.firmware.power.waiting() {
                 let sources = self.board.irq.take_key_compare() | cart_irq;
                 self.firmware
@@ -1343,7 +1359,7 @@ impl Machine {
         &mut self,
         edge: u64,
         at: u64,
-        sio_irq: u16,
+        input_irq: u16,
         out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> Option<(Transfer, u32)> {
@@ -1359,7 +1375,7 @@ impl Machine {
         if wake != 0 {
             self.cpu.wake_at(at);
         }
-        let mut raises = sio_irq | wake;
+        let mut raises = input_irq | wake;
         if self.devices.ppu.next_deadline() == Some(cycle) {
             let field = self.devices.ppu.next_field_edge() == cycle;
             let signals = self
@@ -1454,14 +1470,15 @@ impl Machine {
         self.board.tick += 1;
     }
 
-    fn apply_inputs(&mut self, edge: u64, detached: bool) -> SioSignals {
+    fn apply_inputs(&mut self, edge: u64, detached: bool) -> (SioSignals, u16) {
         let mut serial = SioSignals::default();
+        let mut cart_irq = 0;
         while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[INPUT_SLOTS - 1] = None;
-            match input.event() {
-                GbaInput::Keys(keys) => self.board.irq.set_keys(keys.bits()),
-                GbaInput::ExternalSio(pins) => {
+            match GbaInput::from_record(input.record) {
+                Some(GbaInput::Keys(keys)) => self.board.irq.set_keys(keys.bits()),
+                Some(GbaInput::ExternalSio(pins)) => {
                     self.devices.sio.external(pins);
                     if detached {
                         let shift = self.sio_running(edge);
@@ -1470,14 +1487,23 @@ impl Machine {
                         serial.gpio_si_wake |= signal.gpio_si_wake;
                     }
                 }
-                GbaInput::Reset => {
+                Some(GbaInput::Reset) => {
                     self.reset(edge);
                     serial = SioSignals::default();
+                    cart_irq = 0;
                 }
-                GbaInput::Cartridge(_) => unreachable!("unsupported input"),
+                Some(GbaInput::Cartridge(input)) => {
+                    if let Some(cart) = &mut self.devices.cart.0 {
+                        let signals = cart.apply_input(GbaCut::new(edge), &input);
+                        if signals.game_pak_irq {
+                            cart_irq |= GAME_PAK;
+                        }
+                    }
+                }
+                None => {}
             }
         }
-        serial
+        (serial, cart_irq)
     }
 
     /// Row 1 of the same-edge table: close the audio window and publish the
@@ -1507,6 +1533,78 @@ impl Machine {
             }
         } else {
             0
+        }
+    }
+
+    fn apply_cheats(
+        &mut self,
+        edge: u64,
+        field: bool,
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        use top_cheats::gba::{Target, Width};
+        let pending = self.cheats.pending.filter(|pending| pending.at == edge);
+        if let Some(pending) = pending {
+            self.cheats.pending = None;
+            self.cheats.active = pending.patches;
+            if self
+                .devices
+                .cart
+                .0
+                .as_mut()
+                .is_some_and(|cart| cart.install_overlay(&pending.patches))
+            {
+                self.board.prefetch.stop(false, false);
+                if let Some(tx) = self.board.held.as_mut().filter(|tx| tx.prefetch) {
+                    // Preserve the accepted grant, but refresh the uncommitted opcode.
+                    let at = GbaCut::new(edge);
+                    let half = tx.req.addr >> 1;
+                    tx.data = u32::from(self.devices.cart.peek_rom(at, half));
+                    if tx.req.size == Size::Long {
+                        tx.data |= u32::from(self.devices.cart.peek_rom(at, half + 1)) << 16;
+                    }
+                    tx.buffered = true;
+                }
+            }
+        }
+        if !field && pending.is_none() {
+            return;
+        }
+        for patch in self
+            .cheats
+            .active
+            .patches()
+            .filter(|patch| patch.kind == Target::Ram)
+        {
+            let (block, addr) = if patch.address < 0x0300_0000 {
+                (&mut self.ewram, patch.address - 0x0200_0000)
+            } else {
+                (&mut self.iwram, patch.address - 0x0300_0000)
+            };
+            let size = match patch.width {
+                Width::Byte => Size::Byte,
+                Width::Half => Size::Word,
+                Width::Word => Size::Long,
+            };
+            ram_access(block, addr as usize, size, Some(patch.value));
+            let cut = GbaCut::new(edge);
+            emit(trace, || {
+                GbaEvent::Beat(GbaBeat {
+                    at: cut,
+                    grant: cut,
+                    seat: super::SeatId(0),
+                    writer: GbaWriter::Cheat,
+                    sequence: 0,
+                    address: patch.address,
+                    size,
+                    lanes: ((1 << u32::from(size as u8)) - 1) << (patch.address & 3),
+                    kind: CycleKind::Write,
+                    requested_sequential: false,
+                    effective_sequential: false,
+                    wait: GbaWait::Internal,
+                    data: patch.value,
+                })
+            });
         }
     }
 
@@ -2310,6 +2408,7 @@ impl Machine {
                 || b.held
                     .is_some_and(|tx| tx.dma_channel.is_none() && tx.end == Some(cpu.now())))
             && b.context == Context::from(snapshot)
+            && b.last_input.is_none_or(Input::valid)
             && b.inputs.iter().flatten().all(|i| {
                 i.edge >= edge
                     && i.edge < u64::MAX

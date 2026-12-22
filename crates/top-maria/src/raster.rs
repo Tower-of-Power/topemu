@@ -5,7 +5,8 @@ use crate::{Beam, Maria};
 
 /// Five-bit cells per Line RAM bank.
 pub const LINE_CELLS: usize = 160;
-const ACTIVE_DOT: u16 = 134;
+/// First dot of the 160-wide picture. Each column is two dots.
+pub const ACTIVE_DOT: u16 = 134;
 
 /// Two Line RAM banks in physical bank order. Initialize both to zero and
 /// save them separately from the scalar [`Maria`] state.

@@ -106,6 +106,9 @@ impl PcfxSession {
         }
         let accepted_at = self.cut();
         self.admit(at, event)?;
+        if event == PcfxHostEvent::Reset {
+            self.debugger_reset_admitted();
+        }
         if let Some(movie) = &mut self.recording {
             movie.entries.push(PcfxMovieEntry {
                 accepted_at,
