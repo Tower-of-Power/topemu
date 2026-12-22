@@ -442,10 +442,9 @@ impl Xm {
         Some(match address {
             0x0450..=0x045f if enable & 0x10 != 0 => self.pokey.read(address.to_le_bytes()[0] & 15),
             0x0461 if enable & 0x80 != 0 => self.ym.read(1),
-            0x0400..=0x047f => 0xff,
             0x1000..=0x17ff => hsc.read_sram(address),
             0x3000..=0x3fff if enable & 8 != 0 => hsc.read_rom(address),
-            0x3000..=0x3fff => 0xff,
+            0x0400..=0x047f | 0x3000..=0x3fff => 0xff,
             _ => self.ram.bytes()[self.ram_offset(address, master, true)?],
         })
     }
