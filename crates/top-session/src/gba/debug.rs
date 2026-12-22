@@ -6,17 +6,17 @@ mod flow;
 mod probe;
 
 use alloc::{collections::VecDeque, vec::Vec};
-use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, DebugError, DebugStop, GBA_ARM, GBA_ARM_BUS, GbaWatch,
-    Rule, RuleId, StepUnit, StopDetail, StopReason, Time,
-};
 use flow::{Flow, ReturnSite, T};
 use top_core::{
     CycleKind, ProbeEvent,
     gba::{
-        ArmDebugEvent, GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink, GbaRegion,
-        GbaSnapshot, GbaStop, GbaWriter, MutationError, PeekError, Size,
+        ArmDebugEvent, GbaCut, GbaDebugView, GbaDebugWrite, GbaEvent, GbaGrant, GbaProbeSink,
+        GbaRegion, GbaSnapshot, GbaStop, GbaWriter, MutationError, PeekError, Size,
     },
+};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, DebugError, DebugStop, GBA_ARM, GBA_ARM_BUS, GbaWatch,
+    Rule, RuleId, StepUnit, StopDetail, StopReason, Time,
 };
 
 use super::{GbaRunError, GbaSession};
@@ -26,7 +26,9 @@ pub enum GbaDebugRule {
     Pc(u32),
     Retire,
     Watch(GbaWatch),
-    Exception { irq: bool },
+    Exception {
+        irq: bool,
+    },
     ArmAccess {
         address: u32,
         kind: CycleKind,
@@ -50,8 +52,12 @@ impl GbaDebugRule {
                 },
             ) => *wanted == pc,
             (Self::Retire, GbaEvent::Retired { .. }) => true,
-            (Self::Watch(watch), event) => Access::from_event(event).is_some_and(|access| access.matches(watch, 0)),
-            (Self::Exception { irq }, event) => handler_vector(event).is_some_and(|pc| *irq == (pc == 0x18)),
+            (Self::Watch(watch), event) => {
+                Access::from_event(event).is_some_and(|access| access.matches(watch, 0))
+            }
+            (Self::Exception { irq }, event) => {
+                handler_vector(event).is_some_and(|pc| *irq == (pc == 0x18))
+            }
             (
                 Self::ArmAccess {
                     address,
@@ -112,21 +118,43 @@ struct Access {
 impl Access {
     fn from_event(event: GbaEvent) -> Option<Self> {
         match event {
-            GbaEvent::Flow { event: ArmDebugEvent::Instruction { context, opcode }, .. } => Some(Self {
+            GbaEvent::Flow {
+                event: ArmDebugEvent::Instruction { context, opcode },
+                ..
+            } => Some(Self {
                 addr: context.pc,
                 kind: AccessKind::Execute,
-                size: if context.cpsr & T == 0 { Size::Long } else { Size::Word },
+                size: if context.cpsr & T == 0 {
+                    Size::Long
+                } else {
+                    Size::Word
+                },
                 value: opcode,
             }),
-            GbaEvent::Arm { event: ProbeEvent::After { addr, size, kind, data, .. }, .. } if kind != CycleKind::Fetch => Some(Self {
+            GbaEvent::Arm {
+                event:
+                    ProbeEvent::After {
+                        addr,
+                        size,
+                        kind,
+                        data,
+                        ..
+                    },
+                ..
+            } if kind != CycleKind::Fetch => Some(Self {
                 addr,
-                kind: if kind.is_write() { AccessKind::Write } else { AccessKind::Read },
-                size,
-                value: data & match size {
-                    Size::Byte => 0xff,
-                    Size::Word => 0xffff,
-                    Size::Long => u32::MAX,
+                kind: if kind.is_write() {
+                    AccessKind::Write
+                } else {
+                    AccessKind::Read
                 },
+                size,
+                value: data
+                    & match size {
+                        Size::Byte => 0xff,
+                        Size::Word => 0xffff,
+                        Size::Long => u32::MAX,
+                    },
             }),
             _ => None,
         }
@@ -156,7 +184,11 @@ impl Access {
             address: u64::from(self.addr),
             kind: self.kind,
             lanes: self.lanes(),
-            phase: if self.kind == AccessKind::Execute { AccessPhase::Pre } else { AccessPhase::Post },
+            phase: if self.kind == AccessKind::Execute {
+                AccessPhase::Pre
+            } else {
+                AccessPhase::Post
+            },
             value: Some(u64::from(self.value)),
             status: None,
         }
@@ -165,7 +197,10 @@ impl Access {
 
 fn handler_vector(event: GbaEvent) -> Option<u32> {
     match event {
-        GbaEvent::Arm { event: ProbeEvent::HandlerEntry { pc, .. }, .. } => Some(pc),
+        GbaEvent::Arm {
+            event: ProbeEvent::HandlerEntry { pc, .. },
+            ..
+        } => Some(pc),
         _ => None,
     }
 }
@@ -179,9 +214,10 @@ impl Selector {
     fn detail(&self, event: GbaEvent) -> Option<StopDetail> {
         match self {
             Self::Pc(wanted) => match event {
-                GbaEvent::Arm { event: ProbeEvent::Insn { pc, .. }, .. } if pc == *wanted => {
-                    Some(StopDetail::Instruction { pc })
-                }
+                GbaEvent::Arm {
+                    event: ProbeEvent::Insn { pc, .. },
+                    ..
+                } if pc == *wanted => Some(StopDetail::Instruction { pc }),
                 _ => None,
             },
             Self::Watch(watch, lanes) => {
@@ -219,8 +255,20 @@ impl Step {
     fn reached(self, event: GbaEvent) -> bool {
         match (self.goal, event) {
             (Goal::Retire, GbaEvent::Retired { .. }) => true,
-            (Goal::Return(site), GbaEvent::Flow { event: ArmDebugEvent::Instruction { context, .. }, .. }) => site.matches(context),
-            (Goal::Pc(wanted), GbaEvent::Arm { event: ProbeEvent::Insn { pc, .. }, .. }) => wanted == pc,
+            (
+                Goal::Return(site),
+                GbaEvent::Flow {
+                    event: ArmDebugEvent::Instruction { context, .. },
+                    ..
+                },
+            ) => site.matches(context),
+            (
+                Goal::Pc(wanted),
+                GbaEvent::Arm {
+                    event: ProbeEvent::Insn { pc, .. },
+                    ..
+                },
+            ) => wanted == pc,
             _ => false,
         }
     }
@@ -292,8 +340,10 @@ impl GbaDebugMux {
 
     fn exception_detail(&self, event: GbaEvent) -> Option<StopDetail> {
         let pc = handler_vector(event)?;
-        (if pc == 0x18 { self.irq } else { self.exception })
-            .then_some(StopDetail::HandlerEntry { pc, accepted_at: None })
+        (if pc == 0x18 { self.irq } else { self.exception }).then_some(StopDetail::HandlerEntry {
+            pc,
+            accepted_at: None,
+        })
     }
 
     fn report(&mut self, stop: &GbaStop, field_finalized: bool) {
@@ -311,7 +361,8 @@ impl GbaDebugMux {
             if let Some(step) = self.step
                 && step.reached(event)
             {
-                self.host_stops.push(host_stop(step.id, event, StopDetail::Step(step.unit)));
+                self.host_stops
+                    .push(host_stop(step.id, event, StopDetail::Step(step.unit)));
                 step_done = true;
             }
         }
@@ -321,7 +372,14 @@ impl GbaDebugMux {
         {
             step.fields = step.fields.saturating_add(1);
             if step.fields >= STEP_LIMIT {
-                let mut hit = host_stop(step.id, GbaEvent::Retired { at: stop.cut }, StopDetail::StepLimit { unit: step.unit, fields: step.fields });
+                let mut hit = host_stop(
+                    step.id,
+                    GbaEvent::Retired { at: stop.cut },
+                    StopDetail::StepLimit {
+                        unit: step.unit,
+                        fields: step.fields,
+                    },
+                );
                 hit.pending = false;
                 self.host_stops.push(hit);
                 step_done = true;
@@ -331,7 +389,6 @@ impl GbaDebugMux {
             self.step = None;
         }
     }
-
 }
 
 impl GbaProbeSink for GbaDebugMux {
@@ -342,7 +399,10 @@ impl GbaProbeSink for GbaDebugMux {
     fn should_stop(&mut self, event: GbaEvent) -> bool {
         self.step.is_some_and(|step| step.reached(event))
             || self.rules.iter().any(|rule| rule.matches(event))
-            || self.host_rules.iter().any(|rule| rule.selector.detail(event).is_some())
+            || self
+                .host_rules
+                .iter()
+                .any(|rule| rule.selector.detail(event).is_some())
             || self.exception_detail(event).is_some()
     }
 
@@ -426,6 +486,7 @@ impl GbaSession {
         let state = self
             .debug_state
             .get_or_insert_with(|| self.system.gba_run_state());
+        mux.host_stops.clear();
         let mut sink = self.capture.sink();
         let stop = self
             .system
@@ -439,17 +500,26 @@ impl GbaSession {
     }
 
     pub(super) fn debugger_has_host_stop(&self) -> bool {
-        self.debugger.as_ref().is_some_and(|mux| !mux.host_stops.is_empty())
+        self.debugger
+            .as_ref()
+            .is_some_and(|mux| !mux.host_stops.is_empty())
     }
 
     pub(super) fn debug_stop_reason(&self, field_finalized: bool) -> StopReason {
         let cut = self.cut();
         StopReason {
             cut: cut.into(),
-            stops: self.debugger.as_ref().map_or_else(Vec::new, |mux| mux.host_stops.clone()),
+            stops: self
+                .debugger
+                .as_ref()
+                .map_or_else(Vec::new, |mux| mux.host_stops.clone()),
             device_errors: Vec::new(),
             step_pending: self.debugger.as_ref().is_some_and(|mux| mux.step.is_some()),
-            field_target: self.capture.field.map_or(cut, |field| self.system.gba_field_target(field)).into(),
+            field_target: self
+                .capture
+                .field
+                .map_or(cut, |field| self.system.gba_field_target(field))
+                .into(),
             field_finalized,
         }
     }
@@ -461,7 +531,11 @@ impl GbaSession {
     pub fn advance_debugger(&mut self) -> Result<Option<StopReason>, DebugError> {
         self.debugger().map_err(|_| DebugError::Refused)?;
         let limit = GbaCut::new(self.cut().edge().saturating_add(4096));
-        let stopped = !self.run_debug(limit).map_err(|_| DebugError::Unavailable)?.reasons.is_empty();
+        let stopped = !self
+            .run_debug(limit)
+            .map_err(|_| DebugError::Unavailable)?
+            .reasons
+            .is_empty();
         let complete = self.adopt_field().is_some();
         if complete {
             self.retained_cut = self.cut();

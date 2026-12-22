@@ -5,7 +5,11 @@ use egui::{ScrollArea, Ui};
 use top_host_api::{GbaSwiLog, WorkspaceCommand as Action};
 
 pub(super) fn bios(
-    ui: &mut Ui, on: bool, irq: bool, exception: bool, log: Option<&GbaSwiLog>,
+    ui: &mut Ui,
+    on: bool,
+    irq: bool,
+    exception: bool,
+    log: Option<&GbaSwiLog>,
 ) -> Option<Action> {
     let mut stop_irq = irq;
     let mut stop_exception = exception;
@@ -22,14 +26,21 @@ pub(super) fn bios(
             for call in log.calls.iter().rev() {
                 ui.monospace(format!(
                     "{:>12}  ${:08X}  SWI ${:02X}  {:08X?} → {}",
-                    call.at.edge, call.pc, call.number, call.args,
-                    call.result.map_or_else(|| "Pending".into(), |result| format!("{result:08X?}")),
+                    call.at.edge,
+                    call.pc,
+                    call.number,
+                    call.args,
+                    call.result
+                        .map_or_else(|| "Pending".into(), |result| format!("{result:08X?}")),
                 ));
             }
         });
     }
     if (stop_irq, stop_exception) != (irq, exception) {
-        Some(Action::GbaExceptionStops { irq: stop_irq, exception: stop_exception })
+        Some(Action::GbaExceptionStops {
+            irq: stop_irq,
+            exception: stop_exception,
+        })
     } else {
         capture
     }

@@ -3,11 +3,11 @@
 mod a2600;
 mod beam;
 mod faults;
-mod gba;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod guest_faults;
 mod inspection;
 mod lynx_audio;
@@ -423,7 +423,12 @@ impl Request {
                 let on = probe.gba_swi_tracking()?;
                 let (irq, exception) = probe.gba_exception_stops()?;
                 let log = on.then(|| probe.gba_swi_log().ok().map(Box::new)).flatten();
-                Data::GbaBios { on, log, irq, exception }
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                }
             }
             Panel::Bios => {
                 let on = probe.ngp_bios_log_tracking()?;
@@ -877,9 +882,15 @@ impl Tools {
                 ui.label("The hardware viewers are unavailable at this cut.");
                 return None;
             }
-            (Panel::GbaBios, Data::GbaBios { on, log, irq, exception }) => {
-                gba::bios(ui, *on, *irq, *exception, log.as_deref())
-            }
+            (
+                Panel::GbaBios,
+                Data::GbaBios {
+                    on,
+                    log,
+                    irq,
+                    exception,
+                },
+            ) => gba::bios(ui, *on, *irq, *exception, log.as_deref()),
             (Panel::Bios, Data::NgpBios { on, view }) => {
                 let cmd = tracking(ui, *on, Action::NgpBios, Action::ClearNgpBios);
                 if let Some(view) = view {
@@ -899,7 +910,9 @@ impl Tools {
             (Panel::Cdl, Data::Cdl(summary, page)) => {
                 self.inspection.cdl(ui, probe, summary, page.as_ref())
             }
-            (Panel::Gdb, Data::Gdb) => return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM),
+            (Panel::Gdb, Data::Gdb) => {
+                return self.gdb_panel(ui, cpu.source == top_host_api::GBA_ARM);
+            }
             (Panel::Events, Data::A2600Events { tracking: on, view }) => {
                 let cmd = tracking(ui, *on, Action::A2600Events, Action::ClearA2600Events);
                 if let Some(view) = view {

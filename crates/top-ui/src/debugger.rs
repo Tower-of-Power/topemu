@@ -2076,8 +2076,14 @@ fn describe_rule(probe: &dyn Probe, rule: &Rule) -> String {
         RuleSelector::GbaWatch(ref watch) => {
             let start = watch.addresses.start();
             let end = watch.addresses.end();
-            let value = watch.value.map_or_else(String::new, |value| format!(" = ${value:X}"));
-            format!("{name} {:?} ${start:08X}–${end:08X}{value} · {}", watch.kind, watch::gba_width_label(watch.width))
+            let value = watch
+                .value
+                .map_or_else(String::new, |value| format!(" = ${value:X}"));
+            format!(
+                "{name} {:?} ${start:08X}–${end:08X}{value} · {}",
+                watch.kind,
+                watch::gba_width_label(watch.width)
+            )
         }
         RuleSelector::Field { index } => format!("{name}  end of field {index}"),
         RuleSelector::Conditional {

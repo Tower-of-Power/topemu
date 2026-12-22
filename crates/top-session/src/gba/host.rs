@@ -169,7 +169,11 @@ impl CoreSession for GbaSession {
     }
 
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        if self.debugger_permitted() { Some(self) } else { None }
+        if self.debugger_permitted() {
+            Some(self)
+        } else {
+            None
+        }
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None

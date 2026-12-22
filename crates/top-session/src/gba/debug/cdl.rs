@@ -3,7 +3,9 @@
 
 use alloc::{boxed::Box, collections::BTreeMap, vec, vec::Vec};
 use top_core::gba::GbaEvent;
-use top_host_api::{AccessKind, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, GBA_ARM_BUS};
+use top_host_api::{
+    AccessKind, CdlConfig, CdlFlags, CdlSpaceSummary, CdlSummary, DebugError, GBA_ARM_BUS,
+};
 
 use super::Access;
 
@@ -11,8 +13,11 @@ pub(super) const ADDRESS_LEN: u64 = 1 << 32;
 const PAGE_LEN: usize = 1024;
 const MAX_PAGES: usize = top_host_api::MAX_CDL_ROM_BYTES / PAGE_LEN;
 const FLAGS: [CdlFlags; 5] = [
-    CdlFlags::CODE, CdlFlags::OPERAND, CdlFlags::DATA_READ,
-    CdlFlags::DATA_WRITE, CdlFlags::MODIFIED_CODE,
+    CdlFlags::CODE,
+    CdlFlags::OPERAND,
+    CdlFlags::DATA_READ,
+    CdlFlags::DATA_WRITE,
+    CdlFlags::MODIFIED_CODE,
 ];
 
 #[derive(Default)]
@@ -38,9 +43,13 @@ impl Cdl {
         if self.config.is_none() {
             return;
         }
-        let Some(access) = Access::from_event(event) else { return };
+        let Some(access) = Access::from_event(event) else {
+            return;
+        };
         for offset in 0..access.width() {
-            let Some(addr) = access.addr.checked_add(offset) else { break };
+            let Some(addr) = access.addr.checked_add(offset) else {
+                break;
+            };
             let flag = match access.kind {
                 AccessKind::Execute if offset == 0 => CdlFlags::CODE,
                 AccessKind::Execute => CdlFlags::OPERAND,
@@ -56,7 +65,10 @@ impl Cdl {
         if self.pages.len() >= MAX_PAGES && !self.pages.contains_key(&page) {
             return;
         }
-        let data = self.pages.entry(page).or_insert_with(|| Box::new([CdlFlags::NONE; PAGE_LEN]));
+        let data = self
+            .pages
+            .entry(page)
+            .or_insert_with(|| Box::new([CdlFlags::NONE; PAGE_LEN]));
         let previous = data[offset];
         if flag == CdlFlags::DATA_WRITE
             && matches!(addr >> 24, 2 | 3)
@@ -74,20 +86,29 @@ impl Cdl {
 
     pub fn flags(&self, addr: u32) -> CdlFlags {
         let (page, offset) = page_offset(addr);
-        self.pages.get(&page).map_or(CdlFlags::NONE, |page| page[offset])
+        self.pages
+            .get(&page)
+            .map_or(CdlFlags::NONE, |page| page[offset])
     }
 
     pub fn read(&self, offset: u64, len: usize) -> Result<Vec<CdlFlags>, DebugError> {
         if self.config.is_none() {
             return Err(DebugError::Unavailable);
         }
-        let end = offset.checked_add(len as u64).filter(|end| *end <= ADDRESS_LEN)
+        let end = offset
+            .checked_add(len as u64)
+            .filter(|end| *end <= ADDRESS_LEN)
             .ok_or(DebugError::InvalidTarget)?;
         if len > MAX_PAGES * PAGE_LEN {
             return Err(DebugError::InvalidTarget);
         }
-        (offset..end).map(|addr| u32::try_from(addr).map_err(|_| DebugError::InvalidTarget)
-            .map(|addr| self.flags(addr))).collect()
+        (offset..end)
+            .map(|addr| {
+                u32::try_from(addr)
+                    .map_err(|_| DebugError::InvalidTarget)
+                    .map(|addr| self.flags(addr))
+            })
+            .collect()
     }
 
     pub fn summary(&self) -> CdlSummary {
@@ -96,16 +117,18 @@ impl Cdl {
             config: self.config,
             epoch: self.epoch,
             ram_code_writes: self.code_writes,
-            spaces: self.config.map_or_else(Vec::new, |_| vec![CdlSpaceSummary {
-                space: GBA_ARM_BUS,
-                total_bytes: ADDRESS_LEN,
-                code_bytes: code,
-                operand_bytes: operand,
-                data_read_bytes: read,
-                data_write_bytes: write,
-                modified_code_bytes: modified,
-                unclassified_bytes: ADDRESS_LEN - self.classified,
-            }]),
+            spaces: self.config.map_or_else(Vec::new, |_| {
+                vec![CdlSpaceSummary {
+                    space: GBA_ARM_BUS,
+                    total_bytes: ADDRESS_LEN,
+                    code_bytes: code,
+                    operand_bytes: operand,
+                    data_read_bytes: read,
+                    data_write_bytes: write,
+                    modified_code_bytes: modified,
+                    unclassified_bytes: ADDRESS_LEN - self.classified,
+                }]
+            }),
         }
     }
 }

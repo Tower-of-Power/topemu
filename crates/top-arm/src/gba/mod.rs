@@ -289,7 +289,11 @@ impl GbaCpu {
     /// Returns false if execution is in flight or an edit is invalid.
     pub fn debug_poke(&mut self, values: &[Option<u32>; 17]) -> bool {
         let initial = self.s.refill == Refill::Initial && self.s.phase == Phase::RefillFirst;
-        if self.s.receipt != Receipt::Start || (!initial && self.s.phase != Phase::Boundary) {
+        let before_body =
+            self.s.phase == Phase::Lead && values[15].is_none() && values[16].is_none();
+        if !(before_body
+            || (self.s.receipt == Receipt::Start && (initial || self.s.phase == Phase::Boundary)))
+        {
             return false;
         }
         let current = self.snapshot();

@@ -4,8 +4,8 @@
 use core::num::NonZeroU32;
 use egui::{Button, TextEdit, Ui};
 use top_host_api::{
-    AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, GbaWatch, GbaWatchWidth, Probe, Rule,
-    RuleAction, RuleOptions, RuleSelector,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, GbaWatch,
+    GbaWatchWidth, Probe, Rule, RuleAction, RuleOptions, RuleSelector,
 };
 
 use super::{Command, WatchEditor, access_name, access_timing, last_address, parse_address};
@@ -29,11 +29,30 @@ impl WatchEditor {
                     ui.selectable_value(&mut self.kind, AccessKind::Read, "Read");
                     ui.selectable_value(&mut self.kind, AccessKind::Write, "Write");
                     ui.selectable_value(&mut self.kind, AccessKind::Execute, "Execute");
+                    if self.kind == AccessKind::Execute
+                        && self.native.gba_width == Some(GbaWatchWidth::Byte)
+                    {
+                        self.native.gba_width = None;
+                    }
                     egui::ComboBox::new("GBA access width", "Width")
                         .selected_text(gba_width_label(self.native.gba_width))
                         .show_ui(ui, |ui| {
-                            for width in [None, Some(GbaWatchWidth::Byte), Some(GbaWatchWidth::Word), Some(GbaWatchWidth::Long)] {
-                                ui.selectable_value(&mut self.native.gba_width, width, gba_width_label(width));
+                            for width in [
+                                None,
+                                Some(GbaWatchWidth::Byte),
+                                Some(GbaWatchWidth::Word),
+                                Some(GbaWatchWidth::Long),
+                            ] {
+                                if self.kind == AccessKind::Execute
+                                    && width == Some(GbaWatchWidth::Byte)
+                                {
+                                    continue;
+                                }
+                                ui.selectable_value(
+                                    &mut self.native.gba_width,
+                                    width,
+                                    gba_width_label(width),
+                                );
                             }
                         });
                 });
@@ -43,7 +62,10 @@ impl WatchEditor {
                     hex_field(ui, "Value", &mut self.value, "Optional");
                 });
                 let rule = self.gba_rule(cpu);
-                if ui.add_enabled(rule.is_some(), Button::new("Add watchpoint")).clicked() {
+                if ui
+                    .add_enabled(rule.is_some(), Button::new("Add watchpoint"))
+                    .clicked()
+                {
                     rule.map(Command::SetRule)
                 } else {
                     None
@@ -56,7 +78,11 @@ impl WatchEditor {
     fn gba_rule(&self, cpu: &DebugCpu) -> Option<Rule> {
         let start = u32::try_from(parse_address(&self.address)?).ok()?;
         let end = u32::try_from(optional_hex(&self.end).ok()?.unwrap_or(u64::from(start))).ok()?;
-        let value = optional_hex(&self.value).ok()?.map(u32::try_from).transpose().ok()?;
+        let value = optional_hex(&self.value)
+            .ok()?
+            .map(u32::try_from)
+            .transpose()
+            .ok()?;
         (start <= end).then_some(Rule {
             source: cpu.source,
             selector: RuleSelector::GbaWatch(GbaWatch {

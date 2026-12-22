@@ -20,7 +20,11 @@ pub(super) struct ReturnSite {
 
 impl ReturnSite {
     pub fn from_caller(caller: ArmDebugContext, pc: u32) -> Self {
-        Self { pc, mode: caller.cpsr & 0x3f, sp: Some(caller.sp) }
+        Self {
+            pc,
+            mode: caller.cpsr & 0x3f,
+            sp: Some(caller.sp),
+        }
     }
 
     pub fn matches(self, context: ArmDebugContext) -> bool {
@@ -52,7 +56,10 @@ use alloc::vec::Vec;
 impl Flow {
     pub fn clear(&mut self) {
         let swi_enabled = self.swi_enabled;
-        *self = Self { swi_enabled, ..Self::default() };
+        *self = Self {
+            swi_enabled,
+            ..Self::default()
+        };
     }
 
     pub fn clear_swi(&mut self) {
@@ -83,12 +90,27 @@ impl Flow {
 
     pub fn observe(&mut self, at: GbaCut, event: ArmDebugEvent) {
         match event {
-            ArmDebugEvent::Call { caller, target, return_pc } => {
+            ArmDebugEvent::Call {
+                caller,
+                target,
+                return_pc,
+            } => {
                 self.enter(caller, return_pc, None, false);
                 let caller = level(caller);
-                self.transfer(at, target, caller, StackFlow::Call { return_pc, caller }, None);
+                self.transfer(
+                    at,
+                    target,
+                    caller,
+                    StackFlow::Call { return_pc, caller },
+                    None,
+                );
             }
-            ArmDebugEvent::Exception { caller, vector, return_pc, swi } => {
+            ArmDebugEvent::Exception {
+                caller,
+                vector,
+                return_pc,
+                swi,
+            } => {
                 let id = swi.filter(|_| self.swi_enabled).map(|number| {
                     let id = self.next_call;
                     self.next_call = id.wrapping_add(1);
@@ -96,9 +118,16 @@ impl Flow {
                         self.calls.pop_front();
                         self.dropped = self.dropped.saturating_add(1);
                     }
-                    self.calls.push_back((id, GbaSwiCall {
-                        at: at.into(), pc: caller.pc, number, args: caller.args, result: None,
-                    }));
+                    self.calls.push_back((
+                        id,
+                        GbaSwiCall {
+                            at: at.into(),
+                            pc: caller.pc,
+                            number,
+                            args: caller.args,
+                            result: None,
+                        },
+                    ));
                     id
                 });
                 self.enter(caller, return_pc, id, true);
@@ -106,9 +135,14 @@ impl Flow {
                 let (flow, interrupt_frame) = if vector == 0x18 {
                     (StackFlow::Interrupt, Some((return_pc, caller)))
                 } else {
-                    (StackFlow::Exception {
-                        vector: u8::try_from(vector).unwrap_or_default(), return_pc, caller,
-                    }, None)
+                    (
+                        StackFlow::Exception {
+                            vector: u8::try_from(vector).unwrap_or_default(),
+                            return_pc,
+                            caller,
+                        },
+                        None,
+                    )
                 };
                 self.transfer(at, vector, caller, flow, interrupt_frame);
             }
@@ -122,16 +156,28 @@ impl Flow {
             self.frames.remove(0);
             self.incomplete = true;
         }
-        self.frames.push(Frame { site: ReturnSite::from_caller(caller, return_pc), swi, entered });
+        self.frames.push(Frame {
+            site: ReturnSite::from_caller(caller, return_pc),
+            swi,
+            entered,
+        });
     }
 
     fn observe_return(&mut self, at: GbaCut, context: ArmDebugContext) {
-        let Some(top) = self.frames.last_mut() else { return };
+        let Some(top) = self.frames.last_mut() else {
+            return;
+        };
         if !top.entered {
             top.entered = true;
             return;
         }
-        let Some(index) = self.frames.iter().rposition(|frame| frame.site.matches(context)) else { return };
+        let Some(index) = self
+            .frames
+            .iter()
+            .rposition(|frame| frame.site.matches(context))
+        else {
+            return;
+        };
         if index + 1 != self.frames.len() {
             self.incomplete = true;
         }
@@ -143,20 +189,44 @@ impl Flow {
             call.result = Some(context.args);
         }
         let destination = level(context);
-        self.transfer(at, context.pc, destination, StackFlow::Return { popped: destination }, None);
+        self.transfer(
+            at,
+            context.pc,
+            destination,
+            StackFlow::Return {
+                popped: destination,
+            },
+            None,
+        );
     }
 
     fn transfer(
-        &mut self, at: GbaCut, pc: u32, level: StackLevel, flow: StackFlow,
+        &mut self,
+        at: GbaCut,
+        pc: u32,
+        level: StackLevel,
+        flow: StackFlow,
         interrupt_frame: Option<(u32, StackLevel)>,
     ) {
         if self.transfers.len() == HISTORY_LEN {
             self.transfers.pop_front();
         }
-        self.transfers.push_back((StackBoundary { at: at.edge(), pc, level, flow, interrupt_frame }, 0));
+        self.transfers.push_back((
+            StackBoundary {
+                at: at.edge(),
+                pc,
+                level,
+                flow,
+                interrupt_frame,
+            },
+            0,
+        ));
     }
 }
 
 fn level(context: ArmDebugContext) -> StackLevel {
-    StackLevel { sp: context.sp, supervisor: context.cpsr & 0x1f != 0x10 }
+    StackLevel {
+        sp: context.sp,
+        supervisor: context.cpsr & 0x1f != 0x10,
+    }
 }

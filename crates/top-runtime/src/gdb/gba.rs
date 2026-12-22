@@ -121,10 +121,11 @@ impl GdbServer {
         session: &mut GbaSession,
         config: GdbConfig,
     ) -> io::Result<()> {
+        let server = Self::bind(addr)?;
         session.pause().map_err(|error| {
             io::Error::new(io::ErrorKind::PermissionDenied, format!("{error:?}"))
         })?;
-        Self::bind(addr)?.serve_target(session, config, |session| {
+        server.serve_target(session, config, |session| {
             session
                 .advance_debugger()
                 .map_err(|error| io::Error::other(format!("{error:?}")))
