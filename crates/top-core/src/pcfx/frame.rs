@@ -21,6 +21,12 @@ pub struct PcfxField {
 }
 
 impl PcfxField {
+    /// Predicted parity for a sink that retains a woven picture.
+    #[must_use]
+    pub const fn parity(self) -> Parity {
+        self.parity
+    }
+
     /// Whether the interval opens on a field boundary (or at power-on).
     #[must_use]
     pub const fn aligned(self) -> bool {

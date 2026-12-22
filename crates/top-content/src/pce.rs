@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MPL-2.0
-//! PC Engine / `TurboGrafx`-16 `HuCard` loading: recognition and the
-//! strip → normalize → patch → hash order.
+//! PC Engine / `TurboGrafx`-16 `HuCard` loading and Games Express CD boot
+//! firmware selection.
 //!
 //! The image rules and the card page map are [`top_cart::pce`]; this adds the
 //! file name and the patch chain, so hosts need not depend on `top-cart`.
 
 use std::{fmt, path::Path};
+
+use top_cart::pce::{GAMES_EXPRESS_BLUE, GAMES_EXPRESS_GREEN, strip_copier_header};
+use top_core::pce::{
+    PceProfile,
+    cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
+};
 
 pub use top_cart::pce::{
     CardPlan, Digests, Encoding, EncodingSource, KNOWN_DUMPS, KnownDump, Mapper, MapperChoice,
@@ -14,7 +20,7 @@ pub use top_cart::pce::{
 };
 
 use crate::{
-    Foreign, identify,
+    Foreign, PceCdEvidence, identify,
     patch::{self, PatchError},
 };
 
@@ -72,9 +78,94 @@ pub fn prepare_hucard(
     })
 }
 
+/// Games Express slot firmware ready to supply to
+/// [`top_core::pce::cd::CdBoot`].
+#[derive(Debug, Eq, PartialEq)]
+pub struct GamesExpressBoot {
+    pub board: CdBoard,
+    pub firmware: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GamesExpressBootError {
+    MissingDiscEvidence,
+    ConflictingDiscEvidence,
+    MissingCdUnit,
+    Hardware(GamesExpressHardwareError),
+    MissingFirmware,
+    UnknownFirmware,
+}
+
+impl fmt::Display for GamesExpressBootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::MissingDiscEvidence => "The disc has no Games Express boot signature.",
+            Self::ConflictingDiscEvidence => "The disc has both licensed PC Engine CD and Games Express boot signatures.",
+            Self::MissingCdUnit => "Games Express requires an installed CD unit.",
+            Self::Hardware(error) => return error.fmt(f),
+            Self::MissingFirmware => "Choose a Games Express blue or green firmware image.",
+            Self::UnknownFirmware => "The firmware does not match the SHA-1 and size of a Games Express blue or green card.",
+        })
+    }
+}
+
+impl std::error::Error for GamesExpressBootError {}
+
+/// Resolve the Games Express boot ROM after selecting the PC Engine CD family.
+/// The disc evidence selects Games Express. The chosen image's normalized
+/// SHA-1 and size select blue or green. Both revisions use the same hardware
+/// matrix, and the disc signatures carry no card revision information.
+///
+/// # Errors
+/// Refuses absent or conflicting PCE boot evidence, unsupported hardware,
+/// or missing or unrecognized firmware.
+pub fn resolve_games_express(
+    evidence: PceCdEvidence,
+    profile: PceProfile,
+    unit: Option<CdUnit>,
+    firmware: Option<&[u8]>,
+) -> Result<GamesExpressBoot, GamesExpressBootError> {
+    use GamesExpressBootError as Error;
+    if evidence.games_express.is_none() {
+        return Err(Error::MissingDiscEvidence);
+    }
+    if evidence.licensed {
+        return Err(Error::ConflictingDiscEvidence);
+    }
+    let unit = unit.ok_or(Error::MissingCdUnit)?;
+    unit.validate_games_express(profile)
+        .map_err(Error::Hardware)?;
+
+    let firmware = firmware.ok_or(Error::MissingFirmware)?;
+    let (body, _) = strip_copier_header(firmware);
+    if body.len() != GAMES_EXPRESS_BLUE.0 && body.len() != GAMES_EXPRESS_GREEN.0 {
+        return Err(Error::UnknownFirmware);
+    }
+    let prepared =
+        prepare_hucard(firmware, Options::default(), &[]).map_err(|_| Error::UnknownFirmware)?;
+    let role = games_express_role((prepared.identity.len, prepared.identity.sha1))
+        .ok_or(Error::UnknownFirmware)?;
+    Ok(GamesExpressBoot {
+        board: CdBoard {
+            unit,
+            firmware: role,
+        },
+        firmware: prepared.rom,
+    })
+}
+
+fn games_express_role(identity: (usize, [u8; 20])) -> Option<FirmwareRole> {
+    match identity {
+        GAMES_EXPRESS_BLUE => Some(FirmwareRole::GamesExpressBlue),
+        GAMES_EXPRESS_GREEN => Some(FirmwareRole::GamesExpressGreen),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GamesExpressEvidence::HackerMarker;
 
     fn card() -> Vec<u8> {
         let mut rom = vec![0x01; 0x8000];
@@ -113,6 +204,46 @@ mod tests {
         assert_eq!(
             prepare_hucard(&file, options, &[b"no"]),
             Err(HuCardError::Patch(PatchError::UnknownFormat))
+        );
+    }
+
+    #[test]
+    fn games_express_roles_require_normalized_digest_and_size() {
+        for ((len, digest), role) in [
+            (GAMES_EXPRESS_BLUE, FirmwareRole::GamesExpressBlue),
+            (GAMES_EXPRESS_GREEN, FirmwareRole::GamesExpressGreen),
+        ] {
+            assert_eq!(games_express_role((len, digest)), Some(role));
+            assert_eq!(
+                known_dump(len, digest).unwrap().encoding,
+                Encoding::CpuOrder
+            );
+            assert_eq!(games_express_role((len, [0; 20])), None);
+            assert_eq!(games_express_role((len / 2, digest)), None);
+        }
+    }
+
+    #[test]
+    fn games_express_refuses_no_unit_and_same_size_unknown_image() {
+        let evidence = PceCdEvidence {
+            licensed: false,
+            games_express: Some(HackerMarker),
+        };
+        let rom = card();
+        let profile = PceProfile::default();
+        assert_eq!(
+            resolve_games_express(evidence, profile, None, Some(&rom)),
+            Err(GamesExpressBootError::MissingCdUnit)
+        );
+        assert_eq!(
+            resolve_games_express(evidence, profile, Some(CdUnit::Ifu30), Some(&rom)),
+            Err(GamesExpressBootError::UnknownFirmware)
+        );
+        assert_eq!(
+            resolve_games_express(evidence, profile, Some(CdUnit::TurboGrafxCd), Some(&rom)),
+            Err(GamesExpressBootError::Hardware(
+                GamesExpressHardwareError::TurboGrafxCd
+            ))
         );
     }
 }

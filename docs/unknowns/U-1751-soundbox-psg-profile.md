@@ -22,4 +22,7 @@ Capture DDA plateaux across all 32 settings, noise edge spacing for rates 30 and
 
 ## Current implementation choice
 
-Configure the shared HuC6280A profile with SoundBox clocking and mixer gain.
+Configure the shared HuC6280A core with its `SoundBox` profile and mixer gain.
+The specification also mentions an average waveform output without giving the
+period at which it starts; it is not modelled, so very short periods are
+integrated as they play.

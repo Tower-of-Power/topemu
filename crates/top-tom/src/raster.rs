@@ -181,6 +181,15 @@ impl Raster {
         })
     }
 
+    /// Read the destination of a CRY read-modify-write using a live pass.
+    #[must_use]
+    pub(crate) fn read_pass(&self, pass: Pass, at: u64, word: usize) -> Option<u16> {
+        if self.pass() != Some(pass) || at < pass.start {
+            return None;
+        }
+        self.buffers[pass.bank as usize].get(word).copied()
+    }
+
     /// Commit an OP write at its effect edge after calling `tick` for every
     /// due VCLK edge. The next HDB revokes the old token before tied effects.
     /// The caller can supply one native word or an RGB24 pair. A pair that
