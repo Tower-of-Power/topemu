@@ -33,7 +33,7 @@ use alloc::{
 use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt, Position};
 use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time};
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
+    AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
 };
 
 use super::debug::{BUS, SALLY};
