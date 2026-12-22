@@ -82,7 +82,7 @@
 //!
 //! ### CPU requests and overspeed accesses
 //!
-//! Times in this section count quarter dots (q) from the end of the four-T-state Z80 I/O cycle, the tick at which the board performs the port access. The published values count from the start of T2. The difference is three T-states, 4.5 dots or 18 q at the NTSC clock ratio. The same 18 q are used on the PAL SC-3000, whose separate CPU oscillator makes the real difference 0.8 % longer.
+//! Times in this section count quarter dots (q) from the end of the four-T-state Z80 I/O cycle, the tick at which the board performs the port access. The published values count from the start of T2. The difference is three T-states, 4.5 dots or 18 q at the NTSC clock ratio. The same 18 q are used on the PAL SC-3000, whose separate 3.58 MHz CPU oscillator runs at almost the same rate.
 //!
 //! * A data write loads the one-byte buffer at the access, so a data read right after it returns the written byte. \[4] §6 (`hw-measured` for the echo).
 //! * A write request can use a slot that starts at least 10 q after the access, a read request one that starts at least 19 q after it. The write value separates 26 T-states (errors) from 27 (none) between Graphics II writes. It agrees with \[9]: no error at 27 T-states in 1.6 million bytes on 17 MSX1 machines. The read value was fitted to a TMS9918A that fails at 25 T-states and not at 26. \[11], \[12] (`hw-measured` on the named MSX machines).
