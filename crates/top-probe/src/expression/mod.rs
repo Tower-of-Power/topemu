@@ -17,6 +17,7 @@ pub use context::{CapturedAddress, CapturedStorage, Context, CpuRegisters, Event
 use nes::NesOperand;
 pub use snes::SnesCpu;
 use snes::SnesSpace;
+use top_bus::a7800::A7800Device;
 use top_core::nes::NesMemory;
 
 /// A Z80 register name of the condition language, for a debugger facet that evaluates
@@ -52,6 +53,7 @@ pub enum Selector {
     Device,
     Snes(SnesCpu),
     Nes,
+    A7800,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +103,7 @@ enum Op {
     Register(register::Register),
     SnesRegister(SnesCpu, &'static str),
     NesOperand(NesOperand),
+    A7800Position(A7800Position),
     Unary(Unary, u8),
     Binary(Binary, u8, u8),
     Peek {
@@ -112,10 +115,18 @@ enum Op {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum A7800Position {
+    BeamX,
+    BeamY,
+    Zone,
+}
+
+#[derive(Clone, Copy, Debug)]
 enum PeekSpace {
     Md(Cpu),
     Snes(SnesSpace),
     Nes(NesMemory),
+    A7800(A7800Device),
 }
 
 impl PeekSpace {
@@ -123,7 +134,7 @@ impl PeekSpace {
         match self {
             Self::Md(cpu) => cpu.mask(),
             Self::Snes(space) => space.mask(),
-            Self::Nes(_) => u32::MAX,
+            Self::Nes(_) | Self::A7800(_) => u32::MAX,
         }
     }
 }
@@ -248,6 +259,7 @@ impl Expression {
             Op::Register(reg) => ctx.register(reg).map_err(error),
             Op::SnesRegister(source, name) => ctx.snes_register(source, name).map_err(error),
             Op::NesOperand(operand) => ctx.nes_operand(operand).map_err(error),
+            Op::A7800Position(position) => ctx.a7800_position(position).map_err(error),
             Op::Unary(op, inner) => Ok(op.apply(child(inner)?)),
             Op::Binary(op, lhs, rhs) => {
                 let left = child(lhs)?;
@@ -279,6 +291,7 @@ impl Expression {
                         PeekSpace::Md(cpu) => ctx.byte(cpu, address),
                         PeekSpace::Snes(space) => ctx.snes_byte(space, address),
                         PeekSpace::Nes(space) => ctx.nes_byte(space, address),
+                        PeekSpace::A7800(device) => ctx.a7800_byte(device, address),
                     }
                     .map_err(error)?;
                     let shift = if little { i } else { width - 1 - i };
