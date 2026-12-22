@@ -319,6 +319,17 @@ impl GbaSession {
         if movie.manifest != self.movie_manifest() {
             return Err(GbaMovieError::Incompatible);
         }
+        if movie.events.iter().any(|entry| {
+            matches!(
+                &entry.mutation,
+                GbaMutation::Input(input)
+                    if matches!(input.input, top_core::gba::GbaInput::Cartridge(
+                        top_core::gba::CartInput::CardScan(card)
+                    ) if !self.system.gba_has_card(card))
+            )
+        }) {
+            return Err(GbaMovieError::Incompatible);
+        }
         self.replay = Some(Playback { movie, next: 0 });
         Ok(())
     }
