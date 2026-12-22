@@ -1678,6 +1678,37 @@ fn atari_5200_baseline_registration() {
 }
 
 #[test]
+fn atari_5200_core1_file_layout() {
+    use top_core::a5200::{Config, FirmwareRole};
+    use top_core::cartridge::a5200::Scheme;
+    use top_state::file;
+
+    let system = System::a5200_power_on(
+        Config::default(),
+        Scheme::Linear4,
+        &[0; 4096],
+        FirmwareRole::Testboot,
+        Some(&[0; 2048]),
+        INSTANCE,
+    )
+    .unwrap();
+    let mut tools = system.a5200_file_tools().unwrap();
+    let mut bytes = vec![0; tools.bound];
+    let len = system.a5200_save_file(&mut bytes, &mut tools).unwrap();
+    let chunks = file_chunks(&bytes[..len]);
+    for (tag, version, layout) in [
+        (*b"A5BD", 1, 0xdb86_76e6_a78d_abdf),
+        (*b"6502", 1, 0x0d08_9419_8535_c90f),
+        (*b"ANTC", 1, 0xf112_b374_a108_93fc),
+        (*b"POKY", 1, 0xa94e_d650_8a1a_27b8),
+        (*b"GTIA", 1, 0x60f4_6ab2_0957_77cf),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+}
+
+#[test]
 fn pce_core1_identity() {
     use top_core::pce::{Pce, PceProfile};
 
