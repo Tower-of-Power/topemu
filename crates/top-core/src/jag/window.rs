@@ -165,12 +165,30 @@ impl Window {
             4..=15 => 64,
             _ => 24,
         };
-        let clocks = target.saturating_sub(at).div_ceil(period).min(cap);
+        let certified_clocks = certified.min(target).saturating_sub(at).div_ceil(period);
+        let reversible = certified_clocks < 8;
+        let clocks = if reversible {
+            target.saturating_sub(at).div_ceil(period).min(cap)
+        } else {
+            certified_clocks.min(WINDOW_CLOCKS)
+        };
         let start = cpu.now();
-        let (run, undo) = cpu.run_local_reversible(start + clocks);
+        let held_rank = Self::held_rank(cpu);
+        let run = if reversible {
+            cpu.run_local_reversible(start + clocks, &mut self.undo)
+        } else {
+            cpu.run_local_fenced(start + clocks)
+        };
         #[cfg(feature = "jag-play-stats")]
-        self.stats
-            .record(&run, run.now - start, Some(undo.payload_bytes()));
+        self.stats.record(
+            &run,
+            run.now - start,
+            if reversible {
+                self.undo.payload_bytes()
+            } else {
+                None
+            },
+        );
         let advanced = deadline(at, run.now - start, period);
         let end = if run.stop == LocalStop::WaitingGateway {
             deadline(at, target.saturating_sub(at).div_ceil(period), period)
