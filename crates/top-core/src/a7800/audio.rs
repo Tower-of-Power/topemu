@@ -2,6 +2,7 @@
 //! Canonical mono board projection (ADR-0038 and sound wiring quirks 11–13).
 
 use super::Machine;
+use top_bus::av::{FrameSink, PcmBatch};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
@@ -69,6 +70,33 @@ impl Mixer {
 }
 
 impl Machine {
+    pub(super) fn audio_edge(
+        &mut self,
+        at: u64,
+        pcm_edge: u64,
+        hz: u64,
+        xm_edge: &mut u64,
+        output: &mut Option<&mut dyn FrameSink>,
+    ) {
+        self.integrate_audio(at);
+        if at == pcm_edge {
+            let (first, sample) = self.mixer.close(hz);
+            if let Some(sink) = output.as_deref_mut() {
+                sink.pcm(PcmBatch {
+                    first,
+                    rate: RATE,
+                    frames: &[sample],
+                });
+            }
+        }
+        if at == *xm_edge
+            && let Some(xm) = self.bus.xm.as_mut()
+        {
+            xm.clock();
+            *xm_edge = xm.next_edge(hz);
+        }
+    }
+
     pub(super) fn integrate_audio(&mut self, at: u64) {
         // The held POKEY levels are derived from the native chip states.
         let connector = if self.bus.control.fallback() {

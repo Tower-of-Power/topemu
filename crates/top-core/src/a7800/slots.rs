@@ -4,14 +4,13 @@
 use core::ops::ControlFlow;
 
 use top_6502::{Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
-use top_bus::av::{FrameSink, PcmBatch};
+use top_bus::av::FrameSink;
 use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
     BusMaster, CartridgeInspect, Machine, Stop,
-    audio::RATE,
     decode::{Control, Decode, Target},
     ports::{HOST_SLOTS, InputEdge},
     video::{self, FrameBoundary, FrameEnd},
@@ -292,23 +291,7 @@ impl Machine {
             }
 
             self.normal_boundary(at);
-            self.integrate_audio(at);
-            if at == audio {
-                let (first, sample) = self.mixer.close(hz);
-                if let Some(sink) = output.as_deref_mut() {
-                    sink.pcm(PcmBatch {
-                        first,
-                        rate: RATE,
-                        frames: &[sample],
-                    });
-                }
-            }
-            if at == xm_edge
-                && let Some(xm) = self.bus.xm.as_mut()
-            {
-                xm.clock();
-                xm_edge = xm.next_edge(hz);
-            }
+            self.audio_edge(at, audio, hz, &mut xm_edge, &mut output);
             self.apply_inputs(at, &mut trace);
             // The sensor reaches the TIA before a VBLANK write or a read on
             // this edge.
