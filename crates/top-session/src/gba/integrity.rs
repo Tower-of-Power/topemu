@@ -265,6 +265,12 @@ impl GbaSession {
         CoreSession::memory(self).view(2)
     }
 
+    /// Writes made from outside the machine since power-on.
+    #[must_use]
+    pub const fn outside_writes(&self) -> u64 {
+        self.gate.outside_writes
+    }
+
     #[must_use]
     pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
         self.gate.active_claim()

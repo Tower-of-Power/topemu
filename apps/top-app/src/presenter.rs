@@ -647,6 +647,7 @@ pub(crate) fn shell_status<'a>(
         cd: None,
         mdplus: None,
         pce_saves: [false; 3],
+        ereader: false,
         recording_seconds: None,
         speed: (!status.paused).then_some(SpeedReading {
             ratio: status.speed,

@@ -2490,6 +2490,28 @@ impl Staged {
         }
     }
 
+    /// Whether a GBA start carries an e-Reader cartridge.
+    pub(crate) fn gba_ereader(&self) -> bool {
+        matches!(&self.launch, Launch::Gba(gba) if gba.has_ereader())
+    }
+
+    /// Why the staged machine can never hold Hardcore, when its family
+    /// knows before the start.
+    pub(crate) fn hardcore_blocker(&self) -> Option<&'static str> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.claim_refusal(),
+            _ => None,
+        }
+    }
+
+    /// The game code of a GBA cartridge's header.
+    pub(crate) fn gba_game_id(&self) -> Option<u32> {
+        match &self.launch {
+            Launch::Gba(gba) => gba.game_id(),
+            _ => None,
+        }
+    }
+
     pub(crate) fn libretro(&self) -> Option<&libretro::LibretroLaunch> {
         match &self.launch {
             Launch::Libretro(hosted) => Some(hosted),
@@ -2572,11 +2594,9 @@ impl Staged {
                 })
             }
             // ADR-0022 §4: MLD has no RA console ID; Neo Geo is deferred to #960; GB/Lynx RA memory maps land separately (#727), and §4 names no PC Engine map yet.
-            // The GBA memory map is not wired to RA yet.
             Launch::Mld(_)
             | Launch::NeoGeo(_)
             | Launch::Gb(_)
-            | Launch::Gba(_)
             | Launch::Jag(_)
             | Launch::Lynx(_)
             | Launch::Nes(_)
@@ -2621,6 +2641,12 @@ impl Staged {
             Launch::Linked(linked) => Some(AchievementMedia::Cartridge {
                 console: AchievementConsole::GameGear,
                 bytes: &linked.seats[0].payload,
+                path_hint,
+                is_patched,
+            }),
+            Launch::Gba(_) => Some(AchievementMedia::Cartridge {
+                console: AchievementConsole::GameBoyAdvance,
+                bytes: &self.bytes,
                 path_hint,
                 is_patched,
             }),

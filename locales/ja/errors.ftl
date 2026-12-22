@@ -274,6 +274,16 @@ pce-save-import-integrity = ハードコアモードではセーブメモリを�
 pce-save-export-live = そのファイルは実行中のゲームの保存先です。別の名前かフォルダーを選んでください。
 # Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
 pce-save-wrong-size = ファイルは { $actual } バイトですが、このセーブメモリは { $expected } バイトです。
+# Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
+ereader-card-queued = { $count ->
+   *[other] ドットコード { $count } 本を用意しました。e-Reader で順にスキャンしてください。
+    }
+# Context: Error when the chosen file is not an e-Reader card image.
+ereader-card-invalid = 使用できるカードファイルではありません。
+# Context: Error when the running session does not accept a card.
+ereader-card-refused = カードは読み込まれませんでした。ハードコアモード中やムービー再生中はカードを読み込めません。
+# Context: Error when the e-Reader has no room for more card strips.
+ereader-card-queue-full = e-Reader の待ち行列がいっぱいです。先にいくつかスキャンしてください。
 
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
@@ -300,3 +310,15 @@ error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $fou
 error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
 # Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
 error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }
+# Context: Under a GBA cheat in the cheats panel: how many code lines it has.
+cheats-gba-lines = { $count ->
+   *[other] { $count } 行
+    }
+# Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
+cheats-gba-note = { $line } 行目: { $note }
+# Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
+cheats-gba-refused = コードは適用されませんでした: { $reason }
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-too-many = 有効なコードが多すぎます。
+# Context: Reason completing cheats-gba-refused.
+cheats-gba-session = 現在のセッションはチートを受け付けません (ハードコアモードまたはムービー)。

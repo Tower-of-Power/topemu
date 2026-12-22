@@ -779,6 +779,19 @@ impl Driver<'_> {
         Reply::Cheats(self.session.set_cheats(patches))
     }
 
+    fn swipe_gba_cards(
+        &mut self,
+        cards: &[top_session::gba::cards::Swipe],
+    ) -> Result<(), CommandError> {
+        if self.integrity_active() {
+            return Err(CommandError::Debug(DebugError::Refused));
+        }
+        self.set_rewinding(false);
+        self.session
+            .swipe_gba_cards(cards)
+            .map_err(CommandError::Debug)
+    }
+
     fn capture_palette_pixels(&mut self, enable: bool) -> Result<(), CommandError> {
         self.session
             .presenter_session()
@@ -931,6 +944,13 @@ impl Driver<'_> {
                 ));
             }
             Command::SetCheats(patches) => return Ok(self.set_cheats(patches)),
+            Command::SetGbaCheats(program) => {
+                self.set_rewinding(false);
+                self.session
+                    .set_gba_cheats(&program)
+                    .map_err(CommandError::Debug)?;
+            }
+            Command::SwipeGbaCards(cards) => self.swipe_gba_cards(&cards)?,
             Command::Palette(edit) => self.palette(edit)?,
             Command::CapturePalettePixels(enable) => self.capture_palette_pixels(enable)?,
             Command::CapturePcfxAudioCd(enable) => self
