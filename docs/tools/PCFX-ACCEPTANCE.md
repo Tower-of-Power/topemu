@@ -32,8 +32,11 @@ PCFX_PROBE=huexe PCFX_BIOS_DIR=/path/to/bios PCFX_HUEXE=/path/to/data.ex:/path/t
   audio CD can also be used in disc mode with the appropriate pad script
   to exercise the BIOS player.
 - **Synthetic** creates a three-sector data disc in memory. The retail BIOS
-  must read its boot record, load the V810 payload into DRAM and transfer
-  control. The payload writes a mailbox to prove execution.
+  compares the whole first sector with its own copy (U-1721), so the test
+  copies those 2,048 bytes from the supplied image at run time. Nothing from
+  the BIOS is stored in the repository. The BIOS must then read the boot
+  record, load the V810 payload into DRAM and transfer control. The payload
+  writes a mailbox to prove execution.
 - **Disc** streams the supplied CHD or CUE through the normal importer. The
   report identifies the disc by normalized digest. Use the picture and PCM
   statistics to check gameplay or an FMV sequence. The boot-sector digest
@@ -55,12 +58,21 @@ pad change and reports the PC set with the device activity. Set
 `PCFX_STALL_FIELDS=0` to always use the full budget. A stationary screen
 with a healthy polling loop can trigger this heuristic.
 
+The probe normally observes the board, which visits every CPU clock.
+`PCFX_RUN=play` uses the path that games run on instead. It skips clocks on
+which no chip can act, reports the host time per field and leaves the device
+counts empty. `PCFX_RUN=compare` runs both paths side by side and requires the
+same state file, picture and sound after every field.
+
 ## Desk audit
 
 Traced the board header and ADR-0037 against the device implementations.
-Menu arrival, the synthetic BIOS load, retail gameplay and FMV still need
-the media run. The report's field count and hash record where execution
-stopped. Menu and arbitrary disc modes have no pinned success digest.
+The media run followed on 2026-12-22 with BIOS v1.00 and the PC-FXGA BIOS.
+Menu arrival, the synthetic load, audio CD playback, FMV with sound,
+retail 2D gameplay and card software all passed by inspection of the report
+and the final picture. BIOS v1.01 was not available and stays pending. The
+report's field count and hash record where execution stopped. Menu and
+arbitrary disc modes have no pinned success digest.
 
 | Path | Desk result |
 | --- | --- |
@@ -86,4 +98,5 @@ Use the first trace to check U-1721 (boot record selection), U-1712 (wait
 states), U-1732/U-1733 (SCSI handshake and DMA terminal edges), U-1726/U-1727
 (KRAM arbitration), U-1731 (Rainbow requests), U-1735 (CD-DA/subcode) and
 U-1722/U-1743 (VDC and encoder phase). Unsupported expansion ranges remain
-open as specified. No new hardware timing assumptions were needed.
+open as specified. The media run settled the sync width, the horizontal
+phase and the pseudo-DMA send described in the device headers.

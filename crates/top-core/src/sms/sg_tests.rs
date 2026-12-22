@@ -10,6 +10,7 @@ use top_bus::av::{AudioSink, FrameSink, PcmBatch, PixelCode, Span};
 use top_bus::{CycleKind, Event};
 use top_cart::sms::{Board, SgWiring};
 use top_psg::Psg;
+use top_time::PalScClock;
 
 use super::tests::{Entry, Trace};
 use super::*;
@@ -207,6 +208,36 @@ fn sc_contended_read_still_refills_the_ti_data_buffer() {
 }
 
 #[test]
+fn sg_vram_and_frame_flag_run_without_any_hypothesis() {
+    let mut rom = vec![];
+    out(&mut rom, 0xbf, 0x80);
+    out(&mut rom, 0xbf, 0x81); // 16 KiB DRAM organization
+    out(&mut rom, 0xbf, 0);
+    out(&mut rom, 0xbf, 0x40); // Write address zero
+    out(&mut rom, 0xbe, 0xa5);
+    out(&mut rom, 0xbe, 0xcd);
+    rom.push(0x76);
+    for board in [SG, II, SC, PAL_SC] {
+        let mut machine = System::sg_boot_configured(
+            board,
+            rom.clone().into(),
+            None,
+            None,
+            VideoHacks::STRICT,
+            NonZeroU64::MIN,
+        )
+        .unwrap();
+        run(&mut machine, board.field_ticks());
+        assert_eq!(machine.sms_fired_hacks(), VideoHacks::STRICT);
+        let BoardVideo::Ti(vdp) = &machine.machine.sys.vdp else {
+            panic!("TI board")
+        };
+        assert_eq!(vdp.vram()[..2], [0xa5, 0xcd]);
+        assert_eq!(vdp.peek_status() & 0x80, 0x80);
+    }
+}
+
+#[test]
 fn sc_bus_read_hack_stops_before_float_or_contention() {
     for port in [0xe0, 0x9d] {
         let mut machine = System::sg_boot_configured(
@@ -214,7 +245,7 @@ fn sc_bus_read_hack_stops_before_float_or_contention() {
             [0xdb, port, 0x76].into(),
             None,
             None,
-            VideoHacks::TI_DEFAULT,
+            VideoHacks::STRICT,
             NonZeroU64::MIN,
         )
         .unwrap();
@@ -603,7 +634,7 @@ fn sc_split_file_positional_and_slot_restore_match_native_outputs() {
     out(&mut rom, 0xdf, 0x92);
     out(&mut rom, 0xde, 6);
     input_to(&mut rom, 0xdd, 0x8000); // Store in volatile cart RAM.
-    out(&mut rom, 0xbe, 0x51); // Delayed TI write is pending at the cut.
+    out(&mut rom, 0xbe, 0x51); // This TI write waits for its slot at the cut.
     rom.push(0x76);
     rom.resize(0x8000, 0);
     let make = || {
@@ -621,7 +652,8 @@ fn sc_split_file_positional_and_slot_restore_match_native_outputs() {
         }
         machine
     };
-    let cut = 120 * Z + 1; // After the final OUT, before the TI transfer completes.
+    // The final OUT ends at 114 T-states, dot 171. The slot is at dot 177.
+    let cut = 115 * Z + 1;
     let mut split = make();
     let mut prefix = Dots::default();
     let mut pcm_prefix = Pcm::default();

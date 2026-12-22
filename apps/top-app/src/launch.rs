@@ -3270,7 +3270,7 @@ impl Staged {
         let firmware = md.firmware.clone();
         let symbols = md.symbols.symbols.clone();
         Runtime::spawn_with(clock, save_path, options, move |save| {
-            let session = media
+            let mut session = media
                 .session(
                     top_runtime::mdcd::CartridgeLaunch {
                         settings: &settings,
@@ -3284,8 +3284,6 @@ impl Staged {
                     identity,
                 )
                 .map_err(|error| io::Error::other(load_error::Refused(error)))?;
-            crate::diagnostic_log::stderr!("topemu: {}", top_runtime::megasd::HACK);
-            let mut session = session;
             *session.symbols() = symbols;
             Ok(session)
         })

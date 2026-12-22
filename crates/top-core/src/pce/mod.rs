@@ -2,6 +2,26 @@
 //! NEC PC Engine family.
 //!
 //! [`ld`] holds the `LaserActive` NEC PAC (LD-ROM²) contract.
+//!
+//! # Physical units
+//!
+//! | Unit | Module | Attaches to |
+//! |---|---|---|
+//! | Console: CPU bus, work RAM, decode | `board`, `cpu_bus`, `decode` | |
+//! | Video (VDC, VCE; SuperGrafx second VDC and VPC) | `video` | console |
+//! | Sound (PSG and mixer) | `sound` | console |
+//! | HuCard and its mappers | `mapper` | card slot |
+//! | Arcade Card | `mapper::arcade` | card slot, with a CD unit |
+//! | CD-ROM² units, System Cards, work and Super RAM | `cd`, `expansion` | rear expansion, card slot |
+//! | Tennokoe 2 | `expansion::tennokoe2` | rear expansion |
+//! | Pads, mouse, tap | `input` | controller port |
+//! | Memory Base 128 | `input::memory_base` | controller port, pass-through |
+//! | `LaserActive` NEC PAC | `ld` | Mega LD player |
+//!
+//! The kernel (`System`, `Execution`, `Composition`) is used by `board`,
+//! `run`, `state`, `debug`, `debug::storage` and `input::view`. The only
+//! other family used is `mld`, for the player that the NEC PAC shares with
+//! the Sega PAC.
 
 pub mod board;
 pub mod cd;

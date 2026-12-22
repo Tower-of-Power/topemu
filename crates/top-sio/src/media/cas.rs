@@ -2,10 +2,11 @@
 //! Immutable CAS playback samples (media header, CAS quirks 21–26).
 //!
 //! Gaps and FSK pulses are constant-level spans. Data spans retain their
-//! bytes and baud rate, including across contiguous equal-rate chunks.
-//! Both representations expose the same 56-cycle sample stream. The
-//! leader and trailer follow U-3345. PWM decoding is reserved for #1836
-//! (quirk 27). The format map and source citations are in the parent header.
+//! bytes and baud rate, including across contiguous equal-rate chunks. PWM
+//! runs keep their widths instead of one span per pulse. Every form exposes
+//! the same 56-cycle sample stream. The leader and trailer follow U-3345 and
+//! the unstated PWM details U-3348. The format map and source citations are
+//! in the parent header.
 
 use alloc::{sync::Arc, vec::Vec};
 
@@ -15,10 +16,57 @@ const RATE_NUM: u64 = 3_579_545;
 const RATE_DEN: u64 = 112;
 const MAX_SAMPLES: u64 = (1 << 29) - 1;
 
+/// Times inside a PWM chunk are in units of half a sample at its rate,
+/// counted from the sample `origin` where its pulses start. `first` is the
+/// level of the first half of a pulse.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Pwm {
+    rate: u16,
+    origin: u64,
+    first: bool,
+}
+
+impl Pwm {
+    /// Tape samples from `origin` to the edge at `units`, rounded.
+    fn samples(self, units: u64) -> u64 {
+        let half = RATE_DEN * u64::from(self.rate);
+        (units * RATE_NUM + half) / (2 * half)
+    }
+
+    /// The last unit whose edge is at or before tape sample `position`.
+    fn units(self, position: u64) -> u64 {
+        let half = RATE_DEN * u64::from(self.rate);
+        ((2 * (position - self.origin) + 1) * half - 1) / RATE_NUM
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Signal {
     Level(bool),
-    Data { baud: u16, bytes: Vec<u8> },
+    Data {
+        baud: u16,
+        bytes: Vec<u8>,
+    },
+    /// Equal pulses of one `pwmc` record, `half` units in each half.
+    Square {
+        pwm: Pwm,
+        start: u64,
+        half: u64,
+    },
+    /// The half-pulses of a `pwml` chunk, by the unit each one ends.
+    Halves {
+        pwm: Pwm,
+        ends: Vec<u64>,
+    },
+    /// The bytes of a `pwmd` chunk, one pulse a bit, by the unit each byte
+    /// ends.
+    Bits {
+        pwm: Pwm,
+        widths: [u8; 2],
+        msb_first: bool,
+        bytes: Vec<u8>,
+        ends: Vec<u64>,
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -39,8 +87,7 @@ impl TapeImage {
     ///
     /// # Errors
     /// Rejects a missing signature, truncated payload, invalid chunk ID,
-    /// zero baud or odd FSK payload length. A complete PWM chunk returns
-    /// `UnsupportedPwm` without interpreting its parameters.
+    /// zero baud, a chunk of the wrong length or a bad PWM parameter.
     /// Returns `TooLarge` if the tape exceeds the CAS sample limit.
     pub fn parse(bytes: &[u8]) -> Result<Self, MediaError> {
         if !bytes.starts_with(b"FUJI") {
@@ -50,6 +97,7 @@ impl TapeImage {
         let mut baud = 600;
         let mut leader = true;
         let mut tape = Track::default();
+        let mut format = PwmFormat::default();
         while let Some((header, after_header)) = rest.split_first_chunk::<8>() {
             let id = [header[0], header[1], header[2], header[3]];
             if !id.iter().all(|byte| (0x20..=0x7f).contains(byte)) {
@@ -91,8 +139,28 @@ impl TapeImage {
                         mark = !mark;
                     }
                 }
-                b"pwms" | b"pwmc" | b"pwml" | b"pwmd" => {
-                    return Err(MediaError::UnsupportedPwm(id));
+                b"pwms" => format = PwmFormat::parse(aux, payload)?,
+                b"pwmc" => {
+                    if payload.len() % 3 != 0 {
+                        return Err(MediaError::BadChunkLength);
+                    }
+                    tape.level(gap_samples(aux), true)?;
+                    tape.squares(format, payload)?;
+                }
+                b"pwml" => {
+                    if payload.len() % 2 != 0 {
+                        return Err(MediaError::BadChunkLength);
+                    }
+                    leader = false;
+                    tape.level(gap_samples(aux), true)?;
+                    tape.halves(format, payload)?;
+                }
+                b"pwmd" => {
+                    let widths = aux.to_le_bytes();
+                    if widths.contains(&0) {
+                        return Err(MediaError::BadPwmParameter);
+                    }
+                    tape.bits(format, widths, payload)?;
                 }
                 _ => {}
             }
@@ -137,12 +205,80 @@ impl TapeImage {
                         .is_some_and(|byte| byte & (1 << (frame_bit - 1)) != 0),
                 }
             }
+            Signal::Square { pwm, start, half } => {
+                pwm.first ^ ((pwm.units(position) - start) / half % 2 == 1)
+            }
+            Signal::Halves { pwm, ends } => {
+                let units = pwm.units(position);
+                pwm.first ^ (ends.partition_point(|&end| end <= units) % 2 == 1)
+            }
+            Signal::Bits {
+                pwm,
+                widths,
+                msb_first,
+                bytes,
+                ends,
+            } => {
+                let mut units = pwm.units(position);
+                let index = ends.partition_point(|&end| end <= units);
+                units -= index.checked_sub(1).map_or(0, |before| ends[before]);
+                let byte = bytes.get(index).copied().unwrap_or(0);
+                for bit in 0..8 {
+                    let shift = if *msb_first { 7 - bit } else { bit };
+                    let half = u64::from(widths[usize::from((byte >> shift) & 1)]);
+                    if units < 2 * half {
+                        return pwm.first ^ (units >= half);
+                    }
+                    units -= 2 * half;
+                }
+                true
+            }
         }
     }
 }
 
 fn gap_samples(ms: u16) -> u64 {
     (u64::from(ms) * RATE_NUM + 56_000) / 112_000
+}
+
+/// What the last `pwms` chunk set (U-3348 before any).
+#[derive(Clone, Copy)]
+struct PwmFormat {
+    rate: u16,
+    first: bool,
+    msb_first: bool,
+}
+
+impl Default for PwmFormat {
+    fn default() -> Self {
+        Self {
+            rate: 2000,
+            first: false,
+            msb_first: false,
+        }
+    }
+}
+
+impl PwmFormat {
+    fn parse(aux: u16, payload: &[u8]) -> Result<Self, MediaError> {
+        let &[low, high] = payload else {
+            return Err(MediaError::BadChunkLength);
+        };
+        let rate = u16::from_le_bytes([low, high]);
+        let first = match aux & 3 {
+            1 => false,
+            2 => true,
+            _ => return Err(MediaError::BadPwmParameter),
+        };
+        if rate == 0 {
+            return Err(MediaError::BadPwmParameter);
+        }
+        Ok(Self {
+            rate,
+            first,
+            msb_first: aux & 4 != 0,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -167,6 +303,90 @@ impl Track {
             self.end = self.end.checked_add(len).ok_or(MediaError::TooLarge)?;
         }
         Ok(())
+    }
+
+    fn pwm(&self, format: PwmFormat) -> Pwm {
+        Pwm {
+            rate: format.rate,
+            origin: self.end,
+            first: format.first,
+        }
+    }
+
+    /// Ends the PWM chunk that started at `pwm.origin` after `units`.
+    fn finish_pwm(&mut self, pwm: Pwm, units: u64) -> Result<(), MediaError> {
+        self.end = pwm
+            .origin
+            .checked_add(pwm.samples(units))
+            .ok_or(MediaError::TooLarge)?;
+        Ok(())
+    }
+
+    fn squares(&mut self, format: PwmFormat, records: &[u8]) -> Result<(), MediaError> {
+        let pwm = self.pwm(format);
+        let mut units = 0;
+        for record in records.chunks_exact(3) {
+            let half = u64::from(record[0]);
+            let count = u64::from(u16::from_le_bytes([record[1], record[2]]));
+            let next = units + 2 * half * count;
+            if pwm.samples(next) > pwm.samples(units) {
+                self.spans.push(Span {
+                    start: pwm.origin + pwm.samples(units),
+                    signal: Signal::Square {
+                        pwm,
+                        start: units,
+                        half,
+                    },
+                });
+            }
+            units = next;
+        }
+        self.finish_pwm(pwm, units)
+    }
+
+    fn halves(&mut self, format: PwmFormat, widths: &[u8]) -> Result<(), MediaError> {
+        let pwm = self.pwm(format);
+        let mut units = 0;
+        let ends: Vec<u64> = widths
+            .chunks_exact(2)
+            .map(|width| {
+                units += 2 * u64::from(u16::from_le_bytes([width[0], width[1]]));
+                units
+            })
+            .collect();
+        if pwm.samples(units) != 0 {
+            self.spans.push(Span {
+                start: pwm.origin,
+                signal: Signal::Halves { pwm, ends },
+            });
+        }
+        self.finish_pwm(pwm, units)
+    }
+
+    fn bits(&mut self, format: PwmFormat, widths: [u8; 2], bytes: &[u8]) -> Result<(), MediaError> {
+        let pwm = self.pwm(format);
+        let mut units = 0;
+        let ends: Vec<u64> = bytes
+            .iter()
+            .map(|byte| {
+                let ones = u64::from(byte.count_ones());
+                units += 2 * (ones * u64::from(widths[1]) + (8 - ones) * u64::from(widths[0]));
+                units
+            })
+            .collect();
+        if pwm.samples(units) != 0 {
+            self.spans.push(Span {
+                start: pwm.origin,
+                signal: Signal::Bits {
+                    pwm,
+                    widths,
+                    msb_first: format.msb_first,
+                    bytes: bytes.to_vec(),
+                    ends,
+                },
+            });
+        }
+        self.finish_pwm(pwm, units)
     }
 
     fn data(&mut self, baud: u16, payload: &[u8]) -> Result<(), MediaError> {
@@ -257,37 +477,61 @@ mod tests {
         assert!(!tape.level(51));
     }
 
+    /// Run lengths of the levels from `start` to `end`.
+    fn runs(tape: &TapeImage, start: u64, end: u64) -> Vec<(bool, u64)> {
+        let mut runs: Vec<(bool, u64)> = Vec::new();
+        for level in (start..end).map(|p| tape.level(p)) {
+            match runs.last_mut() {
+                Some((last, length)) if *last == level => *length += 1,
+                _ => runs.push((level, 1)),
+            }
+        }
+        runs
+    }
+
     #[test]
-    fn malformed_and_unsupported_cas() {
+    fn pwm_pulses_keep_their_widths_edge_and_bit_order() {
+        // At 31,960 Hz a PWM sample is just under one tape sample.
+        let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
+        chunk(&mut file, *b"pwms", 1, &31_960_u16.to_le_bytes());
+        chunk(&mut file, *b"pwmc", 0, &[10, 2, 0]);
+        let tape = TapeImage::parse(&file).unwrap();
+        assert_eq!(
+            runs(&tape, 0, 20),
+            [(false, 5), (true, 5), (false, 5), (true, 5)]
+        );
+
+        // Falling edge, most significant bit first: one long and seven short.
+        let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
+        chunk(&mut file, *b"pwms", 6, &31_960_u16.to_le_bytes());
+        chunk(&mut file, *b"pwmd", 0x0804, &[0x80]);
+        let tape = TapeImage::parse(&file).unwrap();
+        assert_eq!(
+            runs(&tape, 0, 12),
+            [(true, 4), (false, 4), (true, 2), (false, 2)]
+        );
+        assert_eq!(tape.samples(), 36 + 63_920);
+
+        let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
+        chunk(&mut file, *b"pwms", 2, &31_960_u16.to_le_bytes());
+        chunk(&mut file, *b"pwml", 0, &[3, 0, 5, 0, 7, 0]);
+        let tape = TapeImage::parse(&file).unwrap();
+        assert_eq!(runs(&tape, 0, 15), [(true, 3), (false, 5), (true, 7)]);
+    }
+
+    #[test]
+    fn malformed_cas() {
         assert_eq!(TapeImage::parse(b"data"), Err(MediaError::Unrecognised));
         for (id, aux, payload, error) in [
             (b"fsk ", 0, &b"x"[..], MediaError::BadChunkLength),
             (b"baud", 0, &b""[..], MediaError::BadBaudRate),
             (b"\x00est", 0, &b""[..], MediaError::BadChunkId),
-            (
-                b"pwms",
-                1,
-                &b"\xd0\x07"[..],
-                MediaError::UnsupportedPwm(*b"pwms"),
-            ),
-            (
-                b"pwmc",
-                1,
-                &b"\x01\x01\x00"[..],
-                MediaError::UnsupportedPwm(*b"pwmc"),
-            ),
-            (
-                b"pwml",
-                1,
-                &b"\x01\x00"[..],
-                MediaError::UnsupportedPwm(*b"pwml"),
-            ),
-            (
-                b"pwmd",
-                0x0101,
-                &b"\x01"[..],
-                MediaError::UnsupportedPwm(*b"pwmd"),
-            ),
+            (b"pwms", 1, &b"\xd0"[..], MediaError::BadChunkLength),
+            (b"pwms", 3, &b"\xd0\x07"[..], MediaError::BadPwmParameter),
+            (b"pwms", 1, &b"\x00\x00"[..], MediaError::BadPwmParameter),
+            (b"pwmc", 0, &b"\x01\x01"[..], MediaError::BadChunkLength),
+            (b"pwml", 0, &b"\x01"[..], MediaError::BadChunkLength),
+            (b"pwmd", 0x0100, &b"\x01"[..], MediaError::BadPwmParameter),
         ] {
             let mut file = b"FUJI\x00\x00\x00\x00".to_vec();
             chunk(&mut file, *id, aux, payload);

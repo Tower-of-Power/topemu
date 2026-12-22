@@ -127,18 +127,11 @@ const MARS_HACKS: [(HackId, &str, &str, &str); 3] = [
     ),
 ];
 
-const SG_HACKS: [(HackId, &str, &str); 2] = [
-    (
-        HackId::TiVdpAccessPhase,
-        "HACK-0016",
-        "Discrete TI VDP access and status phase",
-    ),
-    (
-        HackId::ScBusRead,
-        "HACK-0017",
-        "SC-3000 floating and overlapping I/O reads",
-    ),
-];
+const SC_HACKS: [(HackId, &str, &str); 1] = [(
+    HackId::ScBusRead,
+    "HACK-0017",
+    "SC-3000 floating and overlapping I/O reads",
+)];
 
 const NGCD_HACKS: [(HackId, &str, &str); 4] = [
     (
@@ -172,7 +165,7 @@ pub fn fired_video_hack_titles(
         .iter()
         .chain(&MARS_HACKS)
         .map(|&(hack, key, _, title)| (hack, key, title))
-        .chain(SG_HACKS)
+        .chain(SC_HACKS)
         .chain(NGCD_HACKS)
         .filter_map(move |(hack, key, title)| {
             let bit = VideoHacks::STRICT.with(hack, true).bits();
@@ -791,7 +784,7 @@ impl MdSettings {
             }
             if hack == HackId::XbandOffline
                 || (pbc && hack == HackId::NativeMode4Timing)
-                || (!pbc && hack == HackId::PbcMode4SlotPhase)
+                || hack == HackId::PbcMode4SlotPhase
             {
                 continue;
             }
@@ -2145,11 +2138,11 @@ impl SmsSettings {
         }
         .into();
         let discrete_hacks = if board.is_discrete_ti() {
-            for (_, key, label) in SG_HACKS.into_iter().take(if board.is_sc() { 2 } else { 1 }) {
-                let def = option(key, label, "hacks", TOGGLE, 1);
-                schema.push(def);
+            if board.is_sc() {
+                schema
+                    .extend(SC_HACKS.map(|(_, key, label)| option(key, label, "hacks", TOGGLE, 1)));
             }
-            VideoHacks::TI_DEFAULT.with(HackId::ScBusRead, board.is_sc())
+            VideoHacks::STRICT.with(HackId::ScBusRead, board.is_sc())
         } else {
             schema.push(enhanced_psg_option());
             VideoHacks::STRICT
@@ -2207,12 +2200,7 @@ impl SmsSettings {
     /// Select a registered discrete-board hypothesis for the next boot.
     #[must_use]
     pub const fn with_discrete_hack(mut self, hack: HackId, enabled: bool) -> Self {
-        let supported = match hack {
-            HackId::TiVdpAccessPhase => self.board.is_discrete_ti(),
-            HackId::ScBusRead => self.board.is_sc(),
-            _ => false,
-        };
-        if supported {
+        if matches!(hack, HackId::ScBusRead) && self.board.is_sc() {
             self.discrete_hacks = self.discrete_hacks.with(hack, enabled);
         }
         self
@@ -2490,12 +2478,8 @@ impl OptionSet for SmsSettings {
         if key == top_host_api::ENHANCED_PSG_KEY {
             return Some(if self.enhanced_psg { "on" } else { "off" });
         }
-        if self.board.is_discrete_ti() {
-            for (hack, option, _) in
-                SG_HACKS
-                    .into_iter()
-                    .take(if self.board.is_sc() { 2 } else { 1 })
-            {
+        if self.board.is_sc() {
+            for (hack, option, _) in SC_HACKS {
                 if key == option {
                     return Some(if self.discrete_hacks.used(hack) {
                         "on"
@@ -2715,11 +2699,19 @@ mod tests {
     fn registry_boot_hypotheses_default_on() {
         let sc = SmsSettings::new(top_core::sms::SmsBoard::Sc3000Ntsc);
         assert_eq!(sc.value("HACK-0017"), Some("on"));
+        let sg = SmsSettings::new(top_core::sms::SmsBoard::Sg1000Ntsc);
+        let hacks = |settings: &SmsSettings| {
+            let schema = settings.schema().iter();
+            schema.filter(|def| def.key.starts_with("HACK-")).count()
+        };
+        assert_eq!((hacks(&sc), hacks(&sg)), (1, 0));
         let mut md = MdSettings::default();
         md.add_s32x_hacks();
         for key in ["HACK-0018", "HACK-0019"] {
             assert_eq!(md.value(key), Some("on"));
         }
+        // HACK-0027 is an enhancement, not a boot hypothesis.
+        assert_eq!(md.value(X32_FAST_CARTRIDGE_ROM_KEY), Some("off"));
     }
 
     #[test]

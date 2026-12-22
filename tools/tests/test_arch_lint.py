@@ -34,6 +34,10 @@ def manifest(name: str, extra: str = "") -> str:
     return f'[package]\nname = "{name}"\nversion = "0.1.0"\nedition = "2024"\n{extra}'
 
 
+def top_arch(layer: str, fields: str = "") -> str:
+    return f'\n[package.metadata.top-arch]\nlayer = "{layer}"\n{fields}'
+
+
 CORE_LIB = "#![no_std]\n#![forbid(unsafe_code)]\n"
 
 
@@ -107,15 +111,15 @@ class IslandOwnershipTests(FixtureCase):
             ("type Alias = *\nmut Island;", "unsafe escape"),
             ("type Alias = *const Island;", "unsafe escape"),
         ]
-        for crate in ("top-core", "top-sh7604"):
+        for crate, declaration in [("top-core", ""), ("top-sh7604", top_arch("chip"))]:
             for source, expected in cases:
                 with self.subTest(crate=crate, source=source):
-                    self.add_crate(crate, files={"island.rs": source})
+                    self.add_crate(crate, declaration, files={"island.rs": source})
                     errors = self.errors_of(arch_lint.check_island_ownership)
                     self.assertTrue(any(expected in error and crate in error for error in errors))
 
     def test_owned_state_and_test_only_helpers(self) -> None:
-        self.add_crate("top-vdp", files={"render.rs": """
+        self.add_crate("top-vdp", top_arch("chip"), files={"render.rs": """
             use core::cell::BorrowError;
             struct Cell(u16);
             struct Raster { cells: [Cell; 64] }
@@ -131,7 +135,7 @@ class IslandOwnershipTests(FixtureCase):
         self.assertEqual(self.errors_of(arch_lint.check_island_ownership), [])
 
     def test_test_attr_blanked_but_cfg_variant_keeps_production_visible(self) -> None:
-        self.add_crate("top-vdp", files={"render.rs": """
+        self.add_crate("top-vdp", top_arch("chip"), files={"render.rs": """
             enum Pass { Run, #[cfg(test)] Legacy, }
             struct S;
             impl S { fn f() { let _c = core::cell::RefCell::new(0); } }
@@ -154,7 +158,7 @@ class IslandOwnershipTests(FixtureCase):
         self.assertTrue(any("schemas.rs" in error for error in errors))
 
     def test_span_coverage_exception_is_narrow(self) -> None:
-        self.add_crate("top-vdp", files={"span_coverage.rs": """
+        self.add_crate("top-vdp", top_arch("chip"), files={"span_coverage.rs": """
 use core::cell::Cell;
 std::thread_local!(static HITS: Cell<Hits> = Cell::default());
         """})
@@ -170,7 +174,7 @@ std::thread_local!(static HITS: Cell<Hits> = Cell::default());
 
     def test_span_coverage_exception_covers_one_file_and_one_counter(self) -> None:
         counter = "\n".join(arch_lint.VDP_SPAN_COUNTER) + "\n"
-        self.add_crate("top-vdp", files={"span_coverage.rs": "\n" + counter,
+        self.add_crate("top-vdp", top_arch("chip"), files={"span_coverage.rs": "\n" + counter,
                                          "render.rs": "\n" + counter})
         lib = self.root / "crates/top-vdp/src/lib.rs"
         lib.write_text(CORE_LIB + arch_lint.VDP_SPAN_MODULE)
@@ -594,7 +598,7 @@ class CrateRegistrationTests(FixtureCase):
             "top-vectors",
             '[dependencies]\ntop-m68000 = { path = "../top-m68000" }\n',
         )
-        self.add_crate("top-m68000")
+        self.add_crate("top-m68000", top_arch("chip"))
         self.assertEqual(self.errors_of(arch_lint.check_crates), [])
 
     def test_top_vectors_may_not_depend_on_top_core(self) -> None:
@@ -617,7 +621,122 @@ class CrateRegistrationTests(FixtureCase):
 
     def test_unregistered_crate_fails(self) -> None:
         self.add_crate("top-surprise")
-        self.assertTrue(self.errors_of(arch_lint.check_crates))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("crate 'top-surprise' is not registered", errors[0])
+        self.assertIn("[package.metadata.top-arch] in its Cargo.toml", errors[0])
+
+    def test_family_declaration_registers_edges_and_core_membership(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate(
+            "top-family",
+            '[dependencies]\ntop-device = { path = "../top-device" }\n'
+            + top_arch("family", 'deps = ["top-device"]\n'),
+        )
+        self.add_crate("top-core", '[dependencies]\ntop-family = { path = "../top-family" }\n')
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        write(self.root, "crates/top-family/src/lib.rs", CORE_LIB + "fn f() -> f32 { 0.0 }")
+        self.assertTrue(self.errors_of(arch_lint.check_core_source_rules))
+
+    def test_chip_declaration_registers_edges_and_chip_checks(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        write(self.root, "crates/top-device/src/lib.rs", "//! Specification only.\n")
+        self.add_crate("top-vectors", '[dependencies]\ntop-device = { path = "../top-device" }\n')
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+        self.assertTrue(self.errors_of(arch_lint.check_locks))
+
+    def test_machine_declaration_registers_edges_and_core_membership(self) -> None:
+        self.add_crate("top-device", top_arch("chip"))
+        self.add_crate("top-family", top_arch("family"))
+        for dep in ("top-core", "top-audio", "top-sio", "top-time"):
+            self.add_crate(dep)
+        machine_deps = ["top-core", "top-device", "top-family", "top-audio", "top-sio"]
+        self.add_crate(
+            "top-machine-test",
+            "[dependencies]\n"
+            + "".join(f'{dep} = {{ path = "../{dep}" }}\n' for dep in machine_deps + ["top-time"])
+            + top_arch("machine", "deps = [" + ", ".join(f'"{dep}"' for dep in machine_deps) + "]\n"),
+        )
+        self.add_crate(
+            "top-systems",
+            '[dependencies]\ntop-core = { path = "../top-core" }\n'
+            'top-machine-test = { path = "../top-machine-test" }\n',
+        )
+        errors = []
+        rules = arch_lint.architecture_rules(self.root, errors)
+        self.assertEqual(errors, [])
+        self.assertTrue({"top-systems", "top-machine-test"} <= rules.core_layer)
+        self.assertEqual(self.errors_of(arch_lint.check_crates), [])
+
+    def test_machine_declaration_rejects_host_and_other_machine(self) -> None:
+        self.add_crate("top-session")
+        self.add_crate("top-machine-other", top_arch("machine"))
+        for dep in ("top-session", "top-machine-other"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-machine-test", top_arch("machine", f'deps = ["{dep}"]\n'))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"machine crate 'top-machine-test' top-arch deps edge '{dep}' is forbidden",
+                              errors[0])
+
+    def test_core_may_not_depend_on_machine_or_facade(self) -> None:
+        self.add_crate("top-machine-test", top_arch("machine"))
+        self.add_crate("top-systems")
+        for dep in ("top-machine-test", "top-systems"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-core", f'[dependencies]\n{dep} = {{ path = "../{dep}" }}\n')
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"'top-core' may not depend on '{dep}'", errors[0])
+
+    def test_family_declaration_rejects_forbidden_edges_without_dependencies(self) -> None:
+        self.add_crate("top-core")
+        self.add_crate("top-other-family", top_arch("family"))
+        for dep in ("top-core", "top-other-family"):
+            with self.subTest(dep=dep):
+                self.add_crate("top-family", top_arch("family", f'deps = ["{dep}"]\n'))
+                errors = self.errors_of(arch_lint.check_crates)
+                self.assertEqual(len(errors), 1)
+                self.assertIn(f"family crate 'top-family' top-arch deps edge '{dep}' is forbidden",
+                              errors[0])
+
+    def test_chip_declaration_rejects_chip_edges_without_dependencies(self) -> None:
+        self.add_crate("top-other-chip", top_arch("chip"))
+        self.add_crate("top-chip", top_arch("chip", 'deps = ["top-other-chip"]\n'))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("chip crate 'top-chip' top-arch deps edge 'top-other-chip' is forbidden",
+                      errors[0])
+
+    def test_family_can_narrow_its_foundation_edges(self) -> None:
+        self.add_crate(
+            "top-family",
+            '[dependencies]\ntop-time = { path = "../top-time" }\n'
+            + top_arch("family", 'foundation = ["top-state", "top-bus"]\n'),
+        )
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("'top-family' may not depend on 'top-time'", errors[0])
+
+    def test_duplicate_registration_fails(self) -> None:
+        self.add_crate("top-core", top_arch("family"))
+        errors = self.errors_of(arch_lint.check_crates)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("crate 'top-core' [package.metadata.top-arch] is registered in both", errors[0])
+
+    def test_invalid_declarations_fail(self) -> None:
+        for declaration, expected in [
+            (top_arch("frontend"), "unknown layer 'frontend'"),
+            (top_arch("family", 'typo = []\n'), "unknown key 'typo'"),
+            (top_arch("family", 'deps = "top-time"\n'), "deps must be a list"),
+            (top_arch("family", 'deps = [8]\n'), "deps must be a list"),
+            (top_arch("family", 'deps = ["top-missing"]\n'),
+             "edge 'top-missing' is not a workspace crate"),
+        ]:
+            with self.subTest(declaration=declaration):
+                self.add_crate("top-fixture", declaration)
+                self.assertTrue(any("crate 'top-fixture'" in error and expected in error
+                                    for error in self.errors_of(arch_lint.check_crates)))
 
     def test_derive_crate_requires_proc_macro(self) -> None:
         self.add_crate("top-state-derive", "[lib]\nproc-macro = true\n")
@@ -646,7 +765,7 @@ class CrateRegistrationTests(FixtureCase):
 
     def test_stage_reference_and_fold_do_not_depend_on_each_other(self) -> None:
         self.add_crate("top-sh2-reference")
-        self.add_crate("top-sh7604")
+        self.add_crate("top-sh7604", top_arch("chip"))
         self.assertEqual(self.errors_of(arch_lint.check_crates), [])
         write(
             self.root,
@@ -658,24 +777,24 @@ class CrateRegistrationTests(FixtureCase):
         write(
             self.root,
             "crates/top-sh7604/Cargo.toml",
-            manifest("top-sh7604", '[dependencies]\ntop-sh2-reference = { path = "../top-sh2-reference" }\n'),
+            manifest("top-sh7604", '[dependencies]\ntop-sh2-reference = { path = "../top-sh2-reference" }\n' + top_arch("chip")),
         )
         self.assertTrue(self.errors_of(arch_lint.check_crates))
 
     def test_chip_dev_dependencies_count(self) -> None:
         # ADR-0004 section 11: a JSON dev-dependency in a chip crate fails.
-        self.add_crate("top-m68000", '[dev-dependencies]\nserde_json = "1"\n')
+        self.add_crate("top-m68000", '[dev-dependencies]\nserde_json = "1"\n' + top_arch("chip"))
         self.assertTrue(self.errors_of(arch_lint.check_crates))
         write(
             self.root,
             "crates/top-m68000/Cargo.toml",
-            manifest("top-m68000", '[dev-dependencies]\ntop-time = { path = "../top-time" }\n'),
+            manifest("top-m68000", '[dev-dependencies]\ntop-time = { path = "../top-time" }\n' + top_arch("chip")),
         )
         self.assertEqual(self.errors_of(arch_lint.check_crates), [])
         write(
             self.root,
             "crates/top-m68000/Cargo.toml",
-            manifest("top-m68000", '[dev-dependencies]\ntop-z80 = { path = "../top-z80" }\n'),
+            manifest("top-m68000", '[dev-dependencies]\ntop-z80 = { path = "../top-z80" }\n' + top_arch("chip")),
         )
         self.assertTrue(self.errors_of(arch_lint.check_crates))
 
@@ -730,7 +849,7 @@ class FeatureRuleTests(FixtureCase):
 
 class LockFileTests(FixtureCase):
     def test_locks_required_once_a_chip_crate_exists(self) -> None:
-        self.add_crate("top-m68000")
+        self.add_crate("top-m68000", top_arch("chip"))
         self.assertTrue(self.errors_of(arch_lint.check_locks))
         for name in arch_lint.LOCK_FILES:
             write(self.root, name, "# lock\n")
@@ -814,7 +933,7 @@ class CoreSourceRuleTests(FixtureCase):
 class HookGuardTests(FixtureCase):
     def test_unguarded_probe_rejected_guarded_accepted(self) -> None:
         self.add_crate(
-            "top-m68000",
+            "top-m68000", top_arch("chip"),
             files={"engine.rs": "fn run(b: &mut B) { b.probe(ev); }\n"},
         )
         self.assertTrue(self.errors_of(arch_lint.check_hook_guards))
@@ -827,7 +946,7 @@ class HookGuardTests(FixtureCase):
 
     def test_access_probes_and_early_return_guards_accepted(self) -> None:
         self.add_crate(
-            "top-m68000",
+            "top-m68000", top_arch("chip"),
             files={"engine.rs": "fn run(b: &mut B) {\n    if B::ACCESS_PROBES {\n        b.probe(ev);\n    }\n}\n"},
         )
         self.assertEqual(self.errors_of(arch_lint.check_hook_guards), [])
@@ -868,7 +987,7 @@ class HookGuardTests(FixtureCase):
         ]
         for condition, guarded in cases:
             with self.subTest(condition=condition):
-                self.add_crate("top-m68000", files={"engine.rs": (
+                self.add_crate("top-m68000", top_arch("chip"), files={"engine.rs": (
                     "fn run(b: &mut B) {\n"
                     f"    if {condition} {{\n"
                     "        b.probe(event);\n"
@@ -940,7 +1059,7 @@ class HookGuardTests(FixtureCase):
 
     def test_module_enabled_in_tests_or_by_feature_is_linted(self) -> None:
         self.add_crate(
-            "top-m68000", extra_manifest='\n[features]\ntrace = []\n',
+            "top-m68000", extra_manifest='\n[features]\ntrace = []\n' + top_arch("chip"),
             files={"engine.rs": "fn run(b: &mut B) { b.probe(event); }\n"},
         )
         write(self.root, "crates/top-m68000/src/lib.rs",
@@ -979,12 +1098,12 @@ class HookGuardTests(FixtureCase):
             )),
         ]:
             with self.subTest(case=label):
-                self.add_crate("top-m68000", files={"engine.rs": source})
+                self.add_crate("top-m68000", top_arch("chip"), files={"engine.rs": source})
                 errors = self.errors_of(arch_lint.check_hook_guards)
                 self.assertEqual(len(errors), 1, errors)
 
     def test_layer_fetch_requires_enabled_guard(self):
-        self.add_crate("top-vdp", files={"video.rs": "fn run() { tap.fetch(f, bytes); }"})
+        self.add_crate("top-vdp", top_arch("chip"), files={"video.rs": "fn run() { tap.fetch(f, bytes); }"})
         self.assertTrue(self.errors_of(arch_lint.check_hook_guards))
         write(self.root, "crates/top-vdp/src/video.rs",
               "fn run() { if T::ENABLED { tap.fetch(f, bytes); } }")
@@ -1025,7 +1144,7 @@ class HookGuardTests(FixtureCase):
 class ActionMatchTests(FixtureCase):
     def test_wildcard_in_action_match_rejected(self) -> None:
         self.add_crate(
-            "top-m68000",
+            "top-m68000", top_arch("chip"),
             files={"actions.rs": "fn run(act: Act) -> Cond {\n    match act {\n        Act::A => Cond::Next,\n        _ => Cond::Stay,\n    }\n}\n"},
         )
         self.assertTrue(self.errors_of(arch_lint.check_action_matches))
@@ -1038,7 +1157,7 @@ class ActionMatchTests(FixtureCase):
 
     def test_wildcard_in_non_action_match_allowed(self) -> None:
         self.add_crate(
-            "top-m68000",
+            "top-m68000", top_arch("chip"),
             files={"decode.rs": "fn f(x: u8) -> u8 {\n    match x {\n        0 => 1,\n        _ => 2,\n    }\n}\n"},
         )
         self.assertEqual(self.errors_of(arch_lint.check_action_matches), [])
@@ -1060,12 +1179,12 @@ class ScalarDefaultsTests(FixtureCase):
         ]
         for source, reason in cases:
             with self.subTest(reason=reason, source=source):
-                self.add_crate("top-z80", files={
+                self.add_crate("top-z80", top_arch("chip"), files={
                     "state.rs": source + "\nimpl Stateful for Z80 { type Scalars = State; }",
                 })
                 self.assertTrue(any(reason in error for error in
                                     self.errors_of(arch_lint.check_scalar_defaults)))
-                self.add_crate("top-z80", files={
+                self.add_crate("top-z80", top_arch("chip"), files={
                     "state.rs": "struct State { register: u8 } "
                     "impl Stateful for Z80 { type Scalars = State; } "
                     "fn power_on() -> State { State { register: 0 } }",
@@ -1080,7 +1199,7 @@ class ScalarDefaultsTests(FixtureCase):
             "#[derive(Default)] enum Phase { #[default] Idle, Run }",
         ):
             with self.subTest(source=source):
-                self.add_crate("top-z80", files={
+                self.add_crate("top-z80", top_arch("chip"), files={
                     "state.rs": source + "\nimpl Stateful for Z80 { type Scalars = State; }",
                 })
                 self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
@@ -1104,7 +1223,7 @@ class ScalarDefaultsTests(FixtureCase):
             """,
         ):
             with self.subTest(source=source):
-                self.add_crate("top-z80", files={"state.rs": source})
+                self.add_crate("top-z80", top_arch("chip"), files={"state.rs": source})
                 errors = self.errors_of(arch_lint.check_scalar_defaults)
                 self.assertEqual(len(errors), 1, errors)
                 self.assertIn("derives Default", errors[0])
@@ -1123,9 +1242,9 @@ class ScalarDefaultsTests(FixtureCase):
         path = "crates/top-z80/src/state.rs"
         source = "struct State(u8); impl Stateful for Z80 { type Scalars = State; }"
         with mock.patch.object(arch_lint, "DERIVED_POWER_ON", {path: {"State"}}):
-            self.add_crate("top-z80", files={"state.rs": "#[derive(Default)] " + source})
+            self.add_crate("top-z80", top_arch("chip"), files={"state.rs": "#[derive(Default)] " + source})
             self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
-            self.add_crate("top-z80", files={"state.rs": source})
+            self.add_crate("top-z80", top_arch("chip"), files={"state.rs": source})
             errors = self.errors_of(arch_lint.check_scalar_defaults)
             self.assertEqual(len(errors), 1, errors)
             self.assertIn("unused", errors[0])
@@ -1143,11 +1262,11 @@ class ScalarDefaultsTests(FixtureCase):
             struct State { bus: Value, latch: MaybeLatch, input: Sample<Inputs> }
             impl top_state::Stateful for Cpu { type Scalars = State; }
         """
-        self.add_crate("top-z80", files={"state.rs": source})
+        self.add_crate("top-z80", top_arch("chip"), files={"state.rs": source})
         self.assertEqual(self.errors_of(arch_lint.check_scalar_defaults), [])
         for name in ("Latch", "Inputs"):
             with self.subTest(name=name):
-                self.add_crate("top-z80", files={
+                self.add_crate("top-z80", top_arch("chip"), files={
                     "state.rs": source.replace("bus: Value", f"bus: {name}"),
                 })
                 self.assertTrue(any(f"{name} derives Default" in error for error in
@@ -1175,7 +1294,7 @@ class SelectorTests(FixtureCase):
     EXHAUSTIVE = "match phase { Phase::Read => true, Phase::Write => false }"
 
     def lint(self, body, prefix=""):
-        self.add_crate("top-z80", files={
+        self.add_crate("top-z80", top_arch("chip"), files={
             "tables.rs": "#[derive(Eq)] enum Act { First, Second }",
             "execution.rs": self.PHASE + self.SECOND + self.DATA + prefix + "\n" + body,
             "ignored.rs": "#![cfg(test)]\nfn test() { match x { _ => () } }",
@@ -1268,7 +1387,7 @@ class SelectorTests(FixtureCase):
 class UpcTests(FixtureCase):
     def test_upc_assignment_outside_engine_rejected(self) -> None:
         self.add_crate(
-            "top-z80",
+            "top-z80", top_arch("chip"),
             files={"actions.rs": "fn f(st: &mut St) { st.upc = 3; }\n"},
         )
         self.assertTrue(self.errors_of(arch_lint.check_upc_assignments))
@@ -1277,7 +1396,7 @@ class UpcTests(FixtureCase):
 
     def test_upc_assignment_inside_engine_allowed(self) -> None:
         self.add_crate(
-            "top-z80",
+            "top-z80", top_arch("chip"),
             files={"engine.rs": "fn f(st: &mut St) { st.upc = 3; }\n"},
         )
         self.assertEqual(self.errors_of(arch_lint.check_upc_assignments), [])

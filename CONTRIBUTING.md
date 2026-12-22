@@ -31,6 +31,47 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
+## Registering family and chip crates
+
+At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
+with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+allowed workspace edges beyond the foundation. A family may name only
+foundation crates, chip crates, `top-audio` and `top-sio`, and never
+`top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
+another family. Use the optional `foundation` list if the family needs fewer
+than the default four foundation crates. Chips may name only foundation crates.
+
+## Machine assemblies and consumer imports
+
+A `top-machine-<family>` crate declares `layer = "machine"` under
+`[package.metadata.top-arch]`. Use `deps` to name the kernel (`top-core`)
+and any hardware dependencies beyond the default foundation. Machines may
+name chip and family crates, `top-audio` and `top-sio`.
+
+Consumers migrating to the assembly facade use the Cargo dependency alias
+below. The key preserves Rust imports such as `top_core::System` and feature
+references such as `top-core/identify`.
+
+```toml
+top-core = { package = "top-systems", path = "../top-systems" }
+```
+
+## Family debugger extensions
+
+Debugger methods and commands that belong to one system family, or to one chip
+that several families share, go in that family's file,
+`crates/top-host-api/src/debug/family/<fam>.rs`: methods on its extension trait
+(`JagProbeExt`), commands in its command enum (`JagCommand`). Do not add them to
+`Probe` or `WorkspaceCommand`. A session implements the trait and returns
+`Some(self)` from its two accessors (`jag_ext`, `jag_ext_mut`); commands are sent
+as `WorkspaceCommand::Family(FamilyCommand::Jag(..))`. Every current family is
+already registered in `debug/family.rs`, so new work does not edit that table.
+
+Extension methods have no default body unless the capability really varies
+between that family's sessions. Shared capabilities (CPU, trace, CDL, search,
+profiler) stay on `Probe`. The per-family methods already on `Probe` migrate
+later, one family per pull request.
+
 ## Const conversions and masked indexing in chip crates
 
 Keep the workspace lint levels and the Rust 1.85 MSRV. On the pinned

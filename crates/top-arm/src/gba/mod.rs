@@ -957,7 +957,7 @@ impl Stateful for GbaCpu {
     type Config = GbaConfig;
 
     const CHUNK: [u8; 4] = *b"ARM7";
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &GbaConfig {
         &self.config

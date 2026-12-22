@@ -179,16 +179,11 @@ const IPL: Receiver = Receiver {
     edge_rule: EdgeRule::Into(7),
 };
 const HOST_CAPACITY: usize = 32;
-const BEHAVIOUR_EPOCH: u32 = 11;
+const BEHAVIOUR_EPOCH: u32 = 12;
 const VRAM_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdImmediateVram;
-const PALETTE_HYPOTHESIS: top_bus::HackId = top_bus::HackId::NgcdPaletteByteLane;
-pub const DEFAULT_HYPOTHESES: crate::VideoHacks = video_hypotheses(3).with(dma::HYPOTHESIS, true);
-
-const fn video_hypotheses(bits: u8) -> crate::VideoHacks {
-    crate::VideoHacks::STRICT
-        .with(VRAM_HYPOTHESIS, bits & 1 != 0)
-        .with(PALETTE_HYPOTHESIS, bits & 2 != 0)
-}
+pub const DEFAULT_HYPOTHESES: crate::VideoHacks = crate::VideoHacks::STRICT
+    .with(VRAM_HYPOTHESIS, true)
+    .with(dma::HYPOTHESIS, true);
 const HYPOTHESIS_SOURCE: top_bus::SourceId = top_bus::SourceId::Master(MAIN);
 
 static TABLE: ResourceTable =
@@ -324,7 +319,6 @@ impl Composition for Ngcd {
     fn device_can_stop(m: &NgcdMachine) -> bool {
         !m.hypotheses.used(dma::HYPOTHESIS)
             || !m.hypotheses.used(VRAM_HYPOTHESIS)
-            || !m.hypotheses.used(PALETTE_HYPOTHESIS)
             || !m.config.discs.is_empty()
     }
 
@@ -832,7 +826,8 @@ impl System<Ngcd> {
         Self::ngcd_boot_with_hypotheses(profile, firmware, card, instance, DEFAULT_HYPOTHESES)
     }
 
-    /// Boot with all three provisional NGCD hypotheses disabled.
+    /// Boot with both provisional NGCD hypotheses (atomic DMA and immediate VRAM
+    /// access) disabled.
     ///
     /// # Errors
     /// Reports an invalid internal memory layout.
@@ -981,20 +976,16 @@ impl System<Ngcd> {
         let rules_digest = options.rules.digest();
         let mut digest = Sha256::new();
         let enabled = [
-            dma::HYPOTHESIS,
-            VRAM_HYPOTHESIS,
-            PALETTE_HYPOTHESIS,
-            PROTECTION_HACK,
-        ]
-        .map(|id| {
-            if id == PROTECTION_HACK {
-                options.protection.bypass_enabled()
-            } else {
-                hypotheses.used(id)
-            }
-        });
-        let hypotheses = video_hypotheses(u8::from(enabled[1]) | (u8::from(enabled[2]) << 1))
+            hypotheses.used(dma::HYPOTHESIS),
+            hypotheses.used(VRAM_HYPOTHESIS),
+            // The retired HACK-0025 slot, at its former default so that the
+            // fingerprint of a default boot does not move.
+            true,
+            options.protection.bypass_enabled(),
+        ];
+        let hypotheses = crate::VideoHacks::STRICT
             .with(dma::HYPOTHESIS, enabled[0])
+            .with(VRAM_HYPOTHESIS, enabled[1])
             .with(PROTECTION_HACK, enabled[3]);
         digest.update(b"NGCD LSPC1 board, raster and tie policy v2");
         digest.update([dma::COST_REVISION, DECODER_TIMING_REVISION]);
@@ -1070,7 +1061,11 @@ impl System<Ngcd> {
 
     #[must_use]
     pub fn ngcd_fired_hacks(&self) -> crate::VideoHacks {
-        video_hypotheses(self.machine.sys.controls.video_hacks_fired)
+        crate::VideoHacks::STRICT
+            .with(
+                VRAM_HYPOTHESIS,
+                self.machine.sys.controls.video_hacks_fired & 1 != 0,
+            )
             .with(dma::HYPOTHESIS, self.machine.sys.controls.dma.fired)
             .with(
                 PROTECTION_HACK,

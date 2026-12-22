@@ -72,7 +72,7 @@
 //!
 //! Four phases, Kabuto (`hw-measured`):
 //!
-//! 1. **Two lines before the line is shown.** Walk the linked list using the cached Y and size. Keep the first 20 (H40) or 16 (H32) sprites whose Y range covers the line. The rate is two sprites per slot, which is one sprite per pixel: Kabuto's "VDP cycle" in this paragraph is the two-pixel cycle, not a pixel and not a 68000 clock. The previous draft swapped that rate with the window length (two sprites per pixel for 40 pixels). The window is 40 slots on H40, which tests 80 sprites, the walk limit. It starts 6 slots after the first sprite-pattern fetch of the `s×23` burst and does not scan the external slot between `s×23` and `s×11`. A sprite-table write in that slot does not affect the first 34 sprites and does affect the 46 after them, which is 17 scan slots (34 sprites) already done when the hole arrives. The other 12 slots of the 40 are after that burst. ares also checks two sprites per call and calls it 40 times on an H40 line with the display on, but it starts on the fifth sprite-pattern slot (4 slots after the first fetch, not 6) and has scanned 38 sprites by the hole. **Divergence** on the start and on the 34-versus-38 split. Implement Kabuto's 6-slot start and the 34/46 split. The sprite ROM's rewrite-during-that-slot result is the test. H32 walks at most 64 sprites, so 32 slots at the same rate; Kabuto puts the 64 in parentheses next to the 80 and states the 40-cycle figure for the H40 walk. ares calls the scan 32 times on an H32 line with the display on. No sprites are checked while the display is disabled (Kabuto, and ares returns immediately). The result is a 20-deep (or 16-deep) shift register of sprite indices. The cache is write-through: a VRAM write whose address matches the sprite table updates the cached Y or size/link word. Moving register `$05` does not rebuild the cache. The cache compare includes A16 even in 64 KiB mode. A byte write at an odd VRAM address in 64 KiB mode is a separate question from address bit 0 in 128 KiB mode, and Kabuto left the cache side of it as a TODO. `unknown`. See 128 KiB mode.
+//! 1. **Two lines before the line is shown.** Walk the linked list using the cached Y and size. Keep the first 20 (H40) or 16 (H32) sprites whose Y range covers the line. The rate is two sprites per slot, which is one sprite per pixel: Kabuto's "VDP cycle" in this paragraph is the two-pixel cycle, not a pixel and not a 68000 clock. The previous draft swapped that rate with the window length (two sprites per pixel for 40 pixels). The window is 40 slots on H40, which tests 80 sprites, the walk limit. It starts 6 slots after the first sprite-pattern fetch of the `s×23` burst and does not scan the external slot between `s×23` and `s×11`. A sprite-table write in that slot does not affect the first 34 sprites and does affect the 46 after them, which is 17 scan slots (34 sprites) already done when the hole arrives. The other 12 slots of the 40 are after that burst. ares also checks two sprites per call and calls it 40 times on an H40 line with the display on, but it starts on the fifth sprite-pattern slot (4 slots after the first fetch, not 6) and has scanned 38 sprites by the hole. **Divergence** on the start and on the 34-versus-38 split. Implement Kabuto's 6-slot start and the 34/46 split. The sprite ROM's rewrite-during-that-slot result is the test. H32 walks at most 64 sprites, so 32 slots at the same rate; Kabuto puts the 64 in parentheses next to the 80 and states the 40-cycle figure for the H40 walk. ares calls the scan 32 times on an H32 line with the display on. No sprites are checked while the display is disabled (Kabuto, and ares returns immediately). The result is a 20-deep (or 16-deep) shift register of sprite indices. The cache is write-through: a VRAM write whose address matches the sprite table updates the cached Y or size/link word. Moving register `$05` does not rebuild the cache. The cache compare includes A16 even in 64 KiB mode. A 68000 or bus-DMA word written to VRAM reaches the cache as the word that was on the port, and address bit 0 takes no part: the high data byte updates the high half (Y bits 9–8, or size) and the low data byte the low half (Y bits 7–0, or link). This holds in 64 KiB mode as well as in 128 KiB mode. VRAM itself does swap the two bytes when the address is odd in 64 KiB mode, so after an odd-address write into Y or size/link the cache and VRAM hold opposite byte orders. Confidence: die analysis, by static trace of the `Nuked-MD` netlist (*Nuked-MD static*), not simulated and not run on a console. **Divergence:** `BlastEm`, ares and Genesis Plus GX all update the cache with the swapped bytes, that is, with what VRAM holds. The die-derived model wins by the rule in `docs/process/CLEAN-ROOM.md`. Kabuto left this case as a TODO; the console check is U-0109. Fill and copy steps keep the per-byte rule (the cache follows the VRAM byte written), which is what the three cores do; the netlist trace of those two paths is not conclusive (U-0109).
 //!
 //! 2. **One line before.** For each index kept in phase 1, fetch X and the tile word (`S` slots). Unused slots fetch sprite 0 and discard it. Y and size are read from the cache again. The row inside the sprite is `(line − Y) mod 32`, added to the tile address. If software changes Y after phase 1, the sprite is still drawn, using that 5-bit row, so a sprite looks 32 pixels tall and repeating. Vertical flip, per Tiido via Kabuto: height 1 shows rows 0,1,2,3 each flipped; height 2 shows 1,0,3,2; height 3 shows 2,1,0,3; height 4 shows 3,2,1,0. Kabuto did not re-test height 1. `single-source` for the flip order.
 //!
@@ -249,6 +249,7 @@ pub(super) struct Pipeline {
     debug: u16,
     pub(super) running: bool,
     pub(super) transition: bool,
+    /// Marker of the retired HACK-0006, kept for the saved layout only.
     pub(super) uncertain_sat: bool,
     pub(super) window: [u8; 2],
     /// Screen X of the first plane-A group following a left-side window.
@@ -372,19 +373,14 @@ impl Default for VideoHacks {
 
 impl VideoHacks {
     pub const STRICT: Self = Self(0);
-    /// Registry defaults for the discrete TI VDP.
-    pub const TI_DEFAULT: Self = Self::STRICT.with(HackId::TiVdpAccessPhase, true);
     /// Registry defaults for video hypotheses.
     pub const DEFAULT: Self = Self::STRICT
         .with(HackId::DisplayTransition, true)
-        .with(HackId::OddSatWrite, true)
         .with(HackId::DebugForcing, true)
         .with(HackId::DebugUnresolved, true)
         .with(HackId::NativeMode4Timing, true);
     /// Registry defaults for the PBC video profile.
-    pub const PBC_DEFAULT: Self = Self::DEFAULT
-        .with(HackId::NativeMode4Timing, false)
-        .with(HackId::PbcMode4SlotPhase, true);
+    pub const PBC_DEFAULT: Self = Self::DEFAULT.with(HackId::NativeMode4Timing, false);
 
     #[must_use]
     pub const fn with(self, id: HackId, enabled: bool) -> Self {
@@ -555,6 +551,16 @@ impl Ports {
     pub(super) fn store_byte(&mut self, address: u32, data: u8) {
         let _ = self.vram.set(address as usize & 0xffff, data);
         self.cache_byte(address, data);
+    }
+    /// Store one byte of a FIFO word, `lane` 1 for the high half. Outside
+    /// Mode 4 the sprite cache takes the port lane (phase 1, U-0109).
+    pub(super) fn store_word_half(&mut self, address: u32, lane: u32, data: u8) {
+        if self.raster.mode4() {
+            self.store_byte(self.vram_address(address) ^ lane, data);
+        } else {
+            let _ = self.vram.set((address ^ lane) as usize & 0xffff, data);
+            self.cache_byte((address & !1) | lane, data);
+        }
     }
     pub(super) fn cache_byte(&mut self, address: u32, data: u8) {
         let delta = address.wrapping_sub(self.sat_base());
@@ -1242,12 +1248,10 @@ impl Ports {
     }
     #[inline]
     fn dynamic_hypothesis(&self, slot: Option<u16>, blank: bool) -> VideoHacks {
-        VideoHacks::STRICT
-            .with(
-                HackId::DisplayTransition,
-                self.picture.transition && slot != Some(0) && !blank,
-            )
-            .with(HackId::OddSatWrite, self.picture.uncertain_sat)
+        VideoHacks::STRICT.with(
+            HackId::DisplayTransition,
+            self.picture.transition && slot != Some(0) && !blank,
+        )
     }
     #[must_use]
     pub fn debug_subset_supported(&self) -> bool {
@@ -1955,7 +1959,6 @@ impl Ports {
                     self.raster.state.h += 1;
                     self.tick_dac();
                 }
-                // OddSatWrite can first become visible on the dot after a drain.
                 if i + 1 == count {
                     observed = observed.union(self.dynamic_hypothesis(None, blank));
                 }
@@ -2568,25 +2571,30 @@ impl Ports {
         let r = &self.raster.state.reg;
         let backdrop = r[7] & 63;
         let i = usize::from(x);
-        let (index, gain) = if active && !(x < 8 && r[0] & 32 != 0) {
-            mix(
-                self.picture.planes[0][i & 63],
-                self.picture.planes[1][i & 63],
-                self.picture.shift[i & 7],
-                backdrop,
-                r[12] & 8 != 0,
-            )
+        let picture = active && !(x < 8 && r[0] & 32 != 0);
+        let (plane_a, plane_b, sprite) = (
+            self.picture.planes[0][i & 63],
+            self.picture.planes[1][i & 63],
+            self.picture.shift[i & 7],
+        );
+        let sh = r[12] & 8 != 0;
+        let (index, gain) = if picture {
+            mix(plane_a, plane_b, sprite, backdrop, sh)
         } else {
             (backdrop, 0)
         };
         if self.picture.debug & 0x1c0 != 0 && r[1] & 64 != 0 {
             let selected = match (self.picture.debug >> 7) & 3 {
-                1 => self.picture.shift[i & 7] & 63,
-                2 => self.picture.planes[0][i & 63] & 63,
-                3 => self.picture.planes[1][i & 63] & 63,
+                1 => sprite & 63,
+                2 => plane_a & 63,
+                3 => plane_b & 63,
                 _ => backdrop,
             };
-            if self.picture.debug & 64 != 0 {
+            // The backdrop takes no part in the AND.
+            if self.picture.debug & 64 != 0
+                || !picture
+                || backdrop_wins(plane_a, plane_b, sprite, sh)
+            {
                 (selected, gain)
             } else {
                 (index & selected, gain)

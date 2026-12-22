@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Spec §§2–3 plus explicitly provisional HACK-0020 audio policies.
+//! Clocked playback, from behaviour notes 3, 4 and 7 of
+//! `crates/top-cart/src/megasd.rs`. Latency, volume, fade, resume and loop
+//! corrections are `single-source (GPGX)`, not hardware measurements.
 use top_bus::{CycleKind, CycleReq, Device, Size};
 use top_cart::{
     Board, CartScalars, Cartridge, Format, Image,
@@ -26,7 +28,7 @@ fn write(cart: &mut Cartridge, addr: u32, value: u16, tick: u64) {
 }
 fn command(cart: &mut Cartridge, value: u16, tick: u64) -> u64 {
     write(cart, COMMAND, value, tick);
-    let complete = tick + 1152;
+    let complete = tick + 1;
     cart.advance_to(Time::md(complete));
     complete
 }
@@ -158,18 +160,18 @@ fn pause_volume_fade_and_all_intermediate_savestates_replay_identically() {
             let mut cart = fixture(hz, 0);
             write(&mut cart, COMMAND, 0x1201, 0);
             let cut = match point {
-                0 => 700, // command busy
+                0 => 0, // command pending
                 1 => {
-                    cart.advance_to(Time::md(1152));
+                    cart.advance_to(Time::md(1));
                     command(&mut cart, 0x1301, 2000) + hz / 150
                 } // fading
                 2 => {
-                    cart.advance_to(Time::md(1152));
+                    cart.advance_to(Time::md(1));
                     command(&mut cart, 0x1300, 9000) + 10_000
                 } // paused with a fraction
-                3 => 1152 + edge(1176, hz) - 1, // immediately before loop
+                3 => edge(1176, hz), // one tick before the loop
                 _ => {
-                    cart.advance_to(Time::md(1152));
+                    cart.advance_to(Time::md(1));
                     command(&mut cart, 0x1101, 2000) + edge(1176, hz) - 1
                 } // before end
             };
@@ -212,6 +214,117 @@ fn pause_volume_fade_and_all_intermediate_savestates_replay_identically() {
         );
         command(&mut cart, 0x1400, fade_end + 1);
         assert_eq!(state(&cart).pcm_level([12000, -6000]), [6023, -3011]);
+    }
+}
+#[test]
+fn resume_is_ignored_and_volume_rescales_during_a_fade_that_keeps_its_end() {
+    // Note 4, single-source (GPGX).
+    for hz in [161_079_525, 159_610_272] {
+        let mut cart = fixture(hz, 0);
+        command(&mut cart, 0x1201, 0);
+        let fade = command(&mut cart, 0x1302, 10_000);
+        let end = fade + (2 * hz).div_ceil(75);
+        let half = fade + hz / 75;
+        command(&mut cart, 0x1400, half - 2);
+        let s = state(&cart);
+        assert_eq!(
+            (s.play, s.fade_sectors, s.fade_start_tick, s.volume),
+            (1, 2, fade, 255)
+        );
+        cart.advance_to(Time::md(half));
+        assert_eq!(state(&cart).pcm_level([12000, -6000]), [6000, -3000]);
+        command(&mut cart, 0x1580, half);
+        let s = state(&cart);
+        assert_eq!(
+            (
+                s.play,
+                s.fade_sectors,
+                s.fade_start_tick,
+                s.fade_start_volume,
+                s.volume
+            ),
+            (1, 2, fade, 128, 128)
+        );
+        // 12000 * 128/255 * 1/2, truncated toward zero.
+        assert_eq!(s.pcm_level([12000, -6000]), [3011, -1505]);
+        cart.advance_to(Time::md(end - 1));
+        assert_eq!(state(&cart).play, 1);
+        cart.advance_to(Time::md(end));
+        assert_eq!(
+            (state(&cart).play, state(&cart).cursor.transition_tick),
+            (2, end)
+        );
+        command(&mut cart, 0x1400, end + 1);
+        assert_eq!(state(&cart).pcm_level([12000, -6000]), [6023, -3011]);
+    }
+}
+#[test]
+fn a_new_fade_restarts_the_running_one_and_an_ended_track_ignores_both() {
+    // Note 4, single-source (GPGX).
+    let hz = 161_079_525;
+    let mut cart = fixture(hz, 0);
+    let start = command(&mut cart, 0x1101, 0);
+    command(&mut cart, 0x1302, 10_000);
+    let restart = command(&mut cart, 0x1303, 500_000);
+    assert_eq!(state(&cart).pcm_level([12000, -6000]), [12000, -6000]);
+    assert_eq!(
+        (state(&cart).fade_sectors, state(&cart).fade_start_tick),
+        (3, restart)
+    );
+    // The two-sector track ends first and cancels the fade.
+    let end = start + edge(1176, hz);
+    cart.advance_to(Time::md(end));
+    assert_eq!((state(&cart).play, state(&cart).fade_sectors), (3, 0));
+    for (i, word) in [0x1302, 0x1300, 0x1400].into_iter().enumerate() {
+        command(&mut cart, word, end + 10 + i as u64 * 10);
+        let s = state(&cart);
+        assert_eq!(
+            (s.play, s.fade_sectors, s.cursor.transition_tick),
+            (3, 0, end)
+        );
+    }
+}
+#[test]
+fn range_loop_before_its_start_restarts_there_and_survives_a_savestate() {
+    // Note 7, single-source (GPGX): an unusable loop sector falls back to the
+    // start track's first sector, here one sector before the range.
+    for hz in [161_079_525, 159_610_272] {
+        let mut cart = fixture(hz, 0);
+        for (off, value) in [(0, 151), (4, 152), (8, 149)] {
+            write(&mut cart, SHARED + off, 0, 0);
+            write(&mut cart, SHARED + off + 2, value, 0);
+        }
+        let start = command(&mut cart, 0x1b01, 0);
+        let s = state(&cart);
+        assert_eq!(
+            (s.start_sector, s.end_sector, s.loop_sector, s.looping),
+            (151, 152, 150, true)
+        );
+        assert_eq!(s.cursor.position, 151 * SECTOR);
+        let first_loop = start + edge(SECTOR, hz);
+        assert_eq!(cart.next_output_change(), Time::md(first_loop));
+        cart.advance_to(Time::md(first_loop));
+        assert_eq!(
+            (state(&cart).cursor.position, state(&cart).cursor.loops),
+            (150 * SECTOR, 1)
+        );
+        let saved = snapshot(&cart);
+        let mut restored = fixture(hz, 0);
+        restored.load_scalars(&saved);
+        assert_eq!(state(&cart), state(&restored));
+        // The repeated part is two sectors, not the one-sector range.
+        for cart in [&mut cart, &mut restored] {
+            assert_eq!(
+                cart.next_output_change(),
+                Time::md(start + edge(3 * SECTOR, hz))
+            );
+            cart.advance_to(Time::md(start + edge(3 * SECTOR + 13, hz)));
+            assert_eq!(
+                (state(cart).cursor.position, state(cart).cursor.loops),
+                (150 * SECTOR + 13, 2)
+            );
+        }
+        assert_eq!(state(&cart), state(&restored));
     }
 }
 #[test]

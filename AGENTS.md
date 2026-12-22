@@ -28,11 +28,21 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
   or pull requests. Refer to media by hash.
 - Savestate identity is append-only. Bump the chunk version or epoch, append
   layouts to `schemas/<family>.lock` (shared chips use `schemas/shared.lock`),
-  and refresh `crates/top-core/tests/standalone_ids.rs` when an identity changes.
+  and refresh `crates/top-systems/tests/standalone_ids/<family>.rs` for families
+  whose identity tests already live there. Other families keep using
+  `crates/top-core/tests/standalone_ids.rs`.
 - Before a pull request: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
   for what you touched.
+- New debugger methods and commands for one family go in
+  `crates/top-host-api/src/debug/family/<fam>.rs`, not on `Probe` or
+  `WorkspaceCommand` (see `CONTRIBUTING.md`, "Family debugger extensions").
 - Keep build output and scratch files out of the repository tree.
 - Write everything in English. The single exception is `locales/<lang>/`,
   which holds product text in that language (ADR-0023); everything else stays
   English. If you find nothing, say so and list what you inspected.
+- Strings specific to one system family go in `locales/<lang>/<family>.ftl`
+  (slug as in `schemas/<family>.lock`; no registration needed). The surface
+  files (`shell.ftl`, `options.ftl`, ...) are for cross-system text only. After
+  editing strings, run `tools/i18n/sync.py lock` and `tools/i18n/sync.py lint`
+  (ADR-0023 §3).
