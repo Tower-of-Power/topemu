@@ -20,7 +20,7 @@ use top_host_api::{
 use top_ui::{
     UiEvent,
     debugger::Debugger,
-    game_list::{Game, GameId, System},
+    game_list::{CartridgeDetails, Game, GameId, System},
     settings::{
         BindingRow, BiosPage, BiosRow, CartridgePage, CartridgeSystemPage, ControlsPage,
         PortBindings, SettingsModel, SettingsWindow,
@@ -462,7 +462,7 @@ fn console_bar() {
     gallery.shell.library.set_games([Game {
         id: GameId(1),
         title: TITLE.into(),
-        details: Default::default(),
+        details: CartridgeDetails::default(),
         sha1: None,
         system: Some("Atari 7800".into()),
         catalogue_system: System::Atari7800,
