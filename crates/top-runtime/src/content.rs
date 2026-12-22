@@ -437,8 +437,8 @@ pub fn load_neogeo_prepared(
 }
 
 pub use top_content::pce::{
-    Encoding as PceEncoding, MapperChoice as PceMapperChoice, Region as PceCardRegion,
-    is_hucard as is_pce_hucard,
+    Encoding as PceEncoding, HuCardError as PceHuCardError, MapperChoice as PceMapperChoice,
+    Region as PceCardRegion, is_hucard as is_pce_hucard,
 };
 
 /// The `HuCard` choices a host resolves before it constructs the machine.
@@ -462,28 +462,16 @@ impl PreparedPce {
     /// and resolve the mapper and console strap, once, before launch.
     ///
     /// # Errors
-    /// Refuses invalid media and mappers outside the currently fitted profiles.
+    /// Refuses invalid media, a bad patch or unresolved dump bit order.
+    /// Retry an ambiguous image with `options.card.encoding` set explicitly.
     pub fn from_bytes(
         bytes: &[u8],
         options: PceLaunchOptions,
         patches: &[&[u8]],
-    ) -> io::Result<Self> {
-        use top_content::pce::{Mapper, Region};
-        use top_core::pce::{PceBase, PceLinear, PceProfile, PceRegion};
-        let card = top_content::pce::prepare_hucard(bytes, options.card, patches)
-            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        let linear = match card.mapper() {
-            Mapper::Linear => PceLinear::Split,
-            Mapper::LinearFlat512 => PceLinear::Flat512K,
-            mapper => {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "HuCard mapper {mapper:?} is unavailable on the current PC Engine profile"
-                    ),
-                ));
-            }
-        };
+    ) -> Result<Self, PceHuCardError> {
+        use top_content::pce::Region;
+        use top_core::pce::{PceBase, PceProfile, PceRegion};
+        let card = top_content::pce::prepare_hucard(bytes, options.card, patches)?;
         let region = options.region.unwrap_or_else(|| match card.region() {
             Some(Region::Us) => PceRegion::UnitedStates,
             Some(Region::Japan) | None => PceRegion::Japan,
@@ -495,7 +483,7 @@ impl PreparedPce {
         let profile = PceProfile {
             base,
             region,
-            linear,
+            mapper: card.mapper(),
             ..PceProfile::default()
         };
         Ok(Self { card, profile })
@@ -521,6 +509,7 @@ impl PreparedPce {
             return Err(invalid("Expected a PC Engine .pce HuCard image"));
         }
         Self::from_bytes(&bytes, options, patches)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
     }
 
     /// Library metadata, including source and normalized content digests.
@@ -541,5 +530,34 @@ impl PreparedPce {
         instance: std::num::NonZeroU64,
     ) -> Result<top_session::PceSession, top_core::pce::PceError> {
         top_session::PceSession::boot(self.profile, &self.card.rom, instance)
+    }
+}
+
+#[cfg(test)]
+mod pce_tests {
+    use super::*;
+
+    #[test]
+    fn pce_preparation_preserves_the_encoding_retry_and_fitted_mapper() {
+        let rom = vec![0x10; 0x8_0000];
+        assert!(matches!(
+            PreparedPce::from_bytes(&rom, PceLaunchOptions::default(), &[]),
+            Err(PceHuCardError::AmbiguousEncoding)
+        ));
+        let options = PceLaunchOptions {
+            card: top_content::pce::Options {
+                encoding: Some(PceEncoding::BitReversed),
+                mapper: PceMapperChoice::Populous,
+            },
+            region: Some(top_core::pce::PceRegion::UnitedStates),
+        };
+        let prepared = PreparedPce::from_bytes(&rom, options, &[]).unwrap();
+        assert_eq!(prepared.card().rom[0], 0x08);
+        assert_eq!(
+            prepared.profile().mapper,
+            top_core::pce::PceMapper::Populous
+        );
+        let session = prepared.boot(std::num::NonZeroU64::MIN).unwrap();
+        assert_eq!(session.profile(), prepared.profile());
     }
 }
