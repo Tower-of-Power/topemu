@@ -353,7 +353,9 @@ outside machine identity.
 The sideload boundary is a 68000 instruction boundary on a firmware row
 with a qualified development-ready PC and configured DRAM after the
 first MEMCON1 effect. Qualify the PC against the exact console ROM hash.
-If the firmware has no ready row, refuse this launch mode. Validate the
+If the firmware has no ready row, refuse this launch mode. No row is
+qualified yet (U-2809), so on a development row the launch must declare the
+PC, which is bound with the payload into the identity. Validate the
 entire upload plan before execution and recheck the resolved map at the
 boundary. Journal the launch, payload identity, load map and entry.
 Apply the bytes and BSS atomically at that boundary, then set the 68000

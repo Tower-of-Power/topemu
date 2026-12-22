@@ -270,6 +270,7 @@ mod jerry;
 mod machine;
 mod op;
 mod save;
+mod sideload;
 mod state;
 mod tom;
 
@@ -278,6 +279,7 @@ pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use ports::Pad;
 pub use save::{SaveImage, SaveKind};
+pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;

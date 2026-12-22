@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Development sideload of an ABS, COFF or `JagServer` executable (ADR-0035).
+//!
+//! File layouts, load rules and references are notes 12–14 and 17 of the
+//! [cartridge specification](../../../top-cart/src/microwire.rs). The file is
+//! untrusted: every range is checked here, before the machine exists, and the
+//! only guest writes are into the 2 MiB DRAM.
+//!
+//! No console ROM has a qualified development-ready PC yet (U-2809), so the
+//! user declares it for the development ROM they selected. It is bound into
+//! the machine identity together with the file.
+
+use alloc::boxed::Box;
+use sha2::{Digest, Sha256};
+use top_state::file::Medium;
+
+use super::{Console, Firmware, board::DRAM_LEN};
+
+/// Largest accepted file, leaving room for symbols behind a full DRAM image.
+pub const MAX_EXECUTABLE_LEN: usize = 0x80_0000;
+
+/// Container recognised from the file's contents, never from its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExecutableFormat {
+    Abs,
+    Coff,
+    JagServer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SideloadError {
+    /// Larger than [`MAX_EXECUTABLE_LEN`].
+    TooLarge,
+    /// Not one of the three supported containers.
+    Unrecognized,
+    /// A header or payload field points past the end of the file.
+    Truncated,
+    /// A recognised container with a layout this loader does not accept.
+    Layout,
+    /// The image and its BSS do not fit in DRAM.
+    Range,
+    /// The entry address is odd or outside the loaded bytes.
+    Entry,
+    /// The selected console ROM is not a development row.
+    Firmware,
+    /// The development-ready PC is odd or outside the 24-bit bus.
+    ReadyPc,
+}
+
+impl core::fmt::Display for SideloadError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::TooLarge => "Jaguar executable is too large",
+            Self::Unrecognized => "not a Jaguar ABS, COFF or JagServer executable",
+            Self::Truncated => "Jaguar executable is truncated",
+            Self::Layout => "Jaguar executable layout is not supported",
+            Self::Range => "Jaguar executable does not fit in DRAM",
+            Self::Entry => "Jaguar executable has an invalid entry address",
+            Self::Firmware => "Jaguar sideload needs a development boot ROM",
+            Self::ReadyPc => "Jaguar sideload ready PC is invalid",
+        })
+    }
+}
+
+impl core::error::Error for SideloadError {}
+
+/// A validated upload plan.
+#[derive(Clone)]
+pub struct Executable {
+    format: ExecutableFormat,
+    load: u32,
+    /// Text followed by data.
+    image: Box<[u8]>,
+    bss: u32,
+    entry: u32,
+    file_hash: [u8; 32],
+    file_len: u64,
+}
+
+fn word(bytes: &[u8], at: usize) -> Result<u16, SideloadError> {
+    bytes
+        .get(at..)
+        .and_then(|tail| tail.first_chunk())
+        .map(|word| u16::from_be_bytes(*word))
+        .ok_or(SideloadError::Truncated)
+}
+
+fn long(bytes: &[u8], at: usize) -> Result<u32, SideloadError> {
+    bytes
+        .get(at..)
+        .and_then(|tail| tail.first_chunk())
+        .map(|long| u32::from_be_bytes(*long))
+        .ok_or(SideloadError::Truncated)
+}
+
+impl Executable {
+    /// Parse and bounds-check one executable.
+    ///
+    /// # Errors
+    /// The file is unrecognised, malformed or does not fit in DRAM.
+    pub fn parse(bytes: &[u8]) -> Result<Self, SideloadError> {
+        if bytes.len() > MAX_EXECUTABLE_LEN {
+            return Err(SideloadError::TooLarge);
+        }
+        let magic = word(bytes, 0).map_err(|_| SideloadError::Unrecognized)?;
+        let (format, load, entry, start, len, bss) = match magic {
+            0x601b => {
+                let len = u64::from(long(bytes, 0x02)?) + u64::from(long(bytes, 0x06)?);
+                let load = long(bytes, 0x16)?;
+                (
+                    ExecutableFormat::Abs,
+                    load,
+                    load,
+                    0x24,
+                    len,
+                    long(bytes, 0x0a)?,
+                )
+            }
+            0x0150 => {
+                if long(bytes, 0x44)? != 0xa8 {
+                    return Err(SideloadError::Layout);
+                }
+                let len = u64::from(long(bytes, 0x18)?) + u64::from(long(bytes, 0x1c)?);
+                (
+                    ExecutableFormat::Coff,
+                    long(bytes, 0x28)?,
+                    long(bytes, 0x24)?,
+                    0xa8,
+                    len,
+                    long(bytes, 0x20)?,
+                )
+            }
+            0x601a if bytes.get(0x1c..0x20) == Some(b"JAGR") => {
+                let load = long(bytes, 0x22)?;
+                match word(bytes, 0x20)? {
+                    2 => {
+                        let len = u64::from(long(bytes, 0x26)?);
+                        (ExecutableFormat::JagServer, load, load, 0x2a, len, 0)
+                    }
+                    3 => {
+                        let len = bytes
+                            .len()
+                            .checked_sub(0x2e)
+                            .ok_or(SideloadError::Truncated)?;
+                        (
+                            ExecutableFormat::JagServer,
+                            load,
+                            long(bytes, 0x2a)?,
+                            0x2e,
+                            len as u64,
+                            0,
+                        )
+                    }
+                    _ => return Err(SideloadError::Layout),
+                }
+            }
+            _ => return Err(SideloadError::Unrecognized),
+        };
+        if len == 0 {
+            return Err(SideloadError::Layout);
+        }
+        let end = u64::from(load) + len + u64::from(bss);
+        if len > DRAM_LEN as u64 || end > DRAM_LEN as u64 {
+            return Err(SideloadError::Range);
+        }
+        let image = usize::try_from(len)
+            .ok()
+            .and_then(|len| bytes.get(start..start + len))
+            .ok_or(SideloadError::Truncated)?;
+        if entry & 1 != 0 || entry < load || u64::from(entry) >= u64::from(load) + len {
+            return Err(SideloadError::Entry);
+        }
+        Ok(Self {
+            format,
+            load,
+            image: image.into(),
+            bss,
+            entry,
+            file_hash: Sha256::digest(bytes).into(),
+            file_len: bytes.len() as u64,
+        })
+    }
+
+    #[must_use]
+    pub const fn format(&self) -> ExecutableFormat {
+        self.format
+    }
+
+    #[must_use]
+    pub const fn load_address(&self) -> u32 {
+        self.load
+    }
+
+    /// Text followed by data.
+    #[must_use]
+    pub fn image(&self) -> &[u8] {
+        &self.image
+    }
+
+    #[must_use]
+    pub const fn bss_len(&self) -> u32 {
+        self.bss
+    }
+
+    #[must_use]
+    pub const fn entry(&self) -> u32 {
+        self.entry
+    }
+
+    /// SHA-256 of the whole file.
+    #[must_use]
+    pub const fn file_hash(&self) -> [u8; 32] {
+        self.file_hash
+    }
+}
+
+/// An explicitly requested upload for one development boot ROM.
+#[derive(Clone)]
+pub struct Sideload {
+    pub(super) executable: Executable,
+    pub(super) ready_pc: u32,
+}
+
+/// Retail ROMs boot media through their own paths and never take an upload.
+pub(super) const fn development(console: Console) -> bool {
+    matches!(
+        console,
+        Console::Stubulator93 | Console::Stubulator94 | Console::Open
+    )
+}
+
+impl Sideload {
+    /// # Errors
+    /// The console ROM is a retail row or `ready_pc` cannot be a 68000
+    /// instruction address.
+    pub fn new(
+        firmware: &Firmware,
+        executable: Executable,
+        ready_pc: u32,
+    ) -> Result<Self, SideloadError> {
+        if !development(firmware.console_class) {
+            return Err(SideloadError::Firmware);
+        }
+        if ready_pc & 1 != 0 || ready_pc > 0x00ff_fffe {
+            return Err(SideloadError::ReadyPc);
+        }
+        Ok(Self {
+            executable,
+            ready_pc,
+        })
+    }
+
+    #[must_use]
+    pub const fn executable(&self) -> &Executable {
+        &self.executable
+    }
+
+    /// Identity of the launch: trigger, boundary and file.
+    pub(super) fn medium(&self) -> Medium {
+        let mut hash = Sha256::new();
+        hash.update(b"jag-sideload/1");
+        hash.update(self.ready_pc.to_be_bytes());
+        hash.update(self.executable.file_hash);
+        Medium {
+            hash: hash.finalize().into(),
+            len: self.executable.file_len,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use super::*;
+
+    fn put(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    }
+
+    fn abs(load: u32, code: &[u8], bss: u32) -> Vec<u8> {
+        let mut bytes = vec![0; 0x24];
+        bytes[..2].copy_from_slice(&[0x60, 0x1b]);
+        put(&mut bytes, 0x02, u32::try_from(code.len()).unwrap());
+        put(&mut bytes, 0x0a, bss);
+        put(&mut bytes, 0x16, load);
+        bytes.extend_from_slice(code);
+        bytes
+    }
+
+    fn coff(load: u32, entry: u32, code: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 0xa8];
+        bytes[..2].copy_from_slice(&[0x01, 0x50]);
+        put(&mut bytes, 0x18, u32::try_from(code.len()).unwrap());
+        put(&mut bytes, 0x24, entry);
+        put(&mut bytes, 0x28, load);
+        put(&mut bytes, 0x44, 0xa8);
+        bytes.extend_from_slice(code);
+        bytes
+    }
+
+    fn server(kind: u8, load: u32, code: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![0; 0x2a];
+        bytes[..2].copy_from_slice(&[0x60, 0x1a]);
+        bytes[0x1c..0x20].copy_from_slice(b"JAGR");
+        bytes[0x21] = kind;
+        put(&mut bytes, 0x22, load);
+        put(&mut bytes, 0x26, u32::try_from(code.len()).unwrap());
+        if kind == 3 {
+            bytes.extend_from_slice(&(load + 2).to_be_bytes());
+        }
+        bytes.extend_from_slice(code);
+        bytes
+    }
+
+    fn error(bytes: &[u8]) -> Option<SideloadError> {
+        Executable::parse(bytes).err()
+    }
+
+    #[test]
+    fn synthetic_containers_resolve_their_load_map() {
+        let code = [0x60, 0xfe, 0x60, 0xfe];
+        let parsed = Executable::parse(&abs(0x4000, &code, 8)).unwrap();
+        assert_eq!(parsed.format(), ExecutableFormat::Abs);
+        assert_eq!(
+            (parsed.load_address(), parsed.entry(), parsed.bss_len()),
+            (0x4000, 0x4000, 8)
+        );
+        assert_eq!(parsed.image(), code);
+
+        let parsed = Executable::parse(&coff(0x4000, 0x4002, &code)).unwrap();
+        assert_eq!(parsed.format(), ExecutableFormat::Coff);
+        assert_eq!((parsed.load_address(), parsed.entry()), (0x4000, 0x4002));
+
+        for (kind, entry) in [(2, 0x5000), (3, 0x5002)] {
+            let parsed = Executable::parse(&server(kind, 0x5000, &code)).unwrap();
+            assert_eq!(parsed.format(), ExecutableFormat::JagServer);
+            assert_eq!((parsed.entry(), parsed.image()), (entry, &code[..]));
+        }
+    }
+
+    #[test]
+    fn malformed_containers_are_refused() {
+        let code = [0x60, 0xfe];
+        assert_eq!(error(&[]), Some(SideloadError::Unrecognized));
+        assert_eq!(error(&[0; 64]), Some(SideloadError::Unrecognized));
+        assert_eq!(error(&[0x60, 0x1b, 0, 0]), Some(SideloadError::Truncated));
+        let mut short = abs(0x4000, &code, 0);
+        short.pop();
+        assert_eq!(error(&short), Some(SideloadError::Truncated));
+        assert_eq!(error(&abs(0x4000, &[], 0)), Some(SideloadError::Layout));
+        assert_eq!(error(&abs(0x1f_ffff, &code, 0)), Some(SideloadError::Range));
+        assert_eq!(error(&abs(u32::MAX, &code, 0)), Some(SideloadError::Range));
+        assert_eq!(
+            error(&abs(0x4000, &code, u32::MAX)),
+            Some(SideloadError::Range)
+        );
+        assert_eq!(error(&abs(0x4001, &code, 0)), Some(SideloadError::Entry));
+        assert_eq!(
+            error(&coff(0x4000, 0x4002, &code)),
+            Some(SideloadError::Entry)
+        );
+        let mut moved = coff(0x4000, 0x4000, &code);
+        put(&mut moved, 0x44, 0xac);
+        assert_eq!(error(&moved), Some(SideloadError::Layout));
+        assert_eq!(
+            error(&server(4, 0x5000, &code)),
+            Some(SideloadError::Layout)
+        );
+        let mut huge = server(2, 0x5000, &code);
+        put(&mut huge, 0x26, u32::MAX);
+        assert_eq!(error(&huge), Some(SideloadError::Range));
+        assert_eq!(
+            error(&vec![0; MAX_EXECUTABLE_LEN + 1]),
+            Some(SideloadError::TooLarge)
+        );
+    }
+}

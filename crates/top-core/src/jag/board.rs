@@ -26,6 +26,7 @@ use super::{
 pub(super) const DRAM_LEN: usize = 0x20_0000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
+#[allow(clippy::struct_excessive_bools)] // Independent wire and latch states.
 pub(super) struct BoardState {
     #[id(1)]
     pub overlay_done: bool,
@@ -39,6 +40,9 @@ pub(super) struct BoardState {
     pub ipl: Received,
     #[id(6)]
     pub dint: bool,
+    /// The development upload has been applied since the last reset.
+    #[id(7)]
+    pub sideloaded: bool,
 }
 
 pub(super) struct Board {

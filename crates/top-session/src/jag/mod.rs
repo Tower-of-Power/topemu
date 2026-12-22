@@ -8,15 +8,15 @@ use top_core::{
     Play, Slot, System,
     jag::{
         Board, Cartridge, CartridgeFormat, Firmware, Jag, JagBootError, JagMachine, JagStandard,
-        SaveImage, SaveKind,
+        SaveImage, SaveKind, Sideload,
     },
 };
 use top_host_api::{
-    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
-    HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl, MemoryMap,
-    OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe, ResetKind, RunControl,
-    RunOutcome, SessionCaps, StateContext, StateError, StateSink, StateSource, StateToken,
-    StopReason, Time, VideoOut,
+    AvInfo, ControlError, CoreInfo, CoreSession, DebugError, EnhancementClass, EventError,
+    ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level,
+    MediaControl, MemoryMap, OptionCategory, OptionDef, OptionSet, PortDevice, PortSet, Probe,
+    ResetKind, RunControl, RunOutcome, SessionCaps, StateContext, StateError, StateSink,
+    StateSource, StateToken, StopReason, Time, VideoOut,
 };
 
 use crate::{PauseHandle, WriteAck, md::NoMemory};
@@ -28,6 +28,8 @@ mod saves;
 mod state;
 
 const INPUT_LIMIT: usize = 1024;
+/// Integrity report key that labels an uploaded executable (ADR-0035).
+pub const SIDELOAD_OPTION: &str = "jag-development-sideload";
 type InputQueue = VecDeque<(Time, Input)>;
 const CAPS: SessionCaps = SessionCaps {
     probe: true,
@@ -97,9 +99,44 @@ impl JagSession {
         pad_label: &str,
     ) -> Result<Self, JagBootError> {
         let system = System::jag_power_on_cartridge(firmware, cartridge, seed, instance)?;
+        Ok(Self::with_system(system, label, pad_label))
+    }
+
+    /// Start a development ROM that will receive an explicit executable upload.
+    ///
+    /// # Errors
+    /// The firmware is a retail row or core state allocation failed.
+    pub fn boot_sideload(
+        firmware: Firmware,
+        sideload: Sideload,
+        seed: u64,
+        instance: NonZeroU64,
+        label: &str,
+        pad_label: &str,
+    ) -> Result<Self, JagBootError> {
+        let system = System::jag_power_on_sideload(firmware, sideload, seed, instance)?;
+        Ok(Self::with_system(system, label, pad_label))
+    }
+
+    /// Hardcore, ranked and verified evidence need a qualified retail row,
+    /// and none exists. A development sideload can never become one.
+    ///
+    /// # Errors
+    /// Always when `enabled`, with the reason.
+    pub fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            Err(DebugError::IntegrityOption(
+                self.system.jag_integrity_refusal(),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn with_system(system: System<Jag>, label: &str, pad_label: &str) -> Self {
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
         let board = system.jag_profile().board;
-        Ok(Self {
+        Self {
             recovery: system.slot(),
             system,
             events: VecDeque::new(),
@@ -119,7 +156,7 @@ impl JagSession {
                 id: 1,
                 label: pad_label.into(),
             },
-        })
+        }
     }
 
     #[must_use]
@@ -396,7 +433,12 @@ impl CoreSession for JagSession {
     }
 
     fn integrity(&self) -> IntegrityReport {
-        IntegrityReport::default()
+        let mut report = IntegrityReport::default();
+        if self.system.jag_is_sideload() {
+            report.options.push((SIDELOAD_OPTION.into(), "on".into()));
+            report.enhancements.push(EnhancementClass::MachineAltering);
+        }
+        report
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
         Some(self)

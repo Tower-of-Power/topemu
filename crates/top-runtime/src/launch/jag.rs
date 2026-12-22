@@ -4,10 +4,10 @@
 use std::{io, num::NonZeroU64, path::PathBuf};
 use top_core::jag::SaveKind;
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, Console, Expansion, Firmware, JagStandard,
-    Profile, Role,
+    Board, BootError, Cartridge, CartridgeFormat, Console, Executable, Expansion, Firmware,
+    JagStandard, MAX_EXECUTABLE_LEN, Profile, Role, Sideload, SideloadError,
 };
-use top_host_api::{CoreSession, PortSet, StateError, Time};
+use top_host_api::{CoreSession, DebugError, PortSet, StateError, Time};
 use top_session::{PauseHandle, WriteAck, jag::JagSession};
 
 use crate::{
@@ -19,6 +19,8 @@ use crate::{
 pub struct JagLaunch {
     pub firmware: Firmware,
     pub cartridge: Option<Cartridge>,
+    /// An explicit development upload, which never has a cartridge beside it.
+    pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
     pub pad_label: String,
@@ -35,14 +37,24 @@ impl JagLaunch {
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
         Runtime::spawn_with(clock, None, options, move |_| {
-            let mut session = JagSession::boot_cartridge(
-                self.firmware,
-                self.cartridge,
-                0,
-                NonZeroU64::MIN,
-                &self.label,
-                &self.pad_label,
-            )
+            let mut session = match self.sideload {
+                Some(sideload) => JagSession::boot_sideload(
+                    self.firmware,
+                    sideload,
+                    0,
+                    NonZeroU64::MIN,
+                    &self.label,
+                    &self.pad_label,
+                ),
+                None => JagSession::boot_cartridge(
+                    self.firmware,
+                    self.cartridge,
+                    0,
+                    NonZeroU64::MIN,
+                    &self.label,
+                    &self.pad_label,
+                ),
+            }
             .map_err(io::Error::other)?;
             let mut stores = Vec::new();
             for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
@@ -143,6 +155,10 @@ impl RuntimeSession for JagRuntime {
 
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.session.set_integrity_mode(enabled)
     }
 
     fn save_user(&mut self, label: &str) -> Result<Vec<u8>, StateError> {

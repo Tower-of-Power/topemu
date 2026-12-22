@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_bus::{
-    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, SampleAt, Timing,
+    Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Event, Finish, ProbeEvent, SampleAt,
+    Timing,
 };
 use top_state::Pod;
 use top_time::Time;
@@ -585,6 +586,67 @@ impl Bus for Port<'_> {
 
     fn charge(&mut self, nominal: u16) -> u32 {
         u32::from(nominal.max(1))
+    }
+}
+
+/// [`Port`] that stops the 68000 before the instruction at `ready_pc`.
+/// An interrupt or trace taken at that boundary is served first.
+pub(in crate::jag) struct ReadyPort<'a> {
+    port: Port<'a>,
+    ready_pc: u32,
+    reached: bool,
+}
+
+impl<'a> ReadyPort<'a> {
+    pub fn new(port: Port<'a>, ready_pc: u32) -> Self {
+        Self {
+            port,
+            ready_pc,
+            reached: false,
+        }
+    }
+
+    pub fn reached(&self) -> bool {
+        self.reached
+    }
+}
+
+impl Bus for ReadyPort<'_> {
+    const OBSERVED: bool = true;
+    const ACCESS_PROBES: bool = false;
+
+    fn probe(&mut self, event: &ProbeEvent) {
+        if let ProbeEvent::Insn { master, pc, .. } = *event {
+            self.reached |= master == CPU && pc & 0x00ff_ffff == self.ready_pc;
+        }
+    }
+
+    fn cycle(&mut self, req: &CycleReq) -> Access {
+        self.port.cycle(req)
+    }
+
+    fn finish(&mut self, master: u8, seq: u32) -> Finish {
+        self.port.finish(master, seq)
+    }
+
+    fn granted(&self, master: u8, seq: u32) -> bool {
+        self.port.granted(master, seq)
+    }
+
+    fn abandon(&mut self, master: u8, at: u64) -> u64 {
+        self.port.abandon(master, at)
+    }
+
+    fn dismiss(&mut self, master: u8, at: u64) {
+        self.port.dismiss(master, at);
+    }
+
+    fn until(&self) -> u64 {
+        if self.reached { 0 } else { self.port.until() }
+    }
+
+    fn charge(&mut self, nominal: u16) -> u32 {
+        self.port.charge(nominal)
     }
 }
 

@@ -7,7 +7,7 @@ use top_bus::{
     Limit, Master,
     arbitration::{Deadline, DmaChannel},
 };
-use top_m68000::{Config, Inputs, M68000};
+use top_m68000::{Config, DebugRegister, Inputs, M68000};
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{ClockDef, DomainId, Ratio, Time};
 
@@ -15,11 +15,12 @@ use super::{
     JagTimebase, Profile,
     av::AvCapture,
     board::Board,
-    bus::{Arbiter, Port, RiscPort, deadline},
+    bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
     device::{Device, Signals},
     firmware::Firmware,
     ports::Pad,
+    sideload::{Sideload, SideloadError, development},
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -27,8 +28,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-8/tie-1";
-pub const EPOCH: u32 = 8;
+pub(super) const POLICY: &[u8] = b"jag/epoch-9/tie-1";
+pub const EPOCH: u32 = 9;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -95,11 +96,13 @@ pub struct JagMachine {
     pub(super) bus: Arbiter,
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
+    sideload: Option<Sideload>,
 }
 
 #[derive(Debug)]
 pub enum JagBootError {
     CartridgeLength(usize),
+    Sideload(SideloadError),
     State(StateError),
 }
 
@@ -107,6 +110,7 @@ impl core::fmt::Display for JagBootError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
+            Self::Sideload(err) => err.fmt(f),
             Self::State(err) => write!(f, "Jaguar state allocation: {err:?}"),
         }
     }
@@ -234,31 +238,104 @@ impl JagMachine {
     }
 
     fn tick_cpu(&mut self, at: u64, inputs: &Inputs) {
-        let until = at.saturating_add(1);
-        if self.cpu.now() <= at {
-            let mut port = Port {
-                bus: &mut self.bus,
-                at,
-            };
-            let stop = self.cpu.run(
-                &mut port,
-                inputs,
-                Limit {
-                    until,
-                    steps: u32::MAX,
-                },
-            );
-            if stop == top_bus::Stop::Dormant {
-                let next = deadline(
-                    at - at % self.params.grid.m68000_period(),
-                    1,
-                    self.params.grid.m68000_period(),
+        if self.cpu.now() > at {
+            return;
+        }
+        let limit = Limit {
+            until: at.saturating_add(1),
+            steps: u32::MAX,
+        };
+        let stop = match self.pending_ready_pc() {
+            Some(ready_pc) => {
+                let mut port = ReadyPort::new(
+                    Port {
+                        bus: &mut self.bus,
+                        at,
+                    },
+                    ready_pc,
                 );
-                if next != u64::MAX {
-                    self.cpu.skip_to(next);
+                let stop = self.cpu.run(&mut port, inputs, limit);
+                if port.reached() {
+                    self.apply_sideload();
+                    self.cpu.run(
+                        &mut Port {
+                            bus: &mut self.bus,
+                            at,
+                        },
+                        inputs,
+                        limit,
+                    )
+                } else {
+                    stop
                 }
             }
+            None => self.cpu.run(
+                &mut Port {
+                    bus: &mut self.bus,
+                    at,
+                },
+                inputs,
+                limit,
+            ),
+        };
+        if stop == top_bus::Stop::Dormant {
+            let next = deadline(
+                at - at % self.params.grid.m68000_period(),
+                1,
+                self.params.grid.m68000_period(),
+            );
+            if next != u64::MAX {
+                self.cpu.skip_to(next);
+            }
         }
+    }
+
+    /// The upload waits for DRAM to be mapped at zero by the console ROM.
+    fn pending_ready_pc(&self) -> Option<u32> {
+        let state = &self.board.state;
+        self.sideload
+            .as_ref()
+            .filter(|_| !state.sideloaded && state.overlay_done && self.bus.state.memcon1 & 1 != 0)
+            .map(|sideload| sideload.ready_pc)
+    }
+
+    /// Copy the image and BSS and enter it, between two instructions.
+    fn apply_sideload(&mut self) {
+        let Some(sideload) = &self.sideload else {
+            return;
+        };
+        let executable = sideload.executable();
+        let load = executable.load_address() as usize;
+        let written = self.board.dram.write(load, executable.image());
+        debug_assert!(written);
+        let zeros = [0; 256];
+        let mut at = load + executable.image().len();
+        let mut left = executable.bss_len() as usize;
+        while left != 0 {
+            let len = left.min(zeros.len());
+            let written = self.board.dram.write(at, &zeros[..len]);
+            debug_assert!(written);
+            at += len;
+            left -= len;
+        }
+        let entry = executable.entry();
+        let dram = self.board.dram.bytes();
+        let fetch = |address: u32| {
+            let index = address as usize;
+            u16::from_be_bytes([
+                dram.get(index).copied().unwrap_or(0),
+                dram.get(index + 1).copied().unwrap_or(0),
+            ])
+        };
+        self.cpu.debug_apply_registers(
+            &[
+                (DebugRegister::Sr, 0x2700),
+                (DebugRegister::Ssp, 0x20_0000),
+                (DebugRegister::Pc, entry),
+            ],
+            Some((entry, fetch(entry), fetch(entry + 2))),
+        );
+        self.board.state.sideloaded = true;
     }
 
     fn post_and_grant(&mut self, at: u64) {
@@ -335,6 +412,22 @@ impl System<Jag> {
         Self::jag_power_on_cartridge(firmware, cartridge, seed, instance)
     }
 
+    /// Start a development ROM that will receive an executable upload.
+    ///
+    /// # Errors
+    /// The firmware is a retail row or internal state allocation failed.
+    pub fn jag_power_on_sideload(
+        firmware: Firmware,
+        sideload: Sideload,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
+        if !development(firmware.console_class) {
+            return Err(JagBootError::Sideload(SideloadError::Firmware));
+        }
+        Self::jag_assemble(firmware, None, Some(sideload), seed, instance)
+    }
+
     /// Start with explicitly resolved retail cartridge media.
     ///
     /// # Errors
@@ -345,7 +438,23 @@ impl System<Jag> {
         seed: u64,
         instance: NonZeroU64,
     ) -> Result<Self, JagBootError> {
-        let params = Parameters::new(&firmware, cartridge.as_ref(), seed, TABLE.fingerprint());
+        Self::jag_assemble(firmware, cartridge, None, seed, instance)
+    }
+
+    fn jag_assemble(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        sideload: Option<Sideload>,
+        seed: u64,
+        instance: NonZeroU64,
+    ) -> Result<Self, JagBootError> {
+        let params = Parameters::new(
+            &firmware,
+            cartridge.as_ref(),
+            sideload.as_ref(),
+            seed,
+            TABLE.fingerprint(),
+        );
         let fingerprint = params.fingerprint();
         let grid = params.grid;
         let mut synced = Synced::new(
@@ -354,6 +463,7 @@ impl System<Jag> {
                 board: Board::new(firmware, cartridge),
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
+                sideload,
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
             },
             instance,
@@ -368,6 +478,30 @@ impl System<Jag> {
         .map_err(JagBootError::State)?;
         synced.set_cut(Time::jag(0));
         Ok(Self::new(synced))
+    }
+
+    /// Whether this machine was started as a development sideload.
+    #[must_use]
+    pub fn jag_is_sideload(&self) -> bool {
+        self.machine.sys.sideload.is_some()
+    }
+
+    /// Whether the upload has replaced the console ROM's execution.
+    #[must_use]
+    pub fn jag_sideload_applied(&self) -> bool {
+        self.machine.sys.board.state.sideloaded
+    }
+
+    /// Why this machine cannot back hardcore, ranked or verified evidence.
+    /// The qualification allow-list is empty (ADR-0035), so there is
+    /// always a reason.
+    #[must_use]
+    pub fn jag_integrity_refusal(&self) -> &'static str {
+        if self.jag_is_sideload() {
+            "A Jaguar development sideload cannot be used in integrity mode."
+        } else {
+            "No Jaguar configuration is qualified for integrity mode yet."
+        }
     }
 
     #[must_use]

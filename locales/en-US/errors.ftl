@@ -209,10 +209,30 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal] [--sideload FILE --sideload-ready 0xPC]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
 jaguar-firmware-missing = { $expected }. The image was not supplied.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
 jaguar-start-failed = Could not start Jaguar. { $error }
+# Context: Window and library label of a session running an uploaded homebrew program; $console is the console name. Room: one line.
+jaguar-sideload-session = { $console } · development sideload
+# Context: Launch-failure reason: RetroAchievements Hardcore mode is on. "Hardcore" is that service's mode name. Room: a paragraph.
+jaguar-sideload-integrity = A development sideload cannot run in RetroAchievements Hardcore mode. Turn Hardcore off to use it.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-too-large = The executable file is too large.
+# Context: Launch-failure reason. ABS, COFF and JagServer are file format names. Room: a paragraph.
+jaguar-sideload-unrecognized = The file is not an ABS, COFF or JagServer executable.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-truncated = The executable file is shorter than its header says.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-layout = The executable uses a layout that is not supported.
+# Context: Launch-failure reason. DRAM is the console's main memory. Room: a paragraph.
+jaguar-sideload-range = The program does not fit in the console's 2 MiB of DRAM.
+# Context: Launch-failure reason for an uploaded Jaguar program file. Room: a paragraph.
+jaguar-sideload-entry = The program's start address is odd or outside the loaded program.
+# Context: Launch-failure reason. stub93, stub94 and open are command-line values, never translated. Room: a paragraph.
+jaguar-sideload-firmware = A development sideload needs a development boot ROM: --boot stub93, stub94 or open.
+# Context: Launch-failure reason. --sideload-ready is a command-line flag, never translated. Room: a paragraph.
+jaguar-sideload-ready-pc = The --sideload-ready address must be an even 24-bit address.

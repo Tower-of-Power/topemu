@@ -23,6 +23,7 @@ use super::{
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     op,
     ports::Ports,
+    sideload::Sideload,
     tom::Tom,
 };
 use crate::System;
@@ -60,13 +61,16 @@ pub struct Parameters {
     eeprom: Option<Part>,
     seed: u64,
     geometry: [u8; 40],
-    media: [Medium; 4],
+    /// The fifth entry exists only for a development sideload.
+    media: [Medium; 5],
+    media_len: usize,
 }
 
 impl Parameters {
     pub(super) fn new(
         firmware: &Firmware,
         cart: Option<&Cartridge>,
+        sideload: Option<&Sideload>,
         seed: u64,
         tables: u64,
     ) -> Self {
@@ -89,6 +93,7 @@ impl Parameters {
             medium(Some(&firmware.wave)),
             medium(firmware.expansion.as_ref()),
             medium(cart.map(|cart| &cart.image)),
+            sideload.map_or_else(|| medium(None), Sideload::medium),
         ];
         let cart_profile = cart.map(Cartridge::profile);
         let eeprom = cart_profile.and_then(|profile| profile.eeprom);
@@ -116,6 +121,7 @@ impl Parameters {
             seed,
             geometry,
             media,
+            media_len: 4 + usize::from(sideload.is_some()),
         }
     }
 
@@ -124,7 +130,7 @@ impl Parameters {
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
-        for medium in &self.media {
+        for medium in &self.media[..self.media_len] {
             hash.update(medium.hash);
             hash.update(medium.len.to_be_bytes());
         }
@@ -151,7 +157,7 @@ impl Parameters {
                     bytes: &self.geometry,
                 },
             ],
-            manifest: &self.media,
+            manifest: &self.media[..self.media_len],
         })
     }
 }
@@ -216,7 +222,7 @@ impl Stateful for JagMachine {
     type Scalars = JagScalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD.0;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = 2;
 
     fn config(&self) -> &Parameters {
         &self.params
@@ -249,7 +255,7 @@ impl Stateful for JagMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<BoardState>(w, BOARD, 1);
+        describe::<BoardState>(w, BOARD, 2);
         describe::<BusState>(w, BUS, 1);
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
@@ -295,6 +301,7 @@ impl Stateful for JagMachine {
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
             || s.board.dint != s.jerry.dint()
+            || (s.board.sideloaded && (config.media_len != 5 || !s.board.overlay_done))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -373,7 +380,7 @@ fn visit<T: Pod>(
 
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
-        visit(v, BOARD, 1, &mut s.board)?;
+        visit(v, BOARD, 2, &mut s.board)?;
         visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
             CPU.1,
@@ -493,6 +500,7 @@ impl System<Jag> {
                 hash: m.hash,
                 len: m.len,
             }),
+            media_len: src.media_len,
         };
         let report = params.with_identity(|id| {
             file::decode(
@@ -514,7 +522,6 @@ impl System<Jag> {
 fn registered_file_layouts_match_descriptors() {
     use file::{CpuImage, assert_locked_layout, layout};
     for (tag, digest) in [
-        (BOARD.0, layout::<BoardState>()),
         (BUS.0, layout::<BusState>()),
         (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
@@ -524,6 +531,7 @@ fn registered_file_layouts_match_descriptors() {
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(BOARD.0, 2, layout::<BoardState>());
     assert_locked_layout(op::CHUNK.0, op::VERSION, layout::<op::ObjectProcessor>());
     assert_locked_layout(cart::CHUNK.0, cart::VERSION, layout::<EepromState>());
     assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
