@@ -138,9 +138,14 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0240 — Z80 normal reset during an in-flight write](U-0240-z80-reset-during-write.md) (Z80 reset; impact medium — a `testroms/` cartridge can sweep a long `$A11200` pulse against a Z80 RAM write and store the sentinel in TOPR SRAM; a 1–2 T pulse and the M1T2 window need a pin fixture on Z80 `/RESET`, not `$A11200`)
 - [U-0340 — Standalone TMSS boot ROM byte identity across ASICs and regions](U-0340-md-tmss-boot-rom-revisions-per-asic.md) (TMSS boot ROM; impact medium — RAM-resident hasher switches `$A14101` bit 0 to 0, hashes `$000000–$0007FF` and checks mirroring across `$000800–$003FFF` per named ASIC/region, stores hashes only in save RAM; MAME 16 KiB dump relation can be checked offline by owner)
 - [U-0341 — TMSS `$A14101` and `$A14000` retention across `/VRES` and 68000 `RESET` per ASIC](U-0341-md-tmss-soft-reset-retention-per-asic.md) (TMSS / reset domains; impact medium — self-measuring ROM checks boot skip and VDP unlock survival after front-panel/B27 `/VRES` and after a RAM-resident 68000 `RESET` instruction on each TMSS ASIC; batches with U-0011 and U-0086)
-- [U-0600 — XBAND reset and TMSS](U-0600-md-xband-reset-tmss.md) — Capture the header and high-ROM entry on a TMSS unit in each switch position, with and without a top cartridge.
-- [U-0601 — XBAND offline register reads](U-0601-md-xband-asic-modem.md) — On the same board, identify the modem part and trace the low data strobe and IRQ while the OS polls $3BC1BD with the phone unplugged.
+- [U-0600 — XBAND reset and TMSS](U-0600-md-xband-reset-tmss.md) — Capture the header, vector and high-ROM entry reads, with the enabled chip for each, on a TMSS unit in each switch position, with and without a top cartridge.
+- [U-0601 — XBAND offline register reads](U-0601-md-xband-asic-modem.md) — On the same board, identify the modem part. Capture both lanes, drive mask and timing at $3BC1BC and $3BC196 with the phone unplugged and on a line simulator. Trace the game, ROM, SRAM and modem enables after writes of $00, $04 and $10 to $3BFE03.
 - [U-0602 — VDP fill disable and retarget](U-0602-md-vdp-fill-disable-and-retarget.md) — Clear M1 during an active VRAM fill, select CRAM, and capture the CPU data-port acknowledge and DMA status on an NTSC console.
+
+## SG-1000 / SC-3000 (`sg1000`, `sc3000`)
+
+- [U-0521 — SC-3000 floating and overlapping I/O reads](U-0521-sc-bus-contention.md) (I/O read bus; impact low — software probe for the refresh residue at $E0 and for VDP data against the PPI port C latch at $9E, removes HACK-0017)
+- [U-0528 — Interrupt acknowledge byte and unused SG pad bits](U-0528-sg-sc-bus-levels.md) (undriven bus levels; impact low — IM 2 table probe on both machines and odd pad reads on a bare SG)
 
 ## Mega CD (`mcd`)
 
