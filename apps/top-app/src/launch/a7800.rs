@@ -19,7 +19,7 @@ use top_runtime::{
         Region, Resolution, ResolveError, Window,
     },
 };
-use top_session::AUTO_BOARD;
+use top_session::{AUTO_BOARD, a7800::debug::symbols::A7800Symbols};
 use top_ui::settings::{CartridgePage, DataFolder};
 
 use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, pbc_option, system_status};
@@ -44,6 +44,8 @@ pub(crate) struct BoardPrompt {
 pub(crate) struct A7800Start {
     prepared: rt::Prepared,
     region: Region,
+    symbols: A7800Symbols,
+    pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl A7800Start {
@@ -79,7 +81,9 @@ impl A7800Start {
         for parent in self.stores().filter_map(Path::parent) {
             std::fs::create_dir_all(parent)?;
         }
-        self.prepared.clone().spawn(clock, options)
+        self.prepared
+            .clone()
+            .spawn_with_symbols(clock, options, self.symbols.clone())
     }
 }
 
@@ -385,6 +389,11 @@ pub(super) fn stage(
         .map_err(|error| refuse(crate::load_error::from_start(&error, &source.path)))?;
 
     let files = files(folders, config, &key, save.as_deref());
+    let (symbols, symbol_diagnostics) = if source.member.is_none() {
+        super::a7800_symbols::discover(&source.path)
+    } else {
+        Default::default()
+    };
     Ok(Staged {
         trace: crate::load_trace::Trace::default(),
         discovery: None,
@@ -398,7 +407,12 @@ pub(super) fn stage(
         svp_cartridge_boot: false,
         family: resolution.family,
         disc_targets: Vec::new(),
-        launch: Launch::A7800(Box::new(A7800Start { prepared, region })),
+        launch: Launch::A7800(Box::new(A7800Start {
+            prepared,
+            region,
+            symbols,
+            symbol_diagnostics,
+        })),
         save_enabled: save.is_some(),
         bytes,
     })

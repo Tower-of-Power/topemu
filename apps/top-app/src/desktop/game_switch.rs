@@ -476,6 +476,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_memory_capture: false,
             a7800_dma_budget_capture: false,
             a7800_guest_capture: false,
+            a7800_symbols_capture: false,
             a7800_audio_panel: false,
             jag_bus_timeline_capture: false,
             event_feed: None,
@@ -540,7 +541,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             self.debugger.clear_symbols();
             if let Some(messages) = staged
-                .a2600_symbol_diagnostics()
+                .atari_symbol_diagnostics()
                 .or_else(|| staged.a5200_symbol_diagnostics())
             {
                 self.debugger.symbol_diagnostics = messages.to_vec();
