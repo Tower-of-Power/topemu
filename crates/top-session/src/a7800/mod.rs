@@ -452,7 +452,9 @@ impl A7800Session {
         }
         if self.capture.prefix.is_none() && !self.capture.incomplete {
             Self::apply_ram(&mut self.system, &self.patches);
-            self.apply_debug_freezes();
+            if ctl.phase == ExecutionPhase::Retained {
+                self.apply_debug_freezes();
+            }
         }
         // Capture MARIA independently of delivery. A headless caller can run
         // through a TIA selection with PCM only.

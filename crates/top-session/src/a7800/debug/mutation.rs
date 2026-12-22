@@ -121,6 +121,8 @@ impl A7800Session {
         bytes: &[u8],
         origin: MutationOrigin,
     ) -> Result<(), DebugError> {
+        // A changing edit is explicit debugger entry and ends the claim.
+        // Validate first so refusals and no-op edits leave it intact.
         self.check_debug_cut()?;
         if bytes.len() > MAX_SINGLE_TXN_BYTES {
             return Err(DebugError::InvalidTarget);
@@ -340,8 +342,14 @@ impl A7800Session {
     ) -> Result<u64, DebugError> {
         self.admit_debug()?;
         let size = usize::try_from(len).map_err(|_| DebugError::InvalidTarget)?;
-        if size == 0 || size > MAX_FREEZE_BYTES {
+        if size == 0 {
             return Err(DebugError::InvalidTarget);
+        }
+        if size > MAX_FREEZE_BYTES {
+            return Err(DebugError::QueueFull);
+        }
+        if space == super::cpu_bus::BUS {
+            return Err(DebugError::Refused);
         }
         let bytes = self.debug_ram(space, address, size)?.to_vec();
         let journal = &mut self.debugger().mutation;
@@ -351,7 +359,7 @@ impl A7800Session {
             .map(|freeze| freeze.bytes.len())
             .sum();
         if journal.freezes.len() >= MAX_FREEZE_ENTRIES || total + size > MAX_FREEZE_BYTES {
-            return Err(DebugError::Refused);
+            return Err(DebugError::QueueFull);
         }
         if journal.freezes.iter().any(|freeze| {
             freeze.space == space
@@ -363,7 +371,7 @@ impl A7800Session {
         let id = journal
             .next_freeze
             .checked_add(1)
-            .ok_or(DebugError::Refused)?;
+            .ok_or(DebugError::QueueFull)?;
         journal.next_freeze = id;
         journal.freezes.push(FreezeEntry {
             id,
@@ -379,13 +387,13 @@ impl A7800Session {
         let freezes = &mut self
             .debugger
             .as_mut()
-            .ok_or(DebugError::Unavailable)?
+            .ok_or(DebugError::InvalidTarget)?
             .mutation
             .freezes;
         let index = freezes
             .iter()
             .position(|freeze| freeze.id == id)
-            .ok_or(DebugError::Unavailable)?;
+            .ok_or(DebugError::InvalidTarget)?;
         freezes.remove(index);
         Ok(())
     }
@@ -399,7 +407,6 @@ impl A7800Session {
         if journal.last_boundary == Some(cut) {
             return;
         }
-        journal.last_boundary = Some(cut);
         let writes: Vec<_> =
             journal
                 .freezes
@@ -415,9 +422,9 @@ impl A7800Session {
                     )
                 })
                 .collect();
-        let changes = self
-            .write_debug_ram(&writes)
-            .expect("admitted freezes address disjoint fitted storage");
-        self.record_mutation(changes, MutationOrigin::Freeze, EntryKind::Normal);
+        if let Ok(changes) = self.write_debug_ram(&writes) {
+            self.debugger().mutation.last_boundary = Some(cut);
+            self.record_mutation(changes, MutationOrigin::Freeze, EntryKind::Normal);
+        }
     }
 }

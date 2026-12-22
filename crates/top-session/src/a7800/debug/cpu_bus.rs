@@ -46,7 +46,7 @@ use top_host_api::{
 use super::{A7800Session, RuleCapture, Step, mutation};
 
 pub(super) const SALLY: SourceId = SourceId(0);
-const BUS: AddressSpace = AddressSpace(0);
+pub(super) const BUS: AddressSpace = AddressSpace(0);
 const CPUS: &[DebugCpu] = &[DebugCpu {
     source: SALLY,
     name: "SALLY",
