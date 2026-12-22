@@ -226,7 +226,8 @@ pub trait RuntimeSession {
     }
 
     /// The session the live GDB stub attaches to: a native Mega Drive session
-    /// (not Power Base Converter mode) or a Neo Geo family session. Other
+    /// (not Power Base Converter mode), a Neo Geo family session, a Jaguar
+    /// session or a PC-FX session. Other
     /// compositions answer `None` and the stub refuses to start on them.
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         self.presenter_session()

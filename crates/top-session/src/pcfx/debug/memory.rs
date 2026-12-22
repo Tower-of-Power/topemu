@@ -260,7 +260,11 @@ impl PcfxSession {
         if at.edge < cut.edge {
             return Err(DebugError::Refused);
         }
-        let (space, address) = if space == PCFX_MEMORY && !bytes.is_empty() {
+        // An empty write (the RSP `X0,0:` probe) changes nothing.
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let (space, address) = if space == PCFX_MEMORY {
             let addr = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
             let end = addr
                 .checked_add(u32::try_from(bytes.len() - 1).map_err(|_| DebugError::InvalidTarget)?)
