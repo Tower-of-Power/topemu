@@ -321,8 +321,9 @@ pub trait Board {
     fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64);
 }
 
-struct Arbiter<'a, B> {
-    board: &'a mut B,
+struct Arbiter {
+    // Keep the board reference separate so calls that borrow the staging
+    // buffers do not force the scheduler to reload the board pointer.
     audio: LazyAudio,
     video: LazyVideo,
 }
@@ -335,99 +336,102 @@ pub fn run_output<B: Board, X: Exec>(
     sink: &mut (impl FrameSink + ?Sized),
 ) {
     Arbiter {
-        board,
         audio: LazyAudio::default(),
         video: LazyVideo::EMPTY,
     }
-    .run_output(run, sink);
+    .run_output(board, run, sink);
 }
 
-impl<B: Board> Arbiter<'_, B> {
-    fn run_output<X: Exec>(
+impl Arbiter {
+    fn run_output<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         sink: &mut (impl FrameSink + ?Sized),
     ) {
         let mut output = Output::new(sink, B::COLOUR_TICKS, B::PCM_RATE);
         loop {
-            let mut input = self.board.next_input();
-            let pins = self.board.next_pin_edge();
-            let at = self.board.next_half().min(input).min(pins);
+            let mut input = board.next_input();
+            let pins = board.next_pin_edge();
+            let at = board.next_half().min(input).min(pins);
             if at >= run.stop_at() {
                 break;
             }
             let try_granted = !X::OBSERVED
                 && at + B::COLOUR_TICKS < run.stop_at().min(input).min(pins)
-                && self.board.phase() == Phase::Closed
-                && self.board.can_coalesce();
-            let bus = self.board.shared_bus();
-            if try_granted && let Some(an) = self.board.antic().open_ready_slot(bus) {
-                self.granted_slot(at, an, &mut output);
+                && board.phase() == Phase::Closed
+                && board.can_coalesce();
+            let bus = board.shared_bus();
+            if try_granted && let Some(an) = board.antic().open_ready_slot(bus) {
+                self.granted_slot(board, at, an, &mut output);
                 continue;
             }
             if X::OBSERVED {
                 run.note_executed(at);
             }
-            self.board.begin_edge(at, &mut output);
+            board.begin_edge(at, &mut output);
             let mut pot_inputs_changed = false;
             while input == at {
                 if !X::OBSERVED {
-                    self.video.settle(self.board, &mut output);
-                    self.settle_audio(&mut output);
+                    self.video.settle(board, &mut output);
+                    self.settle_audio(board, &mut output);
                 }
-                pot_inputs_changed |= self.board.apply_input();
-                input = self.board.next_input();
+                pot_inputs_changed |= board.apply_input();
+                input = board.next_input();
             }
-            let clock_due = self.board.next_half() == at;
+            let clock_due = board.next_half() == at;
+            let pins = board.next_pin_edge();
+            let pins_due = pins != u64::MAX && pins == at;
             if clock_due && at % B::SLOT_TICKS != 0 {
-                if self.board.next_pin_edge() == at {
-                    self.video.settle(self.board, &mut output);
-                    self.settle_audio(&mut output);
+                if pins_due {
+                    self.video.settle(board, &mut output);
+                    self.settle_audio(board, &mut output);
                 }
-                self.transfer(run, at, pot_inputs_changed, &mut output);
+                self.transfer(board, run, at, pot_inputs_changed, &mut output);
             } else {
-                if self.board.next_pin_edge() == at {
-                    self.video.settle(self.board, &mut output);
-                    self.settle_audio(&mut output);
-                    self.board.service_pins(at, &mut output);
+                if pins_due {
+                    self.video.settle(board, &mut output);
+                    self.settle_audio(board, &mut output);
+                    board.service_pins(at, &mut output);
                 }
                 if pot_inputs_changed {
-                    self.board.drive_pots(at);
+                    board.drive_pots(at);
                 }
                 if clock_due {
-                    self.open_slot(run, at, try_granted, &mut output);
+                    self.open_slot(board, run, at, try_granted, &mut output);
                 }
             }
             if clock_due {
                 if X::OBSERVED {
-                    self.board.observe_audio(run, at);
+                    board.observe_audio(run, at);
                 }
                 if X::OBSERVED || !self.audio.deferred_current {
-                    self.board.audio_edge(at, &mut output);
+                    board.audio_edge(at, &mut output);
                 }
-                self.board.set_next_half(at + B::COLOUR_TICKS);
+                board.set_next_half(at + B::COLOUR_TICKS);
             }
         }
         if !X::OBSERVED {
-            self.video.settle(self.board, &mut output);
+            self.video.settle(board, &mut output);
         }
-        self.settle_audio(&mut output);
-        self.board.finish_output(run.stop_at(), &mut output);
+        self.settle_audio(board, &mut output);
+        board.finish_output(run.stop_at(), &mut output);
         output.finish();
     }
 
     #[inline]
-    fn granted_slot(
+    fn granted_slot<B: Board>(
         &mut self,
+        board: &mut B,
         at: u64,
         even_an: u8,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         // The plain ANTIC opening only touches ANTIC, so it can be checked
         // before consuming the previous CPU receipt at this same edge.
-        let (address, direction) = self.board.cpu().begin_granted_slot(at);
-        let beam = self.board.antic().beam();
-        self.board.capture_opening(
+        let (address, direction) = board.cpu().begin_granted_slot(at);
+        let beam = board.antic().beam();
+        board.capture_opening(
             SlotStart {
                 halt: false,
                 rdy: true,
@@ -437,116 +441,119 @@ impl<B: Board> Arbiter<'_, B> {
             },
             None,
         );
-        self.video.clock(self.board, output, beam, false, even_an);
-        self.clock_lazy_audio(at, false, output);
-        self.play_audio_edge(at, output);
+        self.video.clock(board, output, beam, false, even_an);
+        self.clock_lazy_audio(board, at, false, output);
+        self.play_audio_edge(board, at, output);
 
         let phi2 = at + B::COLOUR_TICKS;
-        self.board.set_next_half(phi2);
-        let selected = self.board.cpu_select(address, direction);
+        board.set_next_half(phi2);
+        let selected = board.cpu_select(address, direction);
         let gtia = B::is_gtia(selected);
         let gtia_read = gtia && direction == Direction::Read;
         self.clock_lazy_audio(
+            board,
             phi2,
             B::needs_eager_audio(selected, address, direction),
             output,
         );
         if gtia_read {
-            let odd_an = self.board.antic().odd_an();
-            self.video.clock(self.board, output, beam, true, odd_an);
+            let odd_an = board.antic().odd_an();
+            self.video.clock(board, output, beam, true, odd_an);
         }
         if gtia {
-            self.video.settle(self.board, output);
+            self.video.settle(board, output);
         }
-        let data = self.board.cpu_bus(phi2, selected, address, direction);
+        let data = board.cpu_bus(phi2, selected, address, direction);
         if !gtia_read {
-            let odd_an = self.board.antic().odd_an();
-            self.video.clock(self.board, output, beam, true, odd_an);
+            let odd_an = board.antic().odd_an();
+            self.video.clock(board, output, beam, true, odd_an);
         }
-        let lines = self.board.lines();
-        self.finish_antic(self.board.shared_bus());
-        self.board
+        let lines = board.lines();
+        let bus = board.shared_bus();
+        Self::finish_antic(board, bus);
+        board
             .cpu()
             .sample_granted_slot(at, phi2, at + B::SLOT_TICKS, data, lines);
-        self.board.clear_held_read();
-        self.play_audio_edge(phi2, output);
-        self.board.set_next_half(at + B::SLOT_TICKS);
+        board.clear_held_read();
+        self.play_audio_edge(board, phi2, output);
+        board.set_next_half(at + B::SLOT_TICKS);
     }
 
-    fn dma_read<X: Exec>(
+    fn dma_read<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         at: u64,
         address: u16,
         kind: Option<DmaKind>,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        let selected = self.board.antic_select(address);
+        let selected = board.antic_select(address);
         if !X::OBSERVED && B::is_gtia(selected) {
-            self.video.settle(self.board, output);
+            self.video.settle(board, output);
         }
         if !X::OBSERVED && B::is_pokey(selected) {
-            self.settle_audio(output);
+            self.settle_audio(board, output);
         }
-        self.board.dma_read(run, at, selected, address, kind);
+        board.dma_read(run, at, selected, address, kind);
     }
 
-    fn open_slot<X: Exec>(
+    fn open_slot<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         at: u64,
         tried_plain: bool,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        let beam = self.board.antic().beam();
-        self.complete_cpu(run, at, beam);
-        let reset = self.step_reset(run, at, output);
-        let beam = self.board.antic().beam();
+        let beam = board.antic().beam();
+        Self::complete_cpu(board, run, at, beam);
+        let reset = self.step_reset(board, run, at, output);
+        let beam = board.antic().beam();
         if X::OBSERVED {
-            self.board.observe_timing(run, at, beam, false, reset);
+            board.observe_timing(run, at, beam, false, reset);
         }
-        let bus = self.board.shared_bus();
+        let bus = board.shared_bus();
         let (start, pre, opening) = if !X::OBSERVED
             && !tried_plain
-            && let Some((start, pre)) = self.board.antic().open_plain_slot(bus)
+            && let Some((start, pre)) = board.antic().open_plain_slot(bus)
         {
             (start, pre, None)
         } else {
-            let start = self.board.antic().begin_slot(bus);
+            let start = board.antic().begin_slot(bus);
             let opening = if X::OBSERVED {
-                self.board.antic().opening_dma()
+                board.antic().opening_dma()
             } else {
                 None
             };
             if X::OBSERVED {
-                self.board
-                    .observe_opening(run, at, beam, start.nmi, opening);
+                board.observe_opening(run, at, beam, start.nmi, opening);
             }
             if start.refresh {
-                self.board.refresh(at);
+                board.refresh(at);
             }
             if let Some(address) = start.special_address {
-                self.dma_read(run, at, address, opening, output);
+                self.dma_read(board, run, at, address, opening, output);
             }
-            let bus = self.board.shared_bus();
-            let pre = self.board.antic().complete_pre_cpu(bus);
+            let bus = board.shared_bus();
+            let pre = board.antic().complete_pre_cpu(bus);
             (start, pre, opening)
         };
-        self.board.capture_opening(start, pre.pm);
+        board.capture_opening(start, pre.pm);
         let proposal = if start.halt {
             // ANTIC can raise an NMI that SALLY retains even with the bus
             // released. On a granted cycle recognition belongs to phi2.
-            let lines = self.board.lines();
-            self.board.cpu().hold_offered_cycle(lines);
+            let lines = board.lines();
+            board.cpu().hold_offered_cycle(lines);
             None
         } else {
-            self.board.cpu().proposal()
+            board.cpu().proposal()
         };
-        self.even_clock(run, beam, pre, output);
+        self.even_clock(board, run, beam, pre, output);
         if X::OBSERVED {
-            self.board.clock_pokey();
+            board.clock_pokey();
         } else {
-            self.clock_lazy_audio(at, false, output);
+            self.clock_lazy_audio(board, at, false, output);
         }
         let phase = match proposal {
             _ if start.halt => Phase::Dma,
@@ -554,10 +561,10 @@ impl<B: Board> Arbiter<'_, B> {
             Some(request) if !start.rdy && request.would_read_now() => Phase::Rdy,
             Some(request) => {
                 if request.kind == AccessKind::Opcode && X::OBSERVED {
-                    self.board.observe_insn(run, at, beam, request);
+                    board.observe_insn(run, at, beam, request);
                 }
                 let effect = at + B::COLOUR_TICKS;
-                self.board
+                board
                     .cpu()
                     .grant(
                         request.id,
@@ -565,63 +572,56 @@ impl<B: Board> Arbiter<'_, B> {
                         Timing::timed(effect, effect, at + B::SLOT_TICKS),
                     )
                     .expect("SALLY grant follows its proposal");
-                self.board.clear_held_read();
+                board.clear_held_read();
                 Phase::Granted
             }
         };
-        self.board.set_phase(phase);
+        board.set_phase(phase);
         if X::OBSERVED && opening.is_none() {
-            self.board.observe_slot_owner(run, at, beam);
+            board.observe_slot_owner(run, at, beam);
         }
     }
 
-    fn clock_transfer_audio(
+    fn clock_transfer_audio<B: Board>(
         &mut self,
+        board: &mut B,
         at: u64,
-        grant: Option<Proposal>,
-        pot_inputs_changed: bool,
+        eager: bool,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        if self.board.antic().beam().cycle == 0 && output.wants_pixels() {
+        if board.antic().beam().cycle == 0 && output.wants_pixels() {
             // Odd AN can publish the previous raster before this edge's mix.
-            self.settle_audio(output);
+            self.settle_audio(board, output);
         }
-        let eager = pot_inputs_changed
-            || grant.is_some_and(|request| {
-                B::needs_eager_audio(
-                    self.board
-                        .cpu_select(request.pin_address, request.direction),
-                    request.pin_address,
-                    request.direction,
-                )
-            });
-        self.clock_lazy_audio(at, eager, output);
+        self.clock_lazy_audio(board, at, eager, output);
     }
 
-    fn step_reset<X: Exec>(
+    fn step_reset<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         at: u64,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) -> bool {
-        let reset = self.board.reset_pending();
+        let reset = board.reset_pending();
         if reset {
             if !X::OBSERVED {
-                self.settle_audio(output);
+                self.settle_audio(board, output);
             }
             if X::OBSERVED {
-                self.board.observe_reset(run, at);
+                board.observe_reset(run, at);
             }
             if !X::OBSERVED {
-                self.video.settle(self.board, output);
+                self.video.settle(board, output);
             }
         }
-        self.board.step_reset(at);
+        board.step_reset(at);
         reset
     }
 
-    fn even_clock<X: Exec>(
+    fn even_clock<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         beam: Beam,
         pre: PreCpu,
@@ -629,7 +629,8 @@ impl<B: Board> Arbiter<'_, B> {
     ) {
         if X::OBSERVED {
             let mut seen = None;
-            self.gtia_clock(
+            Self::gtia_clock(
+                board,
                 beam,
                 false,
                 pre.even_an,
@@ -640,158 +641,167 @@ impl<B: Board> Arbiter<'_, B> {
                 }),
             );
             if let Some(signals) = seen {
-                self.board
-                    .observe_colour(run, beam, 2 * beam.cycle, signals);
+                board.observe_colour(run, beam, 2 * beam.cycle, signals);
             }
         } else {
             if let Some(pm) = pre.pm {
-                self.video.settle(self.board, output);
-                self.gtia_dma(beam, pm);
+                self.video.settle(board, output);
+                Self::gtia_dma(board, beam, pm);
             }
-            self.video
-                .clock(self.board, output, beam, false, pre.even_an);
+            self.video.clock(board, output, beam, false, pre.even_an);
         }
     }
 
-    fn drive_held_read<X: Exec>(
+    fn drive_held_read<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         address: u16,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         // RDY leaves the address driven. Latch it once without asserting
         // the selected device's read strobe, even across intervening DMA.
-        if !self.board.has_held_read() {
+        if !board.has_held_read() {
             if !X::OBSERVED {
-                let selected = self.board.cpu_select(address, Direction::Read);
+                let selected = board.cpu_select(address, Direction::Read);
                 if B::is_gtia(selected) {
-                    self.video.settle(self.board, output);
+                    self.video.settle(board, output);
                 }
                 if B::is_pokey(selected) {
-                    self.settle_audio(output);
+                    self.settle_audio(board, output);
                 }
             }
-            self.board.peek_held_read(address);
+            board.peek_held_read(address);
         }
-        self.board.drive_held_read();
+        board.drive_held_read();
     }
 
     #[inline]
-    fn complete_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
-        if let Some(id) = self.board.cpu().occupied() {
-            let completion = X::OBSERVED.then(|| self.board.before_cpu_complete());
-            self.board
+    fn complete_cpu<B: Board, X: Exec>(
+        board: &mut B,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        beam: Beam,
+    ) {
+        if let Some(id) = board.cpu().occupied() {
+            let completion = X::OBSERVED.then(|| board.before_cpu_complete());
+            board
                 .cpu()
                 .complete(id, at)
                 .expect("previous phi2 sample is due");
             if let Some(completion) = completion {
                 run.note_commit(B::CPU_MASTER, at);
-                self.board.after_cpu_complete(run, at, beam, completion);
+                board.after_cpu_complete(run, at, beam, completion);
             }
         }
     }
 
-    fn transfer<X: Exec>(
+    fn transfer<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         at: u64,
         pot_inputs_changed: bool,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        let beam = self.board.antic().beam();
+        let beam = board.antic().beam();
         if X::OBSERVED {
-            self.board.observe_timing(run, at, beam, true, false);
+            board.observe_timing(run, at, beam, true, false);
         }
-        self.board.before_pokey(at, output);
-        let grant = self.board.cpu().in_flight().map(|(request, _, _)| request);
-        let selected = grant.map(|request| {
-            self.board
-                .cpu_select(request.pin_address, request.direction)
+        board.before_pokey(at, output);
+        let grant = board.cpu().in_flight().map(|(request, _, _)| request);
+        let transfer = grant.map(|request| {
+            let selected = board.cpu_select(request.pin_address, request.direction);
+            (request, selected)
         });
         // The key scan sees newly accepted pins. The charge increment ends
         // at this edge with the old drive, before changing the POT inputs.
         if X::OBSERVED {
-            self.board.clock_pokey();
+            board.clock_pokey();
         } else {
-            self.clock_transfer_audio(at, grant, pot_inputs_changed, output);
+            let eager = pot_inputs_changed
+                || transfer.is_some_and(|(request, selected)| {
+                    B::needs_eager_audio(selected, request.pin_address, request.direction)
+                });
+            self.clock_transfer_audio(board, at, eager, output);
         }
         if pot_inputs_changed {
-            self.board.drive_pots(at);
+            board.drive_pots(at);
         }
         if let Some(request) = grant
             && X::OBSERVED
         {
-            self.board.observe_before(run, at, beam, request);
+            board.observe_before(run, at, beam, request);
         }
-        let gtia_access = selected.is_some_and(B::is_gtia);
+        let gtia_access = transfer.is_some_and(|(_, selected)| B::is_gtia(selected));
         let gtia_read =
             gtia_access && grant.is_some_and(|request| request.direction == Direction::Read);
         if gtia_read {
-            self.odd_clock(run, output);
+            self.odd_clock(board, run, output);
         }
         if !X::OBSERVED && gtia_access {
-            self.video.settle(self.board, output);
+            self.video.settle(board, output);
         }
-        if let Some((request, selected)) = grant.zip(selected) {
+        if let Some((request, selected)) = transfer {
             let byte = if X::OBSERVED {
-                self.board
-                    .observed_cpu_bus(run, at, beam, selected, request)
+                board.observed_cpu_bus(run, at, beam, selected, request)
             } else {
-                self.board
-                    .cpu_bus(at, selected, request.pin_address, request.direction)
+                board.cpu_bus(at, selected, request.pin_address, request.direction)
             };
-            self.board
+            board
                 .cpu()
                 .effect_on(request, at, |_| byte)
                 .expect("SALLY effect follows grant once");
         }
         if !gtia_read {
-            self.odd_clock(run, output);
+            self.odd_clock(board, run, output);
         }
-        if let Some(address) = self.board.antic().playfield_address() {
-            let kind = X::OBSERVED.then(|| self.board.antic().transfer_dma());
-            self.dma_read(run, at, address, kind, output);
-        } else if self.board.phase() == Phase::Rdy
-            && let Some(request) = self.board.cpu().proposal()
+        if let Some(address) = board.antic().playfield_address() {
+            let kind = X::OBSERVED.then(|| board.antic().transfer_dma());
+            self.dma_read(board, run, at, address, kind, output);
+        } else if board.phase() == Phase::Rdy
+            && let Some(request) = board.cpu().proposal()
         {
-            self.drive_held_read::<X>(request.pin_address, output);
+            self.drive_held_read::<B, X>(board, request.pin_address, output);
         }
-        let bus = self.board.shared_bus();
-        self.board.after_transfer(at, output);
-        let lines = self.board.lines();
+        let bus = board.shared_bus();
+        board.after_transfer(at, output);
+        let lines = board.lines();
         if X::OBSERVED {
-            self.board.antic().finish_slot(bus);
-            if self.board.antic().beam().frame_cut() {
-                self.board.field_cut();
+            board.antic().finish_slot(bus);
+            if board.antic().beam().frame_cut() {
+                board.field_cut();
             }
         } else {
-            self.finish_antic(bus);
+            Self::finish_antic(board, bus);
         }
         if let Some(request) = grant {
-            self.board
+            board
                 .cpu()
                 .sample(request.id, at, lines)
                 .expect("sample follows the phi2 effect");
         } else {
             // RDY waits still see phi2 pin levels. HALT may already have
             // latched the opening NMI edge and this sample preserves it.
-            self.board.cpu().hold_offered_cycle(lines);
+            board.cpu().hold_offered_cycle(lines);
         }
-        self.board.set_phase(Phase::Closed);
+        board.set_phase(Phase::Closed);
     }
 
-    fn odd_clock<X: Exec>(
+    fn odd_clock<B: Board, X: Exec>(
         &mut self,
+        board: &mut B,
         run: &mut Execution<'_, X>,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
-        let an = self.board.antic().odd_an();
-        let beam = self.board.antic().beam();
+        let an = board.antic().odd_an();
+        let beam = board.antic().beam();
         if !X::OBSERVED {
-            self.video.clock(self.board, output, beam, true, an);
+            self.video.clock(board, output, beam, true, an);
             return;
         }
         let mut seen = None;
-        self.gtia_clock(
+        Self::gtia_clock(
+            board,
             beam,
             true,
             an,
@@ -802,40 +812,42 @@ impl<B: Board> Arbiter<'_, B> {
             }),
         );
         if let Some(signals) = seen {
-            self.board
-                .observe_colour(run, beam, 2 * beam.cycle + 1, signals);
+            board.observe_colour(run, beam, 2 * beam.cycle + 1, signals);
         }
     }
 
     #[inline]
-    fn finish_antic(&mut self, bus: u8) {
-        if !self.board.antic().finish_plain_slot() {
-            self.board.antic().finish_slot(bus);
-            if self.board.antic().beam().frame_cut() {
-                self.board.field_cut();
+    fn finish_antic<B: Board>(board: &mut B, bus: u8) {
+        if !board.antic().finish_plain_slot() {
+            board.antic().finish_slot(bus);
+            if board.antic().beam().frame_cut() {
+                board.field_cut();
             }
         }
     }
 
     #[inline]
-    fn play_audio_edge(&mut self, at: u64, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+    fn play_audio_edge<B: Board>(
+        &mut self,
+        board: &mut B,
+        at: u64,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
         if !self.audio.deferred_current {
-            self.board.audio_edge(at, output);
+            board.audio_edge(at, output);
         }
     }
 
-    fn gtia_dma(&mut self, beam: Beam, pm: PmDelivery) {
+    fn gtia_dma<B: Board>(board: &mut B, beam: Beam, pm: PmDelivery) {
         let target = match pm.target {
             PmTarget::Missiles => DmaSlot::Missiles,
             PmTarget::Player(player) => DmaSlot::Player(player),
         };
-        self.board
-            .gtia()
-            .dma(beam.cycle, target, pm.byte, pm.odd_line);
+        board.gtia().dma(beam.cycle, target, pm.byte, pm.odd_line);
     }
 
-    fn gtia_clock(
-        &mut self,
+    fn gtia_clock<B: Board>(
+        board: &mut B,
         beam: Beam,
         odd: bool,
         an: u8,
@@ -844,32 +856,33 @@ impl<B: Board> Arbiter<'_, B> {
         tap: Option<impl FnOnce(Signals)>,
     ) {
         if let Some(pm) = pm {
-            self.gtia_dma(beam, pm);
+            Self::gtia_dma(board, beam, pm);
         }
         let x = 2 * beam.cycle + u8::from(odd);
-        let resolved = self.board.gtia().clock_tap(x, an, tap);
-        self.board.video_clock(beam, x, resolved, output);
-        self.board.capture_an(an);
+        let resolved = board.gtia().clock_tap(x, an, tap);
+        board.video_clock(beam, x, resolved, output);
+        board.capture_an(an);
     }
 
     #[inline]
-    fn clock_lazy_audio(
+    fn clock_lazy_audio<B: Board>(
         &mut self,
+        board: &mut B,
         at: u64,
         eager: bool,
         output: &mut Output<'_, impl FrameSink + ?Sized>,
     ) {
         if eager {
-            self.settle_audio(output);
+            self.settle_audio(board, output);
         } else {
             if self.audio.remaining == 0 {
                 if self.audio.owed != 0 {
-                    self.flush_audio_batch(output);
+                    self.flush_audio_batch(board, output);
                 }
                 // The first input clock after a split must restore the steady drive.
-                if self.board.can_defer_audio() {
+                if board.can_defer_audio() {
                     (self.audio.remaining, self.audio.quiet_prefix) =
-                        self.board.pokey().constant_half_clocks();
+                        board.pokey().constant_half_clocks();
                 }
             }
             let batch = &mut self.audio;
@@ -883,23 +896,31 @@ impl<B: Board> Arbiter<'_, B> {
                 return;
             }
         }
-        self.board.clock_pokey();
+        board.clock_pokey();
         self.audio.deferred_current = false;
     }
 
-    fn settle_audio(&mut self, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+    fn settle_audio<B: Board>(
+        &mut self,
+        board: &mut B,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
         self.audio.remaining = 0;
         if self.audio.owed != 0 {
-            self.flush_audio_batch(output);
+            self.flush_audio_batch(board, output);
         }
     }
 
-    fn flush_audio_batch(&mut self, output: &mut Output<'_, impl FrameSink + ?Sized>) {
+    fn flush_audio_batch<B: Board>(
+        &mut self,
+        board: &mut B,
+        output: &mut Output<'_, impl FrameSink + ?Sized>,
+    ) {
         let clocks = core::mem::take(&mut self.audio.owed);
-        self.board
+        board
             .pokey()
             .advance_constant(clocks, self.audio.quiet_prefix);
-        self.board.audio_batch(self.audio.first, clocks, output);
+        board.audio_batch(self.audio.first, clocks, output);
     }
 }
 

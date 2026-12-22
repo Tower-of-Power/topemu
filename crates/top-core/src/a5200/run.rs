@@ -175,18 +175,15 @@ impl Board for Machine {
         !self.board.reset_pending && !self.board.reset_held
     }
 
+    #[inline]
     fn reset_pending(&self) -> bool {
         self.board.reset_pending
     }
 
+    #[inline]
     fn step_reset(&mut self, _at: u64) {
         if self.board.reset_pending {
-            self.antic.warm_reset();
-            self.cpu.reset(true);
-            self.board.held_read = None;
-            self.board.reset_pending = false;
-            self.board.reset_held = true;
-            self.board.retime = self.board.retime.wrapping_add(1);
+            self.assert_warm_reset();
         } else if self.board.reset_held {
             self.cpu.reset(false);
             self.board.reset_held = false;
@@ -504,6 +501,18 @@ impl Board for Machine {
 
     fn observe_audio<X: Exec>(&self, run: &mut Execution<'_, X>, at: u64) {
         Machine::observe_audio(self, run, at);
+    }
+}
+
+impl Machine {
+    #[cold]
+    fn assert_warm_reset(&mut self) {
+        self.antic.warm_reset();
+        self.cpu.reset(true);
+        self.board.held_read = None;
+        self.board.reset_pending = false;
+        self.board.reset_held = true;
+        self.board.retime = self.board.retime.wrapping_add(1);
     }
 }
 
