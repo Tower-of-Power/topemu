@@ -273,9 +273,6 @@ impl JagMachine {
 
     fn observe_gpu(debug: &mut impl Capture, tick: top_jrisc::Tick, trace: top_jrisc::DebugTick) {
         let variant = top_jrisc::Variant::Gpu;
-        if let Some(source) = tick.interrupt {
-            debug.push(DebugEvent::RiscIrq { variant, source });
-        }
         if let Some(pc) = trace.handler {
             debug.push(DebugEvent::RiscHandler { variant, pc });
         }
@@ -328,6 +325,9 @@ impl JagMachine {
                 pc: commit.pc,
                 branch: false,
             });
+        }
+        if let Some(source) = tick.interrupt {
+            debug.push(DebugEvent::RiscIrq { variant, source });
         }
         if let Some((pc, word)) = trace.start {
             debug.push(DebugEvent::RiscStart { variant, pc, word });
