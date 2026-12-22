@@ -207,6 +207,8 @@ pub fn overrides(save_type: Option<&str>, clock: Option<&str>) -> Overrides {
             Some("off") => Some(false),
             _ => None,
         },
+        // The hash catalog alone selects an e-Reader board.
+        ereader: None,
     }
 }
 
