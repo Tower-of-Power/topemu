@@ -14,3 +14,7 @@ workspace = true
 top-bus = { path = "../top-bus" }
 top-state = { path = "../top-state" }
 top-time = { path = "../top-time" }
+
+[package.metadata.top-arch]
+layer = "family"
+foundation = ["top-bus", "top-state", "top-time"]

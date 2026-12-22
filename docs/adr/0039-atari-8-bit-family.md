@@ -49,8 +49,8 @@ the motherboard. PBI/ECI devices and a general plug-in ABI are outside this scop
 
 Assembly placement in `top-core` is provisional pending a public kernel
 API. Moving it to a separate crate preserves tags, paths, chunk layouts,
-event order and digests. Register the allowed dependencies of `top-a8` in
-`tools/arch_lint.py`. Keep A8 hooks out of the shared scheduler, observer and
+event order and digests. Declare the allowed dependencies of `top-a8` under
+`[package.metadata.top-arch]` in its `Cargo.toml`. Keep A8 hooks out of the shared scheduler, observer and
 central debugger traits. Debug issues extend
 `top-host-api/src/debug/family/a8.rs` and use one non-generic session observer
 with one Inspect instantiation. `Play` compiles out observation.

@@ -31,6 +31,16 @@ raises the MD scheduler instantiation count above baseline or increases
 than 10% must measure and report before/after `/usr/bin/time -v` wall time,
 peak RSS, and scheduler symbol counts in its description.
 
+## Registering family and chip crates
+
+At the end of the new crate's `Cargo.toml`, add `[package.metadata.top-arch]`
+with `layer = "family"` or `layer = "chip"`. The optional `deps` list names
+allowed workspace edges beyond the foundation. A family may name only
+foundation crates, chip crates, `top-audio` and `top-sio`, and never
+`top-core`, `top-session`, `top-runtime`, `top-ui`, `top-host-api` or
+another family. Use the optional `foundation` list if the family needs fewer
+than the default four foundation crates. Chips may name only foundation crates.
+
 ## Family debugger extensions
 
 Debugger methods and commands that belong to one system family, or to one chip
