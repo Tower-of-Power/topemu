@@ -286,6 +286,8 @@ impl PceSession {
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
+    // The same boxed pair of slots as `inspect_to`.
+    #[allow(clippy::large_stack_arrays)]
     pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
             let from = self.cut();
