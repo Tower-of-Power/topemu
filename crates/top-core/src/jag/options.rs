@@ -60,9 +60,18 @@ impl ClockScale {
     }
 }
 
+/// Construction-time Jaguar scheduler profile for the Play timing spike.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ExecutionProfile {
+    #[default]
+    Exact,
+    Play,
+}
+
 /// Launch-time configuration. Non-stock choices require a new machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct JagOptions {
+    pub execution: ExecutionProfile,
     pub cd_speed: CdSpeed,
     pub clock_scale: ClockScale,
     pub idle_loop_skip: bool,

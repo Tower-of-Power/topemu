@@ -164,10 +164,17 @@ impl Parameters {
     }
 
     pub(super) fn fingerprint(&self) -> [u8; 16] {
+        self.fingerprint_for(self.options.execution)
+    }
+
+    fn fingerprint_for(&self, execution: super::ExecutionProfile) -> [u8; 16] {
         let mut hash = Sha256::new();
         hash.update(POLICY);
         hash.update(self.seed.to_be_bytes());
         hash.update(self.geometry);
+        if execution == super::ExecutionProfile::Play {
+            hash.update(super::play::IDENTITY);
+        }
         for medium in &self.media {
             hash.update(medium.hash);
             hash.update(medium.len.to_be_bytes());
@@ -180,7 +187,7 @@ impl Parameters {
     fn with_identity<T>(&self, f: impl FnOnce(&Identity<'_>) -> T) -> T {
         f(&Identity {
             major: 0,
-            release: EPOCH,
+            release: super::play::epoch(self.options.execution),
             power: PowerOn {
                 seed: self.seed,
                 profile: file::FillProfile::Zeros,
@@ -364,7 +371,7 @@ impl Stateful for JagMachine {
         for (src, dst) in self.board.gpu_ram.bytes().chunks_exact(4).zip(&mut sram) {
             *dst = u32::from_be_bytes([src[0], src[1], src[2], src[3]]);
         }
-        self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
+        *self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
             .expect("validated GPU continuation");
         self.board.jerry.restore(s.jerry, &s.dsp, s.audio);
     }
@@ -488,14 +495,20 @@ impl Stateful for JagMachine {
         let s = &s.base;
         let period = config.grid.system_period().get();
         let next = cut.edge.div_ceil(period).saturating_mul(period);
+        let play_lead = if config.options.execution == super::ExecutionProfile::Play {
+            super::play::MAX_RISC_LEAD
+        } else {
+            0
+        };
+        let latest_risc = cut.edge.div_ceil(period).saturating_add(play_lead);
         if !config.grid.is_live(cut)
             || s.board.next_system != next
             || s.board
                 .reset
                 .is_some_and(|at| !(cut.edge..u64::MAX).contains(&at))
             || s.board.ipl.since > cut.edge
-            || s.gpu.now() > cut.edge.div_ceil(period)
-            || s.dsp.now() > cut.edge.div_ceil(period)
+            || s.gpu.now() > latest_risc
+            || s.dsp.now() > latest_risc
             || !s.cart.valid_at(
                 config.eeprom,
                 cut.edge,
@@ -567,6 +580,11 @@ fn visit<T: Pod>(
 }
 
 impl FileMachine for JagMachine {
+    fn prior_file_fingerprint(&self, epoch: u32) -> Option<[u8; 16]> {
+        (epoch == EPOCH && self.params.options.execution == super::ExecutionProfile::Play)
+            .then(|| self.params.fingerprint_for(super::ExecutionProfile::Exact))
+    }
+
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         let s = &mut s.base;
         visit(v, BOARD, BOARD_VERSION, &mut s.board)?;

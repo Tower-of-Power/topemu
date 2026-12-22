@@ -844,7 +844,7 @@ impl Cpu {
     /// core's local port on behalf of a host access already applied by the
     /// board. The bus can acknowledge one external transaction per call.
     pub fn tick(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
-        self.tick_inner::<false>(bus, host_local_busy, None)
+        self.tick_inner::<false, false>(bus, host_local_busy, None)
     }
 
     /// Advance with instruction start and retirement observations.
@@ -863,11 +863,25 @@ impl Cpu {
             faults_enabled,
             ..DebugTick::default()
         };
-        let tick = self.tick_inner::<true>(bus, host_local_busy, Some(&mut debug));
+        let tick = self.tick_inner::<true, false>(bus, host_local_busy, Some(&mut debug));
         (tick, debug)
     }
 
-    fn tick_inner<const DEBUG: bool>(
+    /// Drain issued Exact work before switching to instruction retirement.
+    /// A literal or delay slot already owed by an instruction can still issue.
+    pub fn drain_play(&mut self, bus: &mut impl Bus, host_local_busy: bool) -> Tick {
+        if self.st.ctrl & STEP != 0 {
+            self.tick(bus, host_local_busy)
+        } else {
+            self.tick_inner::<false, true>(bus, host_local_busy, None)
+        }
+    }
+
+    fn owes_instruction_word(&self) -> bool {
+        self.st.redirect.is_some() || self.st.immediate.is_some()
+    }
+
+    fn tick_inner<const DEBUG: bool, const DRAIN: bool>(
         &mut self,
         bus: &mut impl Bus,
         host_local_busy: bool,
@@ -887,7 +901,7 @@ impl Cpu {
             return tick;
         }
         self.advance_divider();
-        let local_busy = self.advance_memory::<DEBUG>(
+        let local_busy = self.advance_memory::<DEBUG, DRAIN>(
             bus,
             host_local_busy,
             &mut tick,
@@ -915,7 +929,8 @@ impl Cpu {
                 if tick.commit.is_none() {
                     tick.commit = self.ready_result().and_then(|slot| self.commit(slot));
                 }
-            } else if !self.try_irq(&mut tick)
+            } else if (!DRAIN || self.st.redirect.is_some())
+                && (DRAIN || !self.try_irq(&mut tick))
                 && self.st.words_ready > 0
                 && !late_operand
                 && (retiring.is_none() || self.ready_result().is_none())
@@ -936,7 +951,12 @@ impl Cpu {
                 }
             }
         }
-        if !local_busy && !matrix_busy && !self.irq_stack_pending() && tick.transfer.is_none() {
+        if (!DRAIN || self.owes_instruction_word())
+            && !local_busy
+            && !matrix_busy
+            && !self.irq_stack_pending()
+            && tick.transfer.is_none()
+        {
             self.fetch_local(&mut tick);
         }
         self.st.now += 1;

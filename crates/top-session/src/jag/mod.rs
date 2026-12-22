@@ -624,14 +624,14 @@ impl JagSession {
                     &mut self.video,
                     &mut audio,
                 );
-                if !matches!(result, top_core::RunOutcome::Reached(cut) if cut == end) {
+                let top_core::RunOutcome::Reached(cut) = result else {
                     return self.stopped(target);
-                }
-                (end, Vec::new())
+                };
+                (cut, Vec::new())
             };
             self.locate_stops(&mut stops);
             let complete = self.system.jag_fields_completed() > field.count;
-            if complete || end.edge == field.cap {
+            if complete || end.edge >= field.cap {
                 self.video
                     .finish(field, end, complete, self.system.jag_profile().region);
                 if !predicting {
@@ -718,6 +718,10 @@ impl CoreSession for JagSession {
         if at.edge < self.cut().edge {
             return Err(EventError::Past);
         }
+        let at = self
+            .system
+            .jag_turn_cut(at)
+            .ok_or(EventError::Unsupported)?;
         let kind = event.kind;
         let input = match kind {
             HostEventKind::Option { key, value } if key == RUN_AHEAD_KEY && at == self.cut() => {

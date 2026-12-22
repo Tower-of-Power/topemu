@@ -25,7 +25,7 @@ impl Bus for Memory {
 }
 
 impl PlayMemory for Memory {
-    fn transfer(&mut self, _: u64, access: PlayAccess) -> PlayReply {
+    fn transfer(&mut self, _: &mut Cpu, access: PlayAccess) -> PlayReply {
         assert_eq!(access.kind, Kind::Read);
         PlayReply {
             data: 0xfedc_ba98,
