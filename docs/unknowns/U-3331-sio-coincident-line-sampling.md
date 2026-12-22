@@ -1,3 +1,11 @@
+---
+system: a8
+component: "SIO wire sampling"
+question: "Which value is captured when an SIO receiver sample coincides with a wire transition?"
+impact: low
+impact_note: "Serial turnaround and command framing at an exact sample edge."
+filed_from: "[Atari 8-bit computer family ADR](../adr/0039-atari-8-bit-family.md) (issue #1816)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3331 — Coincident SIO pin changes and receiver samples
 
