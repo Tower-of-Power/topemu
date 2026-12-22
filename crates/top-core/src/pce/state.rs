@@ -481,6 +481,7 @@ impl Stateful for Machine {
             || Grid::align(edge, MASTER, 0) != Some(board.next_master)
             || board.cpu_edge != board.next_master.checked_sub(Grid::MASTER)
             || (s.single.is_none() && !s.core.video.valid(edge))
+            || (edge == 0 && board.irq_since != 0)
             || (edge != 0 && board.irq_since >= edge)
             || !board.valid_queue(edge)
             || !s.valid_expansion(config, edge)
