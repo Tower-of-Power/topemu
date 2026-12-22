@@ -7,6 +7,8 @@ use alloc::{boxed::Box, collections::VecDeque, vec::Vec};
 use top_core::gba::{GbaCut, GbaInput, InputError, cart::RtcSeed};
 use top_host_api::{FrameRef, PcmBatch, StateContext, StateError};
 
+use crate::IntegrityClaim;
+
 use super::{
     GbaCheckpoint, GbaFieldEvidence, GbaMovieManifest, GbaRunError, GbaSession, PCM_RATE, Picture,
 };
@@ -113,9 +115,13 @@ pub struct GbaNetplay {
 
 impl GbaNetplay {
     /// Compare complete cold evidence before taking ownership of the session.
+    /// Open play passes an unclaimed session. A Ranked session enters its
+    /// claim before this call. It ends at the
+    /// first desync, before any peer state is accepted.
     ///
     /// # Errors
-    /// Refuses incompatible identities and sessions that already started.
+    /// Refuses incompatible identities, sessions that already started and
+    /// sessions under a claim other than Ranked.
     pub fn new(
         mut session: GbaSession,
         peer: &GbaPeerIdentity,
@@ -126,7 +132,10 @@ impl GbaNetplay {
         }
         if !session.movie_available()
             || policy.rollback_fields == 0
-            || session.gate.check().is_err()
+            || matches!(
+                session.active_integrity_claim(),
+                Some(IntegrityClaim::Hardcore | IntegrityClaim::Verify)
+            )
         {
             return Err(GbaNetplayError::Refused);
         }
@@ -152,6 +161,11 @@ impl GbaNetplay {
     #[must_use]
     pub fn peer_identity(&self) -> GbaPeerIdentity {
         self.session.movie_manifest()
+    }
+
+    #[must_use]
+    pub const fn active_integrity_claim(&self) -> Option<IntegrityClaim> {
+        self.session.active_integrity_claim()
     }
 
     #[must_use]
@@ -212,7 +226,7 @@ impl GbaNetplay {
             {
                 return Ok(GbaNetplayOutcome::Matched);
             }
-            self.resync_needed = true;
+            self.request_resync();
             return Ok(GbaNetplayOutcome::ResyncRequired);
         }
         if field == self.next {
@@ -233,7 +247,7 @@ impl GbaNetplay {
             return Ok(GbaNetplayOutcome::Matched);
         }
         if pending.actual {
-            self.resync_needed = true;
+            self.request_resync();
             return Ok(GbaNetplayOutcome::ResyncRequired);
         }
         let mut endpoint = self.session.checkpoint()?;
@@ -357,8 +371,12 @@ impl GbaNetplay {
         }
     }
 
-    /// Mark a confirmed-state mismatch before accepting a new snapshot.
+    /// Mark a confirmed-state mismatch before accepting a new snapshot. A
+    /// desync ends any claim here.
     pub fn request_resync(&mut self) {
+        if self.session.active_integrity_claim().is_some() {
+            self.session.leave_integrity_claim();
+        }
         self.resync_needed = true;
     }
 
@@ -383,6 +401,7 @@ impl GbaNetplay {
             self.session.restore_private(&mut endpoint)?;
             return Err(GbaNetplayError::InvalidFrame);
         }
+        self.session.gate.invalidate_cold_boot();
         self.next = snapshot.next_field;
         self.confirmed = snapshot.next_field;
         self.confirmed_cut = snapshot.cut;

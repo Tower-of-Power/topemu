@@ -835,9 +835,7 @@ impl HuC6273 {
     /// # Errors
     /// Rejects inconsistent engine state.
     pub fn load_state(&mut self, state: &AuroraState) -> Result<(), StateError> {
-        state.front.validate()?;
-        state.pixel.validate()?;
-        state.sprite.validate()?;
+        state.validate()?;
         self.pixel.load_state(state.pixel)?;
         self.sprite.load_state(state.sprite)?;
         self.front = state.front;

@@ -7,7 +7,7 @@ use alloc::boxed::Box;
 use crate::{CdMedia, MediaFault};
 use top_huc6272::{
     bus::ScsiBus,
-    scsi::{CdDrive, DriveOutput},
+    scsi::{CdDrive, DriveOutput, SectorRead},
 };
 
 pub(super) struct Drive {
@@ -46,10 +46,13 @@ impl Drive {
         self.chip.bus(disc)
     }
 
-    pub fn clock(&mut self) -> Result<DriveOutput, MediaFault> {
+    pub fn clock(
+        &mut self,
+        observe: Option<&mut impl FnMut(SectorRead)>,
+    ) -> Result<DriveOutput, MediaFault> {
         let disc = self
             .mounted
             .and_then(|index| self.discs.get(usize::from(index)));
-        self.chip.clock(disc)
+        self.chip.clock_with_sectors(disc, observe)
     }
 }

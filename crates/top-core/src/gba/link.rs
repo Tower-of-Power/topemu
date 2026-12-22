@@ -69,7 +69,11 @@ pub trait GbaLinkOutput {
         true
     }
     fn span(&mut self, _seat: SeatId, _span: Span, _codes: &[PixelCode]) {}
+    fn positioned_span(&mut self, seat: SeatId, _x: u16, span: Span, codes: &[PixelCode]) {
+        self.span(seat, span, codes);
+    }
     fn pcm(&mut self, _seat: SeatId, _batch: PcmBatch<'_>) {}
+    fn reset(&mut self, _seat: SeatId, _at: GbaCut) {}
     /// The physical raster boundary belongs to the prefix only after its edge.
     fn field(&mut self, _seat: SeatId, _at: GbaCut, _index: u64) {}
 }
@@ -92,6 +96,10 @@ impl FrameSink for SeatOutput<'_> {
 
     fn span(&mut self, span: Span, codes: &[PixelCode]) {
         self.out.span(self.seat, span, codes);
+    }
+
+    fn positioned_span(&mut self, x: u16, span: Span, codes: &[PixelCode]) {
+        self.out.positioned_span(self.seat, x, span, codes);
     }
 
     fn pcm(&mut self, batch: PcmBatch<'_>) {
@@ -430,6 +438,9 @@ impl GbaLinkMachine {
         let mut cart_irqs = [0; MAX_SEATS];
         for i in indices::<REVERSE>(count) {
             let seat = &mut self.seats[i];
+            if seat.resets_at(edge) {
+                out.reset(seat_id(i), GbaCut::new(edge));
+            }
             let (_, cart_irq) = seat.begin_edge(
                 edge,
                 &mut SeatOutput {
@@ -487,6 +498,14 @@ fn combine(a: SioSignals, b: SioSignals) -> SioSignals {
 
 fn scope(index: usize, path: [u8; 4]) -> [u8; 4] {
     [b'A' + seat_id(index).0, path[1], path[2], path[3]]
+}
+
+/// Retained anchor of one host slice, including its original STOP ceiling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GbaLinkSlice {
+    start: GbaCut,
+    ceiling: GbaCut,
+    field: u64,
 }
 
 impl System<GbaLink> {
@@ -571,6 +590,23 @@ impl System<GbaLink> {
     }
 
     #[must_use]
+    pub const fn gba_link_fingerprint(&self) -> [u8; 16] {
+        self.machine.sys.fingerprint
+    }
+
+    #[must_use]
+    pub fn gba_link_last_input_seq(&self, seat: SeatId) -> Option<u64> {
+        let board = self.machine.sys.seats.get(usize::from(seat.0))?;
+        board.board.last_input.map(|input| input.seq)
+    }
+
+    #[must_use]
+    pub fn gba_link_rtc(&self, seat: SeatId) -> Option<super::cart::RtcSeed> {
+        let board = self.machine.sys.seats.get(usize::from(seat.0))?;
+        board.devices.cart.0.as_ref()?.rtc_at(self.gba_link_cut())
+    }
+
+    #[must_use]
     pub fn gba_link_peek(&self, seat: SeatId, addr: u32, width: Size) -> Option<u32> {
         let board = self.machine.sys.seats.get(usize::from(seat.0))?;
         Some(board.peek(self.gba_link_cut(), addr, width))
@@ -599,7 +635,9 @@ impl System<GbaLink> {
         out: &mut dyn GbaLinkOutput,
     ) -> Result<GbaCut, RunError> {
         self.check_link_target(target)?;
-        Ok(self.advance_link(target, None, out))
+        Ok(self
+            .advance_link(target, None, GbaCut::new(u64::MAX), out)
+            .0)
     }
 
     /// Run one slice anchored to seat zero's next field or STOP ceiling.
@@ -607,17 +645,63 @@ impl System<GbaLink> {
     /// # Errors
     /// Rejects a provisional state.
     pub fn run_gba_link_slice(&mut self, out: &mut dyn GbaLinkOutput) -> Result<GbaCut, RunError> {
-        let from = self.gba_link_cut();
-        self.check_link_target(from)?;
-        let ceiling = GbaCut::new(from.edge().saturating_add(board::reference(board::FIELD)));
+        let slice = self.gba_link_slice();
+        self.run_gba_link_slice_prefix(slice, slice.ceiling, out)
+            .map(|(cut, _)| cut)
+    }
+
+    /// Index of the anchor picture and whether its closure is pending at
+    /// the current exclusive cut. The host may seal its captured prefix
+    /// there without advancing the PPU or any other seat.
+    #[must_use]
+    pub fn gba_link_anchor_picture(&self) -> (u64, bool) {
+        let anchor = &self.machine.sys.seats[0];
+        let edge = self.gba_link_cut().edge();
+        let boundary = anchor
+            .firmware
+            .power
+            .next(anchor.devices.ppu.next_field_edge().0);
+        (
+            anchor.board.fields,
+            edge == boundary && !anchor.resets_at(edge),
+        )
+    }
+
+    #[must_use]
+    pub fn gba_link_slice(&self) -> GbaLinkSlice {
+        let start = self.gba_link_cut();
+        let ceiling = GbaCut::new(start.edge().saturating_add(board::reference(board::FIELD)));
         let anchor = &self.machine.sys.seats[0];
         let boundary = anchor
             .firmware
             .power
             .next(anchor.devices.ppu.next_field_edge().0);
-        let field =
-            anchor.board.fields + u64::from(boundary == from.edge() && !anchor.resets_at(boundary));
-        Ok(self.advance_link(ceiling, Some(field), out))
+        let field = anchor.board.fields
+            + u64::from(boundary == start.edge() && !anchor.resets_at(boundary));
+        GbaLinkSlice {
+            start,
+            ceiling,
+            field,
+        }
+    }
+
+    /// Run the retained slice up to an exclusive admission cut. The boolean
+    /// reports whether the anchor boundary or original ceiling was reached.
+    ///
+    /// # Errors
+    /// Rejects cuts outside the retained interval and provisional state.
+    pub fn run_gba_link_slice_prefix(
+        &mut self,
+        slice: GbaLinkSlice,
+        limit: GbaCut,
+        out: &mut dyn GbaLinkOutput,
+    ) -> Result<(GbaCut, bool), RunError> {
+        let current = self.gba_link_cut();
+        self.check_link_target(limit)?;
+        if current < slice.start || current > slice.ceiling {
+            return Err(RunError::PastCut);
+        }
+        Ok(self.advance_link(slice.ceiling, Some(slice.field), limit, out))
     }
 
     fn check_link_target(&self, target: GbaCut) -> Result<(), RunError> {
@@ -632,8 +716,9 @@ impl System<GbaLink> {
         &mut self,
         ceiling: GbaCut,
         anchor_field: Option<u64>,
+        limit: GbaCut,
         out: &mut dyn GbaLinkOutput,
-    ) -> GbaCut {
+    ) -> (GbaCut, bool) {
         let machine = &mut self.machine.sys;
         loop {
             let anchor = &machine.seats[0];
@@ -648,10 +733,11 @@ impl System<GbaLink> {
             } else {
                 ceiling.edge()
             };
-            if edge >= target {
-                let cut = GbaCut::new(target);
+            let end = limit.edge().min(target);
+            if edge >= end {
+                let cut = GbaCut::new(end);
                 self.machine.set_cut(cut.into());
-                return cut;
+                return (cut, end == target);
             }
             machine.step::<false>(edge, out);
         }

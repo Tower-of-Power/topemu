@@ -306,7 +306,10 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
             session.active_integrity_claim(),
             Some(IntegrityClaim::Ranked)
         );
-        session.leave_integrity_claim();
+        assert!(CoreSession::probe(&mut session).is_none());
+        assert!(session.open_debugger().is_ok());
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(CoreSession::probe(&mut session).is_some());
         assert_eq!(session.reset(ResetKind::Soft), Ok(()));
         assert!(
             session
@@ -454,3 +457,5 @@ fn full_input_queue_refuses_trackball_motion_and_fire_as_one_report() {
     );
     assert_eq!(session.state_hash().unwrap(), before);
 }
+
+mod debugger;

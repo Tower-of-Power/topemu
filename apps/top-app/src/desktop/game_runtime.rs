@@ -248,6 +248,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             self.diagnostic(format_args!("{line}"));
                         }
                     }
+                    (Some(Pending::EnableIntegrity), Err(CommandError::Debug(DebugError::IntegrityOption(reason))))
+                        if crate::launch::jag::game_key(&game.key) =>
+                    {
+                        let message = match reason {
+                            top_session::jag::CD_SPEED_CLAIM_REFUSAL => t!("jaguar-claim-cd-speed"),
+                            top_session::jag::CLOCK_SCALE_CLAIM_REFUSAL => t!("jaguar-claim-clock-scale"),
+                            top_session::jag::IDLE_LOOP_CLAIM_REFUSAL => t!("jaguar-claim-idle-loop"),
+                            _ => t!("jaguar-claim-unqualified"),
+                        };
+                        self.report(message);
+                    }
                     (pending, Err(CommandError::PauseRateLimited { frames_remaining })) => {
                         #[allow(clippy::cast_precision_loss)]
                         let fps = game
@@ -412,6 +423,12 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         "Slot {} needs the same Mega EverDrive PRO virtual SD card. Restore the original folder contents and set TOP_PRO_SD before starting Tower.",
                         slot.get()
                     )),
+                    (
+                        Some(Pending::Load(slot)),
+                        Err(CommandError::Load(top_session::GuardError::Load(
+                            top_host_api::StateError::IncompatibleOption(top_session::jag::STATE_SETTINGS),
+                        ))),
+                    ) => self.report(t!("jaguar-state-machine-mismatch", slot = slot.get())),
                     // The cut moved between the check and the save: at a
                     // Developer stop inside a field, say why; anywhere
                     // else, wait for the next completed field (UX-A3).
@@ -596,6 +613,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                             | top_content::Family::Nes
                             | top_content::Family::Fds
                             | top_content::Family::PcEngine
+                            | top_content::Family::SuperGrafx
                     ) =>
             {
                 (Command::RunField, None)
@@ -607,7 +625,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 let default = match game.family {
                     top_content::Family::S32x => top_session::SH_MASTER,
                     top_content::Family::MegaDrive => M68K,
-                    top_content::Family::PcEngine => top_session::pce::PCE_CPU_SOURCE,
+                    top_content::Family::PcEngine | top_content::Family::SuperGrafx => {
+                        top_session::pce::PCE_CPU_SOURCE
+                    }
                     _ => top_session::Z80,
                 };
                 let master = self.debugger.selected_cpu(&game.view).unwrap_or(default);
