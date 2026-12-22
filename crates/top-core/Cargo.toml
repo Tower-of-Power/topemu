@@ -53,6 +53,7 @@ top-madam = { path = "../top-madam" }
 top-riot = { path = "../top-riot" }
 top-tia = { path = "../top-tia" }
 top-m92 = { path = "../top-m92" }
+top-x32 = { path = "../top-x32" }
 top-tlcs900 = { path = "../top-tlcs900" }
 top-k2ge = { path = "../top-k2ge" }
 sha1 = { version = "0.10", default-features = false }
@@ -95,7 +96,6 @@ top-ngcd = { path = "../top-ngcd" }
 top-ngp = { path = "../top-ngp" }
 top-nes = { path = "../top-nes" }
 top-md = { path = "../top-md" }
-top-x32 = { path = "../top-x32" }
 top-mcd = { path = "../top-mcd" }
 top-a2600 = { path = "../top-a2600" }
 top-a5200 = { path = "../top-a5200" }
