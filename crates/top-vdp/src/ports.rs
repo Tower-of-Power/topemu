@@ -300,7 +300,7 @@
 //!
 //! - A word write stores only the low byte. The high byte goes to the missing chip.
 //! - A word read returns the low byte in both lanes.
-//! - Address bit 0 of a CPU/DMA word write is ignored. That is the address-pin behaviour. It is not the same question as a byte write at an odd address in 64 KiB mode, which is the sprite-cache TODO in phase 1.
+//! - Address bit 0 of a CPU/DMA word write is ignored. That is the address-pin behaviour. The sprite cache ignores address bit 0 in 64 KiB mode too, although 64 KiB VRAM does not; see Sprites, phase 1 (U-0109).
 //! - Address bit 16 is decoded for nametables, scroll, sprites and the DMA destination. For the horizontal scroll table, ares takes that bit from `$0D` bit 6. `BlastEm` and Genesis Plus GX mask `$0D` to six bits, so in those cores scroll A16 stays 0. `single-source` for bit 6 as the source of scroll A16. The other base registers already name their own high bit as A16 in the register map.
 //! - Throughput of VRAM writes matches CRAM (one slot per word).
 //!
@@ -340,7 +340,7 @@
 //! | 4 | None he could use. |
 //! | 5 | Address scramble collapses. The VDP sees a 256-byte repeating set. He was not confident of the set years later. |
 //! | 6 | Planes forced off, border stage on. Does **not** free the slots the way register `$01` bit 6 does. |
-//! | 8–7 | `00` normal. `01` sprite forced. `10` plane A forced. `11` plane B forced. Combined with bit 6: that plane alone, including the border. Without bit 6: that plane is forced on *in addition* to the normal winner, and the two colours are AND-ed before the palette lookup. |
+//! | 8–7 | `00` normal. `01` sprite forced. `10` plane A forced. `11` plane B forced. Combined with bit 6: that plane alone, including the border. Without bit 6: that plane is forced on *in addition* to the normal winner, and the two colours are AND-ed before the palette lookup. The backdrop does not take part in the AND; see *Forced layer over the backdrop*. |
 //! | 11–9 | PSG debug. Bit 9 replaces the PSG DAC with the volume of the channel selected by bits 11–10 (`00` tone 1, `01` tone 2, `10` tone 3, `11` noise). Found by other authors; Kabuto reports it. |
 //! | 12 | Freezes the phase-2 sprite-attribute buffer. |
 //! | 13 | Freezes the sprite line buffer. |
@@ -348,6 +348,8 @@
 //! | 15 | None he could use. |
 //!
 //! The AND in the "forced plane, bit 6 clear" mode is clean on later ASICs and metastable on many early 315-5313 / YM7101 parts, Hitachi-made ones in particular. Metastability writes garbage back into CRAM (the palette RAM writes on read). Kabuto's survey: about 30% of Model 1 boards, very few Model 2 boards. Per-chip behaviour is `U-0003` and `U-0004`. The bit meanings above are `hw-measured` for the MD1 class he developed on, and `unknown` for every other die.
+//!
+//! **Forced layer over the backdrop.** With bits 8–7 non-zero the backdrop colour is not selected at all. Where the normal winner is a plane or sprite pixel, the result is winner AND forced layer. Where the normal winner is the backdrop, the result is the forced layer's 6-bit index alone, including a transparent index such as `$00`, `$10`, `$20` or `$30`. "The normal winner is the backdrop" covers a pixel where every layer is transparent, a shadow/highlight operator sprite with only the backdrop behind it, all four borders while the display is on, and the column hidden by register `$00` bit 5. The shadow/highlight gain is chosen as without forcing. ares, `BlastEm` and the netlist (*Nuked-MD static*) agree on the all-transparent pixel and on the operator sprite, and `BlastEm` and the netlist on the border and the hidden column (`BlastEm` marks the hidden column for confirmation): `consensus`. Not covered: a display disabled by register `$01` bit 6. The netlist would show the forced layer there as well, ares shows the backdrop, and we keep the plain backdrop (U-0003).
 //!
 //! Bits 12–14 are how Overdrive 2 holds a sprite row or a line-buffer pattern. They are the effects he documented, not a general-purpose API. A game that does not write `$C0001C` must not see them.
 //!
@@ -422,7 +424,7 @@
 //! |---|---|---|
 //! | `$0000`, `$0400`, `$0800`, `$0C00` | Normal video and PSG | No mode stop for the latched value |
 //! | `$0040` | Backdrop; ordinary VRAM schedule | Known bit; preserve HACK-0009 boundary |
-//! | `$0080`, `$0100`, `$0180` | Normal winner AND sprite / A / B index | HACK-0009 required for clean-AND approximation |
+//! | `$0080`, `$0100`, `$0180` | Normal winner AND sprite / A / B index; the forced index alone where the normal winner is the backdrop | HACK-0009 required for clean-AND approximation |
 //! | `$00C0`, `$0140`, `$01C0` | Sprite / A / B only, including border data | HACK-0009 required where its border hypothesis applies |
 //! | `$1000` | Freeze phase-2 attribute buffer | Known bit; unmodelled phase detail remains U-0003 |
 //! | `$2000` | Freeze sprite line buffer (phase-qualified) | Same qualification |
@@ -434,6 +436,8 @@
 //!
 //! For a clean-AND vector, normal index `$35` and forced A index `$2A`
 //! with `$0100` give `$20`; with `$0140`, A alone gives `$2A`.
+//! With every layer transparent, backdrop `$07` and forced A index `$20`,
+//! `$0100` gives `$20`, not `$07` AND `$20`.
 //! For each freeze, seed different entries, activate during its producer and
 //! consumer phases separately, and check which old entry is reused; do not
 //! accept an all-black frame as proof. Exact pixel transients are not goldens
@@ -1295,18 +1299,6 @@ impl Ports {
     }
     fn pop_byte_or_word(&mut self) {
         let entry = self.fifo[0];
-        // SPEC-QUESTION: U-0109. Mark an odd-command write into a cached
-        // half-entry for the pixel-output policy. Ordinary even word writes
-        // also use the swapped physical lane and do not trigger this case.
-        let delta = entry.address.wrapping_sub(self.sat_base());
-        if entry.code & 15 == 1
-            && !self.wide()
-            && entry.address & 1 != 0
-            && delta < 640
-            && delta & 7 < 4
-        {
-            self.picture.uncertain_sat = true;
-        }
         let [high, low] = entry.data.to_be_bytes();
         match entry.code & 15 {
             1 if self.wide() => {
@@ -1316,12 +1308,12 @@ impl Ports {
                 self.cache_byte(entry.address | 1, high);
             }
             1 if !entry.second_byte => {
-                self.store_byte(self.vram_address(entry.address) ^ 1, high);
+                self.store_word_half(entry.address, 1, high);
                 self.fifo[0].second_byte = true;
                 return;
             }
             1 => {
-                self.store_byte(self.vram_address(entry.address), low);
+                self.store_word_half(entry.address, 0, low);
             }
             3 => self.store_colour(
                 entry.address,

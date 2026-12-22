@@ -58,10 +58,10 @@ default = false
 [[hacks]]
 id = "HACK-0006"
 title = "Odd sprite cache write"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 155
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0007"
