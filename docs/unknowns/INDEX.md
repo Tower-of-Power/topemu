@@ -155,12 +155,14 @@ U-3300..U-3379 are reserved for M-A8 (Atari 400/800, XL, XE and XEGS, epic #1805
 | IDs | Scope |
 |---|---|
 | U-3300..U-3314 | Board, banking, reset, keyboard and ROMs |
-| U-3315..U-3319 | PIA |
+| U-3315..U-3319 | PIA ([U-3315, C2 mode-change edge history](U-3315-pia-c2-mode-change-history.md)) |
 | U-3320..U-3339 | SIO and drives |
 | U-3340..U-3349 | Media formats |
 | U-3350..U-3364 | Cartridges |
 | U-3365..U-3374 | Computer and PAL deltas for ANTIC, GTIA and POKEY |
 | U-3375..U-3379 | Spare |
+
+U-3350 through U-3357 were filed from the [Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813).
 
 U-1460 through U-1462, U-1469, U-1470 through U-1475, U-1480 through U-1483 and U-1486 through U-1494 were filed from the ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17. U-1463 through U-1467 were filed by the ARM core implementation (issue #418) the same day. U-1496 through U-1498 were filed by the ARM cartridge implementation (issue #420).
 
@@ -1595,6 +1597,23 @@ U-2820 through U-2831 were filed from the [GPU/DSP RISC core spec](../../crates/
 | [U-3344](U-3344-a8-weak-sector-pattern.md) | a8 | Bytes returned by a weak sector | What byte sequence does a weakly recorded region return? | low — protections only require the data to change |
 | [U-3345](U-3345-a8-cas-leader-trailer.md) | a8 | Silence before and after a CAS tape | Should the first data block get a minimum leader, and how long is the tail? | low — tapes with short first gaps |
 | [U-3346](U-3346-a8-xex-launch-state.md) | a8 | Processor and OS state at executable launch | Which register and OS variable values should a binary loader leave at init and run? | medium — some executables read the state they were started with |
+| [U-3300](U-3300-a8-external-halt.md) | a8 | External HALT | Do early 6502B CPU cards differ from SALLY at DMA or refresh boundaries? | medium — affects bus timing |
+| [U-3301](U-3301-a8-xe-data-pullups.md) | a8 | XE data bus | Which 65XE and 800XE board revisions fit data-bus pull-ups? | medium — affects undriven reads |
+| [U-3302](U-3302-a8-rnmi-sampling.md) | a8 | Reset NMI | How does ANTIC qualify the physical 400/800 reset button around vertical blank? | medium — affects warm-start timing |
+| [U-3303](U-3303-a8-portb-float-decay.md) | a8 | PORTB inputs | How do pull-up population and decay vary across boards and RAM expansion kits? | low — affects unused pin readback |
+
+## Atari 8-bit cartridges
+
+| ID | System | Component | Question | Impact |
+|---|---|---|---|---|
+| [U-3350](U-3350-a8-oss-cold-and-overlap.md) | a8 | cartridge | Which page appears on cold power-up for each OSS board, and what byte appears when both EPROMs are selected? | The startup vectors and reads from the switchable 4 KiB window depend on the result. |
+| [U-3351](U-3351-a8-cctl-read-and-alias-decode.md) | a8 | cartridge | Do DB 32, Express, Diamond and the SDX families latch CPU and ANTIC reads, and which CCTL addresses mirror the Williams latch? | A CPU dummy access and a DMA access can otherwise change the next instruction fetch or interrupt an SDX pass-through mapping. |
+| [U-3352](U-3352-a8-blizzard32-read-counter.md) | a8 | cartridge | Does a CCTL read increment the four-bank counter or immediately disable the cartridge? | A dummy or DMA read can hide the cartridge while startup code expects the next bank. |
+| [U-3353](U-3353-a8-flash-megacart-cctl-aliases.md) | a8 | cartridge | Which CCTL addresses physically read or write the bank latch of Flash MegaCart 4 MiB? | A broader alias can interfere with other CCTL devices or cause unexpected bank changes. |
+| [U-3354](U-3354-a8-flash-chip-profiles.md) | a8 | cartridge | Which chip and command/status timing apply to each board revision, especially SIC! units with Winbond flash? | The wrong ID, unlock mask or erase geometry can make a flasher fail or erase the wrong part of the virtual image. |
+| [U-3355](U-3355-a8-ram-cart-latch-readback.md) | a8 | cartridge | Which RAM-Cart revisions drive CCTL on reads, and how are the stock switch states reflected in the Double and 1–4 MiB latches? | A loader can detect the board or select the wrong battery-backed module based on these inputs. |
+| [U-3356](U-3356-a8-r-time8-clock-writes.md) | a8 | cartridge | How do M3002 date/time writes and status behave during an update, including reads or writes that straddle a second boundary? | Drivers set and poll the RTC through the same nibble port. |
+| [U-3357](U-3357-a8-xegs64-alt-cold-bank.md) | a8 | cartridge | What bank or floating aperture is visible on the C026449 PCB before any writes to CCTL? | Software that enters the lower aperture before setting the latch may depend on the cold value. |
 
 ## Reading notes
 
