@@ -4,6 +4,8 @@
 #![deny(clippy::float_arithmetic)]
 
 extern crate alloc;
+pub mod a7800;
+pub use a7800::A7800Session;
 mod a2600;
 mod a2600_input;
 mod a5200;
@@ -84,7 +86,7 @@ pub mod gb_pair;
 pub mod gb_quad;
 pub mod gba;
 pub use gb::GbSession;
-pub use gba::GbaSession;
+pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;

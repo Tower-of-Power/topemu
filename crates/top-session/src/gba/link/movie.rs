@@ -1,0 +1,265 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Linked cold movies with one admission timeline and ordered seat evidence.
+
+use alloc::vec::Vec;
+use top_core::gba::{GbaCut, GbaInput, GbaInputEvent, SeatId};
+
+use super::{
+    super::{
+        GbaCartInputs,
+        movie::{Reader, put_cold, valid_cold},
+    },
+    GbaLinkSession, GbaLinkSessionError as Error, GbaLinkTopology, MAX_SEATS,
+};
+use crate::state::positional_error;
+
+const MAGIC: &[u8; 8] = b"GBLKMOV\x01";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GbaLinkMovieManifest {
+    pub topology: GbaLinkTopology,
+    /// Fingerprint of ordered seat firmware, content, wiring and cable schema.
+    pub machine: [u8; 16],
+    pub cold: Vec<GbaCartInputs>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GbaLinkMovieEvent {
+    pub admitted_at: GbaCut,
+    pub input: GbaInputEvent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GbaLinkMovie {
+    pub manifest: GbaLinkMovieManifest,
+    /// Exclusive final cut. Admissions at this cut remain queued in the
+    /// resulting machine; their effects fall outside the movie.
+    pub end: GbaCut,
+    pub events: Vec<GbaLinkMovieEvent>,
+}
+
+pub(super) struct Playback {
+    movie: GbaLinkMovie,
+    next: usize,
+}
+
+impl GbaLinkMovie {
+    /// # Errors
+    /// Refuses invalid manifests and unordered event streams.
+    pub fn encode(&self) -> Result<Vec<u8>, Error> {
+        self.validate()?;
+        let mut bytes = MAGIC.to_vec();
+        bytes.extend(self.manifest.machine);
+        bytes.push(self.manifest.topology as u8);
+        bytes.push(self.manifest.cold.len().to_le_bytes()[0]);
+        for cold in &self.manifest.cold {
+            put_cold(&mut bytes, cold).map_err(|_| Error::InvalidMovie)?;
+        }
+        bytes.extend(self.end.edge().to_le_bytes());
+        for entry in &self.events {
+            bytes.extend(entry.admitted_at.edge().to_le_bytes());
+            bytes.extend(entry.input.at.edge().to_le_bytes());
+            bytes.push(entry.input.seat.0);
+            bytes.extend(entry.input.seq.to_le_bytes());
+            bytes.extend(entry.input.input.to_record());
+        }
+        Ok(bytes)
+    }
+
+    /// # Errors
+    /// Refuses unknown versions, malformed evidence and invalid records.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let map = |_| Error::InvalidMovie;
+        let mut reader = Reader(bytes.strip_prefix(MAGIC).ok_or(Error::IncompatibleMovie)?);
+        let machine = reader.take().map_err(map)?;
+        let topology = match reader.byte().map_err(map)? {
+            0 => GbaLinkTopology::Crossed,
+            1 => GbaLinkTopology::Chain,
+            _ => return Err(Error::InvalidMovie),
+        };
+        let count = usize::from(reader.byte().map_err(map)?);
+        if !(2..=MAX_SEATS).contains(&count) {
+            return Err(Error::InvalidMovie);
+        }
+        let cold = (0..count)
+            .map(|_| reader.cold().map_err(map))
+            .collect::<Result<_, _>>()?;
+        let end = GbaCut::new(reader.u64().map_err(map)?);
+        let mut events = Vec::new();
+        while !reader.0.is_empty() {
+            events.push(GbaLinkMovieEvent {
+                admitted_at: GbaCut::new(reader.u64().map_err(map)?),
+                input: GbaInputEvent {
+                    at: GbaCut::new(reader.u64().map_err(map)?),
+                    seat: SeatId(reader.byte().map_err(map)?),
+                    seq: reader.u64().map_err(map)?,
+                    input: GbaInput::from_record(reader.take().map_err(map)?)
+                        .ok_or(Error::InvalidMovie)?,
+                },
+            });
+        }
+        let movie = Self {
+            manifest: GbaLinkMovieManifest {
+                topology,
+                machine,
+                cold,
+            },
+            end,
+            events,
+        };
+        movie.validate()?;
+        Ok(movie)
+    }
+
+    fn validate(&self) -> Result<(), Error> {
+        let count = self.manifest.cold.len();
+        if !(2..=MAX_SEATS).contains(&count)
+            || (self.manifest.topology == GbaLinkTopology::Crossed && count != 2)
+            || !self.manifest.cold.iter().all(valid_cold)
+            || self.end.edge() == u64::MAX
+        {
+            return Err(Error::InvalidMovie);
+        }
+        let mut admission = GbaCut::new(0);
+        let mut last_input = [None; MAX_SEATS];
+        for entry in &self.events {
+            let GbaInputEvent { at, seat, seq, .. } = entry.input;
+            let order = (at, seq);
+            let last = last_input[..count]
+                .get_mut(usize::from(seat.0))
+                .ok_or(Error::InvalidMovie)?;
+            if entry.admitted_at < admission
+                || entry.admitted_at > self.end
+                || at < entry.admitted_at
+                || at.edge() == u64::MAX
+                || last.is_some_and(|last| order <= last)
+            {
+                return Err(Error::InvalidMovie);
+            }
+            admission = entry.admitted_at;
+            *last = Some(order);
+        }
+        Ok(())
+    }
+}
+
+impl GbaLinkSession {
+    #[must_use]
+    pub fn movie_manifest(&self) -> GbaLinkMovieManifest {
+        GbaLinkMovieManifest {
+            topology: self.topology,
+            machine: self.system.gba_link_fingerprint(),
+            cold: self.seats.iter().map(|seat| seat.cold.clone()).collect(),
+        }
+    }
+
+    fn check_movie_start(&self) -> Result<(), Error> {
+        if self.recording.is_some() || self.replay.is_some() {
+            return Err(Error::Busy);
+        }
+        let admitted = (0u8..)
+            .zip(&self.seats)
+            .any(|(seat, _)| self.system.gba_link_last_input_seq(SeatId(seat)).is_some());
+        if self.cut().edge() != 0 || self.saves_detached || admitted {
+            return Err(Error::MovieRequiresColdCut);
+        }
+        Ok(())
+    }
+
+    /// # Errors
+    /// Requires the original cold cut before the first admission.
+    pub fn start_recording(&mut self) -> Result<(), Error> {
+        self.check_movie_start()?;
+        self.clear_rewind();
+        self.recording = Some(GbaLinkMovie {
+            manifest: self.movie_manifest(),
+            end: self.cut(),
+            events: Vec::new(),
+        });
+        Ok(())
+    }
+
+    pub fn finish_recording(&mut self) -> Option<GbaLinkMovie> {
+        let mut movie = self.recording.take()?;
+        movie.end = self.cut();
+        Some(movie)
+    }
+
+    /// # Errors
+    /// Requires a cold matching composition and a valid admission stream.
+    pub fn start_playback(&mut self, movie: GbaLinkMovie) -> Result<(), Error> {
+        self.check_movie_start()?;
+        movie.validate()?;
+        if movie.manifest != self.movie_manifest() {
+            return Err(Error::IncompatibleMovie);
+        }
+        self.clear_rewind();
+        self.replay = Some(Playback { movie, next: 0 });
+        Ok(())
+    }
+
+    pub fn stop_playback(&mut self) {
+        if self.replay.take().is_some() {
+            self.saves_detached = true;
+        }
+    }
+
+    #[must_use]
+    pub fn playback_finished(&self) -> bool {
+        self.replay.as_ref().is_some_and(|replay| {
+            self.cut() == replay.movie.end && replay.next == replay.movie.events.len()
+        })
+    }
+
+    pub(super) fn run_playback_slice(&mut self) -> Result<(), Error> {
+        self.system
+            .save_gba_link_slot(&mut self.recovery)
+            .map_err(positional_error)
+            .map_err(Error::State)?;
+        let mut replay = self.replay.take().ok_or(Error::Busy)?;
+        let start = replay.next;
+        let retained = self.capture.clone();
+        let result = replay.advance(self);
+        if result.is_err() {
+            self.capture = retained;
+            replay.next = start;
+            self.replay = Some(replay);
+            self.system
+                .load_gba_link_slot(&mut self.recovery)
+                .map_err(positional_error)
+                .map_err(Error::State)?;
+            return result;
+        }
+        self.replay = Some(replay);
+        result
+    }
+}
+
+impl Playback {
+    fn advance(&mut self, session: &mut GbaLinkSession) -> Result<(), Error> {
+        let slice = session.system.gba_link_slice();
+        loop {
+            let cut = session.cut();
+            let entry = self.movie.events.get(self.next);
+            if let Some(entry) = entry.filter(|entry| entry.admitted_at == cut) {
+                session
+                    .system
+                    .queue_gba_link_input(entry.input)
+                    .map_err(Error::Input)?;
+                self.next += 1;
+                continue;
+            }
+            if cut == self.movie.end {
+                return Ok(());
+            }
+            let limit = entry.map_or(self.movie.end, |entry| entry.admitted_at);
+            let (_, complete) = session
+                .system
+                .run_gba_link_slice_prefix(slice, limit, &mut session.capture)
+                .map_err(Error::Run)?;
+            if complete {
+                return Ok(());
+            }
+        }
+    }
+}
