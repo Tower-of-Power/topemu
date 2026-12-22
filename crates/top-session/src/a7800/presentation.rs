@@ -45,7 +45,7 @@ pub enum A7800Artifact {
 }
 
 /// Red chroma of a full luminance swing inside one colour clock: the largest
-/// the Atari 5200's model adds (U-1819).
+/// the Atari 5200's model adds, twice its ladder's 27463 over 128 (U-1819).
 const ARTIFACT_STRENGTH: i32 = 429;
 
 /// The palette, framing and artifact colours have no effect on native codes or
