@@ -175,7 +175,10 @@ impl PceArcadeView {
     fn power_on() -> Self {
         Self {
             fitted: true,
-            ..Self::default()
+            ports: [PceArcadePort::default(); 4],
+            alu: 0,
+            shift: 0,
+            rotate: 0,
         }
     }
 }

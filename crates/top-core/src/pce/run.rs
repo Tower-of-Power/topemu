@@ -615,14 +615,16 @@ impl Machine {
     }
 
     fn reset_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
-        run.probe_committed(
-            &ProbeEvent::Accept {
-                master: CPU,
-                kind: InputKind::Reset,
-                at,
-            },
-            Some(at),
-        );
+        if X::OBSERVED {
+            run.probe_committed(
+                &ProbeEvent::Accept {
+                    master: CPU,
+                    kind: InputKind::Reset,
+                    at,
+                },
+                Some(at),
+            );
+        }
         fact(run, at, CPU, PceFact::Reset);
         let mut bus = CpuBus::new(&mut self.devices, at, 0);
         self.cpu.reset(&mut bus);
@@ -650,15 +652,17 @@ impl Machine {
                     },
                 );
             }
-            self.debug_probe(
-                run,
-                ProbeEvent::Insn {
-                    master: CPU,
-                    pc: u32::from(self.cpu.registers().pc),
-                    at,
-                },
-                None,
-            );
+            if X::OBSERVED {
+                self.debug_probe(
+                    run,
+                    ProbeEvent::Insn {
+                        master: CPU,
+                        pc: u32::from(self.cpu.registers().pc),
+                        at,
+                    },
+                    None,
+                );
+            }
         }
         if let Some(access) = self.cpu.pending_access() {
             self.board.request = Some(at);
@@ -671,24 +675,26 @@ impl Machine {
             if self.devices.video.contends(access) {
                 transfer_fact(run, access, self.board.seq, at, TransferPhase::Retry);
             } else {
-                self.debug_probe(
-                    run,
-                    ProbeEvent::Before {
-                        master: CPU,
-                        addr: cpu_bus::physical(access),
-                        kind: cycle_kind(access),
-                        at,
-                    },
-                    Some(AccessSample {
-                        address: cpu_bus::address(access),
-                        data: match access.direction {
-                            Direction::Read => None,
-                            Direction::Write(data) => Some(data),
+                if X::OBSERVED {
+                    self.debug_probe(
+                        run,
+                        ProbeEvent::Before {
+                            master: CPU,
+                            addr: cpu_bus::physical(access),
+                            kind: cycle_kind(access),
+                            at,
                         },
-                        status: None,
-                        storage: None,
-                    }),
-                );
+                        Some(AccessSample {
+                            address: cpu_bus::address(access),
+                            data: match access.direction {
+                                Direction::Read => None,
+                                Direction::Write(data) => Some(data),
+                            },
+                            status: None,
+                            storage: None,
+                        }),
+                    );
+                }
                 if X::OBSERVED && X::Obs::BUS_STREAMS {
                     run.reserve(
                         cpu_bus::space(&self.devices, access) as u16,
@@ -776,23 +782,29 @@ impl Machine {
                 if !self.cpu.at_instruction_boundary() {
                     self.board.accepted_irq = Some(at);
                     fact(run, at, CPU, PceFact::IrqAccept);
-                    run.probe(&ProbeEvent::Accept {
-                        master: CPU,
-                        kind: InputKind::Interrupt,
-                        at,
-                    });
+                    if X::OBSERVED {
+                        run.probe(&ProbeEvent::Accept {
+                            master: CPU,
+                            kind: InputKind::Interrupt,
+                            at,
+                        });
+                    }
                 }
-                run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+                if X::OBSERVED {
+                    run.probe_committed(&ProbeEvent::InsnEnd { master: CPU, at }, Some(at));
+                }
             }
             Retirement::Interrupt { vector } => {
                 self.board.accepted_irq = None;
                 let pc = self.cpu.registers().pc;
                 fact(run, at, CPU, PceFact::Handler { vector, pc });
-                run.probe(&ProbeEvent::HandlerEntry {
-                    master: CPU,
-                    pc: u32::from(pc),
-                    at,
-                });
+                if X::OBSERVED {
+                    run.probe(&ProbeEvent::HandlerEntry {
+                        master: CPU,
+                        pc: u32::from(pc),
+                        at,
+                    });
+                }
             }
         }
     }
@@ -897,25 +909,27 @@ impl Machine {
             );
         }
         self.capture_palette_write(run, access, storage, at);
-        self.debug_probe(
-            run,
-            ProbeEvent::AfterWithStatus {
-                master: CPU,
-                addr,
-                size: Size::Byte,
-                pc: None,
-                data,
-                status,
-                kind,
-                at,
-            },
-            Some(AccessSample {
-                address: cpu_bus::address(access),
-                data: Some(transfer.data),
-                status: Some(status),
-                storage,
-            }),
-        );
+        if X::OBSERVED {
+            self.debug_probe(
+                run,
+                ProbeEvent::AfterWithStatus {
+                    master: CPU,
+                    addr,
+                    size: Size::Byte,
+                    pc: None,
+                    data,
+                    status,
+                    kind,
+                    at,
+                },
+                Some(AccessSample {
+                    address: cpu_bus::address(access),
+                    data: Some(transfer.data),
+                    status: Some(status),
+                    storage,
+                }),
+            );
+        }
     }
 
     #[inline]
