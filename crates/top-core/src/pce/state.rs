@@ -561,7 +561,7 @@ impl Stateful for Machine {
     fn positional_scalar_len(&self) -> usize {
         let mut len = 0;
         macro_rules! count {
-            ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+            ($($field:ident)+, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 len += <$ty>::WIRE_LEN;
             };
         }
