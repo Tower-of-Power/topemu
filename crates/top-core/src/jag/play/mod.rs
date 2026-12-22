@@ -192,16 +192,18 @@ fn actor_budget(machine: &mut JagMachine, start: u64, mut until: u64, wait: &mut
             bus: &mut machine.bus,
             at,
             until,
+            writes: 0,
             video: &mut machine.av.video,
             reschedule: false,
         };
-        match machine.cpu.run(
+        match machine.cpu.run_polling(
             &mut port,
             &inputs,
             Limit {
                 until,
                 steps: u32::MAX,
             },
+            bus::Main::repeat_stamp,
         ) {
             top_bus::Stop::Dormant => *wait = machine.cpu_wait(at, top_bus::Stop::Dormant),
             top_bus::Stop::Blocked => return until.min(machine.cpu.now().max(at)),
@@ -327,6 +329,7 @@ pub(super) fn main_edge(
         at,
         video: &mut machine.av.video,
         until: at.saturating_add(1),
+        writes: 0,
         reschedule: false,
     };
     let stop = machine.cpu.run(

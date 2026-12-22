@@ -52,6 +52,17 @@ impl PlayMemory for Risc<'_> {
         self.board.state.overlay_done && physical.saturating_add(width as u32) <= limit
     }
 
+    fn stable_local_read(&self, address: u32, width: Width) -> bool {
+        self.variant == Variant::Gpu
+            && address >= 0xf0_2238
+            && address.saturating_add(width as u32) <= 0xf0_223c
+            && self.board.blitter.stable_play_status()
+    }
+
+    fn repeat_stamp(&self, clock: u64) -> Option<[Option<u32>; 2]> {
+        self.bus.repeat_rows(clock.saturating_mul(self.bus.period))
+    }
+
     fn transfer(&mut self, source: &mut Cpu, access: PlayAccess) -> PlayReply {
         if access.local_device {
             let at = self.at;
@@ -124,6 +135,16 @@ pub(super) struct Main<'a, const QUIET: bool> {
     pub video: &'a mut VideoCapture,
     pub until: u64,
     pub reschedule: bool,
+    pub writes: u64,
+}
+
+impl Main<'_, true> {
+    pub fn repeat_stamp(&self, at: u64) -> Option<([Option<u32>; 2], u64)> {
+        if at < self.at {
+            return None;
+        }
+        self.bus.repeat_rows(at).map(|rows| (rows, self.writes))
+    }
 }
 
 fn video_access(target: Target, address: u32) -> bool {
@@ -165,6 +186,9 @@ impl<const QUIET: bool> Bus for Main<'_, QUIET> {
             )
         {
             return Access::Posted;
+        }
+        if QUIET && !matches!(req.kind, CycleKind::Fetch | CycleKind::Read) {
+            self.writes += 1;
         }
         self.reschedule |= matches!(target, Target::Butch | Target::Asic | Target::Cart);
         if video_access(target, request.addr) {

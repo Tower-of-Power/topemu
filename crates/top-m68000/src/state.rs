@@ -243,7 +243,7 @@ pub(crate) struct Completed {
 pod_struct!(Completed { 1 => end: u64, 2 => effect: u64, 3 => data: u32, 4 => status: CycleStatus });
 
 /// All mutable state required to resume at a bus or sample stop point.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct Scalars {
     pub(crate) d: [u32; 8],

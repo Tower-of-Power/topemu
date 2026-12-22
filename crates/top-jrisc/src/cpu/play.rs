@@ -52,6 +52,17 @@ pub trait PlayMemory {
         false
     }
 
+    /// Local device reads that stay constant through this actor budget.
+    fn stable_local_read(&self, _address: u32, _width: Width) -> bool {
+        false
+    }
+
+    /// Sufficient board state to prove that a read-only iteration has the
+    /// same cost and final effects when repeated. No stamp while waits vary.
+    fn repeat_stamp(&self, _clock: u64) -> Option<[Option<u32>; 2]> {
+        None
+    }
+
     /// A native row written by the core. The board may mirror it for saves.
     fn sram_write(&mut self, _address: u32, _value: u32) {}
 }
@@ -96,6 +107,56 @@ struct Retired {
     clocks: u64,
     branch: Option<(u32, u64)>,
     external_load: Option<u8>,
+}
+
+struct WaitLoop {
+    start: u64,
+    branch: u32,
+    target: u32,
+    regs: [[u32; 32]; 2],
+    flags: u32,
+    acc: i64,
+    remainder: u32,
+    high_data: u32,
+    matrix_address: u32,
+    old_bank: Option<u8>,
+    mac_chain: bool,
+    rows: [Option<u32>; 2],
+}
+
+impl WaitLoop {
+    fn new(cpu: &Cpu, branch: u32, rows: [Option<u32>; 2]) -> Self {
+        let s = &cpu.st;
+        Self {
+            start: s.now,
+            branch,
+            target: s.pc,
+            regs: s.regs,
+            flags: s.flags,
+            acc: s.acc,
+            remainder: s.remain,
+            high_data: s.hidata,
+            matrix_address: s.mtxa,
+            old_bank: s.old_bank,
+            mac_chain: s.mac_chain,
+            rows,
+        }
+    }
+
+    fn repeats(&self, cpu: &Cpu, branch: u32, rows: [Option<u32>; 2]) -> bool {
+        let s = &cpu.st;
+        self.branch == branch
+            && self.target == s.pc
+            && self.rows == rows
+            && self.flags == s.flags
+            && self.acc == s.acc
+            && self.remainder == s.remain
+            && self.high_data == s.hidata
+            && self.matrix_address == s.mtxa
+            && self.old_bank == s.old_bank
+            && self.mac_chain == s.mac_chain
+            && self.regs == s.regs
+    }
 }
 
 impl Cpu {
@@ -161,6 +222,7 @@ impl Cpu {
             self.flush_fetch(self.pc());
             self.st.refill = 0;
         }
+        let mut repeat: Option<WaitLoop> = None;
         while self.st.now < until {
             let pc = self.pc();
             let Some(word) = self.peek_play_code(bus, pc) else {
@@ -189,8 +251,26 @@ impl Cpu {
             } else {
                 self.play_fetch(bus, pc).1
             };
+            let writes = is_store(inst.op) || slot.is_some_and(|inst| is_store(inst.op));
+            if writes {
+                repeat = None;
+            }
             let cost = self.play_instruction(bus, pc, inst, slot);
             self.st.now = self.st.now.saturating_add(fetch.saturating_add(cost));
+            if slot.is_some()
+                && self.pc() <= pc
+                && let Some(rows) = bus.repeat_stamp(self.now())
+            {
+                if let Some(head) = &repeat
+                    && head.repeats(self, pc, rows)
+                {
+                    let iteration = self.now() - head.start;
+                    self.st.now += (until.saturating_sub(self.now()) / iteration) * iteration;
+                    repeat = None;
+                } else {
+                    repeat = Some(WaitLoop::new(self, pc, rows));
+                }
+            }
         }
     }
 
@@ -275,6 +355,9 @@ impl Cpu {
                 self.memory_for(inst, s, d, result, false)
                     .is_some_and(|(m, _)| {
                         self.own_sram(m.address)
+                            || (m.kind == Kind::Read
+                                && self.local_device(m.address)
+                                && bus.stable_local_read(m.address, m.width))
                             || (!self.local_device(m.address)
                             && self.control_offset(m.address).is_none()
                             && bus.quiet_operand(m.address, m.width, m.kind)
@@ -541,6 +624,20 @@ impl Cpu {
             bus.sram_write(address, value);
         }
     }
+}
+
+const fn is_store(op: Op) -> bool {
+    matches!(
+        op,
+        Op::Store
+            | Op::Storeb
+            | Op::Storew
+            | Op::Storep
+            | Op::Store14
+            | Op::Store15
+            | Op::Store14q
+            | Op::Store15q
+    )
 }
 
 fn low_word(value: i64) -> u32 {

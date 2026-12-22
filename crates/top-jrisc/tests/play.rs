@@ -191,3 +191,42 @@ fn a_turn_stops_before_gpu_device_io() {
     assert_eq!(gpu.pc(), Variant::Gpu.sram_base() + 2);
     assert_eq!(gpu.registers(0)[2], 13);
 }
+
+#[test]
+fn a_stable_blitter_poll_skips_whole_iterations() {
+    struct Poll(u32);
+
+    impl PlayMemory for Poll {
+        fn stable_local_read(&self, address: u32, _: top_jrisc::Width) -> bool {
+            address == 0xf0_2238
+        }
+
+        fn repeat_stamp(&self, _: u64) -> Option<[Option<u32>; 2]> {
+            Some([None; 2])
+        }
+
+        fn transfer(&mut self, _: &mut Cpu, access: PlayAccess) -> PlayReply {
+            assert_eq!(access.address, 0xf0_2238);
+            assert_eq!(access.kind, Kind::Read);
+            self.0 += 1;
+            PlayReply::default()
+        }
+    }
+
+    // BTST #0,R30; JR NZ-clear to BTST; LOAD (R1),R30 in the delay slot.
+    let mut plain = cpu(
+        Variant::Gpu,
+        &[ins(13, 0, 30), ins(53, 30, 2), ins(41, 1, 30)],
+    );
+    plain.set_register(0, 1, 0xf0_2238);
+    let mut skipped = Cpu::from_state(plain.state()).unwrap();
+    let mut reference = Poll(0);
+    let mut fast = Poll(0);
+    let mut cache = PlayCache::default();
+    while plain.now() < 1024 {
+        plain.play_step(&mut reference);
+    }
+    skipped.play_run(1024, &mut cache, &mut fast);
+    assert_eq!(skipped.state(), plain.state());
+    assert!(reference.0 > 100 && fast.0 <= 3);
+}
