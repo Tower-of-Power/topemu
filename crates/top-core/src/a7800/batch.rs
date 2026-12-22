@@ -5,11 +5,12 @@
 //! device access or pin edge that can distinguish the lagging states
 //! catches them up. The calendar in `slots` specifies equal-tick ordering.
 
+use top_6502::{Direction, GrantPins, Lines};
 use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_maria::{ColourCode, DMA_DOT, DmaBus, DmaStep, LINE_CELLS, LINE_DOTS, PackedLineRam};
 use top_time::A7800Timebase as Clock;
 
-use super::{CpuSlot, CpuWait, Machine, Stop, Target, Trace, video};
+use super::{BusMaster, CpuSlot, CpuWait, Machine, Stop, Target, Trace, decode::Decode, video};
 
 const DOT: u64 = Clock::MARIA_DOT;
 const COLOUR: u64 = Clock::TIA_COLOUR;
@@ -31,9 +32,12 @@ struct Calendar {
 
 impl CpuSlot {
     fn touches_raster(&self) -> bool {
-        self.wait.is_none()
-            && (self.decode.inptctrl || matches!(self.decode.target, Target::Maria | Target::Tia))
+        self.wait.is_none() && raster_access(self.decode)
     }
+}
+
+fn raster_access(decode: Decode) -> bool {
+    decode.inptctrl || matches!(decode.target, Target::Maria | Target::Tia)
 }
 
 impl Machine {
@@ -251,9 +255,19 @@ impl Machine {
     ) {
         let dma = self.maria.dma_bus();
         let xm = self.bus.xm.is_some();
+        let fuse = !clock.connector && !xm && dma == DmaBus::Idle && !self.maria.wsync_wait();
         let mut swcha = self.bus.swcha();
         while clock.cpu < limit {
             let at = clock.cpu;
+            if fuse && self.board.slot.is_none_or(|slot| at == slot.end) {
+                if self.board.slot.is_some_and(|slot| slot.wait.is_none()) {
+                    self.cpu.complete_current(at).expect("sampled CPU cycle");
+                }
+                clock.cpu = self.batch_full_cycles(at, limit, swcha);
+                // A fused RIOT write can replace the port outputs.
+                swcha = self.bus.swcha();
+                continue;
+            }
             let Some(mut slot) = self.board.slot else {
                 self.arbitrate::<false>(at, false, trace);
                 clock.cpu = self.next_batch_cpu(at + 1, clock.connector);
@@ -315,6 +329,85 @@ impl Machine {
                 clock.cpu = slot.end;
             }
         }
+    }
+
+    fn batch_full_cycles(&mut self, mut at: u64, limit: u64, mut swcha: u8) -> u64 {
+        let control = self.bus.control;
+        let mut riot_clocks = 0;
+        // Every hit is a passive ROM read. BIOS, mapper RAM, expansion
+        // selects and compatibility-cartridge side effects have priority.
+        let mut windows = (control.maria()
+            && !control.bios()
+            && self.bus.compat_cart.is_none()
+            && self.bus.hsc.is_none())
+        .then(|| self.bus.cart.sally_rom_windows())
+        .flatten();
+        loop {
+            let proposal = self.cpu.proposal().expect("Sally drives the next cycle");
+            let address = proposal.pin_address;
+            let fast_end = at + Clock::CPU_FAST;
+            if fast_end < limit
+                && proposal.direction == Direction::Read
+                && let Some(windows) = &windows
+                && let Some(data) = self.bus.cart.read_sally_window(windows, address)
+            {
+                self.bus.residue = data;
+                riot_clocks += 1;
+                self.complete_batch_cycle(proposal.id, data);
+                at = fast_end;
+                continue;
+            }
+
+            let read = proposal.direction == Direction::Read;
+            let decode = Decode::new(control, address, BusMaster::Sally, read);
+            let end = at + decode.period(control);
+            if end >= limit || raster_access(decode) {
+                self.bus.riot.clock_run(riot_clocks, swcha);
+                let slot = CpuSlot {
+                    grant: at,
+                    end,
+                    control,
+                    decode,
+                    captured: None,
+                    wait: None,
+                };
+                self.cpu
+                    .grant(proposal.id, at, slot.timing())
+                    .expect("Sally boundary");
+                self.board.slot = Some(slot);
+                return slot.effect();
+            }
+
+            riot_clocks += 1;
+            let riot_access = decode.target == Target::Riot;
+            if riot_access {
+                self.bus.riot.clock_run(riot_clocks, swcha);
+                riot_clocks = 0;
+            }
+            let data = self.transfer_cpu(decode, proposal, end - Clock::MASTER_PERIOD);
+            if !read {
+                if riot_access {
+                    swcha = self.bus.swcha();
+                } else if decode.target == Target::Cart && windows.is_some() {
+                    windows = self.bus.cart.sally_rom_windows();
+                }
+            }
+            self.complete_batch_cycle(proposal.id, data);
+            at = end;
+        }
+    }
+
+    #[inline]
+    fn complete_batch_cycle(&mut self, id: u64, data: u8) {
+        // Connector IRQ sources are absent on entry. A DLI from the
+        // preceding boundary is sampled once, at the strobe of this cycle.
+        let lines = Lines {
+            nmi_low: core::mem::take(&mut self.board.nmi_edge),
+            ..Lines::default()
+        };
+        self.cpu
+            .complete_uninterrupted(id, data, lines, GrantPins::RELEASED)
+            .expect("uninterrupted Sally cycle");
     }
 
     fn batch_held(&mut self, limit: u64, clock: &mut Calendar, mut slot: CpuSlot, swcha: u8) {

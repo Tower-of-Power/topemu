@@ -806,6 +806,76 @@ fn batched_calendar_matches_reference_at_random_exclusive_cuts() {
     }
 }
 
+fn fused_cycle_fixture() -> System<A7800> {
+    let program = [
+        0xa2, 0xff, 0x9a, // Set up the SRAM stack for NMI.
+        0xa9, 2, 0x85, 8, 0xa9, 7, 0x85, 8, // Enable MARIA and switch BIOS to cartridge.
+        0xa9, 3, 0x8d, 0x94, 2, // TIM1T.
+        0xad, 0x84, 2, // INTIM on the fourth strobe, at the wrap.
+        0x8d, 0x40, 0x18, // Store that sample in console SRAM.
+        0xad, 0x84, 2, // INTIM after wrap protection expires.
+        0x8d, 0x41, 0x18, 0x4c, 0x10, 0xf0,
+    ];
+    let mut bios = vec![0xea; 0x1000];
+    bios[..program.len()].copy_from_slice(&program);
+    bios[0xffc..0xffe].copy_from_slice(&0xf000_u16.to_le_bytes());
+    let mut cart = vec![0xea; 0x8000];
+    cart[0x7000..0x7000 + program.len()].copy_from_slice(&program);
+    cart[0x7080] = 0x40; // RTI.
+    cart[0x7ffa..0x7ffc].copy_from_slice(&0xf080_u16.to_le_bytes());
+    cart[0x7ffe..].copy_from_slice(&0xf080_u16.to_le_bytes());
+    System::<A7800>::power_on(
+        super::super::Config::default(),
+        &cart,
+        super::super::Bios::synthetic(&bios),
+        core::num::NonZeroU64::MIN,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn fused_cycles_match_at_every_tick_across_riot_wrap_and_pending_nmi() {
+    let setup = collect(&mut fused_cycle_fixture(), LINE);
+    let start = setup
+        .iter()
+        .find_map(|&event| match event {
+            BoardEvent::CpuStrobe { at, proposal, .. }
+                if proposal.pin_address == 0x0294 && proposal.direction == Direction::Write(3) =>
+            {
+                Some(at + Clock::MASTER_PERIOD)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(setup.iter().any(|event| matches!(event,
+        BoardEvent::CpuStrobe { proposal, data: 0xff, .. }
+            if proposal.pin_address == 0x0284 && proposal.direction == Direction::Read
+    )));
+
+    for nmi in [false, true] {
+        let mut fast = fused_cycle_fixture();
+        let mut exact = fused_cycle_fixture();
+        collect(&mut exact, start);
+        exact.machine.sys.board.nmi_edge = nmi;
+        let checkpoint = positional(&exact);
+        let mut scratch = fast.state_scratch();
+        let mut took_nmi = false;
+        for at in start + 1..=start + 13 * Clock::CPU_FAST {
+            fast.a7800_decode(&checkpoint, &mut scratch).unwrap();
+            advance(&mut fast, at);
+            took_nmi |= collect(&mut exact, at)
+                .iter()
+                .any(|event| matches!(event, BoardEvent::CpuInterrupt { nmi: true, .. }));
+            assert_eq!(positional(&fast), positional(&exact), "NMI={nmi}, cut={at}");
+        }
+        assert_eq!(took_nmi, nmi);
+        if !nmi {
+            assert_eq!(fast.a7800_peek(BusMaster::Sally, 0x1840), 0xff);
+        }
+    }
+}
+
 #[test]
 fn batched_maria_strobe_splits_the_two_halves_of_a_cell() {
     let at = 17 * LINE + 135 * DOT;
