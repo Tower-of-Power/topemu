@@ -204,7 +204,11 @@ fn queue_seat_input(
     if matches!(input.input, GbaInput::Cartridge(_)) && board.devices.cart.0.is_none() {
         return Err(InputError::UnsupportedInput);
     }
-    let event = board::Input { edge, seq: input.seq, record: input.input.to_record() };
+    let event = board::Input {
+        edge,
+        seq: input.seq,
+        record: input.input.to_record(),
+    };
     let next = b
         .inputs
         .iter_mut()

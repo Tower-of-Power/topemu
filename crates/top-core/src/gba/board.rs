@@ -1309,7 +1309,8 @@ impl Machine {
         let was_stopped = self.firmware.power.stopped;
         let oscillator = edge == self.firmware.power.next(at);
         let sio_irq = if serial.serial_irq { SIO } else { 0 };
-        let field = oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
+        let field =
+            oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
         self.apply_cheats(edge, field, trace);
         let result = if oscillator {
             self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
