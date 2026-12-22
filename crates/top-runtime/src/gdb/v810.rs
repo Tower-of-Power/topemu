@@ -145,10 +145,12 @@ impl GdbArch for V810 {
             .zip(values)
             .filter_map(|(register, value)| {
                 let value = (*value)?;
-                // A register the session does not report cannot be changed by
-                // `G`; a client may echo zeros back for it.
-                let old = register_value(current, register.name)?;
-                (old != value).then_some(RegisterPoke {
+                // A client may echo zeros for a register the session does not
+                // report. Any other value goes to the session, which refuses
+                // the whole batch.
+                let changed =
+                    register_value(current, register.name).map_or(value != 0, |old| old != value);
+                changed.then_some(RegisterPoke {
                     master: PCFX_V810,
                     name: register.name,
                     value,

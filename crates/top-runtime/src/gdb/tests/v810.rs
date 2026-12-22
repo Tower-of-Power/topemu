@@ -159,6 +159,14 @@ fn memory_and_register_writes_are_atomic() {
     bad.replace_range(36 * 8..37 * 8, "01000000");
     assert_eq!(stub.send(&format!("G{bad}")), "E30");
     assert_eq!(stub.send("p2"), "78563412");
+    // Zeros echoed for unexposed registers are ignored; other values refuse.
+    let mut hidden = all.clone();
+    hidden.replace_range(42 * 8..43 * 8, "00000000");
+    assert_eq!(stub.send(&format!("G{hidden}")), "OK");
+    hidden.replace_range(2 * 8..3 * 8, "00000000");
+    hidden.replace_range(42 * 8..43 * 8, "01000000");
+    assert_eq!(stub.send(&format!("G{hidden}")), "E30");
+    assert_eq!(stub.send("p2"), "78563412");
 }
 
 #[test]
