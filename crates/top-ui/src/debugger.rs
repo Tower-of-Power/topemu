@@ -1590,15 +1590,7 @@ impl Debugger {
                 .add(
                     TextEdit::singleline(&mut self.breakpoint)
                         .id(id)
-                        .hint_text(if cpu.name == top_host_api::PCE_CPU_NAME {
-                            t!("shell-debugger-pce-break-hint")
-                        } else if probe.io_space(cpu.source).is_some() {
-                            "$address".into()
-                        } else if source_available {
-                            "file:line, label or $address".into()
-                        } else {
-                            "label or $address".into()
-                        })
+                        .hint_text(breakpoint_hint(probe, cpu, source_available))
                         .desired_width(150.),
                 )
                 .labelled_by(label.id);
@@ -1816,6 +1808,18 @@ fn pce_listing_address(text: &str) -> Option<top_host_api::PceCodeAddress> {
         u16::try_from(top_host_api::parse_pce_hex(text)?)
             .ok()
             .map(PceCodeAddress::Logical)
+    }
+}
+
+fn breakpoint_hint(probe: &dyn Probe, cpu: &DebugCpu, source_available: bool) -> String {
+    if cpu.name == top_host_api::PCE_CPU_NAME {
+        t!("shell-debugger-pce-break-hint")
+    } else if probe.io_space(cpu.source).is_some() {
+        "$address".into()
+    } else if source_available {
+        "file:line, label or $address".into()
+    } else {
+        "label or $address".into()
     }
 }
 

@@ -211,13 +211,43 @@ impl Browser {
 }
 
 impl Browser {
+    fn filter_native(&mut self, cpu: &DebugCpu, pce: bool) {
+        let source = cpu.source.0;
+        self.native_source = Some(source);
+        self.focus = ListFocus::default();
+        self.selected = None;
+        let query = self.query.trim();
+        let address = if pce {
+            super::pce_listing_address(query).map(PceCodeAddress::pc)
+        } else {
+            let digits = query
+                .strip_prefix('$')
+                .or_else(|| query.strip_prefix("0x"))
+                .unwrap_or(query);
+            u32::from_str_radix(digits, 16).ok()
+        };
+        self.matches.clear();
+        self.matches
+            .extend(
+                self.native[&source]
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| {
+                        (address == Some(entry.address)
+                            || pce && includes(&super::listing_address(cpu, entry.address), query)
+                            || includes(&entry.name, query)
+                            || includes(&entry.origin, query))
+                        .then_some(index)
+                    }),
+            );
+    }
+
     fn show_native(&mut self, ui: &mut Ui, cpu: &DebugCpu) -> Option<Action> {
         let source = cpu.source.0;
         if self.native.get(&source).is_none_or(Vec::is_empty) {
             return None;
         }
         let pce = cpu.name == top_host_api::PCE_CPU_NAME;
-        let limit = super::last_address(cpu);
         CollapsingHeader::new(if pce {
             t!("shell-debugger-pce-symbols")
         } else {
@@ -239,34 +269,10 @@ impl Browser {
                     t!("shell-debugger-pce-symbol-search")
                 } else {
                     "Search symbols".into()
-                })
+                });
             });
             if search.changed() || self.native_source != Some(source) {
-                self.native_source = Some(source);
-                self.focus = ListFocus::default();
-                self.selected = None;
-                let query = self.query.trim();
-                let address_query = query
-                    .strip_prefix('$')
-                    .or_else(|| query.strip_prefix("0x"))
-                    .unwrap_or(query);
-                let address = if pce {
-                    super::pce_listing_address(query).map(PceCodeAddress::pc)
-                } else {
-                    u32::from_str_radix(address_query, 16).ok()
-                };
-                self.matches.clear();
-                self.matches
-                    .extend(self.native[&source].iter().enumerate().filter_map(
-                        |(index, entry)| {
-                            (address == Some(entry.address)
-                                || pce
-                                    && includes(&super::listing_address(cpu, entry.address), query)
-                                || includes(&entry.name, query)
-                                || includes(&entry.origin, query))
-                            .then_some(index)
-                        },
-                    ));
+                self.filter_native(cpu, pce);
             }
             if self.matches.is_empty() {
                 ui.label(if pce {
@@ -304,64 +310,67 @@ impl Browser {
                     }
                     button.on_hover_text(label)
                 });
-            let entry = rows.get(self.selected?)?;
-            let available = pce || u64::from(entry.address) <= limit;
-            let (space, memory) = match pce
-                .then(|| PceCodeAddress::from_pc(entry.address))
-                .flatten()
-            {
-                Some(PceCodeAddress::Physical(address)) => {
-                    (top_host_api::PCE_PHYSICAL_SPACE, address.physical())
-                }
-                Some(PceCodeAddress::Rom(offset)) => (top_host_api::PCE_CARD_SPACE, offset),
-                _ => (cpu.space, entry.address),
-            };
-            ui.horizontal_wrapped(|ui| {
-                if !available {
-                    ui.disable();
-                }
-                let mut action = None;
-                for (label, target) in [
-                    (
-                        if pce {
-                            t!("shell-debugger-pce-symbol-listing")
-                        } else {
-                            "Jump to listing".into()
-                        },
-                        Action::Listing(entry.address),
-                    ),
-                    (
-                        if pce {
-                            t!("shell-debugger-pce-symbol-break")
-                        } else {
-                            "Set breakpoint".into()
-                        },
-                        Action::Breakpoint(entry.address),
-                    ),
-                    (
-                        if pce {
-                            t!("shell-debugger-pce-symbol-memory")
-                        } else {
-                            "Open in memory".into()
-                        },
-                        Action::Memory(space, memory),
-                    ),
-                ] {
-                    let button = ui.button(label.as_str());
-                    ui.ctx().accesskit_node_builder(button.id, |node| {
-                        node.set_label(format!("{label} for {}", entry.name));
-                    });
-                    if button.clicked() {
-                        action = Some(target);
-                    }
-                }
-                action
-            })
-            .inner
+            native_actions(ui, cpu, rows.get(self.selected?)?, pce)
         })
         .body_returned
         .flatten()
     }
+}
+
+fn native_actions(ui: &mut Ui, cpu: &DebugCpu, entry: &Row, pce: bool) -> Option<Action> {
+    let available = pce || u64::from(entry.address) <= super::last_address(cpu);
+    let (space, memory) = match pce
+        .then(|| PceCodeAddress::from_pc(entry.address))
+        .flatten()
+    {
+        Some(PceCodeAddress::Physical(address)) => {
+            (top_host_api::PCE_PHYSICAL_SPACE, address.physical())
+        }
+        Some(PceCodeAddress::Rom(offset)) => (top_host_api::PCE_CARD_SPACE, offset),
+        _ => (cpu.space, entry.address),
+    };
+    ui.horizontal_wrapped(|ui| {
+        if !available {
+            ui.disable();
+        }
+        let mut action = None;
+        for (label, target) in [
+            (
+                if pce {
+                    t!("shell-debugger-pce-symbol-listing")
+                } else {
+                    "Jump to listing".into()
+                },
+                Action::Listing(entry.address),
+            ),
+            (
+                if pce {
+                    t!("shell-debugger-pce-symbol-break")
+                } else {
+                    "Set breakpoint".into()
+                },
+                Action::Breakpoint(entry.address),
+            ),
+            (
+                if pce {
+                    t!("shell-debugger-pce-symbol-memory")
+                } else {
+                    "Open in memory".into()
+                },
+                Action::Memory(space, memory),
+            ),
+        ] {
+            let button = ui.button(label.as_str());
+            ui.ctx().accesskit_node_builder(button.id, |node| {
+                node.set_label(format!("{label} for {}", entry.name));
+            });
+            if button.clicked() {
+                action = Some(target);
+            }
+        }
+        action
+    })
+    .inner
 }
 
 fn includes(text: &str, query: &str) -> bool {

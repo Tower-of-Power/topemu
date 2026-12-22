@@ -9,7 +9,7 @@ use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
     Inspect, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead},
+    pce::{Pce, PceRead, PceSpace},
 };
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
@@ -207,7 +207,7 @@ fn row(
             (physical.offset(), max)
         }
         PceCodeAddress::Rom(offset) => {
-            let pc = (offset as u16) & 0x1fff;
+            let pc = u16::try_from(offset & 0x1fff).unwrap_or_default();
             let source = system
                 .pce_debug_bytes(PceSpace::Card)
                 .and_then(|bytes| bytes.get(offset as usize..))
@@ -458,8 +458,12 @@ impl Probe for PceSession {
             PceCodeAddress::Logical(pc) => huc6280::decode(pc, bytes, &mpr).map(|row| row.text),
             PceCodeAddress::Physical(physical) => huc6280::decode(physical.offset(), bytes, &mpr)
                 .map(|row| physical_text(&row, physical)),
-            PceCodeAddress::Rom(offset) => huc6280::decode((offset as u16) & 0x1fff, bytes, &mpr)
-                .map(|row| top_probe::listing::pce::rom_text(&row, offset)),
+            PceCodeAddress::Rom(offset) => huc6280::decode(
+                u16::try_from(offset & 0x1fff).unwrap_or_default(),
+                bytes,
+                &mpr,
+            )
+            .map(|row| top_probe::listing::pce::rom_text(&row, offset)),
         }
     }
 

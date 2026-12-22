@@ -826,14 +826,14 @@ fn debugger_steps_source_and_binds_an_image_bank_independently_of_the_mpr_page()
         RunOutcome::Stopped(_)
     ));
     session.clear_rule(bp).unwrap();
-    let step = StepUnit::Source {
+    let source_step = StepUnit::Source {
         master: PCE_CPU_SOURCE,
     };
-    session.step(step).unwrap();
+    session.step(source_step).unwrap();
     let RunOutcome::Stopped(stop) = run_debug(&mut session, &mut audio) else {
         panic!("source step")
     };
-    assert_eq!(stop.stops[0].detail, StopDetail::Step(step));
+    assert_eq!(stop.stops[0].detail, StopDetail::Step(source_step));
     assert_eq!(stop.stops[0].location.as_ref().unwrap().pc, 0x4000);
     assert_eq!(
         session.location(PCE_CPU_SOURCE).unwrap().label.unwrap().0,

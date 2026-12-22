@@ -44,44 +44,7 @@ impl Debugger {
             if is_pce {
                 command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
             }
-            ui.horizontal(|ui| {
-                let mut capture = console.enabled;
-                let capture_label = if is_gb {
-                    "Capture GB debug console"
-                } else {
-                    "Capture KDebug output"
-                };
-                if !is_pce && ui.checkbox(&mut capture, capture_label).changed() {
-                    command = Some(Command::SetKDebugConsole(capture));
-                }
-                let has_output = !console.lines.is_empty() || console.dropped != 0;
-                if ui
-                    .add_enabled(
-                        has_output,
-                        egui::Button::new(if is_pce {
-                            t!("shell-debugger-pce-copy")
-                        } else {
-                            "Copy all".into()
-                        }),
-                    )
-                    .clicked()
-                {
-                    ui.ctx().copy_text(copy_all(console));
-                }
-                if ui
-                    .add_enabled(
-                        has_output,
-                        egui::Button::new(if is_pce {
-                            t!("shell-debugger-pce-clear")
-                        } else {
-                            "Clear".into()
-                        }),
-                    )
-                    .clicked()
-                {
-                    command = Some(Command::ClearKDebugConsole);
-                }
-            });
+            command = console_buttons(ui, console, is_pce, is_gb).or(command);
             if console.dropped != 0 {
                 let dropped = ui.weak(if is_pce {
                     t!(
@@ -134,6 +97,55 @@ impl Debugger {
         });
         command
     }
+}
+
+fn console_buttons(
+    ui: &mut Ui,
+    console: &ConsoleView,
+    is_pce: bool,
+    is_gb: bool,
+) -> Option<Command> {
+    ui.horizontal(|ui| {
+        let mut capture = console.enabled;
+        let mut command = None;
+        let capture_label = if is_gb {
+            "Capture GB debug console"
+        } else {
+            "Capture KDebug output"
+        };
+        if !is_pce && ui.checkbox(&mut capture, capture_label).changed() {
+            command = Some(Command::SetKDebugConsole(capture));
+        }
+        let has_output = !console.lines.is_empty() || console.dropped != 0;
+        if ui
+            .add_enabled(
+                has_output,
+                egui::Button::new(if is_pce {
+                    t!("shell-debugger-pce-copy")
+                } else {
+                    "Copy all".into()
+                }),
+            )
+            .clicked()
+        {
+            ui.ctx().copy_text(copy_all(console));
+        }
+        if ui
+            .add_enabled(
+                has_output,
+                egui::Button::new(if is_pce {
+                    t!("shell-debugger-pce-clear")
+                } else {
+                    "Clear".into()
+                }),
+            )
+            .clicked()
+        {
+            return Some(Command::ClearKDebugConsole);
+        }
+        command
+    })
+    .inner
 }
 
 fn pce_controls(

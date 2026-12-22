@@ -35,9 +35,13 @@ pub fn physical_text(
 /// Format a relative jump in a linear HuCard listing, within its image page.
 #[must_use]
 pub fn rom_text(row: &crate::huc6280::Row<'_>, offset: u32) -> String {
-    relative_text(row, (offset as u16) & 0x1fff, |target| {
-        (target < 0x2000).then(|| format!("ROM:{:X}", (offset & !0x1fff) | u32::from(target)))
-    })
+    relative_text(
+        row,
+        u16::try_from(offset & 0x1fff).unwrap_or_default(),
+        |target| {
+            (target < 0x2000).then(|| format!("ROM:{:X}", (offset & !0x1fff) | u32::from(target)))
+        },
+    )
 }
 
 fn relative_text(

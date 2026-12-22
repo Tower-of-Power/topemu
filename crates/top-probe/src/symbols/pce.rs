@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! HuC6280 sidecar symbols and source positions.
+//! `HuC6280` sidecar symbols and source positions.
 //!
 //! Explicit MPR-bank labels use bank and offset; linked HuCard bytes use
 //! headerless image offsets. The runtime projects a resolved address onto both
@@ -48,6 +48,7 @@ use super::{SourceLines, ld65};
 use crate::snes_symbols::{SnesCpu, SnesImporter, wla};
 
 const PAGE: u32 = 0x2000;
+const MAX_ROM_BYTES: u32 = 0x100_0000;
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SYMBOLS: usize = 65_536;
 
@@ -75,8 +76,8 @@ impl ImageLayout {
 
     fn project(self, offset: u32) -> Option<(PceCodeAddress, u32)> {
         match self {
-            Self::HuCard { len } if offset < len && offset < MAX_BYTES as u32 => {
-                Some((PceCodeAddress::Rom(offset), len - offset))
+            Self::HuCard { len } if offset < len && offset < MAX_ROM_BYTES => {
+                Some((PceCodeAddress::Rom(offset), len.min(MAX_ROM_BYTES) - offset))
             }
             Self::CdPayload {
                 file_offset,
@@ -93,7 +94,7 @@ impl ImageLayout {
                     (len - relative).min(0x20_0000 - physical.physical()),
                 ))
             }
-            _ => None,
+            Self::HuCard { .. } => None,
         }
     }
 }
