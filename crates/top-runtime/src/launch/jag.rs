@@ -21,7 +21,9 @@ pub struct JagLaunch {
     pub cartridge: Option<Cartridge>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
-    pub pad_label: String,
+    /// Names of the port devices, indexed by [`top_core::jag::Controller`]
+    /// code.
+    pub device_labels: [String; 8],
 }
 
 impl JagLaunch {
@@ -41,7 +43,7 @@ impl JagLaunch {
                 0,
                 NonZeroU64::MIN,
                 &self.label,
-                &self.pad_label,
+                &self.device_labels,
             )
             .map_err(io::Error::other)?;
             let mut stores = Vec::new();

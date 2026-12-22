@@ -115,11 +115,11 @@
 //!    clear. From the first 68000 cycle the host reads and writes GPU
 //!    registers and local RAM normally, and the OP and blitter may run
 //!    as soon as the program enables or launches them. GO starts the GPU
-//!    at G_PC, which resets to `$F03000`; there is no forced start
+//!    at `G_PC`, which resets to `$F03000`; there is no forced start
 //!    address and no completion event. A cold start, a soft reset and a CD
 //!    boot use this same state. No lock flag exists in the machine or in
 //!    savestates. Consensus (Virtual Jaguar, MAME) for the stopped GPU and the
-//!    absence of a lock, single-source (Virtual Jaguar) for the G_PC reset
+//!    absence of a lock, single-source (Virtual Jaguar) for the `G_PC` reset
 //!    value; MAME never assigns one at reset. \[4\] \[6\] \[10\]
 //!
 //!    The manual describes a stricter machine: a LOCK bit set by reset
@@ -295,7 +295,7 @@ pub use cart::{Cartridge, CartridgeFormat, CartridgeProfile};
 pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
-pub use ports::Pad;
+pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};

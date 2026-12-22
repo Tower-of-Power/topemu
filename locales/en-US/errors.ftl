@@ -209,6 +209,20 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
+jaguar-port-empty = Nothing connected
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
+jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
+jaguar-rotary = Rotary controller
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
+jaguar-rotary-identified = Rotary controller (detectable)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
+jaguar-mouse-st = Atari ST mouse
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
+jaguar-mouse-amiga = Amiga mouse
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
+jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
 jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.

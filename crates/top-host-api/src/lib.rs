@@ -507,6 +507,29 @@ pub enum HostEventKind {
     AtariPause {
         pressed: bool,
     },
+    /// Plug `device` into Jaguar controller port 0 or 1 at the event tick,
+    /// with no restart: 0 nothing, 1 pad, 2 Team Tap, 3 rotary, 4 rotary
+    /// with the identifying diode, 5 ST mouse, 6 Amiga mouse, 7 Amiga mouse
+    /// on an ST adapter. The mice fit port 1 only. The new device starts
+    /// released. Movies record it like any other input.
+    JagAttach {
+        port: u32,
+        device: u8,
+    },
+    /// Plug or unplug the pad in one Jaguar Team Tap socket (0..4). Its pads
+    /// report through `TapPad` (`ea` false) and `JagTapKeypad`.
+    JagTapSocket {
+        port: u32,
+        socket: u8,
+        connected: bool,
+    },
+    /// The keypad of the pad in a Jaguar Team Tap socket, laid out as in
+    /// `AtariKeypad`.
+    JagTapKeypad {
+        port: u32,
+        socket: u8,
+        rows: [u8; 4],
+    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
