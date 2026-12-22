@@ -325,7 +325,7 @@ impl System<Pce> {
             PceSpace::VdcRegisters => (chips.vdc.peek_register(u8::try_from(word).ok()?)?, None),
             _ => return None,
         };
-        let value = *value.to_le_bytes().get(usize::from(lane))?;
+        let value = *value.to_le_bytes().as_slice().get(usize::from(lane))?;
         let storage = id.map(|id| StorageByte {
             id,
             offset: u32::from(word) * 2 + u32::from(lane),

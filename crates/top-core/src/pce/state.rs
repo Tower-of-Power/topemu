@@ -14,7 +14,7 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE, WRAM},
+    board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE},
     debug::cpu_timing,
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
