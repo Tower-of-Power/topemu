@@ -12,3 +12,4 @@ workspace = true
 
 [dependencies]
 top-state = { path = "../top-state" }
+sha2 = { version = "0.10", default-features = false }
