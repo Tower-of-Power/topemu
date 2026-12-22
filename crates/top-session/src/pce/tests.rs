@@ -926,6 +926,51 @@ fn debugger_console_keeps_only_retired_print_writes() {
 }
 
 #[test]
+fn debugger_uses_the_captured_sf2_chunk_for_trace_symbols() {
+    use alloc::sync::Arc;
+    use top_core::pce::PceMapper;
+    use top_probe::symbols::pce::{ImageLayout, PceSymbols, qualified_bank};
+
+    let mut rom = vec![0; 0x28_0000];
+    rom[0x1ffe..0x2000].copy_from_slice(&0xe000u16.to_le_bytes());
+    let profile = PceProfile {
+        mapper: PceMapper::Sf2,
+        ..PceProfile::default()
+    };
+    let mut session = PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap();
+    let (symbols, diagnostics) = PceSymbols::import(
+        vec![(
+            "demo.sym",
+            "Bank Addr Label\n40 4000 entry\n01:40 4000 overlay\n",
+        )],
+        ImageLayout::HuCard { len: 0x28_0000 },
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    session.set_pce_symbols(Arc::new(symbols));
+    let rom = session
+        .system
+        .pce_debug_storage_id(top_core::pce::PceSpace::Card)
+        .unwrap();
+    let captured = qualified_bank(
+        0x8_0000,
+        Some(rom),
+        Some(top_core::pce::StorageByte {
+            id: rom,
+            offset: 0x10_0000,
+            lane: 0,
+        }),
+    );
+    assert_eq!(
+        session.symbol_at(PCE_CPU_SOURCE, 0x4000, Some(0x40)),
+        Some(("entry".into(), 0)),
+    );
+    assert_eq!(
+        session.symbol_at(PCE_CPU_SOURCE, 0x4000, Some(captured)),
+        Some(("overlay".into(), 0)),
+    );
+}
+
+#[test]
 fn timing_capture_observes_video_waits_and_transfers_without_changing_state() {
     use top_host_api::{PceAddress, Probe, WorkspaceCommand};
 
