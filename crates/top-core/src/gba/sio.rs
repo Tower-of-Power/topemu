@@ -263,6 +263,13 @@ pub(super) struct SerialBaseline {
 }
 
 impl SerialBaseline {
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            pins_low: self.pins_low,
+            ..Self::default()
+        };
+    }
+
     pub(super) fn advance(&mut self, at: MasterCycle) -> u16 {
         if self.end != Some(at.0) {
             return 0;

@@ -405,7 +405,6 @@ use super::{
     ports::{ByteOp, DmaChannel, DmaRequest, PakBeat, PakInitiator, PakSequence, PakWindow, RomOp},
     power::{GAME_PAK, Power},
     prefetch::Prefetch,
-    sio::SerialBaseline,
     timers::Timers,
 };
 
@@ -1133,7 +1132,7 @@ impl Machine {
 
     fn apply_boot_preset(&mut self) {
         if self.firmware.post {
-            self.iwram.fill(0x7e00, 0x200, 0);
+            assert!(self.iwram.fill(0x7e00, 0x200, 0));
             self.devices.ppu.mmio(
                 MasterCycle(self.board.tick),
                 Mmio::Write {
@@ -1144,10 +1143,10 @@ impl Machine {
             );
         }
         if let Some(image) = &self.multiboot {
-            self.ewram.write(0, image);
+            assert!(self.ewram.write(0, image));
             // Preset v1 models a preloaded Multiplayer child in slot 1.
-            self.ewram.write(0xc4, &[3, 1]);
-            self.iwram.write(0x7ffa, &[1]);
+            assert!(self.ewram.write(0xc4, &[3, 1]));
+            assert!(self.iwram.write(0x7ffa, &[1]));
         }
     }
 
@@ -1166,10 +1165,11 @@ impl Machine {
             field_start: self.board.field_start,
             fields: self.board.fields,
             context: self.cpu.snapshot().into(),
+            irq: self.board.irq.reset(),
             ..Board::cold(at)
         };
         self.devices.ppu.reset_raster(MasterCycle(at));
-        self.devices.sio = SerialBaseline::default();
+        self.devices.sio.reset();
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();
@@ -1186,20 +1186,7 @@ impl Machine {
         if self.devices.sound.deadline() == edge {
             self.devices.sound.advance(edge, out);
         }
-        let mut sio_irq = 0;
-        while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
-            self.board.inputs.rotate_left(1);
-            self.board.inputs[INPUT_SLOTS - 1] = None;
-            match input.event() {
-                GbaInput::Keys(keys) => self.board.irq.set_keys(keys.bits()),
-                GbaInput::ExternalSio(pins) => sio_irq |= self.devices.sio.receive(pins),
-                GbaInput::Reset => {
-                    self.reset(edge);
-                    sio_irq = 0;
-                }
-                GbaInput::Cartridge(_) => unreachable!("unsupported input"),
-            }
-        }
+        let sio_irq = self.apply_inputs(edge);
         if edge != self.firmware.power.next(at) {
             let cart_irq = self.cart_edge(edge);
             if self.firmware.power.waiting() {
@@ -1302,6 +1289,24 @@ impl Machine {
             );
         }
         self.board.tick += 1;
+    }
+
+    fn apply_inputs(&mut self, edge: u64) -> u16 {
+        let mut sio_irq = 0;
+        while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
+            self.board.inputs.rotate_left(1);
+            self.board.inputs[INPUT_SLOTS - 1] = None;
+            match input.event() {
+                GbaInput::Keys(keys) => self.board.irq.set_keys(keys.bits()),
+                GbaInput::ExternalSio(pins) => sio_irq |= self.devices.sio.receive(pins),
+                GbaInput::Reset => {
+                    self.reset(edge);
+                    sio_irq = 0;
+                }
+                GbaInput::Cartridge(_) => unreachable!("unsupported input"),
+            }
+        }
+        sio_irq
     }
 
     fn cart_edge(&mut self, edge: u64) -> u16 {

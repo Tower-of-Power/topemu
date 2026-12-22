@@ -182,6 +182,13 @@ pub(super) struct Irq {
 }
 
 impl Irq {
+    pub(super) fn reset(self) -> Self {
+        Self {
+            keys: self.keys,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn request(&mut self, bits: u16) {
         self.pending.flags |= bits;
         self.publish |= bits != 0;

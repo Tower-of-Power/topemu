@@ -2,6 +2,8 @@
 //! Board firmware gates for #498. The SWI expectations come from the open
 //! BIOS README's independent acceptance vectors and the STOP timing from ADR-0034.
 
+extern crate std;
+
 use alloc::{boxed::Box, vec};
 use sha2::{Digest, Sha256};
 
@@ -135,6 +137,25 @@ fn open_intro_boots_valid_synthetic_header() {
     assert_eq!(peek(&sys, 0, Size::Long), word);
 }
 
+#[test]
+fn protected_word_uses_full_bios_fetch_and_survives_restore() {
+    let mut sys = super::synthetic(&[0xfffe, 0xeaff]);
+    sys.machine.sys.bios[..16].copy_from_slice(&code(&[
+        0xe3a0_0302, // mov r0, #08000000
+        0xe1a0_f000, // mov pc, r0
+        0xe1a0_0000,
+        0xe1a0_1001, // final BIOS lead fetch before leaving
+    ]));
+    sys.run_to(cut(100), &mut ()).unwrap();
+    assert_eq!(peek(&sys, 0, Size::Long), 0xe1a0_1001);
+    assert_eq!(peek(&sys, 1, Size::Byte), 0x10);
+    let mut slot = sys.gba_slot();
+    sys.save_gba_slot(&mut slot).unwrap();
+    sys.machine.sys.firmware.protected_word = 0;
+    sys.load_gba_slot(&mut slot).unwrap();
+    assert_eq!(peek(&sys, 2, Size::Word), 0xe1a0);
+}
+
 fn swi_div(source: GbaFirmwareSource, stock: Option<&[u8]>) -> [u32; 3] {
     let words = [
         0xe59f_0008, // ldr r0, [pc, #8]
@@ -160,9 +181,9 @@ fn intrwait(source: GbaFirmwareSource, stock: Option<&[u8]>, vblank: bool) {
     };
     let mut sys = machine(&words, source, GbaEntry::DirectCart, stock);
     let m = &mut sys.machine.sys;
-    m.iwram.write(0x7ff8, &[9, 0]);
-    m.iwram.write(0x7ffc, &0x0300_0000_u32.to_le_bytes());
-    m.iwram.write(
+    assert!(m.iwram.write(0x7ff8, &[9, 0]));
+    assert!(m.iwram.write(0x7ffc, &0x0300_0000_u32.to_le_bytes()));
+    assert!(m.iwram.write(
         0,
         &code(&[
             0xe59f_0018, // ldr r0, =04000200
@@ -176,7 +197,7 @@ fn intrwait(source: GbaFirmwareSource, stock: Option<&[u8]>, vblank: bool) {
             0x0400_0200,
             0x0300_7ff8,
         ]),
-    );
+    ));
     m.seed_firmware_io(0x004, Size::Word, 8);
     m.seed_firmware_io(0x200, Size::Word, 1);
     if vblank {
