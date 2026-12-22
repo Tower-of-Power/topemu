@@ -420,3 +420,135 @@
 //! 15. ADR-0020, *Amendment to ADR-0005 §2.1*,
 //!     `docs/adr/0020-atari-2600-family.md:176-202`, and the 2600 board header
 //!     `crates/top-core/src/a2600/mod.rs`.
+
+use alloc::boxed::Box;
+
+use sha1::{Digest, Sha1};
+use top_riot::Riot;
+use top_state::Pod;
+use top_tia::{TimingShell, TriggerInputs, audio::Audio};
+use top_time::A7800TimingProfile;
+
+use super::{BiosRole, PowerOnError, cart::Flat, decode::Control, ports::Ports};
+
+pub(super) struct Bios(Box<[u8]>);
+
+impl Bios {
+    pub(super) fn resolve(
+        region: A7800TimingProfile,
+        candidates: &[&[u8]],
+    ) -> Result<Self, PowerOnError> {
+        let role = BiosRole::for_region(region);
+        let mut matching = candidates
+            .iter()
+            .copied()
+            .filter(|bytes| bytes.len() == role.len() && Sha1::digest(bytes)[..] == role.sha1());
+        let Some(bytes) = matching.next() else {
+            return Err(if candidates.is_empty() {
+                PowerOnError::BiosMissing(role)
+            } else {
+                PowerOnError::BiosWrong(role)
+            });
+        };
+        if matching.next().is_some() {
+            return Err(PowerOnError::BiosAmbiguous(role));
+        }
+        Ok(Self(Box::from(bytes)))
+    }
+
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    pub(super) fn read(&self, address: u16) -> u8 {
+        let start = 0x1_0000 - self.0.len();
+        usize::from(address)
+            .checked_sub(start)
+            .and_then(|offset| self.0.get(offset).copied())
+            .unwrap_or(0xff)
+    }
+
+    #[cfg(test)]
+    pub(super) fn synthetic(bytes: &[u8]) -> Self {
+        Self(Box::from(bytes))
+    }
+}
+
+#[derive(Clone, Copy, Pod)]
+pub(super) struct Tia {
+    #[id(1)]
+    pub(super) timing: TimingShell,
+    #[id(2)]
+    pub(super) audio: Audio,
+    #[id(3)]
+    pub(super) pending: Option<[u8; 2]>,
+    #[id(4)]
+    pub(super) trigger: TriggerInputs,
+}
+
+impl Tia {
+    pub(super) const COLD: Self = Self {
+        timing: TimingShell::COLD,
+        audio: Audio::COLD,
+        pending: None,
+        trigger: {
+            let mut trigger = TriggerInputs::COLD;
+            trigger.vblank(0);
+            trigger
+        },
+    };
+
+    pub(super) fn clock(&mut self, at: u64) {
+        let write = self
+            .pending
+            .take()
+            .map(|[register, value]| (register, value));
+        if at != 0 {
+            self.timing.end_clock(at, write);
+        }
+        if let Some((1, value)) = write {
+            self.trigger.vblank(value);
+        }
+        self.timing.start_clock(write);
+        self.audio.clock(write);
+    }
+}
+
+pub(super) struct Bus {
+    pub(super) control: Control,
+    pub(super) residue: u8,
+    pub(super) ram: top_state::MemBlock,
+    pub(super) riot: Riot,
+    pub(super) tia: Tia,
+    pub(super) ports: Ports,
+    pub(super) cart: Flat,
+    pub(super) bios: Bios,
+}
+
+impl Bus {
+    pub(super) fn publish_triggers(&mut self) {
+        self.tia.trigger.publish(
+            self.ports
+                .trigger_pins(self.riot.registers, self.control.tia_video()),
+            self.tia.timing.vblank_pins(),
+        );
+    }
+
+    pub(super) fn tia_read(&self, address: u16) -> u8 {
+        let register = address.to_le_bytes()[0] & 15;
+        let vblank = self.tia.timing.vblank_pins();
+        let high = match register {
+            8..=11 => vblank & 0x80 == 0 && self.ports.analog(register - 8),
+            12..=13 => self.tia.trigger.levels(vblank) & (1 << (register - 12)) != 0,
+            _ => false,
+        };
+        (u8::from(high) << 7) | (self.residue & 0x3f)
+    }
+}
+
+pub(super) const fn maria_region(profile: A7800TimingProfile) -> top_maria::Region {
+    match profile {
+        A7800TimingProfile::Ntsc => top_maria::Region::Ntsc,
+        A7800TimingProfile::Pal => top_maria::Region::Pal,
+    }
+}

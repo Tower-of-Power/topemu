@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 use top_bus::pce_observe::StorageByte;
 use top_huc6270::Beam;
 use top_huc6280::{Access, Cpu, Io, Lines, Phase, Read, Registers, Snapshot, Speed, translate};
+use top_hucpsg::ChannelView;
 use top_state::{Pod, Put};
 
 use super::{Pce, PceSpace, decode::PortRead, video};
@@ -41,6 +42,22 @@ pub struct PceCpuView {
     pub timer_reload: u8,
     pub timer_prescale: u16,
     pub timer_enabled: bool,
+}
+
+/// PSG and held mixer state at the cut.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PcePsgView {
+    pub selected: u8,
+    pub global_volume: u8,
+    pub lfo_frequency: u8,
+    pub lfo_control: u8,
+    pub channels: [ChannelView; 6],
+    pub waves: [[u8; 32]; 6],
+    /// Each channel's `[left, right]` level in the chip's native units.
+    pub outputs: [[i32; 2]; 6],
+    pub level: [i32; 2],
+    /// The normalized stem the mixer is holding.
+    pub stem: [i16; 2],
 }
 
 /// Inspect the CPU's existing read-only scalar codec. Field IDs come from
@@ -171,6 +188,37 @@ impl System<Pce> {
             timer_reload: io.reload,
             timer_prescale: io.prescale,
             timer_enabled: io.enabled,
+        }
+    }
+
+    /// Inspect the PSG without advancing it or touching its latches.
+    ///
+    /// # Panics
+    /// Never: the chip has six channels.
+    #[must_use]
+    pub fn pce_psg(&self) -> PcePsgView {
+        let sound = &self.machine.sys.devices.sound;
+        let psg = sound.psg();
+        let quiet = sound.quiet_ticks(self.cut().edge);
+        PcePsgView {
+            selected: psg.selected(),
+            global_volume: psg.global_volume(),
+            lfo_frequency: psg.lfo_frequency(),
+            lfo_control: psg.lfo_control(),
+            channels: core::array::from_fn(|channel| {
+                psg.channel_after(channel, quiet)
+                    .expect("the chip has six channels")
+            }),
+            waves: core::array::from_fn(|channel| {
+                let mut wave = [0; 32];
+                if let Some(entries) = psg.wave(channel) {
+                    wave.copy_from_slice(entries);
+                }
+                wave
+            }),
+            outputs: core::array::from_fn(|channel| psg.channel_output(channel)),
+            level: psg.level(),
+            stem: sound.mixer().psg_stem(),
         }
     }
 

@@ -4,9 +4,10 @@
 use alloc::vec::Vec;
 
 use sha2::{Digest, Sha256};
-use top_audio::pce::{PceMixState, PceMixer};
+use top_audio::pce::{OutputPath, PceMixer};
 use top_huc6270::{Vdc, vce::Vce};
 use top_huc6280::{Cpu, Phase, Snapshot};
+use top_hucpsg::{Psg, PsgScalars};
 use top_state::{
     Form, Get, MachineIdentity, MemBlock, MemId, Pod, Put, Scratch, StateError, Stateful,
     file::{
@@ -27,7 +28,7 @@ use super::{
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
     profile::PceProfile,
-    sound::{self, MixState, Sound},
+    sound::{self, SoundState},
     video::{self, Clock, Raster, Saved, VceImage, VdcImage, Video},
 };
 use crate::System;
@@ -35,10 +36,7 @@ use crate::System;
 const ROOT: [u8; 4] = *b"PCEB";
 const CPU_PATH: [u8; 4] = *b"CPU0";
 const VERSION: u16 = 1;
-const SINGLE_POLICY: &[u8] =
-    b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1; silent mixer 1";
-const SINGLE_CD_POLICY: &[u8] =
-    b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1; CD mixer 2";
+const SINGLE_POLICY: &[u8] = b"PCE single VDC/VCE v1; master lattice; tie order 1; VCE tap 1";
 const LIVE_VIDEO_VERSION: u16 = 2;
 // HuC6280 action lock and XXH64 of current continuation digests in form order.
 const CPU_BEHAVIOUR: u64 = 0x426c_f053_f184_8316;
@@ -67,10 +65,10 @@ impl Parameters {
     }
 
     const fn policy(&self) -> &'static [u8] {
-        match (self.single_video, self.cd.is_some()) {
-            (true, true) => SINGLE_CD_POLICY,
-            (true, false) => SINGLE_POLICY,
-            (false, _) => board::POLICY,
+        if self.single_video {
+            SINGLE_POLICY
+        } else {
+            board::POLICY
         }
     }
 
@@ -94,15 +92,10 @@ impl Parameters {
         self.media.len() - 1
     }
 
-    pub(super) fn cd_mixer(&self) -> Option<PceMixer> {
-        use super::profile::PceRevision;
-        use top_hucpsg::Revision;
-        let revision = match self.profile.revision {
-            PceRevision::Huc6280 => Revision::HuC6280,
-            PceRevision::Huc6280A => Revision::HuC6280A,
-        };
-        self.cd
-            .map(|cd| PceMixer::power_on(revision, cd.unit.output()))
+    /// The configuration's power-on mixer.
+    pub(super) fn mixer(&self) -> PceMixer {
+        let path = self.cd.map_or(OutputPath::Card, |cd| cd.unit.output());
+        PceMixer::power_on(sound::revision(self.profile), path)
     }
 
     fn parts(&self) -> [u8; 9] {
@@ -118,6 +111,7 @@ impl Parameters {
         let medium = &self.media[0];
         let mut digest = Sha256::new();
         digest.update(self.policy());
+        digest.update(sound::POLICY);
         digest.update(self.table);
         digest.update(CPU_BEHAVIOUR.to_be_bytes());
         digest.update(CPU_CONTRACT.to_be_bytes());
@@ -163,6 +157,10 @@ impl Parameters {
                 IdentityField {
                     name: "parts and decode",
                     bytes: &self.parts(),
+                },
+                IdentityField {
+                    name: "PSG and mixer",
+                    bytes: sound::POLICY,
                 },
                 IdentityField {
                     name: "Exact table",
@@ -333,7 +331,7 @@ struct CoreScalars {
     #[id(3)]
     input: PadState,
     #[id(4)]
-    mix: MixState,
+    mix: SoundState,
     #[id(5)]
     board: BoardState,
     #[id(6)]
@@ -342,8 +340,8 @@ struct CoreScalars {
     cd: Option<CdState>,
     #[id(8)]
     bram: BramState,
-    #[id(9)]
-    cd_mix: PceMixState,
+    #[id(10)]
+    psg: PsgScalars,
 }
 
 /// Whole-board scalar snapshot. Device instances keep their own codecs.
@@ -372,12 +370,9 @@ macro_rules! instances {
         }
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
-        if $configured {
-            $visit!(cd_mix, PceMixState, sound::PATH, sound::CHUNK, 2u16);
-        } else {
-            $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
-        }
+        $visit!(mix, SoundState, sound::PATH, sound::CHUNK, sound::VERSION);
         $visit!(board, BoardState, board::PATH, ROOT, VERSION);
+        $visit!(psg, PsgScalars, Psg::PATH, Psg::CHUNK, Psg::VERSION);
     };
 }
 
@@ -405,7 +400,7 @@ impl Machine {
             video: self.devices.video.save(),
             cd: cd.map(super::expansion::CdExpansion::save),
             bram: cd.map_or_else(BramState::default, |cd| cd.gate),
-            cd_mix: self.devices.sound.cd_mix(),
+            psg: self.devices.sound.save_psg(),
         };
         PceScalars {
             core,
@@ -433,14 +428,9 @@ impl Stateful for Machine {
         self.devices.card.load(core.card);
         self.cpu.load_scalars(&core.cpu);
         self.devices.input = Input::Pad(core.input);
-        match (&mut self.devices.expansion, &mut self.devices.sound) {
-            (Expansion::Cd(cd), Sound::Cd(mixer)) => {
-                cd.restore(core.cd.as_ref().expect("validated CD state"), core.bram);
-                mixer
-                    .restore(core.cd_mix)
-                    .expect("validated CD mixer state");
-            }
-            (_, sound) => *sound = Sound::Silent(core.mix),
+        self.devices.sound.load(core.mix, &core.psg);
+        if let Expansion::Cd(cd) = &mut self.devices.expansion {
+            cd.restore(core.cd.as_ref().expect("validated CD state"), core.bram);
         }
         if let (Some(chips), Some(saved)) = (self.devices.video.chips_mut(), &s.single) {
             chips.load(saved);
@@ -453,6 +443,8 @@ impl Stateful for Machine {
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         let core = &s.core;
         Cpu::validate(&core.cpu, &())?;
+        core.mix
+            .validate(&core.psg, config.profile, config.mixer())?;
         if !core.card.fits(config.profile.mapper)
             || core.input.pins > 3
             || s.single.is_some() != config.single_video
@@ -483,6 +475,10 @@ impl Stateful for Machine {
             || (s.single.is_none() && !s.core.video.valid(edge))
             || (edge == 0 && board.irq_since != 0)
             || (edge != 0 && board.irq_since >= edge)
+            || !s
+                .core
+                .mix
+                .valid_cut(&s.core.psg, config.profile, config.mixer(), edge)
             || !board.valid_queue(edge)
             || !s.valid_expansion(config, edge)
             || !s.valid_cpu_cut(edge)
@@ -499,6 +495,7 @@ impl Stateful for Machine {
             cd::board::WORK,
             cd::board::STAGED,
             board::WRAM,
+            sound::WAVE,
             video::PALETTE,
             video::VRAM,
             video::SATB,
@@ -514,6 +511,7 @@ impl Stateful for Machine {
             f(&cd.drive.staged);
         }
         f(&self.devices.wram);
+        self.devices.sound.psg().blocks(&mut f);
         if let Some(video) = self.devices.video.chips() {
             video.blocks(f);
         }
@@ -531,6 +529,7 @@ impl Stateful for Machine {
             f(&mut cd.drive.staged);
         }
         f(&mut self.devices.wram);
+        self.devices.sound.psg_mut().blocks_mut(&mut f);
         if let Some(video) = self.devices.video.chips_mut() {
             video.blocks_mut(f);
         }
@@ -540,13 +539,19 @@ impl Stateful for Machine {
         &self,
         id: MemId,
         wire: &[u8],
-        _: &PceScalars,
-        _: Time,
+        s: &PceScalars,
+        cut: Time,
     ) -> Result<(), StateError> {
-        if id == video::PALETTE && !wire.chunks_exact(2).all(|word| word[1] <= 1) {
-            return Err(StateError::InvalidScalar);
+        if id == sound::WAVE {
+            self.devices
+                .sound
+                .psg()
+                .validate_block_wire(id, wire, &s.core.psg, cut)
+        } else if id == video::PALETTE && !wire.chunks_exact(2).all(|word| word[1] <= 1) {
+            Err(StateError::InvalidScalar)
+        } else {
+            Ok(())
         }
-        Ok(())
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -671,7 +676,7 @@ fn describe_instances<W: Put>(w: &mut W, cd: bool, single_video: bool) {
 impl PceScalars {
     fn valid_expansion(&self, config: &Parameters, edge: u64) -> bool {
         let Some(cd) = &self.core.cd else {
-            return self.core.mix.valid(edge);
+            return true;
         };
         let board = &self.core.board;
         cd.valid(edge, config.disc_count(), board.ordinal)
@@ -680,15 +685,6 @@ impl PceScalars {
                 board.queue[..board.queued()]
                     .iter()
                     .all(|p| p.ordinal != e.ordinal)
-            })
-            && config.cd_mixer().is_some_and(|mut mixer| {
-                mixer.restore(self.core.cd_mix).is_ok()
-                    && mixer.index() == edge.saturating_sub(1) / Grid::PCM
-                    && (if edge == 0 {
-                        mixer.at() == 0
-                    } else {
-                        mixer.at() < edge
-                    })
             })
             && (if edge == 0 {
                 board.irq == 0 && board.irq_since == 0
@@ -790,7 +786,7 @@ impl FileMachine for Machine {
     }
 
     fn needs_block_wire(&self, id: MemId) -> bool {
-        id == video::PALETTE
+        id == sound::WAVE || id == video::PALETTE
     }
 }
 

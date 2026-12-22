@@ -4,7 +4,7 @@
 use top_bus::pce_observe::StorageByte;
 use top_huc6280::Read;
 
-use super::{board::Devices, debug::IoView, video};
+use super::{board::Devices, debug::IoView, sound::Sound, video};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u16)]
@@ -133,7 +133,7 @@ impl Devices {
             Target::Card(address) => self.card.peek(address),
             Target::Wram(offset) => PortRead::stored(self.wram.bytes()[offset], wram_byte(offset)),
             Target::Video(port) => self.video.peek(port),
-            Target::Psg(_) => self.sound.peek(io.latch),
+            Target::Psg(_) => Sound::peek(io.latch),
             Target::Timer => PortRead::driven(io.timer_read()),
             Target::Input => {
                 PortRead::driven(self.input.read(self.japanese, self.expansion.present()))

@@ -3342,6 +3342,7 @@ dependencies = [
  "top-m68000",
  "top-m92",
  "top-madam",
+ "top-maria",
  "top-md",
  "top-mikey",
  "top-mmi-synth",

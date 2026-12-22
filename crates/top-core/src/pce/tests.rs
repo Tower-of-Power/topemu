@@ -383,6 +383,67 @@ fn tool0_mailbox_split_and_restored_digest() {
     assert_eq!(root(&mut split), digest);
 }
 
+/// Loads a square wave into channel 0, starts it, then loops.
+fn tone_fixture() -> [u8; 8192] {
+    // STA to $4800 + register, with the I/O page in MPR2.
+    fn store(asm: &mut Vec<u8>, register: u8, value: u8) {
+        asm.extend([0xa9, value, 0x8d, register, 0x48]);
+    }
+    let mut asm = vec![0xa9, 0xff, 0x53, 0x04];
+    for (register, value) in [(0, 0), (1, 0xff), (5, 0xff), (4, 0)] {
+        store(&mut asm, register, value);
+    }
+    for entry in 0..32 {
+        store(&mut asm, 6, if entry < 16 { 31 } else { 0 });
+    }
+    for (register, value) in [(2, 0x10), (3, 0), (4, 0x9f)] {
+        store(&mut asm, register, value);
+    }
+    let here = 0xe000 + u16::try_from(asm.len()).unwrap();
+    asm.push(0x4c);
+    asm.extend(here.to_le_bytes());
+    let mut rom = [0xff; 8192];
+    rom[..asm.len()].copy_from_slice(&asm);
+    rom[8190..].copy_from_slice(&0xe000u16.to_le_bytes());
+    rom
+}
+
+#[test]
+fn pce_psg_output_survives_splits_and_state_files() {
+    let create =
+        || System::new_pce(PceProfile::default(), &tone_fixture(), NonZeroU64::MIN).unwrap();
+    let end = Time::pce(40 * Grid::PCM);
+    let mut straight = create();
+    let mut expected = Capture::default();
+    assert_eq!(
+        straight.run_pce(&mut Play, end, &mut expected),
+        RunOutcome::Reached(end)
+    );
+    assert!(expected.pcm.iter().any(|&(_, frame)| frame != [0; 2]));
+    let view = straight.pce_psg();
+    assert!(view.channels[0].enabled);
+    assert_eq!(view.waves[0][0], 31);
+    assert_eq!(view.outputs[1], [0; 2]);
+    let expected_root = root(&mut straight);
+
+    // Cuts off the PSG and PCM lattices, at a boundary and just after it.
+    for cut in [Grid::PCM * 20, Grid::PCM * 20 + 1, 7 * Grid::PSG * 100 + 5] {
+        let mut split = create();
+        let mut output = Capture::default();
+        split.run_pce(&mut Play, Time::pce(cut), &mut output);
+        let mut tools = split.pce_file_tools().unwrap();
+        let mut file = vec![0; tools.bound];
+        let len = split.pce_save_file(&mut file, &mut tools).unwrap();
+        let mut restored = create();
+        restored.pce_load_file(&file[..len], &mut tools).unwrap();
+        assert_eq!(root(&mut restored), root(&mut split));
+        assert_eq!(restored.pce_psg(), split.pce_psg());
+        restored.run_pce(&mut Play, end, &mut output);
+        assert_eq!(output.pcm, expected.pcm);
+        assert_eq!(root(&mut restored), expected_root);
+    }
+}
+
 #[test]
 fn pce_timer_irq_mask_and_acknowledgement_are_cpu_owned() {
     let asm = [
