@@ -15,6 +15,48 @@ pub(super) fn align(previous: u64, current: u64, shift: u32, phrase: bool) -> u6
     }
 }
 
+pub(super) fn expansion_inhibit(source: u64, phrase: bool, next_count: u16) -> u64 {
+    if phrase {
+        let bits = source >> 56;
+        (0..8).fold(0, |mask, byte| {
+            mask | ((((bits >> byte) & 1) ^ 1) * 0xff) << (byte * 8)
+        })
+    } else if source & (1 << (next_count & 7)) == 0 {
+        u64::MAX
+    } else {
+        0
+    }
+}
+
+pub(super) fn compare_inhibit(
+    operand: u64,
+    pattern: u64,
+    bpp: u32,
+    phrase: bool,
+    source: bool,
+) -> u64 {
+    let matches = |value, key| value == key || (source && matches!(bpp, 8 | 16) && value == 0);
+    if bpp == 16 {
+        lanes(operand, |value, shift| {
+            let key = (pattern >> shift) as u16;
+            let hit = value
+                .to_le_bytes()
+                .into_iter()
+                .zip(key.to_le_bytes())
+                .all(|(value, key)| matches(value, key));
+            u16::from(hit).wrapping_neg()
+        })
+    } else if phrase || bpp == 8 {
+        let mut bytes = operand.to_le_bytes();
+        for (value, key) in bytes.iter_mut().zip(pattern.to_le_bytes()) {
+            *value = u8::from(matches(*value, key)).wrapping_neg();
+        }
+        u64::from_le_bytes(bytes)
+    } else {
+        0
+    }
+}
+
 pub(super) fn select(regs: &Registers, source: u64, destination: u64) -> u64 {
     let cmd = regs.0[B_CMD];
     let (delta, _) = halves(regs.0[B_IINC]);

@@ -4,10 +4,10 @@ use super::{
     address::{Generator, log_bpp, outer_fraction, outer_integer, x_add},
     colour, interpolate,
     registers::{
-        A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, B_CMD, B_COUNT,
-        B_DSTD, B_DSTZ, B_PATD, B_SRCD, B_SRCZ1, B_SRCZ2, BKGWREN, BUSHI, CLIP_A1, DEFERRED, DSTA2,
-        DSTEN, DSTENZ, DSTWRZ, GOURD, GOURZ, NOGO, Registers, SRCEN, SRCENX, SRCENZ, UPDA1, UPDA1F,
-        UPDA2, ZMODE, halves,
+        A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, ABORT, B_CMD, B_COUNT,
+        B_DSTD, B_DSTZ, B_PATD, B_SRCD, B_SRCZ1, B_SRCZ2, B_STOP, BCOMPEN, BKGWREN, BUSHI, CLIP_A1,
+        CMPDST, DCOMPEN, DSTA2, DSTEN, DSTENZ, DSTWRZ, GOURD, GOURZ, NOGO, RESUME, Registers,
+        SRCEN, SRCENX, SRCENZ, STOPEN, UPDA1, UPDA1F, UPDA2, ZMODE, halves,
     },
 };
 
@@ -38,16 +38,17 @@ pub struct Transfer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Idle,
+    /// An active command awaiting a B_STOP strobe. It has no scheduled work.
+    Stopped,
     Transfer(Transfer),
     /// A one-Tom-tick internal slot with no external bus effect.
     Tick,
 }
 
-/// Most recent attempted command requiring a deferred path or reserved mode.
+/// Most recent attempted command using a reserved FLAGS encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unsupported {
     pub command: u32,
-    pub command_bits: u32,
     pub invalid_a1_flags: bool,
     pub invalid_a2_flags: bool,
 }
@@ -67,6 +68,8 @@ pub(super) enum Phase {
     SourceDepth,
     DestinationDepth,
     DepthWrite,
+    Stopped,
+    ResumeColour,
 }
 
 impl Phase {
@@ -79,7 +82,8 @@ impl Phase {
             Self::Destination => 1 << 7,
             Self::DestinationDepth => 1 << 8,
             Self::DepthWrite => 1 << 10,
-            Self::Turnaround | Self::Colour => 1 << 9,
+            Self::Turnaround | Self::Colour | Self::ResumeColour => 1 << 9,
+            Self::Stopped => (1 << 9) | 2,
             _ => 1 << 2,
         };
         let outer = match self {
@@ -130,7 +134,7 @@ impl Operation {
         op
     }
 
-    fn has(&self, bits: u32) -> bool {
+    pub(super) fn has(&self, bits: u32) -> bool {
         self.regs.0[B_CMD] & bits != 0
     }
 
@@ -159,13 +163,17 @@ impl Operation {
         let (source, destination) = self.generators();
         let dst = destination.pixel(&self.regs);
         let src = source.pixel(&self.regs);
-        let (_, phrase, _) = self.format();
+        let (bpp, phrase, _) = self.format();
         let shift = dst.wrapping_sub(src) << log_bpp(destination.flags(&self.regs));
         self.shift = if self.has(SRCEN) {
             shift.to_le_bytes()[0] & if phrase { 63 } else { 7 }
         } else {
             0
         };
+        if phrase && self.has(BCOMPEN) {
+            let low = if bpp < 8 { 0 } else { dst & (64 / bpp - 1) };
+            self.shift = (self.shift & 56) | low.to_le_bytes()[0];
+        }
         self.inner = halves(self.regs.0[B_COUNT]).1;
         self.source_clip = src;
         self.start_iteration(self.has(SRCENX));
@@ -261,50 +269,86 @@ impl Operation {
         colour::align(self.regs.phrase(B_SRCZ2), current, u32::from(shift), true)
     }
 
-    fn write_mask(&self, coverage: u64) -> u64 {
-        if self.format().0 == 16 && self.has(ZMODE) {
-            coverage
-                & interpolate::depth_mask(
-                    self.source_depth(),
-                    self.regs.phrase(B_DSTZ),
-                    self.regs.0[B_CMD],
-                )
+    fn source_colour(&self) -> u64 {
+        colour::align(
+            self.previous,
+            self.current,
+            u32::from(self.shift),
+            self.format().1,
+        )
+    }
+
+    fn destination_colour(&self) -> u64 {
+        if self.has(DSTEN) {
+            self.destination
         } else {
-            coverage
+            self.regs.phrase(B_DSTD)
         }
+    }
+
+    fn inhibit_mask(&self) -> u64 {
+        let (bpp, phrase, _) = self.format();
+        let mut mask = 0;
+        if self.has(BCOMPEN) {
+            mask |= colour::expansion_inhibit(self.source_colour(), phrase, self.next_inner().0);
+        }
+        if self.has(DCOMPEN) {
+            let compare_source = !self.has(CMPDST);
+            let operand = if compare_source {
+                self.source_colour()
+            } else {
+                self.destination_colour()
+            };
+            mask |= colour::compare_inhibit(
+                operand,
+                self.regs.phrase(B_PATD),
+                bpp,
+                phrase,
+                compare_source,
+            );
+        }
+        if bpp == 16 && self.has(ZMODE) {
+            mask |= !interpolate::depth_mask(
+                self.source_depth(),
+                self.regs.phrase(B_DSTZ),
+                self.regs.0[B_CMD],
+            );
+        }
+        mask
+    }
+
+    pub(super) fn collision(&self) -> bool {
+        let (bpp, _, width) = self.format();
+        x_add(self.generators().1.flags(&self.regs)) == 1
+            && !self.has(BKGWREN)
+            && self.inhibit_mask() & self.pixel_mask(bpp, width) != 0
     }
 
     fn colour_write_mask(&self) -> Option<u64> {
         let (bpp, phrase, width) = self.format();
         let coverage = self.colour_mask();
-        let mask = self.write_mask(coverage);
         let background = self.has(BKGWREN);
+        let coverage = if coverage == 0 && !phrase && background {
+            self.pixel_mask(bpp, width)
+        } else {
+            coverage
+        };
+        let mask = coverage & !self.inhibit_mask();
         if (coverage == 0 && phrase) || (mask == 0 && !phrase && !background) {
             return None;
         }
-        Some(if coverage == 0 && !phrase {
-            // The pixel background override can also allow output through a clip.
-            self.pixel_mask(bpp, width)
-        } else {
-            mask
-        })
+        Some(mask)
     }
 
     fn colour_write(&self, mask: u64) -> u64 {
-        let (_, phrase, width) = self.format();
-        let source = colour::align(self.previous, self.current, u32::from(self.shift), phrase);
-        let destination = if self.has(DSTEN) {
-            self.destination
-        } else {
-            self.regs.phrase(B_DSTD)
-        };
-        let output = colour::select(&self.regs, source, destination);
+        let (_, _, width) = self.format();
+        let output = colour::select(&self.regs, self.source_colour(), self.destination_colour());
         colour::merge(output, self.destination, mask) & low_mask(8 * u32::from(width))
     }
 
     fn depth_write(&self) -> Option<u64> {
         let coverage = self.colour_mask();
-        let mask = self.write_mask(coverage);
+        let mask = coverage & !self.inhibit_mask();
         let (bpp, phrase, _) = self.format();
         let source = self.source_depth();
         if phrase && coverage != 0 {
@@ -323,12 +367,13 @@ impl Operation {
     }
 
     fn destination_phase(&self, after_read: bool) -> Phase {
-        // A phrase depth comparison may mask lanes even with full span coverage.
+        // A phrase comparator may mask lanes even with full span coverage.
         let (bpp, phrase, _) = self.format();
         let coverage = self.colour_mask();
+        let compare = self.has(BCOMPEN | DCOMPEN) || (bpp == 16 && self.has(ZMODE));
         let implicit_read = !self.has(BKGWREN)
             && coverage != 0
-            && ((phrase && (coverage != u64::MAX || (bpp == 16 && self.has(ZMODE)))) || bpp < 8);
+            && ((phrase && (coverage != u64::MAX || compare)) || bpp < 8);
         if self.has(DSTEN) || implicit_read {
             Phase::Destination
         } else {
@@ -379,17 +424,22 @@ impl Operation {
                 };
                 (Slot::DepthWrite, destination, Some(data), true)
             }
+            Phase::Stopped => return Action::Stopped,
             _ => return Action::Tick,
         };
         // A differently formatted source still feeds a destination-width
         // transfer. Keep the requested byte address, including any skew.
+        let font = self.has(BCOMPEN) && matches!(slot, Slot::ExtraSource | Slot::Source);
         let (address, width) = if depth {
             (
                 generator.depth_address(&self.regs, phrase),
                 if phrase { 8 } else { 2 },
             )
         } else {
-            (generator.address(&self.regs, phrase).0, width)
+            (
+                generator.address(&self.regs, phrase && !font).0,
+                if font && !phrase { 1 } else { width },
+            )
         };
         Action::Transfer(Transfer {
             slot,
@@ -400,7 +450,7 @@ impl Operation {
     }
 
     /// Retire the current slot. Return true at final writeback.
-    fn finish(&mut self, data: u64) -> bool {
+    fn finish(&mut self, data: u64, stop_enabled: bool) -> bool {
         let (source, _) = self.generators();
         match self.phase {
             Phase::ExtraSource | Phase::Source => {
@@ -431,7 +481,9 @@ impl Operation {
                 self.phase = self.before_colour(true);
             }
             Phase::Turnaround => self.phase = Phase::Colour,
-            Phase::Colour => return self.finish_colour(),
+            Phase::Colour if stop_enabled && self.collision() => self.phase = Phase::Stopped,
+            Phase::Colour | Phase::ResumeColour => return self.finish_colour(),
+            Phase::Stopped => {}
             Phase::DepthWrite => {
                 let pending = core::mem::take(&mut self.pending_depth);
                 return self.finish_iteration(pending.end);
@@ -564,11 +616,13 @@ impl Blitter {
     /// fully strobed low `B_CMD` word can start an operation.
     pub fn write_word(&mut self, offset: u32, data: u16, mask: u16, unlocked: bool) {
         let shift = 8 * (2 - (offset & 2));
-        self.programmed.write(
-            (offset / 4) as usize,
-            u32::from(data) << shift,
-            u32::from(mask) << shift,
-        );
+        let index = (offset / 4) as usize;
+        self.programmed
+            .write(index, u32::from(data) << shift, u32::from(mask) << shift);
+        if index == B_STOP {
+            self.stop_control(u32::from(data & mask) << shift);
+            return;
+        }
         if offset != 0x3a || mask != 0xffff || !unlocked || self.active.is_some() {
             return;
         }
@@ -577,13 +631,21 @@ impl Blitter {
             return;
         }
         let unsupported = unsupported(&self.programmed);
-        if unsupported.command_bits != 0
-            || unsupported.invalid_a1_flags
-            || unsupported.invalid_a2_flags
-        {
+        if unsupported.invalid_a1_flags || unsupported.invalid_a2_flags {
             self.diagnostic = Some(unsupported);
         } else {
             self.active = Some(Operation::new(self.programmed));
+        }
+    }
+
+    fn stop_control(&mut self, strobes: u32) {
+        let Some(op) = self.active.as_mut().filter(|op| op.phase == Phase::Stopped) else {
+            return;
+        };
+        if strobes & ABORT != 0 {
+            self.writeback();
+        } else if strobes & RESUME != 0 {
+            op.phase = Phase::ResumeColour;
         }
     }
 
@@ -596,7 +658,7 @@ impl Blitter {
 
     #[must_use]
     pub fn bushi(&self) -> bool {
-        self.programmed.0[B_CMD] & BUSHI != 0
+        self.active.as_ref().is_some_and(|op| op.has(BUSHI))
     }
 
     /// Sticky through later commands, cleared by reset.
@@ -616,14 +678,19 @@ impl Blitter {
         let Some(op) = &mut self.active else {
             return false;
         };
-        if !op.finish(data) {
+        if !op.finish(data, self.programmed.0[B_STOP] & STOPEN != 0) {
             return false;
         }
-        for index in [A1_PIXEL, A1_FPIXEL, A2_PIXEL] {
-            self.programmed.0[index] = op.regs.0[index];
-        }
-        self.active = None;
+        self.writeback();
         true
+    }
+
+    fn writeback(&mut self) {
+        if let Some(op) = self.active.take() {
+            for index in [A1_PIXEL, A1_FPIXEL, A2_PIXEL] {
+                self.programmed.0[index] = op.regs.0[index];
+            }
+        }
     }
 }
 
@@ -633,7 +700,6 @@ pub(super) fn unsupported(regs: &Registers) -> Unsupported {
     let command = regs.0[B_CMD];
     Unsupported {
         command,
-        command_bits: command & DEFERRED,
         invalid_a1_flags: log_bpp(a1) > 5,
         invalid_a2_flags: log_bpp(a2) > 5 || x_add(a2) == 3,
     }

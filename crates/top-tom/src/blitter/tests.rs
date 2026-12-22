@@ -107,15 +107,18 @@ fn launch_strobes_diagnostic_and_phrase_hang() {
     blitter.write_word(0x3a, 0, 0x00ff, true);
     assert_eq!(blitter.action(), Action::Idle);
 
-    // Every deferred B_CMD control is reported individually.
-    for bit in [25, 26, 27] {
-        let cmd = PATTERN | 1 << bit;
-        write(&mut blitter, 0x38, cmd);
+    for (reg, flags, a1, a2) in [(0x04, 6 << 3, true, false), (0x28, 3 << 16, false, true)] {
+        write(&mut blitter, reg, flags);
+        write(&mut blitter, 0x38, PATTERN);
         assert_eq!(blitter.action(), Action::Idle);
         let diagnostic = blitter.unsupported().unwrap();
-        assert_eq!(diagnostic.command, cmd);
-        assert_eq!(diagnostic.command_bits, 1 << bit);
+        assert_eq!(diagnostic.command, PATTERN);
+        assert_eq!(
+            (diagnostic.invalid_a1_flags, diagnostic.invalid_a2_flags),
+            (a1, a2)
+        );
         assert_eq!(Blitter::from_image(&blitter.image()), Some(blitter));
+        write(&mut blitter, reg, 0);
     }
 
     write(&mut blitter, 0x38, PATTERN);
@@ -415,4 +418,264 @@ fn gouraud_depth_saturates_words_and_keeps_wrapping_fractions() {
         expect_transfer(&blitter, Slot::DepthWrite, 16, 8, Some(expected));
         assert!(blitter.complete(0));
     }
+}
+
+const CMPDST: u32 = 1 << 25;
+const BCOMPEN: u32 = 1 << 26;
+const DCOMPEN: u32 = 1 << 27;
+const BUSHI: u32 = 1 << 29;
+
+#[test]
+fn pixel_font_reads_one_unaligned_byte_and_tests_post_decrement_bits() {
+    let mut blitter = Blitter::default();
+    write(&mut blitter, 0x04, CRY | PIXEL);
+    write(&mut blitter, 0x24, 0x100);
+    write(&mut blitter, 0x28, FLAGS | (2 << 16));
+    write(&mut blitter, 0x30, 3);
+    write(&mut blitter, 0x3c, 0x1_0008);
+    write(&mut blitter, 0x68, 0x9abc);
+    write(&mut blitter, 0x38, PATTERN | BCOMPEN | (1 << 2));
+
+    expect_transfer(&blitter, Slot::ExtraSource, 0x103, 1, None);
+    assert!(!blitter.complete(0xa5));
+    assert_eq!(blitter.action(), Action::Tick); // read-to-write
+    assert!(!blitter.complete(0));
+    for pixel in 0..8 {
+        if [0, 2, 5, 7].contains(&pixel) {
+            expect_transfer(&blitter, Slot::Colour, 2 * pixel, 2, Some(0x9abc));
+        } else {
+            assert_eq!(blitter.action(), Action::Tick);
+        }
+        assert_eq!(blitter.complete(0), pixel == 7);
+    }
+    assert_eq!(blitter.read_word(0x06), 8);
+    assert_eq!(blitter.read_word(0x2e), 3);
+    assert_eq!(blitter.unsupported(), None);
+}
+
+#[test]
+fn phrase_font_uses_shifted_high_byte_and_reads_merge_background() {
+    let mut blitter = Blitter::default();
+    write(&mut blitter, 0x04, FLAGS);
+    write(&mut blitter, 0x0c, 2);
+    write(&mut blitter, 0x24, 0x100);
+    write(&mut blitter, 0x28, FLAGS);
+    write(&mut blitter, 0x30, 1);
+    write(&mut blitter, 0x3c, 0x1_0006);
+    write(&mut blitter, 0x68, 0xa4a5_a6a7);
+    write(&mut blitter, 0x6c, 0xa0a1_a2a3);
+    write(&mut blitter, 0x38, PATTERN | BCOMPEN | (1 << 2));
+
+    expect_transfer(&blitter, Slot::ExtraSource, 0x101, 8, None);
+    assert!(!blitter.complete(0xb400_0000_0000_00ff));
+    assert_eq!(Blitter::from_image(&blitter.image()), Some(blitter));
+    expect_transfer(&blitter, Slot::Destination, 0, 8, None);
+    assert!(!blitter.complete(0xb0b1_b2b3_b4b5_b6b7));
+    assert_eq!(blitter.action(), Action::Tick);
+    assert!(!blitter.complete(0));
+    expect_transfer(&blitter, Slot::Colour, 0, 8, Some(0xb0b1_a2b3_a4a5_b6a7));
+    assert!(blitter.complete(0));
+}
+
+#[test]
+fn phrase_data_compare_combines_mixed_zero_key_bytes_and_z_lanes() {
+    let mut blitter = Blitter::default();
+    write(&mut blitter, 0x04, CRY | (1 << 6));
+    write(&mut blitter, 0x3c, 0x1_0004);
+    write(&mut blitter, 0x40, 0x5600_789b);
+    write(&mut blitter, 0x44, 0x0034_ff56);
+    write(&mut blitter, 0x68, 0x5678_789a);
+    write(&mut blitter, 0x6c, 0x1234_3456);
+    write(&mut blitter, 0x58, 0x3000_4000);
+    write(&mut blitter, 0x5c, 0x1000_2000);
+    write(&mut blitter, 0x50, 0x3333_4444);
+    write(&mut blitter, 0x54, 0x1111_2000);
+    write(&mut blitter, 0x38, PATTERN | DCOMPEN | Z_EQUAL | DSTWRZ);
+
+    expect_transfer(&blitter, Slot::Destination, 0, 8, None);
+    assert!(!blitter.complete(0xb0b1_b2b3_b4b5_b6b7));
+    assert_eq!(blitter.action(), Action::Tick);
+    assert!(!blitter.complete(0));
+    expect_transfer(&blitter, Slot::Colour, 0, 8, Some(0xb0b1_b2b3_b4b5_789a));
+    assert!(!blitter.complete(0));
+    expect_transfer(
+        &blitter,
+        Slot::DepthWrite,
+        8,
+        8,
+        Some(0x1111_2000_3333_4000),
+    );
+    assert!(blitter.complete(0));
+}
+
+#[test]
+fn data_compare_uses_unshaded_source_or_true_destination_equality() {
+    for (control, source, destination, expected) in [
+        (0, 0x44, 0x73, 0x73), // Unshaded source matches, despite the +1 shade.
+        (CMPDST, 0, 0, 1),     // Destination zero is not a wildcard.
+        (CMPDST, 0x10, 0x44, 0x44),
+    ] {
+        let mut blitter = Blitter::default();
+        write(&mut blitter, 0x04, FLAGS | PIXEL);
+        write(&mut blitter, 0x3c, 0x1_0001);
+        write(&mut blitter, 0x40, source);
+        write(&mut blitter, 0x68, 0x44);
+        write(&mut blitter, 0x70, 0x1_0000);
+        write(
+            &mut blitter,
+            0x38,
+            (COPY & !1) | DCOMPEN | control | BKGWREN | (1 << 30) | 8,
+        );
+        expect_transfer(&blitter, Slot::Destination, 0, 1, None);
+        assert!(!blitter.complete(destination));
+        assert_eq!(blitter.action(), Action::Tick);
+        assert!(!blitter.complete(0));
+        expect_transfer(&blitter, Slot::Colour, 0, 1, Some(expected));
+        assert!(blitter.complete(0));
+    }
+}
+
+#[test]
+fn dsta2_uses_destination_x_for_a1_right_clip_mask_only_when_enabled() {
+    for clip in [0, 1 << 6] {
+        let mut blitter = Blitter::default();
+        write(&mut blitter, 0x04, FLAGS);
+        write(&mut blitter, 0x08, 0x1_000b);
+        write(&mut blitter, 0x0c, 1);
+        write(&mut blitter, 0x24, 0x100);
+        write(&mut blitter, 0x28, FLAGS);
+        write(&mut blitter, 0x30, 8);
+        write(&mut blitter, 0x3c, 0x1_0008);
+        write(&mut blitter, 0x48, 0xb4b5_b6b7);
+        write(&mut blitter, 0x4c, 0xb0b1_b2b3);
+        write(&mut blitter, 0x68, 0xa4a5_a6a7);
+        write(&mut blitter, 0x6c, 0xa0a1_a2a3);
+        write(&mut blitter, 0x38, PATTERN | BKGWREN | (1 << 11) | clip);
+
+        let expected = if clip == 0 {
+            0xa0a1_a2a3_a4a5_a6a7
+        } else {
+            0xa0a1_a2b3_b4b5_b6b7
+        };
+        expect_transfer(&blitter, Slot::Colour, 0x108, 8, Some(expected));
+        assert!(blitter.complete(0));
+    }
+}
+
+#[test]
+fn collision_strobes_hold_or_retire_one_slot_with_abort_priority() {
+    for compare in [BCOMPEN, DCOMPEN, Z_EQUAL] {
+        let mut blitter = Blitter::default();
+        write(&mut blitter, 0x04, CRY | PIXEL);
+        write(&mut blitter, 0x0c, 1);
+        write(&mut blitter, 0x3c, 0x1_0001);
+        write(&mut blitter, 0x78, 4);
+        write(&mut blitter, 0x38, PATTERN | compare | DSTWRZ);
+        assert_eq!(blitter.action(), Action::Tick);
+        assert!(!blitter.complete(0));
+        assert_eq!(blitter.action(), Action::Stopped);
+        assert_eq!(blitter.status(), 0x1_1202);
+        assert_eq!(blitter.read_word(0x06), 1);
+
+        // A byte write to the upper lane cannot strobe the low controls.
+        blitter.write_word(0x7a, 7, 0xff00, true);
+        assert_eq!(blitter.action(), Action::Stopped);
+        write(&mut blitter, 0x0c, 0x5555);
+        write(&mut blitter, 0x40, 0xffff);
+        write(&mut blitter, 0x38, PATTERN | BKGWREN);
+        assert_eq!(blitter.read_word(0x06), 1);
+        assert_eq!(blitter.read_word(0x0e), 0x5555);
+        assert_eq!(blitter.action(), Action::Stopped);
+        assert!(!blitter.complete(0));
+
+        let mut aborted = blitter;
+        aborted.write_word(0x7a, 7, 0x00ff, true);
+        assert_eq!(aborted.status(), 0x805);
+        assert_eq!(aborted.read_word(0x06), 1);
+
+        blitter.write_word(0x7a, 5, 0x00ff, true);
+        assert_eq!(blitter.status(), 0x1_1200);
+        assert_eq!(Blitter::from_image(&blitter.image()), Some(blitter));
+        assert_eq!(blitter.action(), Action::Tick);
+        assert!(!blitter.complete(0));
+        assert_eq!(blitter.status(), 0x1400);
+        assert_eq!(blitter.action(), Action::Tick);
+        assert!(blitter.complete(0));
+        assert_eq!(blitter.read_word(0x06), 2);
+        assert_eq!(blitter.read_word(0x42), 0xffff);
+    }
+}
+
+#[test]
+fn collision_gate_requires_unit_x_add_and_compare_without_background() {
+    for (flags, control) in [
+        (FLAGS | PIXEL, 1 << 6), // Clipping alone.
+        (FLAGS | PIXEL, BCOMPEN | BKGWREN),
+        (FLAGS | (2 << 16), BCOMPEN), // Holding X is not XADD = 1.
+        (FLAGS, BCOMPEN),             // Phrase mode.
+    ] {
+        let mut blitter = Blitter::default();
+        write(&mut blitter, 0x04, flags);
+        write(&mut blitter, 0x3c, 0x1_0008);
+        write(&mut blitter, 0x78, 4);
+        write(&mut blitter, 0x38, PATTERN | control);
+        for _ in 0..8 {
+            assert_ne!(blitter.action(), Action::Stopped);
+            blitter.complete(0);
+        }
+        assert_eq!(blitter.action(), Action::Idle);
+    }
+}
+
+#[test]
+fn stopped_image_rejects_noncanonical_controls_phase_and_operands() {
+    let mut blitter = Blitter::default();
+    write(&mut blitter, 0x04, FLAGS | PIXEL);
+    write(&mut blitter, 0x3c, 0x1_0002);
+    write(&mut blitter, 0x78, 4);
+    write(&mut blitter, 0x38, PATTERN | BCOMPEN);
+    assert!(!blitter.complete(0));
+    write(&mut blitter, 0x78, 0); // STOPEN is live and can clear while stopped.
+    let words = blitter.image();
+    assert_eq!(Blitter::from_image(&words), Some(blitter));
+    for (index, value) in [
+        (30, 1),     // Stored resume strobe.
+        (32, FLAGS), // Phrase destination in stopped phase.
+        (45, PATTERN | BKGWREN | BCOMPEN),
+        (65, 2),             // Selected bit is now set.
+        (70, (13 << 8) | 1), // Pixel shift without SRCEN.
+        (70, 15 << 8),       // Reserved phase.
+        (73, 1),             // Pending Z metadata while stopped.
+    ] {
+        let mut mutated = words;
+        mutated[index] = value;
+        assert!(Blitter::from_image(&mutated).is_none());
+    }
+}
+
+#[test]
+fn priority_and_active_operands_remain_latched_until_writeback() {
+    let mut blitter = Blitter::default();
+    write(&mut blitter, 0x04, FLAGS | PIXEL);
+    write(&mut blitter, 0x3c, 0x1_0002);
+    write(&mut blitter, 0x68, 0x55);
+    write(&mut blitter, 0x38, PATTERN | BUSHI);
+
+    write(&mut blitter, 0x38, PATTERN);
+    write(&mut blitter, 0x88, 0x12_3456);
+    write(&mut blitter, 0x68, 0x66);
+    write(&mut blitter, 0x3c, 0x1_0001);
+    write(&mut blitter, 0x00, 0x100);
+    assert!(blitter.bushi());
+    for x in 0..2 {
+        expect_transfer(&blitter, Slot::Colour, x, 1, Some(0x55));
+        assert_eq!(blitter.complete(0), x == 1);
+    }
+
+    assert_eq!(blitter.read_word(0x8a), 0x3456);
+    assert_eq!(blitter.action(), Action::Idle);
+    write(&mut blitter, 0x38, PATTERN);
+    assert!(!blitter.bushi());
+    expect_transfer(&blitter, Slot::Colour, 0x102, 1, Some(0x66));
+    assert!(blitter.complete(0));
 }

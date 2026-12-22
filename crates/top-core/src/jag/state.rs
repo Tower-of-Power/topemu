@@ -226,7 +226,7 @@ impl Stateful for JagMachine {
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
-        describe::<blitter::State>(w, blitter::CHUNK, 1);
+        describe::<blitter::State>(w, blitter::CHUNK, blitter::VERSION);
         describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
         describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
         describe::<Ports>(w, super::ports::CHUNK, 1);
