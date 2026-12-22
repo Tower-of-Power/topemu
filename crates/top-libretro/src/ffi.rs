@@ -293,6 +293,7 @@ impl Core {
                 // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
                 Family::Atari2600
                 | Family::Atari5200
+                | Family::Atari8Bit
                 | Family::NeoGeoPocket
                 | Family::NeoGeoPocketColor
                 | Family::NeoGeo
