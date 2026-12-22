@@ -89,9 +89,9 @@ impl Workload {
                 progress: &[DSP_PROGRESS],
                 pins: unpinned,
             }),
-            Self::ObjectList => {
-                Err("the Object Processor (Tower-of-Power/topemu#607) has not landed")
-            }
+            Self::ObjectList => Err(
+                "nothing releases the GPU reset lock that disables the Object Processor (U-2806)",
+            ),
             Self::Blitter => {
                 Err("nothing releases the GPU reset lock that disables the blitter (U-2806)")
             }
@@ -553,7 +553,7 @@ mod tests {
 
     #[test]
     fn unavailable_workloads_name_their_blocker() {
-        for (name, blocker) in [("jag-op", "#607"), ("jag-blitter", "U-2806")] {
+        for (name, blocker) in [("jag-op", "U-2806"), ("jag-blitter", "U-2806")] {
             let why = Workload::parse(name).unwrap().program().err().unwrap();
             assert!(why.contains(blocker), "{name}: {why}");
         }
