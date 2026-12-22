@@ -884,6 +884,8 @@ struct Desktop<I = SdlInput> {
         launch::nes::BoardChoicePrompt,
         crate::load_error::Problem,
     )>,
+    /// A `HuCard` waiting for its bit order, with its game key.
+    pce_order_prompt: Option<(top_content::Source, String)>,
     /// Landscape window size remembered before rotating to portrait `av_info`
     /// (for example Atari Lynx `102×160`), restored when returning to landscape.
     saved_landscape_window: Option<[u32; 2]>,
@@ -1108,6 +1110,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             disc_prompt: None,
             lynx_geometry_prompt: None,
             nes_board_prompt: None,
+            pce_order_prompt: None,
             saved_landscape_window: None,
             cartridge_sms_board: None,
             cartridge_page: None,
@@ -1191,6 +1194,23 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .settings
             .game_boards
             .insert(key.to_owned(), choice.key().into());
+        self.save_config();
+        self.request_open_source(source);
+    }
+
+    /// Save the bit order the player picked for a `HuCard` and open it again.
+    pub(super) fn apply_pce_order_choice(
+        &mut self,
+        source: &top_content::Source,
+        key: &str,
+        order: &str,
+    ) {
+        self.config
+            .settings
+            .game_options
+            .entry(key.to_owned())
+            .or_default()
+            .insert(launch::pce::PCE_ENCODING_KEY.into(), order.into());
         self.save_config();
         self.request_open_source(source);
     }

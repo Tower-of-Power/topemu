@@ -141,6 +141,10 @@ impl RuntimeSession for JagRuntime {
         Some(self.session.pause_handle())
     }
 
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(&mut self.session)
+    }
+
     fn slot_ready(&self) -> bool {
         self.session.slot_ready()
     }

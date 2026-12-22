@@ -358,6 +358,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let mut lynx_geometry_answer = None;
         let mut libretro_picker_answer = None;
         let mut nes_board_answer = None;
+        let mut pce_order_answer = None;
         let mut dialog_outcome = None;
         let mut mdplus_answer = None;
         let mut mdplus_failure_answer = None;
@@ -433,6 +434,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
+                    && self.pce_order_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -685,6 +687,18 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     &choices,
                 );
             }
+            if let Some((source, _)) = &self.pce_order_prompt {
+                let title = top_i18n::t!("dialog-pce-order-title", title = source.title());
+                pce_order_answer = notice::choose_card_order(
+                    ui,
+                    &title,
+                    &top_i18n::t!("dialog-pce-order-body"),
+                    &[
+                        top_i18n::t!("dialog-pce-order-standard"),
+                        top_i18n::t!("dialog-pce-order-flipped"),
+                    ],
+                );
+            }
             if let Some(outcome) = show_dialog(ui, &mut self.dialog, &mut self.settings_window) {
                 dialog_outcome = Some(outcome);
             }
@@ -775,6 +789,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     && self.lynx_geometry_prompt.is_none()
                     && !self.libretro.picker.is_open()
                     && self.nes_board_prompt.is_none()
+                    && self.pce_order_prompt.is_none()
                     && self.xband_prompt.is_none()
                     && self.mdplus_prompt.is_none()
                     && self.mdplus_import.is_none(),
@@ -839,6 +854,14 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 && let Some(&picked) = choice.candidates.get(index)
             {
                 self.apply_nes_board_choice(&source, &choice.key, picked);
+            }
+        }
+        if let Some(answer) = pce_order_answer {
+            let prompt = self.pce_order_prompt.take();
+            if let Some(((source, key), index)) = prompt.zip(answer)
+                && let Some(order) = ["cpu", "reversed"].get(index)
+            {
+                self.apply_pce_order_choice(&source, &key, order);
             }
         }
         if let Some(answer) = mdplus_failure_answer

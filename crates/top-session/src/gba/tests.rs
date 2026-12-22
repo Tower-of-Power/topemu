@@ -19,7 +19,7 @@ const STARTUP: u64 = 74_928_750;
 const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
 
-fn launch(instance: u64) -> GbaSession {
+pub(super) fn launch(instance: u64) -> GbaSession {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
     // ARM B . executes forever without guests, hardware media, or a stock BIOS.
@@ -61,7 +61,10 @@ impl top_host_api::EffectSink for Sink {
     fn stage(&mut self, _: top_host_api::Effect) {}
 }
 
-fn run(session: &mut GbaSession, video: bool) -> (RunOutcome, Option<top_host_api::FieldInfo>) {
+pub(super) fn run(
+    session: &mut GbaSession,
+    video: bool,
+) -> (RunOutcome, Option<top_host_api::FieldInfo>) {
     let mut out = FrameOutputs {
         video: VideoOut::None,
         audio: &mut Sink,

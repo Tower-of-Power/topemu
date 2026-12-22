@@ -338,6 +338,8 @@ fn system_name(running: &Running) -> &'static str {
         Family::Nes => Family::Nes.label(),
         Family::Fds => Family::Fds.label(),
         Family::Lynx => Family::Lynx.label(),
+        Family::PcEngine => Family::PcEngine.label(),
+        Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
         Family::Atari7800 => Family::Atari7800.label(),
