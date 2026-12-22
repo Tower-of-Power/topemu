@@ -1987,3 +1987,6 @@ debug-jag-bus-writer-pc = Ir para a última instrução de escrita em { $pc }
 debug-jag-bus-writer-dma = Última escrita: transferência DMA { $beat } no ciclo { $at }
 debug-jag-bus-writer-unknown = A última escrita foi registrada, mas a instrução de origem é desconhecida.
 debug-jag-bus-writer-missing = Nenhuma escrita registrada para este byte desde o ciclo { $from }.
+
+shell-a5200-cdl-copy-mads = Copiar código MADS
+shell-a5200-cdl-copied = Código do cartucho copiado para a área de transferência.

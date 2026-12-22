@@ -1984,3 +1984,6 @@ debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
 debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
 debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
 debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
+
+shell-a5200-cdl-copy-mads = MADS ソースをコピー
+shell-a5200-cdl-copied = カートリッジのソースをクリップボードにコピーしました。

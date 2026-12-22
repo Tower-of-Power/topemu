@@ -867,6 +867,14 @@ impl Probe for A5200Session {
         Ok(self.cdl().map_or_else(CdlSummary::default, Cdl::summary))
     }
 
+    fn cdl_export_source(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Ca65)
+    }
+
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
+        self.export_cart_source(top_probe::a5200::export::Dialect::Mads)
+    }
+
     fn clear_cdl(&mut self) -> Result<(), DebugError> {
         self.admit_debug()?;
         let staging = &mut *self.staging;
@@ -929,6 +937,16 @@ impl A5200Session {
             return Ok(());
         }
         self.admit_debug()
+    }
+
+    fn export_cart_source(
+        &self,
+        dialect: top_probe::a5200::export::Dialect,
+    ) -> Result<String, DebugError> {
+        let cart = self.system.a5200_cartridge();
+        let flags = self.cdl_read(ROM, 0, cart.rom().len())?;
+        top_probe::a5200::export::export_source(cart, &flags, self.symbols(), dialect)
+            .map_err(|_| DebugError::InvalidTarget)
     }
 
     fn cdl(&self) -> Option<&Cdl> {

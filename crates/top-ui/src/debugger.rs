@@ -672,6 +672,11 @@ impl Debugger {
         self.symbols = symbols::Browser::pce(symbols);
     }
 
+    /// Populate the symbol browser from Atari 5200 sidecars.
+    pub fn set_a5200_symbols(&mut self, symbols: &top_probe::a5200::A5200Symbols) {
+        self.symbols = symbols::Browser::a5200(symbols);
+    }
+
     /// Populate the symbol browser from GBA sidecars.
     pub fn set_gba_symbols(&mut self, symbols: &top_probe::symbols::gba::GbaSymbols) {
         self.symbols = symbols::Browser::gba(symbols);
@@ -963,6 +968,9 @@ impl Debugger {
                             source: cpu.source,
                             selector: RuleSelector::Instruction { pc },
                         })));
+                    }
+                    Some(symbols::Action::BreakAtLabel(name)) => {
+                        cmd = cmd.take().or(Some(Command::BreakAtLabel(name)));
                     }
                     Some(symbols::Action::Memory(space, address)) => {
                         self.memory_windows.open_at(space, u64::from(address));
@@ -2037,7 +2045,16 @@ fn named_breakpoint(
                 selector: RuleSelector::Instruction { pc },
             }));
         }
-        if !source_available && !probe.supports_labels(source) {
+        let a5200_bank_address = probe.a5200_video_tracking().is_some()
+            && target.split_once(':').is_some_and(|(bank, address)| {
+                bank.len() == 2
+                    && address.len() == 4
+                    && bank
+                        .bytes()
+                        .chain(address.bytes())
+                        .all(|byte| byte.is_ascii_hexdigit())
+            });
+        if !a5200_bank_address && !source_available && !probe.supports_labels(source) {
             return None;
         }
     }

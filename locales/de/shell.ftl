@@ -1987,3 +1987,6 @@ debug-jag-bus-writer-pc = Zum letzten Schreibbefehl bei { $pc }
 debug-jag-bus-writer-dma = Letzter Schreibzugriff: DMA-Transfer { $beat } bei Takt { $at }
 debug-jag-bus-writer-unknown = Der letzte Schreibzugriff wurde erfasst, der zugehörige Befehl ist unbekannt.
 debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf dieses Byte aufgezeichnet.
+
+shell-a5200-cdl-copy-mads = MADS-Quelle kopieren
+shell-a5200-cdl-copied = Der Modulquelltext wurde in die Zwischenablage kopiert.

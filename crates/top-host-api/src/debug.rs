@@ -3832,6 +3832,14 @@ pub trait Probe {
     fn cdl_export_source(&self) -> Result<String, DebugError> {
         Err(DebugError::Unsupported)
     }
+
+    /// The Atari 5200 cartridge payload as MADS source.
+    ///
+    /// # Errors
+    /// The same availability and integrity checks as [Self::cdl_export_source].
+    fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
+        Err(DebugError::Unsupported)
+    }
 }
 
 /// S-CPU, SPC700 and Super FX sources, address spaces, and CPU masks of the native SNES probe.
