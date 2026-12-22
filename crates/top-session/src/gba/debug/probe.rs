@@ -8,9 +8,9 @@ use top_core::gba::{
 };
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, CallHistory, CdlConfig, CdlFlags,
-    CdlSummary, DebugCpu, DebugError, GBA_ARM, GBA_ARM_BUS, GbaSwiLog, GbaWatch, LastWriter,
-    ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId, RuleSelector,
-    SourceId, StepUnit, Time,
+    CdlSummary, ConsoleView, DebugCpu, DebugError, GBA_ARM, GBA_ARM_BUS, GbaSwiLog, GbaWatch,
+    LastWriter, ListingLine, Location, Probe, Register, RegisterPoke, Rule, RuleAction, RuleId,
+    RuleSelector, SourceId, StepUnit, Time,
 };
 
 use super::{GbaSession, Goal, HostRule, ReturnSite, Selector, Step, T, cdl};
@@ -348,6 +348,28 @@ impl Probe for GbaSession {
             return Err(DebugError::InvalidTarget);
         }
         Ok(registers(&self.debug_cpu()))
+    }
+
+    fn kdebug_console(&self) -> Option<ConsoleView> {
+        (self.has_log_ports() && self.debugger_permitted()).then(|| self.console_view())
+    }
+
+    fn set_kdebug_console(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        if !self.has_log_ports() {
+            return Err(DebugError::Unsupported);
+        }
+        self.set_console(enabled);
+        Ok(())
+    }
+
+    fn clear_kdebug_console(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        if self.console.is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        self.clear_console();
+        Ok(())
     }
 
     fn call_history(&self, master: SourceId) -> Option<CallHistory> {

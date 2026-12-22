@@ -1647,6 +1647,14 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_log_ports_identity() {
+    let (tag, version, layout) = top_core::gba::gba_log_ports_layout();
+    assert_eq!((tag, version), (*b"GBAL", 1));
+    assert_eq!(layout, 0x8ce0_c334_04ef_07c3);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_ereader_identity() {
     let (tag, version, layout) = top_core::gba::gba_ereader_layout();
     assert_eq!((tag, version), (*b"GBAE", 1));

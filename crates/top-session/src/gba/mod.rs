@@ -19,6 +19,7 @@ use top_core::{
 use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ratio, Time};
 
 pub mod cards;
+mod console;
 mod debug;
 mod host;
 mod integrity;
@@ -147,6 +148,8 @@ pub struct GbaSession {
     gate: crate::IntegrityGate,
     qualification: integrity::Qualification,
     verification: Option<integrity::Verification>,
+    /// Log-port history; `None` without the ports or with capture off.
+    console: Option<console::Log>,
     info: top_host_api::CoreInfo,
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
@@ -201,6 +204,9 @@ impl GbaSession {
             save: (!system.gba_backup_bytes().is_empty()).then(|| system.gba_backup_bytes().into()),
             rtc,
         };
+        let console = (system.gba_identity().extensions_sha256
+            == top_core::gba::gba_log_ports_extensions())
+        .then(Default::default);
         Ok(Self {
             scratch: system.gba_state_scratch(),
             memory: host::memory_descriptors(system.gba_identity().content),
@@ -224,6 +230,7 @@ impl GbaSession {
             gate: crate::IntegrityGate::default(),
             qualification,
             verification: None,
+            console,
             info: top_host_api::CoreInfo {
                 name: "TopEmu Game Boy Advance".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -394,6 +401,8 @@ impl GbaSession {
         self.picture.render(&output);
         self.capture.field = None;
         self.capture.prefix = None;
+        let mut lines = core::mem::take(&mut self.capture.log);
+        self.publish_console(&mut lines);
         let audio = av::audio_digest(self.capture.first_pcm, &self.capture.pcm);
         let stats = GbaFieldEvidence { video, audio };
         self.stats = stats;
@@ -449,6 +458,7 @@ struct Capture {
     prefix: Option<av::FieldPrefix>,
     pcm: Vec<[i16; 2]>,
     first_pcm: u64,
+    log: console::Log,
 }
 
 impl Capture {
@@ -466,12 +476,14 @@ impl Capture {
             writer.resume(prefix);
         } else {
             self.pcm.clear();
+            self.log.clear();
         }
         CaptureSink {
             writer,
             prefix: &mut self.prefix,
             pcm: &mut self.pcm,
             first: &mut self.first_pcm,
+            log: &mut self.log,
         }
     }
 }
@@ -481,6 +493,7 @@ struct CaptureSink<'a> {
     prefix: &'a mut Option<av::FieldPrefix>,
     pcm: &'a mut Vec<[i16; 2]>,
     first: &'a mut u64,
+    log: &'a mut console::Log,
 }
 
 impl Drop for CaptureSink<'_> {
@@ -496,6 +509,10 @@ impl FrameSink for CaptureSink<'_> {
 
     fn raster_span(&mut self, origin: u64, span: av::Span, codes: &[av::PixelCode]) {
         self.writer.raster_span(origin, span, codes);
+    }
+
+    fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
+        self.log.message(edge, level, text);
     }
 
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {

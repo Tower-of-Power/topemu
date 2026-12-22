@@ -532,6 +532,10 @@ impl System<GbaLink> {
         let mut seats = Vec::with_capacity(count);
         for (i, seat) in config.seats.into_iter().enumerate() {
             let err = |error| GbaLinkError::Seat(seat_id(i), error);
+            // The cable state record carries no log-port instance.
+            if seat.identity.extensions_sha256 == super::log_ports::gba_log_ports_extensions() {
+                return Err(err(GbaConfigError::UnsupportedDevice));
+            }
             let fingerprint = seat.validate().map_err(err)?;
             hash.update(fingerprint);
             let mut board = Machine::mount(seat, fingerprint).map_err(err)?;

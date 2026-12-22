@@ -29,3 +29,5 @@
 47424145 1 572ed69721c39bd0
 # Device cheat program opcodes and evaluated ROM overlay selection (#633).
 47424152 2 2f5dc8043b67c297
+# Developer log ports, an optional instance (#621).
+4742414c 1 8ce0c33404ef07c3

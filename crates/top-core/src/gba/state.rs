@@ -23,6 +23,7 @@ use super::{
     cheats::Cheats,
     dma::Dma,
     firmware::Firmware,
+    log_ports::LogPortsState,
     sio::Sio,
     sound::{Sound, SoundState},
     timers::Timers,
@@ -45,6 +46,9 @@ const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
 pub(super) const READER: [u8; 4] = *b"GBAE";
 const READER_VERSION: u16 = 1;
+/// Present only on machines with the developer log ports.
+const LOG_PORTS: [u8; 4] = *b"GBAL";
+const LOG_PORTS_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
 #[derive(Clone, Copy, Pod)]
@@ -82,6 +86,8 @@ pub struct Scalars {
     cheats: Cheats,
     #[id(13)]
     reader: Option<ReaderState>,
+    #[id(14)]
+    log_ports: Option<LogPortsState>,
 }
 
 /// The GBA File instances in stable order, including the shared CPU.
@@ -121,6 +127,16 @@ pub fn gba_video_pak_layout() -> ([u8; 4], u16, u64) {
 #[must_use]
 pub fn gba_ereader_layout() -> ([u8; 4], u16, u64) {
     (READER, READER_VERSION, file::layout::<ReaderState>())
+}
+
+/// Optional developer log ports, selected by the machine identity.
+#[must_use]
+pub fn gba_log_ports_layout() -> ([u8; 4], u16, u64) {
+    (
+        LOG_PORTS,
+        LOG_PORTS_VERSION,
+        file::layout::<LogPortsState>(),
+    )
 }
 
 #[must_use]
@@ -168,10 +184,15 @@ impl Machine {
             video_pak: self.devices.cart.video_pak().copied(),
             cheats: self.cheats,
             reader: self.devices.cart.0.as_ref().and_then(|cart| cart.reader),
+            log_ports: self.log_ports_state(),
         }
     }
 }
 impl Machine {
+    fn log_ports_state(&self) -> Option<LogPortsState> {
+        self.log_ports.as_ref().map(|ports| ports.state)
+    }
+
     fn reader_state(&self) -> Option<ReaderState> {
         self.devices.cart.0.as_ref().and_then(|cart| cart.reader)
     }
@@ -197,7 +218,9 @@ impl Machine {
 
 impl Scalars {
     // The link composition keeps the pre-reader seat record byte-for-byte.
-    pub(super) const LINK_BASE_LEN: usize = Self::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
+    // Linked machines refuse the log ports.
+    pub(super) const LINK_BASE_LEN: usize =
+        Self::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN - <Option<LogPortsState>>::WIRE_LEN;
 
     pub(super) fn put_link<W: Put>(&self, w: &mut W) {
         self.cpu.put(w);
@@ -330,6 +353,10 @@ impl Stateful for Machine {
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.reader = src.reader;
         }
+        if let (Some(ports), Some(state)) = (&mut self.log_ports, src.log_ports) {
+            ports.state = state;
+            ports.discard();
+        }
         self.cheats = src.cheats;
         if let Some(cart) = &mut self.devices.cart.0 {
             cart.install_overlay(&self.cheats.active);
@@ -372,17 +399,26 @@ impl Stateful for Machine {
             descriptor::<VideoPakState, W>(VIDEO_PAK, VIDEO_PAK_VERSION, w);
         }
         self.describe_reader(w);
+        if self.log_ports.is_some() {
+            descriptor::<LogPortsState, W>(LOG_PORTS, LOG_PORTS_VERSION, w);
+        }
     }
 
     fn positional_scalar_len(&self) -> usize {
-        let base =
-            Scalars::WIRE_LEN - <Option<VideoPakState>>::WIRE_LEN - <Option<ReaderState>>::WIRE_LEN;
+        let base = Scalars::WIRE_LEN
+            - <Option<VideoPakState>>::WIRE_LEN
+            - <Option<ReaderState>>::WIRE_LEN
+            - <Option<LogPortsState>>::WIRE_LEN;
         base + self
             .devices
             .cart
             .video_pak()
             .map_or(0, |_| VideoPakState::WIRE_LEN)
             + self.reader_wire_len()
+            + self
+                .log_ports
+                .as_ref()
+                .map_or(0, |_| LogPortsState::WIRE_LEN)
     }
 
     fn put_positional<W: Put>(&self, s: &Scalars, w: &mut W) {
@@ -401,6 +437,9 @@ impl Stateful for Machine {
             mapper.put(w);
         }
         s.put_reader(w);
+        if let Some(ports) = &s.log_ports {
+            ports.put(w);
+        }
     }
 
     fn get_positional<R: Get>(&self, s: &mut Scalars, r: &mut R) -> Result<(), StateError> {
@@ -420,6 +459,10 @@ impl Stateful for Machine {
             mapper.get(r)?;
         }
         self.get_reader(s, r)?;
+        s.log_ports = self.log_ports_state();
+        if let Some(ports) = &mut s.log_ports {
+            ports.get(r)?;
+        }
         Ok(())
     }
 
@@ -462,6 +505,13 @@ impl Stateful for Machine {
                 scalar_hash(VIDEO_PAK, VIDEO_PAK, mapper),
             );
         }
+        if let Some(ports) = &s.log_ports {
+            f(
+                LOG_PORTS,
+                LOG_PORTS,
+                scalar_hash(LOG_PORTS, LOG_PORTS, ports),
+            );
+        }
     }
 
     fn validate(s: &Scalars, config: &GbaIdentity) -> Result<(), StateError> {
@@ -473,6 +523,7 @@ impl Stateful for Machine {
         if !s.cheats.valid(config, s.video_pak.is_some())
             || s.reader.is_some_and(|reader| !reader.valid())
             || s.video_pak.is_some_and(|mapper| !mapper.valid())
+            || s.log_ports.is_some_and(|ports| !ports.valid())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -564,6 +615,9 @@ impl FileMachine for Machine {
         instance(v, CHEATS, CHEATS_VERSION, &mut s.cheats)?;
         if let Some(mapper) = &mut s.video_pak {
             instance(v, VIDEO_PAK, VIDEO_PAK_VERSION, mapper)?;
+        }
+        if let Some(ports) = &mut s.log_ports {
+            instance(v, LOG_PORTS, LOG_PORTS_VERSION, ports)?;
         }
         Ok(())
     }

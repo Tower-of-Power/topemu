@@ -528,3 +528,64 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
         }
     }
 }
+
+fn launch_log_guest() -> GbaSession {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    // Enable the mGBA port, store "OK", send it at level 3 and spin.
+    let rom: Vec<u8> = [
+        0xe59f_0020u32, // ldr r0, =0x04fff780
+        0xe59f_1020,    // ldr r1, =0xc0de
+        0xe1c0_10b0,    // strh r1, [r0]
+        0xe59f_201c,    // ldr r2, =0x04fff600
+        0xe59f_301c,    // ldr r3, ="OK"
+        0xe1c2_30b0,    // strh r3, [r2]
+        0xe59f_4018,    // ldr r4, =0x04fff700
+        0xe59f_5018,    // ldr r5, =0x103
+        0xe1c4_50b0,    // strh r5, [r4]
+        0xeaff_fffe,    // b .
+        0x04ff_f780,
+        0x0000_c0de,
+        0x04ff_f600,
+        0x0000_4b4f,
+        0x04ff_f700,
+        0x0000_0103,
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let pak = GbaGamePak::resolve(rom.into_boxed_slice(), Overrides::default(), None).unwrap();
+    GbaSession::launch_with_log_ports(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
+            save: None,
+            rtc: RtcSeed::default(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn log_ports_print_to_the_console_and_refuse_claims() {
+    use top_host_api::Probe as _;
+
+    assert_eq!(launch(1).kdebug_console(), None);
+
+    let mut session = launch_log_guest();
+    run(&mut session, false);
+    let view = session.kdebug_console().unwrap();
+    assert!(view.enabled);
+    let lines: Vec<_> = view.lines.iter().map(|line| line.text.as_ref()).collect();
+    assert_eq!(lines, ["[INFO] OK"]);
+
+    session.clear_kdebug_console().unwrap();
+    assert!(session.kdebug_console().unwrap().lines.is_empty());
+    session.set_kdebug_console(false).unwrap();
+    assert!(!session.kdebug_console().unwrap().enabled);
+
+    session.admit_synthetic_boot();
+    assert!(session.claim_refusal().unwrap().starts_with("Developer"));
+}
