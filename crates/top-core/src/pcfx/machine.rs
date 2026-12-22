@@ -6,6 +6,7 @@ use core::num::NonZeroU64;
 
 use sha1::{Digest, Sha1};
 use top_bus::{
+    Observer,
     av::{FrameSink, PcmBatch},
     pcfx_events::{PcfxBeam, PcfxEventKind, PcfxSector},
 };
