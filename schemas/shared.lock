@@ -47,3 +47,5 @@
 56383130 1 11fdeb1371e1c94c
 # Native AGB PSG continuation, `Variant::AgbNative` (ADR-0034, M-GBA).
 41474250 1 1bccedc1422a0f1c
+# HuC6270 fixed little-endian v1 scalar image wrapped as a File byte array.
+36323730 1 cc12951fabd40b76
