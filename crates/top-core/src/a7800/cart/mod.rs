@@ -405,6 +405,22 @@ impl Slot {
         }
     }
 
+    pub(super) fn debug_ram_offset(
+        &self,
+        master: BusMaster,
+        address: u16,
+        read: bool,
+    ) -> Option<(usize, bool)> {
+        let (decode, block) = self.ram.as_ref()?;
+        let offset = if read {
+            self.rom.ram_read_offset(*decode, master, address)?
+        } else {
+            self.rom.ram_write_offset(*decode, address)?
+        };
+        block.get(offset)?;
+        Some((offset, block.class() == MemClass::Volatile))
+    }
+
     pub(super) fn write(&mut self, address: u16, data: u8) {
         if let Some((decode, block)) = &mut self.ram {
             if let Some(offset) = self.rom.ram_write_offset(*decode, address) {

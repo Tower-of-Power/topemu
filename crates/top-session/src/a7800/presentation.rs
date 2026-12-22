@@ -136,10 +136,11 @@ impl Capture {
         system: &mut System<A7800>,
         cut: Time,
         pixels: bool,
+        guest: bool,
         observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
     ) -> Result<Time, RunError> {
         self.with_output(pixels, |output| {
-            system.a7800_run_observed(cut, Some(output), observe)
+            system.a7800_run_observed_with_guest(cut, Some(output), guest, observe)
         })
     }
 

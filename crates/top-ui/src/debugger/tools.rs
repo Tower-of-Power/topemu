@@ -36,6 +36,7 @@ pub(super) mod tdo_portfolio;
 pub(super) mod tdo_system;
 pub(super) mod tdo_video;
 pub(super) mod ym2610;
+mod a7800_guest;
 use super::{Command, Debugger, DebuggerPreset, View, hardware::Hardware};
 use egui::Ui;
 use top_host_api::{
@@ -113,6 +114,7 @@ pub(super) enum Panel {
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
+    A7800Guest,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -244,6 +246,7 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
+    A7800Guest(Box<GuestFaultsView>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -382,10 +385,17 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
     }
+    if probe.a7800().is_some() {
+        panels.push(Panel::A7800Guest);
+    }
     panels
 }
 
 impl Request {
+    pub(super) fn a7800_guest(&self) -> bool {
+        self.panel == Panel::A7800Guest
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -660,6 +670,7 @@ impl Request {
                 }
             }
             Panel::Objects | Panel::Collisions | Panel::Sound | Panel::Riot => return None,
+            Panel::A7800Guest => Data::A7800Guest(Box::new(probe.a7800_guest_faults().ok()?)),
         })
     }
 }
@@ -925,6 +936,11 @@ impl Tools {
             }
             if self.panels.contains(&Panel::PceCd) {
                 ui.selectable_value(&mut self.panel, Panel::PceCd, top_i18n::t!("shell-pce-cd"));
+            }
+            if self.panels.contains(&Panel::A7800Guest) {
+                ui.selectable_value(
+                    &mut self.panel, Panel::A7800Guest, top_i18n::t!("debug-a7800-guest"),
+                );
             }
         });
         if self.panel != before {
@@ -1203,6 +1219,7 @@ impl Tools {
                 toggle.as_ref().clone(),
                 clear.as_ref().clone(),
             ),
+            (Panel::A7800Guest, Data::A7800Guest(view)) => a7800_guest::show(ui, view),
             (Panel::Faults, Data::A2600Faults { on, view }) => {
                 faults::show(ui, *on, view.as_deref())
             }

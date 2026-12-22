@@ -159,6 +159,14 @@ fn rule_capture(rule: Rule) -> Result<RuleCapture, DebugError> {
 }
 
 impl Probe for A7800Session {
+    fn a7800_guest_faults(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        A7800Session::a7800_guest_faults(self)
+    }
+
+    fn clear_a7800_guest_faults(&mut self) -> Result<(), DebugError> {
+        A7800Session::clear_a7800_guest_faults(self)
+    }
+
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         self.admit_debug().ok()?;
         Some(self)

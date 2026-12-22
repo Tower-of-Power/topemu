@@ -6,7 +6,7 @@ use top_maria::{DmaAccess, DmaMemory};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
-use super::{BusMaster, Machine, board::Bus, video::FrameEnd};
+use super::{BusMaster, Machine, board::Bus, guest::GuestRam, video::FrameEnd};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(super) struct Control {
@@ -29,7 +29,7 @@ impl Control {
         self.maria() && self.writes == 2
     }
 
-    const fn bios(self) -> bool {
+    pub(super) const fn bios(self) -> bool {
         self.bits & 4 == 0
     }
 
@@ -179,6 +179,14 @@ pub(super) struct MariaMemory<'a> {
 }
 
 impl MariaMemory<'_> {
+    pub(super) fn guest_storage(&self, access: DmaAccess) -> (Option<GuestRam>, bool) {
+        if access.forced_zero() {
+            return (None, false);
+        }
+        let decode = Decode::new(self.bus.control, access.address, BusMaster::Maria, true);
+        self.bus.guest_storage(decode, BusMaster::Maria, true)
+    }
+
     pub(super) fn target(&self, access: DmaAccess) -> Option<super::DmaTarget> {
         if access.forced_zero() {
             return None;

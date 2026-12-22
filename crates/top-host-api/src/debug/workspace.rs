@@ -116,6 +116,7 @@ pub enum WorkspaceCommand {
         index: u8,
         bgr555: u16,
     },
+    ClearA7800GuestFaults,
 }
 
 impl WorkspaceCommand {
@@ -143,6 +144,7 @@ impl WorkspaceCommand {
     /// Forwards the session's debugger admission errors.
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
+            Self::ClearA7800GuestFaults => probe.clear_a7800_guest_faults(),
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
             Self::ClearDma => probe.clear_dma_fifo_history(),
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),

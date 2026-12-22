@@ -1244,3 +1244,10 @@ debug-fxga-no-commands = Nenhum comando foi concluído durante a captura.
 debug-fxga-capture-commands = Inicie a captura de eventos para registrar os comandos concluídos.
 debug-fxga-state = Buffer Aurora { $buffer } · Causas de IRQ { $causes }
 debug-fxga-command = Comando Aurora { $code } · { $words } palavras de dados
+
+# Atari 7800 guest observations
+debug-a7800-guest = Falhas do programa
+debug-a7800-guest-again = Relatar novamente
+debug-a7800-guest-ram = Desligue e ligue o console com este painel aberto para acompanhar a inicialização da RAM.
+debug-a7800-guest-empty = Nenhuma observação até agora.
+debug-a7800-guest-copy = Copiar prompt

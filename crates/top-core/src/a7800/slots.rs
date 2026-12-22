@@ -3,7 +3,7 @@
 
 use core::ops::ControlFlow;
 
-use top_6502::{Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
+use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
 use top_bus::av::{FrameSink, PcmBatch};
 use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
@@ -13,6 +13,7 @@ use super::{
     BusMaster, CartridgeInspect, Machine, Stop,
     audio::RATE,
     decode::{Control, Decode, Target},
+    guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
     video::{self, FrameBoundary, FrameEnd},
 };
@@ -157,6 +158,11 @@ pub enum BoardEvent {
         sample: RasterSpan,
         selected: bool,
     },
+    /// Additional evidence from an explicitly subscribed guest collector.
+    Guest {
+        at: u64,
+        event: GuestBoardEvent,
+    },
 }
 
 impl BoardEvent {
@@ -172,7 +178,8 @@ impl BoardEvent {
             | Self::DmaComplete { at, .. }
             | Self::Dli { at }
             | Self::DmaRelease { at }
-            | Self::MariaDot { at, .. } => at,
+            | Self::MariaDot { at, .. }
+            | Self::Guest { at, .. } => at,
         }
     }
 }
@@ -187,10 +194,15 @@ type Callback<'a> = dyn FnMut(BoardEvent) -> TraceControl + 'a;
 
 pub(super) struct Trace<'a> {
     pub(super) target: u64,
+    pub(super) guest: bool,
     pub(super) callback: Option<&'a mut Callback<'a>>,
 }
 
 impl Trace<'_> {
+    fn guest_event(&mut self, at: u64, event: GuestBoardEvent) {
+        let _ = self.observe(BoardEvent::Guest { at, event });
+    }
+
     fn observe(&mut self, event: BoardEvent) -> ControlFlow<()> {
         let Some(callback) = &mut self.callback else {
             return ControlFlow::Continue(());
@@ -436,7 +448,11 @@ impl Machine {
 
     fn service_cpu_pins(&mut self, at: u64, cpu_due: bool, trace: &mut Trace<'_>) {
         let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
-        let strobe = if cpu_due { self.service_slot(at) } else { None };
+        let strobe = if cpu_due {
+            self.service_slot(at, trace)
+        } else {
+            None
+        };
         if let Some((proposal, data, target)) = strobe {
             let _ = trace.observe(BoardEvent::CpuStrobe {
                 at,
@@ -447,6 +463,12 @@ impl Machine {
         }
         // Sample only after the transfer has committed any gate or IRQ write.
         if self.maria.take_dli() {
+            if trace.guest {
+                let prior_pending = self.board.nmi_edge
+                    || self.cpu.debug_nmi_pending()
+                    || self.cpu.debug_nmi_selected();
+                trace.guest_event(at, GuestBoardEvent::Dli { prior_pending });
+            }
             self.deliver_dli(held);
             let _ = trace.observe(BoardEvent::Dli { at });
         }
@@ -456,7 +478,7 @@ impl Machine {
         }
     }
 
-    fn service_slot(&mut self, at: u64) -> Option<(Proposal, u8, u16)> {
+    fn service_slot(&mut self, at: u64, trace: &mut Trace<'_>) -> Option<(Proposal, u8, u16)> {
         let mut slot = self.board.slot?;
         if at == slot.half_clock() {
             self.bus.clock_connector_half();
@@ -464,9 +486,29 @@ impl Machine {
         }
         if at == slot.end {
             if let Some((proposal, _, _)) = self.cpu.in_flight() {
+                let interrupt = trace
+                    .guest
+                    .then(|| self.guest_interrupt_completion(proposal))
+                    .flatten();
                 self.cpu
                     .complete(proposal.id, at)
                     .expect("sampled CPU cycle");
+                if let Some(event) = interrupt {
+                    trace.guest_event(at, event);
+                }
+                if trace.guest
+                    && proposal.kind == AccessKind::Opcode
+                    && self.cpu.jammed()
+                    && let Some(opcode) = slot.captured
+                {
+                    trace.guest_event(
+                        at,
+                        GuestBoardEvent::Jam {
+                            pc: proposal.pin_address,
+                            opcode,
+                        },
+                    );
+                }
             }
             self.board.slot = None;
             return None;
@@ -481,13 +523,36 @@ impl Machine {
         }
 
         let (proposal, _, _) = self.cpu.in_flight().expect("board slot has a CPU receipt");
+        let evidence = trace
+            .guest
+            .then(|| self.guest_cpu_before(slot.decode, proposal));
         let data = self.transfer(slot.decode, proposal.pin_address, proposal.direction, at);
+        if let Some(evidence) = evidence {
+            trace.guest_event(
+                at,
+                self.guest_cpu_after(evidence, proposal, data, slot.decode.address),
+            );
+        }
         self.cpu
             .effect(proposal.id, at, |_| data)
             .expect("one effect per slot");
         slot.captured = Some(data);
         self.board.slot = Some(slot);
         Some((proposal, data, slot.decode.target as u16))
+    }
+
+    fn guest_interrupt_completion(&self, proposal: Proposal) -> Option<GuestBoardEvent> {
+        if self.cpu.debug_completing_rti() {
+            Some(GuestBoardEvent::InterruptReturned)
+        } else if proposal.kind == AccessKind::Vector
+            && matches!(proposal.pin_address, 0xfffb | 0xffff)
+        {
+            Some(GuestBoardEvent::InterruptEntered {
+                nmi: proposal.pin_address == 0xfffb,
+            })
+        } else {
+            None
+        }
     }
 
     fn sample_slot(&mut self, proposal: Proposal, at: u64) -> Lines {
@@ -608,6 +673,19 @@ impl Machine {
             let enters_zone = trace.callback.is_some() && self.maria.dma_next_read_enters_zone();
             match self.maria.step_dma(ram, &mut memory) {
                 DmaStep::Read(access, data) => {
+                    if trace.guest {
+                        let (ram, mapped_storage) = memory.guest_storage(access);
+                        trace.guest_event(
+                            at,
+                            GuestBoardEvent::Dma {
+                                address: access.address,
+                                value: data,
+                                ram,
+                                mapped_storage,
+                                kind: access.kind,
+                            },
+                        );
+                    }
                     if trace.callback.is_some()
                         && trace
                             .observe(BoardEvent::DmaRead {

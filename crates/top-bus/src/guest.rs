@@ -196,13 +196,13 @@ pub enum GuestDiagnosticKind {
     TdoPbusRewrite = 67,
     /// An ARM60 transfer reaches an unclaimed board address.
     TdoBadDecode = 68,
-    /// A MARIA object descriptor was truncated.
+    /// A MARIA object was cut short by the DMA budget.
     A7800MariaObjectTruncated = 69,
     /// A MARIA display list exceeded its bound before termination.
     A7800MariaListOverrun = 70,
     /// A MARIA display list or list-list fetch reached unfitted RAM or ROM.
     A7800MariaFetchUnmapped = 71,
-    /// A mode change occurred while MARIA DMA was pending.
+    /// MARIA CTRL changed the mode or effective DMA enable outside VBLANK.
     A7800ModeChangeDuringDma = 72,
     /// A DLI arrived while an earlier DLI was pending or active.
     A7800DliOverlap = 73,
@@ -214,7 +214,7 @@ pub enum GuestDiagnosticKind {
     A7800HeaderCatalogueConflict = 76,
     /// Volatile RAM was read before the first guest write.
     A7800UninitialisedRam = 77,
-    /// A dummy cartridge access switched banks.
+    /// A dummy or indexed cartridge access switched banks.
     A7800DummyBankSwitch = 78,
     /// Sally executed a JAM opcode.
     A7800SallyJam = 79,
@@ -228,6 +228,11 @@ pub enum GuestDiagnosticKind {
 const _: () = assert!((GuestDiagnosticKind::PcfxFatalException as u32) < u128::BITS);
 
 impl GuestDiagnosticKind {
+    #[must_use]
+    pub const fn is_a7800(self) -> bool {
+        matches!(self as u8, 69..=80)
+    }
+
     /// Whether this rule applies to the Atari Lynx family.
     #[must_use]
     pub const fn is_lynx(self) -> bool {
@@ -662,7 +667,60 @@ pub enum GuestDetail {
         dot: u16,
         mapper: Option<&'static str>,
     },
+    /// Atari 7800 evidence from committed board and CPU edges.
+    A7800 {
+        pc: Option<u16>,
+        evidence: A7800Evidence,
+    },
 }
+
+/// Facts retained for Atari 7800 guest observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum A7800Evidence {
+    DmaBudget {
+        request_dot: u64,
+        charged_dots: u16,
+    },
+    DmaPointer {
+        dll: bool,
+        value: u8,
+    },
+    Ctrl {
+        old: u8,
+        value: u8,
+        dma_changed: bool,
+    },
+    Dli {
+        prior_pending: bool,
+    },
+    Inptctrl {
+        old: u8,
+        value: u8,
+    },
+    Fallback {
+        value: u8,
+    },
+    Header {
+        conflicts: u8,
+    },
+    Ram {
+        value: u8,
+    },
+    Bank {
+        old: u8,
+        new: u8,
+        dummy: bool,
+    },
+    Jam {
+        opcode: u8,
+    },
+    Pokey {
+        chip: usize,
+        audc: u8,
+    },
+}
+
+const _: () = assert!((GuestDiagnosticKind::A7800PokeyHeldInInit as u32) < u128::BITS);
 
 /// A passive, once-per-kind collector. It holds no emulation state.
 #[derive(Clone, Debug, Default)]

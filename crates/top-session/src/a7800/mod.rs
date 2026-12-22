@@ -375,11 +375,11 @@ impl A7800Session {
         cold.instance = instance;
         self.system = system;
         self.states.power_cycled(&self.system);
-        if let Some(debugger) = &mut self.debugger {
-            debugger.power_cycled();
-        }
         self.picture = Picture::default();
         self.after_restore();
+        if let Some(debugger) = &mut self.debugger {
+            debugger.power_cycled(self.patches.is_empty());
+        }
         Ok(())
     }
 

@@ -1241,3 +1241,10 @@ debug-fxga-no-commands = 記録中に完了したコマンドはありません�
 debug-fxga-capture-commands = 完了したコマンドを記録するには、イベント記録を開始してください。
 debug-fxga-state = Aurora バッファー { $buffer } · IRQ 要因 { $causes }
 debug-fxga-command = Aurora コマンド { $code } · データ { $words } ワード
+
+# Atari 7800 guest observations
+debug-a7800-guest = ゲストの問題
+debug-a7800-guest-again = 再度報告
+debug-a7800-guest-ram = RAM の初期化を追跡するには、このパネルを開いたまま本体の電源を入れ直してください。
+debug-a7800-guest-empty = まだ問題は見つかっていません。
+debug-a7800-guest-copy = プロンプトをコピー

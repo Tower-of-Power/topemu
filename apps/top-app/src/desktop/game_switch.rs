@@ -443,6 +443,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             request: None,
             palette_capture: false,
             a5200_video_capture: false,
+            a7800_guest_capture: false,
             event_feed: None,
             refresh: true,
             display_rate: None,

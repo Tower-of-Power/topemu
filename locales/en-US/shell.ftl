@@ -1296,3 +1296,10 @@ debug-fxga-no-commands = No commands have retired during capture.
 debug-fxga-capture-commands = Start event capture to record completed commands.
 debug-fxga-state = Aurora buffer { $buffer } · IRQ causes { $causes }
 debug-fxga-command = Aurora command { $code } · { $words } body words
+
+# Atari 7800 guest observations
+debug-a7800-guest = Guest faults
+debug-a7800-guest-again = Report again
+debug-a7800-guest-ram = Power-cycle with this panel open to track RAM initialisation.
+debug-a7800-guest-empty = Nothing found yet.
+debug-a7800-guest-copy = Copy prompt
