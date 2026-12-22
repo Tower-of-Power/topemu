@@ -176,7 +176,7 @@ impl Bus {
         master: BusMaster,
         read: bool,
     ) -> Option<MemoryLocation> {
-        use MemoryRegion::*;
+        use MemoryRegion::{Bios, ConsoleRam, HscRom, HscSram, Maria, RiotIo, RiotRam, TiaShadow};
         let address = decode.address;
         let offset = usize::from(address);
         let (region, offset) = match decode.target {
@@ -351,14 +351,13 @@ impl Machine {
                 }
             }
             Target::Cart => {
-                if !(control.maria()
+                let hsc_took_it = control.maria()
                     && self
                         .bus
                         .hsc
                         .as_mut()
-                        .is_some_and(|hsc| hsc.write(decoded.address, data)))
-                    && !self.bus.sound.write(decoded.address, data)
-                {
+                        .is_some_and(|hsc| hsc.write(decoded.address, data));
+                if !hsc_took_it && !self.bus.sound.write(decoded.address, data) {
                     self.bus.cart.write(decoded.address, data);
                 }
                 #[cfg(test)]
