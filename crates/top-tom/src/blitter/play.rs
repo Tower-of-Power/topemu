@@ -2,10 +2,16 @@
 //! Run a Play blit against inline memory, using the same generators,
 //! colour, depth and writeback rules as the cycle schedule.
 
+mod ink;
+
+pub(super) use ink::{GENERAL, GOURAUD, PATTERN, SOURCE};
+
 use super::{
     Action, Blitter, Transfer,
+    address::Generator,
     registers::{B_COUNT, B_STOP, STOPEN, halves},
 };
+use ink::Ink;
 
 impl Blitter {
     /// Complete a bounded command and return the total number of Tom clocks.
@@ -23,9 +29,27 @@ impl Blitter {
         {
             return None;
         }
+        let generators = op.generators();
+        let (_, phrase, width) = op.format();
+        match Ink::for_command(op) {
+            Ink::General => self.play_slots::<GENERAL>(generators, phrase, width, &mut transfer),
+            Ink::Pattern => self.play_slots::<PATTERN>(generators, phrase, width, &mut transfer),
+            Ink::Source => self.play_slots::<SOURCE>(generators, phrase, width, &mut transfer),
+            Ink::Gouraud => self.play_slots::<GOURAUD>(generators, phrase, width, &mut transfer),
+        }
+    }
+
+    fn play_slots<const INK: u8>(
+        &mut self,
+        generators: (Generator, Generator),
+        phrase: bool,
+        width: u8,
+        mut transfer: impl FnMut(Transfer) -> Option<(u64, u64)>,
+    ) -> Option<u64> {
+        let op = self.active.as_mut()?;
         let mut clocks = 0;
         loop {
-            let data = match self.action() {
+            let data = match op.action_with_ink::<INK>(generators, phrase, width) {
                 Action::Transfer(slot) => {
                     let (data, ticks) = transfer(slot)?;
                     clocks += ticks.max(1);
@@ -37,9 +61,13 @@ impl Blitter {
                 }
                 Action::Idle | Action::Stopped => return None,
             };
-            if self.complete(data) {
+            if op.finish(data, false) {
+                self.writeback();
                 return Some(clocks);
             }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

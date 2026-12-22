@@ -31,6 +31,16 @@ pub(in crate::jag) fn launch(board: &mut Board, bus: &mut Arbiter, at: u64) {
                 return None;
             }
         }
+        if let Some(result) = bus.play_dram(
+            board,
+            BLITTER,
+            kind,
+            addr,
+            slot.width,
+            slot.write.unwrap_or_default(),
+        ) {
+            return Some(result);
+        }
         let req = Request {
             owner: BLITTER,
             addr,

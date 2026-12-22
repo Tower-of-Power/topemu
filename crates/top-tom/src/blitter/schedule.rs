@@ -3,6 +3,7 @@
 use super::{
     address::{Generator, log_bpp, outer_fraction, outer_integer, x_add},
     colour, interpolate,
+    play::{GENERAL, GOURAUD, PATTERN, SOURCE},
     registers::{
         A1_CLIP, A1_FLAGS, A1_FPIXEL, A1_PIXEL, A2_FLAGS, A2_MASK, A2_PIXEL, ABORT, B_CMD, B_COUNT,
         B_DSTD, B_DSTZ, B_PATD, B_SRCD, B_SRCZ1, B_SRCZ2, B_STOP, BCOMPEN, BKGWREN, BUSHI, CLIP_A1,
@@ -138,7 +139,7 @@ impl Operation {
         self.regs.0[B_CMD] & bits != 0
     }
 
-    fn generators(&self) -> (Generator, Generator) {
+    pub(super) fn generators(&self) -> (Generator, Generator) {
         if self.has(DSTA2) {
             (Generator::A1, Generator::A2)
         } else {
@@ -401,8 +402,16 @@ impl Operation {
     }
 
     fn action(&self) -> Action {
-        let (source, destination) = self.generators();
         let (_, phrase, width) = self.format();
+        self.action_with_ink::<GENERAL>(self.generators(), phrase, width)
+    }
+
+    pub(super) fn action_with_ink<const INK: u8>(
+        &self,
+        (source, destination): (Generator, Generator),
+        phrase: bool,
+        width: u8,
+    ) -> Action {
         let (slot, generator, write, depth) = match self.phase {
             Phase::ExtraSource => (Slot::ExtraSource, source, None, false),
             Phase::Source => (Slot::Source, source, None, false),
@@ -417,7 +426,7 @@ impl Operation {
                 (
                     Slot::Colour,
                     destination,
-                    Some(self.colour_write(mask)),
+                    Some(self.play_colour::<INK>(mask, phrase, width)),
                     false,
                 )
             }
@@ -452,8 +461,18 @@ impl Operation {
         })
     }
 
+    fn play_colour<const INK: u8>(&self, mask: u64, phrase: bool, width: u8) -> u64 {
+        let value = match INK {
+            PATTERN => self.regs.phrase(B_PATD),
+            SOURCE => colour::align(self.previous, self.current, u32::from(self.shift), phrase),
+            GOURAUD => interpolate::intensity(&self.regs).0,
+            _ => return self.colour_write(mask),
+        };
+        colour::merge(value, self.destination, mask) & low_mask(u32::from(width) * 8)
+    }
+
     /// Retire the current slot. Return true at final writeback.
-    fn finish(&mut self, data: u64, stop_enabled: bool) -> bool {
+    pub(super) fn finish(&mut self, data: u64, stop_enabled: bool) -> bool {
         let (source, _) = self.generators();
         match self.phase {
             Phase::ExtraSource | Phase::Source => {
@@ -727,7 +746,7 @@ impl Blitter {
         true
     }
 
-    fn writeback(&mut self) {
+    pub(super) fn writeback(&mut self) {
         if let Some(op) = self.active.take() {
             for index in [A1_PIXEL, A1_FPIXEL, A2_PIXEL] {
                 self.programmed.0[index] = op.regs.0[index];
