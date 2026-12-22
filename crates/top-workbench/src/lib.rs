@@ -65,8 +65,8 @@
 //!
 //! ## Not here
 //!
-//! Cables and link ends (§2.7) arrive in a later step of ADR-0040 §4. Threads, pacing, audio and saves belong to
-//! `top-runtime` (§2.11, §2.12).
+//! Cables and link ends (§2.7) arrive in a later step of ADR-0040 §4. Threads,
+//! pacing, audio and save slots belong to `top-runtime` (§2.11, §2.12).
 #![no_std]
 #![deny(clippy::float_arithmetic)]
 
