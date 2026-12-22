@@ -11,14 +11,16 @@
 //!   and PWM in order. `Machine::mmio` forwards native-width accesses to
 //!   `sound::Sound`, whose state is the GBAS and AGBP chunks.
 //! - Cartridge: `cart_edge`, `rom`, `prefetch_edge` and `effect` deliver
-//!   deadlines, ROM and backup beats. The linear endpoint has no mutable
-//!   cartridge state. Add GBAC and durable blocks with the actual mapper.
+//!   deadlines, ROM and backup beats to [`Cartridge`] through [`Slot`], which
+//!   answers like the open Game Pak bus when empty. `gba::state` registers
+//!   its latches as GBAC and its backup chip as a durable block.
 
-use alloc::boxed::Box;
 use top_agb_ppu::AgbPpu;
+use top_state::{MemBlock, Stateful};
 
 use super::{
     GbaCut,
+    cart::{CartScalars, Cartridge},
     ports::{ByteOp, CartAccess, CartSignals, PakBeat, RomOp},
     sio::SerialBaseline,
     sound::Sound,
@@ -27,74 +29,102 @@ use super::{
 pub(super) struct Devices {
     pub(super) ppu: AgbPpu,
     pub(super) sound: Sound,
-    pub(super) cart: LinearRom,
+    pub(super) cart: Slot,
     pub(super) sio: SerialBaseline,
 }
 
 impl Devices {
-    pub(super) fn new(rom: Box<[u8]>) -> Self {
+    pub(super) fn new(cart: Option<Cartridge>) -> Self {
         Self {
             ppu: AgbPpu::new(),
             sound: Sound::power_on(),
-            cart: LinearRom(rom),
+            cart: Slot(cart),
             sio: SerialBaseline::default(),
         }
     }
 }
 
-pub(super) struct LinearRom(Box<[u8]>);
+/// The Game Pak slot.
+pub(super) struct Slot(pub(super) Option<Cartridge>);
 
-impl LinearRom {
+impl Slot {
+    /// The mounted image, empty for an empty slot.
     pub(super) fn bytes(&self) -> &[u8] {
-        &self.0
+        self.0.as_ref().map_or(&[], Cartridge::rom)
     }
 
-    pub(super) fn peek(&self, halfword: u32) -> u16 {
-        let offset = ((halfword & 0x00ff_ffff) << 1) as usize;
+    pub(super) fn peek_rom(&self, at: GbaCut, halfword: u32) -> u16 {
+        self.0.as_ref().map_or_else(
+            || super::board::low_halfword(halfword),
+            |pak| pak.peek_rom(at, halfword),
+        )
+    }
+
+    pub(super) fn peek_backup(&self, raw_addr: u32) -> u8 {
         self.0
-            .get(offset..offset + 2)
-            .map_or(super::board::low_halfword(halfword), |bytes| {
-                u16::from_le_bytes([bytes[0], bytes[1]])
-            })
+            .as_ref()
+            .map_or(0xff, |pak| pak.peek_backup(raw_addr))
     }
 
-    pub(super) fn rom_beat(&mut self, _: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
-        CartAccess {
-            data: match op {
-                RomOp::Read => self.peek(beat.halfword_addr),
-                RomOp::Write(_) => 0,
+    pub(super) fn rom_beat(&mut self, at: GbaCut, beat: PakBeat, op: RomOp) -> CartAccess<u16> {
+        match &mut self.0 {
+            Some(pak) => pak.rom_beat(at, beat, op),
+            None => CartAccess {
+                data: super::board::low_halfword(beat.halfword_addr),
+                signals: CartSignals::default(),
             },
-            signals: CartSignals::default(),
         }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "The linear cartridge retains the board cartridge seam"
-    )]
-    pub(super) fn backup_byte(&mut self, _: GbaCut, _: u32, _: ByteOp) -> CartAccess<u8> {
-        CartAccess {
-            data: 0xff,
-            signals: CartSignals::default(),
+    pub(super) fn backup_byte(&mut self, at: GbaCut, raw_addr: u32, op: ByteOp) -> CartAccess<u8> {
+        match &mut self.0 {
+            Some(pak) => pak.backup_byte(at, raw_addr, op),
+            None => CartAccess {
+                data: 0xff,
+                signals: CartSignals::default(),
+            },
         }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "The linear cartridge retains the board cartridge seam"
-    )]
-    pub(super) const fn next_deadline(&self) -> Option<GbaCut> {
-        None
+    pub(super) fn next_deadline(&self) -> Option<GbaCut> {
+        self.0.as_ref().and_then(Cartridge::next_deadline)
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "The linear cartridge retains the board cartridge seam"
-    )]
-    pub(super) const fn advance(&mut self, _: GbaCut) -> CartSignals {
-        CartSignals {
-            game_pak_irq: false,
-            rumble: None,
+    pub(super) fn advance(&mut self, at: GbaCut) -> CartSignals {
+        self.0
+            .as_mut()
+            .map_or_else(CartSignals::default, |pak| pak.advance(at))
+    }
+
+    pub(super) fn reset(&mut self) {
+        if let Some(pak) = &mut self.0 {
+            pak.reset();
+        }
+    }
+
+    pub(super) fn scalars(&self) -> CartScalars {
+        self.0.as_ref().map_or_else(CartScalars::empty_slot, |pak| {
+            let mut out = CartScalars::empty_slot();
+            pak.save_scalars(&mut out);
+            out
+        })
+    }
+
+    pub(super) fn load_scalars(&mut self, src: &CartScalars) {
+        if let Some(pak) = &mut self.0 {
+            pak.load_scalars(src);
+        }
+    }
+
+    pub(super) fn blocks<F: FnMut(&MemBlock)>(&self, f: F) {
+        if let Some(pak) = &self.0 {
+            pak.blocks(f);
+        }
+    }
+
+    pub(super) fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, f: F) {
+        if let Some(pak) = &mut self.0 {
+            pak.blocks_mut(f);
         }
     }
 }

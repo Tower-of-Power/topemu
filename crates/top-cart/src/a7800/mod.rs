@@ -132,8 +132,8 @@
 //!
 //! - U-1832 — no standard legacy or v4 inline battery-backed RAM encoding found.
 //! - U-1834 — provenance and physical wiring for the raw monitor image.
-//! - U-1835 — weak-footer collision rate and
-//!   [catalogue coverage (#1617)](https://github.com/Tower-of-Power/topemu/issues/1617).
+//! - U-1835 — weak-footer collision rate, and the board evidence still missing
+//!   behind some catalogue rows.
 //!
 //! ## References
 //!
@@ -284,7 +284,12 @@ impl BoardConfig {
             && bytes / 2 >= 48 * 1024
     }
 
-    fn validate(self, bytes: usize) -> Result<(), Malformed> {
+    /// Validate the resolved hardware against the stripped payload length.
+    ///
+    /// # Errors
+    /// Refuses incompatible ROM geometry, conflicting decodes or IRQ without
+    /// its corresponding device.
+    pub fn validate(self, bytes: usize) -> Result<(), Malformed> {
         let half = if self.bankset { bytes / 2 } else { bytes };
         let kib = 1024_usize;
         let linear_start = (64 * kib).saturating_sub(half);
