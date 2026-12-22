@@ -37,7 +37,8 @@ pub const HEAD: usize = crate::gb::HEAD;
 pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
-    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78",
+    "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "gba",
+    "agb",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -128,6 +129,9 @@ pub fn identify(name: FileName<'_>, head: &[u8], len: u64) -> Result<Option<[u8;
     }
     if a5200_extension(name) {
         return Err(Foreign::OtherSystem(Family::Atari5200.label()));
+    }
+    if gba_extension(name) {
+        return Err(Foreign::OtherSystem(Family::GameBoyAdvance.label()));
     }
     identify_md(name, head, len).map_err(Foreign::from)
 }
@@ -479,6 +483,7 @@ pub struct FamilyCandidates {
     a7800: Option<FamilyProvenance>,
     a7800_footer: bool,
     md_error: Option<MdEvidenceError>,
+    gba_explicit_name: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -688,6 +693,26 @@ impl FamilyCandidates {
     /// # Errors
     /// Returns typed disagreement or an unidentified/foreign cartridge.
     pub fn resolve(self, choice: FamilyChoice) -> Result<FamilyResolution, FamilyError> {
+        let gba = Family::GameBoyAdvance;
+        if choice == FamilyChoice::Explicit(gba) || self.extension == Some(gba) {
+            let explicit = choice == FamilyChoice::Explicit(gba);
+            if explicit && !self.gba_explicit_name && self.extension != Some(gba) {
+                return Err(FamilyError::Foreign(Foreign::NotCartridge));
+            }
+            if explicit || choice == FamilyChoice::Auto {
+                return Ok(FamilyResolution {
+                    family: gba,
+                    provenance: if explicit {
+                        FamilyProvenance::Explicit
+                    } else {
+                        FamilyProvenance::Extension
+                    },
+                    conflicting_hints: self.declaration.is_some_and(|family| family != gba)
+                        || self.strong_7800_competitor().is_some()
+                        || self.a7800.is_some(),
+                });
+            }
+        }
         // A78 reserves the route even for malformed envelopes.
         let named = self.extension == Some(Family::Atari7800);
         let explicit = choice == FamilyChoice::Explicit(Family::Atari7800);
@@ -1309,6 +1334,10 @@ impl FamilyCandidates {
     }
 }
 
+fn gba_extension(name: FileName<'_>) -> bool {
+    name.has_extension("gba") || name.has_extension("agb")
+}
+
 fn a5200_extension(name: FileName<'_>) -> bool {
     name.has_extension("a52") || name.has_extension("car")
 }
@@ -1332,6 +1361,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::GameBoy)
             } else if ext.eq_ignore_ascii_case("gbc") || ext.eq_ignore_ascii_case("cgb") {
                 Some(Family::GameBoyColor)
+            } else if gba_extension(name) {
+                Some(Family::GameBoyAdvance)
             } else if ["sfc", "smc", "swc", "fig"]
                 .iter()
                 .any(|known| ext.eq_ignore_ascii_case(known))
@@ -1423,6 +1454,7 @@ pub fn identify_family(
         extension = Some(Family::Lynx);
     }
     Ok(FamilyCandidates {
+        gba_explicit_name: name.extension.is_none() || name.has_extension("bin"),
         extension,
         sega_header,
         md_header,

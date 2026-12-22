@@ -1450,6 +1450,11 @@ mod cd {
         CdIndex, CdLayout, CdMedia, CdRawStatus, CdSector, CdSession, CdTrack, CdTrackExtent,
     };
 
+    const SECTOR_BYTES: usize = 2352;
+    const STORED_GAP: u32 = 154;
+    const BOOT_INDEX: u32 = 155;
+    const MARKER: [u8; 4] = *b"ATRI";
+
     fn disc(readable: bool) -> CdMedia {
         let sessions = vec![
             CdSession {
@@ -1515,6 +1520,10 @@ mod cd {
     }
 
     fn expansion(readable: bool) -> System<Jag> {
+        with_disc(disc(readable))
+    }
+
+    fn with_disc(disc: CdMedia) -> System<Jag> {
         let profile = Profile {
             board: Board::Cd,
             ..Profile::default()
@@ -1527,11 +1536,86 @@ mod cd {
                 super::super::Cartridge::parse(&[0xa5, 0xa5], super::super::CartridgeFormat::Raw)
                     .unwrap(),
             ),
-            Arc::from([disc(readable)]),
+            Arc::from([disc]),
             0,
             NonZeroU64::MIN,
         )
         .unwrap()
+    }
+
+    fn data_disc(
+        virtual_status: CdRawStatus,
+        stored_status: CdRawStatus,
+        program_raw: bool,
+    ) -> (CdMedia, Vec<u8>) {
+        let first = disc(false);
+        let original = first.layout().unwrap();
+        let mut sessions = original.sessions().to_vec();
+        let mut extents = original.tracks().to_vec();
+        let mut tracks = first.tracks().to_vec();
+        let lead_out = BOOT_INDEX + 1;
+        sessions[1].lead_out = lead_out;
+        tracks[1].index_one = BOOT_INDEX;
+        extents[1] = CdTrackExtent {
+            start: STORED_GAP - 1,
+            stored_start: STORED_GAP,
+            index_one: BOOT_INDEX,
+            program_end: lead_out,
+            raw_program_end: if program_raw { lead_out } else { BOOT_INDEX },
+            end: lead_out,
+            indices: vec![
+                CdIndex {
+                    number: 0,
+                    absolute: STORED_GAP,
+                },
+                CdIndex {
+                    number: 1,
+                    absolute: BOOT_INDEX,
+                },
+            ]
+            .into_boxed_slice(),
+            stored_pregap: stored_status,
+            virtual_pregap: virtual_status,
+        };
+        let empty = CdSector {
+            raw: [0; SECTOR_BYTES],
+            subcode: [0; 96],
+        };
+        let mut sectors = vec![empty; usize::try_from(lead_out - sessions[0].start).unwrap()];
+        let mut guest = vec![0x77; 2 * SECTOR_BYTES];
+        guest[..60].copy_from_slice(&MARKER.repeat(15)); // One word short of sync.
+        guest[60..64].copy_from_slice(&[0x11, 0x22, 0x33, 0x45]);
+        let sync = SECTOR_BYTES - 32;
+        guest[sync..sync + 64].copy_from_slice(&MARKER.repeat(16));
+        guest[sync + 64..sync + 68].copy_from_slice(&[0x12, 0x34, 0xab, 0xcd]);
+        for (sector, bytes) in sectors[4..]
+            .iter_mut()
+            .zip(guest.chunks_exact(SECTOR_BYTES))
+        {
+            for (bin, words) in sector.raw.chunks_exact_mut(2).zip(bytes.chunks_exact(2)) {
+                bin.copy_from_slice(&[words[1], words[0]]);
+            }
+        }
+        let layout =
+            CdLayout::new(sessions.into_boxed_slice(), extents.into_boxed_slice()).unwrap();
+        let media = CdMedia::with_layout(tracks.into_boxed_slice(), Arc::new(layout))
+            .unwrap()
+            .with_sectors(sectors.into_boxed_slice())
+            .unwrap();
+        (media, guest)
+    }
+
+    fn seek_msf(sys: &mut System<Jag>, mode: u16, frame: u16) -> u64 {
+        let period = sys.jag_timebase().sector_period(false);
+        sample(sys, period);
+        access(sys, 4, Some(1 << 16));
+        access(sys, 0x10, Some(7));
+        command(sys, 0x1500 | mode);
+        assert_eq!(reply(sys), 0x1700 | mode);
+        command(sys, 0x1102);
+        let seek = command(sys, 0x1200 | frame);
+        sample(sys, seek + period);
+        seek + period + sys.machine.sys.board.cd.as_ref().unwrap().drive.turn()
     }
 
     fn access(sys: &mut System<Jag>, offset: u8, value: Option<u32>) -> u32 {
@@ -1733,46 +1817,156 @@ mod cd {
     }
 
     #[test]
+    fn cd_sync_and_payload_cross_stored_pregap_boundary() {
+        let (media, expected) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, true);
+        let mut sys = with_disc(media);
+        let grid = sys.jag_timebase();
+        let start = seek_msf(&mut sys, 0x0a, 4);
+        let half = grid.external_half_period(true);
+        let system = grid.system_period().get();
+        let mut jerry = top_jerry::Jerry::default();
+        jerry.write(0xa156, 0x14, 0xffff, start, system);
+        let mut received = Vec::new();
+        // Include the leading false marker, both halves of the real marker
+        // and the payload. Clock one more bit to latch the last right word.
+        let pair_count = SECTOR_BYTES / 4 + 9;
+        for edge in 0..=u64::try_from(pair_count).unwrap() * 64 + 1 {
+            let at = start + edge * half;
+            let signals = sample(&mut sys, at);
+            assert!(signals.jerry_serial.is_some());
+            let _ = jerry.sample(at, system, signals.jerry_serial);
+            if edge % 64 == 0 && received.len() < pair_count * 4 {
+                let port = if edge & 64 == 0 { 0x24 } else { 0x28 };
+                received.extend_from_slice(&access(&mut sys, port, None).to_be_bytes());
+            }
+        }
+        assert_eq!(received, expected[..pair_count * 4]);
+        let sync = MARKER.repeat(16);
+        assert_eq!(
+            received.windows(sync.len()).position(|bytes| bytes == sync),
+            Some(SECTOR_BYTES - 32)
+        );
+        assert_eq!(jerry.read(0xa14e, start, system), Some(0x1234));
+        assert_eq!(jerry.read(0xa14a, start, system), Some(0xabcd));
+    }
+
+    #[test]
+    fn cd_declared_and_missing_pregaps() {
+        for mode in [1, 9] {
+            for status in [CdRawStatus::Synthesized, CdRawStatus::Unavailable] {
+                let (media, _) = data_disc(status, CdRawStatus::Stored, true);
+                let mut sys = with_disc(media);
+                let start = seek_msf(&mut sys, mode, 3);
+                let pins = sample(&mut sys, start).jerry_serial;
+                let missing = status == CdRawStatus::Unavailable;
+                assert_eq!(pins.is_none(), missing);
+                assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, missing);
+                assert_eq!(access(&mut sys, 0x10, None) & 0x10 == 0, missing);
+                assert_eq!(access(&mut sys, 0x24, None), 0);
+            }
+        }
+
+        for mode in [1, 9] {
+            let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Unavailable, true);
+            let mut sys = with_disc(media);
+            let start = seek_msf(&mut sys, mode, 4);
+            let pins = sample(&mut sys, start).jerry_serial;
+            let data = mode & 8 != 0;
+            assert_eq!(pins.is_none(), data);
+            assert_eq!(access(&mut sys, 0, None) & (1 << 14) != 0, data);
+            assert_eq!(
+                access(&mut sys, 0x24, None),
+                if data { 0 } else { 0x4154_5249 }
+            );
+        }
+    }
+
+    #[test]
+    fn cd_unavailable_next_sector_finishes_last_good_serial_word() {
+        let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, false);
+        let mut sys = with_disc(media);
+        let grid = sys.jag_timebase();
+        let start = seek_msf(&mut sys, 9, 4);
+        let half = grid.external_half_period(false);
+        let system = grid.system_period().get();
+        let boundary = grid.sector_period(false) / half;
+        let mut jerry = top_jerry::Jerry::default();
+        jerry.write(0xa156, 0x14, 0xffff, start, system);
+        for edge in 0..=boundary + 1 {
+            let at = start + edge * half;
+            let signals = sample(&mut sys, at);
+            assert!(signals.jerry_serial.is_some());
+            let _ = jerry.sample(at, system, signals.jerry_serial);
+            if edge % 64 == 0 && edge < boundary {
+                assert_ne!(access(&mut sys, 0x24, None), 0);
+            }
+        }
+        assert_ne!(access(&mut sys, 0, None) & (1 << 14), 0);
+        assert_eq!(access(&mut sys, 0x10, None) & 0x10, 0);
+        assert_eq!(jerry.read(0xa14a, start, system), Some(0x5249));
+        assert!(
+            sample(&mut sys, start + (boundary + 2) * half)
+                .jerry_serial
+                .is_none()
+        );
+    }
+
+    #[test]
     fn cd_midword_restore_preserves_jerry_pins_and_fifo() {
-        let mut baseline = expansion(true);
-        let mut restored = expansion(true);
+        let (media, _) = data_disc(CdRawStatus::Synthesized, CdRawStatus::Stored, true);
+        let mut baseline = with_disc(media.clone());
+        let mut split = with_disc(media.clone());
+        let mut restored = with_disc(media);
         let grid = baseline.jag_timebase();
         let sector = grid.sector_period(false);
-        let half = grid.external_half_period(false);
+        let half = grid.external_half_period(true);
         let turn = baseline.machine.sys.board.cd.as_ref().unwrap().drive.turn();
         let command_at = sector + 1;
-        run(&mut baseline, &mut Play, command_at);
-        baseline.machine.sys.board.jerry.chip.write(
-            0xa156,
-            0x14,
-            0xffff,
-            command_at,
-            grid.system_period().get(),
-        );
-        access(&mut baseline, 4, Some(1 << 16));
-        access(&mut baseline, 0x10, Some(7));
-        access(&mut baseline, 8, Some(0x0101));
-        let serial_at = command_at + sector + 2 * turn;
-        run(&mut baseline, &mut Play, serial_at + 13 * half);
-        let snapshot = position(&baseline);
+        let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+        run(&mut baseline, &mut exact, command_at);
+        run(&mut split, &mut Play, command_at);
+        for sys in [&mut baseline, &mut split] {
+            sys.machine.sys.board.jerry.chip.write(
+                0xa156,
+                0x14,
+                0xffff,
+                command_at,
+                grid.system_period().get(),
+            );
+            access(sys, 4, Some(1 << 16));
+            access(sys, 0x10, Some(7));
+            access(sys, 8, Some(0x150a));
+        }
+        let seek_at = command_at + 2 * turn + 1;
+        run(&mut baseline, &mut exact, seek_at);
+        run(&mut split, &mut Play, seek_at);
+        for sys in [&mut baseline, &mut split] {
+            access(sys, 8, None);
+            access(sys, 8, Some(0x0102));
+        }
+        let serial_at = seek_at + sector + 2 * turn;
+        run(&mut split, &mut Play, serial_at + 13 * half);
+        let snapshot = position(&split);
         restored
             .jag_decode(&snapshot, &mut restored.state_scratch())
             .unwrap();
 
         let end = serial_at + 200 * half;
-        run(&mut baseline, &mut Play, end);
+        run(&mut baseline, &mut exact, end);
+        run(&mut split, &mut Play, end);
         run(&mut restored, &mut Play, end);
+        assert_eq!(position(&split), position(&baseline));
         assert_eq!(position(&restored), position(&baseline));
-        assert_eq!(access(&mut baseline, 0x24, None), 0x1122_3344);
-        assert_eq!(access(&mut restored, 0x28, None), 0x1122_3344);
+        assert_eq!(access(&mut baseline, 0x24, None), 0x4154_5249);
+        assert_eq!(access(&mut restored, 0x28, None), 0x4154_5249);
         let jerry = &restored.machine.sys.board.jerry.chip;
         assert_eq!(
             jerry.read(0xa14e, end, grid.system_period().get()),
-            Some(0x1122)
+            Some(0x4154)
         );
         assert_eq!(
             jerry.read(0xa14a, end, grid.system_period().get()),
-            Some(0x3344)
+            Some(0x5249)
         );
     }
 
