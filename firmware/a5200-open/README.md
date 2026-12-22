@@ -24,7 +24,7 @@ python3 firmware/a5200-open/check.py /tmp/topemu-5200-monitor.bin
 ```
 
 The build already runs the layout checker and verifies the reproducible
-SHA-256 in `sha256`. The product embeds this same image in `crates/top-core/src/a5200/open_bios.rs`
+SHA-256 in `sha256`. The product embeds this same image in `crates/top-a5200/src/open_bios.rs`
 so a normal Cargo build needs no assembler. Regenerate the Rust byte array
 and its SHA-1 after rebuilding the monitor. Map its 2048 bytes
 at `$F800–$FFFF` and start the CPU through the reset vector. The checker

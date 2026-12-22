@@ -12,8 +12,8 @@
 //! right” against that model and gives no assurance the board works on
 //! hardware \[1] (`README-CD32X.md:275–288`). The general 32X CD composition
 //! (boot select, reset fan-out, firmware handoff, synchronization) is in
-//! [`super`] (`mod.rs`); the Mega `EverDrive` PRO profile is in
-//! `crate::x32::pro`. Every cited row is **single-source** for the named
+//! `crates/top-core/src/x32cd/mod.rs`; the Mega `EverDrive` PRO profile is in
+//! `crates/top-core/src/x32/pro.rs`. Every cited row is **single-source** for the named
 //! fork implementation unless marked otherwise; fork accounts of console
 //! tests are reports only, with no new hardware measurements. Arithmetic
 //! and inferences inherit their premises.
@@ -41,7 +41,7 @@
 //! 1. **Disc first.** A PCB or PRO slot without a launcher leaves `CART_IN`
 //!    released. SH CART reads 1 even though storage is present. Main boots
 //!    CD at `$000000–$3FFFFF`; the SH boot ROMs follow the firmware handoff
-//!    in [`super`]. Main selects the cart at `$400000–$7FFFFF`, including
+//!    in the composition header. Main selects the cart at `$400000–$7FFFFF`, including
 //!    the first 256 bytes; there is no 32X vector overlay at `$400000`
 //!    \[1][2] (`mega-cd-32x.cpp:48–66`, `cartridge.cpp:14–29`,
 //!    `cartridge.hpp:10–12`, `m32x/io-internal.cpp:4–23`,
@@ -70,11 +70,11 @@
 //!    the adapter and gates the rest on RV as above. With RV=1 direct Main
 //!    writes at `$000100–$07FFFF` bypass storage except
 //!    `$03F7F6–$03F7FF`; the MD+ port can still see word cycles (see
-//!    `crate::x32::pro::music`). To write other window-0 storage, map its
+//!    `top-core`'s `x32::pro::music`). To write other window-0 storage, map its
 //!    bank into another window. With CD attached at `$400000–$7FFFFF`, the
 //!    fork ANDs CD and cart reads there when ADEN=RV=1; writes there still
 //!    target CD. This contention rule differs from ordinary Mode 1 in
-//!    [`super`] \[1][2] (`bus/inline.hpp:3–30,73–94`, `mega-32x.cpp:49–93`,
+//!    the composition header \[1][2] (`bus/inline.hpp:3–30,73–94`, `mega-32x.cpp:49–93`,
 //!    `everdrive-pro.cpp:1521–1523`, `README-CD32X.md:54–61,141`).
 //! 3. **Both SH-2s.** Cached `$02000000` and cache-through `$22000000`
 //!    reach the same read-only cart map. The internal select extends
@@ -103,7 +103,7 @@
 //!    - **RV=1, Mega `EverDrive` PRO only.** Fix the word at entry, charge two
 //!      SH clocks and return it even if RV falls during the delay; skip the
 //!      normal charge and board read, including the PRO overlap bookkeeping
-//!      (`crate::x32::pro`). A long spanning a transition can therefore
+//!      (`top-core`'s `x32::pro`). A long spanning a transition can therefore
 //!      contain one normal and one invalid word in either order \[1]
 //!      (`bus-internal.cpp:6–12,39–65`, `mega-32x.cpp:5–10,38`,
 //!      `everdrive-pro.cpp:1332,1509–1518`). Tower returns `$FFFF` (byte
@@ -188,7 +188,7 @@
 //!    it), refuses creation during a Mega CD 32X session, and its separate
 //!    **Clear** control forgets the launcher path only; changes apply at
 //!    next load \[1][2] (`options.cpp:129–158,174–180`). Keep this storage
-//!    separate from regional BRAM and the CD backup cart (see [`super`] §8).
+//!    separate from regional BRAM and the CD backup cart (composition header §8).
 //!    Tower's nine numbered batteries live in the Saves folder; a mounted
 //!    file holds an exclusive lock on its sibling `.ram.lock`, which remains
 //!    between sessions; Tower coalesces guest changes by 4 KiB page, waits
@@ -209,8 +209,8 @@
 //!
 //! - [U-0820] — Physical PCB latch delivery and RV edges.
 //! - [U-0821] — PRO byte lanes, C, window 0 and contention
-//!   (`crate::x32::pro`).
-//! - [U-0800] — Combined pin-level select priority (see [`super`]).
+//!   (`top-core`'s `x32::pro`).
+//! - [U-0800] — Combined pin-level select priority (composition header).
 //!
 //! # References
 //!
@@ -280,7 +280,9 @@ pub struct PcbConfig {
 }
 
 impl PcbConfig {
-    pub(super) const fn valid_pages(self, pages: [u8; 2]) -> bool {
+    /// Whether saved page latches are reachable on this board.
+    #[must_use]
+    pub const fn valid_pages(self, pages: [u8; 2]) -> bool {
         if matches!(self.capacity, PcbCapacity::Mib4) {
             pages[0] == 0 && pages[1] == 1
         } else {
@@ -310,18 +312,24 @@ impl PcbSlot {
     }
 }
 
-pub(crate) struct PcbRamCart {
-    pub(crate) sram: MemBlock,
-    pub(crate) pages: [u8; 2],
+/// The mounted board: SRAM, page latches and the pages the guest dirtied.
+pub struct PcbRamCart {
+    pub sram: MemBlock,
+    pub pages: [u8; 2],
     config: PcbConfig,
     // Host persistence notice. Snapshot loads do not raise it.
-    pub(crate) written_pages: BTreeSet<usize>,
+    pub written_pages: BTreeSet<usize>,
 }
 
 impl PcbRamCart {
-    pub(crate) const RESET_PAGES: [u8; 2] = [0, 1];
+    pub const RESET_PAGES: [u8; 2] = [0, 1];
 
-    pub(crate) fn new(config: PcbConfig, bytes: &[u8]) -> Self {
+    /// Existing battery bytes replace the erased prefix up to the capacity.
+    ///
+    /// # Panics
+    /// Never for a [`PcbCapacity`]: the prefix is bounded by the allocation.
+    #[must_use]
+    pub fn new(config: PcbConfig, bytes: &[u8]) -> Self {
         let len = config.capacity.len_bytes();
         let mut sram = MemBlock::new(
             MemId {
@@ -347,14 +355,20 @@ impl PcbRamCart {
         self.pages[window] as usize * PAGE_LEN + (offset as usize & (PAGE_LEN - 1))
     }
 
-    pub(crate) fn read(&self, offset: u32, size: Size) -> u32 {
+    /// Big-endian read at an offset in the 4 MiB aperture.
+    #[must_use]
+    pub fn read(&self, offset: u32, size: Size) -> u32 {
         (0..size as u32).fold(0, |data, byte| {
             (data << 8) | u32::from(self.sram.bytes()[self.index(offset + byte)])
         })
     }
 
-    // The adapter and /TIME decoder have already admitted the write.
-    pub(crate) fn write(&mut self, req: &CycleReq, address: u32, offset: Option<u32>) {
+    /// Store to SRAM at `offset`, or to a page latch when it is `None`.
+    /// The adapter and /TIME decoder have already admitted the write.
+    ///
+    /// # Panics
+    /// On a long transfer: Main drives a 16-bit bus.
+    pub fn write(&mut self, req: &CycleReq, address: u32, offset: Option<u32>) {
         let [_, _, high, low] = req.data.to_be_bytes();
         if let Some(offset) = offset {
             if self.config.write_protected {
@@ -378,52 +392,10 @@ impl PcbRamCart {
     }
 }
 
-impl crate::System<super::S32xCd> {
-    /// Live PCB battery bytes.
-    #[must_use]
-    pub fn x32cd_pcb_battery(&self) -> Option<&[u8]> {
-        let cart = self.machine.sys.md.pcb_ram_cart()?;
-        Some(cart.sram.bytes())
-    }
-
-    /// Live Mega `EverDrive` PRO battery bytes.
-    #[must_use]
-    pub fn x32cd_pro_battery(&self) -> Option<&[u8]> {
-        self.machine
-            .sys
-            .md
-            .pro()
-            .map(crate::x32::pro::Cart::battery)
-    }
-
-    /// Drain dirty pages in the mounted PRO battery span.
-    pub fn take_x32cd_pro_writes(&mut self) -> BTreeSet<usize> {
-        self.machine
-            .sys
-            .md
-            .pro_mut()
-            .map(crate::x32::pro::Cart::take_written)
-            .unwrap_or_default()
-    }
-
-    /// Drain physical 4 KiB pages written by the guest since the last drain.
-    /// Snapshot restoration itself is never reported as a battery write.
-    pub fn take_x32cd_pcb_writes(&mut self) -> BTreeSet<usize> {
-        self.machine
-            .sys
-            .md
-            .pcb_ram_cart_mut()
-            .map(|cart| core::mem::take(&mut cart.written_pages))
-            .unwrap_or_default()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alloc::boxed::Box;
     use top_bus::CycleKind;
-    use top_state::Stateful;
 
     fn config(capacity: PcbCapacity, write_protected: bool) -> PcbConfig {
         PcbConfig {
@@ -447,7 +419,7 @@ mod tests {
         );
     }
 
-    // Single-source F, crates/top-core/src/x32cd/ram_cart.rs.
+    // Single-source F, crates/top-cart/src/x32cd/ram_cart.rs.
     #[test]
     fn pcb_mirrors_page_selects_and_keeps_write_protection_off_the_latches() {
         for (capacity, pages) in [
@@ -495,83 +467,5 @@ mod tests {
         assert_eq!(cart.read(0, Size::Word), 0x12cd);
         write(&mut cart, 1, Size::Byte, 0x34, Some(1));
         assert_eq!(cart.read(0, Size::Word), 0x1234);
-    }
-
-    #[test]
-    fn pcb_restores_sram_and_pages_in_all_three_state_formats() {
-        use crate::x32cd::{
-            Boot, Machine, Profile, S32xCd,
-            tests::{build, power},
-        };
-
-        let build_pcb = |pcb| {
-            let mut params = power(Boot::Disc, Profile::Play);
-            params.pcb = Some((pcb, Box::default()));
-            build(params).unwrap()
-        };
-        let pcb = config(PcbCapacity::Mib8, false);
-        let mut system = build_pcb(pcb);
-        let mut other = build_pcb(pcb);
-        let cart = system.machine.sys.md.pcb_ram_cart_mut().unwrap();
-        cart.pages = [3, 2];
-        assert!(cart.sram.set16(0x20_0200, 0x42c9)); // outside both mapped windows
-        let mut slot = system.slot();
-        system.save(&mut slot).unwrap();
-        let mut scratch = system.state_scratch();
-        let mut positional = alloc::vec![0; system.x32cd_positional_len()];
-        system.encode_x32cd(&mut positional, &mut scratch).unwrap();
-        let mut tools = system.x32cd_file_tools(0).unwrap();
-        let mut file = alloc::vec![0; tools.size_bound()];
-        let len = system.save_x32cd_file(&mut file, &mut tools).unwrap();
-
-        let check = |system: &crate::System<S32xCd>| {
-            let cart = system.machine.sys.md.pcb_ram_cart().unwrap();
-            assert_eq!(cart.pages, [3, 2]);
-            assert_eq!(&cart.sram.bytes()[0x20_0200..0x20_0202], &[0x42, 0xc9]);
-            assert!(cart.written_pages.is_empty());
-        };
-        other.load_x32cd_file(&file[..len], &mut tools).unwrap();
-        check(&other);
-        other.decode_x32cd(&positional, &mut scratch).unwrap();
-        check(&other);
-        let cart = system.machine.sys.md.pcb_ram_cart_mut().unwrap();
-        cart.pages = [0, 1];
-        assert!(cart.sram.set16(0x20_0200, 0));
-        system.load(&mut slot).unwrap();
-        check(&system);
-
-        let machine = &system.machine.sys;
-        let mut scalars = <S32xCd as crate::Composition>::scalar_seed(machine);
-        scalars.pcb_pages = Some([3, 4]);
-        assert_eq!(
-            Machine::validate(&scalars, machine.config()),
-            Err(top_state::StateError::InvalidScalar)
-        );
-        for different in [
-            PcbConfig {
-                slot: PcbSlot::new(2).unwrap(),
-                ..pcb
-            },
-            PcbConfig {
-                write_protected: true,
-                ..pcb
-            },
-            PcbConfig {
-                capacity: PcbCapacity::Mib4,
-                ..pcb
-            },
-        ] {
-            let mut incompatible = build_pcb(different);
-            let mut tools = incompatible.x32cd_file_tools(0).unwrap();
-            assert!(
-                incompatible
-                    .load_x32cd_file(&file[..len], &mut tools)
-                    .is_err()
-            );
-            assert_eq!(
-                incompatible.machine.sys.md.pcb_ram_cart().unwrap().pages,
-                [0, 1]
-            );
-        }
     }
 }
