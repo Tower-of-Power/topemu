@@ -66,7 +66,7 @@ Unmapped I/O includes `800–BFF`, `D00–DFF`, addresses above `FFF`
 (including the absent FXGA, FX-SCSI control and expansion-ROM windows) and
 the corresponding memory alias. These reads return zero. Unmapped memory
 includes the DRAM hole, gaps outside the mapped windows, absent FX-BMP,
-and byte accesses or writes in the A aperture that have no target. B
+byte accesses in the A and B apertures, and writes to the A aperture. B
 aperture reads of halfwords or words are defined to return zero and use a
 separate decode. Reserved registers inside claimed devices retain the
 header-defined readback and write rules.

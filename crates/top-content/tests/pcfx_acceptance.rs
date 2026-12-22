@@ -426,6 +426,45 @@ struct LoopSignature {
     streaming_progress: [u64; 3],
 }
 
+#[derive(Default)]
+struct LoopWatch {
+    last: Option<LoopSignature>,
+    fields: u64,
+}
+
+impl LoopWatch {
+    fn observe(&mut self, trace: &Trace, picture: [u8; 20]) -> u64 {
+        if trace.pc.len() > LOOP_PCS {
+            *self = Self::default();
+            return 0;
+        }
+        let current = LoopSignature {
+            pc: trace.pc.clone(),
+            picture,
+            streaming_progress: [
+                trace
+                    .signals
+                    .get(&debug::SCSI_DMA_KRAM)
+                    .copied()
+                    .unwrap_or_default(),
+                trace.nonzero_cdda,
+                trace
+                    .signals
+                    .get(&debug::ADPCM_WORDS)
+                    .copied()
+                    .unwrap_or_default(),
+            ],
+        };
+        self.fields = if self.last.as_ref() == Some(&current) {
+            self.fields + 1
+        } else {
+            1
+        };
+        self.last = Some(current);
+        self.fields
+    }
+}
+
 #[test]
 #[ignore = "maintainer PC-FX media acceptance probe"]
 fn pcfx_acceptance() {
@@ -461,15 +500,14 @@ fn pcfx_acceptance() {
     };
     let mut fields = 0;
     let mut picture = [0; 20];
-    let mut signature = None;
-    let mut stalled = 0;
+    let mut watchdog = LoopWatch::default();
     let mut fault = None;
     let mut reason = "field budget reached";
     for frame in 0..options.frames {
         if let Some(&buttons) = options.pad.get(&frame) {
             core.submit_pcfx(core.cut(), PcfxHostEvent::Pad { port: 0, buttons })
                 .unwrap();
-            signature = None;
+            watchdog = LoopWatch::default();
         }
         let field = core.pcfx_field();
         capture.begin(field.parity());
@@ -486,43 +524,15 @@ fn pcfx_acceptance() {
             reason = "synthetic payload executed from DRAM";
             break;
         }
-        let pcs = &exec.obs.pc;
         let allow_stop = options.mode != Mode::Audio
             && options.stall != 0
             && options
                 .pad
                 .last_key_value()
                 .is_none_or(|(&last, _)| frame >= last);
-        if allow_stop && pcs.len() <= LOOP_PCS {
-            let current = LoopSignature {
-                pc: pcs.clone(),
-                picture,
-                streaming_progress: [
-                    exec.obs
-                        .signals
-                        .get(&debug::SCSI_DMA_KRAM)
-                        .copied()
-                        .unwrap_or_default(),
-                    exec.obs.nonzero_cdda,
-                    exec.obs
-                        .signals
-                        .get(&debug::ADPCM_WORDS)
-                        .copied()
-                        .unwrap_or_default(),
-                ],
-            };
-            stalled = if signature.as_ref() == Some(&current) {
-                stalled + 1
-            } else {
-                1
-            };
-            signature = Some(current);
-            if stalled >= options.stall {
-                reason = "unchanged small PC loop or halted CPU";
-                break;
-            }
-        } else {
-            signature = None;
+        if allow_stop && watchdog.observe(&exec.obs, picture) >= options.stall {
+            reason = "unchanged small PC loop or halted CPU";
+            break;
         }
     }
     report(&core, &exec.obs, &capture, fields, reason, picture);
