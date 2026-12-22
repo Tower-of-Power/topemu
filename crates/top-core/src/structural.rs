@@ -389,7 +389,6 @@ impl<X: Exec> top_bus::diagnostic::Queries for QueryHook<'_, '_, X> {
     fn answer(self, name: &'static str, answer: [u64; 4]) {
         if X::STRUCTURAL {
             self.exec
-                .policy()
                 .structural(Record::InstanceQuery(name, self.instance, answer));
         }
     }
