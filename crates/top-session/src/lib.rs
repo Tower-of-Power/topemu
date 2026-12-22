@@ -82,7 +82,7 @@ pub mod gb_pair;
 pub mod gb_quad;
 pub mod gba;
 pub use gb::GbSession;
-pub use gba::GbaSession;
+pub use gba::{GbaSession, link::GbaLinkSession};
 mod gg_pair;
 pub use gg_pair::{GG_AUDIO_FOCUS_KEY, GgPairSession, GgSeatDigests};
 mod hosted_rewind;
