@@ -155,7 +155,9 @@ impl PceSymbols {
         let mut source = SourceLines::linear_from_zero();
         let labels = match Format::detect(text) {
             Format::TopEmu => parse_labels(text, map_label)?,
-            Format::PceasLegacy => parse_labels(text, pceas_label)?,
+            Format::PceasLegacy => {
+                parse_labels(text, |bank, addr| pceas_label(bank, addr, layout.rom_len()))?
+            }
             Format::PceasDebug => pceas_debug(text, layout.rom_len(), &mut source)?,
             Format::Cc65 => cc65(text, layout, &mut source)?,
             Format::Wla => wla(origin, text, layout, &mut source, diagnostics)?,
@@ -331,7 +333,7 @@ fn map_label(tag: &str, address: &str) -> Option<PceCodeAddress> {
     Some(banked(u8::try_from(hex16(bank)?).ok()?, hex16(address)?))
 }
 
-fn pceas_label(bank: &str, address: &str) -> Option<PceCodeAddress> {
+fn pceas_label(bank: &str, address: &str, rom_len: u32) -> Option<PceCodeAddress> {
     let address = hex16(address)?;
     if bank == "-" {
         return Some(PceCodeAddress::Logical(address));
@@ -346,7 +348,19 @@ fn pceas_label(bank: &str, address: &str) -> Option<PceCodeAddress> {
             (bank + overlay * 0x40) * PAGE + u32::from(address & 0x1fff),
         ));
     }
-    Some(banked(u8::try_from(hex16(bank)?).ok()?, address))
+    Some(pceas_bank(
+        u8::try_from(hex16(bank)?).ok()?,
+        address,
+        rom_len,
+    ))
+}
+
+fn pceas_bank(bank: u8, address: u16, rom_len: u32) -> PceCodeAddress {
+    if rom_len == 0x28_0000 && (0x40..0x80).contains(&bank) {
+        PceCodeAddress::Rom(u32::from(bank) * PAGE + u32::from(address & 0x1fff))
+    } else {
+        banked(bank, address)
+    }
 }
 
 fn cc65(text: &str, layout: ImageLayout, source: &mut SourceLines) -> Result<Labels, String> {
@@ -451,7 +465,12 @@ fn pceas_debug(text: &str, rom_len: u32, source: &mut SourceLines) -> Result<Lab
     let mut section = "";
     let mut files = BTreeMap::new();
     let mut labels = Vec::new();
-    for (number, row) in rows(text) {
+    for (index, row) in text.trim_start_matches('\u{feff}').lines().enumerate() {
+        let row = row.trim();
+        if row.is_empty() || row.starts_with(';') {
+            continue;
+        }
+        let number = index + 1;
         if row.starts_with('[') {
             section = row;
             continue;
@@ -464,7 +483,7 @@ fn pceas_debug(text: &str, rom_len: u32, source: &mut SourceLines) -> Result<Lab
                 let name = name
                     .trim()
                     .strip_prefix('"')
-                    .and_then(|name| name.strip_suffix('"'))
+                    .and_then(|name| name.rsplit_once('"').map(|(name, _)| name))
                     .filter(|name| !name.is_empty())
                     .ok_or_else(failure)?;
                 files.insert(id, name);
@@ -473,7 +492,7 @@ fn pceas_debug(text: &str, rom_len: u32, source: &mut SourceLines) -> Result<Lab
                 let mut fields = row.split_whitespace();
                 let coordinate = fields
                     .next()
-                    .and_then(pceas_debug_address)
+                    .and_then(|address| pceas_debug_address(address, rom_len))
                     .ok_or_else(failure)?;
                 let flags = fields
                     .next()
@@ -518,12 +537,12 @@ fn pceas_debug(text: &str, rom_len: u32, source: &mut SourceLines) -> Result<Lab
     Ok(labels)
 }
 
-fn pceas_debug_address(address: &str) -> Option<PceCodeAddress> {
+fn pceas_debug_address(address: &str, rom_len: u32) -> Option<PceCodeAddress> {
     let (bank, pc) = address.split_once(':')?;
     let bank = hex16(bank)?;
     let pc = hex16(pc)?;
     if let Ok(bank) = u8::try_from(bank) {
-        Some(banked(bank, pc))
+        Some(pceas_bank(bank, pc, rom_len))
     } else if (0x100..0x200).contains(&bank) {
         Some(PceCodeAddress::Rom(
             u32::from(bank - 0x80) * PAGE + u32::from(pc & 0x1fff),
@@ -630,6 +649,7 @@ mod tests {
         );
         let wla = concat!(
             "[information]\nversion 2\n",
+            "[symbols]\n00:400C wla_import\n",
             "[source files]\n0001 AAAAAAAA kernel.s\n",
             "[addr-to-line mapping]\n00:400C 0001:00000008\n",
         );
@@ -639,6 +659,7 @@ mod tests {
         );
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(symbols.named("start"), Some(PceCodeAddress::Rom(0x10_0000)));
+        assert_eq!(symbols.named("wla_import"), Some(PceCodeAddress::Rom(0x0c)));
         assert_eq!(
             symbols
                 .source()

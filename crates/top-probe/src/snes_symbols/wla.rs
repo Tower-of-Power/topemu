@@ -48,6 +48,7 @@ pub(crate) fn is_wla_sym(text: &str) -> bool {
             trimmed.to_ascii_lowercase().as_str(),
             "[information]"
                 | "[labels]"
+                | "[symbols]"
                 | "[definitions]"
                 | "[source files]"
                 | "[source files v2]"
@@ -157,7 +158,7 @@ impl<'a> WlaParser<'a> {
                 self.saw_known_section = true;
                 Section::Information
             }
-            "[labels]" => {
+            "[labels]" | "[symbols]" => {
                 self.saw_known_section = true;
                 Section::Labels
             }

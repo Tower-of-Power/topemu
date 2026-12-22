@@ -238,7 +238,19 @@ impl SourceLines {
         }
         for file in &mut self.files {
             for ranges in file.code.values_mut() {
-                ranges.retain(|range| higher.line_for(range.start).is_none());
+                ranges.retain_mut(|range| {
+                    let first = higher
+                        .spans
+                        .partition_point(|prior| prior.max_end <= range.start);
+                    let Some(prior) = higher.spans.get(first) else {
+                        return true;
+                    };
+                    if prior.start <= range.start {
+                        return false;
+                    }
+                    range.end = range.end.min(prior.start);
+                    true
+                });
             }
             file.code.retain(|_, ranges| !ranges.is_empty());
         }

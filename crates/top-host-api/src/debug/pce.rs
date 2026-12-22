@@ -43,7 +43,7 @@ impl PceCodeAddress {
         match self {
             Self::Logical(logical) => logical as u32,
             Self::Physical(physical) => PHYSICAL_LISTING + physical.physical(),
-            Self::Rom(offset) => ROM_LISTING + offset,
+            Self::Rom(offset) => ROM_LISTING.saturating_add(offset),
         }
     }
 }
