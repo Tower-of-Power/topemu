@@ -3831,6 +3831,8 @@ name = "top-runtime"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "crc32fast",
+ "flate2",
  "fs2",
  "getrandom 0.4.3",
  "libc",
