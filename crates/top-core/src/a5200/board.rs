@@ -313,6 +313,29 @@ impl System<A5200> {
         Ok(())
     }
 
+    /// Replace the session's bank-aware cartridge overlays.
+    pub fn a5200_replace_rom_patches(
+        &mut self,
+        writes: impl IntoIterator<Item = (u16, u8, u8)>,
+    ) -> bool {
+        self.machine.sys.cart.replace_patches(writes)
+    }
+
+    /// Write a byte to physical DRAM using the snapshot page barrier.
+    pub fn a5200_write_dram(&mut self, address: u16, value: u8) -> bool {
+        self.machine.sys.dram.set(usize::from(address), value)
+    }
+
+    #[must_use]
+    pub fn a5200_dram(&self) -> &[u8] {
+        self.machine.sys.dram.bytes()
+    }
+
+    #[must_use]
+    pub fn a5200_device(&self, port: u8) -> Device {
+        self.machine.sys.params.config.device(usize::from(port))
+    }
+
     /// A side-effect-free inspect read using the CPU bus retain latch.
     #[must_use]
     pub fn a5200_peek(&self, address: u16) -> u8 {
