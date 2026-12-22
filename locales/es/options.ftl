@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0, inicial)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0, inicial)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = Ejecutar como en un GBA
+    .help = Juega en una Game Boy Advance, sea cual sea el modelo de hardware. L o R alterna entre imagen centrada y estirada, y los colores siguen el modelo de pantalla de GBA.
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Preferir Game Boy Color
     .help = Cuando Modelo de hardware es Automático, ejecuta juegos monocromos en Game Boy Color con colorización DMG.
@@ -1174,6 +1178,13 @@ option-gba-rtc = Hora inicial del reloj
 option-gba-rtc-host = Hora del equipo
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = Fija (2000-01-01)
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = Registro de depuración
+    .help = Añade los puertos de registro de mGBA y no$gba, que la consola no tiene; los mensajes aparecen en la consola del depurador. El juego debe reiniciarse para usarlo.
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = No
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = Sí
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = Modelo de pantalla
     .help = La pantalla que imita la imagen. Por ahora todos los modelos muestran colores sin filtrar: aún no hay perfiles medidos.

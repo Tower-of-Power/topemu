@@ -36,7 +36,7 @@ pub use top_session::gba::{GbaPresentation, GbaScreen};
 use top_session::{
     WriteAck,
     gba::{
-        GbaCartInputs, GbaClaimError, GbaFirmware, GbaGamePak, GbaSession,
+        GbaCartInputs, GbaClaimError, GbaFirmware, GbaGamePak, GbaMultibootImage, GbaSession,
         cards::Swipe,
         saves::{GbaSaves, RtcTrailer, rtc_seed},
     },
@@ -56,6 +56,8 @@ pub const GBA_SAVE_TYPE_KEY: &str = "gba.save_type";
 pub const GBA_CLOCK_KEY: &str = "gba.clock";
 /// Clock start time (`host`, `fixed`).
 pub const GBA_RTC_KEY: &str = "gba.rtc";
+/// Developer log ports (`off`, `on`), part of the machine identity.
+pub const GBA_LOG_PORTS_KEY: &str = "gba.log_ports";
 /// Screen model (`agb`, `ags001`, `ags101`, `oxy`, `gbp`).
 pub const GBA_SCREEN_KEY: &str = "gba.screen";
 /// Frame blending weight (`off`, `quarter`, `half`, `three_quarters`).
@@ -66,8 +68,8 @@ const FIELD_EDGES: u64 = 280_896 * GbaTimebase::MASTER_CYCLE;
 /// Bytes of the cartridge clock record.
 const RTC_RECORD: usize = 16;
 
-/// The desktop's GBA settings. The BIOS, boot path, save type, clock and
-/// clock start are read at boot; the screen model and blending apply at once.
+/// The desktop's GBA settings. The BIOS, boot path, save type, clock, clock
+/// start and log ports are read at boot; the screen model and blending apply at once.
 #[must_use]
 #[allow(clippy::too_many_lines)] // Declarative schema matching option_text keys.
 pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
@@ -143,6 +145,15 @@ pub fn gba_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "Host time continues the saved clock by the time that passed. Fixed starts on the same date every time and stores nothing.",
             &[("host", "Host time"), ("fixed", "Fixed (2000-01-01)")],
         ),
+        OptionDef {
+            enhancement: Some(EnhancementClass::MachineAltering),
+            ..row(
+                GBA_LOG_PORTS_KEY,
+                "Homebrew debug log",
+                "Adds the mGBA and no$gba log ports, which the console does not have; messages show in the debugger console. The game must restart to use it.",
+                &[("off", "Off"), ("on", "On")],
+            )
+        },
         live(row(
             GBA_SCREEN_KEY,
             "Screen model",
@@ -351,6 +362,10 @@ pub fn resolve_firmware(
                 vectors: BiosImage::Stock(_),
                 ..
             }
+            | GbaBoot::DirectMultiboot {
+                vectors: BiosImage::Stock(_),
+                ..
+            }
     );
     // `auto` falls back to the open BIOS for an unapproved image, so a chosen
     // file that was not used is an error rather than a silent substitution.
@@ -492,6 +507,8 @@ pub struct GbaLaunchParams {
     pub overrides: Overrides,
     pub clock: GbaClockStart,
     pub presentation: GbaPresentation,
+    /// Mount the developer log ports ([`GbaSession::launch_with_log_ports`]).
+    pub log_ports: bool,
 }
 
 /// The runtime session: the machine, its battery and its clock record.
@@ -517,6 +534,9 @@ impl GbaDesktop {
         rtc: Option<&[u8]>,
     ) -> io::Result<Self> {
         let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        if matches!(params.bios.boot, GbaBoot::DirectMultiboot { .. }) {
+            return Self::open_multiboot(&params, rom);
+        }
         let pak = resolve_pak(rom.into_boxed_slice(), params.overrides)?;
         let has_clock = pak.profile().rtc;
         let key = pak.save_key();
@@ -549,7 +569,12 @@ impl GbaDesktop {
             }
             _ => (RtcSeed::default(), None),
         };
-        let session = GbaSession::launch(
+        let launch = if params.log_ports {
+            GbaSession::launch_with_log_ports
+        } else {
+            GbaSession::launch
+        };
+        let session = launch(
             GbaConsole::Agb001,
             NonZeroU64::MIN,
             GbaFirmware {
@@ -572,6 +597,34 @@ impl GbaDesktop {
         desktop.session.set_presentation(params.presentation);
         desktop.session.set_guest_diagnostics(true);
         Ok(desktop)
+    }
+
+    /// A multiboot image has no Game Pak, so no battery or clock. The app
+    /// starts it through the direct EWRAM preset.
+    fn open_multiboot(params: &GbaLaunchParams, rom: Vec<u8>) -> io::Result<Self> {
+        let invalid = |message: String| io::Error::new(io::ErrorKind::InvalidData, message);
+        let image = GbaMultibootImage::new(rom.into_boxed_slice())
+            .map_err(|_| invalid("A multiboot image must be 200 bytes to 256 KiB.".into()))?;
+        let source = if params.bios.is_open() {
+            GbaFirmwareSource::Open
+        } else {
+            GbaFirmwareSource::Stock
+        };
+        let mut session = GbaSession::launch_multiboot_direct(
+            GbaConsole::Agb001,
+            NonZeroU64::MIN,
+            &image,
+            source,
+            Some(&params.bios.bytes),
+        )
+        .map_err(|error| invalid(format!("Game Boy Advance power-on failed: {error:?}")))?;
+        session.set_presentation(params.presentation);
+        Ok(Self {
+            session,
+            saves: None,
+            queued_cheats: None,
+            clock_record: None,
+        })
     }
 
     #[must_use]
@@ -894,6 +947,7 @@ mod tests {
             overrides,
             clock,
             presentation: GbaPresentation::default(),
+            log_ports: false,
         }
     }
 

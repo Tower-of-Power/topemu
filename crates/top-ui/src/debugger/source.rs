@@ -191,7 +191,9 @@ fn set_rule(source: SourceId, file: &str, line: u32) -> Command {
 
 pub(super) fn parse_rule(source: SourceId, text: &str) -> Option<Command> {
     let (file, line) = text.rsplit_once(':')?;
-    if matches!(file, "" | "m68k" | "z80") {
+    // Two digits before four is a bank-qualified address, not a file.
+    let banked = file.len() == 2 && line.len() == 4 && u8::from_str_radix(file, 16).is_ok();
+    if matches!(file, "" | "m68k" | "z80") || banked {
         return None;
     }
     Some(set_rule(source, file, line.parse().ok()?))

@@ -322,6 +322,10 @@ option-gb-model-dmg0 = Game Boy (DMG-0・初期)
 # Context: Game Boy hardware model choice. Room: ~32 characters.
 option-gb-model-cgb0 = Game Boy Color (CGB-0・初期)
 
+# Context: Game Boy General tab, switch that runs the game on a Game Boy Advance. Room: ~28 characters.
+option-gb-on-gba = GBAで動かす
+    .help = ハードウェアモデルの設定にかかわらず、ゲームボーイアドバンスで遊びます。LまたはRで中央表示と引き伸ばし表示を切り替え、色はGBAの画面モデルに従います。
+
 # Context: Game Boy General tab, global preference to run monochrome games on Game Boy Color. Room: ~28 characters.
 option-gb-prefer-cgb = Game Boy Color を優先
     .help = ハードウェアモデルが自動のとき、モノクロの Game Boy ソフトも DMG 着色付きで Game Boy Color で実行します。
@@ -1174,6 +1178,13 @@ option-gba-rtc = 時計の開始時刻
 option-gba-rtc-host = 本体の時刻
 # Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
 option-gba-rtc-fixed = 固定（2000-01-01）
+# Context: Game Boy Advance General tab, emulator log ports for homebrew developers. Room: ~24 characters.
+option-gba-log-ports = 自作ソフトのデバッグログ
+    .help = 本体にはない mGBA と no$gba のログポートを追加します。メッセージはデバッガーのコンソールに表示されます。反映にはゲームの再起動が必要です。
+# Context: Game Boy Advance homebrew debug log choice: not present. Room: ~24 characters.
+option-gba-log-ports-off = オフ
+# Context: Game Boy Advance homebrew debug log choice: present. Room: ~24 characters.
+option-gba-log-ports-on = オン
 # Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
 option-gba-screen = 画面モデル
     .help = 映像が再現する液晶パネルです。実測プロファイルがまだないため、現在はどのモデルも色を加工せず表示します。

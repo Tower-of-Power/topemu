@@ -21,12 +21,14 @@ use top_host_api::{
 };
 
 pub mod cards;
+mod console;
 mod debug;
 mod faults;
 mod host;
 mod integrity;
 pub mod link;
 mod movie;
+mod multiboot;
 mod netplay;
 pub mod saves;
 mod state;
@@ -36,6 +38,7 @@ pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
 pub use integrity::{GbaClaimError, GbaClaimEvidence};
 pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
+pub use multiboot::{GbaMultibootError, GbaMultibootLaunchError};
 pub use netplay::{
     GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
     GbaPeerIdentity, GbaResync,
@@ -45,7 +48,10 @@ pub use state::GbaCheckpoint;
 pub use top_cheats::gba::{
     RawPatch as GbaRawPatch, Target as GbaCheatTarget, Width as GbaCheatWidth,
 };
-pub use top_core::gba::{GbaCheatError, RunError as GbaRunError};
+pub use top_core::gba::{
+    GbaCheatError, GbaMultibootImage, GbaMultibootStatus, GbaMultibootTransfer,
+    RunError as GbaRunError,
+};
 pub use video::{GbaPresentation, GbaScreen};
 
 const WIDTH: usize = top_core::gba::GBA_LCD_WIDTH;
@@ -163,6 +169,8 @@ pub struct GbaSession {
     gate: crate::IntegrityGate,
     qualification: integrity::Qualification,
     verification: Option<integrity::Verification>,
+    /// Log-port history; `None` without the ports or with capture off.
+    console: Option<console::Log>,
     info: top_host_api::CoreInfo,
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
@@ -219,6 +227,9 @@ impl GbaSession {
             save: (!system.gba_backup_bytes().is_empty()).then(|| system.gba_backup_bytes().into()),
             rtc,
         };
+        let console = (system.gba_identity().extensions_sha256
+            == top_core::gba::gba_log_ports_extensions())
+        .then(Default::default);
         Ok(Self {
             scratch: system.gba_state_scratch(),
             memory: host::memory_descriptors(system.gba_identity().content),
@@ -251,12 +262,13 @@ impl GbaSession {
             gate: crate::IntegrityGate::default(),
             qualification,
             verification: None,
+            console,
             info: top_host_api::CoreInfo {
                 name: "TopEmu Game Boy Advance".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
                 build_id: env!("CARGO_PKG_VERSION").into(),
                 systems: vec!["Game Boy Advance".into()],
-                content_types: vec!["gba".into(), "agb".into(), "bin".into()],
+                content_types: vec!["gba".into(), "agb".into(), "bin".into(), "mb".into()],
             },
             caps: top_host_api::SessionCaps {
                 timestamped_input: true,
@@ -486,6 +498,8 @@ impl GbaSession {
         self.picture.render(&output);
         self.capture.field = None;
         self.capture.prefix = None;
+        let mut lines = core::mem::take(&mut self.capture.log);
+        self.publish_console(&mut lines);
         let audio = av::audio_digest(self.capture.first_pcm, &self.capture.pcm);
         let stats = GbaFieldEvidence { video, audio };
         self.stats = stats;
@@ -547,6 +561,7 @@ struct Capture {
     pcm: Vec<[i16; 2]>,
     monitor_pcm: Vec<[i16; 2]>,
     first_pcm: u64,
+    log: console::Log,
 }
 
 impl Capture {
@@ -567,6 +582,7 @@ impl Capture {
             writer.resume(prefix);
         } else {
             self.pcm.clear();
+            self.log.clear();
         }
         CaptureSink {
             writer,
@@ -574,6 +590,7 @@ impl Capture {
             pcm: &mut self.pcm,
             first: &mut self.first_pcm,
             faults,
+            log: &mut self.log,
         }
     }
 }
@@ -584,6 +601,7 @@ struct CaptureSink<'a> {
     pcm: &'a mut Vec<[i16; 2]>,
     first: &'a mut u64,
     faults: Option<&'a mut faults::Faults>,
+    log: &'a mut console::Log,
 }
 
 impl Drop for CaptureSink<'_> {
@@ -609,6 +627,10 @@ impl FrameSink for CaptureSink<'_> {
         if let Some(faults) = &mut self.faults {
             faults.observe(fact);
         }
+    }
+
+    fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
+        self.log.message(edge, level, text);
     }
 
     fn pcm(&mut self, batch: av::PcmBatch<'_>) {

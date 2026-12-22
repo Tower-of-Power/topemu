@@ -38,12 +38,12 @@ impl CoreSession for GbSession {
     }
 
     fn av_info(&self) -> AvInfo {
-        let (width, height) = self.presentation.bounds().unwrap_or((WIDTH, HEIGHT));
+        let (width, height) = self.presentation.output_size().unwrap_or((WIDTH, HEIGHT));
         AvInfo {
             width: u32::try_from(width).unwrap_or_default(),
             height: u32::try_from(height).unwrap_or_default(),
-            max_width: 160,
-            max_height: 144,
+            max_width: u32::try_from(width.max(WIDTH)).unwrap_or_default(),
+            max_height: u32::try_from(height.max(HEIGHT)).unwrap_or_default(),
             aspect: ratio(width as u64, height as u64),
             fps: ratio(262_144, 4_389),
             sample_rate: PCM_RATE,

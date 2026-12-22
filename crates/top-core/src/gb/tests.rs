@@ -1727,3 +1727,65 @@ fn fast_path_matches_slow_path_on_boundary_button_event() {
     assert_eq!(fast.gb_registers().sp, slow.gb_registers().sp);
     assert_eq!(hash_state(&mut fast), hash_state(&mut slow));
 }
+
+/// #602 gate. A GBA-aware colour game tests bit 0 of `B` at its entry point
+/// and takes one of two paths. The GBC and AGB host profiles must end in the
+/// same state except for what that branch and the profile's own identity
+/// touch.
+#[test]
+fn gba_detection_branches_and_leaves_the_rest_of_the_state_alike() {
+    // Save B, clear all of work RAM (its power-on bytes are seeded per
+    // profile), then branch and leave a marker at $C000.
+    let code: &[u8] = &[
+        0x78, 0xe0, 0x80, // ld a,b ; ldh [$80],a
+        0x16, 0x07, // ld d,7
+        0x7a, 0xe0, 0x70, // bank: ld a,d ; ldh [SVBK],a
+        0x21, 0x00, 0xc0, // ld hl,$c000
+        0xaf, 0x22, 0x7c, 0xfe, 0xe0, 0x20, 0xf9, // fill up to $dfff
+        0x15, 0x20, 0xf0, // dec d ; jr nz,bank
+        0xf0, 0x80, 0xe6, 0x01, 0x28, 0x07, // ldh a,[$80] ; and 1 ; jr z,gbc
+        0x3e, 0xa5, 0xea, 0x00, 0xc0, 0x18, 0x05, // gba: marker $a5
+        0x3e, 0x5a, 0xea, 0x00, 0xc0, // gbc: marker $5a
+        0x18, 0xfe,
+    ];
+    let run = |profile| {
+        let mut rom = make_cgb_rom(&[0x00, 0xc3, 0x50, 0x01], 0x80);
+        rom[0x0150..0x0150 + code.len()].copy_from_slice(code);
+        let mut sys =
+            System::gb_power_on(GbConfig::cgb_with_profile(profile), rom, None, INSTANCE).unwrap();
+        run_to(&mut sys, 40 * FIELD);
+        sys
+    };
+    let mut gbc = run(GbProfile::CgbE);
+    let mut agb = run(GbProfile::Agb);
+
+    let (gbc_regs, agb_regs) = (gbc.gb_registers(), agb.gb_registers());
+    assert_eq!((gbc.gb_peek(0xff80), agb.gb_peek(0xff80)), (0, 1));
+    assert_eq!((gbc_regs.a, agb_regs.a), (0x5a, 0xa5));
+    assert_eq!((gbc_regs.b, agb_regs.b), (0, 1));
+    // `and 1` leaves H set, with Z only when the flag bit was clear.
+    assert_eq!((gbc_regs.f, agb_regs.f), (0xa0, 0x20));
+    assert_eq!(
+        (gbc_regs.c, gbc_regs.d, gbc_regs.e, gbc_regs.h, gbc_regs.l),
+        (agb_regs.c, agb_regs.d, agb_regs.e, agb_regs.h, agb_regs.l)
+    );
+    assert_eq!((gbc_regs.sp, gbc_regs.pc), (agb_regs.sp, agb_regs.pc));
+
+    assert_eq!((gbc.gb_wram()[0], agb.gb_wram()[0]), (0x5a, 0xa5));
+    assert_eq!(gbc.gb_wram()[1..], agb.gb_wram()[1..]);
+    for palette in 0..8 {
+        for colour in 0..4 {
+            assert_eq!(
+                gbc.gb_ppu().cgb.bg_color(palette, colour),
+                agb.gb_ppu().cgb.bg_color(palette, colour)
+            );
+        }
+    }
+
+    // The whole-state digests name the profile, so they differ, and each
+    // profile reproduces its own.
+    let (gbc_hash, agb_hash) = (hash_state(&mut gbc), hash_state(&mut agb));
+    assert_ne!(gbc_hash, agb_hash);
+    assert_eq!(hash_state(&mut run(GbProfile::CgbE)), gbc_hash);
+    assert_eq!(hash_state(&mut run(GbProfile::Agb)), agb_hash);
+}

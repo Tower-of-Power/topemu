@@ -11,14 +11,14 @@ use std::{
     sync::Arc,
 };
 
-use top_content::{Source, firmware::Slot};
+use top_content::{Source, firmware::Slot, gba::ImageKind};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
     gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
-        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_RTC_KEY,
-        GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
+        self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_LOG_PORTS_KEY,
+        GBA_RTC_KEY, GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
         GbaLaunchParams,
     },
 };
@@ -149,7 +149,8 @@ fn clock_start(config: &Config, key: &str) -> io::Result<GbaClockStart> {
     })
 }
 
-/// The launch parameters one configuration selects for `key`.
+/// The launch parameters one configuration selects for `key`. A multiboot
+/// image always starts through the direct preset.
 ///
 /// # Errors
 /// Returns the BIOS refusal for the chosen source.
@@ -158,10 +159,14 @@ pub(crate) fn params(
     key: &str,
     bios_dir: &Path,
     clock: GbaClockStart,
+    kind: ImageKind,
 ) -> Result<GbaLaunchParams, rt::GbaBiosError> {
     let bios = rt::resolve_firmware(
         rt::firmware_source(option(config, key, GBA_BIOS_KEY)),
-        rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
+        match kind {
+            ImageKind::Multiboot => rt::GbaEntry::DirectMultiboot,
+            ImageKind::Cartridge => rt::boot_entry(option(config, key, GBA_BOOT_KEY)),
+        },
         crate::bios::path(config, Slot::GbaBios.key()),
         bios_dir,
     )?;
@@ -173,6 +178,7 @@ pub(crate) fn params(
             option(config, key, GBA_SCREEN_KEY),
             option(config, key, GBA_BLEND_KEY),
         ),
+        log_ports: option(config, key, GBA_LOG_PORTS_KEY) == Some("on"),
     })
 }
 
@@ -242,8 +248,12 @@ pub(super) fn stage(
         refuse(Problem::new(message, "Game Boy Advance clock"))
     })?;
     let bios_dir = folders.path(DataFolder::Bios, config);
-    let params = params(config, &key, &bios_dir, clock)
+    let kind = ImageKind::of(source.game_path());
+    let params = params(config, &key, &bios_dir, clock, kind)
         .map_err(|error| refuse(Problem::gba_firmware(error)))?;
+    if kind == ImageKind::Multiboot {
+        return stage_multiboot(config, folders, source, key, bytes, resolution, params);
+    }
     let cartridge = rt::inspect_cartridge(&bytes, params.overrides)
         .map_err(|error| refuse(Problem::new(error.to_string(), "Game Boy Advance board")))?;
 
@@ -319,6 +329,80 @@ pub(super) fn stage(
     })
 }
 
+/// Stage a `.mb` image: no cartridge board, battery or clock.
+fn stage_multiboot(
+    config: &Config,
+    folders: &Folders,
+    source: Source,
+    key: String,
+    bytes: Vec<u8>,
+    resolution: top_content::FamilyResolution,
+    params: GbaLaunchParams,
+) -> Result<Staged, Refusal> {
+    let preflight =
+        GbaDesktop::open(params.clone(), bytes.clone(), None, None).map_err(|error| {
+            Refusal::new(
+                &source,
+                Some(key.clone()),
+                Problem::new(error.to_string(), "Game Boy Advance preflight"),
+            )
+        })?;
+    let claim_refusal = preflight.session().claim_refusal();
+    folders
+        .game(config, &key, Some(&source.title()))
+        .map_err(|error| {
+            Refusal::new(
+                &source,
+                Some(key.clone()),
+                load_error::from_start(&error, &source.path),
+            )
+        })?;
+    let files = GameFiles {
+        save: folders
+            .path(DataFolder::Saves, config)
+            .join(format!("gba-{key}.sav")),
+        slots: slot_paths(&folders.path(DataFolder::States, config), &key),
+        notice: None,
+    };
+    let mut board = system_status(resolution);
+    board.short = "GBA · Multiboot".into();
+    board.full = format!(
+        "Multiboot image loaded directly, without a cable. {} BIOS.",
+        if params.bios.is_open() {
+            "Open"
+        } else {
+            "Stock"
+        }
+    );
+    Ok(Staged {
+        trace: crate::load_trace::Trace::default(),
+        discovery: None,
+        mdplus: None,
+        mdplus_off: None,
+        patch_title: None,
+        source,
+        key,
+        files,
+        board,
+        svp_cartridge_boot: false,
+        family: resolution.family,
+        disc_targets: Vec::new(),
+        launch: Launch::Gba(Box::new(GbaStart {
+            params,
+            save_path: None,
+            rtc_path: None,
+            ereader: false,
+            game_id: None,
+            claim_refusal,
+            sensors: GbaSensors::default(),
+            symbols: Arc::new(GbaSymbols::default()),
+            symbol_diagnostics: Vec::new(),
+        })),
+        save_enabled: false,
+        bytes,
+    })
+}
+
 fn build_board_status(
     resolution: top_content::FamilyResolution,
     cartridge: &GbaCartridge,
@@ -384,23 +468,28 @@ pub(crate) fn headless(
     key: &str,
     rom: Vec<u8>,
     saves_dir: Option<&Path>,
+    kind: ImageKind,
 ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
-    let params = params(config, key, bios_dir, GbaClockStart::Fixed)
+    let params = params(config, key, bios_dir, GbaClockStart::Fixed, kind)
         .map_err(|error| io::Error::other(Problem::gba_firmware(error).summary))?;
-    let cartridge = rt::inspect_cartridge(&rom, params.overrides)?;
-    let (save_path, rtc_path) = saves_dir.map_or((None, None), |dir| {
-        board_paths(dir, &cartridge, GbaClockStart::Fixed)
-    });
+    let cartridge = match kind {
+        ImageKind::Cartridge => Some(rt::inspect_cartridge(&rom, params.overrides)?),
+        ImageKind::Multiboot => None,
+    };
+    let (save_path, rtc_path) = match (saves_dir, &cartridge) {
+        (Some(dir), Some(cartridge)) => board_paths(dir, cartridge, GbaClockStart::Fixed),
+        _ => (None, None),
+    };
     GbaStart {
         params,
         save_path,
         rtc_path,
         // The runner has no card dialog, cheats or achievements.
-        ereader: cartridge.profile.ereader.is_some(),
+        ereader: false,
         game_id: None,
         claim_refusal: None,
-        sensors: cartridge.profile.sensors,
+        sensors: cartridge.map_or_else(GbaSensors::default, |cartridge| cartridge.profile.sensors),
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),
     }
@@ -464,6 +553,27 @@ mod tests {
                 .ends_with("-s0-sram32k.sav")
         );
         assert!(staged.files.slots[0].ends_with("gba-key.slot1.state"));
+    }
+
+    #[test]
+    fn a_multiboot_image_stages_on_the_direct_preset_without_a_battery() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.mb");
+        fs::write(&path, image()).unwrap();
+        let mut config = Config::default();
+        config.options.insert(GBA_RTC_KEY.into(), "fixed".into());
+        let Ok(staged) = stage(
+            &config,
+            &Folders::legacy(dir.path().to_path_buf()),
+            Source::file(path),
+            "key".into(),
+            image(),
+            resolution(),
+        ) else {
+            panic!("a multiboot image runs on the open BIOS");
+        };
+        assert_eq!(staged.board.short, "GBA · Multiboot");
+        assert!(!staged.save_enabled);
     }
 
     #[test]
