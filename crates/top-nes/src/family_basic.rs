@@ -146,6 +146,10 @@ impl FamilyBasicState {
         self.connection != 0
     }
 
+    /// Validate the stored connector and cassette state at the current cut.
+    ///
+    /// # Errors
+    /// Returns an error if the connector or cassette state is invalid for this cut.
     pub fn validate(self, fitted: bool, timebase: NesTimebase, at: u64) -> Result<(), StateError> {
         if !fitted {
             return if self == Self::ABSENT {
