@@ -31,6 +31,7 @@ pub use debug::{
 };
 pub use decode::PceSpace;
 pub use input::PceButtons;
+pub use mapper::arcade::{PceArcadePort, PceArcadeView};
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use top_bus::pce_observe::{

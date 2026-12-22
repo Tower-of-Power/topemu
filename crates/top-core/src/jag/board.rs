@@ -27,7 +27,8 @@ use super::{
     tom::Tom,
 };
 
-pub(super) const DRAM_LEN: usize = 0x20_0000;
+pub(super) const DRAM_MASK: u32 = 0x1f_ffff;
+pub(super) const DRAM_LEN: usize = DRAM_MASK as usize + 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Pod)]
 pub(super) struct BoardState {
@@ -200,6 +201,55 @@ impl Board {
             Target::Dram0
         } else {
             Target::Dram1
+        }
+    }
+
+    pub fn debug_byte(&self, addr: u32, gpu: bool, memcon1: u16) -> Option<u8> {
+        if addr > 0xff_ffff {
+            return None;
+        }
+        if gpu && matches!(addr, 0xf0_2100..=0xf0_211f | 0xf0_3000..=0xf0_3fff) {
+            let word = self.gpu.read_local(addr & !3)?;
+            return Some(word.to_be_bytes()[(addr & 3) as usize]);
+        }
+        let owner = if gpu { GPU } else { CPU };
+        let target = self.decode(addr, owner, CycleKind::Read, 0, memcon1);
+        let beat = Beat {
+            target,
+            addr,
+            len: 1,
+            ..Beat::default()
+        };
+        match target {
+            Target::Dram0 | Target::Dram1 => self
+                .dram
+                .bytes()
+                .get(addr as usize & (DRAM_LEN - 1))
+                .copied(),
+            Target::Console => {
+                let base = if addr & 0x1f_ffff >= 0x1f_0000 {
+                    addr & 0xe0_0000 | 0x1e_0000
+                } else {
+                    addr & 0xe0_0000
+                };
+                self.console.bytes.get((addr - base) as usize).copied()
+            }
+            Target::Cart => Some(self.cart.read(beat, Self::rom1_base(memcon1)).to_le_bytes()[0]),
+            Target::Expansion => self
+                .cd
+                .as_ref()
+                .map(|cd| cd.read_rom(beat, Self::rom1_base(memcon1)).to_le_bytes()[0]),
+            Target::Asic => {
+                let canonical = 0xe0_0000 | addr & 0x1f_ffff;
+                if !(0xf0_3000..=0xf0_3fff).contains(&canonical) || (!gpu && !self.state.unlocked) {
+                    return None;
+                }
+                let row = self.gpu.read_local(canonical & !3)?;
+                let big_io = self.gpu.read_local(0xf0_210c)? & 1 != 0;
+                let ordered = if big_io { row } else { row.rotate_left(16) };
+                Some(ordered.to_be_bytes()[(canonical & 3) as usize])
+            }
+            _ => None,
         }
     }
 
