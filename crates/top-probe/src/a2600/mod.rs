@@ -158,7 +158,7 @@ pub(crate) mod dasm;
 mod export;
 mod labels;
 pub(crate) mod listing;
-mod llvm_mos;
+pub(crate) mod llvm_mos;
 mod source;
 mod tass;
 

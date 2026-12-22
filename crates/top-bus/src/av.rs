@@ -206,6 +206,10 @@ pub trait FrameSink {
     /// Canonical PCM from a board that mixes sound in the same pass as its
     /// picture. The default drops it, as a picture-only sink must.
     fn pcm(&mut self, _batch: PcmBatch<'_>) {}
+    /// Text from an opt-in developer log port, stamped with the producer's
+    /// edge. `level` is the guest's severity, where its protocol has one.
+    /// The default drops it, so discarded and predicted runs print nothing.
+    fn debug_log(&mut self, _edge: u64, _level: Option<u8>, _text: &[u8]) {}
     /// PCE listening mix on the same grid as the canonical pair.
     /// Canonical consumers keep receiving the original output.
     fn pce_pcm(&mut self, canonical: PcmBatch<'_>, _listening: [i16; 2]) {
@@ -223,6 +227,12 @@ pub trait FrameSink {
         false
     }
     fn gb_apu_sample(&mut self, _sample: GbApuSample) {}
+
+    /// Opt in to retained GBA hardware compatibility evidence.
+    fn wants_gba_guest_facts(&self) -> bool {
+        false
+    }
+    fn gba_guest_fact(&mut self, _fact: crate::guest::GbaGuestFact) {}
 
     /// Atari 7800 listening channels. Bits 0–1 select TIA, 2–5 POKEY 1,
     /// and 6–9 POKEY 2. None disables the extra audio projection.
@@ -253,6 +263,9 @@ pub struct AvSink<'a, V: FrameSink + ?Sized, A: AudioSink + ?Sized> {
 }
 
 impl<V: FrameSink + ?Sized, A: AudioSink + ?Sized> FrameSink for AvSink<'_, V, A> {
+    fn debug_log(&mut self, edge: u64, level: Option<u8>, text: &[u8]) {
+        self.video.debug_log(edge, level, text);
+    }
     fn wants_palette(&self) -> bool {
         self.video.wants_palette()
     }

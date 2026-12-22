@@ -29,7 +29,7 @@ pub use saves::{
 };
 pub(crate) use saves::{initial_snapshot, normalize};
 pub use state::GbCheckpoint;
-pub use video::{GbLcdCorrection, GbPalette, GbPresentation};
+pub use video::{GbLcdCorrection, GbPalette, GbPresentation, GbScreen};
 
 use alloc::{boxed::Box, vec, vec::Vec};
 use core::num::{NonZeroU8, NonZeroU64};
@@ -56,6 +56,10 @@ pub struct GbSession {
     picture: Picture,
     display: Display,
     presentation: GbPresentation,
+    /// `L` and `R` as last seen, so that only a press switches the GBA view.
+    /// Like the view it is host state: a state load or movie keeps the current
+    /// one.
+    shoulders: u16,
     digests: Option<FrameDigests>,
     cadence: Option<(u64, bool)>,
     unconfirmed: bool,
@@ -131,6 +135,7 @@ impl GbSession {
                 palette,
                 ..GbPresentation::default()
             },
+            shoulders: 0,
             digests: None,
             cadence: None,
             unconfirmed: false,
@@ -345,11 +350,34 @@ impl GbSession {
         )
     }
 
+    /// On a GBA, `L` or `R` switches between the centred and stretched
+    /// picture. The cartridge never sees the two buttons.
+    fn switch_gba_view(&mut self, buttons: u16) {
+        const SHOULDERS: u16 = 1 << 10 | 1 << 11;
+        let held = buttons & SHOULDERS;
+        if held & !self.shoulders != 0 {
+            self.presentation.screen = match self.presentation.screen {
+                GbScreen::Native => GbScreen::Native,
+                GbScreen::Centred => GbScreen::Stretched,
+                GbScreen::Stretched => GbScreen::Centred,
+            };
+        }
+        self.shoulders = held;
+    }
+
+    /// The display settings in use, including a view switched with `L`/`R`.
+    #[must_use]
+    pub const fn presentation(&self) -> GbPresentation {
+        self.presentation
+    }
+
     fn dispatch(&mut self, at: Time, kind: &HostEventKind) -> Result<(), EventError> {
         let submitted = match *kind {
-            HostEventKind::Pad { port: 0, buttons } => self
-                .system
-                .gb_submit_input(at, GbInput::Buttons(pad_bits(buttons))),
+            HostEventKind::Pad { port: 0, buttons } => {
+                self.switch_gba_view(buttons);
+                self.system
+                    .gb_submit_input(at, GbInput::Buttons(pad_bits(buttons)))
+            }
             HostEventKind::Reset(top_host_api::ResetKind::Soft) => {
                 self.system.gb_submit_input(at, GbInput::Reset)
             }

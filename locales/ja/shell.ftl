@@ -248,13 +248,13 @@ shell-menu-tools = ツール
 shell-menu-debug = デバッグ
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = ヘルプ
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = 本体
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = 一時停止
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = 再開
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = 電源
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Mega CD の組み合わせ
@@ -470,16 +470,18 @@ shell-hotkey-volume-up = 音量を上げる
 shell-hotkey-volume-down = 音量を下げる
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = 32X の映像表示を切り替え
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 TV タイプ（カラー / 白黒）
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 左の難易度（A / B）
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 右の難易度（A / B）
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari 左の難易度（A / B）
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari 右の難易度（A / B）
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket 電源
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -927,7 +929,7 @@ shell-menu-tape = テープ
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = ロード { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = 本体のスイッチ
@@ -941,6 +943,12 @@ shell-console-press-hint = 押して離します。
 shell-console-secam = SECAM 版の本体はこのスイッチを無視します。
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = 押して離します。このボタンの働きはゲームが決めます。
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1961,3 +1969,18 @@ shell-debugger-pce-events-data-sector = データセクタ { $lba }
 shell-debugger-pce-events-audio-sector = CD-DA セクタ { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM ニブル { $value }({ $address })
+
+debug-jag-bus-timeline = バス調停
+debug-jag-bus-unavailable = この停止位置ではバスのタイムラインを使用できません。
+debug-jag-bus-field = フィールド · ティック { $start }–{ $end }
+debug-jag-bus-truncated = 記録上限に達しました。占有率はフィールド全体の値です。
+debug-jag-bus-refresh = DRAM リフレッシュ
+debug-jag-bus-columns = 基準ティック · バス占有 · 待機中のマスター
+debug-jag-bus-idle = アイドル
+debug-jag-bus-page = DRAM バンク { $bank } · 行 { $row } を開く
+debug-jag-bus-address = DRAM アドレス（16 進）
+debug-jag-bus-invalid-address = $000000 から $1FFFFF までの DRAM アドレスを入力してください。
+debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
+debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
+debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
+debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。

@@ -66,41 +66,58 @@ pub(super) fn load(ui: &mut Ui, on: bool, view: Option<&JagLoadView>) -> Option<
             "shell-debugger-jag-load-field",
             ticks = ticks.to_string()
         ));
-        Grid::new("jag_load").show(ui, |ui| {
-            ui.label(t!("shell-debugger-jag-load-master"));
-            ui.label(t!("shell-debugger-jag-load-busy"));
-            ui.label(t!("shell-debugger-jag-load-grants"));
-            ui.label(t!("shell-debugger-jag-load-wait"));
-            ui.end_row();
-            for (name, row) in [
+        occupancy(
+            ui,
+            ticks,
+            [
                 ("68000", view.m68k),
                 ("GPU", view.gpu),
                 ("DSP", view.dsp),
-                ("shell-debugger-jag-object-processor", view.object_processor),
-                ("shell-debugger-jag-blitter", view.blitter),
-            ] {
-                let name = match name {
-                    "68000" | "GPU" | "DSP" => name.into(),
-                    id => t!(id),
-                };
-                ui.label(name);
-                #[expect(
-                    clippy::cast_precision_loss,
-                    reason = "The fraction is for a display bar"
-                )]
-                let share = row.busy as f32 / ticks as f32;
-                ui.add(
-                    ProgressBar::new(share)
-                        .desired_width(120.)
-                        .show_percentage(),
-                );
-                ui.monospace(row.transfers.to_string());
-                ui.monospace(row.wait.to_string());
-                ui.end_row();
-            }
-        });
+                ("Object Processor", view.object_processor),
+                ("Blitter", view.blitter),
+            ],
+        );
     } else if on {
         ui.label(t!("shell-debugger-jag-load-waiting"));
     }
     action
+}
+
+pub(super) fn master_name(name: &str) -> String {
+    match name {
+        "Object Processor" => t!("shell-debugger-jag-object-processor"),
+        "Blitter" => t!("shell-debugger-jag-blitter"),
+        "Refresh" => t!("debug-jag-bus-refresh"),
+        name => name.to_owned(),
+    }
+}
+
+pub(super) fn occupancy<'a>(
+    ui: &mut Ui,
+    ticks: u64,
+    rows: impl IntoIterator<Item = (&'a str, top_host_api::JagBusLoad)>,
+) {
+    Grid::new("jag_load").show(ui, |ui| {
+        ui.label(t!("shell-debugger-jag-load-master"));
+        ui.label(t!("shell-debugger-jag-load-busy"));
+        ui.label(t!("shell-debugger-jag-load-grants"));
+        ui.label(t!("shell-debugger-jag-load-wait"));
+        ui.end_row();
+        for (name, row) in rows {
+            ui.label(master_name(name));
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "The fraction is for a display bar"
+            )]
+            let share = row.busy as f32 / ticks.max(1) as f32;
+            ui.add(
+                ProgressBar::new(share)
+                    .desired_width(120.)
+                    .show_percentage(),
+            );
+            ui.monospace(row.transfers.to_string());
+            ui.monospace(row.wait.to_string());
+            ui.end_row();
+        }
+    });
 }

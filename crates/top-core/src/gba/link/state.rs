@@ -58,6 +58,7 @@ impl Stateful for GbaLinkMachine {
         for seat in &self.seats {
             Machine::describe_instances(w);
             seat.describe_reader(w);
+            seat.describe_sensors(w);
         }
     }
 
@@ -67,7 +68,7 @@ impl Stateful for GbaLinkMachine {
             + self
                 .seats
                 .iter()
-                .map(Machine::reader_wire_len)
+                .map(|seat| seat.reader_wire_len() + seat.sensors_wire_len())
                 .sum::<usize>()
     }
 
@@ -83,6 +84,7 @@ impl Stateful for GbaLinkMachine {
         for (seat, state) in self.seats.iter().zip(&mut s.seats) {
             state.get_link(r)?;
             seat.get_reader(state, r)?;
+            seat.get_sensors(state, r)?;
         }
         Ok(())
     }

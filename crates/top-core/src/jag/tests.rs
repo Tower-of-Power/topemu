@@ -221,6 +221,7 @@ fn bootstrap_mailbox_and_exact_play_split_restore() {
         let mut sliced = system(0);
         let mut observed = Inspect::trace(Trace::default(), TableKind::Exact);
         run(&mut sliced, &mut observed, split);
+        assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
         let mut slot = sliced.slot();
         sliced.save(&mut slot).unwrap();
         let mark = observed.obs.mark();
@@ -241,6 +242,116 @@ fn position(sys: &System<Jag>) -> Vec<u8> {
     let mut out = vec![0; sys.jag_positional_len()];
     sys.jag_encode(&mut out, &mut sys.state_scratch()).unwrap();
     out
+}
+
+// Compare the native continuation after advancing past the snapshot cut.
+// Leave the fixture at the captured cut so its device-specific assertions
+// can check observable effects independently of the serialized bytes.
+fn assert_round_trips(sys: &mut System<Jag>, advance: impl Fn(&mut System<Jag>)) {
+    let before = position(sys);
+    let mut slot = sys.slot();
+    sys.save(&mut slot).unwrap();
+    let mut tools = sys.jag_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = sys.jag_save_file(&mut file, &mut tools).unwrap();
+
+    advance(sys);
+    let expected = position(sys);
+    sys.load(&mut slot).unwrap();
+    assert_eq!(position(sys), before, "Slot at the split");
+    advance(sys);
+    assert_eq!(position(sys), expected, "Slot continuation");
+
+    sys.jag_decode(&before, &mut sys.state_scratch()).unwrap();
+    assert_eq!(position(sys), before, "Positional at the split");
+    advance(sys);
+    assert_eq!(position(sys), expected, "Positional continuation");
+
+    sys.jag_load_file(&file[..len], &mut tools).unwrap();
+    assert_eq!(position(sys), before, "File at the split");
+    advance(sys);
+    assert_eq!(position(sys), expected, "File continuation");
+    sys.load(&mut slot).unwrap();
+}
+
+#[test]
+fn bus_tas_hold_and_refresh_grants_round_trip() {
+    let make = || {
+        let mut fitted = firmware(Profile::default());
+        let code = [
+            0x33, 0xfc, 0x00, 0x19, 0x00, 0xf0, 0x00, 0x00, // MEMCON1
+            0x33, 0xfc, 0x11, 0x0c, 0x00, 0xf0, 0x00, 0x02, // REFRATE 1
+            0x4a, 0xf9, 0x00, 0x00, 0x10, 0x00, // TAS ($1000).L
+            0x60, 0xf8, // BRA.S back to TAS
+        ];
+        fitted.console.bytes[0x100..0x100 + code.len()].copy_from_slice(&code);
+        fitted.console = Image::new(&fitted.console.bytes);
+        System::jag_power_on(fitted, None, 0, NonZeroU64::MIN).unwrap()
+    };
+    let mut baseline = make();
+    let end = 1400 * baseline.jag_timebase().system_period().get();
+    let mut exact = Inspect::trace(Trace::default(), TableKind::Exact);
+    run(&mut baseline, &mut exact, end);
+    let hold = exact
+        .obs
+        .0
+        .iter()
+        .find_map(|&(master, event)| match event {
+            Event::Cycle {
+                kind: CycleKind::RmwRead,
+                effect,
+                ..
+            } if master == CPU => Some(effect),
+            _ => None,
+        })
+        .expect("TAS read");
+    let refresh_due = exact
+        .obs
+        .0
+        .iter()
+        .find_map(|&(master, event)| match event {
+            Event::Cycle {
+                addr: 0xf0_0002,
+                kind: CycleKind::Write,
+                effect,
+                ..
+            } if master == CPU => {
+                Some(effect + 128 * baseline.jag_timebase().system_period().get())
+            }
+            _ => None,
+        })
+        .expect("MEMCON2 refresh configuration");
+    // Refresh holds the bus without an ordinary CPU/DMA transfer receipt.
+    let period = baseline.jag_timebase().system_period().get();
+    let mut seeking = make();
+    let mut recovery = seeking.slot();
+    let refresh_cut = (1..=128)
+        .find_map(|step| {
+            let at = refresh_due + step * period;
+            assert!(matches!(
+                seeking.run_until(&mut Play, Time::jag(at), &mut recovery),
+                RunOutcome::Reached(cut) if cut.edge == at
+            ));
+            let bus = &seeking.machine.sys.bus;
+            (bus.release() > at && bus.effect_deadline().is_none()
+            && !exact.obs.0.iter().any(|&(_, event)| {
+                matches!(event, Event::Cycle { grant, end, .. } if grant < at && at < end)
+            })).then_some(at)
+        })
+        .expect("refresh release tail");
+    for cut in [
+        hold,
+        hold + 1,
+        refresh_cut - period,
+        refresh_cut,
+        refresh_cut + period,
+    ] {
+        let mut split = make();
+        run(&mut split, &mut Play, cut);
+        assert_round_trips(&mut split, |sys| run(sys, &mut Play, end));
+        run(&mut split, &mut Play, end);
+        assert_eq!(position(&split), position(&baseline));
+    }
 }
 
 #[test]
@@ -667,6 +778,8 @@ fn reset_at_or_before_mailbox_cancels_the_uncommitted_effect() {
     for reset in [t - 1, t, t + 1] {
         let mut sys = system(0);
         assert!(sys.jag_schedule_reset(Time::jag(reset)));
+        run(&mut sys, &mut Play, reset);
+        assert_round_trips(&mut sys, |sys| run(sys, &mut Play, reset + 1));
         run(&mut sys, &mut Play, reset + 1);
         assert_eq!(
             &sys.jag_dram()[MAILBOX..MAILBOX + 2],
@@ -718,7 +831,35 @@ fn cpu_accepts_tom_vector_and_faults_on_unclaimed_cpu_space() {
             edge_id: 1,
             since: 512 * s - 1,
         };
+        let mut before_irq = sys.slot();
+        sys.save(&mut before_irq).unwrap();
         run(&mut sys, &mut exact, 1024 * s);
+        // Level 1 is fault injection outside the board's supported IPL
+        // values. Only the reachable level-2 continuation can be restored.
+        if level == 2 {
+            let iack = exact
+                .obs
+                .0
+                .iter()
+                .find_map(|&(master, event)| match event {
+                    Event::Cycle {
+                        kind: CycleKind::Iack,
+                        grant,
+                        effect,
+                        ..
+                    } if master == CPU => Some((grant, effect)),
+                    _ => None,
+                })
+                .unwrap();
+            let finished = position(&sys);
+            for at in [iack.0 - 1, iack.0, iack.1, iack.1 + 1] {
+                sys.load(&mut before_irq).unwrap();
+                run(&mut sys, &mut Play, at);
+                assert_round_trips(&mut sys, |sys| run(sys, &mut Play, 1024 * s));
+                run(&mut sys, &mut Play, 1024 * s);
+                assert_eq!(position(&sys), finished);
+            }
+        }
         assert!(exact.obs.0.iter().any(|&(master, event)| master == CPU && matches!(
             event, Event::Cycle { kind: CycleKind::Iack, status, .. }
                 if status == if level == 2 { top_bus::CycleStatus::Ok } else { top_bus::CycleStatus::BusError }
@@ -857,6 +998,11 @@ fn jerry_dsp_wave_audio_exact_play_and_mid_word_restore() {
         let mut pcm = JerryPcm::default();
         jerry_audio(&mut play, &mut Play, split, &mut pcm);
         let prefix = pcm.0.len();
+        assert_round_trips(&mut play, |sys| {
+            let mut suffix = JerryPcm::default();
+            jerry_audio(sys, &mut Play, end, &mut suffix);
+            assert_eq!(suffix.0, expected.0[prefix..]);
+        });
         let saved = position(&play);
         let mut tools = play.jag_file_tools().unwrap();
         let mut file = vec![0; tools.bound];
@@ -1042,15 +1188,9 @@ fn blitter_arbiter_effect_cut_and_exact_play_restore() {
             }
         );
         assert_eq!(sliced.jag_blitter_status() & 1, u32::from(split > write.5));
-        let state = position(&sliced);
-        let mut rebound = blitter_system();
-        rebound
-            .jag_decode(&state, &mut rebound.state_scratch())
-            .unwrap();
-        run(&mut rebound, &mut Play, end);
+        assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
         run(&mut sliced, &mut trace, end);
         assert_eq!(trace.obs.0, exact.obs.0);
-        assert_eq!(position(&rebound), position(&dense));
         assert_eq!(position(&sliced), position(&dense));
     }
 }
@@ -1131,6 +1271,7 @@ fn blitter_computed_z_slots_and_pending_write_restore() {
     assert_eq!(sliced.jag_blitter_status(), 0x1400);
     assert_eq!(&sliced.jag_dram()[0x1800..0x1808], &COLOUR_AFTER);
     assert_eq!(&sliced.jag_dram()[0x1808..0x1810], &Z_BEFORE);
+    assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
 
     let at_cut = position(&sliced);
     let mut file_tools = sliced.jag_file_tools().unwrap();
@@ -1229,6 +1370,7 @@ fn blitter_collision_cut_restores_paused_bus_and_resumes_once() {
         assert_eq!(sliced.jag_blitter_status(), 0x2_1202);
         assert_eq!(&sliced.jag_dram()[0x1800..0x1810], &[0xab; 16]);
         assert!(!trace.obs.0.iter().any(|&(master, _)| master == BLITTER));
+        assert_round_trips(&mut sliced, |sys| run(sys, &mut Play, end));
 
         let bytes = position(&sliced);
         let mut tools = sliced.jag_file_tools().unwrap();
@@ -1364,6 +1506,7 @@ fn tom_field_digest_survives_retained_capture_and_file_restore() {
                 sys.jag_run_until_av(&mut Play, at, &mut recovery, &mut video, &mut ()),
                 RunOutcome::Reached(cut) if cut == at
             ));
+            assert_round_trips(&mut sys, |sys| run(sys, &mut Play, 16 * period));
             let mut tools = sys.jag_file_tools().unwrap();
             let mut image = vec![0; tools.bound];
             let len = sys.jag_save_file(&mut image, &mut tools).unwrap();
@@ -1517,6 +1660,7 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
     assert!(cut.edge < end.edge);
     assert_eq!(observed.jag_debug_gpu().pc(), 0xf0_3000);
     assert_eq!(observed.jag_debug_gpu().registers(0)[2], 0);
+    assert_round_trips(&mut observed, |sys| run(sys, &mut Play, end.edge));
     run(&mut reference, &mut Play, cut.edge);
     assert_eq!(position(&observed), position(&reference));
 
@@ -1542,6 +1686,7 @@ fn debugger_gpu_branch_retirement_and_dram_effects_keep_the_play_cut() {
         .unwrap();
     assert!(before_write.edge < end.edge);
     assert_eq!(&observed.jag_dram()[0x1008..0x100c], &[0; 4]);
+    assert_round_trips(&mut observed, |sys| run(sys, &mut Play, end.edge));
     assert!(!capture.retained.iter().any(|&(_, event)| matches!(event,
         DebugEvent::DramWrite { access, .. } if access.master == GPU
     )));
@@ -1593,6 +1738,37 @@ fn pad_state_replays_identically_across_a_positional_restore() {
     run_to(&mut first, 128);
     run_to(&mut second, 128);
     assert_eq!(position(&first), position(&second));
+}
+
+#[test]
+fn pending_rotary_mouse_and_armed_port_poll_round_trip() {
+    use super::Controller;
+
+    let mut sys = system(0);
+    assert!(sys.jag_attach(0, Controller::Rotary));
+    assert!(sys.jag_attach(1, Controller::MouseSt));
+    sys.jag_move(0, 3, 0);
+    sys.jag_move(1, 2, -3);
+    sys.jag_set_mouse_buttons(1, 3);
+    let select = Beat {
+        addr: 0xf1_4000,
+        len: 2,
+        data: [0x81, 0xfe, 0, 0, 0, 0, 0, 0],
+        lanes: 0xc0,
+        byte_enable: 0xc0,
+        ..Beat::default()
+    };
+    let ports = &mut sys.machine.sys.board.ports;
+    ports.access(select, true, super::JagStandard::Ntsc, true);
+    assert_round_trips(&mut sys, |sys| {
+        let ports = &mut sys.machine.sys.board.ports;
+        let first = ports.access(select, false, super::JagStandard::Ntsc, true);
+        let next = ports.access(select, false, super::JagStandard::Ntsc, true);
+        assert_eq!(
+            first, next,
+            "a read disarms both encoders until the next write"
+        );
+    });
 }
 
 #[test]
@@ -1663,6 +1839,7 @@ fn cartridge_file_restores_mid_command_and_busy_save() {
     sys.machine.sys.board.cart.reset();
     clock(&mut sys, 0x145, 9); // WRITE word 5
     clock(&mut sys, 0xab, 8);
+    assert_round_trips(&mut sys, |sys| clock(sys, 0xcd, 8));
 
     let mut tools = sys.jag_file_tools().unwrap();
     let mut bytes = vec![0; tools.bound];
@@ -1675,6 +1852,11 @@ fn cartridge_file_restores_mid_command_and_busy_save() {
     assert_eq!(save.bytes[8..14], [0x33, 0x33, 0xab, 0xcd, 0x33, 0x33]);
     assert!(!restored.machine.sys.board.cart.data_out());
 
+    assert_round_trips(&mut restored, |sys| {
+        let device = &mut sys.machine.sys.board.cart;
+        device.host_cut(device.deadline().unwrap());
+        assert!(device.data_out());
+    });
     let len = restored.jag_save_file(&mut bytes, &mut tools).unwrap();
     let mut busy = make();
     busy.jag_load_file(&bytes[..len], &mut tools).unwrap();
@@ -2266,12 +2448,22 @@ mod cd {
         }
         let serial_at = seek_at + sector + 2 * turn;
         run(&mut split, &mut Play, serial_at + 13 * half);
+        let end = serial_at + 200 * half;
+        assert_round_trips(&mut split, |sys| run(sys, &mut Play, end));
+        assert_round_trips(&mut split, |sys| {
+            assert!(sys.jag_set_cd_tray(true, Some(0)));
+            run(sys, &mut Play, end);
+            assert_eq!(
+                access(sys, 0x10, None) & 0x10,
+                0,
+                "eject clears queued data"
+            );
+        });
         let snapshot = position(&split);
         restored
             .jag_decode(&snapshot, &mut restored.state_scratch())
             .unwrap();
 
-        let end = serial_at + 200 * half;
         run(&mut baseline, &mut exact, end);
         run(&mut split, &mut Play, end);
         run(&mut restored, &mut Play, end);
@@ -2359,6 +2551,11 @@ mod cd {
         access(&mut sys, 0x2c, Some(1));
         bits(&mut sys, 0x143, 9); // WRITE word 3
         bits(&mut sys, 0xa2, 8);
+        assert_round_trips(&mut sys, |sys| {
+            bits(sys, 0x4c, 8);
+            access(sys, 0x2c, Some(1));
+            access(sys, 0x2c, Some(0));
+        });
         let mut tools = sys.jag_file_tools().unwrap();
         let mut file = vec![0; tools.bound];
         let size = sys.jag_save_file(&mut file, &mut tools).unwrap();
@@ -2425,6 +2622,11 @@ mod cd {
         for i in 0..64 {
             track_word(&mut staged, i, Some(0xda), 0);
         }
+        assert_round_trips(&mut staged, |sys| {
+            for i in 64..128 {
+                track_word(sys, i, Some(0xda), 0);
+            }
+        });
         let bytes = position(&staged);
         let mut restored = storage(part);
         restored
@@ -2493,6 +2695,10 @@ mod cd {
         let first = track_word(&mut restored, 0x4000, None, 0);
         assert_eq!(first & 0x80, 0);
 
+        assert_round_trips(&mut restored, |sys| {
+            assert_eq!(track_word(sys, 0x4000, None, rate - 1), first ^ 0x40);
+            assert_eq!(track_word(sys, 0x4000, None, rate), 0xff);
+        });
         let size = restored.jag_save_file(&mut file, &mut tools).unwrap();
         sys.jag_load_file(&file[..size], &mut tools).unwrap();
         assert_eq!(track_word(&mut sys, 0x4000, None, rate - 1), first ^ 0x40);
@@ -2539,6 +2745,7 @@ mod cd {
         let mut trace = Inspect::trace(Trace::default(), TableKind::Exact);
         run(&mut exact, &mut trace, turn + 10 * system);
         run(&mut play, &mut Play, turn - 1);
+        assert_round_trips(&mut play, |sys| run(sys, &mut Play, turn + 10 * system));
         let positional = position(&play);
         restored
             .jag_decode(&positional, &mut restored.state_scratch())
@@ -2555,4 +2762,56 @@ mod cd {
         run(&mut restored, &mut Play, turn + 10 * system);
         assert_eq!(position(&restored), position(&exact));
     }
+}
+
+#[test]
+fn arbiter_reports_waiters_and_dram_row_changes() {
+    use super::debug::Capture;
+
+    #[derive(Default)]
+    struct BusEvents(Vec<DebugEvent>);
+
+    impl Capture for BusEvents {
+        const ENABLED: bool = true;
+        fn bus_timeline_enabled(&self) -> bool {
+            true
+        }
+        fn push(&mut self, event: DebugEvent) {
+            self.0.push(event);
+        }
+    }
+
+    let (mut board, mut bus) = effects();
+    let mut debug = BusEvents::default();
+    let mut play = Play;
+    let mut exec = Execution::new_reference(&mut play, Time::jag(100), Jag::table(TableKind::Fast));
+    bus.post(request(OP, 0));
+    bus.post(request(GPU, 0));
+    bus.post(Request {
+        addr: 0x800,
+        ..request(DSP, 10)
+    });
+    bus.grant_observed(0, OP, &board, &mut debug);
+    assert_eq!(bus.debug_waiting(0), 1 << GPU);
+    bus.effect(5, &mut board, &mut exec);
+    bus.grant_observed(5, GPU, &board, &mut debug);
+    assert_eq!(bus.debug_waiting(5), 0);
+    bus.effect(7, &mut board, &mut exec);
+    assert_eq!(bus.debug_waiting(10), 1 << DSP);
+    bus.grant_observed(10, DSP, &board, &mut debug);
+    assert_eq!(
+        debug.0,
+        [
+            DebugEvent::BusPage {
+                bank: 0,
+                row: 0,
+                address: 0
+            },
+            DebugEvent::BusPage {
+                bank: 0,
+                row: 1,
+                address: 0x800
+            },
+        ]
+    );
 }

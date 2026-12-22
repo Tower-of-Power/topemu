@@ -568,6 +568,7 @@ impl<B: GfxBackend> Runner<'_, B> {
                 &key,
                 rom,
                 self.saves.as_deref(),
+                top_content::gba::ImageKind::of(source.game_path()),
             )?));
             self.field_step_only = true;
             return Ok(());

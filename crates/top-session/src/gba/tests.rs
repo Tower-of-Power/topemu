@@ -5,11 +5,12 @@ use core::{num::NonZeroU8, num::NonZeroU64};
 use top_core::gba::{
     CartInput, GbaConsole, GbaCut, GbaEntry, GbaFirmwareSource, GbaInput, KeyMask, SensorSample,
     Size,
-    cart::{Overrides, RtcSeed, SaveHardware},
+    cart::{CatalogRecord, Overrides, RtcSeed, SaveHardware, Sensors},
     resolve_gba_firmware,
 };
 use top_host_api::{
-    CoreSession, ExecutionPhase, FrameOutputs, RunControl, RunOutcome, StateContext, VideoOut,
+    CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, Level, RumbleMotor,
+    RunControl, RunOutcome, StateContext, VideoOut,
 };
 
 use super::*;
@@ -683,4 +684,452 @@ fn gba_workspace_retains_arm_trace_writer_search_and_console() {
             .ticks
             > 0
     );
+}
+
+mod guest_diagnostics {
+    use super::*;
+    use top_core::gba::GbaTimebase;
+    use top_host_api::guest::{GuestDetail, GuestDiagnostic, GuestDiagnosticKind as Kind};
+
+    const TIMER_FIXTURE_CYCLES: u64 = 4096;
+
+    fn store(code: &mut Vec<u32>, address: u32, value: u32, size: Size) {
+        let opcode = match size {
+            Size::Byte => 0xe5c0_1000,
+            Size::Word => 0xe1c0_10b0,
+            Size::Long => 0xe580_1000,
+        };
+        code.extend([
+            0xe59f_0008,
+            0xe59f_1008,
+            opcode,
+            0xea00_0001,
+            address,
+            value,
+        ]);
+    }
+
+    fn copy_word(code: &mut Vec<u32>, from: u32, to: u32) {
+        code.extend([
+            0xe59f_000c,
+            0xe590_1000,
+            0xe59f_0008,
+            0xe580_1000,
+            0xea00_0001,
+            from,
+            to,
+        ]);
+    }
+
+    fn dma3(code: &mut Vec<u32>, source: u32, target: u32, count: u16, words: bool) {
+        store(code, 0x0400_00d4, source, Size::Long);
+        store(code, 0x0400_00d8, target, Size::Long);
+        let control = if words { 0x8400 } else { 0x8000 };
+        store(
+            code,
+            0x0400_00dc,
+            (control << 16) | u32::from(count),
+            Size::Long,
+        );
+    }
+
+    fn observed(
+        mut code: Vec<u32>,
+        saved: Option<top_core::gba::cart::SaveHardware>,
+    ) -> (GbaSession, Vec<GuestDiagnostic>) {
+        code.push(0xeaff_fffe);
+        let (boot, bytes) =
+            resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+        let image: Vec<u8> = code.into_iter().flat_map(u32::to_le_bytes).collect();
+        let pak = GbaGamePak::resolve(
+            image.into_boxed_slice(),
+            Overrides {
+                save: saved,
+                ..Overrides::default()
+            },
+            None,
+        )
+        .unwrap();
+        let mut session = GbaSession::launch(
+            GbaConsole::Agb001,
+            NonZeroU64::MIN,
+            GbaFirmware { boot, bytes },
+            Some(pak),
+            GbaCartInputs {
+                save: None,
+                rtc: RtcSeed::default(),
+            },
+        )
+        .unwrap();
+        session.set_guest_diagnostics(true);
+        assert!(matches!(run(&mut session, false).0, RunOutcome::FrameDone));
+        let notices = session.take_guest_diagnostics();
+        assert!(session.take_guest_diagnostics().is_empty());
+        (session, notices)
+    }
+
+    fn value(session: &GbaSession, address: u32, size: Size) -> u32 {
+        session.debug_peek(session.cut(), address, size).unwrap()
+    }
+
+    #[test]
+    fn video_byte_notices_distinguish_ignored_and_duplicated_lanes() {
+        let mut code = Vec::new();
+        for address in [0x0500_0000, 0x0600_0000, 0x0601_0000, 0x0700_0000] {
+            store(&mut code, address, 0x1234, Size::Word);
+            store(&mut code, address + 1, 0xaa, Size::Byte);
+        }
+        let (session, notices) = observed(code, None);
+        for (kind, address, expected) in [
+            (Kind::GbaPaletteByteWrite, 0x0500_0000, 0xaaaa),
+            (Kind::GbaBgVramByteWrite, 0x0600_0000, 0xaaaa),
+            (Kind::GbaObjVramByteWrite, 0x0601_0000, 0x1234),
+            (Kind::GbaOamByteWrite, 0x0700_0000, 0x1234),
+        ] {
+            assert_eq!(value(&session, address, Size::Word), expected);
+            assert_eq!(
+                notices
+                    .iter()
+                    .filter(|notice| notice.kind == kind && notice.address == address + 1)
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn wide_sram_uses_one_lane_and_missing_marker_reports_the_configured_chip() {
+        let mut code = Vec::new();
+        store(&mut code, 0x0e00_0000, 0x1122_3344, Size::Long);
+        let (session, notices) = observed(code, Some(top_core::gba::cart::SaveHardware::Sram32K));
+        assert_eq!(&session.system.gba_backup_bytes()[..2], &[0x44, 0xff]);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaWideSram && notice.address == 0x0e00_0000)
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaMissingSaveMarker)
+        );
+    }
+
+    #[test]
+    fn raw_wram_reads_and_misaligned_word_writes_keep_the_bus_outcomes() {
+        let mut code = Vec::new();
+        copy_word(&mut code, 0x0200_0004, 0x0200_0010);
+        store(&mut code, 0x0200_0005, 0x1122_3344, Size::Long);
+        copy_word(&mut code, 0x0200_0005, 0x0200_0014);
+        let (session, notices) = observed(code, None);
+        assert_eq!(value(&session, 0x0200_0010, Size::Long), 0);
+        assert_eq!(value(&session, 0x0200_0014, Size::Long), 0x4411_2233);
+        assert_eq!(value(&session, 0x0200_0004, Size::Long), 0x1122_3344);
+        assert!(notices.iter().any(
+            |notice| notice.kind == Kind::GbaUninitialisedRam && notice.address == 0x0200_0004
+        ));
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaMisalignedWord
+                    && notice.address == 0x0200_0005)
+        );
+    }
+
+    #[test]
+    fn bios_reads_use_the_protection_and_dma_residue_paths() {
+        let mut code = Vec::new();
+        copy_word(&mut code, 0, 0x0200_0010);
+        store(&mut code, 0x0300_0000, 0x1122_3344, Size::Long);
+        dma3(&mut code, 0x0300_0000, 0x0200_0020, 1, true);
+        dma3(&mut code, 0, 0x0200_0024, 1, true);
+        let (session, notices) = observed(code, None);
+        let protected = notices
+            .iter()
+            .find(|notice| notice.kind == Kind::GbaProtectedBiosRead)
+            .unwrap();
+        assert!(matches!(
+            protected.detail,
+            GuestDetail::Gba {
+                value: 0,
+                pc: Some(_),
+                ..
+            }
+        ));
+        assert_eq!(value(&session, 0x0200_0010, Size::Long), 0);
+        assert_eq!(value(&session, 0x0200_0024, Size::Long), 0x1122_3344);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaDmaBiosRead
+                    && notice.address == 0
+                    && matches!(
+                        notice.detail,
+                        GuestDetail::Gba {
+                            dma: Some(3),
+                            value: 0x1122_3344,
+                            ..
+                        }
+                    ))
+        );
+    }
+
+    #[test]
+    fn eeprom_command_burst_reaches_the_small_chip_despite_mismatched_framing() {
+        let mut code = Vec::new();
+        for index in 0..17 {
+            store(
+                &mut code,
+                0x0200_0000 + 2 * index,
+                u32::from(index < 2),
+                Size::Word,
+            );
+        }
+        dma3(&mut code, 0x0200_0000, 0x0d00_0000, 17, false);
+        let (session, notices) =
+            observed(code, Some(top_core::gba::cart::SaveHardware::Eeprom512B));
+        assert_eq!(value(&session, 0x0d00_0000, Size::Word) & 1, 0);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaEepromDmaLength
+                    && matches!(
+                        notice.detail,
+                        GuestDetail::Gba {
+                            dma: Some(3),
+                            width: 2,
+                            value: 17,
+                            ..
+                        }
+                    ))
+        );
+    }
+    fn branch(from: usize, to: usize) -> u32 {
+        let delta = i32::try_from(to).unwrap() - i32::try_from(from).unwrap() - 2;
+        0xea00_0000 | (u32::from_le_bytes(delta.to_le_bytes()) & 0x00ff_ffff)
+    }
+
+    fn timer_program(target: u8, start_without_prefetch: bool) -> Vec<u32> {
+        let mut code = vec![0];
+        let mut calls = Vec::new();
+        let mut start_off = 0;
+        for enabled in [true, false] {
+            if !enabled {
+                start_off = code.len();
+            }
+            store(
+                &mut code,
+                0x0400_0204,
+                if enabled { 0x4000 } else { 0 },
+                Size::Word,
+            );
+            // Restart the timer from the same reload in both passes.
+            store(&mut code, 0x0400_0102, 0, Size::Word);
+            store(&mut code, 0x0400_0100, 0x0080_0000, Size::Long);
+            // Load TM0CNT_L, give LR the address just past the literal and call the loop.
+            code.extend([0xe59f_0004, 0xe28f_e004]);
+            calls.push(code.len());
+            code.extend([0, 0x0400_0100]);
+            let (addr, value) = if enabled {
+                (0x0200_0080, 1)
+            } else {
+                (0x0200_0084, 2)
+            };
+            store(&mut code, addr, value, Size::Long);
+        }
+        code.push(0xeaff_fffe);
+        code.resize(64, 0);
+        code[0] = branch(0, if start_without_prefetch { start_off } else { 1 });
+        for index in calls {
+            code[index] = branch(index, 64);
+        }
+        code.extend([
+            0xe1d0_10b0,
+            0xe351_0000 | u32::from(target),
+            0x1aff_fffc,
+            0xe12f_ff1e,
+        ]);
+        code
+    }
+
+    fn timer_reads(start_without_prefetch: bool) -> Vec<u32> {
+        use top_core::gba::GbaEvent;
+        use top_core::{CycleKind, ProbeEvent};
+
+        // The large compare value lets us extract the earlier polling cadence.
+        let mut session = debugger_fixture(&timer_program(255, start_without_prefetch));
+        session.debugger().unwrap().set_trace_limit(65_536);
+        session.run_debug(timer_fixture_cut()).unwrap();
+        session
+            .debugger()
+            .unwrap()
+            .drain_trace()
+            .filter_map(|event| match event {
+                GbaEvent::Arm {
+                    event:
+                        ProbeEvent::After {
+                            addr: 0x0400_0100,
+                            kind: CycleKind::Read,
+                            data,
+                            ..
+                        },
+                    ..
+                } => Some(data),
+                _ => None,
+            })
+            .take_while(|&count| count < 255)
+            .collect()
+    }
+
+    fn timer_fixture_cut() -> GbaCut {
+        GbaCut::new(TIMER_FIXTURE_CYCLES * GbaTimebase::MASTER_CYCLE)
+    }
+
+    #[test]
+    fn timer_equality_wait_compares_actual_hit_and_skip_with_prefetch() {
+        let enabled = timer_reads(false);
+        let disabled = timer_reads(true);
+        // Select a count the real enabled run read and the real disabled run
+        // stepped over. The detector is off in these calibration runs.
+        let target = enabled
+            .into_iter()
+            .find(|&target| {
+                disabled
+                    .windows(2)
+                    .any(|pair| pair[0] < target && target < pair[1])
+            })
+            .expect("prefetch must change the observed polling cadence");
+
+        let mut session = debugger_fixture(&timer_program(u8::try_from(target).unwrap(), false));
+        session.set_guest_diagnostics(true);
+        session.debugger().unwrap();
+        // Check before the counter wraps and revisits the skipped target.
+        session.run_debug(timer_fixture_cut()).unwrap();
+        let notices = session.take_guest_diagnostics();
+        assert_eq!(value(&session, 0x0200_0080, Size::Long), 1);
+        assert_eq!(value(&session, 0x0200_0084, Size::Long), 0);
+        assert!(
+            notices
+                .iter()
+                .any(|notice| notice.kind == Kind::GbaPrefetchSensitiveWait
+                    && matches!(
+                        notice.detail,
+                        GuestDetail::Gba {
+                            pc: Some(0x0800_0100),
+                            ..
+                        }
+                    ))
+        );
+    }
+}
+
+#[test]
+fn sensor_events_reach_a_rumble_board_and_report_a_level() {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let rom = 0xeaff_fffeu32.to_le_bytes().to_vec().into_boxed_slice();
+    let record = CatalogRecord {
+        sensors: Sensors {
+            rumble: true,
+            ..Sensors::default()
+        },
+        ..CatalogRecord::default()
+    };
+    let pak = GbaGamePak::resolve(rom, Overrides::default(), Some(record)).unwrap();
+    let mut session = GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::new(9).unwrap(),
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
+            save: None,
+            rtc: RtcSeed::default(),
+        },
+    )
+    .unwrap();
+    session
+        .push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::GbaSensors {
+                seat: 0,
+                solar: 1,
+                gyro_z: 2,
+                tilt_x: 3,
+                tilt_y: 4,
+            },
+        })
+        .unwrap();
+    assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
+    // The idle program never drives the motor pin.
+    assert_eq!(
+        session.levels(),
+        Some(
+            &[Level::Rumble {
+                port: 0,
+                motor: RumbleMotor::Strong,
+                strength: 0,
+            }][..]
+        )
+    );
+}
+
+fn launch_log_guest() -> GbaSession {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    // Enable the mGBA port, store "OK", send it at level 3 and spin.
+    let rom: Vec<u8> = [
+        0xe59f_0020u32, // ldr r0, =0x04fff780
+        0xe59f_1020,    // ldr r1, =0xc0de
+        0xe1c0_10b0,    // strh r1, [r0]
+        0xe59f_201c,    // ldr r2, =0x04fff600
+        0xe59f_301c,    // ldr r3, ="OK"
+        0xe1c2_30b0,    // strh r3, [r2]
+        0xe59f_4018,    // ldr r4, =0x04fff700
+        0xe59f_5018,    // ldr r5, =0x103
+        0xe1c4_50b0,    // strh r5, [r4]
+        0xeaff_fffe,    // b .
+        0x04ff_f780,
+        0x0000_c0de,
+        0x04ff_f600,
+        0x0000_4b4f,
+        0x04ff_f700,
+        0x0000_0103,
+    ]
+    .iter()
+    .flat_map(|word| word.to_le_bytes())
+    .collect();
+    let pak = GbaGamePak::resolve(rom.into_boxed_slice(), Overrides::default(), None).unwrap();
+    GbaSession::launch_with_log_ports(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
+            save: None,
+            rtc: RtcSeed::default(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn log_ports_print_to_the_console_and_refuse_claims() {
+    use top_host_api::Probe as _;
+
+    assert_eq!(launch(1).kdebug_console(), None);
+
+    let mut session = launch_log_guest();
+    run(&mut session, false);
+    let view = session.kdebug_console().unwrap();
+    assert!(view.enabled);
+    let lines: Vec<_> = view.lines.iter().map(|line| line.text.as_ref()).collect();
+    assert_eq!(lines, ["[INFO] OK"]);
+
+    session.clear_kdebug_console().unwrap();
+    assert!(session.kdebug_console().unwrap().lines.is_empty());
+    session.set_kdebug_console(false).unwrap();
+    assert!(!session.kdebug_console().unwrap().enabled);
+
+    session.admit_synthetic_boot();
+    assert!(session.claim_refusal().unwrap().starts_with("Developer"));
 }

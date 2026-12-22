@@ -542,6 +542,10 @@ impl Request {
         self.panel == Panel::A7800Audio
     }
 
+    pub(super) fn jag_bus_timeline(&self) -> bool {
+        self.panel == Panel::Jag(jag::Page::Bus)
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -1220,7 +1224,11 @@ impl Tools {
             self.panel = Panel::Cpu;
             return Some((top_host_api::GBA_ARM, pc));
         }
-        if let Some(jump) = self.snes_events.take_jump() {
+        if let Some(jump) = self
+            .jag
+            .take_jump()
+            .or_else(|| self.snes_events.take_jump())
+        {
             self.panel = Panel::Cpu;
             return Some(jump);
         }

@@ -15,6 +15,8 @@ mod frame;
 pub mod identity;
 pub mod irq;
 pub mod link;
+mod log_ports;
+pub mod multiboot;
 mod openbios;
 pub mod ports;
 mod power;
@@ -32,6 +34,12 @@ pub use frame::{GBA_LCD_HEIGHT, GBA_LCD_WIDTH, GbaField, GbaVideoArena};
 pub use identity::{
     BiosImage, CardId, CartInput, FlashId, GbaBoot, GbaConsole, GbaContent, GbaIdentity, GbaInput,
     GbaInputEvent, KeyMask, MediaId, SaveHardware, SeatId, SensorSample, Sha256, U12,
+};
+pub use log_ports::gba_log_ports_extensions;
+pub use multiboot::{
+    GBA_MULTIBOOT_ENTRY, GBA_MULTIBOOT_HEADER_LEN, GBA_MULTIBOOT_IMAGE_MAX,
+    GBA_MULTIBOOT_IMAGE_MIN, GBA_MULTIBOOT_STATUS, GbaMultibootError, GbaMultibootImage,
+    GbaMultibootState, GbaMultibootStatus, GbaMultibootTransfer,
 };
 pub use ports::{
     ByteOp, CartAccess, CartSignals, DmaChannel, DmaFraming, DmaRequest, FifoRequests, PakBeat,
@@ -68,7 +76,8 @@ pub use debug::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
-    gba_file_layouts, gba_video_pak_layout, layout_identity,
+    gba_file_layouts, gba_log_ports_layout, gba_multiboot_layout, gba_sensor_layout,
+    gba_video_pak_layout, layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
@@ -270,6 +279,17 @@ impl System<Gba> {
     #[must_use]
     pub const fn gba_fingerprint(&self) -> [u8; 16] {
         self.machine.identity_fingerprint()
+    }
+
+    /// Edges the cartridge motor has run since power-on, `None` on boards
+    /// without one. Hosts derive the duty of a confirmed field from it.
+    #[must_use]
+    pub fn gba_motor_on_edges(&self) -> Option<u64> {
+        let pak = self.machine.sys.devices.cart.0.as_ref()?;
+        if !pak.wiring().gpio.is_some_and(|gpio| gpio.rumble) {
+            return None;
+        }
+        Some(pak.sensor_state()?.motor_on_edges(self.gba_cut()))
     }
 
     /// Canonical backup payload of the Game Pak, for persistence. Empty
