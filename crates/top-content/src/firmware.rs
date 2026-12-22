@@ -318,6 +318,7 @@ pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
 pub mod ngp;
+pub mod pcfx;
 pub mod snes;
 pub mod tdo;
 
@@ -345,6 +346,9 @@ pub enum Slot {
     SgbBios,
     Sgb2Bios,
     FdsBios,
+    A7800NtscBios,
+    A7800PalBios,
+    A7800HscRom,
 }
 
 impl Slot {
@@ -357,7 +361,7 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 16] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -371,6 +375,9 @@ impl Slot {
         Self::SgbBios,
         Self::Sgb2Bios,
         Self::FdsBios,
+        Self::A7800NtscBios,
+        Self::A7800PalBios,
+        Self::A7800HscRom,
     ];
 
     #[must_use]
@@ -389,6 +396,9 @@ impl Slot {
             Self::SgbBios => snes::SGB1_BIOS_ID,
             Self::Sgb2Bios => snes::SGB2_BIOS_ID,
             Self::FdsBios => fds::FDS_BIOS_ID,
+            Self::A7800NtscBios => "a7800-ntsc-bios",
+            Self::A7800PalBios => "a7800-pal-bios",
+            Self::A7800HscRom => "a7800-hsc-rom",
         }
     }
 
@@ -403,6 +413,8 @@ impl Slot {
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
             Self::Tmss | Self::MarsMaster | Self::Svp => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
+            Self::A7800NtscBios | Self::A7800HscRom => 4_096,
+            Self::A7800PalBios => 16_384,
             Self::CdUsa | Self::CdEurope | Self::CdJapan => 131_072,
         }
     }
@@ -501,6 +513,24 @@ const C2_MARS: &[Known] = &[
 // Digest and length metadata only. Each row cites its dump catalog.
 // Confidence: single-source (catalog identification).
 const CATALOG: &[Known] = &[
+    Known {
+        slot: Slot::A7800NtscBios,
+        sha1: "d9d134bb6b36907c615a594cc7688f7bfcef5b43",
+        revision: "Atari 7800 NTSC BIOS",
+        cd: None,
+    },
+    Known {
+        slot: Slot::A7800PalBios,
+        sha1: "5a140136a16d1d83e4ff32a19409ca376a8df874",
+        revision: "Atari 7800 PAL BIOS",
+        cd: None,
+    },
+    Known {
+        slot: Slot::A7800HscRom,
+        sha1: "a3af676991391a6dd716c79022d4947206b78164",
+        revision: "Atari 7800 High Score Cartridge ROM",
+        cd: None,
+    },
     // No-Intro / TOSEC: https://abdess.github.io/retrobios/systems/sega/#gen_bootmd-2-kb-download
     Known {
         slot: Slot::Tmss,
@@ -852,6 +882,16 @@ impl Dump {
     }
 
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
+        if matches!(
+            slot,
+            Slot::A7800NtscBios | Slot::A7800PalBios | Slot::A7800HscRom
+        ) && self.known.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unverified {} image (SHA-1 {}).", slot.key(), self.sha1),
+            ));
+        }
         if slot == Slot::LynxBoot && self.known.is_none() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -976,6 +1016,9 @@ impl Folder {
                             | Slot::SgbBios
                             | Slot::Sgb2Bios
                             | Slot::FdsBios
+                            | Slot::A7800NtscBios
+                            | Slot::A7800PalBios
+                            | Slot::A7800HscRom
                     ),
                     |known| {
                         known.slot == slot

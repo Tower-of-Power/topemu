@@ -3,8 +3,8 @@
 //!
 //! # Used in
 //!
-//! Host disc import for Sega CD, Neo Geo CD, 3DO and PC Engine CD family
-//! selection. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
+//! Host disc import for Sega CD, Neo Geo CD, 3DO, PC Engine CD and PC-FX family
+//! selection. The PC-FX boot record is specified in `family/pcfx.rs`. The Neo Geo CD drive contract is in `crates/top-core/src/ngcd/drive.rs`; the
 //! 3DO Opera filesystem validator is in `crates/top-content/src/disc/operafs.rs`.
 //!
 //! # Overview
@@ -163,6 +163,8 @@ use top_core::{
     iso9660::{BLOCK, Block, DataTrack, Error as ProbeError, Extent, basename, primary_volume},
 };
 mod pce_cd;
+mod pcfx;
+pub use pcfx::{PcfxBoard, PcfxBootRecord, PcfxBootVerdict, PcfxDisc, PcfxRecordFault};
 
 const SEGA: &[u8] = b"SEGADISCSYSTEM";
 const ANCILLARY: [(&[u8], usize); 3] = [(b"ABS.TXT", 739), (b"BIB.TXT", 776), (b"CPY.TXT", 702)];
@@ -174,15 +176,17 @@ pub enum DiscFamily {
     Tdo,
     JaguarCd,
     PceCd,
+    PcFx,
 }
 
 impl DiscFamily {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Sega,
         Self::NeoGeoCd,
         Self::Tdo,
         Self::JaguarCd,
         Self::PceCd,
+        Self::PcFx,
     ];
 
     const fn bit(self) -> u128 {
@@ -198,6 +202,7 @@ impl DiscFamily {
             Self::Tdo => "3DO",
             Self::JaguarCd => "Jaguar CD",
             Self::PceCd => "PC Engine CD",
+            Self::PcFx => "PC-FX",
         }
     }
 }
@@ -355,6 +360,9 @@ pub struct DiscEvidence {
     pub diagnostics: Vec<IsoDiagnostic>,
     pub sega_target_hint: Option<SegaDiscTargetHint>,
     pub opera: OperaProbe,
+    /// Board and bootability of a PC-FX disc. Present exactly when
+    /// [`DiscFamily::PcFx`] is a candidate.
+    pub pcfx: Option<PcfxDisc>,
     /// Why an audio CHD may lack a proven session timeline.
     pub session_diagnostic: super::SessionDiagnostic,
     later_data: bool,
@@ -478,6 +486,7 @@ pub(super) fn no_data(identification: DiscIdentification) -> DiscEvidence {
         diagnostics: Vec::new(),
         sega_target_hint: None,
         opera: OperaProbe::default(),
+        pcfx: None,
         session_diagnostic: super::SessionDiagnostic::None,
         later_data: false,
     }
@@ -526,6 +535,12 @@ pub(super) fn identify_tracks(
         if pce_cd::matches(track.number, track.blocks, &mut read)? {
             bits |= DiscFamily::PceCd.bit();
         }
+        if evidence.pcfx.is_none() {
+            evidence.pcfx = pcfx::probe(track.number, track.blocks, &mut read)?;
+        }
+    }
+    if evidence.pcfx.is_some() {
+        bits |= DiscFamily::PcFx.bit();
     }
     evidence.identification = from_candidates(bits);
     Ok(evidence)
