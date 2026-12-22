@@ -7,10 +7,14 @@ use core::mem;
 use top_host_api::{EventError, HostEvent, HostEventKind, StateError, StopReason};
 use top_time::Time;
 
+mod linked;
+
+use self::linked::{Fitted, Link};
 use crate::{
-    BenchEvent, BenchFile, BenchIdentity, BenchLog, ClockError, IdentityMismatch, InputRouter,
-    Instant, LAW_REVISION, PlacedSeat, PlayError, Record, Route, RouteError, Seat, SeatClock,
-    SeatFault, SeatImage, SeatIndex, SeatSink, SeatState, TurnBound, TurnOutcome, router::pad,
+    BenchEvent, BenchFile, BenchIdentity, BenchLog, CableError, ClockError, Fitting,
+    IdentityMismatch, InputRouter, Instant, LAW_REVISION, PlacedSeat, PlayError, Record, Route,
+    RouteError, Schedule, Seat, SeatClock, SeatFault, SeatImage, SeatIndex, SeatSink, SeatState,
+    TurnBound, TurnOutcome, router::pad,
 };
 
 /// The controls of every host player at one bench instant.
@@ -40,6 +44,7 @@ pub enum PowerOnError {
     TooManySeats,
     Clock(SeatIndex, ClockError),
     Route(RouteError),
+    Cable(u8, CableError),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -84,6 +89,9 @@ pub enum BenchError {
         error: StateError,
         undone: bool,
     },
+    /// The seat has a cable plugged in. It cannot leave the bench or take an
+    /// ordinary single-machine state.
+    Cabled(SeatIndex),
     /// The cable has no such end, or the end is plugged into a seat.
     NoOutsideEnd {
         cable: u8,
@@ -95,7 +103,8 @@ pub enum BenchError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveError {
-    /// The bench is inside a turn. Finish it first.
+    /// The bench is inside a turn, or a fault has left a cabled component
+    /// inside its turn. Finish it first.
     MidTurn,
     /// The last turn failed, so the seat has no cut to continue from.
     Faulted(SeatIndex),
@@ -124,6 +133,12 @@ pub enum LoadError {
     /// and the bench is [`BenchStatus::Broken`].
     Restore {
         seat: SeatIndex,
+        error: StateError,
+        undone: bool,
+    },
+    /// The cable refused its record. What follows is the same.
+    Cable {
+        cable: u8,
         error: StateError,
         undone: bool,
     },
@@ -163,6 +178,8 @@ pub enum TurnEnd {
 pub struct TurnReport {
     /// Turns completed before this one.
     pub turn: u64,
+    /// Whose turn it was. For a cabled component this is one of its seats:
+    /// the one that stopped or failed, if one did.
     pub seat: SeatIndex,
     /// The seat's bench instant when the turn began.
     pub start: Instant,
@@ -192,6 +209,10 @@ impl<S> Slot<S> {
 /// Several machines on one deterministic timeline.
 pub struct Bench<S> {
     slots: Vec<Slot<S>>,
+    cables: Vec<Fitted>,
+    /// The components that have cables.
+    links: Vec<Link>,
+    schedule: Schedule,
     identity: BenchIdentity,
     router: InputRouter,
     turns: u64,
@@ -209,6 +230,18 @@ impl<S: Seat> Bench<S> {
     /// Refuses an empty bench, more than 256 seats, a seat whose clock cannot
     /// be placed and a router that does not fit the seats.
     pub fn power_on(seats: Vec<(S, u64)>, router: InputRouter) -> Result<Self, PowerOnError> {
+        Self::power_on_with(seats, Vec::new(), router)
+    }
+
+    /// The same with cables between the seats. They stay plugged in.
+    ///
+    /// # Errors
+    /// Also refuses a cable that does not fit, with its position in the list.
+    pub fn power_on_with(
+        seats: Vec<(S, u64)>,
+        cables: Vec<Fitting>,
+        router: InputRouter,
+    ) -> Result<Self, PowerOnError> {
         if seats.is_empty() {
             return Err(PowerOnError::NoSeats);
         }
@@ -229,8 +262,11 @@ impl<S: Seat> Bench<S> {
                 held: None,
             });
         }
-        let bench = Self {
+        let mut bench = Self {
             slots,
+            cables: Vec::new(),
+            links: Vec::new(),
+            schedule: Schedule::default(),
             identity: BenchIdentity {
                 law: LAW_REVISION,
                 seats: places,
@@ -246,6 +282,7 @@ impl<S: Seat> Bench<S> {
             .router
             .check(|seat| bench.seat(seat).is_some())
             .map_err(PowerOnError::Route)?;
+        bench.fit(cables)?;
         Ok(bench)
     }
 
@@ -263,6 +300,11 @@ impl<S: Seat> Bench<S> {
     #[must_use]
     pub const fn router(&self) -> &InputRouter {
         &self.router
+    }
+
+    /// Choose how cabled components run. No result depends on it.
+    pub const fn set_schedule(&mut self, schedule: Schedule) {
+        self.schedule = schedule;
     }
 
     /// Seats that are still on the bench, in order.
@@ -304,13 +346,15 @@ impl<S: Seat> Bench<S> {
     }
 
     /// The seats that move together with `seat`, in order: itself and every
-    /// seat it is cabled to. No cable can be fitted yet.
+    /// seat that cables join to it, directly or through others.
     #[must_use]
     pub fn component(&self, seat: SeatIndex) -> Vec<SeatIndex> {
-        vec![seat]
+        self.link_of(seat)
+            .map_or_else(|| vec![seat], |link| self.links[link].seats.clone())
     }
 
-    /// The seat that takes the next turn and the instant where it starts. A
+    /// The seat that takes the next turn, with its whole component, and the
+    /// instant where that turn starts. A
     /// pacer may delay that turn. It cannot choose another one. The answer
     /// stands while the bench is faulted, although [`Self::step`] refuses.
     #[must_use]
@@ -344,7 +388,9 @@ impl<S: Seat> Bench<S> {
         let mut refused = Vec::new();
         if self.status == BenchStatus::Ready {
             let (seat, start) = self.next_turn().ok_or(StepError::Empty)?;
-            self.sample_for(seat, start, host, &mut refused);
+            for seat in self.component(seat) {
+                self.sample_for(seat, start, host, &mut refused);
+            }
         }
         let mut report = self.take_turn(host)?;
         report.refused = refused;
@@ -402,6 +448,7 @@ impl<S: Seat> Bench<S> {
                     }])
                     .map_err(BenchError::Reset)?;
                 self.keep_place(*seat);
+                self.hand_over_again(*seat);
                 self.clear_fault(*seat);
             }
             BenchEvent::Remove { seat } => self.remove(*seat)?,
@@ -414,12 +461,10 @@ impl<S: Seat> Bench<S> {
                 self.release(moves);
             }
             BenchEvent::Import { seat, image } => self.import(*seat, image)?,
-            // No cable can be fitted yet.
-            BenchEvent::Outside { cable, end, .. } => {
-                return Err(BenchError::NoOutsideEnd {
-                    cable: *cable,
-                    end: *end,
-                });
+            BenchEvent::Outside { cable, end, value } => {
+                if !self.outside(*cable, *end, *value)? {
+                    return Ok(refused);
+                }
             }
         }
         self.log.push(Record::Bench {
@@ -467,6 +512,9 @@ impl<S: Seat> Bench<S> {
             .slot(seat)
             .filter(|slot| slot.seat.is_some())
             .ok_or(BenchError::NoSuchSeat(seat))?;
+        if self.link_of(seat).is_some() {
+            return Err(BenchError::Cabled(seat));
+        }
         let mut moves = Vec::new();
         if !self
             .indexed()
@@ -566,8 +614,8 @@ impl<S: Seat> Bench<S> {
     }
 
     fn import(&mut self, index: SeatIndex, image: &SeatImage) -> Result<(), BenchError> {
-        if self.component(index).len() > 1 {
-            return Err(BenchError::NotAComponent);
+        if self.link_of(index).is_some() {
+            return Err(BenchError::Cabled(index));
         }
         let faulted = self.status == BenchStatus::Faulted(index);
         let domain = self
@@ -628,6 +676,9 @@ impl<S: Seat> Bench<S> {
             BenchStatus::Faulted(seat) => return Err(SaveError::Faulted(seat)),
             BenchStatus::Broken => return Err(SaveError::Broken),
         }
+        if self.is_ragged() {
+            return Err(SaveError::MidTurn);
+        }
         let mut seats = Vec::with_capacity(self.slots.len());
         for (index, slot) in (0..=u8::MAX).map(SeatIndex).zip(&mut self.slots) {
             seats.push(match &mut slot.seat {
@@ -647,7 +698,7 @@ impl<S: Seat> Bench<S> {
             turns: self.turns,
             router: self.router.clone(),
             seats,
-            cables: Vec::new(),
+            cables: self.save_cables(),
         })
     }
 
@@ -677,25 +728,27 @@ impl<S: Seat> Bench<S> {
             };
             kept.push((index, image, seat.cut()));
         }
-        for &(index, state, clock) in &targets {
-            let (cut, _) = clock.anchor();
-            if let Err(error) = self.restore(index, &state.image, cut) {
-                // Every seat, tried or not: the way back is the same.
-                let mut undone = true;
-                for (index, image, cut) in &kept {
-                    undone &= image
-                        .as_ref()
-                        .is_some_and(|image| self.restore(*index, image, *cut).is_ok());
-                }
-                if !undone {
-                    self.status = BenchStatus::Broken;
-                }
-                return Err(LoadError::Restore {
-                    seat: index,
-                    error,
-                    undone,
-                });
+        let cables = self.keep_cables();
+        if let Err(mut refusal) = self.try_load(&targets, file) {
+            // Everything, tried or not: the way back is the same.
+            let mut all = self
+                .restore_cables(cables.iter().map(Vec::as_slice))
+                .is_ok();
+            for (index, image, cut) in &kept {
+                all &= image
+                    .as_ref()
+                    .is_some_and(|image| self.restore(*index, image, *cut).is_ok());
+                self.hand_over_again(*index);
             }
+            if let LoadError::Restore { undone, .. } | LoadError::Cable { undone, .. } =
+                &mut refusal
+            {
+                *undone = all;
+            }
+            if !all {
+                self.status = BenchStatus::Broken;
+            }
+            return Err(refusal);
         }
 
         for (index, state, clock) in targets {
@@ -704,11 +757,30 @@ impl<S: Seat> Bench<S> {
             slot.at = clock.at_ticks(state.ticks);
             slot.held = state.held;
         }
+        self.adopt_cables(file);
         self.turns = file.turns;
         self.router = file.router.clone();
         self.status = BenchStatus::Ready;
         self.sample = None;
         Ok(self.take_log())
+    }
+
+    /// Load every seat and cable of a checked file, up to the first refusal.
+    fn try_load(
+        &mut self,
+        targets: &[(SeatIndex, &SeatState, SeatClock)],
+        file: &BenchFile,
+    ) -> Result<(), LoadError> {
+        for (index, state, clock) in targets {
+            let (cut, _) = clock.anchor();
+            self.restore(*index, &state.image, cut)
+                .map_err(|error| LoadError::Restore {
+                    seat: *index,
+                    error,
+                    undone: true,
+                })?;
+        }
+        self.restore_cables(file.cables.iter().map(|cable| &cable.state[..]))
     }
 
     /// Take a movie's routes before the first turn.
@@ -764,6 +836,7 @@ impl<S: Seat> Bench<S> {
         let mut holds = targets.iter().map(|(_, state, _)| state.held);
         if holds.clone().flatten().any(|turn| turn > file.turns)
             || (!targets.is_empty() && holds.all(|held| held.is_some()))
+            || !self.check_cables(file)
         {
             return Err(LoadError::Inconsistent);
         }
@@ -793,8 +866,43 @@ impl<S: Seat> Bench<S> {
             BenchStatus::Ready | BenchStatus::Interrupted(_) => {}
         }
         let (index, start) = self.next_turn().ok_or(StepError::Empty)?;
+        let (seat, end) = match self.link_of(index) {
+            Some(link) => self.linked_turn(link, host),
+            None => (index, self.single_turn(index, start, host)),
+        };
+        let turn = self.turns;
+        if let TurnEnd::Stopped(_) = end {
+            self.status = BenchStatus::Interrupted(seat);
+        } else {
+            self.turns += 1;
+            if self.status != BenchStatus::Broken {
+                self.status = if end == TurnEnd::Complete {
+                    BenchStatus::Ready
+                } else {
+                    BenchStatus::Faulted(seat)
+                };
+            }
+        }
+        Ok(TurnReport {
+            turn,
+            seat,
+            start,
+            end,
+            refused: Vec::new(),
+        })
+    }
+
+    /// One field of an unlinked seat.
+    fn single_turn(
+        &mut self,
+        index: SeatIndex,
+        start: Instant,
+        host: &mut dyn BenchHost,
+    ) -> TurnEnd {
         let slot = &mut self.slots[usize::from(index.0)];
-        let seat = slot.seat.as_mut().ok_or(StepError::Empty)?;
+        let Some(seat) = slot.seat.as_mut() else {
+            return TurnEnd::Failed(SeatFault::Contract);
+        };
         let outcome = seat.turn(TurnBound::Field, host.sink(index));
         let cut = slot.clock.instant(seat.cut());
         let end = match outcome {
@@ -807,25 +915,10 @@ impl<S: Seat> Bench<S> {
                 Ok(_) => TurnEnd::Complete,
             },
         };
-        let turn = self.turns;
-        if let TurnEnd::Stopped(_) = end {
-            self.status = BenchStatus::Interrupted(index);
-        } else {
+        if !matches!(end, TurnEnd::Stopped(_)) {
             slot.at = cut.map_or(start, |at| at.max(start));
-            self.turns += 1;
-            self.status = if end == TurnEnd::Complete {
-                BenchStatus::Ready
-            } else {
-                BenchStatus::Faulted(index)
-            };
         }
-        Ok(TurnReport {
-            turn,
-            seat: index,
-            start,
-            end,
-            refused: Vec::new(),
-        })
+        end
     }
 
     /// Route the controls of `start` to `seat`, sampling the host if no seat
@@ -842,7 +935,7 @@ impl<S: Seat> Bench<S> {
             _ => {
                 let due: Vec<_> = self
                     .indexed()
-                    .filter(|(_, slot)| slot.runs() && slot.at == start)
+                    .filter(|&(index, slot)| slot.runs() && self.place_of(index) == Some(start))
                     .map(|(index, _)| index)
                     .collect();
                 let mut sample = host.sample(start, &due);
@@ -872,6 +965,14 @@ impl<S: Seat> Bench<S> {
                 refused.push(refusal);
             }
         }
+    }
+
+    /// Where a seat's component begins its next turn: its least advanced seat.
+    fn place_of(&self, seat: SeatIndex) -> Option<Instant> {
+        self.component(seat)
+            .into_iter()
+            .filter_map(|seat| self.slot(seat).map(|slot| slot.at))
+            .min()
     }
 
     fn at_cut(&self) -> Result<(), BenchError> {
