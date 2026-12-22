@@ -74,7 +74,8 @@ pub use debug::{
 };
 pub use state::{
     GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, GbaSlot, GbaStateScratch, gba_ereader_layout,
-    gba_file_layouts, gba_multiboot_layout, gba_video_pak_layout, layout_identity,
+    gba_file_layouts, gba_multiboot_layout, gba_sensor_layout, gba_video_pak_layout,
+    layout_identity,
 };
 
 static TABLE: &ResourceTable = static_table!(ResourceTable::exact::<
@@ -276,6 +277,17 @@ impl System<Gba> {
     #[must_use]
     pub const fn gba_fingerprint(&self) -> [u8; 16] {
         self.machine.identity_fingerprint()
+    }
+
+    /// Edges the cartridge motor has run since power-on, `None` on boards
+    /// without one. Hosts derive the duty of a confirmed field from it.
+    #[must_use]
+    pub fn gba_motor_on_edges(&self) -> Option<u64> {
+        let pak = self.machine.sys.devices.cart.0.as_ref()?;
+        if !pak.wiring().gpio.is_some_and(|gpio| gpio.rumble) {
+            return None;
+        }
+        Some(pak.sensor_state()?.motor_on_edges(self.gba_cut()))
     }
 
     /// Canonical backup payload of the Game Pak, for persistence. Empty

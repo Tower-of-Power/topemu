@@ -3,6 +3,7 @@
 
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU8;
+use top_core::a7800::A7800TimingProfile;
 use top_host_api::{
     EnhancementClass, EventError, OptionCategory, OptionDef, OptionSet, OptionValue,
 };
@@ -11,6 +12,7 @@ use super::{A7800Session, Crop, Presentation};
 
 pub const CROP_KEY: &str = "a7800_crop";
 pub const RUN_AHEAD_KEY: &str = "a7800_run_ahead";
+pub const PALETTE_KEY: &str = "a7800_palette";
 
 pub(super) fn schema() -> Vec<OptionDef> {
     let option = |key: &str, label: &str, values: &[(&str, &str)], enhancement| OptionDef {
@@ -30,6 +32,16 @@ pub(super) fn schema() -> Vec<OptionDef> {
         enhancement: Some(enhancement),
     };
     vec![
+        option(
+            PALETTE_KEY,
+            "Palette",
+            &[
+                ("auto", "Console standard"),
+                ("ntsc", "NTSC"),
+                ("pal", "PAL"),
+            ],
+            EnhancementClass::FinalPresentation,
+        ),
         option(
             CROP_KEY,
             "Atari 7800 crop",
@@ -77,6 +89,15 @@ impl A7800Session {
                 };
                 self.set_presentation(settings);
             }
+            (PALETTE_KEY, "auto" | "ntsc" | "pal") => {
+                let mut settings = self.presentation.clone();
+                settings.palette_region = match value {
+                    "ntsc" => Some(A7800TimingProfile::Ntsc),
+                    "pal" => Some(A7800TimingProfile::Pal),
+                    _ => None,
+                };
+                self.set_presentation(settings);
+            }
             (RUN_AHEAD_KEY, "1" | "2") if !self.can_predict() => {
                 return Err(EventError::Refused);
             }
@@ -102,6 +123,11 @@ impl OptionSet for A7800Session {
                 Crop::Stock => "stock",
                 Crop::SafeTv => "safe",
                 Crop::Full => "full",
+            }),
+            PALETTE_KEY => Some(match self.presentation.palette_region {
+                None => "auto",
+                Some(A7800TimingProfile::Ntsc) => "ntsc",
+                Some(A7800TimingProfile::Pal) => "pal",
             }),
             RUN_AHEAD_KEY => match self.run_ahead.map(NonZeroU8::get) {
                 None => Some("0"),

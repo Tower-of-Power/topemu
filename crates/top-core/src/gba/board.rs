@@ -394,6 +394,9 @@ use top_bus::{
 use top_state::{MemBlock, MemClass, MemId, Pod, StateError};
 use top_time::{DomainId, Time};
 
+#[path = "guest.rs"]
+mod guest;
+
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
@@ -470,6 +473,8 @@ pub struct GbaCartConfig {
     /// The board carries the 64 MiB Video Pak mapper.
     pub video_pak: bool,
     pub ereader: Option<super::cart::EReader>,
+    /// The board carries the parallel tilt ADC.
+    pub tilt: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -494,12 +499,18 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
         SaveHardware::EepromUnresolved => (6, 0, 0),
     };
     let gpio = cart.gpio.map_or(0, |gpio| {
-        1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
+        1 | u8::from(gpio.rtc) << 1
+            | u8::from(gpio.readback == GpioReadback::Merged) << 2
+            | u8::from(gpio.solar) << 3
+            | u8::from(gpio.gyro) << 4
+            | u8::from(gpio.rumble) << 5
     });
-    // Board layout bits. The mapper bit leaves older fingerprints unchanged.
+    // Board layout bits. Zero mapper, reader and tilt bits leave older
+    // fingerprints unchanged.
     let layout = u8::from(cart.mirroring)
         | u8::from(cart.video_pak) << 1
-        | cart.ereader.map_or(0, |reader| reader as u8) << 2;
+        | cart.ereader.map_or(0, |reader| reader as u8) << 2
+        | u8::from(cart.tilt) << 4;
     [chip, manufacturer, device, layout, gpio]
 }
 
@@ -592,6 +603,7 @@ impl GbaConfig {
             && self.cartridge.save.is_none()
             && self.cartridge.ereader.is_none()
             && !self.cartridge.video_pak
+            && !self.cartridge.tilt
     }
 }
 
@@ -908,8 +920,13 @@ fn pak_wait(waitcnt: u16, window: PakWindow, sequential: bool) -> u8 {
 }
 
 impl Transfer {
+    fn dma_residue_channel(self) -> Option<u8> {
+        self.dma_channel
+            .filter(|_| self.req.addr < 0x0200_0000 && !self.req.kind.is_write())
+    }
+
     fn region(self) -> Region {
-        if self.dma_channel.is_some() && self.req.addr < 0x0200_0000 && !self.req.kind.is_write() {
+        if self.dma_residue_channel().is_some() {
             Region::Open
         } else {
             Region::at(self.req.addr, self.wram)
@@ -1133,6 +1150,7 @@ impl Machine {
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
                             video_pak: config.cartridge.video_pak,
+                            tilt: config.cartridge.tilt,
                             ereader: config.cartridge.ereader,
                         },
                         CartCold {
@@ -1272,7 +1290,7 @@ impl Machine {
         self.devices
             .sound
             .reset_at(MasterCycle(at), GbaCut::new(edge));
-        self.devices.cart.reset();
+        self.devices.cart.reset(GbaCut::new(edge));
         self.dma = Dma::default();
         self.timers = Timers::default();
         self.apply_boot_preset();
@@ -1539,7 +1557,7 @@ impl Machine {
         }
         self.mutate(edge, at, trace);
 
-        self.apply_held(at, trace)
+        self.apply_held(at, out, trace)
     }
 
     pub(super) fn finish_edge(
@@ -1974,6 +1992,7 @@ impl Machine {
     fn apply_held(
         &mut self,
         at: u64,
+        out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
     ) -> Option<(Transfer, u32)> {
         let mut tx = self.board.held.filter(|tx| tx.due == at)?;
@@ -2008,6 +2027,9 @@ impl Machine {
             });
         }
         let data = self.effect(at, &mut tx);
+        if out.wants_gba_guest_facts() && !tx.prefetch {
+            self.observe_guest_access(at, tx, data, out);
+        }
         if tx.prefetch {
             emit(trace, || GbaEvent::PrefetchDemand {
                 at: GbaCut::new(self.firmware.power.edge(at)),
@@ -2077,10 +2099,8 @@ impl Machine {
             .kind
             .is_write()
             .then(|| tx.req.data >> (16 * tx.index));
-        if let Some(channel) = tx.dma_channel {
-            if tx.req.addr < 0x0200_0000 && write.is_none() {
-                return self.dma.channels[usize::from(channel)].data & mask(size);
-            }
+        if let Some(channel) = tx.dma_residue_channel() {
+            return self.dma.channels[usize::from(channel)].data & mask(size);
         }
         match tx.region() {
             Region::Bios if write.is_none() => {

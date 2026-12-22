@@ -385,6 +385,10 @@ settings-master-volume-slider = Volumen
 settings-master-mute = Silenciar
 # Context: Audio page, help under the master volume. Room: two lines.
 settings-master-volume-help = 100 % usa el nivel predeterminado de cada sistema. Los picos fuertes se suavizan para reducir la distorsión.
+# Context: Controls page, label of the solar sensor slider of a game. Room: ~20 characters.
+settings-solar-light-slider = Luz solar
+# Context: Controls page, help under the solar sensor slider. Room: two lines.
+settings-solar-light-help = Luz que llega al sensor solar del juego en marcha, de la oscuridad a pleno sol.
 
 ## Controls tab: help, reset and the How to use card's notes.
 
@@ -429,6 +433,10 @@ settings-cartridge-heading = Cartucho
 settings-cartridge-help-neogeo = Automático usa la BIOS mundial MVS MV-1 (o AES para los juegos solo de AES). Las variantes de placa no disponibles explican por qué aún no pueden arrancar.
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = Automático lee el esquema del catálogo de cartuchos, luego del nombre del archivo y de la propia imagen. Elige un esquema cuando el juego no arranque o su imagen se rompa.
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = Automático
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = Automático lee la placa de la cabecera del archivo o de la base de datos de cartuchos. Elige una placa cuando ninguna la describa. Chip de sonido indica qué POKEY lleva el cartucho.
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = Elige una placa de cartucho si sabes cuál usa el juego.
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -739,6 +747,12 @@ settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para ele
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = BIOS NTSC de Atari 7800
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = BIOS PAL de Atari 7800
+# Context: BIOS page: name of the ROM slot of the Atari 7800 High Score Cartridge, a product name. Room: ~40 characters.
+settings-bios-slot-a7800-hsc-rom = ROM del High Score Cartridge de Atari 7800
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 

@@ -15,6 +15,7 @@ use top_content::{Source, firmware::Slot, gba::ImageKind};
 use top_runtime::{
     Clock, Runtime, RuntimeOptions,
     config::Config,
+    gba_sensors::{GbaSensorHost, GbaSensors},
     launch::gba::{
         self as rt, GBA_BIOS_KEY, GBA_BLEND_KEY, GBA_BOOT_KEY, GBA_CLOCK_KEY, GBA_RTC_KEY,
         GBA_SAVE_TYPE_KEY, GBA_SCREEN_KEY, GbaCartridge, GbaClockStart, GbaDesktop,
@@ -36,11 +37,17 @@ pub(crate) struct GbaStart {
     params: GbaLaunchParams,
     save_path: Option<PathBuf>,
     rtc_path: Option<PathBuf>,
+    sensors: GbaSensors,
     pub(super) symbols: Arc<GbaSymbols>,
     pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl GbaStart {
+    /// The host side of the board's sensors, on a board that has any.
+    pub(super) fn sensor_host(&self) -> Option<GbaSensorHost> {
+        (self.sensors != GbaSensors::default()).then(|| GbaSensorHost::new(self.sensors))
+    }
+
     pub(super) fn diagnostic_firmware(&self) -> crate::diagnostic_log::Firmware {
         match &self.params.bios.path {
             Some(path) => {
@@ -276,6 +283,7 @@ pub(super) fn stage(
         params,
         save_path,
         rtc_path,
+        sensors: cartridge.profile.sensors,
         symbols: Arc::new(symbols),
         symbol_diagnostics,
     };
@@ -359,6 +367,7 @@ fn stage_multiboot(
             params,
             save_path: None,
             rtc_path: None,
+            sensors: GbaSensors::default(),
             symbols: Arc::new(GbaSymbols::default()),
             symbol_diagnostics: Vec::new(),
         })),
@@ -437,17 +446,19 @@ pub(crate) fn headless(
     let bios_dir = crate::bios::path(config, crate::bios::FOLDER).unwrap_or(Path::new(""));
     let params = params(config, key, bios_dir, GbaClockStart::Fixed, kind)
         .map_err(|error| io::Error::other(Problem::gba_firmware(error).summary))?;
-    let (save_path, rtc_path) = match saves_dir {
-        Some(dir) if kind == ImageKind::Cartridge => {
-            let cartridge = rt::inspect_cartridge(&rom, params.overrides)?;
-            board_paths(dir, &cartridge, GbaClockStart::Fixed)
-        }
+    let cartridge = match kind {
+        ImageKind::Cartridge => Some(rt::inspect_cartridge(&rom, params.overrides)?),
+        ImageKind::Multiboot => None,
+    };
+    let (save_path, rtc_path) = match (saves_dir, &cartridge) {
+        (Some(dir), Some(cartridge)) => board_paths(dir, cartridge, GbaClockStart::Fixed),
         _ => (None, None),
     };
     GbaStart {
         params,
         save_path,
         rtc_path,
+        sensors: cartridge.map_or_else(GbaSensors::default, |cartridge| cartridge.profile.sensors),
         symbols: Arc::default(),
         symbol_diagnostics: Vec::new(),
     }

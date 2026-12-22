@@ -327,7 +327,18 @@ impl Arbiter {
             .map(|r| r.owner)
     }
 
+    #[cfg(test)]
     pub fn grant(&mut self, at: u64, owner: u8, board: &Board) {
+        self.grant_observed(at, owner, board, &mut ());
+    }
+
+    pub(in crate::jag) fn grant_observed(
+        &mut self,
+        at: u64,
+        owner: u8,
+        board: &Board,
+        debug: &mut impl Capture,
+    ) {
         if owner == REFRESH {
             self.state.refresh_batch -= 1;
             self.state.refresh_due -= 1;
@@ -340,7 +351,7 @@ impl Arbiter {
             return;
         };
         let sync = u64::from(owner == CPU && req.kind != CycleKind::Pin) * 2;
-        let (beat, effect) = self.beat(req, 0, at, sync, board);
+        let (beat, effect) = self.beat(req, 0, at, sync, board, debug);
         self.state.tas |= req.kind == CycleKind::RmwRead;
         self.state.active = Some(Grant {
             req,
@@ -363,6 +374,7 @@ impl Arbiter {
         at: u64,
         extra: u64,
         board: &Board,
+        debug: &mut impl Capture,
     ) -> (Beat, u64) {
         let addr = req.addr.wrapping_add(u32::from(offset)) & 0xff_ffff;
         let target = board.decode(
@@ -381,6 +393,13 @@ impl Arbiter {
                 width = 1 << ((conf >> 2) & 3);
                 let row = addr / (u32::from(width) * (256 << (conf & 3)));
                 let hit = self.state.rows[bank].replace(row) == Some(row);
+                if !hit && debug.bus_timeline_enabled() {
+                    debug.push(DebugEvent::BusPage {
+                        bank: u8::from(target == Target::Dram1),
+                        row,
+                        address: addr & DRAM_MASK,
+                    });
+                }
                 if hit {
                     2
                 } else {
@@ -475,7 +494,7 @@ impl Arbiter {
         grant.offset += grant.beat.len;
         if grant.offset < req.width && status != CycleStatus::BusError && !expired {
             let pause = u64::from(req.owner == DSP);
-            (grant.beat, grant.effect) = self.beat(req, grant.offset, at, pause, board);
+            (grant.beat, grant.effect) = self.beat(req, grant.offset, at, pause, board, debug);
             self.state.active = Some(grant);
             return;
         }
@@ -548,6 +567,20 @@ impl Arbiter {
                 end,
             },
         );
+    }
+
+    pub fn debug_waiting(&self, at: u64) -> u8 {
+        let mut mask = u8::from(self.state.refresh_batch != 0) << REFRESH;
+        for req in self
+            .state
+            .pending
+            .iter()
+            .flatten()
+            .filter(|req| req.ready <= at)
+        {
+            mask |= 1 << req.owner;
+        }
+        mask
     }
 
     pub fn active_request_at(&self) -> Option<u64> {

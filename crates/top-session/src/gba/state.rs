@@ -164,6 +164,9 @@ impl GbaSession {
     }
 
     fn after_restore(&mut self) {
+        if let Some(faults) = &mut self.faults {
+            faults.restored();
+        }
         self.capture.field = None;
         self.capture.prefix = None;
         self.capture.pcm.clear();

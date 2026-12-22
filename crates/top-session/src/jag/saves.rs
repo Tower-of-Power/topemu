@@ -43,6 +43,10 @@ impl Journal {
         self.detached |= self.generation != image.generation || self.confirmed != image.bytes;
     }
 
+    pub const fn is_detached(&self) -> bool {
+        self.detached
+    }
+
     pub fn detach(&mut self) {
         self.detached = true;
     }

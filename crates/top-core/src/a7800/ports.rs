@@ -497,6 +497,14 @@ fn pointer_value(dx: i16, dy: i16, fire: bool) -> u64 {
 }
 
 impl System<A7800> {
+    /// Port B of the console switches, active low: Reset bit 0, Select bit 1
+    /// and Pause bit 3; the left and right difficulty A positions are bits 6
+    /// and 7.
+    #[must_use]
+    pub const fn a7800_console_switches(&self) -> u8 {
+        self.machine.sys.bus.ports.switches
+    }
+
     /// Queue a board input. Equal-edge events retain submission order.
     ///
     /// # Errors
