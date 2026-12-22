@@ -69,6 +69,9 @@ pub enum DebugEvent {
     },
     AccessStart(DebugAccess),
     Access(DebugAccess),
+    /// A GPU operand with its bus address. The session joins its logical
+    /// address from the corresponding operand issue.
+    RiscAccess(DebugAccess),
     DramWrite {
         access: DebugAccess,
         lanes: u8,

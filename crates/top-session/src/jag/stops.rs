@@ -387,18 +387,17 @@ impl Debug {
                 );
             }
             DebugEvent::AccessStart(access) => self.watch(at, ordinal, access, AccessPhase::Pre),
-            DebugEvent::Access(mut access) => {
-                if access.master == debug::GPU
-                    && let Some(index) = progress.operands.iter().position(|op| {
-                        Some(op.pc) == access.pc
-                            && op.address == access.address
-                            && op.kind == access.kind
-                    })
-                    && let Some(operand) = progress.operands.remove(index)
+            DebugEvent::Access(access) => self.watch(at, ordinal, access, AccessPhase::Post),
+            DebugEvent::RiscAccess(mut access) => {
+                if let Some(index) = progress.operands.iter().position(|op| {
+                    Some(op.pc) == access.pc
+                        && op.address == access.address
+                        && op.kind == access.kind
+                }) && let Some(operand) = progress.operands.remove(index)
                 {
                     access.address = operand.logical;
+                    self.watch(at, ordinal, access, AccessPhase::Post);
                 }
-                self.watch(at, ordinal, access, AccessPhase::Post);
             }
             _ => {}
         }
@@ -435,6 +434,7 @@ impl Debugger for Debug {
             let ordinal = match event {
                 DebugEvent::RiscStart { .. }
                 | DebugEvent::RiscOperand { .. }
+                | DebugEvent::RiscAccess(_)
                 | DebugEvent::Access(DebugAccess {
                     master: debug::GPU, ..
                 })
@@ -768,7 +768,7 @@ mod tests {
                 access,
                 lanes: 0x10,
             },
-            DebugEvent::Access(access),
+            DebugEvent::RiscAccess(access),
             retirement(SLOT, false),
         ];
         assert_eq!(debug.check(20, &effects), Some(21));

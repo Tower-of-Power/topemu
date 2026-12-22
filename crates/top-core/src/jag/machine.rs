@@ -310,7 +310,7 @@ impl JagMachine {
         {
             if transfer.seq.is_none() {
                 let width = transfer.width as u8;
-                debug.push(DebugEvent::Access(DebugAccess {
+                debug.push(DebugEvent::RiscAccess(DebugAccess {
                     master: GPU,
                     address: transfer.address,
                     width,
@@ -355,14 +355,10 @@ impl JagMachine {
                 });
             }
             if trace.immediate_retirement {
-                let branch = matches!(
-                    top_jrisc::decode(variant, word).op,
-                    top_jrisc::Op::Jump | top_jrisc::Op::Jr
-                );
                 debug.push(DebugEvent::RiscRetire {
                     variant,
                     pc,
-                    branch,
+                    branch: trace.branch_with_slot,
                 });
             }
         }

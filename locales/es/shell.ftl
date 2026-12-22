@@ -221,6 +221,7 @@ shell-palette-developer-tools-off = Ocultar herramientas de desarrollo
 
 # Context: Label before the three layout preset buttons at the top of the debugger workspace, and the accessible name of the group. Room: ~12 characters.
 shell-debugger-layout = Diseño
+# Context: Debugger button that steps a Jaguar GPU branch and its delay slot.
 shell-debugger-step-delay-slot = Ejecutar el salto y su ranura de retardo
 # Context: Debugger layout preset button: the CPU workspace (registers, memory, listing, breakpoints). Also the $preset of "Debugger layout: { $preset }". Room: ~10 characters.
 shell-debugger-preset-debug = Depurar

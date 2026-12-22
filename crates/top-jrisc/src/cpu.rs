@@ -55,6 +55,7 @@ pub struct Tick {
 pub struct DebugTick {
     pub start: Option<(u32, u16)>,
     pub immediate_retirement: bool,
+    pub branch_with_slot: bool,
     pub operand: Option<(u32, u32, Kind, Width)>,
     pub transfer_pc: Option<u32>,
     pub handler: Option<u32>,
@@ -537,6 +538,8 @@ impl Cpu {
                 inst.op,
                 Op::Jump | Op::Jr | Op::Nop | Op::Reserved | Op::Imacn
             );
+            debug.branch_with_slot =
+                self.st.redirect.is_none() && matches!(inst.op, Op::Jump | Op::Jr);
         }
         self.pop_word();
         self.st.old_bank = None;

@@ -202,13 +202,15 @@ impl Probe for JagSession {
             .checked_add(out.len() as u64)
             .filter(|end| *end <= ADDRESS_LEN)
             .ok_or(DebugError::InvalidTarget)?;
-        for (slot, address) in out.iter_mut().zip(address..end) {
-            let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
-            *slot = self
-                .system
-                .jag_debug_byte(space == GPU_SPACE, address)
-                .ok_or(DebugError::Unavailable)?;
-        }
+        let bytes = (address..end)
+            .map(|address| {
+                let address = u32::try_from(address).map_err(|_| DebugError::InvalidTarget)?;
+                self.system
+                    .jag_debug_byte(space == GPU_SPACE, address)
+                    .ok_or(DebugError::Unavailable)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        out.copy_from_slice(&bytes);
         Ok(())
     }
 

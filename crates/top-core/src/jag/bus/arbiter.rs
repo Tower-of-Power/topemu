@@ -505,7 +505,7 @@ impl Arbiter {
             status,
         });
         if D::ENABLED && matches!(req.owner, CPU | GPU) {
-            debug.push(DebugEvent::Access(DebugAccess {
+            let access = DebugAccess {
                 master: req.owner,
                 address: req.addr,
                 width: req.width,
@@ -521,7 +521,12 @@ impl Arbiter {
                 pc: (req.owner == GPU)
                     .then(|| board.gpu.debug_bus_pc(req.seq))
                     .flatten(),
-            }));
+            };
+            debug.push(if req.owner == GPU {
+                DebugEvent::RiscAccess(access)
+            } else {
+                DebugEvent::Access(access)
+            });
         }
         run.event(
             req.owner,
