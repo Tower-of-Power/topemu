@@ -142,11 +142,20 @@ const fn fade_length(fader: u8) -> u64 {
 /// Every change names its tick. The mixer first publishes the pairs that
 /// end at or before that tick to `sink` as `(index, [left, right])`, then
 /// applies the change.
+/// NEC PAC routing applied after the CD fader and before the board mix.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct LdAudio {
+    pub analog: [i16; 2],
+    pub digital_gain: u8,
+    pub digital_route: u8,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PceMixer {
     revision: Revision,
     path: OutputPath,
     s: PceMixState,
+    ld: Option<LdAudio>,
 }
 
 impl PceMixer {
@@ -157,6 +166,7 @@ impl PceMixer {
             revision,
             path,
             s: PceMixState::default(),
+            ld: None,
         }
     }
 
@@ -207,6 +217,43 @@ impl PceMixer {
         }
     }
 
+    /// Reapply the NEC PAC's routing latches after restoring their state.
+    pub fn restore_ld_audio(&mut self, audio: LdAudio) {
+        self.ld = Some(audio);
+    }
+
+    /// Integrate up to an LD audio change before applying its routing latches.
+    ///
+    /// # Errors
+    /// `at` precedes work already integrated.
+    pub fn set_ld_audio(
+        &mut self,
+        at: u64,
+        audio: LdAudio,
+        sink: impl FnMut(u64, [i16; 2]),
+    ) -> Result<(), Past> {
+        self.advance(at, sink)?;
+        self.restore_ld_audio(audio);
+        Ok(())
+    }
+
+    fn disc_stem(&self) -> [i16; 2] {
+        let cdda = self.cdda_stem();
+        let Some(ld) = self.ld else { return cdda };
+        let (routed, divisor) = match ld.digital_route {
+            1 => ([cdda[0]; 2], 255),
+            2 => ([cdda[1]; 2], 255),
+            3 => (cdda, 510),
+            _ => (cdda, 255),
+        };
+        core::array::from_fn(|i| {
+            let digital = i32::from(routed[i]) * i32::from(ld.digital_gain) / divisor;
+            i16::try_from(digital)
+                .unwrap_or_default()
+                .saturating_add(ld.analog[i])
+        })
+    }
+
     /// The held ADPCM stem after the fader.
     #[must_use]
     pub fn adpcm_stem(&self) -> i16 {
@@ -238,7 +285,7 @@ impl PceMixer {
     fn weighted(&self) -> [i64; 2] {
         let [psg_gain, cd_gain, adpcm_gain] = self.path.gains();
         let psg = self.psg_stem();
-        let cdda = self.cdda_stem();
+        let cdda = self.disc_stem();
         let adpcm = i64::from(self.adpcm_stem()) * adpcm_gain;
         [0, 1].map(|side| i64::from(psg[side]) * psg_gain + i64::from(cdda[side]) * cd_gain + adpcm)
     }

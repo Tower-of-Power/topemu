@@ -1194,6 +1194,8 @@ pub(super) fn running_system(game: &Running) -> System {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if launch::pceld::game_key(&game.key) {
+        System::PcEngineLd
     } else if launch::pcecd::game_key(&game.key) {
         System::PcEngineCd
     } else if game.family == Family::Fds {

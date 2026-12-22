@@ -138,6 +138,14 @@ impl Machine {
                 self.devices.sound.reset(at);
             } else if tray_changed {
                 self.devices.sound.set_cdda(at, [0; 2]);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
         }
         self.service_video(run, at, sink);
@@ -229,7 +237,11 @@ impl Machine {
             if due {
                 hooks.work(Stage::PceVideo, 1);
             }
-            self.devices.video.service_raster(at, sink, observe)
+            let pac = match &mut self.devices.expansion {
+                Expansion::Cd(cd) => cd.drive.pac.as_deref_mut(),
+                _ => None,
+            };
+            self.devices.video.service_raster(at, sink, observe, pac)
         };
         if due && observe {
             if let Some(chips) = self.devices.video.chips() {
@@ -334,6 +346,14 @@ impl Machine {
             }
             if let Some(sample) = cdda {
                 self.devices.sound.set_cdda(at, sample);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
             hooks.work(Stage::PceExpansion, 1);
             drop(guard);

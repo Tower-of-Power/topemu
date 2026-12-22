@@ -410,7 +410,7 @@ fn unknown_bad_and_missing_parts_report_their_typed_diagnostics() {
         (B::DuplicateJsonKeys, E::ManifestSide),
         (
             B::WrongSystem {
-                system: "LDROM2".into(),
+                system: "Unsupported".into(),
             },
             E::ManifestSide,
         ),
@@ -1025,4 +1025,19 @@ fn analog_and_qon_are_independently_bound_to_the_side() {
             .kind(),
         ErrorKind::IdentityMismatch
     );
+}
+
+#[test]
+fn admits_the_nec_pac_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pac.mmi");
+    top_mmi_synth::write_mmi_to_path(&path, &top_mmi_synth::MmiSpec::ldrom2()).unwrap();
+    assert_eq!(
+        super::MediaInfo::probe(&path).unwrap().system,
+        super::LdSystem::LdRom2
+    );
+    let set = super::MmiSet::open(&path, dir.path()).unwrap();
+    assert_eq!(set.system, super::LdSystem::LdRom2);
+    assert_eq!(set.sides().len(), 1);
+    assert_eq!(set.sides()[0].digital.tracks().len(), 2);
 }
