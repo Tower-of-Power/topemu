@@ -1632,7 +1632,11 @@ pub trait Observer {
         resumed: bool,
         _waived: &[u64],
     ) -> Flow<Self::Reason> {
-        self.probe(event, resumed)
+        if Self::ENABLED {
+            self.probe(event, resumed)
+        } else {
+            Flow::Continue
+        }
     }
 
     fn probe(&mut self, event: &ProbeEvent, resumed: bool) -> Flow<Self::Reason>;
