@@ -930,7 +930,9 @@ impl GbDebugger {
                     GbStepGoal::Instruction,
                 );
             }
-            StepUnit::Beam(BeamTarget::Wsync) => return Err(DebugError::Unsupported),
+            StepUnit::Beam(BeamTarget::Wsync) | StepUnit::MariaZone | StepUnit::MariaDli => {
+                return Err(DebugError::Unsupported);
+            }
         };
         self.install_step(system.cut().edge, StepDescriptor::Host(unit), goal)
     }
