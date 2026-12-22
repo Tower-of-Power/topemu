@@ -616,7 +616,8 @@
 //!   routed trigger's assertion edge with its even/odd phase. A held
 //!   trigger does not recapture. PENV uses the physical line divided
 //!   by two, including in blanking and during the final VCOUNT anomaly.
-//!   Model-specific wiring and input qualification belong to #1808.
+//!   Model-specific wiring and input qualification belong to #1808
+//!   (U-3302 tracks physical RNMI sampling).
 //!   (Single-source for reset, hw-measured for pen observations.
 //!   \[1, pp.33–34, 76–79, 162–164]\[3]\[5]\[6])
 //! - **DMA view.** Resolve every real ANTIC fetch, including list, P/M and

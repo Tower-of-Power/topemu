@@ -583,8 +583,8 @@
 //!     - Select $13 after the final stop cell and inject an 810-style
 //!       $41 ACK on SID at 52 µs per bit (26 nominal 810 clocks),
 //!       with no external clock transitions. Sweep its initial phase
-//!       across one host machine cycle. Repeat with
-//!       synthetic 94-clock cells, aligned to the chip clock from a
+//!       across one POKEY input clock. Repeat with synthetic 94-clock
+//!       cells, aligned to the chip clock from a
 //!       held timer pair. Check SKSTAT[4] at each line change and
 //!       SKSTAT[1] low at the first timer 4 sample, 47 clocks from
 //!       the start. Sample 19 at 893 clocks commits SERIN=$41, lowers

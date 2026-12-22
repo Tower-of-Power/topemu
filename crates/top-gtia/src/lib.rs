@@ -448,7 +448,7 @@
 //!
 //!     START, SELECT and OPTION drive CONSOL input bits 0–2 low. Bit 3
 //!     of the output latch is the console sound source. Use the
-//!     timestamp of the write that changed bit 3, with a set latch bit
+//!     machine cycle of the write that changed bit 3, with a set latch bit
 //!     selecting the low pin level. Use [`Gtia::console_output`] to
 //!     recover the held level after restore. The board supplies speaker
 //!     mixing and each model's trigger signals, including sense inputs
@@ -459,11 +459,11 @@
 //!     each [`Standard`]. Expect identical digital colour and collisions,
 //!     with $D014 and $D034 both $01 for PAL or $0F for NTSC. Cross ANTIC
 //!     and GTIA standards to verify that the register follows GTIA and
-//!     the field length follows ANTIC. Hold SELECT with all other
-//!     inputs released and write $00, $08, $08, $00 to CONSOL. Expect
-//!     reads $0D, $05, $05, $0D and two speaker edges. Save with bit 3
-//!     set and check the held level after restore. (Derived from note 27
-//!     and the references above.)
+//!     the field length follows ANTIC. Initialize CONSOL to $00. Hold
+//!     SELECT with all other inputs released and write $00, $08, $08,
+//!     $00 to CONSOL. Expect reads $0D, $05, $05, $0D and two speaker
+//!     edges after initialization. Save with bit 3 set and check the held
+//!     level after restore. (Derived from note 27 and the references above.)
 //!
 //!     **Interface changes for the computers: none.** Use [`Config`] to
 //!     select the fitted part, [`Gtia::set_console_inputs`] for the
