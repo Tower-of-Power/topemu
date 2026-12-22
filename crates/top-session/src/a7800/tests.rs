@@ -147,6 +147,19 @@ fn presentation_is_outside_movie_and_state_identity() {
 }
 
 #[test]
+fn the_palette_option_is_read_back_and_leaves_the_machine_alone() {
+    let mut stock = fixture(|_| {});
+    let mut chosen = fixture(|_| {});
+    for value in ["ntsc", "pal", "auto"] {
+        chosen.set_option(PALETTE_KEY, value).unwrap();
+        assert_eq!(chosen.value(PALETTE_KEY), Some(value));
+    }
+    chosen.set_option(PALETTE_KEY, "pal").unwrap();
+    assert_eq!(run(&mut stock), run(&mut chosen));
+    assert_eq!(stock.state_hash(), chosen.state_hash());
+}
+
+#[test]
 fn restore_detaches_only_a_divergent_battery_branch() {
     use top_core::cartridge::a7800::{Ram, RamDecode, Window};
 

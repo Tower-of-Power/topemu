@@ -20,7 +20,7 @@ use sdl3_sys::everything::{
     SDL_Event, SDL_EventType, SDL_GetClipboardText, SDL_GetPrimarySelectionText, SDL_PollEvent,
     SDL_SetClipboardText, SDL_WaitEventTimeout, SDL_free,
 };
-use top_runtime::{Event as RuntimeEvent, Runtime, input::Control};
+use top_runtime::{Event as RuntimeEvent, Runtime, gba_sensors::HostMotion, input::Control};
 use top_ui::{
     CursorIcon, Key, MediaKey, Modifiers, PadDeviceId, PointerButton, ScrollUnit, UiBridge,
     UiEvent, UiFrame, accesskit::Rect,
@@ -261,6 +261,24 @@ impl<A: AccessibilityAdapter> SdlPlatform<A> {
     /// Drive the rumble motors on the gamepad at logical `slot`, if open.
     pub fn set_rumble(&mut self, slot: u8, low: u16, high: u16, duration_ms: u32) {
         self.controls.set_rumble(slot, low, high, duration_ms);
+    }
+
+    /// Motion for a Game Boy Advance cartridge: the pad at logical `slot`
+    /// and, while the right mouse button is held, the pointer's offset from
+    /// the centre of `window`.
+    pub fn host_motion(&mut self, window: &Window, slot: u8) -> HostMotion {
+        let mut motion = self.controls.pad_motion(slot);
+        let mouse = sdl3::mouse::MouseState::new(&self.pump_token);
+        if mouse.is_mouse_button_pressed(MouseButton::Right) {
+            let (width, height) = window.size();
+            let half = f32::from(u16::try_from(width.min(height) / 2).unwrap_or(u16::MAX)).max(1.0);
+            let offset = |at: f32, size: u32| {
+                let centre = f32::from(u16::try_from(size / 2).unwrap_or(u16::MAX));
+                ((at - centre) / half).clamp(-1.0, 1.0)
+            };
+            motion.pointer = Some([offset(mouse.x(), width), offset(mouse.y(), height)]);
+        }
+        motion
     }
 
     /// Silence rumble motors on every open gamepad.

@@ -572,6 +572,9 @@ impl GbaSession {
             return Err(MutationError::NoAdmission);
         }
         self.system.debug_write(at, write)?;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.gate.record_outside_write();
         Ok(())
     }
@@ -592,7 +595,7 @@ impl GbaSession {
             .get_or_insert_with(|| self.system.gba_run_state());
         mux.host_stops.clear();
         mux.monitor.initialize(self.system.gba_sound(), cut);
-        let mut sink = self.capture.sink();
+        let mut sink = self.capture.sink_with_faults(self.faults.as_mut());
         let freezes: Vec<_> = self
             .freezes
             .iter()

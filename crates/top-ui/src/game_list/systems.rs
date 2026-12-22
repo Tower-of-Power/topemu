@@ -33,6 +33,7 @@ pub enum System {
     NeoGeoCd,
     Unidentified,
     Atari2600,
+    Atari7800,
     NeoGeoPocket,
     NeoGeoPocketColor,
     GameBoy,
@@ -76,10 +77,11 @@ const fn info(
 }
 
 impl System {
-    pub const ROWS: [Self; 30] = [
+    pub const ROWS: [Self; 31] = [
         Self::All,
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
         Self::Lynx,
         Self::PcEngineLd,
@@ -135,6 +137,13 @@ impl System {
                 "Atari 2600",
                 Color32::from_rgb(204, 139, 94),
                 "2600",
+            ),
+            Self::Atari7800 => info(
+                "atari.7800",
+                "Atari - 7800",
+                "Atari 7800",
+                Color32::from_rgb(168, 116, 138),
+                "7800",
             ),
             Self::Atari5200 => info(
                 "atari.5200",
@@ -285,9 +294,10 @@ impl System {
         }
     }
 
-    pub const CATALOG: [Self; 28] = [
+    pub const CATALOG: [Self; 29] = [
         Self::Tdo,
         Self::Atari2600,
+        Self::Atari7800,
         Self::Atari5200,
         Self::Lynx,
         Self::PcEngineLd,

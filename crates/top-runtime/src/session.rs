@@ -85,6 +85,11 @@ runtime_rewind!(
     top_session::SnesSession::integrity_mode
 );
 
+runtime_rewind!(
+    top_session::jag::JagSession,
+    top_session::jag::JagSession::integrity_mode
+);
+
 impl RuntimeRewind for top_session::mld::MldSession {
     fn integrity_mode(&self) -> bool {
         self.active_integrity_claim().is_some()
@@ -340,6 +345,11 @@ pub trait RuntimeSession {
 
     /// The Atari 2600 console switches at the current cut.
     fn console_switches(&self) -> Option<top_session::ConsoleSwitches> {
+        None
+    }
+
+    /// The Atari 7800 console switches and picture origin at the current cut.
+    fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
         None
     }
 
@@ -1134,6 +1144,21 @@ impl RuntimeRewind for top_session::A2600Session {
     }
 }
 
+/// The presented window of a 7800 picture, from the live crop option.
+fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, usize) {
+    use top_session::a7800::{CROP_KEY, Crop, Presentation};
+    let crop = match top_host_api::OptionSet::value(session, CROP_KEY) {
+        Some("safe") => Crop::SafeTv,
+        Some("full") => Crop::Full,
+        _ => Crop::Stock,
+    };
+    Presentation {
+        crop,
+        ..Presentation::default()
+    }
+    .window(session.region())
+}
+
 impl RuntimeSession for top_session::A7800Session {
     fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
         Some(self)
@@ -1169,6 +1194,28 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn pause_handle(&mut self) -> Option<PauseHandle> {
         Some(top_session::A7800Session::pause_handle(self))
+    }
+    fn a7800_observed(&self) -> Option<crate::input::A7800Observed> {
+        let (_, top, _, _) = a7800_window(self);
+        Some(crate::input::A7800Observed {
+            console: top_session::A7800Session::console_switches(self),
+            picture_top: u16::try_from(top).unwrap_or_default(),
+        })
+    }
+    fn software_gun_geometry(&self) -> Option<top_host_api::GunGeometry> {
+        let gun = Some(crate::input::A7800_LIGHT_GUN);
+        if self.port_one_device() != gun && self.port_two_device() != gun {
+            return None;
+        }
+        let (x, _, width, height) = a7800_window(self);
+        // MARIA's 320 active dots start at dot 134 and are 160 gun columns.
+        let active_x = 134_usize.saturating_sub(x);
+        let size = |value: usize| u32::try_from(value).unwrap_or_default();
+        Some(top_host_api::GunGeometry {
+            source: [size(width), size(height)],
+            active: [size(active_x), 0, size(width.min(320)), size(height)],
+            beam: [160, u16::try_from(height).unwrap_or_default()],
+        })
     }
     fn port_one_device(&self) -> Option<u32> {
         top_host_api::PortSet::device(self, 0)
