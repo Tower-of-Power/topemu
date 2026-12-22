@@ -30,6 +30,7 @@ unicode-normalization = "0.1"
 top-gfx = { path = "../../crates/top-gfx" }
 top-gfx-sdl = { path = "../../crates/top-gfx-sdl" }
 top-host-api = { path = "../../crates/top-host-api" }
+top-mcp = { path = "../../crates/top-mcp" }
 top-libretro-host = { path = "../../crates/top-libretro-host" }
 top-platform-sdl = { path = "../../crates/top-platform-sdl" }
 top-cheats = { path = "../../crates/top-cheats" }
