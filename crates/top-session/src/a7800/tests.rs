@@ -513,9 +513,8 @@ fn dma_budget_capture_replays_at_a_pending_opcode_and_releases_when_disabled() {
     let rule = stopped
         .set_rule(Rule {
             source: SourceId(0),
-            selector: RuleSelector::Instruction {
-                pc: u32::from(opcode_edge),
-            },
+            // The synthetic BIOS reset vector enters at $F000.
+            selector: RuleSelector::Instruction { pc: 0xf000 },
         })
         .unwrap();
     let RunOutcome::Stopped(stop) = run_debug_frame(&mut stopped) else {
