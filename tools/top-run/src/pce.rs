@@ -149,9 +149,7 @@ fn write_output(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn write_ppm(path: &Path, frame: FrameRef<'_>) -> Result<(), String> {
-    let mut bytes = Vec::new();
-    write!(bytes, "P6\n{} {}\n255\n", frame.width, frame.height)
-        .map_err(|error| error.to_string())?;
+    let mut bytes = format!("P6\n{} {}\n255\n", frame.width, frame.height).into_bytes();
     for row in 0..frame.height as usize {
         let start = row * frame.pitch as usize;
         for pixel in frame.pixels[start..start + frame.width as usize * 4].chunks_exact(4) {
