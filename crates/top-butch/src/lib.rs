@@ -448,3 +448,10 @@
 //!     Black-box product documentation only.
 //! 15. Atari Corp., *Jaguar CD Multimedia Player User's Guide*, VLM
 //!     and audio-player sections; public [manual index](https://wiki.retrotechcollection.com/Atari_Jaguar_Documentation).
+
+#![no_std]
+#![forbid(unsafe_code)]
+
+mod controller;
+
+pub use controller::Butch;

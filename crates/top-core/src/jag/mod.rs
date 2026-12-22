@@ -264,6 +264,7 @@ mod board;
 mod cart;
 mod cdunit;
 mod device;
+mod drive;
 mod firmware;
 mod gpu;
 mod jerry;
