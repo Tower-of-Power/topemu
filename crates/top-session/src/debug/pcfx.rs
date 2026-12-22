@@ -2,6 +2,7 @@
 //! Rewindable PC-FX rules and capture, shared by every observed V810 run.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
@@ -135,6 +136,8 @@ impl Step {
 
 enum Trigger {
     Pc(u32),
+    /// The instruction addresses of one source line, sorted.
+    Lines(Vec<u32>),
     Access(AccessFilter),
 }
 
@@ -190,7 +193,7 @@ impl InstalledRule {
         match &trigger {
             Trigger::Pc(pc) if pc & 1 != 0 => return Err(DebugError::InvalidTarget),
             Trigger::Access(access) => validate_access(access)?,
-            Trigger::Pc(_) => {}
+            Trigger::Pc(_) | Trigger::Lines(_) => {}
         }
         let condition = options.condition.as_deref().map(compile).transpose()?;
         Ok(Self {
@@ -203,12 +206,29 @@ impl InstalledRule {
         })
     }
 
+    /// A `file:line` V810 breakpoint the session has already bound to `pcs`.
+    pub(crate) fn lines(rule: Rule, pcs: Vec<u32>) -> Self {
+        Self {
+            rule,
+            trigger: Trigger::Lines(pcs),
+            condition: None,
+            action: RuleAction::Stop,
+            every: 1,
+            once: false,
+        }
+    }
+
     pub(crate) const fn once(&self) -> bool {
         self.once
     }
 
     fn detail(&self, site: Site) -> Option<StopDetail> {
         match (&self.trigger, site.detail) {
+            (Trigger::Lines(targets), StopDetail::Instruction { pc })
+                if targets.binary_search(&pc).is_ok() =>
+            {
+                Some(site.detail)
+            }
             (Trigger::Pc(target), StopDetail::Instruction { pc }) if *target == pc => {
                 Some(site.detail)
             }
@@ -405,6 +425,7 @@ pub(crate) enum WriteEffect {
 
 #[derive(Default)]
 pub(crate) struct PcfxObserver {
+    pub events: Option<Box<super::pcfx_events::Capture>>,
     pub rules: BTreeMap<RuleId, InstalledRule>,
     pub tracking_writes: bool,
     pub writes: Vec<WriteEffect>,
@@ -422,6 +443,14 @@ impl PcfxObserver {
         self.rules
             .contains_key(&id)
             .then(|| self.runtime.status.get(&id).copied().unwrap_or_default())
+    }
+
+    /// The source-line rule already bound to `pcs`, other than `old`.
+    pub(crate) fn line_rule(&self, pcs: &[u32], old: Option<RuleId>) -> Option<RuleId> {
+        self.rules.iter().find_map(|(&id, rule)| {
+            (Some(id) != old && matches!(&rule.trigger, Trigger::Lines(lines) if lines == pcs))
+                .then_some(id)
+        })
     }
 
     pub(crate) fn hits(&self) -> impl Iterator<Item = RuleHit> + '_ {
@@ -569,6 +598,16 @@ impl Observer for PcfxObserver {
         }
     }
 
+    fn wants_pcfx_events(&self) -> bool {
+        self.events.is_some()
+    }
+
+    fn pcfx_event(&mut self, event: top_host_api::PcfxEvent) {
+        if let Some(capture) = self.events.as_deref_mut() {
+            capture.record(event);
+        }
+    }
+
     fn wants_pcfx_bus_detail(&self) -> bool {
         self.capture.timing_enabled() || self.wants_pcfx_backing()
     }
@@ -707,15 +746,30 @@ impl Observer for PcfxObserver {
 }
 
 impl Rewind for PcfxObserver {
-    type Mark = (Runtime, usize, CaptureMark);
+    type Mark = (
+        Runtime,
+        usize,
+        CaptureMark,
+        Option<super::pcfx_events::Mark>,
+    );
 
     fn mark(&mut self) -> Self::Mark {
-        (self.runtime.clone(), self.writes.len(), self.capture.mark())
+        (
+            self.runtime.clone(),
+            self.writes.len(),
+            self.capture.mark(),
+            self.events
+                .as_deref()
+                .map(super::pcfx_events::Capture::mark),
+        )
     }
 
     fn rewind(&mut self, mark: &Self::Mark) {
         self.runtime.clone_from(&mark.0);
         self.writes.truncate(mark.1);
         self.capture.rewind(&mark.2);
+        if let (Some(capture), Some(mark)) = (self.events.as_deref_mut(), mark.3) {
+            capture.rewind(mark);
+        }
     }
 }

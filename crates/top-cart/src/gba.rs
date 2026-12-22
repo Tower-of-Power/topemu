@@ -154,6 +154,61 @@ impl SaveResolution {
     }
 }
 
+/// Retail e-Reader board revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum EReader {
+    Japan = 1,
+    NorthAmerica = 2,
+    JapanPlus = 3,
+}
+
+impl EReader {
+    #[must_use]
+    pub const fn save(self) -> SaveHardware {
+        match self {
+            Self::Japan => SaveHardware::Flash64K(FlashId::SST_512K),
+            Self::NorthAmerica | Self::JapanPlus => SaveHardware::Flash128K(FlashId::MACRONIX_1M),
+        }
+    }
+}
+
+/// No-Intro's effective ROM SHA-1 for each retail board, from its Nintendo
+/// Game Boy Advance catalog (2026-07-28).
+///
+/// [Catalog listing](https://data.spludlow.co.uk/no-intro/no-intro/Nintendo%20-%20Game%20Boy%20Advance)
+#[must_use]
+pub fn ereader_record(sha1: &[u8; 20]) -> Option<CatalogRecord> {
+    const ROWS: [([u8; 20], EReader); 3] = [
+        (
+            [
+                0x5c, 0xf0, 0x45, 0xa0, 0x83, 0xbf, 0x7c, 0x86, 0xa1, 0x97, 0xa7, 0xf1, 0x9c, 0xaf,
+                0x71, 0x53, 0xf3, 0xe2, 0x27, 0xf4,
+            ],
+            EReader::Japan,
+        ),
+        (
+            [
+                0x4b, 0x70, 0x05, 0xe8, 0x1e, 0xe9, 0xff, 0xee, 0x33, 0x3b, 0x3f, 0x60, 0x95, 0xc3,
+                0x61, 0x18, 0x00, 0xb5, 0x65, 0x88,
+            ],
+            EReader::NorthAmerica,
+        ),
+        (
+            [
+                0x2a, 0xf4, 0x17, 0x85, 0xdd, 0x72, 0xc6, 0x64, 0xe8, 0xa1, 0xc0, 0xf1, 0xe1, 0xce,
+                0x0e, 0xdc, 0xd1, 0x05, 0xdd, 0x5e,
+            ],
+            EReader::JapanPlus,
+        ),
+    ];
+    let &(_, reader) = ROWS.iter().find(|(hash, _)| hash == sha1)?;
+    Some(CatalogRecord {
+        ereader: Some(reader),
+        ..CatalogRecord::default()
+    })
+}
+
 /// A record the caller matched on the effective payload hash.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CatalogRecord {
@@ -163,6 +218,7 @@ pub struct CatalogRecord {
     pub rtc: bool,
     /// The 64 MiB Video Pak mapper.
     pub video_pak: bool,
+    pub ereader: Option<EReader>,
 }
 
 /// Explicit per-game choices. `None` leaves a property to the next source.
@@ -171,6 +227,8 @@ pub struct Overrides {
     pub save: Option<SaveHardware>,
     pub mirroring: Option<bool>,
     pub rtc: Option<bool>,
+    /// An explicit e-Reader board takes precedence over catalog selection.
+    pub ereader: Option<EReader>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,6 +237,7 @@ pub struct BoardProfile {
     pub mirroring: bool,
     pub rtc: bool,
     pub video_pak: bool,
+    pub ereader: Option<EReader>,
 }
 
 /// SHA-256 of the 64 MiB GBA Video images (No-Intro, "Game Boy Advance
@@ -237,6 +296,7 @@ pub fn catalog_record(sha256: &[u8; 32]) -> Option<CatalogRecord> {
         mirroring: false,
         rtc: false,
         video_pak: true,
+        ereader: None,
     })
 }
 
@@ -268,28 +328,42 @@ pub fn scan_markers(rom: &[u8]) -> Vec<SaveMarker> {
 }
 
 /// Resolve the board once, before construction.
+///
+/// An e-Reader revision fixes its Flash chip and geometry. Save overrides and
+/// SDK markers apply only to boards without an e-Reader.
 #[must_use]
 pub fn resolve(rom: &[u8], explicit: Overrides, catalog: Option<CatalogRecord>) -> BoardProfile {
     let markers = scan_markers(rom);
-    let (hardware, source) = if let Some(hardware) = explicit.save {
+    let catalog = catalog.unwrap_or_default();
+    let ereader = explicit.ereader.or(catalog.ereader);
+    let (hardware, source) = if let Some(reader) = ereader {
+        (
+            reader.save(),
+            if explicit.ereader.is_some() {
+                SaveSource::Explicit
+            } else {
+                SaveSource::Catalog
+            },
+        )
+    } else if let Some(hardware) = explicit.save {
         (hardware, SaveSource::Explicit)
-    } else if let Some(hardware) = catalog.and_then(|record| record.save) {
+    } else if let Some(hardware) = catalog.save {
         (hardware, SaveSource::Catalog)
     } else if let Some(marker) = markers.first() {
         (marker.hardware, SaveSource::SdkMarker)
     } else {
         (SaveHardware::None, SaveSource::Unidentified)
     };
-    let catalog = catalog.unwrap_or_default();
     BoardProfile {
         save: SaveResolution {
             hardware,
             source,
             markers,
         },
-        mirroring: explicit.mirroring.unwrap_or(catalog.mirroring),
-        rtc: explicit.rtc.unwrap_or(catalog.rtc),
-        video_pak: catalog.video_pak,
+        mirroring: ereader.is_none() && explicit.mirroring.unwrap_or(catalog.mirroring),
+        rtc: ereader.is_none() && explicit.rtc.unwrap_or(catalog.rtc),
+        video_pak: ereader.is_none() && catalog.video_pak,
+        ereader,
     }
 }
 
@@ -421,6 +495,19 @@ mod tests {
         assert_eq!(board.save.hardware, SaveHardware::None);
         assert_eq!(catalog_record(&[0; 32]), None);
         assert!(!resolve(&[0; 64], Overrides::default(), None).video_pak);
+    }
+
+    #[test]
+    fn ereader_hash_overrides_sdk_markers() {
+        let known = [
+            0x5c, 0xf0, 0x45, 0xa0, 0x83, 0xbf, 0x7c, 0x86, 0xa1, 0x97, 0xa7, 0xf1, 0x9c, 0xaf,
+            0x71, 0x53, 0xf3, 0xe2, 0x27, 0xf4,
+        ];
+        let record = ereader_record(&known).unwrap();
+        let profile = resolve(b"SRAM_V113", Overrides::default(), Some(record));
+        assert_eq!(profile.ereader, Some(EReader::Japan));
+        assert_eq!(profile.save.hardware, FLASH64);
+        assert_eq!(ereader_record(&[0; 20]), None);
     }
 
     #[test]

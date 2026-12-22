@@ -513,10 +513,28 @@ impl<B: GfxBackend> Runner<'_, B> {
             io::Error::other(crate::load_error::family_problem(error).summary)
         })?;
         if resolution.payload.family == top_content::Family::Atari7800 {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                top_session::UnsupportedCartridgeFamily(resolution.payload.family.label()),
+            use top_ui::settings::DataFolder;
+
+            let config = config.unwrap_or(&defaults);
+            let folders = crate::folders::headless_folders()?;
+            let saves = self
+                .saves
+                .clone()
+                .unwrap_or_else(|| folders.path(DataFolder::Saves, config));
+            let bios = folders.path(DataFolder::Bios, config);
+            let prepared = top_runtime::launch::a7800::Prepared::new_with_hsc(
+                rom,
+                top_runtime::launch::a7800::BoardChoice::Auto,
+                config.a7800_hsc,
+                |slot| crate::bios::path(config, slot.key()).map(Path::to_owned),
+                Some(&bios),
+                Some(&saves),
+            )?;
+            self.game = Some(GameRuntime::new(
+                prepared.spawn(MonotonicClock::default(), RuntimeOptions::default())?,
             ));
+            self.field_step_only = true;
+            return Ok(());
         }
         if resolution.payload.family == top_content::Family::Lynx {
             let config = config.unwrap_or(&defaults);
