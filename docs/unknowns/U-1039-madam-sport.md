@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "SPORT"
+question: "What are the exact sub-cycle `Function 0` `SPSC` gate edges, §2.4.1 `Function 1`/`2`/`3` wording, errata #3 stuck-FF behaviour, `set = 1` electrical behaviour, `4..=7` functions, and SAM retention? (Stage 2 implemented: the board gates `Function 0` on the modeled bitmap serial clocks, `Function 1`/`2`/`3` exempt; `PRIV_SPORT_RANGE` raises `PRIVINT` `BADBITS[20]` with `CycleStatus::Ok` and no ARM Data Abort; 1-bit `set` at bit 11 coherent with CPU VRAM; `ROD` preserves raster phase, `VINT0`/`VINT1`, and timer counts/backups.)"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1039 — SPORT gate timing, `SPSC`/`PRIVINT` routing, and SAM semantics
 

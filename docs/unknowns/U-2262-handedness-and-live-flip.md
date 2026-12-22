@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Handedness and display flip"
+question: "When do physical direction readback and active DMA reflect writes to their flip controls?"
+impact: medium
+impact_note: "guest controls and mid-raster output"
+filed_from: "[Atari Lynx board I/O specification](../../crates/top-core/src/lynx/mod.rs) (issue #386) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2262 — LEFTHAND convention and live LCD flip sampling
 

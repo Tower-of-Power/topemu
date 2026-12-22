@@ -1,3 +1,9 @@
+---
+system: a8
+component: "6520 C2 mode-change edge history on silicon"
+question: "How long does the CA2 or CB2 output history survive before a switch to input can set the corresponding IRQ flag? Does that lifetime vary between 6520 revisions or with the loading on C2?"
+impact: unrated
+---
 # U-3315 — 6520 C2 mode-change edge history on silicon
 
 ## Question

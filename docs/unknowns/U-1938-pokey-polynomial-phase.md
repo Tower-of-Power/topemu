@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Polynomial phase"
+question: "What state survives a live width switch or short INIT?"
+impact: medium
+impact_note: "noise phase and RANDOM readback"
+---
 # U-1938 — POKEY polynomial phase at width switches and INIT edges
 
 **Question** — What happens to the shared noise path during immediate

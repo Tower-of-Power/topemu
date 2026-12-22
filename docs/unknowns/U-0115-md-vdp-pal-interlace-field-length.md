@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP vertical timing"
+question: "How many internal-V steps does each PAL interlace field contain?"
+impact: medium
+impact_note: "313+313 versus 312+313"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0115 — PAL interlace field length
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "TOC and subcode"
+question: "What are the true TOC widths, absolute Q bias, pregap/index rules and raw subcode IRQ/buffering on each CD controller?"
+impact: medium
+impact_note: "track positions and CD+G playback."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1665: TOC lengths, Q positions and raw subcode
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "BIOS dependencies a static scan cannot see"
+question: "Which other monitor addresses does software reach through computed pointers or data reads?"
+impact: medium
+impact_note: "a miss breaks a title on the open BIOS"
+filed_from: "[open BIOS contract](../../firmware/a5200-open/README.md) (#469)"
+---
 # U-1956 — 5200 BIOS dependencies a static scan cannot see
 
 ## Question

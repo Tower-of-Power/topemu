@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX `PLOT` dither/transparency"
+question: "Does `PLOT` check transparency before or after dithering, and does 2bpp transparency mask `COLR` with `$03` or `$0F`?"
+impact: medium
+impact_note: "dithered translucent pixels and 2bpp plots with high bits set."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3027 — Super FX PLOT transparency-vs-dither ordering and 2bpp mask
 

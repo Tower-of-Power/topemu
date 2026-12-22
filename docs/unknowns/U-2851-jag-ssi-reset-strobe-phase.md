@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Jerry: synchronous serial"
+question: "What do `SCLK` and `SMODE` hold after reset, and which half of a frame has the word strobe high and carries which channel?"
+impact: low
+impact_note: programs write both registers before use
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2851 — Serial port reset values and word-strobe phase
 

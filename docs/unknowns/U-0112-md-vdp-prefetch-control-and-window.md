@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP command port"
+question: "How wide is the window where a control write is ANDed with a VRAM prefetch address?"
+impact: medium
+impact_note: "the effect is measured; the width is not"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0112 — How wide is the control-write window during a VRAM prefetch
 
 - System: `md`

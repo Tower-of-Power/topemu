@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Cartridge open bus"
+question: "How many cycles does the external data bus retain its prior value during undriven cartridge reads across DMG/MGB/SGB/CGB/AGB revisions, and does it always decay to `$FF`?"
+impact: low
+impact_note: "Homebrew probes and protection checks read disabled cartridge RAM."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2051 — External cartridge open-bus decay curve across models and boards
 

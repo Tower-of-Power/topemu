@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "SSG counter phases"
+question: "After reset, a period edit or a shape write, which counter phase drives the next tone, noise and envelope transition? Is envelope period zero equal to one period or half of one?"
+impact: low
+filed_from: "YM2610 spec (the OPNB spec (`crates/top-opnb/src/lib.rs`), crates/top-opnb/src/lib.rs) on 2026-12-11"
+---
 # U-0747 — OPNB SSG counter phase and zero periods
 
 - **Question** — After reset, a period edit or a shape write, which counter phase drives the next tone, noise and envelope transition? Is envelope period zero equal to one period or half of one?

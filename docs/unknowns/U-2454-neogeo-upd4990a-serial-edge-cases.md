@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "uPD4990A serial edge cases, interval and test modes"
+question: "What happens when one write raises CLK and STB together, does CLK shift while STB is high, does the chip answer at 3800D1, and how do the interval commands (12–..."
+impact: low
+impact_note: "software that drives the chip outside the BIOS pattern"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2454 — uPD4990A serial edge cases, interval and test modes
 

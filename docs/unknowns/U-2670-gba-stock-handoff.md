@@ -1,3 +1,9 @@
+---
+system: gba
+component: "Stock GBA handoff and exception state"
+question: "What are the per-board CPU bank, I/O, BIOS read latch, and raster phase immediately at cartridge entry? How do unexpected exceptions behave on retail firmware?"
+impact: medium
+---
 # U-2670 — Stock GBA handoff and exception state
 
 ## Question

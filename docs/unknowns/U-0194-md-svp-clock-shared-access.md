@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP clock / arbitration"
+question: "What exact DSP:VCLK ratio and phase, region-change costs, PM latencies and ROM/DRAM arbitration does the board use?"
+impact: low
+impact_note: "retail not timing-sensitive; medium for cycle-accurate homebrew"
+---
 # U-0194 — SVP clock ratio, phase and shared-memory arbitration
 
 - System: `md`

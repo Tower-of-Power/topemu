@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-036)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Jump and other effects silent whi..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0073 — Undiagnosed divergence: Sonic CD 0.02 prototype [CD-036]
 
 - System: `mcd`

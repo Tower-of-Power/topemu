@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Mapperless ROM+RAM"
+question: "How would a physical mapperless `$08`/`$09` board wire `$A000–$BFFF` SRAM chip-enable: always-enabled via discrete decoding, or gated by a `$0000–$1FFF` latch?"
+impact: low
+impact_note: "No licensed cartridge shipped with `$08`/`$09`, but homebrew ROMs diverge across emulators."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2050 — Discrete-decoder wiring and RAM gating of mapperless `$08`/`$09` boards
 

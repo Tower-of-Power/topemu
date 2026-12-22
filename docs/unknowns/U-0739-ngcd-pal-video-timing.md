@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "CD PAL flag, aperture and timer gating"
+question: "Which CD boards generate the extended PAL raster, which value does MODE bit 3 report, and which lines pause the raster timer when TIMERSTOP is set?"
+impact: low
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0739 — CD PAL flag, aperture and timer gating
 

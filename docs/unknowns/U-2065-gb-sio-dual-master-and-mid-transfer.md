@@ -1,3 +1,11 @@
+---
+system: gb
+component: "SIO link cable"
+question: "What happens on DMG/MGB/CGB silicon when both linked consoles set `SC.0 = 1`, when `SC` is written mid-transfer (including zombie slave clocking), when a slave has `SC.7 = 0`, and what is the DMG external `SCK` ceiling at 524,288 Hz?"
+impact: medium
+impact_note: "Link-cable handshakes, role switches and mixed DMG/CGB links depend on collision and disabled-slave behaviour"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2065 — SIO dual-master contention, mid-transfer SC writes and DMG external clock ceiling
 

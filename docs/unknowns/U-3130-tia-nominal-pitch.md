@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA nominal pitch"
+question: "What pitch does a listener hear from the gated and polynomial AUDC waveforms?"
+impact: low
+impact_note: tuning of buzzy tracker notes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3130 — Nominal pitch of the gated and polynomial TIA waveforms
 

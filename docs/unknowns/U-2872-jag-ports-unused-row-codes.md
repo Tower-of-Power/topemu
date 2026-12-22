@@ -1,3 +1,10 @@
+---
+system: jag
+component: controller ports
+question: "What do the J and B lines read for codes with no or several low bits without a Team Tap (idle, socket 0 echo, or wired combination of rows), and what does the low byte of `$F14000` return?"
+impact: low
+impact_note: only programs that select unused codes
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2872 — Lines read for non-standard row codes
 

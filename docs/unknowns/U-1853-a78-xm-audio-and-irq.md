@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "XM audio and IRQ"
+question: "How loud are the XM chips, and is any interrupt connected?"
+impact: medium
+impact_note: "record a level test ROM on hardware."
+filed_from: "[HSC and XM specification](../../crates/top-core/src/a7800/expansion.rs) (issue #594) on 2026-12-21"
+---
 # U-1853 — XM audio levels and interrupt wiring
 
 - System: `a7800`

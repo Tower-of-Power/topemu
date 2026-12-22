@@ -1,3 +1,10 @@
+---
+system: nes
+component: "APU analog path / mixer"
+question: "What are the measured analog filter responses, resistor-ladder DAC step tolerances, and expansion-audio mix gains across HVC-001, HVC-101, NES-001, NES-101, and Dendy boards?"
+impact: medium
+impact_note: "board EQ presentation profiles and expansion-audio balance"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1130 — Board analog filters, per-step DAC non-linearity, and expansion-audio mixing balance
 

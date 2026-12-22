@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ST018 reset & ready"
+question: "How does $3804.W encode reset (bit 0 vs nonzero vs $01/$FF), what is STAT.7 ready latency (instant vs 65,536 cycles), and what survives $3804 or console /RESET?"
+impact: medium
+impact_note: "governs boot/recovery handshake timing and console soft-reset recovery."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3058 — ST018 `$3804` reset register encoding, `STAT.7` ready latency, and console `/RESET` behaviour
 

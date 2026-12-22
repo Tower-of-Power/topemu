@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Development and monitor media revisions"
+question: "Which exact PCB and monitor revision matches the 8 KiB program dump 1cddbc51c924f38ee7f7587bc608aaa71bb16c24, and which host-link and decode features are required to run the Atari Dev Card dump?"
+impact: medium
+filed_from: "[S-A78-CART board specification](../../crates/top-core/src/a7800/cart/mod.rs) and [S-A78-CART container specification](../../crates/top-cart/src/a7800/mod.rs) (issue #581)"
+---
 # U-1834 — Development and monitor media revisions
 
 - System: `a7800`

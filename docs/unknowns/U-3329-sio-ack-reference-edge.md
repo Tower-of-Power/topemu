@@ -1,3 +1,10 @@
+---
+system: a8
+component: "ACK delay reference edge"
+question: "Does the ACK delay end at the start or end of the byte?"
+impact: medium
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3329 — Edge of the ACK byte that the ACK delay refers to
 

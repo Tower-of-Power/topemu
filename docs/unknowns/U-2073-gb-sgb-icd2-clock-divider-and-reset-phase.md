@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Super Game Boy (ICD2)"
+question: "Does switching `$6003[1:0]` (÷4/÷5/÷7/÷9) preserve ICD2 prescaler phase, why does ÷4 glitch on hardware, and what exact reset-pin vs clock-gate and latch-clear behaviour occurs on `$6003.7` edges?"
+impact: medium
+impact_note: "Embedded GB clock adapter phase and reset semantics"
+filed_from: "[Super Game Boy (ICD2) spec](../../crates/top-core/src/gb/sgb.rs) (issue #780) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2073 — ICD2 clock-divider live switching, ÷4 instability, and $6003.7 reset semantics
 

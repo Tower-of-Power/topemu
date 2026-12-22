@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "Which palette address is on the bus when the CPU accesses CGRAM amid main/sub composition, with transparency, overlapping layers, OBJ, Mode 7 or direct color?"
+impact: high
+impact_note: "active palette corruption and raster writes."
+---
 # U-1523 — CGRAM bus address during composition
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Analogue video switch"
+question: "What levels reach the two RGB inputs and the mixed output for a named board pair?"
+impact: medium
+impact_note: colour matching between layers
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0334 — Relative MD and 32X colour levels at the video switch
 

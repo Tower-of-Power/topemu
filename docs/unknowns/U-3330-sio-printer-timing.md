@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Printer response timing"
+question: "How fast does a printer answer, and does it NAK unknown commands?"
+impact: low
+filed_from: "[Atari 8-bit SIO, disk drive and cassette specification](../../crates/top-sio/src/lib.rs) (issue #1811) on 2026-12-22"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3330 — Printer response timing and unsupported commands
 

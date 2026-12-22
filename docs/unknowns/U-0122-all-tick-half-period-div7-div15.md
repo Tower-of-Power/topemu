@@ -1,3 +1,11 @@
+---
+system: all
+component: "Scheduler timebase"
+question: "Do any ÷7 or ÷15 sampling points fall on a half-period the tick grid cannot represent?"
+impact: medium
+impact_note: such a point forces the edge unit to change before state is frozen
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0122 — Does the tick grid land on half-periods of the ÷7 and ÷15 clocks?
 
 - System: `all`

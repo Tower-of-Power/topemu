@@ -1,3 +1,11 @@
+---
+system: sms
+component: "FM unit"
+question: "On export SMS without FM, does $F2 return pad/open-bus data or fixed low bits?"
+impact: medium
+impact_note: audio detection
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0449 — FM presence, $F2 readback and mute routing
 

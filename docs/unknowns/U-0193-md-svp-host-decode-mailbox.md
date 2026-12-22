@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP host decode"
+question: "How do byte lanes (no /UWR wired?), holes, unused control offsets, cell-window permutation and stores, and mailbox ties behave on the 68000 side?"
+impact: medium
+impact_note: word paths settled, the rest open
+---
 # U-0193 — SVP host decode, byte lanes, cell windows and mailbox
 
 - System: `md`

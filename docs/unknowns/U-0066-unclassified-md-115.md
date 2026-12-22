@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-115)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Historical graphics glitch in the..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0066 — Undiagnosed divergence: Road Rash 3 [MD-115]
 
 - System: `md`

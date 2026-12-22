@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-009)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Intro video stops while speech co..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0069 — Undiagnosed divergence: Chuck Rock (Mega CD) [CD-009]
 
 - System: `mcd`

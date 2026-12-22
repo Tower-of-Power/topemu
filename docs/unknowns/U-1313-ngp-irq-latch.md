@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Interrupt latch readback"
+question: "What survives INT0 acknowledgement with a held level, and do priority bits read back?"
+impact: medium
+impact_note: duplicate wake or lost alarm
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1313 · Interrupt latch readback
 

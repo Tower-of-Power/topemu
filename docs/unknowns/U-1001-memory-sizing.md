@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Transient memory sizing decode"
+question: "How do MADAM `MSYSBits` writes temporarily place, mirror, and expose unpopulated banks during ROM memory discovery? (Stage 2 contract settled on dynamic `MSYSBits[6:0]` decode, oversized DRAM aliasing, unpopulated VRAM set 1 unclaimed, shared DMA/fence decode; silicon spare-bit/reserved-code checks open.)"
+impact: high
+impact_note: "stock FZ-1 BIOS memory sizing and SPORT POST fail without dynamic decode"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1001 — Transient memory sizing decode
 

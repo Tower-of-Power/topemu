@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey timers / audio"
+question: "What happens to queued linked ticks, the first post-write interval, and simultaneous borrow when `CTLA`/`CTL`, `CNT`/`COUNT`, or `BKUP`/`TBACK` are written while running?"
+impact: medium
+impact_note: "Live pitch bends, refresh changes, and stopwatch reloads"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2213 — Mid-count writes to timer and audio CTLA, CNT, and BKUP registers
 

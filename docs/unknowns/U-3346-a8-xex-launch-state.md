@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Processor and OS state at executable launch"
+question: "Which register and OS variable values should a binary loader leave at init and run?"
+impact: medium
+impact_note: some executables read the state they were started with
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3346 — Processor and OS state at executable launch
 

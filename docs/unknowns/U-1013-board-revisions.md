@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Anvil and discrete board identification"
+question: "What ASIC revisions and region straps accompany each retail firmware identity, especially late FZ-10 and GDO-101P?"
+impact: high
+impact_note: "required for reliable Auto profile selection and correct revision-specific register and encoder behavior"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1013 — Anvil and discrete board identification
 

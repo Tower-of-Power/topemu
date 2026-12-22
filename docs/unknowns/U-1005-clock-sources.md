@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Board oscillator and divider inventory"
+question: "What system, video and audio oscillator rates and divider chains are fitted across discrete and Anvil retail revisions?"
+impact: high
+impact_note: an apparently small change to a clock numerator can make an exact scheduler grid too large for shared timing fields
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1005 — Board oscillator and divider inventory
 

@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 delay slots"
+question: "Does an untaken BT/S or BF/S still form a delay slot for slot-illegal and interrupt checks?"
+impact: medium
+impact_note: "not-taken delayed conditional branches"
+---
 # U-0183 — Untaken BT/S and BF/S delay-slot checks
 
 - System: `32x`

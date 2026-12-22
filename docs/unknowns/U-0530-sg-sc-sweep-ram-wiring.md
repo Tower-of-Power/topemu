@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SG / SC cartridge RAM wiring"
+question: "Which physical RAM packs accompanied the sweep payloads?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0530 · Which physical RAM packs accompanied the sweep payloads?
 

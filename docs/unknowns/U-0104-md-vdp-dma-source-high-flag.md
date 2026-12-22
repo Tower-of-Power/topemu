@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP DMA"
+question: "What flag does register $17 bit 7 clear set, and what clears it besides a completed DMA?"
+impact: medium
+impact_note: the sequence crashes a console
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0104 — What register $17 bit 7 clear sets, and what clears it
 
 - System: `md`

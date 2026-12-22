@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "K2GE mode write protection"
+question: "What hardware grants MODE writes and resets the lock?"
+impact: high
+impact_note: game palette mode selection
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1340 · K2GE mode write protection
 

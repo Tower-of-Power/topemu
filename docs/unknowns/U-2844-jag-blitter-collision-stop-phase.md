@@ -1,3 +1,9 @@
+---
+system: jaguar
+component: "Collision stop timing and bus ownership"
+question: "At which transfer edge do stop, resume and abort change counters, pointers and bus ownership?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2844 — Collision stop timing and bus ownership
 

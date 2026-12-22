@@ -1,3 +1,9 @@
+---
+system: gb
+component: "TAC and timer write strobes"
+question: "Which CGB and AGB samples emit a TAC glitch when the enable bit changes, and how are CPU writes ordered against timer edges at sub-M-cycle resolution?"
+impact: medium
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2043 — TAC and timer write strobes
 

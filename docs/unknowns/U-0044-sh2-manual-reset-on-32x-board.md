@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 reset on 32X"
+question: "What reset behaviour can a 32X board actually produce, given NMI is tied high, and does any 32X program depend on the manual-reset/power-on-reset d..."
+impact: low
+impact_note: no known program depends on it
+---
 # U-0044 — Manual-reset vs power-on-reset behaviour on a 32X board with NMI tied high
 
 - System: `32x`
