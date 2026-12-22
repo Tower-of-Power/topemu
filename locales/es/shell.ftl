@@ -1055,11 +1055,11 @@ shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
 
 # Atari 5200 debugger
-debug-a5200-gtia-shadow = Sombra de escritura de GTIA
-debug-a5200-antic-shadow = Sombra de escritura de ANTIC
-debug-a5200-pokey-shadow = Sombra de escritura de POKEY
-debug-a5200-profile-banks = Totales por banco del cartucho
+debug-a5200-gtia-shadow = Escrituras de GTIA
+debug-a5200-antic-shadow = Escrituras de ANTIC
+debug-a5200-pokey-shadow = Escrituras de POKEY
+debug-a5200-profile-banks = Totales por banco
 debug-a5200-unbanked = Sin banco
 debug-a5200-profile-interrupts = Rutinas de interrupción
 debug-a5200-bank-cost = { $name } · { $instructions } instrucciones · { $ticks } ciclos de reloj maestro
-debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, incluidas las subrutinas
+debug-a5200-handler-cost = { $source } en { $address } · { $entries } entradas · { $ticks } ciclos de reloj maestro, con subrutinas
