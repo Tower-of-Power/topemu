@@ -42,7 +42,7 @@ const SERIAL: [u8; 4] = *b"GBAI";
 /// their layout and identity.
 const VIDEO_PAK: [u8; 4] = *b"GBAX";
 const VIDEO_PAK_VERSION: u16 = 1;
-const READER: [u8; 4] = *b"GBAE";
+pub(super) const READER: [u8; 4] = *b"GBAE";
 const READER_VERSION: u16 = 1;
 
 /// Field 2 was the video counter shell, field 4 the silent sample cursor.
@@ -339,7 +339,7 @@ impl Stateful for Machine {
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
         f(&self.ewram);
         f(&self.iwram);
-        // Blocks stay in ascending (path, key) order: GBAB, GBAC, GBAV.
+        // Blocks stay in ascending (path, key) order: GBAB, cartridge backing, GBAV.
         self.devices.cart.blocks(&mut f);
         self.devices.ppu.blocks(f);
     }
