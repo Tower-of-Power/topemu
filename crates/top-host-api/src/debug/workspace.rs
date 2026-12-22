@@ -145,6 +145,10 @@ impl WorkspaceCommand {
     ///
     /// # Errors
     /// Forwards the session's debugger admission errors.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Dispatch stays in one match with one arm per workspace command"
+    )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),

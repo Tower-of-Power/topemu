@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn soundbox_and_king_views_preserve_guest_state() {
-    use top_host_api::{PceCdPhase, Probe, WorkspaceCommand};
+    use top_host_api::{PceCdPhase, PcfxAudioCdCounters, Probe, WorkspaceCommand};
 
     let mut session = boot_discs();
     let before = session.save_bytes(StateContext::File).unwrap();
@@ -19,7 +19,7 @@ fn soundbox_and_king_views_preserve_guest_state() {
     session.set_pcfx_audio_cd_tracking(true).unwrap();
     assert_eq!(
         session.pcfx_audio_view().unwrap().counters,
-        Some(Default::default())
+        Some(PcfxAudioCdCounters::default())
     );
     let muted = [true, false, false, false, false, true];
     WorkspaceCommand::PcfxPsgMute(muted)

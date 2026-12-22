@@ -709,6 +709,7 @@ const fn storage_space(region: PcfxBusRegion) -> Option<AddressSpace> {
 mod audio_cd_tests {
     use super::Capture;
     use top_core::pcfx::debug::{ADPCM_WORDS, CDDA_PAIR};
+    use top_host_api::PcfxAudioCdCounters;
 
     #[test]
     fn audio_cd_counts_only_retained_activity_while_enabled() {
@@ -730,7 +731,10 @@ mod audio_cd_tests {
         assert_eq!(counters.cdda_nonzero_pairs, 0);
 
         capture.discontinuity();
-        assert_eq!(capture.audio_cd_counters(), Some(Default::default()));
+        assert_eq!(
+            capture.audio_cd_counters(),
+            Some(PcfxAudioCdCounters::default())
+        );
         capture.set_audio_cd_tracking(false);
         assert!(!capture.active());
     }
