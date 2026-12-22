@@ -461,9 +461,9 @@ pub enum MdProjection {
 
 pod_enum!(MdProjection: u8 { RawSlots = 0, CompleteFrames = 1, Reference = 2 });
 
-/// HACK-0020: interpret the vendor menu's 80% default as linear amplitude
-/// relative to a full-scale signed-16-bit expansion input. This is not a
-/// measured MegaSD-to-console analog gain.
+/// The vendor menu's 80% default as linear amplitude relative to a
+/// full-scale signed-16-bit expansion input (`crates/top-cart/src/megasd.rs`,
+/// behaviour note 8). This is not a measured MegaSD-to-console analog gain.
 pub const MEGASD_GAIN_PERCENT: i32 = 80;
 #[must_use]
 pub fn megasd_expansion(frame: [i32; 2]) -> [i32; 2] {

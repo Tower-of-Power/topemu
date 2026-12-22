@@ -20,7 +20,7 @@ id = "HACK-0001"
 title = "H32 slot phase"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
@@ -36,7 +36,7 @@ id = "HACK-0003"
 title = "First blank line schedule"
 status = "replaced-by-model"
 component = "top-vdp"
-issue = 154
+issue = 187
 default = false
 
 [[hacks]]
@@ -106,10 +106,10 @@ default = true
 [[hacks]]
 id = "HACK-0012"
 title = "MD Mode 4 PBC slot phase"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
-issue = 511
-default = true
+issue = 247
+default = false
 
 [[hacks]]
 id = "HACK-0013"
@@ -170,9 +170,9 @@ default = false
 [[hacks]]
 id = "HACK-0020"
 title = "MegaSD MD+ interim command/reset model"
-status = "active"
+status = "replaced-by-model"
 component = "top-cart"
-issue = 586
+issue = 260
 default = true
 
 [[hacks]]
@@ -210,10 +210,10 @@ default = true
 [[hacks]]
 id = "HACK-0025"
 title = "Neo Geo CD palette byte-write lane"
-status = "active"
+status = "replaced-by-model"
 component = "top-core"
 issue = 732
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0026"
@@ -228,7 +228,7 @@ id = "HACK-0027"
 title = "32X fast cartridge ROM access"
 status = "active"
 component = "top-core"
-issue = 794
+issue = 278
 default = false
 
 [[hacks]]

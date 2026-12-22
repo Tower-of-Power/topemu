@@ -20,6 +20,8 @@ use super::{
 use crate::pce::decode::{PortRead, PortWrite};
 
 const LINE_CLOCKS: u64 = Grid::LINE / Grid::MASTER;
+/// Dots clocked together at most.
+const DOT_RUN: usize = 256;
 const _: () = assert!(LINE_CLOCKS == top_huc6270::vce::MASTER_CLOCKS_PER_LINE as u64);
 
 pub(in crate::pce) const VDC_PATH: [u8; 4] = *b"VDC0";
@@ -160,6 +162,10 @@ pub(in crate::pce) struct Fitted {
     pub vce: Vce,
     pub secondary: Option<Secondary>,
     clock: Clock,
+    /// Derived: the next edge on which a chip does more than count.
+    active: u64,
+    /// Derived: no edge before this one moves the interrupt pin.
+    horizon: u64,
     // The chip owns the word memories. Mirror write effects into the
     // little-endian page-stamped blocks used by the board state service.
     vram: MemBlock,
@@ -185,6 +191,8 @@ impl Fitted {
             vce: Vce::new(),
             secondary: supergrafx.then(Secondary::new),
             clock: Clock::default(),
+            active: 0,
+            horizon: 0,
             vram: MemBlock::new(VRAM, MemClass::Volatile, 2 * top_huc6270::PCE_VRAM_WORDS),
             satb: MemBlock::new(SATB, MemClass::Volatile, 2 * top_huc6270::SATB_WORDS),
             palette: MemBlock::new(PALETTE, MemClass::Volatile, 2 * PALETTE_ENTRIES),
@@ -201,6 +209,119 @@ impl Fitted {
             second.vdc.reset();
             second.vpc = Vpc::default();
         }
+        self.schedule();
+    }
+
+    fn schedule(&mut self) {
+        let master = self
+            .vdcs()
+            .into_iter()
+            .flatten()
+            .map(Vdc::next_work)
+            .fold(self.vce.next_active(), u64::min)
+            .max(self.vce.next_master());
+        self.active = self.clock.epoch + master * Grid::MASTER;
+        let interrupt = self
+            .vdcs()
+            .into_iter()
+            .flatten()
+            .map(Vdc::next_interrupt)
+            .fold(self.vce.next_line(), u64::min)
+            .max(master);
+        self.horizon = self.clock.epoch + interrupt * Grid::MASTER;
+    }
+
+    /// The next edge that starts a line or can move the interrupt pin. With
+    /// no port access, an unobserved run can put off the edges before it.
+    pub const fn horizon(&self) -> u64 {
+        self.horizon
+    }
+
+    /// Clock the edges before `cut` that an unobserved run has put off.
+    pub fn sync(&mut self, cut: u64, sink: &mut dyn FrameSink) {
+        while self.active < cut {
+            if !self.clock_dots(cut, sink) {
+                self.edge(self.active, sink, false, None);
+            }
+        }
+        self.catch_up(cut);
+    }
+
+    /// Clock a run of dots with no other video work, as many as fit.
+    fn clock_dots(&mut self, cut: u64, sink: &mut dyn FrameSink) -> bool {
+        let limit = (cut - self.clock.epoch).div_ceil(Grid::MASTER);
+        let Some((first, count)) = self.vce.dot_run(limit) else {
+            return false;
+        };
+        let until = self
+            .vdcs()
+            .into_iter()
+            .flatten()
+            .map(|vdc| vdc.dots_until(first))
+            .fold(u64::MAX, u64::min);
+        let quiet = until
+            .saturating_sub(first.master)
+            .div_ceil(u64::from(first.divider));
+        let count = usize::from(count)
+            .min(DOT_RUN)
+            .min(usize::try_from(quiet).unwrap_or(DOT_RUN));
+        if count == 0 {
+            return false;
+        }
+        let mut pixels = [Pixel::BORDER; DOT_RUN];
+        let pixels = &mut pixels[..count];
+        self.vdc.clock_dots(first, pixels);
+        if let Some(second) = &mut self.secondary {
+            let mut others = [Pixel::BORDER; DOT_RUN];
+            let others = &mut others[..count];
+            second.vdc.clock_dots(first, others);
+            for (pixel, other) in pixels.iter_mut().zip(others) {
+                *pixel = second.vpc.clock_dot(*pixel, *other);
+            }
+        }
+        let mut codes = [PixelCode(0); DOT_RUN];
+        let mut slots = codes.iter_mut();
+        self.vce.latch_dots(first, pixels, |code| {
+            if let Some(slot) = slots.next() {
+                *slot = PixelCode(SourceId::PceVce.pixel_tag() | code);
+            }
+        });
+        if sink.wants_pixels() {
+            let span = Span {
+                raster: first.line,
+                start: self.clock.epoch + first.master * Grid::MASTER,
+                period: u64::from(first.divider) * Grid::MASTER,
+            };
+            sink.span(span, &codes[..count]);
+        }
+        self.schedule();
+        true
+    }
+
+    /// The next edge that starts a line or a dot, or on which a VDC has work.
+    /// The edges before it change nothing but the raster position.
+    pub const fn next_active(&self) -> u64 {
+        self.active
+    }
+
+    /// Take the idle edges before `cut`.
+    fn catch_up(&mut self, cut: u64) {
+        let cut = cut.min(self.active);
+        let Some(gap) = cut.checked_sub(self.next_edge()).filter(|&gap| gap != 0) else {
+            return;
+        };
+        let edges = u16::try_from(gap.div_ceil(Grid::MASTER)).expect("idle edges within a line");
+        self.vce.skip(edges);
+        let divider = self.vce.divider();
+        self.vdc.skip(edges, divider);
+        if let Some(second) = &mut self.secondary {
+            second.vdc.skip(edges, divider);
+        }
+    }
+
+    /// Whether the last reset started the raster at this cut.
+    pub const fn restarted_at(&self, cut: u64) -> bool {
+        self.clock.epoch == cut
     }
 
     pub const fn next_edge(&self) -> u64 {
@@ -292,7 +413,15 @@ impl Fitted {
         }
     }
 
-    pub fn read(&mut self, port: Port) -> PortRead {
+    /// Read after the video edge at `at`, if there is one.
+    pub fn read(&mut self, port: Port, at: u64) -> PortRead {
+        self.catch_up(at + 1);
+        let read = self.read_port(port);
+        self.schedule();
+        read
+    }
+
+    fn read_port(&mut self, port: Port) -> PortRead {
         if let Port::Vce(port) = port {
             return Self::palette_read(
                 port,
@@ -307,7 +436,15 @@ impl Fitted {
         self.peek(port)
     }
 
-    pub fn write(&mut self, port: Port, data: u8) -> PortWrite {
+    /// Write after the video edge at `at`, if there is one.
+    pub fn write(&mut self, port: Port, data: u8, at: u64) -> PortWrite {
+        self.catch_up(at + 1);
+        let write = self.write_port(port, data);
+        self.schedule();
+        write
+    }
+
+    fn write_port(&mut self, port: Port, data: u8) -> PortWrite {
         if let Port::Vce(port) = port {
             let storage = palette_byte(self.vce.palette_address(), port);
             self.vce.write(u16::from(port), data);
@@ -342,6 +479,7 @@ impl Fitted {
         observe: bool,
         pac: Option<&mut crate::pce::ld::Pac>,
     ) -> (Option<(u64, u16)>, [u8; 2]) {
+        self.catch_up(at);
         let edge = self.vce.advance();
         let (mut pixel, primary_status) = clock_vdc(
             &mut self.vdc,
@@ -401,6 +539,7 @@ impl Fitted {
                 sink.span(span, &[code]);
             }
         }
+        self.schedule();
         let line =
             (edge.raster.h == 0).then_some((self.clock.field_base + edge.field, edge.raster.line));
         (line, [primary_status, secondary_status])
@@ -456,6 +595,7 @@ impl Fitted {
         self.vce
             .restore_block(Vce::PALETTE_BLOCK, &palette)
             .expect("validated palette block");
+        self.schedule();
     }
 }
 

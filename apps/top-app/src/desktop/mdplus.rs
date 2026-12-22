@@ -27,9 +27,8 @@ impl Mounted {
     pub fn new(media: &MegaSdMedia, firmware: MegaSdFirmware) -> Self {
         let fingerprint = sha2::digest::Output::<sha2::Sha256>::from(media.pack.fingerprint());
         let mut detail = format!(
-            "MD+ music · MegaSD {}\n{}\nPack {fingerprint:x}",
-            firmware.label(),
-            top_runtime::megasd::HACK
+            "MD+ music · MegaSD {}\nPack {fingerprint:x}",
+            firmware.label()
         );
         let warnings = &media.pack.manifest().provenance.warnings;
         for warning in warnings {
