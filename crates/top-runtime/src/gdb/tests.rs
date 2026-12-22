@@ -14,6 +14,7 @@ use top_host_api::{MutationOrigin, Probe};
 use top_session::{DebugSession, M68K_SPACE};
 
 mod arm;
+mod huc6280;
 mod multi;
 mod neo;
 mod v810;

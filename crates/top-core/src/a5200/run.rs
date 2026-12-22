@@ -82,6 +82,9 @@ impl Machine {
                 }
             }
             if clock_due {
+                if X::OBSERVED {
+                    self.observe_audio(run, at);
+                }
                 self.audio_edge(at, &mut output);
                 self.board.next_half += COLOUR_TICKS;
             }
@@ -176,7 +179,20 @@ impl Machine {
                 .hold(request.id, self.lines())
                 .expect("SALLY holds writes under HALT");
         }
-        self.gtia_clock(beam, false, pre.even_an, pre.pm, output);
+        let mut seen = None;
+        self.gtia_clock(
+            beam,
+            false,
+            pre.even_an,
+            pre.pm,
+            output,
+            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
+                seen = Some(signals.pack());
+            }),
+        );
+        if let Some(signals) = seen {
+            Self::observe_colour_clock(run, beam, 2 * beam.cycle, signals);
+        }
         self.clock_pokey();
         self.board.phase = match proposal {
             _ if start.halt => SlotPhase::Dma,
@@ -306,7 +322,7 @@ impl Machine {
             request.direction == Direction::Read && select(request.pin_address) == Select::Gtia
         });
         if gtia_read {
-            self.odd_clock(output);
+            self.odd_clock(run, output);
         }
         let transfer = grant.map(|request| {
             let banks = if X::OBSERVED {
@@ -314,16 +330,21 @@ impl Machine {
             } else {
                 [0; 2]
             };
+            let window = if X::OBSERVED {
+                self.debug_cart_window(request)
+            } else {
+                None
+            };
             let byte = self.cpu_bus(request);
             if X::OBSERVED {
-                self.observe_cpu_effect(run, at, beam, request, byte, banks);
+                self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
             }
             self.cpu
                 .effect(request.id, at, |_| byte)
                 .expect("SALLY effect follows grant once")
         });
         if !gtia_read {
-            self.odd_clock(output);
+            self.odd_clock(run, output);
         }
         if let Some(address) = self.antic.playfield_address() {
             let owner = if X::OBSERVED {
@@ -364,9 +385,23 @@ impl Machine {
         self.board.phase = SlotPhase::Closed;
     }
 
-    fn odd_clock(&mut self, output: &mut Output<'_>) {
+    fn odd_clock<X: Exec>(&mut self, run: &mut Execution<'_, X>, output: &mut Output<'_>) {
         let an = self.antic.odd_an();
-        self.gtia_clock(self.antic.beam(), true, an, None, output);
+        let beam = self.antic.beam();
+        let mut seen = None;
+        self.gtia_clock(
+            beam,
+            true,
+            an,
+            None,
+            output,
+            X::OBSERVED.then_some(|signals: top_gtia::Signals| {
+                seen = Some(signals.pack());
+            }),
+        );
+        if let Some(signals) = seen {
+            Self::observe_colour_clock(run, beam, 2 * beam.cycle + 1, signals);
+        }
     }
 
     fn cpu_bus(&mut self, request: Proposal) -> u8 {

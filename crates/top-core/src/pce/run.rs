@@ -9,7 +9,8 @@ use top_bus::{
     arbitration::Deadline,
     av::{Aperture, FieldCut, FieldInfo, FrameSink, Parity, VideoStandard},
     pce_observe::{
-        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VideoOwner,
+        AccessSample, CaptureDetail, CpuSample, PceFact, PceObservation, TransferPhase, VdcLine,
+        VideoOwner,
     },
 };
 use top_huc6270::BusOwner;
@@ -59,6 +60,12 @@ impl Machine {
     fn deadline(&self, cut: u64, limit: u64) -> Option<u64> {
         let mut next = Deadline::new(limit);
         next.include(self.board.next_host());
+        next.include(
+            self.devices
+                .input
+                .port()
+                .and_then(super::input::port::PortState::next_host),
+        );
         next.include(self.devices.expansion.next_tray().map(|e| e.at));
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
@@ -131,6 +138,14 @@ impl Machine {
                 self.devices.sound.reset(at);
             } else if tray_changed {
                 self.devices.sound.set_cdda(at, [0; 2]);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
         }
         self.service_video(run, at, sink);
@@ -147,46 +162,63 @@ impl Machine {
         }
     }
 
+    /// Admit every input due at `at` from the board, port and tray queues, in
+    /// acceptance order. Returns whether the tray moved.
     fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) -> bool {
         let mut tray_changed = false;
         loop {
-            let pad_ordinal = self.board.next_host_ordinal(at);
+            let board = self.board.next_host_ordinal(at);
+            let port = self.devices.input.port().and_then(|port| port.due(at));
+            let from_port = match (board, port) {
+                (Some(board), Some(port)) => port < board,
+                (board, port) => board.is_none() && port.is_some(),
+            };
+            let host_ordinal = if from_port { port } else { board };
             if let Expansion::Cd(cd) = &mut self.devices.expansion
                 && cd.next_tray().is_some_and(|e| {
-                    e.at == at && pad_ordinal.is_none_or(|ordinal| e.ordinal < ordinal)
+                    e.at == at && host_ordinal.is_none_or(|ordinal| e.ordinal < ordinal)
                 })
             {
                 tray_changed |= cd.apply_tray();
                 run.exec.pce_hooks().work(Stage::PceExpansion, 1);
                 continue;
             }
-            let Some(event) = self.board.take_host(at) else {
+            if host_ordinal.is_none() {
                 break;
-            };
-            let buttons = {
+            }
+            let admitted = {
                 let hooks = run.exec.pce_hooks();
                 let _guard = hooks.scope(Stage::PceInput);
                 hooks.work(Stage::PceInput, 1);
-                match event.input() {
-                    PceHostInput::Pad(pressed) => {
-                        self.devices.input.press(pressed);
-                        Some(pressed.0)
-                    }
-                    PceHostInput::Reset => {
-                        self.board.pending_reset = true;
-                        None
-                    }
+                if from_port {
+                    self.devices.input.port_mut().map(|port| {
+                        let event = port.admit();
+                        PceFact::Device {
+                            ordinal: event.ordinal,
+                            slot: event.slot,
+                            code: event.code,
+                            data: event.data,
+                            motion: [event.dx, event.dy],
+                        }
+                    })
+                } else {
+                    self.board.take_host(at).map(|event| {
+                        let buttons = if let PceHostInput::Pad(pressed) = event.input() {
+                            self.devices.input.press(pressed);
+                            Some(pressed.0.to_le_bytes()[0])
+                        } else {
+                            self.board.pending_reset = true;
+                            None
+                        };
+                        PceFact::Host {
+                            ordinal: event.ordinal,
+                            buttons,
+                        }
+                    })
                 }
             };
-            fact(
-                run,
-                at,
-                CPU,
-                PceFact::Host {
-                    ordinal: event.ordinal,
-                    buttons,
-                },
-            );
+            let Some(admitted) = admitted else { break };
+            fact(run, at, CPU, admitted);
         }
         tray_changed
     }
@@ -205,7 +237,11 @@ impl Machine {
             if due {
                 hooks.work(Stage::PceVideo, 1);
             }
-            self.devices.video.service_raster(at, sink, observe)
+            let pac = match &mut self.devices.expansion {
+                Expansion::Cd(cd) => cd.drive.pac.as_deref_mut(),
+                _ => None,
+            };
+            self.devices.video.service_raster(at, sink, observe, pac)
         };
         if due && observe {
             if let Some(chips) = self.devices.video.chips() {
@@ -260,6 +296,25 @@ impl Machine {
                     at,
                 });
             }
+            if pce_captures(run, Observer::wants_pce_capture)
+                && let Some(chips) = self.devices.video.chips()
+            {
+                for (chip, vdc) in (0u8..).zip(chips.vdcs()) {
+                    let Some(vdc) = vdc else { continue };
+                    let beam = vdc.beam();
+                    let register = |index| vdc.peek_register(index).unwrap_or_default();
+                    let line = VdcLine {
+                        relative: beam.relative_line,
+                        rcr: register(6),
+                        cr: register(5),
+                        bxr: register(7),
+                        byr: register(8),
+                        display: beam.vertical_display,
+                        burst: vdc.burst(),
+                    };
+                    capture(run, VIDEO, at, PceFact::VdcLine { chip, line });
+                }
+            }
         }
     }
 
@@ -291,6 +346,14 @@ impl Machine {
             }
             if let Some(sample) = cdda {
                 self.devices.sound.set_cdda(at, sample);
+                if let Some(pac) = self
+                    .devices
+                    .expansion
+                    .installed_cd()
+                    .and_then(|cd| cd.drive.pac.as_ref())
+                {
+                    self.devices.sound.set_ld_audio(at, pac.audio());
+                }
             }
             hooks.work(Stage::PceExpansion, 1);
             drop(guard);

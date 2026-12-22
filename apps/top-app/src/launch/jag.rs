@@ -239,12 +239,26 @@ impl Args {
                 sideload,
                 save_paths,
                 label: name,
-                pad_label: t!("jaguar-standard-pad"),
+                device_labels: device_labels(),
             })),
             save_enabled: false,
             bytes: Vec::new(),
         })
     }
+}
+
+/// Controller port device names, in the order of their device codes.
+fn device_labels() -> [String; 8] {
+    [
+        t!("jaguar-port-empty"),
+        t!("jaguar-standard-pad"),
+        t!("jaguar-team-tap"),
+        t!("jaguar-rotary"),
+        t!("jaguar-rotary-identified"),
+        t!("jaguar-mouse-st"),
+        t!("jaguar-mouse-amiga"),
+        t!("jaguar-mouse-amiga-st-adapter"),
+    ]
 }
 
 fn load_cartridge(path: Option<&PathBuf>) -> io::Result<Option<Cartridge>> {

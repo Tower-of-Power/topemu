@@ -394,6 +394,14 @@ option-gb-lcd-blend-three-quarters = 75%
 option-shader-for-gb = Presentación LCD
     .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. La paleta DMG, la corrección de color y la mezcla están aparte en esta página.
 
+## Atari 5200 BIOS settings.
+
+option-a5200-bios = BIOS de arranque
+    .help = La opción automática usa la BIOS original si está disponible. La BIOS abierta es para partidas informales.
+option-a5200-bios-auto = Automático
+option-a5200-bios-stock = BIOS original
+option-a5200-bios-open = BIOS abierta
+
 ## Atari Lynx settings.
 
 # Context: Atari Lynx General tab, hardware model choice. Room: ~24 characters.
@@ -680,6 +688,121 @@ option-pce-lcd-off = Desactivada
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Activada
 
+## PC Engine controller port (#568).
+
+# Context: PC Engine settings, controller port device. Room: ~30 characters.
+option-pce-port = Puerto del mando
+    .help = Lo que está conectado a la consola. Una nueva elección reinicia el juego.
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-pad = Mando de 2 botones
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-turbo-pad = Mando turbo
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue3 = Avenue Pad 3
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-avenue6 = Avenue Pad 6
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-multitap = TurboTap
+# Context: PC Engine controller port device choice. Room: ~28 characters.
+option-pce-port-mouse = Ratón
+# Context: PC Engine settings, TurboTap socket 1 device. Room: ~30 characters.
+option-pce-tap1 = Toma 1 del TurboTap
+    .help = Lo que está conectado a esta toma del TurboTap. Una nueva elección reinicia el juego.
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-pad = Mando
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-mouse = Ratón
+# Context: PC Engine TurboTap socket 1 device choice. Room: ~28 characters.
+option-pce-tap1-empty = Vacía
+# Context: PC Engine settings, TurboTap socket 2 device. Room: ~30 characters.
+option-pce-tap2 = Toma 2 del TurboTap
+    .help = Lo que está conectado a esta toma del TurboTap. Una nueva elección reinicia el juego.
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-pad = Mando
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-mouse = Ratón
+# Context: PC Engine TurboTap socket 2 device choice. Room: ~28 characters.
+option-pce-tap2-empty = Vacía
+# Context: PC Engine settings, TurboTap socket 3 device. Room: ~30 characters.
+option-pce-tap3 = Toma 3 del TurboTap
+    .help = Lo que está conectado a esta toma del TurboTap. Una nueva elección reinicia el juego.
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-pad = Mando
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-mouse = Ratón
+# Context: PC Engine TurboTap socket 3 device choice. Room: ~28 characters.
+option-pce-tap3-empty = Vacía
+# Context: PC Engine settings, TurboTap socket 4 device. Room: ~30 characters.
+option-pce-tap4 = Toma 4 del TurboTap
+    .help = Lo que está conectado a esta toma del TurboTap. Una nueva elección reinicia el juego.
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-pad = Mando
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-mouse = Ratón
+# Context: PC Engine TurboTap socket 4 device choice. Room: ~28 characters.
+option-pce-tap4-empty = Vacía
+# Context: PC Engine settings, TurboTap socket 5 device. Room: ~30 characters.
+option-pce-tap5 = Toma 5 del TurboTap
+    .help = Lo que está conectado a esta toma del TurboTap. Una nueva elección reinicia el juego.
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-pad = Mando
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue3 = Avenue Pad 3
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-avenue6 = Avenue Pad 6
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-mouse = Ratón
+# Context: PC Engine TurboTap socket 5 device choice. Room: ~28 characters.
+option-pce-tap5-empty = Vacía
+# Context: PC Engine settings, turbo switch of button I. Room: ~30 characters.
+option-pce-turbo-i = Turbo I
+    .help = El interruptor turbo del botón I, en todos los mandos que lo tienen.
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-off = Desactivado
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-fast = Rápido
+# Context: PC Engine turbo switch of button I choice. Room: ~16 characters.
+option-pce-turbo-i-slow = Lento
+# Context: PC Engine settings, turbo switch of button II. Room: ~30 characters.
+option-pce-turbo-ii = Turbo II
+    .help = El interruptor turbo del botón II, en todos los mandos que lo tienen.
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-off = Desactivado
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-fast = Rápido
+# Context: PC Engine turbo switch of button II choice. Room: ~16 characters.
+option-pce-turbo-ii-slow = Lento
+# Context: PC Engine settings, Avenue Pad 3 wiring. Room: ~30 characters.
+option-pce-avenue3-switch = Botón III del Avenue Pad 3
+    .help = Qué botón pulsa III.
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-select = Select
+# Context: PC Engine Avenue Pad 3 wiring choice. Room: ~16 characters.
+option-pce-avenue3-switch-run = Run
+# Context: PC Engine settings, Avenue Pad 6 mode switch. Room: ~30 characters.
+option-pce-avenue6-mode = Modo del Avenue Pad 6
+    .help = Seis botones para los juegos que los leen, dos para los que no.
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-six = 6 botones
+# Context: PC Engine Avenue Pad 6 mode switch choice. Room: ~16 characters.
+option-pce-avenue6-mode-two = 2 botones
+
 ## PC-FX settings and Controls tab.
 
 # Context: PC-FX setting: the optional external backup memory card; FX-BMP is its product name. Room: ~32 characters.
@@ -855,3 +978,82 @@ option-a5200-aspect = Relación de aspecto
 option-a5200-aspect-television = Televisor
 # Context: Aspect choice. Room: ~24 characters.
 option-a5200-aspect-square = Píxeles cuadrados
+
+## Game Boy Advance settings.
+
+# Context: Game Boy Advance General tab, which BIOS to run. Room: ~24 characters.
+option-gba-bios = BIOS
+    .help = Automático usa tu volcado de BIOS si hay uno en Ajustes → BIOS; si no, la BIOS abierta integrada.
+# Context: Game Boy Advance BIOS choice. Room: ~24 characters.
+option-gba-bios-auto = Automático
+# Context: Game Boy Advance BIOS choice: the dump of the original BIOS. Room: ~24 characters.
+option-gba-bios-stock = BIOS original
+# Context: Game Boy Advance BIOS choice: the built-in replacement. Room: ~24 characters.
+option-gba-bios-open = BIOS abierta
+# Context: Game Boy Advance General tab, how a game starts. Room: ~24 characters.
+option-gba-boot = Arranque
+    .help = Intro muestra el inicio de la BIOS antes del juego. Directo empieza en el cartucho.
+# Context: Game Boy Advance boot path choice: play the startup animation. Room: ~24 characters.
+option-gba-boot-intro = Intro
+# Context: Game Boy Advance boot path choice: skip to the cartridge. Room: ~24 characters.
+option-gba-boot-direct = Directo
+# Context: Game Boy Advance General tab, the kind of save memory on the cartridge. Room: ~24 characters.
+option-gba-save-type = Tipo de guardado
+    .help = Cámbialo solo si un juego no conserva su partida. El juego debe reiniciarse para usarlo.
+# Context: Game Boy Advance save type choice: use the detected type. Room: ~28 characters.
+option-gba-save-type-auto = Automático (detectado)
+# Context: Game Boy Advance save type choice: no save memory. Room: ~28 characters.
+option-gba-save-type-none = Sin guardado
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-sram = SRAM 32 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash64 = Flash 64 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-flash128 = Flash 128 KiB
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom512 = EEPROM 512 B
+# Context: Game Boy Advance save type choice. Room: ~28 characters.
+option-gba-save-type-eeprom8k = EEPROM 8 KiB
+# Context: Game Boy Advance General tab, whether the cartridge has a real-time clock chip. Room: ~24 characters.
+option-gba-clock = Reloj del cartucho
+    .help = Actívalo para un juego con reloj en tiempo real que Automático no reconoce.
+# Context: Game Boy Advance cartridge clock choice. Room: ~24 characters.
+option-gba-clock-auto = Automático
+# Context: Game Boy Advance cartridge clock choice: the cartridge has a clock. Room: ~24 characters.
+option-gba-clock-on = Presente
+# Context: Game Boy Advance cartridge clock choice: the cartridge has no clock. Room: ~24 characters.
+option-gba-clock-off = Ausente
+# Context: Game Boy Advance General tab, the time the cartridge clock starts from. Room: ~24 characters.
+option-gba-rtc = Hora inicial del reloj
+    .help = La hora del equipo adelanta el reloj guardado según el tiempo transcurrido. Fija empieza siempre en la misma fecha y no guarda nada.
+# Context: Game Boy Advance clock start choice: the computer's time. Room: ~28 characters.
+option-gba-rtc-host = Hora del equipo
+# Context: Game Boy Advance clock start choice: a fixed date. Room: ~28 characters.
+option-gba-rtc-fixed = Fija (2000-01-01)
+# Context: Game Boy Advance Video tab, which handheld screen the picture imitates. Room: ~24 characters.
+option-gba-screen = Modelo de pantalla
+    .help = La pantalla que imita la imagen. Por ahora todos los modelos muestran colores sin filtrar: aún no hay perfiles medidos.
+# Context: Game Boy Advance screen model choice: the original handheld. Room: ~32 characters.
+option-gba-screen-agb = Game Boy Advance (AGB)
+# Context: Game Boy Advance screen model choice: GBA SP with front light. Room: ~32 characters.
+option-gba-screen-ags001 = GBA SP (AGS-001)
+# Context: Game Boy Advance screen model choice: GBA SP with backlight. Room: ~32 characters.
+option-gba-screen-ags101 = GBA SP (AGS-101)
+# Context: Game Boy Advance screen model choice: Game Boy Micro. Room: ~32 characters.
+option-gba-screen-oxy = Game Boy Micro (OXY)
+# Context: Game Boy Advance screen model choice: the GameCube adapter. Room: ~32 characters.
+option-gba-screen-gbp = Game Boy Player
+# Context: Game Boy Advance Video tab, LCD frame blending. Room: ~24 characters.
+option-gba-blend = Mezcla de fotogramas
+    .help = Mezcla cada fotograma con el anterior, como hacía el LCD lento. La necesitan los juegos que parpadean a propósito.
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-off = Desactivada
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-quarter = 25%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-half = 50%
+# Context: Game Boy Advance frame blending choice. Room: ~24 characters.
+option-gba-blend-three-quarters = 75%
+# Context: Game Boy Advance Video tab, the shader row named for the handheld's LCD. Room: ~24 characters.
+option-shader-for-gba = Presentación LCD
+    .help = Un preajuste dibujado sobre la pantalla, nunca sobre los menús. Necesita OpenGL; sin él, la imagen se dibuja simple. El modelo de pantalla y la mezcla están aparte en esta página.

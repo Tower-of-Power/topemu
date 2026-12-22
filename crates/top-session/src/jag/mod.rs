@@ -2,13 +2,13 @@
 //! Native Jaguar session. The board owns guest time and devices.
 //! The session owns timed input, retained output and durable confirmation.
 
-use alloc::{collections::VecDeque, sync::Arc, vec::Vec};
+use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::num::NonZeroU64;
 use top_core::{
     CdMedia, Play, Slot, System,
     jag::{
-        Board, Cartridge, CartridgeFormat, ClockScale, Firmware, Jag, JagBootError, JagMachine,
-        JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
+        Board, Cartridge, CartridgeFormat, ClockScale, Controller, Firmware, Jag, JagBootError,
+        JagMachine, JagOptions, JagStandard, SaveImage, SaveKind, Sideload,
     },
 };
 use top_host_api::{
@@ -33,7 +33,6 @@ mod stops;
 
 pub use debug::{DSP, DSP_SPACE, GPU, GPU_SPACE};
 
-pub use movie::JagMovie;
 pub use options::{
     CD_SPEED_CLAIM_REFUSAL, CD_SPEED_KEY, CLOCK_SCALE_CLAIM_REFUSAL, CLOCK_SCALE_KEY,
     IDLE_LOOP_CLAIM_REFUSAL, IDLE_LOOP_KEY, JagReplayIdentity, SIDELOAD_CLAIM_REFUSAL,
@@ -42,6 +41,11 @@ pub use options::{
 
 /// Stable identifier for host diagnostics on identity mismatch.
 pub const STATE_SETTINGS: &str = "Jaguar board, firmware or machine options";
+
+pub use movie::JagMovie;
+
+/// Encoder states one host motion event can queue per axis.
+const MOTION_LIMIT: i32 = 64;
 
 const INPUT_LIMIT: usize = 1024;
 /// Integrity report key that labels an uploaded executable (ADR-0035).
@@ -68,6 +72,32 @@ enum Input {
         port: u8,
         keys: u16,
     },
+    SocketPad {
+        port: u8,
+        socket: u8,
+        buttons: u16,
+    },
+    SocketKeypad {
+        port: u8,
+        socket: u8,
+        keys: u16,
+    },
+    Attach {
+        port: u8,
+        device: Controller,
+    },
+    Socket {
+        port: u8,
+        socket: u8,
+        connected: bool,
+    },
+    /// Encoder motion and the mouse buttons held with it.
+    Motion {
+        port: u8,
+        dx: i8,
+        dy: i8,
+        buttons: u8,
+    },
     Tray(bool),
     Disc(Option<u16>),
 }
@@ -91,7 +121,8 @@ pub struct JagSession {
     saves: [Option<saves::Journal>; 3],
     disc_count: u32,
     info: CoreInfo,
-    pad: PortDevice,
+    /// Every device by its code; port 1 takes those before the mice.
+    devices: [PortDevice; 8],
     categories: Vec<OptionCategory>,
     options: Vec<OptionDef>,
     recording: Option<JagMovie>,
@@ -110,12 +141,12 @@ impl JagSession {
         seed: u64,
         instance: NonZeroU64,
         label: &str,
-        pad_label: &str,
+        device_labels: &[String; 8],
     ) -> Result<Self, JagBootError> {
         let cartridge = cartridge
             .map(|bytes| Cartridge::parse(bytes, CartridgeFormat::Raw))
             .transpose()?;
-        Self::boot_cartridge(firmware, cartridge, seed, instance, label, pad_label)
+        Self::boot_cartridge(firmware, cartridge, seed, instance, label, device_labels)
     }
 
     /// Start with explicitly resolved retail cartridge media.
@@ -128,7 +159,7 @@ impl JagSession {
         seed: u64,
         instance: NonZeroU64,
         label: &str,
-        pad_label: &str,
+        device_labels: &[String; 8],
     ) -> Result<Self, JagBootError> {
         Self::boot_with_discs(
             firmware,
@@ -137,7 +168,7 @@ impl JagSession {
             seed,
             instance,
             label,
-            pad_label,
+            device_labels,
         )
     }
 
@@ -152,7 +183,7 @@ impl JagSession {
         seed: u64,
         instance: NonZeroU64,
         label: &str,
-        pad_label: &str,
+        device_labels: &[String; 8],
     ) -> Result<Self, JagBootError> {
         Self::boot_with_options(
             firmware,
@@ -160,7 +191,7 @@ impl JagSession {
             discs,
             seed,
             instance,
-            (label, pad_label),
+            (label, device_labels),
             JagOptions::default(),
         )
     }
@@ -175,7 +206,7 @@ impl JagSession {
         discs: Arc<[CdMedia]>,
         seed: u64,
         instance: NonZeroU64,
-        (label, pad_label): (&str, &str),
+        (label, device_labels): (&str, &[String; 8]),
         options: JagOptions,
     ) -> Result<Self, JagBootError> {
         let disc_count = u32::try_from(discs.len()).map_err(|_| JagBootError::CdMedia)?;
@@ -187,7 +218,7 @@ impl JagSession {
             disc_count,
             cd_override_available,
             label,
-            pad_label,
+            device_labels,
         ))
     }
 
@@ -201,7 +232,7 @@ impl JagSession {
         sideload: Sideload,
         seed: u64,
         instance: NonZeroU64,
-        (label, pad_label): (&str, &str),
+        (label, device_labels): (&str, &[String; 8]),
         options: JagOptions,
     ) -> Result<Self, JagBootError> {
         let cd_override_available = JagOptions::cd_override_available(&firmware);
@@ -211,7 +242,7 @@ impl JagSession {
             0,
             cd_override_available,
             label,
-            pad_label,
+            device_labels,
         ))
     }
 
@@ -220,7 +251,7 @@ impl JagSession {
         disc_count: u32,
         cd_override_available: bool,
         label: &str,
-        pad_label: &str,
+        device_labels: &[String; 8],
     ) -> Self {
         let options = system.jag_options();
         let saves = SaveKind::ALL.map(|kind| system.jag_save_image(kind).map(saves::Journal::new));
@@ -249,10 +280,10 @@ impl JagSession {
                 systems: alloc::vec![if board == Board::Cart { "jag" } else { "jagcd" }.into()],
                 content_types: alloc::vec!["j64".into(), "rom".into()],
             },
-            pad: PortDevice {
-                id: 1,
-                label: pad_label.into(),
-            },
+            devices: core::array::from_fn(|code| PortDevice {
+                id: u32::try_from(code).unwrap_or_default(),
+                label: device_labels[code].clone(),
+            }),
             debug: stops::Debug::default(),
         }
     }
@@ -358,13 +389,40 @@ impl JagSession {
                 }
             }
             match input {
-                Input::Pad { port, buttons } => {
-                    let pad = input::with_buttons(self.system.jag_pad(port), buttons);
-                    self.system.jag_set_pad(port, pad);
+                Input::Pad { port, buttons } => self.apply_buttons(port, 0, buttons),
+                Input::Keypad { port, keys } => self.apply_keypad(port, 0, keys),
+                Input::SocketPad {
+                    port,
+                    socket,
+                    buttons,
+                } => {
+                    if self.system.jag_controller(port) == Controller::TeamTap {
+                        self.apply_buttons(port, socket, buttons);
+                    }
                 }
-                Input::Keypad { port, keys } => {
-                    let pad = input::with_keypad(self.system.jag_pad(port), keys);
-                    self.system.jag_set_pad(port, pad);
+                Input::SocketKeypad { port, socket, keys } => {
+                    if self.system.jag_controller(port) == Controller::TeamTap {
+                        self.apply_keypad(port, socket, keys);
+                    }
+                }
+                Input::Attach { port, device } => {
+                    let _ = self.system.jag_attach(port, device);
+                }
+                Input::Socket {
+                    port,
+                    socket,
+                    connected,
+                } => {
+                    let _ = self.system.jag_attach_socket(port, socket, connected);
+                }
+                Input::Motion {
+                    port,
+                    dx,
+                    dy,
+                    buttons,
+                } => {
+                    self.system.jag_move(port, dx.into(), dy.into());
+                    self.system.jag_set_mouse_buttons(port, buttons);
                 }
                 Input::Reset => {
                     let _ = self.system.jag_schedule_reset(at);
@@ -381,6 +439,30 @@ impl JagSession {
                 }
             }
         }
+    }
+
+    fn apply_buttons(&mut self, port: u8, socket: u8, buttons: u16) {
+        let held = self.system.jag_socket_pad(port, socket);
+        let pad = input::with_buttons(held, buttons);
+        self.system.jag_set_socket_pad(port, socket, pad);
+    }
+
+    fn apply_keypad(&mut self, port: u8, socket: u8, keys: u16) {
+        let held = self.system.jag_socket_pad(port, socket);
+        let pad = input::with_keypad(held, keys);
+        self.system.jag_set_socket_pad(port, socket, pad);
+    }
+
+    /// The device of a port once the inputs at the current cut apply.
+    fn requested_controller(&self, port: u8) -> Controller {
+        let cut = self.cut();
+        self.events.iter().take_while(|(at, _)| *at == cut).fold(
+            self.system.jag_controller(port),
+            |held, &(_, input)| match input {
+                Input::Attach { port: at, device } if at == port => device,
+                _ => held,
+            },
+        )
     }
 
     fn requested_tray(&self) -> (bool, Option<u16>) {
@@ -579,14 +661,61 @@ impl CoreSession for JagSession {
         if at.edge < self.cut().edge {
             return Err(EventError::Past);
         }
-        let input = match event.kind {
-            HostEventKind::Pad { port, buttons } if port < 2 => Input::Pad {
-                port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
+        let kind = event.kind;
+        let input = match kind {
+            HostEventKind::Pad { port, buttons } => Input::Pad {
+                port: jag_port(port)?,
                 buttons,
             },
-            HostEventKind::AtariKeypad { port, rows } if port < 2 => Input::Keypad {
-                port: u8::try_from(port).map_err(|_| EventError::Unsupported)?,
+            HostEventKind::AtariKeypad { port, rows } => Input::Keypad {
+                port: jag_port(port)?,
                 keys: input::keypad_keys(rows).ok_or(EventError::Unsupported)?,
+            },
+            HostEventKind::TapPad {
+                ea: false,
+                port,
+                socket,
+                buttons,
+            } if socket < 4 => Input::SocketPad {
+                port: jag_port(port)?,
+                socket,
+                buttons,
+            },
+            HostEventKind::JagTapKeypad { port, socket, rows } if socket < 4 => {
+                Input::SocketKeypad {
+                    port: jag_port(port)?,
+                    socket,
+                    keys: input::keypad_keys(rows).ok_or(EventError::Unsupported)?,
+                }
+            }
+            HostEventKind::JagAttach { port, device } => {
+                let port = jag_port(port)?;
+                Input::Attach {
+                    port,
+                    device: Controller::from_code(device)
+                        .filter(|device| device.fits(port))
+                        .ok_or(EventError::Unsupported)?,
+                }
+            }
+            HostEventKind::JagTapSocket {
+                port,
+                socket,
+                connected,
+            } if socket < 4 => Input::Socket {
+                port: jag_port(port)?,
+                socket,
+                connected,
+            },
+            HostEventKind::Mouse {
+                port,
+                dx,
+                dy,
+                buttons,
+            } => Input::Motion {
+                port: jag_port(port)?,
+                dx: motion(dx),
+                dy: motion(dy),
+                buttons: buttons & 3,
             },
             HostEventKind::Reset(ResetKind::Soft) => Input::Reset,
             HostEventKind::DiscEjected(open) if self.system.jag_cd_tray().is_some() => {
@@ -734,24 +863,41 @@ impl OptionSet for JagSession {
 
 impl PortSet for JagSession {
     fn devices(&self, port: u32) -> &[PortDevice] {
-        if port < 2 {
-            core::slice::from_ref(&self.pad)
-        } else {
-            &[]
+        match port {
+            0 => &self.devices[..usize::from(Controller::MouseSt as u8)],
+            1 => &self.devices,
+            _ => &[],
         }
     }
 
     fn device(&self, port: u32) -> Option<u32> {
-        (port < 2).then_some(self.pad.id)
+        let port = jag_port(port).ok()?;
+        Some(u32::from(self.requested_controller(port) as u8))
     }
 
+    /// Plug a device in at the current cut, as a recorded input: the machine
+    /// is never rebuilt.
     fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
-        if self.device(port) == Some(device) {
-            Ok(())
-        } else {
-            Err(ControlError::Unsupported)
+        if self.devices(port).iter().all(|d| d.id != device) {
+            return Err(ControlError::Unsupported);
         }
+        if self.device(port) == Some(device) {
+            return Ok(());
+        }
+        let device = u8::try_from(device).map_err(|_| ControlError::Invalid)?;
+        self.media_input(HostEventKind::JagAttach { port, device })
     }
+}
+
+fn jag_port(port: u32) -> Result<u8, EventError> {
+    u8::try_from(port)
+        .ok()
+        .filter(|&port| port < 2)
+        .ok_or(EventError::Unsupported)
+}
+
+fn motion(states: i32) -> i8 {
+    i8::try_from(states.clamp(-MOTION_LIMIT, MOTION_LIMIT)).unwrap_or_default()
 }
 
 #[cfg(test)]

@@ -301,7 +301,7 @@ pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use nvm::MemoryTrack;
 pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use options::{CdSpeed, ClockScale, JagOptions};
-pub use ports::Pad;
+pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
 pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_SETTINGS};

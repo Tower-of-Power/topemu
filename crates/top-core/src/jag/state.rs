@@ -33,6 +33,7 @@ use super::{
 use crate::{CdMedia, System};
 
 const BOARD: ([u8; 4], [u8; 4]) = (*b"JAGB", [0; 4]);
+const BOARD_VERSION: u16 = 3;
 const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
 const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
 
@@ -330,7 +331,7 @@ impl Stateful for JagMachine {
     type Scalars = JagScalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD.0;
-    const VERSION: u16 = 2;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &Parameters {
         &self.params
@@ -369,7 +370,7 @@ impl Stateful for JagMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<BoardState>(w, BOARD, 2);
+        describe::<BoardState>(w, BOARD, BOARD_VERSION);
         describe::<BusState>(w, BUS, 1);
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
@@ -505,11 +506,9 @@ impl Stateful for JagMachine {
             || !s.bus.matches_risc(DSP, s.dsp.pending())
             || !s.jerry.valid_at(cut.edge, period)
             || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
-            || !s
-                .op
-                .valid_at(&s.bus, &s.tom.raster, cut.edge, period, s.board.unlocked)
+            || !s.op.valid_at(&s.bus, &s.tom.raster, cut.edge, period)
             || !blitter::Blitter::from_state(&s.blitter)
-                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, s.board.unlocked))
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -570,7 +569,7 @@ fn visit<T: Pod>(
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         let s = &mut s.base;
-        visit(v, BOARD, 2, &mut s.board)?;
+        visit(v, BOARD, BOARD_VERSION, &mut s.board)?;
         visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
             CPU.1,
@@ -743,6 +742,7 @@ fn registered_file_layouts_match_descriptors() {
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(BOARD.0, BOARD_VERSION, layout::<BoardState>());
     assert_locked_layout(
         super::ports::CHUNK.0,
         super::ports::VERSION,

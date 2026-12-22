@@ -14,7 +14,10 @@ use top_core::{
 };
 use top_session::{
     A7800Session,
-    a7800::{LaunchError, PowerOn, battery_filename, eeprom_filename, hsc_filename},
+    a7800::{
+        LaunchError, PowerOn, battery_filename, debug::symbols::A7800Symbols, eeprom_filename,
+        hsc_filename,
+    },
 };
 
 pub use top_core::cartridge::a7800::BoardChoice;
@@ -220,6 +223,19 @@ impl Prepared {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
+        self.spawn_with_symbols(clock, options, A7800Symbols::default())
+    }
+
+    /// Spawn with symbol and source sidecars supplied by the host.
+    ///
+    /// # Errors
+    /// Reports save I/O, core startup and session launch errors.
+    pub fn spawn_with_symbols(
+        self,
+        clock: impl Clock + Send + 'static,
+        options: RuntimeOptions,
+        symbols: A7800Symbols,
+    ) -> io::Result<(Runtime, FrameReceiver)> {
         Runtime::spawn_with_auxiliaries(
             clock,
             self.save_path.map(SavePath::A7800Battery),
@@ -239,7 +255,7 @@ impl Prepared {
                             )
                         },
                     )?;
-                A7800Session::boot_with_saves(
+                let mut session = A7800Session::boot_with_saves(
                     &resolved,
                     PowerOn::default(),
                     Some(&self.bios),
@@ -254,7 +270,11 @@ impl Prepared {
                     top_cheats::Patches::new(),
                     std::num::NonZeroU64::MIN,
                 )
-                .map_err(launch_error)
+                .map_err(launch_error)?;
+                if !symbols.is_empty() {
+                    session.set_symbols(symbols);
+                }
+                Ok(session)
             },
         )
     }

@@ -37,7 +37,8 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
         | Profile::NesFourScore
-        | Profile::PcePad => &[0],
+        | Profile::PcePad
+        | Profile::PceMultitap => &[0],
         _ => &[0, 1],
     }
 }
@@ -155,7 +156,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::NeoGeoDial => "Neo Geo",
         Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
-        Profile::PcePad => "PC Engine / TurboGrafx-16",
+        Profile::PcePad | Profile::PceMultitap => "PC Engine / TurboGrafx-16",
         Profile::PcfxPad | Profile::PcfxMouse => "PC-FX",
         _ => "Master System",
     }
@@ -224,8 +225,11 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
                     ),
-                    System::PcEngine | System::PcEngineCd | System::SuperGrafx => {
-                        p == Profile::PcePad
+                    System::PcEngine
+                    | System::PcEngineCd
+                    | System::PcEngineLd
+                    | System::SuperGrafx => {
+                        matches!(p, Profile::PcePad | Profile::PceMultitap)
                     }
                     System::PcFx => matches!(p, Profile::PcfxPad | Profile::PcfxMouse),
                     System::NeoGeoCd
@@ -236,6 +240,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     | System::NeoGeoPocketColor
                     | System::GameBoy
                     | System::GameBoyColor
+                    | System::Gba
                     | System::Lynx
                     | System::All
                     | System::Unidentified => false,
@@ -389,7 +394,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                     return pad_row(name, action, port, base, global_pad, overridden);
                 }
                 BindingRow {
-                    action: if profile == Profile::SnesMultitap {
+                    action: if matches!(profile, Profile::SnesMultitap | Profile::PceMultitap) {
                         format!("Player {} {name}", action / 16 + 2)
                     } else if profile == Profile::NesFourScore {
                         format!("Player {} {name}", action / 16 + 1)

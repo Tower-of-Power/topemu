@@ -4,7 +4,7 @@
 //! The region strap is independent of cartridge dump bit order, which the
 //! image loader resolves before construction.
 
-use super::mapper;
+use super::{PceController, mapper};
 
 /// Base parts admitted to the HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,7 +37,7 @@ pub enum PceRevision {
 /// (`top_cart::pce::Prepared::mapper`).
 pub use top_cart::pce::Mapper as PceMapper;
 
-/// Base settings for a HuCard board with a VCE and one digital pad. A CD
+/// Base settings for a HuCard board with a VCE and a controller topology. A CD
 /// composition supplies its expansion and normalized firmware separately.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PceProfile {
@@ -45,6 +45,7 @@ pub struct PceProfile {
     pub region: PceRegion,
     pub revision: PceRevision,
     pub mapper: PceMapper,
+    pub controller: PceController,
     pub boot_seed: u64,
 }
 
@@ -57,6 +58,7 @@ impl PceProfile {
             region: PceRegion::Japan,
             revision: PceRevision::Huc6280A,
             mapper: PceMapper::Linear,
+            controller: PceController::Digital,
             boot_seed: 0,
         }
     }
@@ -77,7 +79,7 @@ impl PceProfile {
             self.revision as u8,
             self.revision as u8,
             mapper::code(self.mapper),
-            1,
+            self.controller.code(),
             0,
             0,
             0,

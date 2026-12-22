@@ -25,7 +25,9 @@ pub struct JagLaunch {
     pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
-    pub pad_label: String,
+    /// Names of the port devices, indexed by [`top_core::jag::Controller`]
+    /// code.
+    pub device_labels: [String; 8],
 }
 
 impl JagLaunch {
@@ -48,7 +50,7 @@ impl JagLaunch {
                 sideload,
                 0,
                 NonZeroU64::MIN,
-                (&self.label, &self.pad_label),
+                (&self.label, &self.device_labels),
                 self.machine_options,
             ),
             None => JagSession::boot_with_options(
@@ -57,7 +59,7 @@ impl JagLaunch {
                 Arc::from([]),
                 0,
                 NonZeroU64::MIN,
-                (&self.label, &self.pad_label),
+                (&self.label, &self.device_labels),
                 self.machine_options,
             ),
         }
@@ -289,7 +291,7 @@ mod tests {
             ]
             .map(|name| dir.join(name)),
             label: "Synthetic Jaguar CD".into(),
-            pad_label: "Pad".into(),
+            device_labels: Default::default(),
         }
     }
 

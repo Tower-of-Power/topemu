@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The desktop's global BIOS settings and the paths used at the next start.
 use std::{
+    borrow::Cow,
     fs, io,
     io::Read,
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, Sender},
 };
 
+use top_content::PcfxBoard;
 use top_host_api::OptionSet;
 use top_platform_sdl::{Window, choose_firmware, choose_folder};
 use top_runtime::{
@@ -16,7 +18,16 @@ use top_runtime::{
 use top_session::{MdSettings, SmsBios, SmsBoard, TMSS_KEY};
 use top_ui::settings::{AlternativeBoot, BiosEdit, BiosPage, BiosRow};
 
-use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcecd, pcfx, tdo};
+use crate::launch::{a2600, gb, neogeo, ngcd, ngp, pcecd, pceld, pcfx, tdo};
+
+/// The PC-FX board whose BIOS `key` names.
+fn pcfx_board(key: &str) -> Option<PcfxBoard> {
+    match key {
+        pcfx::BIOS => Some(PcfxBoard::Console),
+        pcfx::FXGA_BIOS => Some(PcfxBoard::Fxga),
+        _ => None,
+    }
+}
 
 pub(crate) const FOLDER: &str = "folder";
 const OPEN_BOOT: &str = "Built-in open boot ROM";
@@ -235,13 +246,14 @@ enum Picker {
     Sms(SmsBoard),
     Ngcd(ngcd::Slot),
     Tdo(tdo::Slot),
-    Pcfx,
+    Pcfx(PcfxBoard),
     Pac(PacSlot),
     Supercharger,
     GameBoy(top_content::firmware::gb::Role),
     Pocket(top_content::firmware::ngp::Role),
     NeoGeo(top_content::firmware::neogeo::Role),
     PceCard(pcecd::Card),
+    NecPac,
 }
 
 type Choice = (Picker, io::Result<Option<PathBuf>>);
@@ -348,13 +360,14 @@ impl Settings {
                     })
                     .or_else(|| ngcd::Slot::from_key(key).map(Picker::Ngcd))
                     .or_else(|| tdo::Slot::from_key(key).map(Picker::Tdo))
-                    .or_else(|| (key == pcfx::BIOS).then_some(Picker::Pcfx))
+                    .or_else(|| pcfx_board(key).map(Picker::Pcfx))
                     .or_else(|| PacSlot::from_key(key).map(Picker::Pac))
                     .or_else(|| (key == a2600::BIOS_KEY).then_some(Picker::Supercharger))
                     .or_else(|| gb::bios_role(key).map(Picker::GameBoy))
                     .or_else(|| ngp::bios_role(key).map(Picker::Pocket))
                     .or_else(|| neogeo::bios_role(key).map(Picker::NeoGeo))
-                    .or_else(|| pcecd::Card::from_key(key).map(Picker::PceCard));
+                    .or_else(|| pcecd::Card::from_key(key).map(Picker::PceCard))
+                    .or_else(|| (key == pceld::BIOS).then_some(Picker::NecPac));
             }
             BiosEdit::DirectBoot(key) => self.store(config, key, Some(false.into()))?,
             BiosEdit::UseOpenGb(key) => {
@@ -387,13 +400,14 @@ impl Settings {
             | Picker::Sms(_)
             | Picker::Ngcd(_)
             | Picker::Tdo(_)
-            | Picker::Pcfx
+            | Picker::Pcfx(_)
             | Picker::Pac(_)
             | Picker::Supercharger
             | Picker::GameBoy(_)
             | Picker::Pocket(_)
             | Picker::NeoGeo(_)
-            | Picker::PceCard(_) => {
+            | Picker::PceCard(_)
+            | Picker::NecPac => {
                 choose_firmware(window, finished)?;
             }
         }
@@ -417,13 +431,15 @@ impl Settings {
             Picker::Sms(board) => board.bios_filename().expect("SMS firmware slot"),
             Picker::Ngcd(slot) => slot.key(),
             Picker::Tdo(slot) => slot.key(),
-            Picker::Pcfx => pcfx::BIOS,
+            Picker::Pcfx(PcfxBoard::Console) => pcfx::BIOS,
+            Picker::Pcfx(PcfxBoard::Fxga) => pcfx::FXGA_BIOS,
             Picker::Pac(slot) => slot.key(),
             Picker::Supercharger => a2600::BIOS_KEY,
             Picker::GameBoy(role) => role.id(),
             Picker::Pocket(role) => ngp::bios_key(role),
             Picker::NeoGeo(role) => neogeo::bios_key(role),
             Picker::PceCard(card) => card.key(),
+            Picker::NecPac => pceld::BIOS,
         };
         let result = match picker {
             Picker::Folder => fs::read_dir(path).map(|_| ()),
@@ -433,13 +449,14 @@ impl Settings {
             Picker::Sms(board) => read_sms_bios(board, path).map(|_| ()),
             Picker::Ngcd(slot) => slot.inspect(path).map(|_| ()),
             Picker::Tdo(slot) => slot.inspect(path),
-            Picker::Pcfx => pcfx::inspect(path),
+            Picker::Pcfx(board) => pcfx::inspect(path, board),
             Picker::Pac(slot) => top_runtime::firmware::sega_pac_bios(path, slot.0).map(|_| ()),
             Picker::Supercharger => a2600::inspect_bios(path),
             Picker::GameBoy(role) => gb::inspect_bios(role, path),
             Picker::Pocket(role) => ngp::inspect_bios(role, path),
             Picker::NeoGeo(role) => neogeo::inspect_bios(role, path),
             Picker::PceCard(card) => pcecd::inspect_bios(card, path),
+            Picker::NecPac => pceld::inspect_bios(path),
         };
         let value = result.and_then(|()| {
             path.to_str()
@@ -475,9 +492,10 @@ impl Settings {
             || ngp::bios_role(key).is_some()
             || neogeo::bios_role(key).is_some()
             || pcecd::Card::from_key(key).is_some()
+            || key == pceld::BIOS
             || ngcd::Slot::from_key(key).is_some()
             || tdo::Slot::from_key(key).is_some()
-            || key == pcfx::BIOS
+            || pcfx_board(key).is_some()
         {
             self.ngcd_status = None;
             self.page = snapshot(&config.settings, &self.default_folder);
@@ -659,10 +677,12 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::NeoGeo => neogeo::bios_role(key).is_some(),
         System::NeoGeoCd => ngcd::Slot::from_key(key).is_some(),
         System::Tdo => tdo::Slot::from_key(key).is_some(),
-        System::PcFx => key == pcfx::BIOS,
+        System::PcFx => pcfx_board(key).is_some(),
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
+        System::PcEngineLd => key == pceld::BIOS,
+        System::Gba => key == Slot::GbaBios.key(),
         System::PcEngineCd => pcecd::Card::from_key(key).is_some(),
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
@@ -717,9 +737,18 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Needed to run Japanese Mega CD games.",
         ),
         Slot::Svp => ("SVP internal ROM", "Virtua Racing can run without it."),
+        Slot::A5200Stock => (
+            "Atari 5200 stock BIOS",
+            "Required for Stock BIOS mode and integrity claims.",
+        ),
+        Slot::A5200Open => ("Atari 5200 open BIOS", "Built-in Atari 5200 monitor."),
         Slot::LynxBoot => (
             "Atari Lynx boot ROM",
             "Required for stock Atari Lynx cartridges.",
+        ),
+        Slot::GbaBios => (
+            "Game Boy Advance BIOS",
+            "Optional 16 KiB dump of the Game Boy Advance BIOS. The built-in open BIOS is used by default.",
         ),
         Slot::SnesIpl => (
             "SNES stock S-SMP IPL ROM",
@@ -733,7 +762,6 @@ pub(crate) fn slot_label(slot: Slot) -> (&'static str, &'static str) {
             "Super Game Boy 2 (SGB2) SNES program BIOS",
             "Optional 524,288-byte SGB2 SNES program ROM (snes-sgb2-bios, v1.0). Needed only when launching a Game Boy game on Super Game Boy 2.",
         ),
-        Slot::A5200Stock => ("Atari 5200 BIOS", "Needed to run Atari 5200 games."),
         Slot::A7800NtscBios => ("Atari 7800 NTSC BIOS", "Required for NTSC Atari 7800 boot."),
         Slot::A7800PalBios => ("Atari 7800 PAL BIOS", "Required for PAL Atari 7800 boot."),
         Slot::A7800HscRom => (
@@ -775,12 +803,13 @@ fn snapshot(config: &Config, default_folder: &Path) -> BiosPage {
     page.rows
         .extend(ngcd::Inventory::scan(directory).rows(config));
     page.rows.extend(tdo::bios_rows(config, directory));
-    page.rows.push(pcfx::bios_row(config, directory));
+    page.rows.extend(pcfx::bios_rows(config, directory));
     page.rows.push(a2600::bios_row(config, directory));
     page.rows.extend(gb::bios_rows(config, directory));
     page.rows.extend(ngp::bios_rows(config, directory));
     page.rows.extend(neogeo::bios_rows(config, directory));
     page.rows.extend(pcecd::bios_rows(config, directory));
+    page.rows.push(pceld::bios_row(config, directory));
     page
 }
 
@@ -802,12 +831,17 @@ fn page_with_sms_rows(
         .into_iter()
         .map(|slot| {
             let (label, detail) = slot_label(slot);
+            let detail = if slot == Slot::A5200Stock {
+                Cow::Owned(top_i18n::t!("settings-bios-detail-a5200-stock-bios"))
+            } else {
+                Cow::Borrowed(detail)
+            };
             let key = slot.key();
             let mut row = BiosRow {
                 key,
                 label,
                 status: format!("Missing · {detail}"),
-                detail: detail.into(),
+                detail: detail.as_ref().into(),
                 overridden: config.bios.contains_key(key),
                 warning: false,
                 alternative_boot: None,
@@ -858,6 +892,8 @@ fn page_with_sms_rows(
             if inspected.is_none() {
                 if slot == Slot::Tmss && dump.is_none() {
                     row.status = OPEN_BOOT.into();
+                } else if slot == Slot::GbaBios && dump.is_none() {
+                    row.status = "Built-in open BIOS (default) · Stock BIOS absent".into();
                 } else if slot == Slot::SnesIpl && dump.is_none() {
                     row.status = "Built-in open IPL (default) · Stock IPL absent".into();
                 } else if slot == Slot::SgbBios && dump.is_none() {

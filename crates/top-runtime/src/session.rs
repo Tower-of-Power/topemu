@@ -392,6 +392,13 @@ pub trait RuntimeSession {
 
     fn acknowledge_snes_rtc(&mut self, _id: u64, _ack: WriteAck) {}
 
+    /// The cartridge clock record of a GBA board, written only at a commit.
+    fn gba_rtc_write(&mut self, _force: bool) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_gba_rtc(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn lynx_nvram_write(&mut self) -> Option<(u64, Vec<u8>)> {
         None
     }
@@ -1128,6 +1135,10 @@ impl RuntimeRewind for top_session::A2600Session {
 }
 
 impl RuntimeSession for top_session::A7800Session {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }
@@ -2260,7 +2271,7 @@ impl RuntimeSession for LinkedLynxSession {
 
 impl RuntimeRewind for top_session::PceSession {
     fn integrity_mode(&self) -> bool {
-        false
+        top_session::PceSession::integrity_mode(self)
     }
     fn configure_rewind(&mut self, bytes: usize, fields: usize) -> bool {
         self.configure_rewind(bytes, fields)
@@ -2286,6 +2297,19 @@ impl RuntimeRewind for top_session::PceSession {
 }
 
 impl RuntimeSession for top_session::PceSession {
+    fn gdb_target(&mut self) -> Option<&mut dyn crate::gdb::GdbTarget> {
+        Some(self)
+    }
+
+    fn set_integrity_mode(&mut self, enabled: bool) -> Result<(), top_host_api::DebugError> {
+        self.set_pce_integrity_mode(enabled);
+        Ok(())
+    }
+
+    fn debugger_status(&mut self) -> (bool, bool) {
+        (top_session::PceSession::integrity_mode(self), false)
+    }
+
     fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
         Some(self)
     }
@@ -2308,7 +2332,7 @@ impl RuntimeSession for top_session::PceSession {
         Some(top_session::PceSession::pause_handle(self))
     }
     fn port_one_device(&self) -> Option<u32> {
-        Some(top_session::pce::PCE_JOYPAD)
+        Some(top_session::PceSession::port_device(self))
     }
     fn rewind_session(&mut self) -> Option<&mut dyn RuntimeRewind> {
         Some(self)

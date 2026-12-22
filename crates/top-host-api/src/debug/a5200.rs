@@ -40,6 +40,15 @@ pub const A5200_INTERRUPTS: &[(&str, RuleTrigger)] = &[
     ),
 ];
 
+/// Retained costs for one interrupt source and handler address in its mapped bank.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct A5200InterruptProfile {
+    pub source: A5200Interrupt,
+    pub entry: super::ProfileAddress,
+    pub entries: u64,
+    pub inclusive: super::ProfileCost,
+}
+
 use alloc::vec::Vec;
 use core::ops::Range;
 

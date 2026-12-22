@@ -258,7 +258,7 @@
 //! TIA generates the picture and 2600-IO §13 applies. No controller here has
 //! its own clock.
 //!
-//! ## 8. SaveKey and AtariVox
+//! ## 8. `SaveKey` and `AtariVox`
 //!
 //! 30. The right jack's pins 3 and 4 (SWCHA D2 and D3) carry SDA and SCL.
 //!     The same 24LC256 protocol, wired-AND SDA readback, commit on STOP and

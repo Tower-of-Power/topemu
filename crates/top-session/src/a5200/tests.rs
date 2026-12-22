@@ -329,6 +329,11 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
 
     let mut verify = fixture();
     verify.staging.firmware = FirmwareRole::Stock;
+    let mut recorder = fixture();
+    recorder.staging.firmware = FirmwareRole::Stock;
+    recorder.begin_movie().unwrap();
+    field(&mut recorder);
+    let movie = recorder.finish_movie().unwrap().unwrap();
     verify.start_movie(movie, true).unwrap();
     assert_eq!(
         verify.active_integrity_claim(),
@@ -458,7 +463,62 @@ fn full_input_queue_refuses_trackball_motion_and_fire_as_one_report() {
     assert_eq!(session.state_hash().unwrap(), before);
 }
 
+#[test]
+fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
+    let image = [0; 4096];
+    let resolved = resolve(&image, None).unwrap();
+    let boot = |role, firmware| {
+        A5200Session::boot(
+            &resolved,
+            Config::default(),
+            role,
+            firmware,
+            A5200Seed::Default,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut open = boot(FirmwareRole::Open, None);
+    let mut testboot = boot(FirmwareRole::Testboot, Some(&top_core::a5200::OPEN_BIOS));
+    let identity = open.boot_identity().unwrap();
+    assert_eq!(
+        identity.firmware,
+        Some((FirmwareRole::Open, open.machine().a5200_bios_sha256()))
+    );
+    assert_ne!(
+        identity.fingerprint,
+        testboot.boot_identity().unwrap().fingerprint
+    );
+    // Isolate the firmware gate from cartridge provenance.
+    open.staging.catalogued = true;
+    for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
+        assert_eq!(
+            open.enter_integrity_claim(claim, Some(identity)),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(open.active_integrity_claim(), None);
+    }
+    open.begin_movie().unwrap();
+    let movie = open.finish_movie().unwrap().unwrap();
+    let mut replay = boot(FirmwareRole::Open, None);
+    assert_eq!(
+        replay.start_movie(movie.clone(), true),
+        Err(StateError::Refused)
+    );
+    assert_eq!(replay.active_integrity_claim(), None);
+    assert_eq!(
+        testboot.start_movie(movie.clone(), false),
+        Err(StateError::Incompatible)
+    );
+    replay
+        .start_movie(A5200Movie::decode(&movie.encode()).unwrap(), false)
+        .unwrap();
+}
+
+mod chips;
 mod debugger;
+
+mod memory_tools;
 
 #[test]
 fn video_debug_capture_is_read_only_and_detaches_when_disabled() {

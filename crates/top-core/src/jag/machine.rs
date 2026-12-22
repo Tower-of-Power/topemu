@@ -32,7 +32,7 @@ use super::{
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
-    ports::Pad,
+    ports::{Controller, Pad},
     sideload::{Sideload, SideloadError, development},
     state::{JagScalars, Parameters},
 };
@@ -41,8 +41,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-14/tie-1";
-pub const EPOCH: u32 = 14;
+pub(super) const POLICY: &[u8] = b"jag/epoch-16/tie-1";
+pub const EPOCH: u32 = 16;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -209,9 +209,7 @@ impl JagMachine {
         if board.state.next_system == at {
             board.tom.sample_video(at, &mut signals, &mut self.av.video);
             observe_field(debug, &board.tom.raster, at, self.bus.period);
-            board
-                .op
-                .sample_video(at, &board.tom.raster, board.state.unlocked, &mut self.bus);
+            board.op.sample_video(at, &board.tom.raster, &mut self.bus);
         }
         if let Some(cd) = &mut board.cd {
             cd.sample(at, &mut signals);
@@ -414,11 +412,9 @@ impl JagMachine {
         let board = &mut self.board;
         for channel in CHANNELS {
             match channel.key {
-                Dma::Refresh => self
-                    .bus
-                    .refresh(at, !board.state.unlocked || board.op.idle()),
-                Dma::Blitter if board.state.unlocked => board.blitter.post(at, &mut self.bus),
-                Dma::Op if board.state.unlocked => board.op.post(at, &mut self.bus),
+                Dma::Refresh => self.bus.refresh(at, board.op.idle()),
+                Dma::Blitter => board.blitter.post(at, &mut self.bus),
+                Dma::Op => board.op.post(at, &mut self.bus),
                 _ => {}
             }
         }
@@ -719,16 +715,69 @@ impl System<Jag> {
         )
     }
 
-    /// The held switches of port 0 or 1. Other ports read released.
+    /// The held switches of port 0 or 1: the pad, or tap socket 0. Other
+    /// ports read released.
     #[must_use]
     pub fn jag_pad(&self, port: u8) -> Pad {
-        self.machine.sys.board.ports.pad(port)
+        self.jag_socket_pad(port, 0)
+    }
+
+    /// The held switches of one tap socket.
+    #[must_use]
+    pub fn jag_socket_pad(&self, port: u8, socket: u8) -> Pad {
+        self.machine.sys.board.ports.pad(port, socket)
     }
 
     /// Apply a standard pad sample at the current exclusive cut. During
     /// reset the port adapter is responsible for preserving held switches.
     pub fn jag_set_pad(&mut self, port: u8, pad: Pad) {
-        self.machine.sys.board.ports.set_pad(port, pad);
+        self.jag_set_socket_pad(port, 0, pad);
+    }
+
+    /// Apply a pad sample to a tap socket at the current exclusive cut.
+    pub fn jag_set_socket_pad(&mut self, port: u8, socket: u8, pad: Pad) {
+        self.machine.sys.board.ports.set_pad(port, socket, pad);
+    }
+
+    /// The device plugged into port 0 or 1.
+    #[must_use]
+    pub fn jag_controller(&self, port: u8) -> Controller {
+        self.machine.sys.board.ports.controller(port)
+    }
+
+    /// Plug a device into a port at the current exclusive cut, with no
+    /// reset. False when the port does not take it.
+    pub fn jag_attach(&mut self, port: u8, controller: Controller) -> bool {
+        self.machine.sys.board.ports.attach(port, controller)
+    }
+
+    /// Plug or unplug a tap socket's pad at the current exclusive cut.
+    pub fn jag_attach_socket(&mut self, port: u8, socket: u8, connected: bool) -> bool {
+        self.machine
+            .sys
+            .board
+            .ports
+            .attach_socket(port, socket, connected)
+    }
+
+    /// Occupied tap sockets of a port, one bit each.
+    #[must_use]
+    pub fn jag_sockets(&self, port: u8) -> u8 {
+        self.machine.sys.board.ports.sockets(port)
+    }
+
+    /// Queue rotary or mouse motion in encoder states: `dx` right, `dy` up.
+    pub fn jag_move(&mut self, port: u8, dx: i32, dy: i32) {
+        self.machine.sys.board.ports.motion(port, dx, dy);
+    }
+
+    /// Held mouse buttons: bit 0 left, bit 1 right.
+    pub fn jag_set_mouse_buttons(&mut self, port: u8, buttons: u8) {
+        self.machine
+            .sys
+            .board
+            .ports
+            .set_mouse_buttons(port, buttons);
     }
 
     /// Schedule one reset before any other work at that reference tick.

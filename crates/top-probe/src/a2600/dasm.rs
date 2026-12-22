@@ -115,6 +115,14 @@ fn basic_line(line: &str) -> Option<u32> {
 }
 
 pub(crate) fn listing(text: &str) -> Result<Listing, String> {
+    parse_listing(text, false)
+}
+
+pub(super) fn a7800_listing(text: &str) -> Result<Listing, String> {
+    parse_listing(text, true)
+}
+
+fn parse_listing(text: &str, track_origins: bool) -> Result<Listing, String> {
     if text.len() > MAX_BYTES {
         return Err("listing exceeds the debugger's size limit".to_string());
     }
@@ -124,6 +132,7 @@ pub(crate) fn listing(text: &str) -> Result<Listing, String> {
     // it came from, and the source line the last generated comment named.
     let mut basic_file: Option<String> = None;
     let mut basic_at: Option<u32> = None;
+    let mut relocation = None;
     for raw in text.lines() {
         let line = raw.trim_end_matches('\r');
         if let Some(rest) = line.strip_prefix("------- FILE ") {
@@ -192,13 +201,28 @@ pub(crate) fn listing(text: &str) -> Result<Listing, String> {
         if mnemonic.as_deref() == Some("org") {
             out.origins.push(pc);
         }
+        if track_origins {
+            match mnemonic.as_deref() {
+                Some("org" | "rend") => relocation = None,
+                Some("rorg") => {
+                    relocation = tokens
+                        .get(usize::from(label.is_some()) + 1)
+                        .and_then(|operand| operand.split(',').next())
+                        .and_then(|operand| operand.strip_prefix('$'))
+                        .and_then(hex)
+                        .map(|address| address.wrapping_sub(pc));
+                }
+                _ => {}
+            }
+        }
+        let bus = relocation.map(|delta| pc.wrapping_add(delta));
         // An assignment prints its value where the bytes would be.
         if matches!(mnemonic.as_deref(), Some("=" | "equ" | "eqm" | "set")) {
             continue;
         }
         if let Some(label) = label {
             let label = label.trim_end_matches(':');
-            out.add_label(label.trim_start_matches('.'), pc, None);
+            out.add_label(label.trim_start_matches('.'), pc, bus);
             // A global label ends the statements batari Basic numbered.
             if !label.starts_with('.') {
                 basic_at = None;
@@ -213,7 +237,7 @@ pub(crate) fn listing(text: &str) -> Result<Listing, String> {
                 file: row_file,
                 line: row_line,
                 real: pc,
-                bus: None,
+                bus,
                 len,
             });
         }

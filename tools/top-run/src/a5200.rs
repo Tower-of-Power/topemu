@@ -18,11 +18,11 @@ use top_runtime::{
 };
 use top_session::{A5200Movie, A5200Seed, A5200Session, IntegrityClaim};
 
-pub(super) const USAGE: &str = "top-run --a5200 IMAGE FIELDS [--bios FILE | --testboot FILE] [--cart-type ID] [--model 4port|2port|original] [--trackball] [--motion FIELD:DX:DY:FIRE]... [--seed default|DECIMAL] [--hardcore | --verify] [--state-in FILE | --movie-in FILE] [--state-out FILE | --movie-out FILE] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:ADDRESS:VALUE]...";
+pub(super) const USAGE: &str = "top-run --a5200 IMAGE FIELDS [--bios FILE | --open-bios | --testboot FILE] [--cart-type ID] [--model 4port|2port|original] [--trackball] [--motion FIELD:DX:DY:FIRE]... [--seed default|DECIMAL] [--hardcore | --verify] [--state-in FILE | --movie-in FILE] [--state-out FILE | --movie-out FILE] [--ram-cheat ADDRESS:VALUE]... [--rom-cheat BANK:ADDRESS:VALUE]...";
 
 #[derive(Default)]
 struct Launch {
-    bios: Option<(FirmwareRole, PathBuf)>,
+    bios: Option<(FirmwareRole, Option<PathBuf>)>,
     scheme: Option<Scheme>,
     model: Model,
     trackball: bool,
@@ -53,7 +53,10 @@ impl Launch {
                     } else {
                         FirmwareRole::Testboot
                     };
-                    launch.bios = Some((role, path(&mut args)?));
+                    launch.bios = Some((role, Some(path(&mut args)?)));
+                }
+                Some("--open-bios") if launch.bios.is_none() => {
+                    launch.bios = Some((FirmwareRole::Open, None));
                 }
                 Some("--model") => {
                     launch.model = match text(&mut args)?.as_str() {
@@ -141,7 +144,7 @@ impl Launch {
             (None, None) => fresh_seed().map_err(|error| format!("Atari 5200 seed: {error}"))?,
         };
         let (role, firmware) = if let Some((role, path)) = self.bios {
-            (role, Some(super::read(&path)?))
+            (role, path.as_deref().map(super::read).transpose()?)
         } else {
             (FirmwareRole::Stock, None)
         };
@@ -349,6 +352,18 @@ mod tests {
                 .unwrap()
                 .contains("MissingFirmware")
         );
+    }
+
+    #[test]
+    fn a5200_open_bios_is_an_explicit_exclusive_choice() {
+        let options = Launch::parse(["--open-bios"].map(OsString::from).into_iter()).unwrap();
+        assert_eq!(options.bios, Some((FirmwareRole::Open, None)));
+        for flags in [
+            ["--open-bios", "--bios", "stock"],
+            ["--testboot", "fixture", "--open-bios"],
+        ] {
+            assert!(Launch::parse(flags.map(OsString::from).into_iter()).is_err());
+        }
     }
 
     #[test]

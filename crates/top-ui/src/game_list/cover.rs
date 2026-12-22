@@ -65,12 +65,14 @@ impl BoxAspect {
             | System::Atari5200
             | System::GameBoy
             | System::GameBoyColor
+            | System::Gba
             | System::Nes
             | System::Fds
             | System::Snes
             | System::Lynx
             | System::PcEngine
             | System::PcEngineCd
+            | System::PcEngineLd
             | System::SuperGrafx
             | System::NeoGeoPocket
             | System::NeoGeoPocketColor
@@ -98,11 +100,13 @@ impl BoxAspect {
 fn system_of(system: &str) -> System {
     match system {
         "Mega Drive" | "Genesis" => System::MegaDrive,
+        "LD-ROM²" => System::PcEngineLd,
         "Mega LD" => System::MegaLd,
         "Atari 2600" => System::Atari2600,
         "Atari 5200" | "Atari - 5200" => System::Atari5200,
         "Game Boy" | "GB" => System::GameBoy,
         "Game Boy Color" | "GBC" => System::GameBoyColor,
+        "Game Boy Advance" | "GBA" => System::Gba,
         "NES / Famicom" | "Nintendo - NES / Famicom" | "NES" | "Famicom" => System::Nes,
         "Famicom Disk System" | "Nintendo - Famicom Disk System" | "FDS" => System::Fds,
         "Super Nintendo" | "Super Famicom" | "SNES" | "Nintendo - Super Nintendo" => System::Snes,
@@ -430,6 +434,8 @@ mod tests {
             ("GB", (System::GameBoy.info().color, "GB")),
             ("Game Boy Color", (System::GameBoyColor.info().color, "GBC")),
             ("GBC", (System::GameBoyColor.info().color, "GBC")),
+            ("Game Boy Advance", (System::Gba.info().color, "GBA")),
+            ("GBA", (System::Gba.info().color, "GBA")),
             ("NES / Famicom", (System::Nes.info().color, "NES")),
             ("Famicom Disk System", (System::Fds.info().color, "FDS")),
             ("Super Nintendo", (System::Snes.info().color, "SNES")),
@@ -469,6 +475,7 @@ mod tests {
             System::Atari5200,
             System::GameBoy,
             System::GameBoyColor,
+            System::Gba,
             System::Nes,
             System::Fds,
             System::Snes,

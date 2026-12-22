@@ -19,14 +19,16 @@
 //! leaves no trace entry, no flag and no staged instruction behind.
 
 use alloc::{boxed::Box, vec::Vec};
-use top_core::{CycleBacking, CycleKind, CycleRole, a2600::BACKING_ROM};
+use top_core::{
+    CycleBacking, CycleKind, CycleRole, a2600::BACKING_ROM, a5200::debug_bus::Interrupt,
+};
 use top_host_api::{
-    A2600ProfilerView, CdlConfig, DebugError, MAX_TRACE_BYTES, ProfileAddress, Time, TraceConfig,
-    TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
+    A2600ProfilerView, CdlConfig, DebugError, MAX_TRACE_BYTES, ProfileAddress, SourceId, Time,
+    TraceConfig, TraceCpuMask, TraceEntry, TraceLogView, TraceRegisters,
 };
 use top_probe::mos6502::{self, Flow as Transfer};
 
-use super::a2600::{A2600SharedObserver, M6507};
+use super::a2600::M6507;
 use super::a2600_cdl::{Cdl, Mark as CdlMark};
 use super::a2600_profiler::{Flow, Profiler, Retired, Stage};
 use super::trace::TraceBuffer;
@@ -36,6 +38,7 @@ use super::trace::TraceBuffer;
 struct Open {
     pc: u32,
     at: u64,
+    end: Option<u64>,
     regs: Option<[u16; 6]>,
     opcode: Option<u8>,
     bytes: [u8; 3],
@@ -93,6 +96,7 @@ pub(crate) struct Snapshot {
     done: Option<Done>,
     regs: Option<[u16; 6]>,
     note: Option<(CycleRole, Option<CycleBacking>)>,
+    interrupt: Option<Interrupt>,
     trace: usize,
     cdl: Option<CdlMark>,
     stage: (usize, u64),
@@ -104,6 +108,7 @@ pub(crate) struct Collector {
     done: Option<Done>,
     regs: Option<[u16; 6]>,
     note: Option<(CycleRole, Option<CycleBacking>)>,
+    interrupt: Option<Interrupt>,
     pub(crate) trace: Option<TraceFeed>,
     pub(crate) cdl: Option<Cdl>,
     pub(crate) profile: Option<Stage>,
@@ -121,6 +126,7 @@ impl Collector {
         self.done = None;
         self.regs = None;
         self.note = None;
+        self.interrupt = None;
     }
 
     pub(crate) fn registers(&mut self, registers: [u16; 6]) {
@@ -139,12 +145,13 @@ impl Collector {
             Some(Done {
                 address: open.address(),
                 opcode: open.opcode?,
-                ticks: at.saturating_sub(open.at),
+                ticks: open.end.unwrap_or(at).saturating_sub(open.at),
             })
         });
         self.open = Some(Open {
             pc,
             at,
+            end: None,
             regs: self.regs.take(),
             opcode: None,
             bytes: [0; 3],
@@ -152,6 +159,23 @@ impl Collector {
             len: 0,
             got: 0,
         });
+    }
+
+    pub(crate) fn instruction_end(&mut self, at: u64) {
+        if let Some(open) = &mut self.open {
+            open.end = Some(at);
+        }
+    }
+
+    pub(crate) fn interrupt(&mut self, source: Interrupt) {
+        self.interrupt = Some(source);
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.forget();
+        if let Some(stage) = &mut self.profile {
+            stage.reset();
+        }
     }
 
     /// A bus cycle completed with `byte`.
@@ -181,16 +205,22 @@ impl Collector {
         open.got = 1;
         let address = open.address();
         // The predecessor now knows where control went.
+        let interrupt = self.interrupt.take();
         if let (Some(done), Some(stage)) = (self.done.take(), &mut self.profile) {
             stage.push(Retired {
                 address: done.address,
                 ticks: done.ticks,
                 flow: match mos6502::flow(done.opcode) {
-                    Transfer::Call | Transfer::Break => Flow::Call(address),
+                    Transfer::Call | Transfer::Break if interrupt.is_none() => Flow::Call(address),
                     Transfer::Return => Flow::Return,
                     _ => Flow::Plain,
                 },
             });
+        }
+        if let Some(source) = interrupt
+            && let Some(stage) = &mut self.profile
+        {
+            stage.interrupt(source, address);
         }
         if len == 1 {
             self.complete();
@@ -257,6 +287,7 @@ impl Collector {
             done: self.done,
             regs: self.regs,
             note: self.note,
+            interrupt: self.interrupt,
             trace: self.trace.as_ref().map_or(0, |feed| feed.entries.len()),
             cdl: self.cdl.as_ref().map(Cdl::mark),
             stage: self.profile.as_ref().map_or((0, 0), Stage::mark),
@@ -268,6 +299,7 @@ impl Collector {
         self.done = mark.done;
         self.regs = mark.regs;
         self.note = mark.note;
+        self.interrupt = mark.interrupt;
         if let Some(feed) = &mut self.trace {
             feed.entries.truncate(mark.trace);
         }
@@ -293,15 +325,11 @@ pub(crate) struct Collected {
 }
 
 impl Collected {
-    fn collector(obs: &mut A2600SharedObserver) -> &mut Collector {
-        obs.collect.get_or_insert_with(Box::default)
-    }
-
     /// Drop the collector when none of the three is on, so that the board stops
     /// reporting what nobody reads.
-    fn release(obs: &mut A2600SharedObserver) {
-        if obs.collect.as_ref().is_some_and(|c| !c.active()) {
-            obs.collect = None;
+    fn release(collector: &mut Option<Box<Collector>>) {
+        if collector.as_ref().is_some_and(|c| !c.active()) {
+            *collector = None;
         }
     }
 
@@ -317,11 +345,12 @@ impl Collected {
 
     pub(crate) fn set_trace(
         &mut self,
-        obs: &mut A2600SharedObserver,
+        collector: &mut Option<Box<Collector>>,
         config: Option<TraceConfig>,
+        cpu: TraceCpuMask,
     ) -> Result<(), DebugError> {
         if let Some(config) = config {
-            if !config.is_valid_for(TraceCpuMask::M6507) {
+            if !config.is_valid_for(cpu) {
                 return Err(DebugError::InvalidTarget);
             }
             if self.trace_config() == Some(config) {
@@ -333,16 +362,17 @@ impl Collected {
                 .as_ref()
                 .map_or(self.trace_seq, TraceBuffer::next_seq);
             self.trace = Some(TraceBuffer::new(config, self.trace_epoch, next));
-            Self::collector(obs).trace = Some(TraceFeed::new(config.capture_registers));
+            collector.get_or_insert_with(Box::default).trace =
+                Some(TraceFeed::new(config.capture_registers));
             return Ok(());
         }
         if let Some(buffer) = self.trace.take() {
             self.trace_seq = buffer.next_seq();
         }
-        if let Some(collector) = &mut obs.collect {
+        if let Some(collector) = collector {
             collector.trace = None;
         }
-        Self::release(obs);
+        Self::release(collector);
         Ok(())
     }
 
@@ -355,40 +385,54 @@ impl Collected {
         Ok(())
     }
 
-    pub(crate) fn cdl(obs: &A2600SharedObserver) -> Option<&Cdl> {
-        obs.collect.as_ref()?.cdl.as_ref()
+    pub(crate) fn cdl(collector: Option<&Collector>) -> Option<&Cdl> {
+        collector?.cdl.as_ref()
     }
 
     pub(crate) fn set_cdl(
         &mut self,
-        obs: &mut A2600SharedObserver,
+        collector: &mut Option<Box<Collector>>,
         config: Option<CdlConfig>,
         rom_len: usize,
         cart_ram_len: usize,
     ) -> Result<(), DebugError> {
+        self.configure_cdl(collector, config, TraceCpuMask::M6507, |config, epoch| {
+            Cdl::new(config, rom_len, cart_ram_len, epoch)
+        })
+    }
+
+    pub(crate) fn configure_cdl(
+        &mut self,
+        collector: &mut Option<Box<Collector>>,
+        config: Option<CdlConfig>,
+        cpu: TraceCpuMask,
+        create: impl FnOnce(CdlConfig, u64) -> Cdl,
+    ) -> Result<(), DebugError> {
         if let Some(config) = config {
-            if !Cdl::valid(config) {
+            if config.cpus != cpu {
                 return Err(DebugError::InvalidTarget);
             }
-            if Self::cdl(obs).is_some_and(|cdl| cdl.config() == config) {
+            if Self::cdl(collector.as_deref()).is_some_and(|cdl| cdl.config() == config) {
                 return Ok(());
             }
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
-            Self::collector(obs).cdl =
-                Some(Cdl::new(config, rom_len, cart_ram_len, self.cdl_epoch));
+            collector.get_or_insert_with(Box::default).cdl = Some(create(config, self.cdl_epoch));
             return Ok(());
         }
-        if let Some(collector) = &mut obs.collect {
+        if let Some(collector) = collector {
             collector.cdl = None;
         }
         self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
-        Self::release(obs);
+        Self::release(collector);
         Ok(())
     }
 
-    pub(crate) fn clear_cdl(&mut self, obs: &mut A2600SharedObserver) -> Result<(), DebugError> {
+    pub(crate) fn clear_cdl(
+        &mut self,
+        collector: &mut Option<Box<Collector>>,
+    ) -> Result<(), DebugError> {
         self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
-        obs.collect
+        collector
             .as_mut()
             .and_then(|c| c.cdl.as_mut())
             .ok_or(DebugError::Unavailable)?
@@ -400,20 +444,20 @@ impl Collected {
         self.profiler.is_some()
     }
 
-    pub(crate) fn set_profiler(&mut self, obs: &mut A2600SharedObserver, enabled: bool) {
+    pub(crate) fn set_profiler(&mut self, collector: &mut Option<Box<Collector>>, enabled: bool) {
         if enabled == self.profiler_enabled() {
             return;
         }
         if enabled {
             self.profiler_epoch = self.profiler_epoch.wrapping_add(1);
             self.profiler = Some(Profiler::new(self.profiler_epoch));
-            Self::collector(obs).profile = Some(Stage::default());
+            collector.get_or_insert_with(Box::default).profile = Some(Stage::default());
         } else {
             self.profiler = None;
-            if let Some(collector) = &mut obs.collect {
+            if let Some(collector) = collector {
                 collector.profile = None;
             }
-            Self::release(obs);
+            Self::release(collector);
         }
     }
 
@@ -424,15 +468,24 @@ impl Collected {
             .ok_or(DebugError::Unavailable)
     }
 
+    pub(crate) fn interrupt_profile(
+        &self,
+    ) -> Result<Vec<top_host_api::A5200InterruptProfile>, DebugError> {
+        self.profiler
+            .as_ref()
+            .map(Profiler::interrupts)
+            .ok_or(DebugError::Unavailable)
+    }
+
     pub(crate) fn clear_profiler(
         &mut self,
-        obs: &mut A2600SharedObserver,
+        collector: &mut Option<Box<Collector>>,
     ) -> Result<(), DebugError> {
         self.profiler
             .as_mut()
             .ok_or(DebugError::Unavailable)?
             .clear();
-        if let Some(stage) = obs.collect.as_mut().and_then(|c| c.profile.as_mut()) {
+        if let Some(stage) = collector.as_mut().and_then(|c| c.profile.as_mut()) {
             stage.clear();
         }
         Ok(())
@@ -440,8 +493,8 @@ impl Collected {
 
     /// A run starts. One that does not follow the last observed one lost the
     /// instruction in flight and the stack context.
-    pub(crate) fn begin(&mut self, obs: &mut A2600SharedObserver, continuous: bool) {
-        let Some(collector) = &mut obs.collect else {
+    pub(crate) fn begin(&mut self, collector: &mut Option<Box<Collector>>, continuous: bool) {
+        let Some(collector) = collector else {
             return;
         };
         if !continuous {
@@ -459,14 +512,21 @@ impl Collected {
     }
 
     /// A run ended at `cut`. A pass the machine kept publishes what it collected.
-    pub(crate) fn end(&mut self, obs: &mut A2600SharedObserver, cut: Time, kept: bool) {
-        let Some(collector) = &mut obs.collect else {
+    pub(crate) fn end(
+        &mut self,
+        collector: &mut Option<Box<Collector>>,
+        cut: Time,
+        kept: bool,
+        source: SourceId,
+    ) {
+        let Some(collector) = collector else {
             return;
         };
         if let Some(feed) = &mut collector.trace {
             let entries = feed.take();
             if let (true, Some(buffer)) = (kept, &mut self.trace) {
-                for entry in entries {
+                for mut entry in entries {
+                    entry.source = source;
                     buffer.record(entry);
                 }
             }
@@ -489,7 +549,7 @@ impl Collected {
     }
 
     /// A load, a rewind or a reset: what was collected describes another timeline.
-    pub(crate) fn timeline_changed(&mut self, obs: &mut A2600SharedObserver) {
+    pub(crate) fn timeline_changed(&mut self, collector: &mut Option<Box<Collector>>) {
         if let Some(buffer) = &mut self.trace {
             self.trace_epoch = self.trace_epoch.wrapping_add(1);
             buffer.clear(self.trace_epoch);
@@ -497,20 +557,20 @@ impl Collected {
         if let Some(profiler) = &mut self.profiler {
             profiler.clear();
         }
-        if let Some(cdl) = obs.collect.as_mut().and_then(|c| c.cdl.as_mut()) {
+        if let Some(cdl) = collector.as_mut().and_then(|c| c.cdl.as_mut()) {
             // The flags describe the program, which a load does not change, so they stay.
             self.cdl_epoch = self.cdl_epoch.wrapping_add(1);
             cdl.set_epoch(self.cdl_epoch);
         }
-        if let Some(collector) = &mut obs.collect {
+        if let Some(collector) = collector {
             collector.forget();
         }
     }
 
     /// Entering an integrity claim drops every collector.
-    pub(crate) fn clear(&mut self, obs: &mut A2600SharedObserver) {
+    pub(crate) fn clear(&mut self, collector: &mut Option<Box<Collector>>) {
         self.trace = None;
         self.profiler = None;
-        obs.collect = None;
+        *collector = None;
     }
 }

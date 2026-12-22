@@ -1,9 +1,10 @@
 # GDB stub (`top-run --gdb` and `topemu --gdb`)
 
 TopEmu exposes a single-client GDB Remote Serial Protocol (RSP) stub
-over a loopback TCP listener for the Mega Drive 68000, the Neo Geo
-family 68000 and the [PC-FX V810](#pc-fx-v810), standalone (`top-run --gdb`, Mega Drive) and attached to a
-live desktop session (`topemu --gdb`, Mega Drive and Neo Geo CD).
+over a loopback TCP listener. The desktop listener (`topemu --gdb`)
+supports the Mega Drive and Neo Geo family 68000, [PC-FX V810](#pc-fx-v810),
+and [PC Engine HuC6280](#pc-engine-huc6280). The standalone listener
+(`top-run --gdb`) supports the Mega Drive.
 It supports register and memory inspection, instruction breakpoints,
 data watchpoints, and admitted register/memory writes (subject to the
 A0-mut admission contract in `docs/debug-mutation.md`). Pass
@@ -61,7 +62,7 @@ session locks and the mutation transcript persist for the session.
 ### Live desktop attach (`topemu --gdb`)
 
 ```sh
-topemu [ROM] [--gdb [ADDR]] [--gdb-read-only]
+topemu [ROM] [--gdb [ADDR]] [--gdb-read-only | --gdb-write]
 ```
 
 Starts the desktop emulator with a non-blocking loopback GDB listener
@@ -70,8 +71,9 @@ when `ADDR` is omitted). Passing `0` as the port lets the OS choose a
 free loopback port and prints `gdb: listening on <bound_addr>`. Pass
 `--gdb-read-only` to enforce read-only mode (`E30` on mutating packets).
 Non-loopback addresses, sessions with no GDB target (Power Base Converter
-included), and `--headless*` modes are refused. PC-FX attaches through this
-path too.
+included), and `--headless*` modes are refused. PC-FX and PC Engine family
+sessions attach through this path too. PC Engine defaults to read-only and
+accepts `--gdb-write` to opt in to mutations.
 
 - **Attach:** connecting a GDB client pauses a running desktop session
   at the current canonical cut so `?`, `g`, `m`, `Z`, `M`, `P`, `G`,
@@ -298,3 +300,69 @@ The list below describes the 68000 targets.
   RSP unavailable-register encoding) in `g` and `p11` rather than
   inventing a value; stepping or continuing from reset makes it
   available.
+
+## PC Engine HuC6280
+
+`topemu --gdb` exposes the HuC6280 in PC Engine, TurboGrafx-16, SuperGrafx
+and native CD sessions. The listener binds to loopback. Attaching pauses a
+running session at its current cut. Detach or disconnect removes rules that
+belong to the remote connection. Integrity mode refuses a new attachment
+and closes an active listener.
+
+### Client qualification
+
+The [LLVM-MOS DWARF overview](https://www.llvm-mos.org/wiki/DWARF_overview)
+documents LLDB attaching to a 6502 GDB stub. Its
+[MOS DWARF specification](https://www.llvm-mos.org/wiki/DWARF_specification)
+defines debug-info register numbers. The
+[GDB target description format](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Target-Description-Format.html)
+and [LLDB remote debugging manual](https://lldb.llvm.org/use/remote.html)
+describe the protocol used for transport and target negotiation. These
+sources establish the 6502 workflow and RSP format with high confidence.
+HuC6280 register and banked-code interoperability remains unverified
+([U-1611](../unknowns/U-1611-huc6280-gdb-client.md)). No client was installed,
+built, or run for this qualification.
+
+### Wire layout and address semantics
+
+`qXfer:features:read:target.xml` advertises `huc6280` and
+`org.topemu.huc6280.core`. The table gives decimal register numbers.
+RSP packet fields use hexadecimal numbering, so speed is `pe` and the
+program counter is `p5`. The `g` and `G` packets carry 16 bytes in order.
+
+| Numbers | Registers | Width |
+|---------|-----------|-------|
+| 0–4 | A, X, Y, S, P | 8 bits each |
+| 5 | PC | 16 bits, little-endian |
+| 6–13 | MPR0–MPR7 | 8 bits each |
+| 14 | Speed (0 low, 1 high) | 8 bits, read-only |
+
+S is the raw stack register. Status writes follow the native probe's
+normalization of the break bit. A bulk write may echo the current speed
+byte unchanged. A request that changes speed refuses the entire register batch.
+
+Memory and rule addresses are logical CPU addresses in `0000`–`ffff`.
+Each access uses the current MPR for its 8 KiB page. A breakpoint follows
+the logical address across remaps. The stub accepts `Z0` and `Z1` with
+kind 0 or 1. `Z2`–`Z4` match CPU accesses to logical bytes. Single
+stepping uses the CPU's native instruction-step rule. There is no cached
+memory-map document because MPRs and mapper windows can change.
+
+Reads use side-effect-free peeks. With writes enabled, the probe resolves
+every byte to writable backing storage before committing an `M` or `X`
+packet. A range that includes a ROM, device or unmapped byte is refused
+in full. `P`, `G` and explicit resume addresses obey the probe's
+register and instruction-boundary restrictions.
+
+## Atari 7800 SALLY
+
+The desktop loopback listener exposes SALLY's little-endian `A`, `X`, `Y`, `S`,
+`P` and `PC` registers as a `mos6502` target. Reads and breakpoint addresses
+use the current 16-bit CPU mapping. Watchpoints report completed SALLY read
+and write strobes. MARIA DMA has its own debugger stream.
+
+The listener defaults to read-only for Atari 7800. Start with `--gdb-write` to
+admit register pokes and writes to contiguous writable storage through the
+debugger's mutation journal. The probe checks the cut and mapping before
+applying a packet. Register writes require a safe opcode boundary. Client
+architecture negotiation has yet to be verified with a native GDB client.

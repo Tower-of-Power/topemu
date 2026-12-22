@@ -338,6 +338,25 @@ impl ConnectorSound {
         }
     }
 
+    pub(super) fn selects_write(&self, address: u16) -> bool {
+        self.select(address)
+            .is_some_and(|i| self.chips[i].is_some())
+    }
+
+    /// Audio still configured to use the clocked generators while in INIT.
+    pub(super) fn debug_init_audio(&self, address: u16) -> Option<(usize, Option<u8>)> {
+        let index = self.select(address)?;
+        let view = self.chips[index].as_ref()?.debug_view();
+        let audc = (view.skctl.trailing_zeros() >= 2)
+            .then(|| {
+                view.audc
+                    .into_iter()
+                    .find(|value| value & 0x10 == 0 && value & 0x0f != 0)
+            })
+            .flatten();
+        Some((index, audc))
+    }
+
     pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;
@@ -366,6 +385,18 @@ impl ConnectorSound {
 
     pub(super) const fn level(&self) -> i32 {
         self.level
+    }
+
+    pub(super) fn listening_level(&self, mask: u16) -> i32 {
+        self.chips
+            .iter()
+            .enumerate()
+            .filter_map(|(i, chip)| {
+                let chip = chip.as_ref()?;
+                let enabled = (mask >> (i * 4)) & 15;
+                Some(-i32::from(chip.audio().mixed_with_mask(enabled)))
+            })
+            .sum()
     }
 
     fn irq(&self) -> Irq {

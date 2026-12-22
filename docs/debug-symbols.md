@@ -364,9 +364,8 @@ See [Atari Lynx debugger guide](debug-atari-lynx.md#names-and-source) and
 # PC-FX debugger symbols and source
 
 The V810 reader is `top_probe::symbols::v810::V810Symbols`; the module header of
-`crates/top-probe/src/symbols/v810.rs` is its specification. The desktop app does
-not read these sidecars yet: the reader waits for the PC-FX debugger to call it,
-so there are no PC-FX names, source excerpts or `file:line` breakpoints in the UI.
+`crates/top-probe/src/symbols/v810.rs` is its specification. The desktop app
+loads the sidecars of the opened disc or `HuEXE` program at launch.
 
 | Sidecar | Accepted output |
 | --- | --- |
@@ -466,8 +465,10 @@ Place sidecars next to the disc image with the same base name. For
 
 Build with `-g` to get source lines. A text map's name wins over the ELF's.
 Import failures are reported in the debugger and the other files still load. A
-file named explicitly replaces the search beside the image. A file is a text
-map or an ELF by its content, whatever its extension.
+file named explicitly replaces the search beside the image: the headless `open`
+command takes a PC-FX disc or a `HuEXE` program (`game.ex`, `game.huexe`, whose
+sidecars are `game.map`, `game.sym` and `game.elf`) and its `symbols` field. A
+file is a text map or an ELF by its content, whatever its extension.
 
 Source files are read from the ELF's directory and the compilation directory it
 records, as for the other systems.
@@ -483,3 +484,36 @@ Addresses are full 32-bit CPU addresses. The boot ROM mirrors in
 running from another mirror shows the same names and source, while a line
 breakpoint names the folded address only. The format rules are in the module
 header of `crates/top-probe/src/symbols/v810.rs`.
+
+# Game Boy Advance debugger symbols and source
+
+The desktop loads sidecars for loose GBA images. Native hosts can use
+`GbaSession::gba_load_symbols` with their bounded file reader and source
+resolver. For `game.gba`, the loader looks for `game.elf`, `game.map` and `game.sym`, with appended names
+such as `game.gba.elf` as fallbacks. Hosts can also import the files
+explicitly with `GbaSymbols::import` and install the table with
+`GbaSession::set_symbols`.
+
+| Sidecar | What it imports |
+| --- | --- |
+| `game.elf` | Linked little-endian ARM ELF32 symbols and uncompressed DWARF line tables. Use an unstripped devkitARM, Butano or Rust agb executable with debug info. |
+| `game.map` | GNU ld link-map symbol rows beneath the memory map header, or `arm HEX name` text. |
+| `game.sym` | agbcc projects' objdump-derived `address binding size name` rows, GNU nm rows and plain `address name` labels. |
+
+The linked address identifies the running copy of an instruction. Code
+placed in IWRAM or EWRAM uses its RAM address. The importer clears the Thumb
+state bit on ELF function bindings and preserves odd data addresses.
+Compressed debug sections retain the ELF names and return a warning. The
+first imported label at an address is displayed. A name with multiple
+addresses cannot be a breakpoint. CPU addresses keep their linked Game Pak
+wait-state window, so a label in one ROM mirror does not cover the others.
+Source breakpoints bind to
+all known starts for the requested line or the next executable line.
+
+The shared profiler reports elapsed ARM cycles from dispatch to retirement.
+Its GBA wait-cost view reports extra demand-bus cycles by IWRAM, EWRAM and ROM
+and counts buffered fetches. The dispatch interval can include pipeline
+refills. DMA and background prefetch fills are separate from ARM demand.
+The debugger console can evaluate stopped-cut expressions such as
+`eval peek16le(arm, r0 + 4)`. Native hosts can configure byte-write console
+capture with `GbaSession::set_guest_console`.

@@ -18,7 +18,7 @@ impl Evidence {
     }
 }
 
-mod project;
+pub(crate) mod project;
 mod session;
 use alloc::{boxed::Box, sync::Arc};
 pub(crate) use project::Settings;

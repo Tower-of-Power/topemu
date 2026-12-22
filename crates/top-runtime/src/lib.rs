@@ -70,12 +70,14 @@ pub use pce_cd::PreparedPceCd;
 pub use pcfx::{PcfxLaunch, PcfxRuntimeSession};
 pub use session::{FieldCadence, FixedVsyncField, LinkedGgSession, RuntimeSession};
 pub use tdo::{TdoLaunch, TdoRuntimeSession};
+pub use top_core::pce::ld::{NEC_PAC_BIOS_LEN, NEC_PACS, NecPac, identify_nec_pac};
 pub use top_core::pce::{
-    PceAccessories, PceBase, PceError, PceProfile, PceRegion,
+    PceAccessories, PceBase, PceController, PceDevice, PceError, PceProfile, PceRegion,
     cd::{CdBoard, CdUnit, FirmwareRole, GamesExpressHardwareError},
 };
 pub use top_session::pce::{
-    PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
+    PCE_AVENUE3_SWITCH_KEY, PCE_AVENUE6_MODE_KEY, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_TURBO_I_KEY,
+    PCE_TURBO_II_KEY, PCE_VIEWPORT_KEY, PcePadSwitches, PceSaveDetach, PceSaveDetachReason,
     PceSaveStore, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 pub use top_session::{
@@ -681,6 +683,30 @@ impl Runtime {
         + 'static,
     ) -> io::Result<(Self, FrameReceiver)> {
         let auxiliary = rtc_path.map(|path| (path, driver::AuxiliarySave::SnesRtc));
+        Self::spawn_with_auxiliary(
+            clock,
+            save_path.map(driver::SavePath::Regular),
+            auxiliary,
+            options,
+            create,
+        )
+    }
+
+    /// Start a Game Boy Advance with separate backup and cartridge clock
+    /// files. The factory receives both before the session is published.
+    ///
+    /// # Errors
+    /// Reports save I/O, audio configuration or session construction errors.
+    pub fn spawn_gba(
+        clock: impl Clock + Send + 'static,
+        save_path: Option<PathBuf>,
+        rtc_path: Option<PathBuf>,
+        options: RuntimeOptions,
+        create: impl FnOnce(Option<&[u8]>, Option<&[u8]>) -> io::Result<launch::gba::GbaDesktop>
+        + Send
+        + 'static,
+    ) -> io::Result<(Self, FrameReceiver)> {
+        let auxiliary = rtc_path.map(|path| (path, driver::AuxiliarySave::GbaRtc));
         Self::spawn_with_auxiliary(
             clock,
             save_path.map(driver::SavePath::Regular),

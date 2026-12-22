@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Retained connector and TIA write candidates, with Sally pin samples.
 
-use top_core::a7800::BoardEvent;
-use top_host_api::{A7800Page, A7800Probe};
+use top_core::a7800::{BoardEvent, PokeyDebugView};
+use top_host_api::{
+    A7800AudioMix, A7800AudioView, A7800Page, A7800PokeyAudio, A7800Probe, DebugError,
+};
+use top_time::A7800Timebase;
 
 use super::collect::{Capture, Collect, page_capture};
 
@@ -56,4 +59,103 @@ impl super::A7800Session {
             self.system.a7800_pokey_debug(),
         ))
     }
+}
+
+impl super::A7800Session {
+    pub(super) fn audio_view(&self) -> Result<A7800AudioView, DebugError> {
+        let (tia, pokey) = self.a7800_debug_sound()?;
+        let hz = self.system.a7800_timebase().ticks_per_second();
+        Ok(A7800AudioView {
+            tia: crate::a2600::chips::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
+            pokey: pokey.map(|chip| chip.map(|chip| pokey_view(chip, hz))),
+            mix: self.capture.audio_mix().unwrap_or_default(),
+        })
+    }
+
+    pub(super) fn set_audio_panel(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled {
+            self.admit_debug()?;
+            if self.capture.audio_mix().is_none() {
+                self.debugger();
+                self.capture
+                    .configure_listening(Some(A7800AudioMix::default()), None);
+            }
+        } else {
+            self.capture.configure_listening(None, None);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_audio_mix(&mut self, mix: A7800AudioMix) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if self.capture.audio_mix().is_none() {
+            return Err(DebugError::Unavailable);
+        }
+        let pokey = self.system.a7800_pokey_debug();
+        let fitted =
+            3 | (u16::from(pokey[0].is_some()) * 0x3c) | (u16::from(pokey[1].is_some()) * 0x3c0);
+        let mix = A7800AudioMix {
+            muted: mix.muted & fitted,
+            solo: mix.solo & fitted,
+        };
+        let enabled = mix.enabled(fitted);
+        self.capture
+            .configure_listening(Some(mix), (enabled != fitted).then_some(enabled));
+        Ok(())
+    }
+}
+
+fn pokey_view(chip: PokeyDebugView, hz: u64) -> A7800PokeyAudio {
+    A7800PokeyAudio {
+        audctl: chip.audctl,
+        audf: chip.audf,
+        audc: chip.audc,
+        counters: chip.counters,
+        stems: chip.output.stems,
+        pitch_millihertz: core::array::from_fn(|i| pokey_pitch(&chip, i, hz)),
+    }
+}
+
+// Timer periods and waveform routing follow POKEY quirks 2, 3 and 6.
+// Cartridge Φ2 can stretch, so this is pitch at the board's fast Φ2 rate.
+fn pokey_pitch(chip: &PokeyDebugView, i: usize, hz: u64) -> Option<u64> {
+    let control = chip.audctl;
+    let audc = chip.audc[i];
+    if chip.skctl.trailing_zeros() >= 2
+        || (i < 2 && chip.skctl & 8 != 0)
+        || audc & 0xa0 != 0xa0
+        || audc.trailing_zeros() >= 4
+        || audc & 0x10 != 0
+        || (i < 2 && control & (4 >> i) != 0)
+    {
+        return None;
+    }
+    let low = i & !1;
+    let joined = control & (0x10 >> (low / 2)) != 0;
+    let fast = control & (0x40 >> (low / 2)) != 0 && (i == low || joined);
+    let divisor = if control & 1 == 0 { 28 } else { 114 };
+    let period = if joined && i == low {
+        if chip.audf[low + 1] != 0 {
+            return None;
+        }
+        // Every low pulse belongs to a paired reload, with the extra
+        // three clocks before the high borrow completes.
+        if fast {
+            u64::from(chip.audf[low]) + 7
+        } else {
+            (u64::from(chip.audf[low]) + 1) * divisor
+        }
+    } else if joined {
+        let count = u64::from(u16::from_le_bytes([chip.audf[low], chip.audf[i]]));
+        if fast {
+            count + 7
+        } else {
+            (count + 1) * divisor
+        }
+    } else if fast {
+        u64::from(chip.audf[i]) + 4
+    } else {
+        (u64::from(chip.audf[i]) + 1) * divisor
+    };
+    Some(hz * 1000 / (A7800Timebase::CPU_FAST * 2 * period))
 }

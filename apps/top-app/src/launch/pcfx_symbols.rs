@@ -6,8 +6,6 @@
 //! `game.cue` (or `.chd`, `.m3u`) the files are `game.map`, `game.sym` and
 //! `game.elf`. A file the user names instead replaces that search. Nothing here
 //! reads a disc byte or reaches the machine.
-// The PC-FX desktop launch calls this; it lands separately (#724).
-#![cfg_attr(not(test), allow(dead_code))]
 
 use std::path::{Path, PathBuf};
 

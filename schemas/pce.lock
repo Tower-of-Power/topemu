@@ -6,6 +6,7 @@
 50434d58 1 6b19a695b51e3b51
 50434542 1 add12aeafcf98c25
 50435654 1 968a694c59090c09
+5043494f 2 bb59bf72bbffa073
 50434252 1 8f70439517c291a3
 50434344 1 a851d7bc9c325434
 50434d58 2 7d595a3fdbfa26f4
@@ -20,3 +21,5 @@
 # SuperGrafx adds shared 6270 v1 at VDC1 and 6202 v1 at VPC0.
 # Arcade Card ports and DRAM.
 50434145 1 29ee841cff424e24
+# LaserActive NEC PAC registers, shared-head state and presentation latches.
+50434c44 1 dac6297bb89b51a4

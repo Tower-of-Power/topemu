@@ -209,6 +209,20 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
+# Context: Jaguar controller port device list: nothing is plugged in. Room: one line.
+jaguar-port-empty = Nothing connected
+# Context: Jaguar controller port device list: four-player adapter. Room: one line.
+jaguar-team-tap = Team Tap
+# Context: Jaguar controller port device list: spinner controller. Room: one line.
+jaguar-rotary = Rotary controller
+# Context: Jaguar controller port device list: spinner controller that games can detect. Room: one line.
+jaguar-rotary-identified = Rotary controller (detectable)
+# Context: Jaguar controller port device list: Atari ST computer mouse with its adapter. Room: one line.
+jaguar-mouse-st = Atari ST mouse
+# Context: Jaguar controller port device list: Amiga computer mouse with its adapter. Room: one line.
+jaguar-mouse-amiga = Amiga mouse
+# Context: Jaguar controller port device list: Amiga computer mouse plugged into an Atari ST mouse adapter. Room: one line.
+jaguar-mouse-amiga-st-adapter = Amiga mouse on ST adapter
 jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on] [--sideload FILE --sideload-ready 0xPC]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
@@ -300,3 +314,14 @@ error-a5200-cart-wrong-choice = The cartridge type chosen for this game does not
 error-a5200-cart-size = This file is { $bytes } bytes, which is not the size of an Atari 5200 cartridge.
 # Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
 error-a5200-cart-ambiguous = This file fits two kinds of cartridge. Choose its cartridge type in the game's settings.
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } was not found. Choose your 16 KiB dump in Settings → BIOS, or switch BIOS to Auto or Open BIOS.
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = The file selected for { $slot } is { $found } bytes, but { $expected } bytes are required. Choose the matching image in Settings → BIOS.
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = The file selected for { $slot } does not match a known SHA-1 digest. Choose a verified image in Settings → BIOS.
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } could not read { $slot }. Check the file in Settings → BIOS. { $detail }

@@ -32,7 +32,7 @@
 //!
 //! ```text
 //! Slots       Tmss, Mars68k/Master/Slave, CdUsa, CdEurope, CdJapan, Svp,
-//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot
+//!             SnesIpl, SgbBios, Sgb2Bios, FdsBios, LynxBoot, GbaBios
 //! CD BIOS     131072 bytes, SHA-1 catalogued below (28 entries)
 //! BRAM file   <Saves>/mega-cd-<usa|europe|japan>.brm (8192 bytes raw);
 //!             libretro: scd_U.brm / scd_E.brm / scd_J.brm
@@ -314,6 +314,7 @@
 pub mod a2600;
 pub mod fds;
 pub mod gb;
+pub mod gba;
 pub mod lynx;
 pub mod neogeo;
 pub mod ngcd;
@@ -344,6 +345,7 @@ pub enum Slot {
     CdJapan,
     Svp,
     LynxBoot,
+    GbaBios,
     SnesIpl,
     SgbBios,
     Sgb2Bios,
@@ -352,6 +354,7 @@ pub enum Slot {
     A7800PalBios,
     A7800HscRom,
     A5200Stock,
+    A5200Open,
 }
 
 impl Slot {
@@ -364,7 +367,8 @@ impl Slot {
         }
     }
 
-    pub const ALL: [Self; 17] = [
+    /// Slots for user-installed firmware. The Atari 5200 open BIOS is bundled.
+    pub const ALL: [Self; 18] = [
         Self::Tmss,
         Self::Mars68k,
         Self::MarsMaster,
@@ -374,6 +378,7 @@ impl Slot {
         Self::CdJapan,
         Self::Svp,
         Self::LynxBoot,
+        Self::GbaBios,
         Self::SnesIpl,
         Self::SgbBios,
         Self::Sgb2Bios,
@@ -396,6 +401,7 @@ impl Slot {
             Self::CdJapan => "mega_cd_japan",
             Self::Svp => "svp",
             Self::LynxBoot => "lynx-boot",
+            Self::GbaBios => gba::GBA_BIOS_ID,
             Self::SnesIpl => snes::STOCK_IPL_ID,
             Self::SgbBios => snes::SGB1_BIOS_ID,
             Self::Sgb2Bios => snes::SGB2_BIOS_ID,
@@ -404,6 +410,7 @@ impl Slot {
             Self::A7800PalBios => "a7800-pal-bios",
             Self::A7800HscRom => "a7800-hsc-rom",
             Self::A5200Stock => "a5200-stock-bios",
+            Self::A5200Open => "a5200-open-bios",
         }
     }
 
@@ -416,7 +423,8 @@ impl Slot {
             Self::Mars68k => 256,
             Self::MarsSlave => 1024,
             Self::LynxBoot => lynx::BOOT_ROM_LEN,
-            Self::Tmss | Self::MarsMaster | Self::Svp | Self::A5200Stock => 2048,
+            Self::GbaBios => gba::BIOS_LEN,
+            Self::Tmss | Self::MarsMaster | Self::Svp | Self::A5200Stock | Self::A5200Open => 2048,
             Self::FdsBios => fds::FDS_BIOS_SIZE,
             Self::A7800NtscBios => A7800Firmware::NtscBios.bytes(),
             Self::A7800PalBios => A7800Firmware::PalBios.bytes(),
@@ -529,6 +537,12 @@ const CATALOG: &[Known] = &[
         slot: Slot::A5200Stock,
         sha1: "1d2a3f00109d75d2d79fecb565775eb95b7d04d5",
         revision: "C019156A",
+        cd: None,
+    },
+    Known {
+        slot: Slot::A5200Open,
+        sha1: top_core::a5200::OPEN_BIOS_SHA1,
+        revision: "TopEmu Atari 5200 monitor",
         cd: None,
     },
     Known {
@@ -881,6 +895,7 @@ impl Dump {
             .find(|entry| entry.slot.size() == size && entry.sha1 == hash)
             .copied()
             .or_else(|| lynx::identify(size, &hash))
+            .or_else(|| gba::identify(size, &hash))
             .or_else(|| {
                 sha256_hex
                     .as_deref()
@@ -902,7 +917,11 @@ impl Dump {
     fn validate_slot(&self, slot: Slot) -> io::Result<()> {
         if matches!(
             slot,
-            Slot::A7800NtscBios | Slot::A7800PalBios | Slot::A7800HscRom | Slot::A5200Stock
+            Slot::A7800NtscBios
+                | Slot::A7800PalBios
+                | Slot::A7800HscRom
+                | Slot::A5200Stock
+                | Slot::A5200Open
         ) && self.known.is_none()
         {
             return Err(io::Error::new(
@@ -914,6 +933,12 @@ impl Dump {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("Unknown Atari Lynx boot ROM SHA-1 {}.", self.sha1),
+            ));
+        }
+        if slot == Slot::GbaBios && self.known.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Unknown Game Boy Advance BIOS SHA-1 {}.", self.sha1),
             ));
         }
         if slot == Slot::SnesIpl && self.known.is_none() {
@@ -1030,6 +1055,7 @@ impl Folder {
                     !matches!(
                         slot,
                         Slot::LynxBoot
+                            | Slot::GbaBios
                             | Slot::SnesIpl
                             | Slot::SgbBios
                             | Slot::Sgb2Bios
@@ -1038,6 +1064,7 @@ impl Folder {
                             | Slot::A7800PalBios
                             | Slot::A7800HscRom
                             | Slot::A5200Stock
+                            | Slot::A5200Open
                     ),
                     |known| {
                         known.slot == slot

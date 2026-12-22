@@ -125,13 +125,24 @@ impl CoreSession for GbaSession {
             && ctl.video
             && ctl.phase == ExecutionPhase::Retained
             && self.predict() == Ok(true);
+        if ctl.phase != ExecutionPhase::Retained {
+            self.cadence = None;
+        }
         if ctl.video && complete {
             let picture = if predicted {
                 &self.predicted
             } else {
                 &self.picture
             };
-            out.video = picture.frame().map_or(VideoOut::None, VideoOut::Software);
+            let frame = if ctl.phase == ExecutionPhase::Retained {
+                self.display.compose(picture, self.presentation);
+                self.display.frame()
+            } else {
+                None
+            };
+            out.video = frame
+                .or_else(|| picture.frame())
+                .map_or(VideoOut::None, VideoOut::Software);
         }
         if failed || stopped || !complete {
             return RunOutcome::Stopped(self.debug_stop_reason(complete));
