@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "P ROM beyond the loaded data"
+question: "What does the 68000 read from the fixed and banked P windows past the end of the P data, and for a P of 1 MiB or less in the banked window?"
+impact: low
+impact_note: "MAME: zero fill, bank register ignored for P of 1 MiB or less"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2418 — P ROM beyond the loaded data
 

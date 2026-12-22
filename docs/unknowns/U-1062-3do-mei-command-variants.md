@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "MEI transport"
+question: "Which seek/read formats, reset replies and cancellation/sense semantics occur on original drives?"
+impact: high
+impact_note: correct read and recovery
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1062 — MEI addressing, command cancellation and sense
 

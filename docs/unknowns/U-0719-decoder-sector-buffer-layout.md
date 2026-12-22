@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Decoder buffer layout"
+question: "Where are sync and parity relative to PT/WA, and what is readable across the cache boundary?"
+impact: low
+impact_note: custom readers and protection checks
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0719 — decoder sector buffer layout
 

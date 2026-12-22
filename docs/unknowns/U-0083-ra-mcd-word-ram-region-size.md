@@ -1,3 +1,10 @@
+---
+system: mcd
+component: achievements / memory map
+question: "Settled for `rcheevos` `v12.5.0` (2026-12-18, #1230): maps 128 KiB at `$090000..$0AFFFF` (PR #418 rationale unstated); expose live Main-CPU `$200000..$21FFFF` window across 2M/1M switches (`offset ^ 1`)."
+impact: low
+impact_note: "affects only sets that read Word RAM"
+---
 # U-0083 — RetroAchievements: Sega CD Word RAM region size and mode switches
 
 - System: `mcd`

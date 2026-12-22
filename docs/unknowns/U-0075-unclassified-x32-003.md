@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Unclassified (known-bugs 32X-003)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Emulator (ares) passes character ..."
+impact: medium
+impact_note: "console-verified divergence, subsystem unknown"
+---
 # U-0075 — Undiagnosed divergence: Golden Axe 32X Edition v0.9 [32X-003]
 
 - System: `32x`

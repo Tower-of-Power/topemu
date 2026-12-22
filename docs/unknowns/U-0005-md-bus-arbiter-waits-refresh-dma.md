@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD bus arbiter"
+question: "What are the exact Z80-to-68K bank-access wait states, DRAM refresh-cycle stealing, and their interplay with VDP DMA, for each arbiter (315-5308 / ..."
+impact: high
+impact_note: "all 68K/Z80/VDP timing derives from it"
+---
 # U-0005 — Exact bus-arbiter waits: Z80 bank access, refresh stealing, VDP DMA interplay
 
 - System: `md`

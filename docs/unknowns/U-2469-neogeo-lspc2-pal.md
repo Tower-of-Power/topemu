@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "LSPC2 PAL"
+question: "What are the PAL timing, flag polarity, timer-stop window and border behaviour of the LSPC2-A2 when its PAL pin is set at reset?"
+impact: low
+impact_note: "PAL AES only; no cartridge profile ships PAL"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2469 — LSPC2 PAL
 

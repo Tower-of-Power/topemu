@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Butch bus decode and FIFO phase"
+question: "Which byte lanes and mirrors decode, which accesses consume a FIFO entry, and what happens at empty/full or on a restarted seek? On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full."
+impact: high
+impact_note: "GPU transfer, register polling and marker alignment"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2860 — Butch bus decode and FIFO phase
 

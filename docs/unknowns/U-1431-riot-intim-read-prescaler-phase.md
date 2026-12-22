@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "RIOT interval timer"
+question: "When an INTIM read ends the free run, does the prescaler resume on its free-cycling phase or restart (and if it restarts, does the first decrement come after 1 cycle or a full divider)?"
+impact: medium
+impact_note: "elapsed-time readers that keep timing after underflow see up to one prescaler count of error"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1431 — Prescaler phase after an INTIM read ends the free run
 

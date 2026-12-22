@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP sprite cache"
+question: "What does an odd byte write in 64 KiB mode do to the sprite cache?"
+impact: low
+impact_note: "not the 128 KiB address-bit rule"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0109 — Sprite cache versus an odd byte write in 64 KiB mode
 
 - System: `md`

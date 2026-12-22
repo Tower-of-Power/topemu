@@ -1,3 +1,10 @@
+---
+system: md
+component: "Z80 / VDP DMA"
+question: "What happens to a Z80 banked-window access to 68K space while VDP DMA holds the 68K bus: stall, loss, or delayed completion, and for how long?"
+impact: medium
+impact_note: "sound drivers racing DMA are a homebrew staple"
+---
 # U-0006 — Z80 banked 68K access while VDP DMA holds the bus
 
 - System: `md`

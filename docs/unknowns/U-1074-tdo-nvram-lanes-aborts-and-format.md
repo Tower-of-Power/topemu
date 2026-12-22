@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Battery-backed SRAM (NVRAM)"
+question: "What happens on 8-bit `LDRB`/`STRB` to NVRAM byte lanes `0..2` vs `3` (`ABT_BITE`), what are Slow Bus wait/abort rules (`ABT_ROMF`), and what factory format bytes do each BIOS write?"
+impact: medium
+impact_note: "affects bare-metal NVRAM probes, Slow Bus timing, and virgin SRAM handling"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1074 — NVRAM Slow Bus byte-lane accesses, aborts, wait states, and factory format bytes
 

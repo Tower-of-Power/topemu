@@ -1,3 +1,10 @@
+---
+system: md
+component: "Main-bus open lanes"
+question: "What does each undriven 68000 lane return on an acknowledged float, and which bits stick after which driver?"
+impact: medium
+impact_note: "denied Z80, empty expansion and status bits are visible"
+---
 # U-0140 — What each undriven 68000 lane returns, and how long it holds
 
 - System: `md`

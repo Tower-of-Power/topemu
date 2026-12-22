@@ -1,3 +1,11 @@
+---
+system: all
+component: interface / translation
+question: "Can egui 0.37 lay out right-to-left and mixed-direction text (UAX #9 reordering, Arabic shaping, mirrored containers)? Right-to-left locales stay out of scope until it can."
+impact: low
+impact_note: "low today, high for any right-to-left locale"
+filed_from: "UX-B5 (#1043, epic #1031) on 2026-12-20: right-to-left and bidirectional layout in egui 0.37 ([ADR-0023](../adr/0023-i18n-fluent.md) §7)"
+---
 # U-3220 — Right-to-left and bidirectional text layout in egui 0.37
 
 - System: `all`

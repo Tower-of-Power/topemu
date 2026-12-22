@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX revisions (`VCR`/`MS0`)"
+question: "What exact byte does `VCR` (`$303B`) return across MARIO CHIP 1 (blob/SMD), GSU-1, GSU-1A, GSU-2 and GSU-2-SP1, and which revisions implement `CFGR.MS0` fast multiply?"
+impact: low
+impact_note: "revision probes and exact board profiles (complements U-1577)."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3020 — Super FX VCR readback and MS0 support across silicon revisions
 

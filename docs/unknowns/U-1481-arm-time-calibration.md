@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "Harmony time"
+question: "What calibration (Stella's 1.05 and 1.10 factors, Gopher2600's 1.0, helper-call costs) reproduces measured ARM durations on a real Harmony or Melody?"
+impact: high
+impact_note: "scale error moves every cartridge frame budget."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1481 — Calibration of ARM cost
 

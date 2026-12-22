@@ -1,3 +1,10 @@
+---
+system: md
+component: "MD VDP debug register"
+question: "How does the VDP debug/test register at $C0001C behave on each VDP revision (YM7101, FC1001, FC1004, FF1004, T9N13BF, TC6158AF, FJ3002, FQ8007)?"
+impact: medium
+impact_note: "Overdrive 2-class effects fail per-revision"
+---
 # U-0003 — VDP debug registers: unresolved effects and revision matrix
 
 - System: `md`

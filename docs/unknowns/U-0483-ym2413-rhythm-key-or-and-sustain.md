@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 rhythm keys"
+question: "What do the `$26`–`$28` sustain bits do to a rhythm voice, and what is audible if rhythm mode switches mid-note? The key OR is specified."
+impact: medium
+impact_note: rhythm parts that also write the channel keys
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0483 — YM2413 rhythm sustain and mid-note mode changes
 
 - System: `sms`

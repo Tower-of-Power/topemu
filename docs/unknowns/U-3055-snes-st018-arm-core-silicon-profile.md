@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ST018 ARMv3 core"
+question: "Which ARM6-family silicon profile does ST018 implement (2-bit Booth vs 8-bit multiply, MULL/MLAL, coprocessors, unaligned LDR/STR, PROG32/DATA32/LATEABT)?"
+impact: medium
+impact_note: "governs ARM cycle timing, unaligned access behaviour, and shared `top-arm` parameterization."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3055 — ST018 ARMv3 silicon profile, multiplier timing, unaligned access, and unallocated opcodes
 

@@ -1,3 +1,10 @@
+---
+system: snes
+component: "MSU-1 physical capability matrix"
+question: "Which enhancement combinations work across specific FXPAK board and firmware revisions without select conflicts or resource-dependent behavior?"
+impact: medium
+impact_note: "An emulator may have both devices implemented even when physical cart firmware cannot fit the combination."
+---
 # U-1584 — MSU-1 physical capability matrix
 
 ## Question

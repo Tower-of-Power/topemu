@@ -1,3 +1,11 @@
+---
+system: mcd
+component: "CHD subcode"
+question: "What do the CHD subcode types `RW` and `RW_RAW` store: which layout, and are P/Q real?"
+impact: low
+impact_note: "only CHDs that carry subcode"
+filed_from: "disc-media spec (`crates/top-content/src/disc/stream.rs`) on 2026-12-10"
+---
 # U-0571 — CHD subcode layouts `RW` versus `RW_RAW`
 
 - System: `mcd`

@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy DRAM and frame cuts"
+question: "When can refresh take the bus during source or destination activity, and when can display or CPU see a partially committed transaction?"
+impact: high
+impact_note: "Refresh arbitration and observable RAM commit phase"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2246 — Refresh arbitration and observable RAM commit phase
 

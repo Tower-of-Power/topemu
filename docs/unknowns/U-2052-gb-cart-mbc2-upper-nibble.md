@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MBC2 RAM"
+question: "On physical `MBC2`/`MBC2A` silicon, do undriven `D7..D4` lines during 512 × 4-bit RAM reads pull up to `$F` immediately or retain the prior bus nibble?"
+impact: low
+impact_note: "Software omitting `and $0F` or probing floating upper bits depends on `D7..D4`."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2052 — MBC2 built-in RAM upper-nibble (`D7..D4`) electrical behaviour
 

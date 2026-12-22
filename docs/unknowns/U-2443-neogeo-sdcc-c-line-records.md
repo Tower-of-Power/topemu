@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "SDCC C line records"
+question: "What exactly does `sdld -y` write for a line of C source in a `.cdb` file, and is the shape the importer reads (`L:C$file$line$block$level:ADDRESS`) the real one?"
+impact: low
+impact_note: "Z80 programs written in C; assembly lines are observed"
+filed_from: "SDCC debug-file importer ([`sdcc.rs`](../../crates/top-probe/src/symbols/sdcc.rs), issue #948) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2443 — Shape of the C line records in an SDCC `.cdb` file
 

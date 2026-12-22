@@ -1,3 +1,10 @@
+---
+system: a2600, nes
+component: "NMOS ANE/LXA"
+question: "Which masks vary with silicon revision and bus history?"
+impact: low
+impact_note: affects unofficial immediate results and flags
+---
 # U-1400 — ANE and LXA immediate masks
 
 **Question** — Which masks describe $8B and $AB on specific 6507, NMOS 6502

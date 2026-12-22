@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "DRAM aperture"
+question: "Do reads in the unpopulated DRAM aperture float, alias or terminate differently by master on a retail Jaguar?"
+impact: medium
+impact_note: "guest behavior outside fitted memory."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2815 — Unpopulated DRAM reads and acknowledgements
 

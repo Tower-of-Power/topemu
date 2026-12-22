@@ -1,3 +1,10 @@
+---
+system: sc3000
+component: "I/O read bus"
+question: "What does the CPU sample when neither or both of the VDP and PPI drive a read?"
+impact: low
+impact_note: "port aliases; HACK-0017"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0521 · What does the SC CPU sample when multiple or zero devices drive a read?
 

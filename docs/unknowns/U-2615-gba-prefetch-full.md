@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Prefetch capacity"
+question: "How do a full queue, branch or width change and a 128 KiB boundary affect refill and forward progress?"
+impact: medium
+impact_note: "Affected loops have visible cycle-count and occasionally progress differences."
+---
 # U-2615 — Prefetch capacity
 
 **Question.** How do a full queue, branch or width change and a 128 KiB boundary affect

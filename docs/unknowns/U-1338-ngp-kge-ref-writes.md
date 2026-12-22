@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Terminal-line register writes"
+question: "How do privilege and live changes affect the terminal-line comparator?"
+impact: medium
+impact_note: programmable cadence and wrap
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1338 · Terminal-line register writes
 

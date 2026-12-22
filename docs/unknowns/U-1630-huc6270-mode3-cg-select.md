@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VDC mode-3 CG pair select"
+question: "When does a mode-3 MWR D7 change select CG1, and what four palette entries appear on each console revision?"
+impact: medium
+impact_note: "rare two-plane BG mode."
+---
 # U-1630 — VDC mode-3 CG pair select
 
 ## Question

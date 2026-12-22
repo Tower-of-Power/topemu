@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X decode and register masks"
+question: "Which apertures respond before ADEN, what are the register masks and illegal-width effects, and what do RV-hole reads return?"
+impact: medium
+impact_note: boot probes and strict tests read them
+---
 # U-0201 — 32X system decode details: apertures, masks, widths and RV holes
 
 - System: `32x`

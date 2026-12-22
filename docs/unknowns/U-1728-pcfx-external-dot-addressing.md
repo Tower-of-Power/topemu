@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING external dot BG"
+question: "How do E/F scale BAT character codes into CG offsets, and what happens outside the documented effective area?"
+impact: medium
+impact_note: "Modes E/F address directly colored data at pixel or pair granularity, including rotated YUV844."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1728 — KING external dot BG
 
 **Question**

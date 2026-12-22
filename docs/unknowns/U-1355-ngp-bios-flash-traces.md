@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "BIOS flash calls"
+question: "What command, status and return sequences do individual retail BIOS builds use?"
+impact: medium
+impact_note: may affect boot and saves on specific firmware revisions
+---
 # U-1355 — BIOS flash calls
 
 ## Question

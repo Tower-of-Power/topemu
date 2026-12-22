@@ -1,3 +1,10 @@
+---
+system: pce
+component: "NEC PAC bank reset"
+question: "Which events besides power-on clear the player registers?"
+impact: low
+impact_note: matters after a soft reset
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1686 — What resets the NEC PAC player bank
 

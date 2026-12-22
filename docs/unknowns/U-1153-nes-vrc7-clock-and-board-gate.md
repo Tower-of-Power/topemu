@@ -1,3 +1,10 @@
+---
+system: nes
+component: "VRC7"
+question: "How do writes inside the recommended address/data waits resolve by operator phase, and which board revisions contain an oscillator and a connected mixer?"
+impact: high
+impact_note: "This sets legal strobe timing, clock identity and the result of mapper-85 board selection when audio is unavailable."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1153 — VRC7 write-busy and oscillator population
 

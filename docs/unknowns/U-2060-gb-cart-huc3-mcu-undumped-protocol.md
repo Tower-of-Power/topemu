@@ -1,3 +1,11 @@
+---
+system: gb
+component: "HuC3 MCU protocol"
+question: "What is the full behaviour of the undumped `HuC-3` 4-bit MCU (command `$2`, undocumented registers, semaphore `$D` busy timing, 4 piezo tone waveforms, unmapped modes)?"
+impact: medium
+impact_note: "*Pocket Family GB* 1/2 and *Robopon* rely on HuC3 RTC, alarms, IR and piezo tones."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2060 — HuC3 undumped 4-bit MCU protocol, busy timing and speaker waveforms
 

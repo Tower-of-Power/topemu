@@ -1,3 +1,10 @@
+---
+system: md
+component: "TMSS / reset domains"
+question: "Does `/VRES` (or the 68000 `RESET` instruction) preserve both `$A14101` and `$A14000` latches across every TMSS ASIC?"
+impact: medium
+impact_note: "soft-reset skip and `/VRES` cartridge bypasses"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0341 — TMSS boot-ROM switch ($A14101) and signature ($A14000) retention across /VRES and 68000 RESET per ASIC
 

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "RIOT PA7 edge flag"
+question: "Through what synchroniser/latency does a PA7 pin transition reach TIMINT bit 6, what pulse widths register, and what level does the detector start from at power-on?"
+impact: low
+impact_note: "only software polling the edge flag (or peripherals pulsing the line) depends on it"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1432 — PA7 edge sampling latency and flag visibility cycle
 

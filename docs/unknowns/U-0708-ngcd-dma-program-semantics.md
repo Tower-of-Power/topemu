@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Neo Geo CD DMA program decoding and operands"
+question: "What is the full 9-bit instruction set, including zero count, changed extension words, second fill value, operand writeback and out-of-range addresses?"
+impact: high
+impact_note: "DMA semantics stall boot"
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0708 — Neo Geo CD DMA program decoding and operands
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Flash settling and geometry"
+question: "What are the per-chip busy windows, status bits and 128 KiB physical sector boundaries?"
+impact: unrated
+filed_from: "S-GBA-CART (#471)"
+---
 # U-2657 — GBA Flash settling and geometry
 
 **Question.** What are the per-chip busy windows, status bits and 128 KiB physical sector boundaries?

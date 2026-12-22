@@ -1,3 +1,10 @@
+---
+system: snes
+component: "MSU-1 busy observability"
+question: "What guest-visible busy windows and data-port values occur on FXPAK around a seek, including fast cached seeks and EOF?"
+impact: medium
+impact_note: "Polling programs can distinguish request order and read side effects even with immutable media."
+---
 # U-1580 — MSU-1 busy observability
 
 ## Question

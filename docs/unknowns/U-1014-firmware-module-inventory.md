@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Resident Portfolio modules by firmware digest"
+question: "Which ROM modules start on each retail BIOS, and when does an authenticated application disc supply a replacement?"
+impact: high
+impact_note: "separates a successful ROM menu boot from verified disc boot and allows firmware-specific diagnostics"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1014 — Resident Portfolio modules by firmware digest
 

@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 key scale"
+question: "The block-7 slopes are measured. Are Table III-4's middle patterns a documentation error, and is the printed 98 at KSL 3, block 6, nibble F a transcription of 96?"
+impact: low
+impact_note: "the printed labels, and one cell of 0.75 dB"
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0488 — YM2413 manual KSL labels
 
 - System: `sms`

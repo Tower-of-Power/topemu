@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "Does $1FFB select bank 0 (Stella) or bank 7 (Gopher2600) on CDFJ+, and how many banks can the 6507 reach?"
+impact: medium
+impact_note: "a game that touches $1FFB lands in a different bank."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1490 — CDFJ+ $1FFB and the reachable banks
 

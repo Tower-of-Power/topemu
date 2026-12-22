@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Family BASIC Data Recorder (`HVC-008`)"
+question: "What playback speed/jitter tolerances do retail tape-capable Famicom titles accept, and how should 88-CPU-cycle raw bitstreams coexist with `.wav` recordings?"
+impact: medium
+impact_note: "cross-emulator tape interoperability and save/load round-trip timing"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1178 — Family BASIC Data Recorder (`HVC-008`) software speed tolerances and container formats
 

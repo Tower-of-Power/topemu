@@ -1,3 +1,10 @@
+---
+system: md
+component: "Board audio path"
+question: "For each board revision, what are the analog filter topology and cutoff, the PSG/FM (and Mega CD / 32X) mix ratios, and the headphone vs AV output ..."
+impact: high
+impact_note: "VISION requires selectable per-board audio"
+---
 # U-0007 — Analog audio path per board: filters, mix ratios, output stages
 
 - System: `md`

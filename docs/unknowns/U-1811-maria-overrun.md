@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA DMA cutoff"
+question: "Which bus slot or Line RAM write is the last one admitted at an overrun, and can the CPU wait extend into the next line?"
+impact: medium
+impact_note: "Overrun controls how many objects drop out and whether the following CPU kernel has time to run."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1811 — MARIA DMA cutoff
 
 **Question** — Which bus slot or Line RAM write is the last one admitted at an overrun, and can the CPU wait extend into the next line?

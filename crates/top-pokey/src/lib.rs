@@ -523,6 +523,94 @@
 //!     uses a table indexed by summed code and MAME offers a different
 //!     resistor/load approximation \[4]\[5] (U-1944).
 //!
+//! 13. **Computer keyboard and SIO.** Drive KR1 for normal keys, with
+//!     Control, Shift and BREAK in the KR2 column on rows $00–07,
+//!     $10–17 and $30–37. Shared switch paths can form phantom keys.
+//!     For example, L, J and V also close Help as seen by the scan.
+//!     Supply the resolved levels through the six-bit scan callback
+//!     and use the debounce and IRQ rules in §8. A full scan is
+//!     64 × 114 input clocks. Matrix wiring belongs to #1808.
+//!     (Consensus on matrix scan, single-source on the ghost example
+//!     and precise sampling. \[1] pp.125–128, \[2]\[4]\[5])
+//!
+//!     Standard disk SIO sends with SKCTL=$23 and receives with $13.
+//!     AUDF3/4=$28/$00 and AUDCTL=$28 link 3+4 at the input clock.
+//!     The settled timer 4 period is 47 input clocks (§2), giving
+//!     94 clocks per bit, about 19,040 baud NTSC or 18,866 baud PAL.
+//!     An 810 times its own bits and ignores the clock lines. Advance
+//!     the chip through DMA, WSYNC and blanking. Apply resolved SID
+//!     changes at their timestamps and observe SOD after timer events
+//!     and writes. Command, motor and response timing belong to #1810
+//!     and #1811. (Single-source for setup and rates. \[1] pp.115–121,
+//!     217–224, 282, 289–290; \[2])
+//!
+//!     - **U-1840.** The standard turnaround waits for the final byte
+//!       to load and for transmit complete, then selects async receive
+//!       before the first reply. SID falling releases 3+4 and establishes
+//!       the receive phase anew. No in-flight output bit needs a mode
+//!       handoff in this exchange. Keep the current choices for
+//!       deliberately switching a live shifter and for false starts.
+//!       (Single-source. \[1] pp.113–114, 118–121, 223; \[2])
+//!     - **U-1841.** Disk transfers have two-tone disabled. Cassette
+//!       playback supplies baseband SID. Recording uses two-tone SOD
+//!       and the F+2 timer 1/2 resync from §11. The manual documents
+//!       that delay and the initial pulse after STIMER, leaving the
+//!       exact STIMER/resync tie unconfirmed. Keep the existing
+//!       STIMER-wins choice. The pot-mode pipeline is independent
+//!       of SIO. (Single-source. \[1] pp.106–110, 122–123, 129–132; \[2])
+//!     - **U-1943.** Use the rising clock phase for transmit and the
+//!       odd timer 4 pulses from the SID start edge for async receive.
+//!       Mode 000 resets the clock dividers, INIT aborts the frame
+//!       and flushes the transmit latch while retaining the last SOD
+//!       bit, and disabling two-tone clears its phase. Standard SIO
+//!       observes the byte and IRQ transitions in §10. First external
+//!       clock edges, mid-byte INIT/mux transitions and two-tone ties
+//!       retain the current choices. Altirra's byte receive path,
+//!       Atari800's scheduled byte IRQs and MAME's different serial
+//!       model give no independent confirmation of those phases.
+//!       (Single-source. \[1] pp.113–123; \[2]\[4]\[5])
+//!
+//!     **Serial witnesses.** Trace SID, SOD, SERIN, IRQST[5:3],
+//!     SKSTAT[7,5,4,1] and /IRQ on both machine clocks.
+//!
+//!     - With $23 and the disk divider, transmit $4F. Expect a low
+//!       start, data 1,1,1,1,0,0,1,0 and a high stop, in 94-clock
+//!       cells. SEROUT alone leaves the flags unchanged. On the
+//!       shifter load IRQST[4] goes low if enabled and IRQST[3]
+//!       goes high. Queue a second byte before the first stop cell
+//!       ends, acknowledge ready between loads, and observe complete
+//!       only once both full stop cells have elapsed.
+//!     - Select $13 after the final stop cell and inject an 810-style
+//!       $41 ACK on SID at 52 µs per bit (26 nominal 810 clocks),
+//!       with no external clock transitions. Sweep its initial phase
+//!       across one POKEY input clock. Repeat with synthetic 94-clock
+//!       cells, aligned to the chip clock from a
+//!       held timer pair. Check SKSTAT[4] at each line change and
+//!       SKSTAT[1] low at the first timer 4 sample, 47 clocks from
+//!       the start. Sample 19 at 893 clocks commits SERIN=$41, lowers
+//!       enabled IRQST[5] and restores SKSTAT[1] high. Try a second
+//!       start immediately after a valid stop cell. A low stop commits
+//!       the byte and clears SKSTAT[7]. Receiving again with IRQST[5]
+//!       pending overwrites SERIN and clears SKSTAT[5], even if the
+//!       previous SERIN was read. Acknowledge via IRQEN, clear sticky
+//!       errors via SKRES and confirm a subsequent valid byte.
+//!     - Compare continuous, split and restored traces around the
+//!       start edge, stop sample and turnaround. For cassette record,
+//!       use the ÷28 clock with AUDF1=$05 and AUDF2=$07. Check
+//!       settled SOD periods of 336 clocks for mark and 448 for space,
+//!       and the associated timer 1/2 resync. For cassette
+//!       playback check raw SID on SKSTAT[4] before setting the receive
+//!       divisor. (Derived witnesses. \[1] pp.113–123, 223, 289.)
+//!
+//!     **Interface changes for the computers: none.** Use
+//!     [`Pokey::clock_half`] for KR1/KR2, [`Pokey::set_pot_inputs`] for
+//!     paddles, [`Pokey::set_serial_inputs`] for SID and external clock,
+//!     [`Pokey::serial_output`] for SOD, [`Pokey::serial_clock_output`]
+//!     for the driven bidirectional clock and [`Pokey::irq_asserted`]
+//!     for /IRQ. These disk and cassette exchanges require no shared
+//!     bit clock. A peripheral that uses the separate SIO CLOCK OUT
+//!     as its bit clock requires its own contract (\[1] pp.115, 347, 360).
+//!
 //! # Known unknowns
 //!
 //! - [U-1840] — Serial clock and shifter handoff.
@@ -568,7 +656,7 @@
 //!      `src/ATAudio/source/pokey.cpp:2466–2495,2853–2887` — LFSRs and RANDOM.
 //!    - `src/ATAudio/source/pokeyrenderer.cpp:96,157–208,331–359,548–645,721–834,934–1191`
 //!      — audio phase, gating and filter.
-//!    - `src/ATAudio/source/pokey.cpp:1410–1549,2741–2789,2941–2989,3746–3808`
+//!    - `src/ATAudio/source/pokey.cpp:679–692,826–835,1410–1549,2741–2789,2941–2989,3675–3808`
 //!      and `src/Altirra/source/inputcontroller.cpp:1232–1253` — IRQ and KR samples.
 //!    - `src/ATAudio/source/pokey.cpp:1248–1284,2424–2463,2833–2842,2928–2933,3838–4007`,
 //!      `src/h/at/ataudio/pokey.h:455–470` — pot conversion.
@@ -584,14 +672,14 @@
 //!    Atari Historical Society scan, sheets 3–33.
 //! 4. Atari800, [revision c85992c782f0ba04133e437e7d676b9f409c9936](
 //!    https://github.com/atari800/atari800/tree/c85992c782f0ba04133e437e7d676b9f409c9936).
-//!    `src/pokey.c:110–160,279–299,352–381,450–507,663–804`
+//!    `src/pokey.c:110–160,279–387,450–507,563–650,663–804`
 //!    (I/O, RANDOM and timers), `src/input.c:469–535` (keyboard),
 //!    `src/mzpokeysnd.c:41–68` (mix).
 //! 5. MAME, [revision 83e7f7b5b91124bb5ce351468b944e8415277726](
 //!    https://github.com/mamedev/mame/tree/83e7f7b5b91124bb5ce351468b944e8415277726).
 //!    `src/devices/sound/pokey.cpp:500–613,624–825,931–1148,1177–1226,1280–1404`
 //!    (scanner, timers, register and waveform paths, pot and DAC models),
-//!    `src/mame/atari/atari400.cpp:2329` and
+//!    `src/mame/atari/atari400.cpp:736–815,2073,2329` and
 //!    `src/mame/atari/atari400_m.cpp:113–152` (5200 input binding).
 //! 6. [Atari 7800 Development Wiki, POKEY C012294 documentation, revision 101](
 //!    https://7800.8bitdev.org/index.php?title=POKEY_C012294_Documentation&oldid=101),

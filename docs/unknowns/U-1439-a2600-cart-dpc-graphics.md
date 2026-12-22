@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "Which read transforms and draw-line arithmetic are implemented on production DPC parts, and in what order do their latches update?"
+impact: medium
+impact_note: "A homebrew may access registers unused by Pitfall II."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1439 — DPC auxiliary graphics operations
 

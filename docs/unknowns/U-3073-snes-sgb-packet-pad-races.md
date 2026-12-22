@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ICD2 packet and pad races"
+question: "How do overlapping receive/acknowledge behave, and how does pad mode 2 act?"
+impact: medium
+impact_note: packet overrun and reserved mode
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3073 — Concurrent packet receipt and reserved pad mode
 

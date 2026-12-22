@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Z80 bank reset value"
+question: "Do the four NEO-ZMC bank registers start at zero on hardware, or does the Z80 see a linear M1 image at reset?"
+impact: low
+impact_note: "The linear start, as in all three references"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2416 — Z80 bank reset value
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 E-clock / IACK"
+question: "Does an autovectored /VPA IACK take 9–18 CPU clocks or 10–19?"
+impact: high
+impact_note: "H-int and V-int raster handlers are timed from this cycle"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0085 — Autovectored /VPA IACK length: 9–18 or 10–19 CPU clocks
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Internal WRAM control"
+question: "How do bit 0 remapping, bit 5 fallback and fast/lock settings interact across board revisions?"
+impact: medium
+impact_note: "Alternate executable mappings affect protection, wait timing and deliberate lockup probes."
+---
 # U-2613 — Internal WRAM control
 
 **Question.** How do bit 0 remapping, bit 5 fallback and fast/lock settings interact across

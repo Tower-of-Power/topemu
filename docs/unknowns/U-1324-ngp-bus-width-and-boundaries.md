@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Bus transfers"
+question: "How do TLCS accesses split at board decode boundaries and when does internal I/O add a state?"
+impact: medium
+impact_note: homebrew boundary probes and cycle traces
+---
 # U-1324 — Bus transfers
 
 ## Question

@@ -1,3 +1,10 @@
+---
+system: md
+component: "Unclassified (known-bugs MD-097)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Character takes no damage in Gene..."
+impact: medium
+impact_note: "console-verified divergence, subsystem unknown"
+---
 # U-0062 — Undiagnosed divergence: Shadow of the Beast [MD-097]
 
 - System: `md`
