@@ -909,6 +909,11 @@ pub enum TraceRegisters {
         sp: u8,
         psw: u8,
     },
+    GbaArm {
+        args: [u32; 4],
+        sp: u32,
+        cpsr: u32,
+    },
     V810 {
         gpr: [u32; 32],
         psw: u32,
@@ -2933,6 +2938,10 @@ pub trait Probe {
     /// `Unavailable` when profiling is disabled.
     fn profiler_view(&self) -> Result<ProfilerView, DebugError> {
         Err(DebugError::Unsupported)
+    }
+    /// Additional GBA bus costs, keyed by function entry.
+    fn gba_wait_costs(&self) -> Vec<(u32, GbaWaitCost)> {
+        Vec::new()
     }
     /// Clear generic profiler totals and start a new capture epoch.
     /// # Errors

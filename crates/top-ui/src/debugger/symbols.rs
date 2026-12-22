@@ -95,6 +95,22 @@ impl Browser {
         }
     }
 
+    pub fn gba(symbols: &top_probe::symbols::gba::GbaSymbols) -> Self {
+        let rows = symbols
+            .entries()
+            .map(|(name, address, origin)| Row {
+                address,
+                name: name.into(),
+                origin: origin.into(),
+                note: None,
+            })
+            .collect();
+        Self {
+            native: [(top_host_api::GBA_ARM.0, rows)].into(),
+            ..Self::default()
+        }
+    }
+
     /// Names imported from a PC-FX program's sidecars, shown for `source`.
     pub fn v810(source: u32, symbols: &top_probe::symbols::v810::V810Symbols) -> Self {
         let rows = symbols

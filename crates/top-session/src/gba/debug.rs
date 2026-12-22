@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Shared typed ARM, physical bus, and stopped-cut debugger facade (ADR-0034).
 
+mod capture;
 mod cdl;
 mod flow;
 mod probe;
+mod symbols;
 
 use alloc::{collections::VecDeque, vec::Vec};
 use flow::{Flow, ReturnSite, T};
@@ -228,17 +230,25 @@ fn handler_vector(event: GbaEvent) -> Option<u32> {
 
 enum Selector {
     Pc(u32),
+    Source(Vec<u32>),
     Watch(GbaWatch, u8),
 }
 
 impl Selector {
     fn detail(&self, event: GbaEvent) -> Option<StopDetail> {
         match self {
-            Self::Pc(wanted) => match event {
+            Self::Pc(_) | Self::Source(_) => match event {
                 GbaEvent::Arm {
                     event: ProbeEvent::Insn { pc, .. },
                     ..
-                } if pc == *wanted => Some(StopDetail::Instruction { pc }),
+                } if match self {
+                    Self::Pc(wanted) => pc == *wanted,
+                    Self::Source(pcs) => pcs.contains(&pc),
+                    Self::Watch(..) => false,
+                } =>
+                {
+                    Some(StopDetail::Instruction { pc })
+                }
                 _ => None,
             },
             Self::Watch(watch, lanes) => {
@@ -260,6 +270,7 @@ enum Goal {
     Retire,
     Return(ReturnSite),
     Pc(u32),
+    Source(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -274,9 +285,19 @@ const STEP_LIMIT: u8 = 8;
 const EXCEPTION_STOP_ID: RuleId = RuleId::MAX;
 
 impl Step {
-    fn reached(self, event: GbaEvent) -> bool {
+    fn reached(self, event: GbaEvent, symbols: &top_probe::symbols::gba::GbaSymbols) -> bool {
         match (self.goal, event) {
             (Goal::Retire, GbaEvent::Retired { .. }) => true,
+            (
+                Goal::Source(start),
+                GbaEvent::Arm {
+                    event: ProbeEvent::Insn { pc, .. },
+                    ..
+                },
+            ) => symbols
+                .source()
+                .line_for(pc)
+                .is_some_and(|line| Some(line) != symbols.source().line_for(start)),
             // IRQ acceptance preempts the instruction. The handler boundary
             // completes the step even though the preempted opcode never retires.
             (Goal::Retire, event) => handler_vector(event) == Some(0x18),
@@ -314,7 +335,9 @@ pub struct GbaDebugMux {
     irq: bool,
     exception: bool,
     flow: Flow,
+    symbols: alloc::sync::Arc<top_probe::symbols::gba::GbaSymbols>,
     cdl: cdl::Cdl,
+    capture: capture::Capture,
     last_stop: Option<GbaStop>,
 }
 
@@ -349,13 +372,14 @@ impl GbaDebugMux {
         self.last_stop.as_ref()
     }
 
-    pub(super) fn clear_history(&mut self) {
+    pub(super) fn clear_history(&mut self, cut: GbaCut) {
         self.trace.clear();
         self.last_stop = None;
         self.host_stops.clear();
         self.step = None;
         self.flow.clear();
         self.cdl.clear();
+        self.capture.clear(cut.into());
     }
 
     fn id(&mut self) -> Result<RuleId, DebugError> {
@@ -389,7 +413,7 @@ impl GbaDebugMux {
                     .push(host_stop(EXCEPTION_STOP_ID, event, detail));
             }
             if let Some(step) = self.step
-                && step.reached(event)
+                && step.reached(event, &self.symbols)
             {
                 self.host_stops
                     .push(host_stop(step.id, event, StopDetail::Step(step.unit)));
@@ -404,7 +428,10 @@ impl GbaDebugMux {
             if step.fields >= STEP_LIMIT {
                 let mut hit = host_stop(
                     step.id,
-                    GbaEvent::Retired { at: stop.cut },
+                    GbaEvent::Retired {
+                        at: stop.cut,
+                        clock: 0,
+                    },
                     StopDetail::StepLimit {
                         unit: step.unit,
                         fields: step.fields,
@@ -427,7 +454,8 @@ impl GbaProbeSink for GbaDebugMux {
     }
 
     fn should_stop(&mut self, event: GbaEvent) -> bool {
-        self.step.is_some_and(|step| step.reached(event))
+        self.step
+            .is_some_and(|step| step.reached(event, &self.symbols))
             || self.rules.iter().any(|rule| rule.matches(event))
             || self
                 .host_rules
@@ -441,6 +469,7 @@ impl GbaProbeSink for GbaDebugMux {
             self.flow.observe(at, event);
         }
         self.cdl.observe(event);
+        self.capture.observe(event, &self.flow);
         if self.trace_limit == 0 {
             return;
         }
@@ -462,11 +491,29 @@ impl GbaSession {
             return Err(top_host_api::EventError::Refused);
         }
         self.inspected = true;
-        Ok(self.debugger.get_or_insert_with(GbaDebugMux::default))
+        Ok(self.debugger.get_or_insert_with(|| GbaDebugMux {
+            symbols: self.symbols.clone(),
+            ..GbaDebugMux::default()
+        }))
+    }
+
+    /// Optionally capture byte writes at a guest-selected ARM bus address.
+    /// The observed write still reaches the mapped device.
+    ///
+    /// # Errors
+    /// Refuses restricted or movie-controlled sessions.
+    pub fn set_guest_console(&mut self, address: Option<u32>) -> Result<(), DebugError> {
+        let capture = &mut self.debugger().map_err(|_| DebugError::Refused)?.capture;
+        if address != capture.console_address {
+            capture.console_address = address;
+            capture.console = address.map(|_| crate::debug::byte_console::ByteConsole::default());
+        }
+        Ok(())
     }
 
     pub fn detach_debugger(&mut self) {
         self.debugger = None;
+        self.freezes.clear();
         self.debug_state = None;
     }
 
@@ -518,9 +565,26 @@ impl GbaSession {
             .get_or_insert_with(|| self.system.gba_run_state());
         mux.host_stops.clear();
         let mut sink = self.capture.sink();
+        let freezes: Vec<_> = self
+            .freezes
+            .iter()
+            .map(|freeze| top_core::gba::GbaRamFreeze {
+                region: if freeze.space == capture::EWRAM {
+                    GbaRegion::Ewram
+                } else {
+                    GbaRegion::Iwram
+                },
+                offset: usize::try_from(freeze.address).unwrap_or_default(),
+                bytes: &freeze.bytes,
+            })
+            .collect();
         let stop = self
             .system
-            .run_gba_field_stoppable(field, target, state, &mut sink, mux)?;
+            .run_gba_field_with_freezes(field, target, state, &mut sink, mux, &freezes)?;
+        mux.capture.retain(stop.cut.into());
+        if core::mem::take(&mut mux.capture.freeze_applied) {
+            self.gate.record_outside_write();
+        }
         mux.report(&stop, self.system.gba_field_target(field) == stop.cut);
         Ok(mux.last_stop.insert(stop))
     }
@@ -559,9 +623,24 @@ impl GbaSession {
     /// # Errors
     /// Refuses restricted or movie-controlled sessions or an invalid machine cut.
     pub fn advance_debugger(&mut self) -> Result<Option<StopReason>, DebugError> {
+        let slice = 4096 * GbaTimebase::MASTER_CYCLE;
+        self.advance_debugger_to(GbaCut::new(self.cut().edge().saturating_add(slice)))
+    }
+
+    /// Drive one remote-debugger slice without crossing the caller's horizon.
+    ///
+    /// # Errors
+    /// Refuses restricted or movie-controlled sessions or a past horizon.
+    pub fn advance_debugger_to(
+        &mut self,
+        horizon: GbaCut,
+    ) -> Result<Option<StopReason>, DebugError> {
+        if horizon < self.cut() {
+            return Err(DebugError::InvalidTarget);
+        }
         self.debugger().map_err(|_| DebugError::Refused)?;
         let slice = 4096 * GbaTimebase::MASTER_CYCLE;
-        let limit = GbaCut::new(self.cut().edge().saturating_add(slice));
+        let limit = horizon.min(GbaCut::new(self.cut().edge().saturating_add(slice)));
         let stopped = !self
             .run_debug(limit)
             .map_err(|_| DebugError::Unavailable)?
@@ -611,8 +690,9 @@ mod tests {
             },
             committed: true,
         };
-        assert!(!step.reached(GbaEvent::IrqRequest { at, bits: 8 }));
-        assert!(!step.reached(entry(8)));
-        assert!(step.reached(entry(0x18)));
+        let symbols = top_probe::symbols::gba::GbaSymbols::default();
+        assert!(!step.reached(GbaEvent::IrqRequest { at, bits: 8 }, &symbols));
+        assert!(!step.reached(entry(8), &symbols));
+        assert!(step.reached(entry(0x18), &symbols));
     }
 }

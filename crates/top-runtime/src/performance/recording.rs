@@ -116,6 +116,31 @@ impl Sink {
         Ok(stop)
     }
 
+    /// Time one bounded native GBA debugger interval using the shared recorder.
+    ///
+    /// # Errors
+    /// Forwards the debugger's execution errors.
+    pub fn run_gba_debug(
+        &self,
+        session: &mut top_session::gba::GbaSession,
+    ) -> Result<Option<top_host_api::StopReason>, top_host_api::DebugError> {
+        if !self.active() {
+            return session.advance_debugger();
+        }
+        let from = session.cut();
+        let start = Instant::now();
+        let stop = session.advance_debugger()?;
+        if session.cut() != from {
+            self.push(Row::Frame(Frame {
+                host_ns: u64::try_from(self.shared.started.elapsed().as_nanos())
+                    .unwrap_or(u64::MAX),
+                emulation_ms: Some(start.elapsed().as_secs_f64() * 1000.0),
+                ..Frame::default()
+            }));
+        }
+        Ok(stop)
+    }
+
     #[must_use]
     pub fn active(&self) -> bool {
         self.shared.enabled.load(SeqCst) && self.shared.started.elapsed() < self.shared.limit

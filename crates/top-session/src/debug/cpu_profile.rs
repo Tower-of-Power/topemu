@@ -9,7 +9,7 @@ use top_host_api::{
 };
 
 #[derive(Clone, Default)]
-pub(super) struct CpuProfile {
+pub(crate) struct CpuProfile {
     root: Option<ProfileAddress>,
     total: ProfileCost,
     pcs: BTreeMap<ProfileAddress, ProfileCost>,
@@ -43,11 +43,11 @@ impl CpuProfile {
         }))
     }
 
-    pub(super) fn entered(&mut self, pc: u32) {
+    pub(crate) fn entered(&mut self, pc: u32) {
         self.entered_at(address(pc));
     }
 
-    pub(super) fn entered_at(&mut self, pc: ProfileAddress) {
+    pub(crate) fn entered_at(&mut self, pc: ProfileAddress) {
         if let Some(row) = self.function(pc) {
             row.entries = row.entries.saturating_add(1);
         } else {
@@ -76,7 +76,7 @@ impl CpuProfile {
         }
     }
 
-    pub(super) fn retire(
+    pub(crate) fn retire(
         &mut self,
         instruction: Option<(u32, u64)>,
         frames: impl IntoIterator<Item = u32>,
@@ -87,7 +87,7 @@ impl CpuProfile {
         );
     }
 
-    pub(super) fn retire_at(
+    pub(crate) fn retire_at(
         &mut self,
         instruction: Option<(ProfileAddress, u64)>,
         frames: impl IntoIterator<Item = ProfileAddress>,
@@ -113,26 +113,26 @@ impl CpuProfile {
         }
     }
 
-    pub(super) fn abandon_instruction(&mut self) {
+    pub(crate) fn abandon_instruction(&mut self) {
         self.loss.abandoned_starts = self.loss.abandoned_starts.saturating_add(1);
     }
 
-    pub(super) fn stack_overflow(&mut self) {
+    pub(crate) fn stack_overflow(&mut self) {
         self.loss.stack_overflows = self.loss.stack_overflows.saturating_add(1);
         self.discontinuity();
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.root = None;
         self.resets = self.resets.saturating_add(1);
     }
 
-    pub(super) fn discontinuity(&mut self) {
+    pub(crate) fn discontinuity(&mut self) {
         self.root = None;
         self.loss.stack_discontinuities = self.loss.stack_discontinuities.saturating_add(1);
     }
 
-    pub(super) fn view(&self) -> ProfileCpu {
+    pub(crate) fn view(&self) -> ProfileCpu {
         let mut pcs: Vec<_> = self
             .pcs
             .iter()
