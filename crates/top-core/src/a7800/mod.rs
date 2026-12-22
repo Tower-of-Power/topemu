@@ -70,8 +70,9 @@ pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
 pub use top_maria::{
     ACTIVE_DOT as MARIA_ACTIVE_DOT, Beam as MariaBeam, Cutoff as MariaCutoff,
-    DMA_DOT as MARIA_DMA_DOT, DmaAccess as MariaDmaAccess, DmaPass as MariaDmaPass, FetchKind as MariaFetchKind,
-    LINE_CELLS as MARIA_LINE_CELLS, Zone as MariaZone, byte_cells, palette_index,
+    DMA_DOT as MARIA_DMA_DOT, DmaAccess as MariaDmaAccess, DmaPass as MariaDmaPass,
+    FetchKind as MariaFetchKind, LINE_CELLS as MARIA_LINE_CELLS, Zone as MariaZone, byte_cells,
+    palette_index,
 };
 pub use top_pokey::DebugView as PokeyDebugView;
 pub use top_tia::SoundView as TiaSoundView;

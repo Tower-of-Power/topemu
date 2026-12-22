@@ -540,7 +540,9 @@ impl Machine {
         }
 
         let (proposal, _, _) = self.cpu.in_flight().expect("board slot has a CPU receipt");
-        let memory = trace.callback.is_some()
+        let memory = trace
+            .callback
+            .is_some()
             .then(|| {
                 self.bus.debug_memory(
                     slot.decode,
