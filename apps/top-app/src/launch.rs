@@ -855,6 +855,9 @@ pub(crate) fn stage_game_traced(
     if source.member.is_none() && mld::is_mmi(&source.path) {
         return mld::stage(config, folders, source, None, trace);
     }
+    if source.member.is_none() && pcfx::is_huexe(&source.path) {
+        return pcfx::stage_huexe(config, folders, source, trace);
+    }
     if !paired && source.member.is_none() && disc_launch_path(source.game_path()) {
         return stage_disc(config, folders, source, trace, false);
     }
@@ -2322,6 +2325,21 @@ impl Staged {
         match &self.launch {
             Launch::Pcfx(media) => Some((&media.titles, media.fxbmp())),
             _ => None,
+        }
+    }
+
+    /// The V810 names a PC-FX launch found beside what it opened.
+    pub(crate) fn pcfx_symbols(&self) -> Option<&pcfx_symbols::PcfxSidecars> {
+        match &self.launch {
+            Launch::Pcfx(media) => Some(&media.symbols),
+            _ => None,
+        }
+    }
+
+    /// Replace those names with the ones in files the user named.
+    pub(crate) fn name_pcfx_symbols(&mut self, paths: &[std::path::PathBuf]) {
+        if let Launch::Pcfx(media) = &mut self.launch {
+            media.symbols = pcfx_symbols::PcfxSidecars::import(paths);
         }
     }
 

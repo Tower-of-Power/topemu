@@ -22,6 +22,10 @@ use crate::{
 const MAGIC: &[u8; 8] = b"TOPPCFXS";
 const VERSION: u8 = 1;
 const MANAGED_LIMIT: usize = 16;
+/// Magic, then version, form, private flag and selected disc.
+const HEADER: usize = MAGIC.len() + 4;
+/// Header and checksum around the board image.
+const ENVELOPE: usize = HEADER + size_of::<u64>();
 
 pub(super) struct Tools {
     scratch: Scratch<PcfxMachine>,
@@ -116,6 +120,42 @@ impl PcfxSession {
         self.private = checkpoint.private;
         self.selected = checkpoint.selected;
         Ok(())
+    }
+
+    /// Length of every Positional state of this session.
+    #[must_use]
+    pub const fn positional_len(&self) -> usize {
+        ENVELOPE + self.system.pcfx_positional_len()
+    }
+
+    /// A length, constant for the session, that holds any state
+    /// [`Self::save_bytes`] returns. For hosts with a fixed state buffer.
+    ///
+    /// # Errors
+    /// Reports a board that cannot describe its File state.
+    pub fn host_state_size(&mut self) -> Result<usize, StateError> {
+        let file = self.states.file(&self.system)?.bound;
+        Ok(ENVELOPE + file.max(self.system.pcfx_positional_len()))
+    }
+
+    /// The state at the start of a padded host buffer, with the context that
+    /// decodes it. `None` when the buffer does not start with a whole state.
+    #[must_use]
+    pub fn host_image<'a>(&self, bytes: &'a [u8]) -> Option<(StateContext, &'a [u8])> {
+        if !bytes.starts_with(MAGIC) {
+            return None;
+        }
+        match *bytes.get(MAGIC.len() + 1)? {
+            0 => Some((
+                StateContext::SameBinary,
+                bytes.get(..self.positional_len())?,
+            )),
+            1 => {
+                let len = file::image_len(bytes.get(HEADER..)?).ok()?;
+                Some((StateContext::File, bytes.get(..ENVELOPE.checked_add(len)?)?))
+            }
+            _ => None,
+        }
     }
 
     /// Encode a Positional (`SameInstance`, `SameBinary`) or File state. At a

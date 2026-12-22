@@ -462,6 +462,13 @@ fn classify(
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
     }
+    if crate::launch::pcfx::is_huexe(path) {
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, None, None);
+        game.disc = Some(ListedDisc::PcFx);
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
     if let Some(info) = crate::launch::neogeo::scan_file(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
         let mut game = listed(Source::file(path), size, Some(Family::NeoGeo), None);
