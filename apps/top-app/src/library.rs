@@ -85,13 +85,22 @@ pub(crate) fn is_nsf_path(path: &Path) -> bool {
     })
 }
 
+pub(crate) fn is_gsf_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsf") || ext.eq_ignore_ascii_case("minigsf"))
+}
+
+/// A file the Music tab plays on its own, listed by its tag title.
+pub(crate) fn is_music_path(path: &Path) -> bool {
+    is_spc_path(path) || is_nsf_path(path) || is_gsf_path(path)
+}
+
 impl Listed {
     pub fn title(&self) -> String {
         if (matches!(
             self.disc,
             Some(ListedDisc::MegaLd | ListedDisc::PceLd | ListedDisc::Tdo)
-        ) || is_spc_path(&self.source.path)
-            || is_nsf_path(&self.source.path))
+        ) || is_music_path(&self.source.path))
             && let Some(title) = &self.details.header_name
         {
             return title.clone();
@@ -468,6 +477,25 @@ fn classify(
         game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
         game.region = Some(meta.region.label().into());
         return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    if is_gsf_path(path) {
+        let Ok(meta) = top_runtime::gba_gsf::GsfTrackMetadata::from_file(path) else {
+            return Ok(None);
+        };
+        let size = fs::metadata(path).map_or(0, |m| m.len());
+        let mut game = listed(Source::file(path), size, Some(Family::GameBoyAdvance), None);
+        game.details.header_name = meta.title;
+        game.details.publisher = meta.artist;
+        game.details.console_badge = Some("GSF".into());
+        game.details.file = path.file_name().map(|n| n.to_string_lossy().into_owned());
+        return Ok(Some(Classified::Game(Box::new(game), false)));
+    }
+    // A shared library is only ever loaded by the tracks that name it.
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("gsflib"))
+    {
+        return Ok(None);
     }
     if crate::launch::pcfx::is_huexe(path) {
         let size = fs::metadata(path).map_or(0, |m| m.len());
@@ -1298,8 +1326,9 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
         Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
         _ => None,
     };
-    // The console's buttons are the left jack's; on the 7800 the right jack
-    // has its own Start, Select and X for a SNES2Atari adapter.
+    // The console's buttons are named on the left jack's rows; on the 7800 the
+    // right jack's rows keep their own Start, Select and X names for a
+    // SNES2Atari adapter.
     if let Some(rows) = console
         && (layout != Layout::Atari7800 || port == Port::One)
         && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)

@@ -435,6 +435,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             linked: staged.is_linked(),
             enhanced_psg: staged.enhanced_psg(),
             family: staged.family,
+            hardware_family: staged.hardware_family(),
             gb_on_gba: staged.gb_on_gba(),
             a5200: staged
                 .a5200_jacks()
@@ -480,6 +481,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             a7800_memory_capture: false,
             a7800_dma_budget_capture: false,
             a7800_guest_capture: false,
+            a7800_symbols_capture: false,
             a7800_audio_panel: false,
             jag_bus_timeline_capture: false,
             event_feed: None,
@@ -544,7 +546,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else {
             self.debugger.clear_symbols();
             if let Some(messages) = staged
-                .a2600_symbol_diagnostics()
+                .atari_symbol_diagnostics()
                 .or_else(|| staged.a5200_symbol_diagnostics())
             {
                 self.debugger.symbol_diagnostics = messages.to_vec();
@@ -570,7 +572,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         } else if staged.pcfx().is_some() {
             input::Layout::PcFx
         } else {
-            super::controls::input_layout_or_default(Some(staged.family))
+            super::controls::input_layout_or_default(Some(staged.hardware_family()))
         };
         let gate = super::compare::open_gate();
         gate.set_open(takes_controllers);

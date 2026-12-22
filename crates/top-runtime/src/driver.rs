@@ -1271,6 +1271,7 @@ impl Driver<'_> {
             if top_session::PAD_KEYS.contains(&key.as_str())
                 || top_session::SMS_PORT_KEYS.contains(&key.as_str())
                 || top_session::A2600_PORT_KEYS.contains(&key.as_str())
+                || top_session::a7800::A7800_PORT_KEYS.contains(&key.as_str())
                 || top_session::SNES_PORT_KEYS.contains(&key.as_str())
                 || top_session::NES_PORT_KEYS.contains(&key.as_str()));
         let reset = matches!(event.kind, HostEventKind::Reset(_))

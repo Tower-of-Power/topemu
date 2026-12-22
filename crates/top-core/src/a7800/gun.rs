@@ -70,15 +70,38 @@ impl Gun {
     /// Record the pixel emitted at this dot edge. `shown` is false when the
     /// console is not displaying MARIA's picture.
     pub(super) fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
-        let lit = shown && !code.blank && code.dac != 0 && self.window(beam);
+        let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
+        let lit = shown && !code.blank && code.dac != 0 && self.window(column, beam.line);
+        self.push(lit);
+    }
+
+    pub(super) fn see_tia(
+        &mut self,
+        x: u16,
+        line: u16,
+        code: top_bus::av::PixelCode,
+        selected: bool,
+    ) {
+        let column = i32::from(x) - i32::from(top_tia::HBLANK_CLOCKS);
+        let lit = selected
+            && code.0 & top_bus::av::PixelCode::SOURCE_BLANK == 0
+            && code.0 & 0x7f != 0
+            && self.window(column, line);
+        self.push(lit);
+    }
+
+    pub(super) fn repeat(&mut self) {
+        self.push(self.history & 1 != 0);
+    }
+
+    fn push(&mut self, lit: bool) {
         self.history = ((self.history << 1) | u64::from(lit)) & HISTORY;
     }
 
     /// Border dots left of the picture have negative columns and count.
-    fn window(self, beam: Beam) -> bool {
-        let column = (i32::from(beam.dot) - i32::from(ACTIVE_DOT)).div_euclid(2);
+    fn window(self, column: i32, line: u16) -> bool {
         let dx = column - i32::from(self.x);
-        let dy = i32::from(beam.line) - i32::from(self.y);
+        let dy = i32::from(line) - i32::from(self.y);
         // The bounds first: a far-off aim would overflow the squares.
         self.aimed && dx.abs() < RADIUS && dy.abs() < RADIUS && dx * dx + dy * dy < RADIUS * RADIUS
     }

@@ -2,7 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
-use top_bus::av::{PixelCode, Span};
+use top_bus::av::{PcmBatch, PixelCode, Span};
 use top_maria::{Cutoff, FetchKind};
 use top_time::Time;
 
@@ -500,17 +500,14 @@ fn fallback_on_last_tick_publishes_the_hand_off_once() {
     inject(&mut system, t - 1 - 121, &[0x85, 8], 0xfd);
     assert_eq!(
         system.a7800_run_until(Time::a7800(t + 100)),
-        Err(RunError::Stopped {
-            cut: Time::a7800(t),
-            reason: Stop::Atari2600Mode
-        })
+        Ok(Time::a7800(t + 100))
     );
     let receipt = system.a7800_boundary().unwrap();
     assert_eq!(receipt.sequence, 1);
     assert_eq!(receipt.end, t);
     assert_eq!(receipt.reason, FrameEnd::Atari2600HandOff);
     assert!(!receipt.field_info(A7800TimingProfile::Ntsc).aligned);
-    assert_eq!(system.a7800_next_frame_cut(), None);
+    assert!(system.a7800_next_frame_cut().is_some());
 }
 
 #[test]

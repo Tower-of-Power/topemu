@@ -27,19 +27,22 @@ compatibility sweep has been run.
   page. Every game shares one score store per TV standard.
 - **Console switches.** Power, Reset, Select, Pause and the two difficulty switches are
   on a bar under the picture, in a Console menu and on hotkeys. The 7800 has no soft
-  reset: Power turns the console off and on.
+  reset: Power turns the console off and on. Either pad's Start, Select and X work Pause,
+  Select and Reset, except on a SNES2Atari adapter, which keeps them.
 - **Controllers.** Each jack takes a ProLine pad, an Atari joystick, paddles (moved by
   the mouse or keys), the XG-1 light gun (aimed with the mouse), a driving controller, a
   keypad (keys 1–9, 0, `[` for `*`, `]` for `#`), a Trak-Ball, an Atari ST or Amiga
   mouse or a SNES pad on a SNES2Atari adapter, or stays empty. The right jack also
   takes a SaveKey or AtariVox, which saves to one store per TV standard; its speech is
-  not reproduced. A change applies the next time the game starts.
+  not reproduced. A change applies at once, and movies and save states keep it. A SaveKey
+  or AtariVox chosen for a game that started without one applies the next time it starts.
+  With two controllers that the mouse moves, it drives the left one.
 - **Settings.** TV standard, the jacks, the difficulty switches at power-on, run-ahead,
-  the palette, the visible picture and the shader.
+  the palette, artifact colors on NTSC (an approximation, U-1819), the visible picture and
+  the shader.
 
 ## Not yet covered
 
-- The composite artifact filter.
 - AtariVox speech.
 - Cheats and achievements.
 

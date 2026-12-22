@@ -1170,17 +1170,7 @@ impl RuntimeRewind for top_session::A2600Session {
 
 /// The presented window of a 7800 picture, from the live crop option.
 fn a7800_window(session: &top_session::A7800Session) -> (usize, usize, usize, usize) {
-    use top_session::a7800::{CROP_KEY, Crop, Presentation};
-    let crop = match top_host_api::OptionSet::value(session, CROP_KEY) {
-        Some("safe") => Crop::SafeTv,
-        Some("full") => Crop::Full,
-        _ => Crop::Stock,
-    };
-    Presentation {
-        crop,
-        ..Presentation::default()
-    }
-    .window(session.region())
+    session.presentation_window()
 }
 
 impl RuntimeSession for top_session::A7800Session {
@@ -1204,7 +1194,7 @@ impl RuntimeSession for top_session::A7800Session {
         self.digests()
     }
     fn fixed_vsync_field(&self) -> Option<FixedVsyncField> {
-        Some(FixedVsyncField {
+        (!self.tia_regime()).then(|| FixedVsyncField {
             ticks: self.nominal_maria_field_ticks(),
             tolerance: 1,
         })
@@ -1233,7 +1223,11 @@ impl RuntimeSession for top_session::A7800Session {
         }
         let (x, _, width, height) = a7800_window(self);
         // MARIA's 320 active dots start at dot 134 and are 160 gun columns.
-        let active_x = 134_usize.saturating_sub(x);
+        let active_x = if self.tia_regime() {
+            0
+        } else {
+            134_usize.saturating_sub(x)
+        };
         let size = |value: usize| u32::try_from(value).unwrap_or_default();
         Some(top_host_api::GunGeometry {
             source: [size(width), size(height)],
