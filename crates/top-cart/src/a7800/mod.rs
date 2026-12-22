@@ -8,7 +8,7 @@
 //!
 //! The fixed-size A78 envelope describes a ROM's intended cartridge, peripherals
 //! and TV profile. Decode it into claims and resolve those claims to the board
-//! configuration in `top-core/src/a7800/cart`. The loader also accepts raw ROMs
+//! configuration used by `top-core/src/a7800/cart`. The loader also accepts raw ROMs
 //! whose identity or explicit configuration supplies the required board facts.
 //! Confidence below distinguishes format documentation, emulator behavior,
 //! measurements on media and TopEmu policy. \[1\]\[2\]\[3\]
@@ -157,3 +157,238 @@
 //! 8. TopEmu [Atari 7800 ADR issue #612](https://github.com/Tower-of-Power/topemu/issues/612),
 //!    the [2600 cartridge specification](https://github.com/Tower-of-Power/topemu/blob/main/crates/top-a2600/src/cart/mod.rs),
 //!    and the Mega Drive header parser in `top-cart`.
+
+mod header;
+
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+mod resolver;
+#[cfg(feature = "identify")]
+pub(crate) use resolver::hints;
+
+pub use header::{Header, Image, Malformed, RawHardware, Unsupported};
+#[cfg(any(feature = "identify", feature = "board-exceptions"))]
+pub use resolver::{
+    BoardChoice, Conflict, Conflicts, Firmware, Identity, MediaRole, Resolution, ResolveError,
+    probe_length, resolve,
+};
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Mapper {
+    #[default]
+    Linear,
+    SuperGame,
+    Absolute,
+    Activision,
+    Souper,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Window {
+    #[default]
+    Unclaimed,
+    ExRom,
+    ExFix,
+    Ram(Ram),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Ram {
+    pub capacity: u32,
+    pub decode: RamDecode,
+    pub battery: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RamDecode {
+    Full,
+    HighHalf,
+    MirrorA8,
+    MirrorA8Low4K,
+    MasterSelected,
+    LatchSelected,
+    SouperPaged,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Pokey {
+    #[default]
+    None,
+    At0440,
+    At0450,
+    Dual0440And0450,
+    At0800,
+    At4000,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Irq {
+    pub pokey_1: bool,
+    pub pokey_2: bool,
+    pub ym2151: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Expansion {
+    #[default]
+    None,
+    HighScore,
+    Xm,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Controller {
+    None,
+    #[default]
+    ProLine,
+    LightGun,
+    Paddles,
+    Trackball,
+    Joystick,
+    Driving,
+    Keypad,
+    StMouse,
+    AmigaMouse,
+    AtariVox,
+    Snes2Atari,
+    Mega7800,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Region {
+    #[default]
+    Ntsc,
+    Pal,
+}
+
+/// Board selection supplied by the caller or decoded from image metadata.
+/// The resolver validates it against the payload before returning it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BoardConfig {
+    pub mapper: Mapper,
+    pub window: Window,
+    pub bankset: bool,
+    pub pokey: Pokey,
+    pub ym2151: bool,
+    pub irq: Irq,
+    pub expansion: Expansion,
+    pub controllers: [Controller; 2],
+    pub region: Region,
+}
+
+impl BoardConfig {
+    #[must_use]
+    pub const fn pokey_4000_write_only(self, bytes: usize) -> bool {
+        matches!(self.pokey, Pokey::At4000)
+            && self.bankset
+            && matches!(self.mapper, Mapper::Linear)
+            && bytes / 2 >= 48 * 1024
+    }
+
+    fn validate(self, bytes: usize) -> Result<(), Malformed> {
+        let half = if self.bankset { bytes / 2 } else { bytes };
+        let kib = 1024_usize;
+        let linear_start = (64 * kib).saturating_sub(half);
+        let geometry = match self.mapper {
+            Mapper::Linear if self.bankset => matches!(bytes, 65_536 | 98_304 | 106_496),
+            Mapper::Linear => (8 * kib..=48 * kib).contains(&bytes),
+            Mapper::SuperGame => {
+                let main = half.saturating_sub(if self.window == Window::ExRom {
+                    16 * kib
+                } else {
+                    0
+                });
+                if self.bankset {
+                    bytes % 2 == 0 && matches!(main, 131_072 | 262_144)
+                } else {
+                    matches!(main, 65_536 | 131_072 | 262_144 | 524_288)
+                }
+            }
+            Mapper::Absolute => !self.bankset && bytes == 65_536,
+            Mapper::Activision => !self.bankset && bytes == 131_072,
+            Mapper::Souper => !self.bankset && bytes == 524_288,
+        };
+        if !geometry {
+            return Err(Malformed::RomGeometry);
+        }
+        let window_end = match self.window {
+            Window::Unclaimed => 0,
+            Window::ExRom | Window::ExFix if self.mapper == Mapper::SuperGame => 0x8000,
+            Window::Ram(ram) if ram.valid_for(self.mapper) => match ram.decode {
+                RamDecode::MirrorA8Low4K => 0x5000,
+                _ => 0x8000,
+            },
+            _ => return Err(Malformed::WindowConflict),
+        };
+        let intrinsic_window = matches!(self.mapper, Mapper::Absolute | Mapper::Activision);
+        let souper = self.mapper == Mapper::Souper;
+        if (intrinsic_window && window_end != 0)
+            || (souper
+                && !matches!(
+                    self.window,
+                    Window::Ram(Ram {
+                        decode: RamDecode::SouperPaged,
+                        ..
+                    })
+                ))
+            || (self.mapper == Mapper::Linear && window_end > linear_start)
+            || (self.pokey == Pokey::At4000
+                && (intrinsic_window
+                    || window_end != 0
+                    || (self.mapper == Mapper::Linear
+                        && linear_start <= 0x4000
+                        && !self.pokey_4000_write_only(bytes))))
+            || (self.expansion == Expansion::HighScore
+                && self.mapper == Mapper::Linear
+                && linear_start == 0x3000)
+        {
+            return Err(Malformed::WindowConflict);
+        }
+        if (self.irq.pokey_1
+            && !matches!(
+                self.pokey,
+                Pokey::At0450 | Pokey::Dual0440And0450 | Pokey::At0800 | Pokey::At4000
+            ))
+            || (self.irq.pokey_2 && !matches!(self.pokey, Pokey::At0440 | Pokey::Dual0440And0450))
+            || (self.irq.ym2151 && !self.ym2151)
+        {
+            return Err(Malformed::IrqWithoutDevice);
+        }
+        Ok(())
+    }
+}
+
+impl Ram {
+    const fn new(capacity: u32, decode: RamDecode) -> Self {
+        Self {
+            capacity,
+            decode,
+            battery: false,
+        }
+    }
+
+    fn valid_for(self, mapper: Mapper) -> bool {
+        match (self.decode, self.capacity) {
+            (RamDecode::SouperPaged, 32_768) => mapper == Mapper::Souper,
+            (RamDecode::LatchSelected, 32_768) => mapper == Mapper::SuperGame,
+            (RamDecode::Full, 16_384 | 32_768)
+            | (RamDecode::HighHalf | RamDecode::MirrorA8, 8192)
+            | (RamDecode::MirrorA8Low4K, 2048)
+            | (RamDecode::MasterSelected, 32_768) => {
+                matches!(mapper, Mapper::Linear | Mapper::SuperGame)
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HeaderError {
+    Malformed(Malformed),
+    Unsupported(Unsupported),
+}
+
+impl From<Malformed> for HeaderError {
+    fn from(error: Malformed) -> Self {
+        Self::Malformed(error)
+    }
+}

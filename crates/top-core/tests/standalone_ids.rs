@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 3);
+    assert_eq!(BEHAVIOUR_EPOCH, 4);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -184,6 +184,7 @@ fn jaguar_core_state_identity() {
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
 }
 
 #[test]
@@ -1716,12 +1717,12 @@ fn pce_core1_identity() {
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
-    assert_eq!(sys.pce_schema_digest(), 0x71e8_5d0c_adb8_2a6d);
+    assert_eq!(sys.pce_schema_digest(), 0x00ca_c136_561f_2c86);
     assert_eq!(
         sys.pce_fingerprint(),
         [
-            0x61, 0x3e, 0xa0, 0x72, 0xfb, 0xdf, 0x31, 0xe9, 0xc9, 0x5a, 0x0a, 0x72, 0xc2, 0x13,
-            0x4a, 0x85
+            0xde, 0xec, 0x86, 0xd1, 0x3e, 0x13, 0xbf, 0xb0, 0xa8, 0x25, 0x7a, 0x64, 0xee, 0xc6,
+            0x55, 0x9e
         ]
     );
     let mut tools = sys.pce_file_tools().unwrap();
@@ -1732,7 +1733,8 @@ fn pce_core1_identity() {
         (*b"PCCA", 2, 0xc0d8_58c9_9802_f473),
         (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
         (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
-        (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),
+        (*b"PCMX", 3, 0x1572_590b_359f_6fea),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
         (*b"PCEB", 1, 0xadd1_2aea_fcf9_8c25),
         (*b"PCVT", 1, 0x968a_694c_5909_0c09),
     ] {
@@ -1764,8 +1766,8 @@ fn pce_cd1_identity() {
     assert_eq!(
         sys.pce_fingerprint(),
         [
-            0xfc, 0x15, 0xac, 0xfd, 0x61, 0x7c, 0xb5, 0x66, 0xd7, 0x4f, 0x9e, 0xfe, 0xfa, 0x16,
-            0x54, 0x05
+            0xc3, 0xf4, 0xba, 0x34, 0x27, 0x92, 0x4f, 0x4e, 0x1a, 0xc5, 0xeb, 0x6e, 0x34, 0xf9,
+            0x2e, 0x7d
         ]
     );
     let mut tools = sys.pce_file_tools().unwrap();
@@ -1775,7 +1777,8 @@ fn pce_cd1_identity() {
     for expected in [
         (*b"PCBR", 1, 0x8f70_4395_17c2_91a3),
         (*b"PCCD", 1, 0xa851_d7bc_9c32_5434),
-        (*b"PCMX", 2, 0x7d59_5a3f_dbfa_26f4),
+        (*b"PCMX", 3, 0x1572_590b_359f_6fea),
+        (*b"PCPS", 1, 0x8693_b688_7efa_c34a),
     ] {
         assert!(
             chunks.contains(&expected),
@@ -1813,9 +1816,9 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let base = boot(false);
     let fitted = boot(true);
     assert_eq!(Pcfx::REFERENCE_DOMAIN, top_time::DomainId::Pcfx);
-    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 1));
+    assert_eq!((PcfxMachine::CHUNK, PcfxMachine::VERSION), (*b"PCFB", 2));
     file::assert_locked_layout(*b"V810", 1, file::layout::<top_v810::Snapshot>());
-    assert_eq!(base.behaviour_epoch(), 1);
+    assert_eq!(base.behaviour_epoch(), 2);
     assert_ne!(
         base.pcfx_replay_fingerprint(),
         fitted.pcfx_replay_fingerprint()
@@ -1824,6 +1827,21 @@ fn pcfx_standalone_identity_selects_backup_geometry() {
     let mut tools = base.pcfx_file_tools().unwrap();
     let mut wire = vec![0; tools.bound];
     let len = base.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for expected in [
+        (*b"PCFB", 2, 0xae6d_1fd6_fa81_fd7c),
+        (*b"KING", 2, 0x6539_f832_bd5b_8a43),
+        (*b"CD00", 1, 0x28d3_5bdb_c256_e8fe),
+        (*b"RBOW", 1, 0x729d_200d_5427_cb48),
+        (*b"6230", 1, 0xf95b_c6a0_6a13_fdfc),
+        (*b"FXMX", 2, 0xf01d_4570_7299_0907),
+    ] {
+        assert!(
+            chunks.contains(&expected),
+            "missing PC-FX instance {expected:?}"
+        );
+        file::assert_locked_layout(expected.0, expected.1, expected.2);
+    }
     let mut other = boot(true);
     let mut other_tools = other.pcfx_file_tools().unwrap();
     assert!(
@@ -1843,4 +1861,39 @@ fn atari_7800_shared_registration() {
     assert_eq!(REFERENCE_DOMAIN as u8, 17);
     assert_eq!(Time::a7800(4).domain, REFERENCE_DOMAIN);
     assert_eq!(MARIA_SOURCE as u8, 22);
+}
+
+#[test]
+fn atari_7800_board_chunk_registration() {
+    use top_core::a7800::{
+        BEHAVIOUR_EPOCH, FRAME_CUT_REVISION, MACHINE_TAG, POSITIONAL_REVISION, TIE_REVISION,
+        a7800_file_layouts,
+    };
+
+    assert_eq!(
+        (
+            MACHINE_TAG,
+            BEHAVIOUR_EPOCH,
+            TIE_REVISION,
+            POSITIONAL_REVISION,
+            FRAME_CUT_REVISION
+        ),
+        (*b"A780", 1, 1, 1, 3)
+    );
+    let layouts = a7800_file_layouts();
+    assert_eq!(
+        layouts.map(|(tag, version, _)| (tag, version)),
+        [
+            (*b"A7BD", 1),
+            (*b"A7CP", 1),
+            (*b"A7MA", 1),
+            (*b"A7TI", 1),
+            (*b"A7RI", 1),
+            (*b"A7IO", 1),
+            (*b"A7AU", 1)
+        ]
+    );
+    for (tag, version, layout) in layouts {
+        top_state::file::assert_locked_layout(tag, version, layout);
+    }
 }

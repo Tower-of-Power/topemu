@@ -276,6 +276,7 @@ pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role
 pub use machine::{EPOCH as BEHAVIOUR_EPOCH, Jag, JagBootError, JagMachine};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
 pub use top_time::{JagStandard, JagTimebase};
+pub use top_tom::colour as present;
 
 #[cfg(test)]
 mod tests;

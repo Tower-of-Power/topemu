@@ -12,7 +12,7 @@ pub const CHUNK: [u8; 4] = *b"FXMX";
 /// File chunk path of [`Mixer`].
 pub const PATH: [u8; 4] = *b"MIX0";
 /// Layout version of [`CHUNK`].
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Grid ticks per 48 kHz output pair.
 pub const PAIR_TICKS: u64 = 551_250;
@@ -46,8 +46,20 @@ top_state::pod_struct!(Mixer {
 impl Mixer {
     /// Index of the next pair to be published.
     #[must_use]
-    pub fn index(&self) -> u64 {
+    pub const fn index(&self) -> u64 {
         self.index
+    }
+
+    /// Tick through which the held level has been integrated.
+    #[must_use]
+    pub const fn at(&self) -> u64 {
+        self.at
+    }
+
+    /// The current Q8 stereo level.
+    #[must_use]
+    pub const fn held(&self) -> [i32; 2] {
+        self.held
     }
 
     /// Grid tick at which the next pair completes.

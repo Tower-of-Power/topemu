@@ -1,0 +1,606 @@
+// SPDX-License-Identifier: MPL-2.0
+//! PC Engine `HuCard` host session (ADR-0033 §§3–6).
+
+use alloc::{boxed::Box, sync::Arc, vec, vec::Vec};
+use core::num::{NonZeroU8, NonZeroU64};
+use top_core::{
+    Inspect, Observer, Play, ProfiledPlay, Rewind, RuleMatch, Slot, System,
+    pce::{Machine, Pce, PceButtons, PceError, PceHostInput, PceProfile},
+};
+use top_host_api::{
+    AvInfo, ControlError, CoreInfo, CoreSession, EventError, ExecutionPhase, FrameOutputs,
+    FrameRef, HostEvent, HostEventKind, IntegrityReport, LayerTap, Level, MediaControl,
+    MemoryDescriptor, MemoryMap, OptionCategory, OptionDef, OptionSet, OptionValue, PcmBatch,
+    PortDevice, PortSet, Probe, Ratio, ResetKind, RunControl, RunOutcome, SessionCaps,
+    StateContext, StateError, StateSink, StateSource, StateToken, Time, VideoOut,
+};
+use top_time::PceTimebase as Grid;
+
+use crate::{
+    FrameDigests, PauseHandle,
+    profile::{Callbacks, Hooks, SampleState, Stage},
+    system::stopped,
+};
+use video::{Capture, Picture};
+
+mod movie;
+mod state;
+#[cfg(test)]
+mod tests;
+mod video;
+
+pub use movie::{PceMovie, PceMovieEntry};
+pub use state::PceCheckpoint;
+pub use video::{PCE_CROP_REVISION, PCE_PIXEL_ASPECT, PCE_RASTER_WIDTH, PceViewport};
+
+pub const PCE_VIEWPORT_KEY: &str = "pce.viewport";
+pub const PCE_RUN_AHEAD_KEY: &str = "pce.run_ahead";
+pub const PCE_JOYPAD: u32 = 1;
+const TICK_RATE: NonZeroU64 = NonZeroU64::new(Grid::TICKS_PER_SECOND).unwrap();
+const PCM_RATE: Ratio = ratio(48_000, 1);
+const CAPS: SessionCaps = SessionCaps {
+    probe: false,
+    layers: false,
+    timestamped_input: true,
+    managed_states: false,
+    determinism_claim: false,
+    preserves_state_on_load_failure: true,
+};
+
+pub struct PceSession {
+    system: System<Pce>,
+    lineage: Arc<()>,
+    states: state::States,
+    capture: Option<Capture>,
+    inspection_slots: Option<Box<[Slot<Machine>; 2]>>,
+    picture: Option<Arc<Picture>>,
+    digests: Option<FrameDigests>,
+    field_ticks: u64,
+    cadence: Option<(u64, bool)>,
+    prediction: Option<(NonZeroU8, Slot<Machine>)>,
+    movie: Option<PceMovie>,
+    pause: PauseHandle,
+    profiling: Option<Callbacks>,
+    viewport: PceViewport,
+    options: [OptionDef; 2],
+    devices: [PortDevice; 1],
+    info: CoreInfo,
+}
+
+impl PceSession {
+    /// Start a `HuCard` session with the current core's fitted profile and CPU-order ROM.
+    ///
+    /// # Errors
+    /// Refuses an image that cannot populate the selected hardware profile.
+    pub fn boot(profile: PceProfile, rom: &[u8], instance: NonZeroU64) -> Result<Self, PceError> {
+        let system = System::new_pce(profile, rom, instance)?;
+        let states = state::States::new(&system);
+        Ok(Self {
+            system,
+            lineage: Arc::new(()),
+            states,
+            capture: None,
+            inspection_slots: None,
+            picture: None,
+            digests: None,
+            field_ticks: Grid::FIELD,
+            cadence: None,
+            prediction: None,
+            movie: None,
+            pause: PauseHandle::default(),
+            profiling: None,
+            viewport: PceViewport::default(),
+            options: pce_option_schema(),
+            devices: [PortDevice {
+                id: PCE_JOYPAD,
+                label: "PC Engine Controller".into(),
+            }],
+            info: CoreInfo {
+                name: "TopEmu PC Engine".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                build_id: env!("CARGO_PKG_VERSION").into(),
+                systems: vec!["PC Engine".into(), "TurboGrafx-16".into()],
+                content_types: vec!["pce".into()],
+            },
+        })
+    }
+
+    #[must_use]
+    pub fn cut(&self) -> Time {
+        self.system.cut()
+    }
+
+    #[must_use]
+    pub const fn profile(&self) -> PceProfile {
+        self.system.pce_profile()
+    }
+
+    #[must_use]
+    pub const fn ticks_per_second() -> NonZeroU64 {
+        TICK_RATE
+    }
+
+    #[must_use]
+    pub const fn field_ticks(&self) -> u64 {
+        self.field_ticks
+    }
+
+    pub fn take_field_cadence(&mut self) -> Option<(u64, bool)> {
+        self.cadence.take()
+    }
+
+    #[must_use]
+    pub const fn digests(&self) -> Option<FrameDigests> {
+        self.digests
+    }
+
+    #[must_use]
+    pub fn retained_picture(&self) -> Option<FrameRef<'_>> {
+        self.picture
+            .as_ref()
+            .map(|picture| picture.frame(self.viewport))
+    }
+
+    #[must_use]
+    pub fn pause_handle(&self) -> PauseHandle {
+        self.pause.clone()
+    }
+
+    pub const fn set_profiling(&mut self, callbacks: Option<Callbacks>) {
+        self.profiling = callbacks;
+    }
+
+    pub fn set_run_ahead(&mut self, depth: Option<NonZeroU8>) {
+        self.states.predicted_picture = None;
+        self.prediction = depth.map(|depth| (depth, self.system.slot()));
+    }
+
+    pub const fn set_viewport(&mut self, viewport: PceViewport) {
+        self.viewport = viewport;
+    }
+
+    /// Borrow the core's side-effect-free inspection views for this cut.
+    #[must_use]
+    pub const fn machine(&self) -> &System<Pce> {
+        &self.system
+    }
+
+    /// Admit a typed core input, such as a change to the device in a tap slot,
+    /// at `at` or at the current cut. Movies record it like any pad event.
+    ///
+    /// # Errors
+    /// Refuses past times, a full queue and inputs the fitted device does not
+    /// take.
+    pub fn push_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<(), EventError> {
+        let at = at.unwrap_or_else(|| self.cut());
+        self.submit(at, input)
+    }
+
+    /// Advance to an admission cut inside the current field, retaining its A/V
+    /// prefix for the next frame call. Movie playback uses this to admit input
+    /// at the recorded cut even when its effect timestamp lies in a later field.
+    ///
+    /// # Errors
+    /// Refuses backwards, foreign-domain, out-of-range or field-ending cuts.
+    pub fn advance_to(&mut self, target: Time) -> Result<(), EventError> {
+        self.check_partial_target(target)?;
+        if target != self.cut() {
+            self.run_to(target, self.profiling)
+                .ok_or(EventError::Unsupported)?;
+        }
+        Ok(())
+    }
+
+    /// Run an armed inspection to an earlier cut within this field. The core
+    /// writes only the committed A/V prefix into the session. Use the same
+    /// inspection and its resume keys for the next command in this timeline.
+    ///
+    /// # Errors
+    /// Refuses invalid partial cuts or an inspection that cannot stop.
+    pub fn inspect_to<O, R>(
+        &mut self,
+        inspect: &mut Inspect<O>,
+        target: Time,
+    ) -> Result<top_core::RunOutcome<R>, EventError>
+    where
+        O: Observer<Reason = Vec<RuleMatch<R>>> + Rewind,
+    {
+        self.check_partial_target(target)?;
+        if !inspect.stopping {
+            return Err(EventError::Unsupported);
+        }
+        let mut capture = self.take_capture().ok_or(EventError::Unsupported)?;
+        let [recovery, endpoint] = self
+            .inspection_slots
+            .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+            .as_mut();
+        let outcome =
+            self.system
+                .run_pce_stoppable(inspect, target, recovery, endpoint, &mut capture);
+        self.capture = Some(capture);
+        Ok(outcome)
+    }
+
+    fn check_partial_target(&self, target: Time) -> Result<(), EventError> {
+        let cut = self.cut();
+        if target.domain != cut.domain {
+            return Err(EventError::Unsupported);
+        }
+        if target.edge < cut.edge {
+            return Err(EventError::Past);
+        }
+        if self
+            .system
+            .pce_field_end()
+            .is_none_or(|end| target.edge >= end.edge)
+        {
+            return Err(EventError::Unsupported);
+        }
+        Ok(())
+    }
+
+    fn take_capture(&mut self) -> Option<Capture> {
+        self.capture.take().or_else(|| {
+            let cut = self.cut();
+            Some(Capture::new(cut, self.system.pce_field_info(cut)?.start))
+        })
+    }
+
+    fn run_to(&mut self, target: Time, profiling: Option<Callbacks>) -> Option<()> {
+        let mut capture = self.take_capture()?;
+        let outcome = match profiling {
+            Some(hooks) => {
+                let _scope = hooks.scope(Stage::Scheduler);
+                if let Some(callbacks) = hooks.sampling {
+                    let sampled = SampleState::new(callbacks);
+                    let outcome = self.system.run_pce(
+                        &mut ProfiledPlay(sampled.hooks()),
+                        target,
+                        &mut capture,
+                    );
+                    sampled.finish();
+                    outcome
+                } else {
+                    self.system
+                        .run_pce(&mut ProfiledPlay(hooks), target, &mut capture)
+                }
+            }
+            None => self.system.run_pce(&mut Play, target, &mut capture),
+        };
+        self.capture = Some(capture);
+        matches!(outcome, top_core::RunOutcome::Reached(cut) if cut == target).then_some(())
+    }
+
+    fn predict(&mut self) -> Option<Picture> {
+        let (depth, slot) = self.prediction.as_mut()?;
+        let depth = depth.get();
+        crate::run_ahead::with_private_slot(&mut self.system, slot, |system| {
+            for _ in 1..depth {
+                let target = system.pce_field_end()?;
+                if system.run_pce(&mut Play, target, &mut ())
+                    != top_core::RunOutcome::Reached(target)
+                {
+                    return None;
+                }
+            }
+            let start = system.cut();
+            let target = system.pce_field_end()?;
+            let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
+            if system.run_pce(&mut Play, target, &mut capture)
+                != top_core::RunOutcome::Reached(target)
+            {
+                return None;
+            }
+            let field = capture.field(system.pce_field_info(start)?);
+            field.info.complete.then(|| Picture::render(&field))
+        })?
+    }
+}
+
+#[must_use]
+pub fn pce_option_schema() -> [OptionDef; 2] {
+    [
+        OptionDef {
+            key: PCE_VIEWPORT_KEY.into(),
+            label: "Display Area".into(),
+            description: "Show the standard crop or the entire PC Engine raster.".into(),
+            category: None,
+            values: [("active", "Standard Crop"), ("full", "Full Raster")]
+                .into_iter()
+                .map(|(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "active".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+        },
+        OptionDef {
+            key: PCE_RUN_AHEAD_KEY.into(),
+            label: "Run-Ahead".into(),
+            description: "Predict future video while keeping the current input and audio timeline."
+                .into(),
+            category: None,
+            values: [("off", "Off"), ("1", "1 Field"), ("2", "2 Fields")]
+                .into_iter()
+                .map(|(key, label)| OptionValue {
+                    key: key.into(),
+                    label: label.into(),
+                })
+                .collect(),
+            default: "off".into(),
+            takes_effect_on_load: false,
+            enhancement: Some(top_host_api::EnhancementClass::FinalPresentation),
+        },
+    ]
+}
+
+#[must_use]
+pub const fn pce_pad_from_host_buttons(buttons: u16) -> PceButtons {
+    let mapping = [
+        (8, PceButtons::I),
+        (0, PceButtons::II),
+        (2, PceButtons::SELECT),
+        (3, PceButtons::RUN),
+        (4, PceButtons::UP),
+        (5, PceButtons::DOWN),
+        (6, PceButtons::LEFT),
+        (7, PceButtons::RIGHT),
+    ];
+    let mut pressed = 0;
+    let mut index = 0;
+    while index < mapping.len() {
+        let (host, wire) = mapping[index];
+        if buttons & (1 << host) != 0 {
+            pressed |= wire;
+        }
+        index += 1;
+    }
+    PceButtons(pressed)
+}
+
+const fn ratio(numerator: u64, denominator: u64) -> Ratio {
+    let (mut a, mut b) = (numerator, denominator);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    Ratio {
+        numerator: numerator / a,
+        denominator: NonZeroU64::new(denominator / a).unwrap(),
+    }
+}
+
+impl CoreSession for PceSession {
+    fn info(&self) -> &CoreInfo {
+        &self.info
+    }
+    fn caps(&self) -> &SessionCaps {
+        &CAPS
+    }
+
+    fn av_info(&self) -> AvInfo {
+        let lines = if self.field_ticks == Grid::LONG_FIELD {
+            263
+        } else {
+            262
+        };
+        let (width, height, aspect) = self.viewport.geometry(lines);
+        AvInfo {
+            width,
+            height,
+            max_width: PCE_RASTER_WIDTH,
+            max_height: 263,
+            aspect,
+            fps: ratio(Grid::TICKS_PER_SECOND, self.field_ticks),
+            sample_rate: PCM_RATE,
+        }
+    }
+
+    fn options(&mut self) -> &mut dyn OptionSet {
+        self
+    }
+    fn ports(&mut self) -> &mut dyn PortSet {
+        self
+    }
+    fn media(&mut self) -> Option<&mut dyn MediaControl> {
+        None
+    }
+    fn memory(&self) -> &dyn MemoryMap {
+        self
+    }
+    fn levels(&self) -> Option<&[Level]> {
+        Some(&[])
+    }
+
+    fn push_event(&mut self, ev: HostEvent) -> Result<(), EventError> {
+        let at = ev.at.unwrap_or_else(|| self.cut());
+        let input = match ev.kind {
+            HostEventKind::Pad { port: 0, buttons } => {
+                PceHostInput::Pad(pce_pad_from_host_buttons(buttons))
+            }
+            HostEventKind::Reset(ResetKind::Soft) => PceHostInput::Reset,
+            HostEventKind::Option { key, value } if key == PCE_VIEWPORT_KEY => {
+                if at != self.cut() {
+                    return Err(EventError::Unsupported);
+                }
+                self.viewport = match value.as_str() {
+                    "active" => PceViewport::Active,
+                    "full" => PceViewport::FullRaster,
+                    _ => return Err(EventError::Unsupported),
+                };
+                return Ok(());
+            }
+            HostEventKind::Option { key, value }
+                if key == PCE_RUN_AHEAD_KEY && at == self.cut() =>
+            {
+                let depth = match value.as_str() {
+                    "off" => None,
+                    "1" => NonZeroU8::new(1),
+                    "2" => NonZeroU8::new(2),
+                    _ => return Err(EventError::Unsupported),
+                };
+                self.set_run_ahead(depth);
+                return Ok(());
+            }
+            _ => return Err(EventError::Unsupported),
+        };
+        self.submit(at, input)
+    }
+
+    fn run_frame<'frame>(
+        &'frame mut self,
+        ctl: RunControl,
+        out: &mut FrameOutputs<'_, 'frame>,
+    ) -> RunOutcome {
+        out.video = VideoOut::None;
+        self.digests = None;
+        self.cadence = None;
+        self.states.predicted_picture = None;
+        let from = self.cut();
+        let Some(target) = self.system.pce_field_end() else {
+            return RunOutcome::Stopped(stopped(from, from));
+        };
+        if ctl.phase == ExecutionPhase::Retained && self.pause.take_debug_pause() {
+            return RunOutcome::Stopped(stopped(from, target));
+        }
+        let resumed = self.capture.is_some();
+        let profiling = self
+            .profiling
+            .filter(|_| ctl.phase == ExecutionPhase::Retained);
+        if self.run_to(target, profiling).is_none() {
+            return RunOutcome::Stopped(stopped(self.cut(), target));
+        }
+        let capture = self.capture.take().expect("field prefix just recorded");
+        let Some(info) = self.system.pce_field_info(capture.prefix) else {
+            return RunOutcome::Stopped(stopped(self.cut(), target));
+        };
+        let field = capture.field(info);
+        let complete = field.info.complete;
+        let period = info.end - info.start;
+        if matches!(period, Grid::FIELD | Grid::LONG_FIELD) {
+            self.field_ticks = period;
+        }
+        self.cadence = Some((period, complete && info.aligned));
+        self.digests = field
+            .digest()
+            .zip(capture.audio_digest(info.end))
+            .map(|(vid2, aud1)| FrameDigests { vid2, aud1 });
+        if ctl.audio && !capture.pcm.is_empty() {
+            out.audio.push(PcmBatch {
+                first: capture.first_pcm,
+                rate: PCM_RATE,
+                frames: &capture.pcm,
+            });
+        }
+        if ctl.video {
+            let _guard = profiling.map(|hooks| hooks.scope(Stage::Presentation));
+            self.picture = Some(Arc::new(Picture::render(&field)));
+        } else {
+            self.picture = None;
+        }
+        let paused = ctl.phase == ExecutionPhase::Retained && self.pause.take_field_pause();
+        if ctl.video
+            && complete
+            && !resumed
+            && ctl.phase == ExecutionPhase::Retained
+            && !paused
+            && let Some(picture) = self.predict()
+        {
+            let picture = self.states.predicted_picture.insert(picture);
+            out.video = VideoOut::Software(picture.frame(self.viewport));
+            return RunOutcome::FrameDone;
+        }
+        if ctl.video {
+            out.video = self
+                .retained_picture()
+                .map_or(VideoOut::None, VideoOut::Software);
+        }
+        if paused {
+            let mut reason = stopped(target, target);
+            reason.field_finalized = true;
+            RunOutcome::Stopped(reason)
+        } else {
+            RunOutcome::FrameDone
+        }
+    }
+
+    fn save_state(
+        &mut self,
+        ctx: StateContext,
+        sink: &mut dyn StateSink,
+    ) -> Result<StateToken, StateError> {
+        sink.write(self.save_bytes(ctx)?)?;
+        Ok(StateToken::Unmanaged)
+    }
+
+    fn load_state(&mut self, ctx: StateContext, src: StateSource<'_>) -> Result<(), StateError> {
+        let StateSource::Bytes(bytes) = src else {
+            return Err(StateError::Unsupported);
+        };
+        self.load_bytes(ctx, bytes)
+    }
+
+    fn release_state(&mut self, _: StateToken) {}
+    fn reset(&mut self, kind: ResetKind) -> Result<(), EventError> {
+        self.push_event(HostEvent {
+            at: None,
+            kind: HostEventKind::Reset(kind),
+        })
+    }
+    fn integrity(&self) -> IntegrityReport {
+        IntegrityReport::default()
+    }
+    fn probe(&mut self) -> Option<&mut dyn Probe> {
+        None
+    }
+    fn layers(&mut self) -> Option<&mut dyn LayerTap> {
+        None
+    }
+}
+
+impl OptionSet for PceSession {
+    fn categories(&self) -> &[OptionCategory] {
+        &[]
+    }
+    fn schema(&self) -> &[OptionDef] {
+        &self.options
+    }
+    fn value(&self, key: &str) -> Option<&str> {
+        match key {
+            PCE_VIEWPORT_KEY => Some(match self.viewport {
+                PceViewport::Active => "active",
+                PceViewport::FullRaster => "full",
+            }),
+            PCE_RUN_AHEAD_KEY => self.prediction.as_ref().map_or(Some("off"), |(depth, _)| {
+                ["1", "2"].get(usize::from(depth.get() - 1)).copied()
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl PortSet for PceSession {
+    fn devices(&self, port: u32) -> &[PortDevice] {
+        if port == 0 { &self.devices } else { &[] }
+    }
+    fn device(&self, port: u32) -> Option<u32> {
+        (port == 0).then_some(PCE_JOYPAD)
+    }
+    fn set_device(&mut self, port: u32, device: u32) -> Result<(), ControlError> {
+        if (port, device) == (0, PCE_JOYPAD) {
+            Ok(())
+        } else {
+            Err(ControlError::Unsupported)
+        }
+    }
+}
+
+impl MemoryMap for PceSession {
+    fn descriptors(&self) -> &[MemoryDescriptor] {
+        &[]
+    }
+    fn view(&self, _: usize) -> Option<&[u8]> {
+        None
+    }
+}

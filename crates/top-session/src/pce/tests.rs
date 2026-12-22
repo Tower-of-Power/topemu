@@ -1,0 +1,376 @@
+// SPDX-License-Identifier: MPL-2.0
+
+use alloc::{vec, vec::Vec};
+use top_core::av::{
+    Aperture, FieldInfo, FrameSink, Parity, PixelCode, SourceId, Span, VideoStandard,
+};
+use top_host_api::{AudioSink, Effect, EffectSink};
+
+use super::*;
+
+fn boot() -> PceSession {
+    let mut rom = vec![0; 8192];
+    rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+    rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+    PceSession::boot(PceProfile::default(), &rom, NonZeroU64::MIN).unwrap()
+}
+
+#[derive(Default)]
+struct Audio {
+    first: Option<u64>,
+    samples: Vec<[i16; 2]>,
+}
+
+impl AudioSink for Audio {
+    fn push(&mut self, batch: PcmBatch<'_>) {
+        assert_eq!(batch.rate, PCM_RATE);
+        assert_eq!(
+            *self.first.get_or_insert(batch.first) + self.samples.len() as u64,
+            batch.first
+        );
+        self.samples.extend_from_slice(batch.frames);
+    }
+}
+
+struct Effects;
+impl EffectSink for Effects {
+    fn stage(&mut self, _: Effect) {
+        unreachable!("HuCard emitted a host effect")
+    }
+}
+
+fn frame(session: &mut PceSession, audio: &mut Audio) -> top_host_api::FieldInfo {
+    let mut out = FrameOutputs {
+        video: VideoOut::None,
+        audio,
+        effects: &mut Effects,
+    };
+    assert_eq!(
+        session.run_frame(
+            RunControl {
+                video: true,
+                audio: true,
+                audio_never_needed: false,
+                phase: ExecutionPhase::Retained,
+            },
+            &mut out
+        ),
+        RunOutcome::FrameDone
+    );
+    let VideoOut::Software(frame) = out.video else {
+        panic!("expected a PC Engine frame")
+    };
+    *frame.field.unwrap()
+}
+
+fn state(session: &mut PceSession, ctx: StateContext) -> Vec<u8> {
+    session.save_bytes(ctx).unwrap().to_vec()
+}
+
+struct BreakAtEntry;
+
+impl top_core::Observer for BreakAtEntry {
+    const ENABLED: bool = true;
+    type Reason = Vec<top_core::RuleMatch<()>>;
+
+    fn event(&mut self, _: u8, _: &top_core::Event) {}
+    fn apply(&mut self, _: u16, _: &top_core::Apply) {}
+
+    fn probe(&mut self, event: &top_core::ProbeEvent, _: bool) -> top_core::Flow<Self::Reason> {
+        if matches!(event, top_core::ProbeEvent::Insn { pc: 0xe000, .. }) {
+            top_core::Flow::Stop(vec![top_core::RuleMatch {
+                rule_id: 1,
+                reason: (),
+            }])
+        } else {
+            top_core::Flow::Continue
+        }
+    }
+}
+
+impl top_core::Rewind for BreakAtEntry {
+    type Mark = ();
+
+    fn mark(&mut self) -> Self::Mark {}
+    fn rewind(&mut self, (): &Self::Mark) {}
+}
+
+#[test]
+fn armed_entry_keeps_the_committed_av_prefix() {
+    let mut plain = boot();
+    let mut armed = boot();
+    let mut inspect = top_core::Inspect::trace(BreakAtEntry, top_core::TableKind::Exact);
+    inspect.stopping = true;
+    let outcome = armed
+        .inspect_to(&mut inspect, Time::pce(Grid::LINE))
+        .unwrap();
+    let top_core::RunOutcome::Stopped { cut, stops } = outcome else {
+        panic!("expected a CPU entry breakpoint");
+    };
+    assert_eq!(armed.cut(), cut);
+    assert!(!stops.is_empty());
+    assert!(frame(&mut armed, &mut Audio::default()).complete);
+    frame(&mut plain, &mut Audio::default());
+    assert_eq!(armed.state_hash().unwrap(), plain.state_hash().unwrap());
+    assert_eq!(armed.digests(), plain.digests());
+}
+
+#[test]
+fn checkpoint_keeps_prefix_file_load_drops_it_and_rejection_is_atomic() {
+    let mut direct = boot();
+    let mut split = boot();
+    let mut audio = Audio::default();
+    frame(&mut direct, &mut audio);
+    let expected = direct.digests();
+    let hash = direct.state_hash().unwrap();
+    assert!(expected.is_some());
+    assert_eq!(audio.first, Some(0));
+    assert_eq!(audio.samples.len() as u64, (Grid::FIELD - 1) / Grid::PCM);
+
+    split
+        .advance_to(Time::pce(Grid::LINE * 15 + Grid::PCM))
+        .unwrap();
+    let mut slot = split.checkpoint().unwrap();
+    let file = state(&mut split, StateContext::File);
+    let positional = state(&mut split, StateContext::SameBinary);
+    let prefix_root = split.state_hash().unwrap();
+    let mut bad = file.clone();
+    *bad.last_mut().unwrap() ^= 1;
+    assert!(split.load_bytes(StateContext::File, &bad).is_err());
+    assert_eq!(split.state_hash().unwrap(), prefix_root);
+    assert!(frame(&mut split, &mut Audio::default()).complete);
+    assert_eq!(split.digests(), expected);
+    split.restore_checkpoint(&mut slot).unwrap();
+    assert!(frame(&mut split, &mut Audio::default()).complete);
+    assert_eq!(split.digests(), expected);
+
+    for (context, bytes) in [
+        (StateContext::SameBinary, positional),
+        (StateContext::File, file),
+    ] {
+        split.load_bytes(context, &bytes).unwrap();
+        assert_eq!(split.state_hash().unwrap(), prefix_root);
+        assert!(!frame(&mut split, &mut Audio::default()).complete);
+        assert_eq!(split.digests(), None);
+        assert_eq!(split.state_hash().unwrap(), hash);
+    }
+}
+
+#[test]
+fn run_ahead_keeps_authoritative_audio_and_rewind_repeats_digests() {
+    let mut direct = boot();
+    let mut predict = boot();
+    predict.set_run_ahead(NonZeroU8::new(1));
+    assert!(predict.configure_rewind(8 << 20, 4));
+    predict.capture_rewind().unwrap().unwrap();
+    let mut plain_audio = Audio::default();
+    let mut predicted_audio = Audio::default();
+    for index in 0..2 {
+        let plain = frame(&mut direct, &mut plain_audio);
+        let ahead = frame(&mut predict, &mut predicted_audio);
+        assert_eq!(plain.index, index);
+        assert_eq!(ahead.index, index + 1);
+        assert_eq!(
+            predict.retained_picture().unwrap().field.unwrap().index,
+            index
+        );
+        assert_eq!(predict.digests(), direct.digests());
+        assert_eq!(predict.state_hash().unwrap(), direct.state_hash().unwrap());
+        predict.capture_rewind().unwrap().unwrap();
+    }
+    assert_eq!(plain_audio.first, predicted_audio.first);
+    assert_eq!(plain_audio.samples, predicted_audio.samples);
+    predict.rewind(1).unwrap();
+    assert_eq!(predict.cut(), Time::pce(Grid::FIELD));
+    assert_eq!(predict.retained_picture().unwrap().field.unwrap().index, 0);
+    let mut replayed_audio = Audio::default();
+    frame(&mut predict, &mut replayed_audio);
+    assert_eq!(predict.digests(), direct.digests());
+    assert_eq!(predict.state_hash().unwrap(), direct.state_hash().unwrap());
+    let first = usize::try_from(replayed_audio.first.unwrap()).unwrap();
+    assert_eq!(replayed_audio.samples, plain_audio.samples[first..]);
+}
+
+#[test]
+fn movie_replays_timed_pad_and_reset_in_acceptance_order() {
+    let mut recorded = boot();
+    let mut replayed = boot();
+    let admission = Time::pce(Grid::PCM + 5);
+    let effect = Time::pce(Grid::LINE + 13);
+    let pad = |buttons| HostEventKind::Pad { port: 0, buttons };
+    recorded
+        .push_event(HostEvent {
+            at: Some(effect),
+            kind: pad(1 << 8),
+        })
+        .unwrap();
+    recorded.begin_movie().unwrap();
+    recorded.advance_to(admission).unwrap();
+    for kind in [pad(1), HostEventKind::Reset(ResetKind::Soft), pad(1 << 3)] {
+        recorded
+            .push_event(HostEvent {
+                at: Some(effect),
+                kind,
+            })
+            .unwrap();
+    }
+    assert_eq!(
+        recorded.push_event(HostEvent {
+            at: Some(Time::nes(1)),
+            kind: pad(0)
+        }),
+        Err(EventError::Unsupported)
+    );
+    let movie = recorded.finish_movie().unwrap();
+    assert_eq!(
+        movie
+            .entries()
+            .iter()
+            .map(|event| event.ordinal)
+            .collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    let movie = PceMovie::decode(&movie.encode().unwrap()).unwrap();
+    movie.restore_start(&mut replayed).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replayed, &mut cursor).unwrap();
+    assert_eq!(cursor, 0);
+    replayed.advance_to(admission).unwrap();
+    movie.replay_due(&mut replayed, &mut cursor).unwrap();
+    assert_eq!(cursor, 3);
+    assert_eq!(
+        recorded.state_hash().unwrap(),
+        replayed.state_hash().unwrap()
+    );
+    frame(&mut recorded, &mut Audio::default());
+    frame(&mut replayed, &mut Audio::default());
+    assert_eq!(
+        recorded.state_hash().unwrap(),
+        replayed.state_hash().unwrap()
+    );
+    assert_eq!(recorded.digests(), replayed.digests());
+}
+
+#[test]
+fn master_clock_raster_preserves_mixed_dots_and_both_heights() {
+    let mut cap = Capture::new(Time::pce(0), 0);
+    let tag = SourceId::PceVce.pixel_tag();
+    let red = PixelCode(tag | (7 << 3));
+    let gray = PixelCode(tag | 0x600 | 7);
+    let border_blue = PixelCode(tag | 0x200 | 7);
+    let raster = 14;
+    let start = u64::from(raster) * Grid::LINE + 120 * Grid::MASTER;
+    cap.span(
+        Span {
+            raster,
+            start,
+            period: Grid::DOT[0],
+        },
+        &[red],
+    );
+    cap.span(
+        Span {
+            raster,
+            start: start + 4 * Grid::MASTER,
+            period: Grid::DOT[1],
+        },
+        &[gray, border_blue],
+    );
+    for lines in [262, 263] {
+        let field = cap.field(FieldInfo {
+            index: 0,
+            start: 0,
+            end: lines * Grid::LINE,
+            parity: Parity::Progressive,
+            standard: VideoStandard::Ntsc,
+            aperture: Aperture::FullRaster,
+            aligned: true,
+            complete: true,
+            start_cut: None,
+        });
+        let picture = Picture::render(&field);
+        let full = picture.frame(PceViewport::FullRaster);
+        let cropped = picture.frame(PceViewport::Active);
+        assert_eq!((full.width, u64::from(full.height)), (1365, lines));
+        assert_eq!((cropped.width, cropped.height), (1216, 242));
+        assert_eq!(cropped.aspect, ratio(1216 * 5, 242 * 16));
+        let expected = [0xff_0000u32; 4]
+            .into_iter()
+            .chain([0x1d_1d1d; 3])
+            .chain([0x00_00ff; 3])
+            .chain([0]);
+        for (pixel, expected) in cropped.pixels.chunks_exact(4).zip(expected) {
+            assert_eq!(pixel, expected.to_ne_bytes());
+        }
+        assert_eq!(field.spans[0].start, 120 * Grid::MASTER);
+    }
+}
+
+#[test]
+fn movie_replays_port_device_inputs() {
+    use top_core::pce::{
+        PceButtons, PceController, PceDevice, PceDeviceInput, PceHostInput, PceProfile, PceTurbo,
+    };
+
+    let tap = PceController::TurboTap([
+        PceDevice::AvenuePad6,
+        PceDevice::Mouse,
+        PceDevice::Empty,
+        PceDevice::Empty,
+        PceDevice::Empty,
+    ]);
+    let boot = || {
+        let profile = PceProfile {
+            controller: tap,
+            ..PceProfile::default()
+        };
+        let mut rom = vec![0; 8192];
+        rom[..3].copy_from_slice(&[0x4c, 0x00, 0xe0]);
+        rom[0x1ffe..].copy_from_slice(&0xe000u16.to_le_bytes());
+        PceSession::boot(profile, &rom, NonZeroU64::MIN).unwrap()
+    };
+    let mut recorded = boot();
+    let mut replayed = boot();
+    recorded.begin_movie().unwrap();
+    let inputs = [
+        PceHostInput::Pad(PceButtons(PceButtons::VI)),
+        PceHostInput::Device {
+            slot: 0,
+            input: PceDeviceInput::Turbo {
+                one: PceTurbo::Fast,
+                two: PceTurbo::Off,
+            },
+        },
+        PceHostInput::Device {
+            slot: 1,
+            input: PceDeviceInput::Mouse {
+                dx: -300,
+                dy: 7,
+                buttons: 2,
+            },
+        },
+        PceHostInput::Reset,
+    ];
+    for input in inputs {
+        recorded.push_input(None, input).unwrap();
+    }
+    let movie = recorded.finish_movie().unwrap();
+    let movie = PceMovie::decode(&movie.encode().unwrap()).unwrap();
+    assert_eq!(
+        movie
+            .entries()
+            .iter()
+            .map(|entry| entry.input)
+            .collect::<Vec<_>>(),
+        inputs
+    );
+    movie.restore_start(&mut replayed).unwrap();
+    let mut cursor = 0;
+    movie.replay_due(&mut replayed, &mut cursor).unwrap();
+    frame(&mut recorded, &mut Audio::default());
+    frame(&mut replayed, &mut Audio::default());
+    assert_eq!(
+        recorded.state_hash().unwrap(),
+        replayed.state_hash().unwrap()
+    );
+}

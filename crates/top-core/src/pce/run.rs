@@ -91,7 +91,6 @@ impl Machine {
             cursor = at + 1;
             run.verify_cut(at);
         }
-        self.devices.sound.advance_cut(run.stop_at);
     }
 
     fn service<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut dyn FrameSink) {
