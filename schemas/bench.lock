@@ -2,5 +2,5 @@
 # and XXH64 of the layout string in crates/top-workbench/src/{file,movie}.rs.
 # Append only, checked with the other rows by tools/check_schema_history.py.
 # No machine state has a chunk with these names.
-544f5042 1 6da4070ff0254708
+544f5042 1 9e0446d053b7e6a0
 544f504d 1 78690ec8f7b37121

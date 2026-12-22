@@ -14,8 +14,8 @@
 //! route     := 1 seat:u8 port:u8
 //!            | 2 list(seat:u8 port:u8)
 //!            | 3 seat:u8 port:u8 map:16*u16
-//! state     := turns:u64 router list(0 | 1 edge:u64 ticks:u64 held:u8 image:bytes)
-//!              records:list(bytes)
+//! state     := turns:u64 router list(place) records:list(bytes)
+//! place     := 0 | 1 edge:u64 ticks:u64 (0 | 1 held:u64) image:bytes
 //! list(x)   := count:u64 x*
 //! bytes     := length:u64 byte*
 //! ```
@@ -45,7 +45,7 @@ pub const BENCH_FILE_LAYOUT: &str = "law:u16 \
 seats:[system:bytes media:32 options:32 law:16 numerator:u64 denominator:u64 domain:u8 phase:u64] \
 cables:[kind:8 revision:u32 latency:u64 ends:[seat:u8 connector:8]] \
 turns:u64 router:[1 seat:u8 port:u8|2 [seat:u8 port:u8]|3 seat:u8 port:u8 map:16*u16] \
-seats:[0|1 edge:u64 ticks:u64 held:u8 image:bytes] records:[bytes]";
+seats:[0|1 edge:u64 ticks:u64 held:[0|1 turn:u64] image:bytes] records:[bytes]";
 
 /// One seat at a bench cut.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -54,7 +54,8 @@ pub struct SeatState {
     pub edge: u64,
     /// Where that cut stands: own ticks since bench power-on.
     pub ticks: u64,
-    pub held: bool,
+    /// The turn counter when the seat was held, `None` if it runs.
+    pub held: Option<u64>,
     pub image: SeatImage,
 }
 
@@ -99,7 +100,11 @@ impl BenchFile {
                     Some(SeatState {
                         edge: from.u64()?,
                         ticks: from.u64()?,
-                        held: from.flag()?,
+                        held: if from.flag()? {
+                            Some(from.u64()?)
+                        } else {
+                            None
+                        },
                         image: SeatImage(from.bytes()?.to_vec()),
                     })
                 } else {
@@ -128,7 +133,8 @@ impl BenchFile {
                     out.push(1);
                     out.extend(state.edge.to_be_bytes());
                     out.extend(state.ticks.to_be_bytes());
-                    out.push(u8::from(state.held));
+                    out.push(u8::from(state.held.is_some()));
+                    out.extend(state.held.iter().flat_map(|turn| turn.to_be_bytes()));
                     put_bytes(out, &state.image.0);
                 }
             }

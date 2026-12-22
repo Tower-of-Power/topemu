@@ -68,7 +68,7 @@ fn sample() -> BenchFile {
             Some(SeatState {
                 edge: 1010,
                 ticks: 17,
-                held: true,
+                held: Some(0x0102_0304_0506_0707),
                 image: SeatImage(vec![0xaa, 0xbb, 0xcc]),
             }),
             None,
@@ -473,11 +473,32 @@ fn a_file_from_another_bench_changes_nothing() {
     let mut file = good.clone();
     file.router = InputRouter::new(vec![Route::Seat { seat: A, port: 0 }; 2]);
     refuse(&file, LoadError::Inconsistent);
+    let mut file = good.clone();
+    file.seats[1].as_mut().unwrap().held = Some(file.turns + 1);
+    refuse(&file, LoadError::Inconsistent);
     let mut file = good;
     for seat in file.seats.iter_mut().flatten() {
-        seat.held = true;
+        seat.held = Some(0);
     }
     refuse(&file, LoadError::Inconsistent);
+}
+
+#[test]
+fn a_hold_saved_before_any_turn_still_changes_nothing() {
+    for turns in 0..6 {
+        let mut live = pair();
+        run(&mut live, &mut Host::default(), turns);
+        let (due, _) = live.next_turn().unwrap();
+        let next = live.next_turn();
+        live.apply(BenchEvent::Hold { seats: vec![due] }).unwrap();
+        let saved = BenchFile::decode(&live.save().unwrap().encode()).unwrap();
+        let mut other = pair();
+        other.load(&saved).unwrap();
+        other
+            .apply(BenchEvent::Release { seats: vec![due] })
+            .unwrap();
+        assert_eq!(other.next_turn(), next);
+    }
 }
 
 #[test]

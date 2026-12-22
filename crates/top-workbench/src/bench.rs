@@ -747,8 +747,12 @@ impl<S: Seat> Bench<S> {
                 _ => return Err(LoadError::Presence(index)),
             }
         }
-        // A bench with seats always has one that runs.
-        if !targets.is_empty() && targets.iter().all(|(_, state, _)| state.held) {
+        // A bench with seats always has one that runs, and no hold is later
+        // than its cut.
+        let mut holds = targets.iter().map(|(_, state, _)| state.held);
+        if holds.clone().flatten().any(|turn| turn > file.turns)
+            || (!targets.is_empty() && holds.all(|held| held.is_some()))
+        {
             return Err(LoadError::Inconsistent);
         }
         Ok(targets)
