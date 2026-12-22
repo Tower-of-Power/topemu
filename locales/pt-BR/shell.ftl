@@ -1044,70 +1044,135 @@ shell-pcfx-king-registers = Registradores SCSI do KING
 shell-pcfx-cdda-pairs = Pares de CD-DA / pares diferentes de zero
 shell-pcfx-scsi-status = Status / informações de erro SCSI
 
+# Context: Debugger tab: PC Engine sound generator and ADPCM state. Chip names stay as they are. Room: ~20 characters.
 shell-pce-audio = PSG / ADPCM
+# Context: Debugger tab: PC Engine CD drive state. Product name. Room: ~20 characters.
 shell-pce-cd = CD-ROM²
+# Context: Note beside the channel mute boxes: muting changes what is heard, not the emulation. Room: one line.
 shell-pce-listening = O mudo afeta apenas a reprodução.
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-channel = Canal { $n }
+# Context: Checkbox: silence one sound channel. Room: ~12 characters.
 shell-pce-mute = Silenciar
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-off = Desativado
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-dda = DAC direto
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-noise = Ruído
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave = Onda
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-psg-counter = Contador { $counter } · Período { $period }
+# Context: Debugger, PC Engine sound generator panel: channel state. Room: ~30 characters.
 shell-pce-wave-position = RAM de ondas [{ $position }] · { $wave }
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-playing = Reproduzindo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-stopped = Parado
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-paused = Pausado
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-inactive = Inativo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-pointers = Endereço / leitura / escrita
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-length = Comprimento
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-decoder = Preditor / índice do passo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-nibble = Meio byte
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-low = Baixo
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-high = Alto
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-buffers = Buffer de leitura / escrita
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-timing = Ciclo de leitura / escrita / DMA / fase
+# Context: Debugger, PC Engine CD ADPCM panel: state name or row label. Room: ~30 characters.
 shell-pce-adpcm-phase = Fase do decodificador
+# Context: Checkbox that starts recording CD bus phases and data sectors. Room: ~44 characters.
 shell-pce-cd-trace = Registrar fases do CD e setores de dados
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-toc = Índice do disco
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-commands = Comandos recentes
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-unknown-command = Comando desconhecido
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-phases = Histórico de fases
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sectors = Histórico de setores de dados
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-columns = Ciclo de referência · LBA · MSF · Resultado
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-read = Lido
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-sector-unreadable = Ilegível
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-port = Porta
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-base = Base
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-offset = Deslocamento
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-increment = Incremento
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-address = Endereço
+# Context: Debugger, PC Engine CD panel: recorded command, phase and sector history. Room: ~44 characters.
 shell-pce-tick = Ciclo de referência
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-phase = Fase do barramento
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-position = Posição (LBA / MSF)
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-cd-sample = Amostra CD-DA / símbolo de subcódigo
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-disc = Disco
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-tray-open = Bandeja aberta
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-no-disc = Sem disco
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-bram = BRAM
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-locked = Bloqueada
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-unlocked = Desbloqueada
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-next-sector = Próximo setor de dados (LBA / MSF / ciclo)
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-queue = Setores restantes / bytes na FIFO
+# Context: Debugger, PC Engine CD panel: drive or backup memory state. Room: ~36 characters.
 shell-pce-fader = Registro do fader / ciclos restantes
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-track = Faixa
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-kind = Tipo
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-data = Dados
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-audio-track = Áudio
+# Context: Debugger, PC Engine CD panel: disc table of contents. Room: ~20 characters.
 shell-pce-lead-out = Fim do disco
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-bus-free = Barramento livre
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-command = Comando
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-busy = Ocupado
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-data-in = Entrada de dados
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-status = Estado
+# Context: Debugger, PC Engine CD panel: phase of the SCSI bus. Room: ~20 characters.
 shell-pce-message-in = Entrada de mensagens
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade = Arcade Card
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ram = RAM da Arcade Card
+# Context: Debugger, PC Engine Arcade Card panel: title or port register label. Room: ~24 characters.
 shell-pce-arcade-ports = Portas da Arcade Card
 
 ## Atari chip debugger pages (GTIA and POKEY).
@@ -1218,65 +1283,120 @@ shell-pokey-serial-busy = Entrada serial ocupada
 
 ## PC Engine debugger symbols and guest output
 
+# Context: Button: run to the next source line. Room: ~20 characters.
 shell-debugger-pce-step-source = Avançar uma linha
+# Context: Tooltip of the button that runs to the next source line. Room: one line.
 shell-debugger-pce-step-source-help = Executar até a próxima linha do código-fonte, entrando nas chamadas
+# Context: Window title: text printed by the running PC Engine program. Room: ~40 characters.
 shell-debugger-pce-console = Console de depuração do PC Engine
+# Context: Placeholder of the breakpoint field; the words show the accepted forms. Room: ~40 characters.
 shell-debugger-pce-break-hint = arquivo:linha, rótulo ou banco:deslocamento
+# Context: Window title: names from the program's symbol file. Room: ~20 characters.
 shell-debugger-pce-symbols = Símbolos
+# Context: Placeholder of the symbol search field. Room: ~30 characters.
 shell-debugger-pce-symbol-search = Nome, endereço ou arquivo
+# Context: Symbol list: the search found nothing. Room: one line.
 shell-debugger-pce-symbol-empty = Nenhum símbolo correspondente.
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-listing = Ir para a listagem
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-break = Definir ponto de interrupção
+# Context: Button in the PC Engine symbol list. Room: ~24 characters.
 shell-debugger-pce-symbol-memory = Abrir na memória
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-copy = Copiar tudo
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-clear = Limpar
+# Context: Debug console: how many old lines were removed. Room: ~40 characters.
 shell-debugger-pce-dropped = { $count } linhas descartadas
+# Context: Debug console: shown while nothing was printed. Room: one line.
 shell-debugger-pce-waiting = Aguardando a saída de depuração do PC Engine.
+# Context: Debug console field: CPU address whose writes are printed. Room: ~24 characters.
 shell-debugger-pce-print-address = Endereço de escrita
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-enable = Ativar regra de saída
+# Context: Button in the PC Engine debug console. Room: ~24 characters.
 shell-debugger-pce-print-disable = Desativar
+# Context: Debug console: which address is printed; $address is hexadecimal. Room: one line.
 shell-debugger-pce-print-active = Exibindo escritas em { $address }
+# Context: Debug console: the typed address was not understood. Room: one line.
 shell-debugger-pce-print-invalid = Digite um endereço hexadecimal da CPU ou banco:deslocamento.
+# Context: One line of the debug console; $edge is a time and $text comes from the program. Room: one line.
 shell-debugger-pce-console-line = [{ $edge } ciclos do PCE] { $text }
 ## PC Engine bus and IRQ timing.
 
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing = Barramento / IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-record = Registrar tempos
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-clear = Limpar histórico
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-counts = Lacunas { $gaps } · Linhas descartadas: { $waits } esperas, { $instructions } instruções, { $irqs } IRQs
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-unit = Tempos em ciclos do relógio mestre. Linhas mais recentes primeiro.
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-waits = Esperas de vídeo
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-instructions = Mudanças de velocidade e transferências em bloco
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-irqs = Latência de IRQ
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-access = Acesso
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-request = Solicitação
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-strobe = Pulso
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-end = Fim
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-fixed = Fixa
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-contention = Contenção
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-read = Leitura
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-write = Escrita
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-start = Início
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-duration = Duração
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-cycle = Ciclo inicial
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-block-bytes = Bytes lidos / gravados
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-source = Origem
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-asserted = Ativada
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-eligible = Habilitada
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-accepted = Aceita
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-handler = Rotina
+# Context: PC Engine debugger timing panel label.
 shell-pce-timing-timer = Temporizador
 
 ## PC Engine debugger diagnostics and coverage export.
 
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults = Falhas do programa
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-record = Ativar detectores
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-empty = Nenhuma ocorrência encontrada.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-pad = Leitura do controle { $clocks } ciclos do relógio mestre após a seleção. A espera habitual é de cerca de 27 ciclos. Ocorrências { $count }.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-palette = Gravação na paleta durante a imagem ativa. Isso pode causar artefatos no hardware. Ocorrências { $count }.
+# Context: PC Engine debugger panel that reports likely mistakes in the running program. Room: one line.
 shell-pce-faults-block = { $irq } foi detectada e desativada durante uma transferência em bloco. Observada por { $clocks } ciclos do relógio mestre. Ocorrências { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copy = Copiar código ca65
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-copied = Cobertura por banco copiada como código ca65.
+# Context: PC Engine debugger diagnostic or coverage export control.
 shell-pce-cdl-export-error = Não foi possível exportar a cobertura.
 
 ## PC-FX debugger
