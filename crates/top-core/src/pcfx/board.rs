@@ -184,8 +184,9 @@
 //!    accesses per word, each paying its wait, plus the CPU-side costs of #643. So an
 //!    uncached ROM halfword costs +2 and a ROM word +4. `single-source (Mednafen)` \[1];
 //!    ROM's 2 wait states and 16-bit width are `official` \[4].
-//! 3. **Waits are the whole board cost.** No contention or refresh time is added, and the
-//!    manual's one-entry write buffer \[3] is not modelled beyond the short write waits.
+//! 3. **External waits.** The board charges these waits once per CPU beat. KING may
+//!    keep a granted transaction in WAIT while its KRAM port is busy (ADR-0037 §4).
+//!    The other windows add no contention or refresh time.
 //!    Console measurements show more (a bus hold of about 22 clocks once per line, posted
 //!    I/O writes near 6 clocks, a slower timer read) \[2]. U-1712.
 //! 4. **Data apertures.** A read in A0000000-AFFFFFFF is a halfword read of that chip's data
