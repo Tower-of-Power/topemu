@@ -1170,7 +1170,7 @@ keypad-choose-picture = 画像を選ぶ…
 # Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
 keypad-remove-picture = 画像を外す
 # Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
-keypad-pad-hint = 十字キーで移動。下のボタンで押し、右のボタンで閉じます。
+keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して閉じます。右のボタンは閉じるだけです。
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.

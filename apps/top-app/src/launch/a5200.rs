@@ -438,6 +438,25 @@ pub(crate) fn headless(config: &Config, key: &str, rom: &[u8]) -> io::Result<A52
     A5200Start::new(config, key, firmware).boot(rom, A5200Seed::Default)
 }
 
+/// Which rows of the settings page apply: a row is shown while the row it
+/// names holds one of the `|`-separated choices, and that row is shown.
+pub(crate) fn visible_when(key: &str) -> Option<(&'static str, &'static str)> {
+    if let Some(jack) = INPUT_KEYS.iter().position(|&input| input == key) {
+        // A Trak-Ball and a Masterplay jack are steered one way only.
+        return Some((PORT_KEYS[jack], "cx52|wico"));
+    }
+    if let Some(jack) = DEAD_ZONE_KEYS.iter().position(|&zone| zone == key) {
+        let sticks = if jack == 1 {
+            "analog|right-stick"
+        } else {
+            "analog"
+        };
+        return Some((INPUT_KEYS[jack], sticks));
+    }
+    // Jacks 3 and 4 exist on the four-port console only.
+    PORT_KEYS[2..].contains(&key).then_some((MODEL_KEY, "four"))
+}
+
 /// The rows of the Atari 5200 settings page. The controllers in the jacks
 /// and the port count are read at start; the rest applies at once.
 #[allow(clippy::too_many_lines)] // One row per setting, in page order.
@@ -500,7 +519,7 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         ));
         let mut methods = vec![
             ("analog", "Analog stick"),
-            ("digital", "Directions only"),
+            ("digital", "On/off directions"),
             ("mouse", "Mouse"),
         ];
         // Twin-stick games read ports 1 and 2.
@@ -510,7 +529,7 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         rows.push(row(
             "controls",
             INPUT_KEYS[jack],
-            format!("Port {port} joystick control"),
+            format!("Move port {port} joystick with"),
             "How you steer the joystick. Directions on the keyboard or D-pad always work.",
             &methods,
             "analog",
@@ -539,7 +558,10 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             A5200_PALETTE_KEY,
             "Palette".into(),
             "Which set of colors the picture uses.",
-            &[("measured", "Measured"), ("reference", "Reference")],
+            &[
+                ("measured", "Like a real console"),
+                ("reference", "Standard"),
+            ],
             "measured",
             false,
         ),
@@ -547,7 +569,7 @@ pub(crate) fn option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             "video",
             A5200_ARTIFACT_KEY,
             "Artifact colors".into(),
-            "The extra colors a TV shows on fine detail.",
+            "Adds the extra colors some games relied on with an old TV.",
             &[
                 ("off", "Off"),
                 ("normal", "On"),
@@ -611,6 +633,32 @@ mod tests {
             bytes,
             resolution(),
         )
+    }
+
+    #[test]
+    fn only_the_rows_that_apply_are_shown() {
+        assert_eq!(visible_when(PORT_KEYS[0]), None);
+        assert_eq!(visible_when(PORT_KEYS[2]), Some((MODEL_KEY, "four")));
+        assert_eq!(
+            visible_when(INPUT_KEYS[3]),
+            Some((PORT_KEYS[3], "cx52|wico"))
+        );
+        assert_eq!(
+            visible_when(DEAD_ZONE_KEYS[1]),
+            Some((INPUT_KEYS[1], "analog|right-stick"))
+        );
+        // Every rule names a row of the page and choices that row offers.
+        let (_, rows) = option_schema();
+        for row in &rows {
+            if let Some((parent, values)) = visible_when(&row.key) {
+                let parent = rows.iter().find(|row| row.key == parent).unwrap();
+                assert!(
+                    values
+                        .split('|')
+                        .all(|value| parent.values.iter().any(|choice| choice.key == value))
+                );
+            }
+        }
     }
 
     #[test]

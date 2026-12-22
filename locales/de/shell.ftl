@@ -1173,7 +1173,7 @@ keypad-choose-picture = Bild wählen…
 # Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
 keypad-remove-picture = Bild entfernen
 # Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
-keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt, die rechte schließt.
+keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt das Feld und schließt. Die rechte schließt nur.
 # Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
 keypad-picture-unreadable = Dieses Bild kann nicht angezeigt werden. Wähle eine PNG-Datei.
 # Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.

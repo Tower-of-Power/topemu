@@ -670,12 +670,12 @@ option-a5200-port1-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port1-none = Nada
 # Context: Atari 5200 Controls tab: how the player steers the joystick in port 1. Room: ~32 characters.
-option-a5200-port1-input = Comando do joystick da porta 1
+option-a5200-port1-input = Mover o joystick da porta 1 com
     .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port1-input-analog = Analógico
 # Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port1-input-digital = Só direções
+option-a5200-port1-input-digital = Direções liga/desliga
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port1-input-mouse = Mouse
 # Context: Atari 5200 Controls tab: dead zone of the stick for port 1. Room: ~28 characters.
@@ -697,12 +697,12 @@ option-a5200-port2-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port2-none = Nada
 # Context: Atari 5200 Controls tab: how the player steers the joystick in port 2. Room: ~32 characters.
-option-a5200-port2-input = Comando do joystick da porta 2
+option-a5200-port2-input = Mover o joystick da porta 2 com
     .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port2-input-analog = Analógico
 # Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port2-input-digital = Só direções
+option-a5200-port2-input-digital = Direções liga/desliga
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port2-input-mouse = Mouse
 # Context: Joystick control choice. Room: ~32 characters.
@@ -726,12 +726,12 @@ option-a5200-port3-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port3-none = Nada
 # Context: Atari 5200 Controls tab: how the player steers the joystick in port 3. Room: ~32 characters.
-option-a5200-port3-input = Comando do joystick da porta 3
+option-a5200-port3-input = Mover o joystick da porta 3 com
     .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port3-input-analog = Analógico
 # Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port3-input-digital = Só direções
+option-a5200-port3-input-digital = Direções liga/desliga
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port3-input-mouse = Mouse
 # Context: Atari 5200 Controls tab: dead zone of the stick for port 3. Room: ~28 characters.
@@ -753,12 +753,12 @@ option-a5200-port4-masterplay = Masterplay com joystick digital
 # Context: Controller choice. Trak-Ball, Wico and Masterplay are product names. Room: ~40 characters.
 option-a5200-port4-none = Nada
 # Context: Atari 5200 Controls tab: how the player steers the joystick in port 4. Room: ~32 characters.
-option-a5200-port4-input = Comando do joystick da porta 4
+option-a5200-port4-input = Mover o joystick da porta 4 com
     .help = Como você move o joystick. As direções do teclado ou do direcional sempre funcionam.
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port4-input-analog = Analógico
 # Context: Joystick control choice. Room: ~32 characters.
-option-a5200-port4-input-digital = Só direções
+option-a5200-port4-input-digital = Direções liga/desliga
 # Context: Joystick control choice. Room: ~32 characters.
 option-a5200-port4-input-mouse = Mouse
 # Context: Atari 5200 Controls tab: dead zone of the stick for port 4. Room: ~28 characters.
@@ -770,12 +770,12 @@ option-a5200-port4-deadzone-0 = Desligada
 option-a5200-palette = Paleta
     .help = Qual conjunto de cores a imagem usa.
 # Context: Palette choice: colors measured from a real console. Room: ~24 characters.
-option-a5200-palette-measured = Medida
+option-a5200-palette-measured = Como no console real
 # Context: Palette choice: the standard comparison colors. Room: ~24 characters.
-option-a5200-palette-reference = Referência
+option-a5200-palette-reference = Padrão
 # Context: Atari 5200 Video tab: extra colors a television shows on fine detail. Room: ~24 characters.
 option-a5200-artifact = Cores de artefato
-    .help = As cores extras que uma TV mostra em detalhes finos.
+    .help = Adiciona as cores extras que alguns jogos aproveitavam nas TVs antigas.
 # Context: Artifact colors choice. Room: ~24 characters.
 option-a5200-artifact-off = Desligadas
 # Context: Artifact colors choice. Room: ~24 characters.
