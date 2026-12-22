@@ -919,6 +919,26 @@ const VDP: [u8; 4] = *b"VDP ";
 const IO: [u8; 4] = *b"MDIO";
 const Z80_PERIOD: u64 = 45;
 
+// HACK-0006 is retired. A File saved while it was active can carry its bit in
+// the fired mask (timing 7). A bit that was never a default is still refused.
+#[test]
+fn file_reader_accepts_the_retired_sat_hypothesis_bit() {
+    let (board, rom, start) = workload("main");
+    let mut source = support::machine(board, &rom, 1);
+    let bytes = image_at(&mut source, start);
+    let mut older = bytes.clone();
+    alter_scalar(&mut older, TIMING, &[7], |mask| mask[1] |= 1 << 5);
+    let mut md = support::machine(board, &rom, 2);
+    resume(&mut md, &older);
+    let end = Time::md(start + 20_000);
+    assert_eq!(
+        md.run_until(&mut Play, end, &mut md.slot()),
+        RunOutcome::Reached(end)
+    );
+    let refused = |mask: &mut [u8]| mask[1] |= 1;
+    assert_refused("H32 phase bit", board, &rom, &bytes, TIMING, &[7], &refused);
+}
+
 // Class 1. The Z80 takes an in-cycle sample at the record's sample edge,
 // and holds what it read only once it has taken it.
 #[test]
