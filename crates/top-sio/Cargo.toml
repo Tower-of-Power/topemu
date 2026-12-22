@@ -9,3 +9,7 @@ description = "Atari 8-bit Serial Input/Output bus for TopEmu"
 
 [lints]
 workspace = true
+
+[dependencies]
+top-state = { path = "../top-state" }
+sha2 = { version = "0.10", default-features = false }
