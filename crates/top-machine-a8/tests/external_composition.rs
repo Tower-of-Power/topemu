@@ -62,6 +62,7 @@ struct SyntheticA8;
 impl Composition for SyntheticA8 {
     type Machine = Machine;
 
+    // ADR-0039 uses the Md tag with the A8 profile's local tick rate.
     const REFERENCE_DOMAIN: DomainId = DomainId::Md;
 
     fn table(kind: TableKind) -> &'static ResourceTable {
