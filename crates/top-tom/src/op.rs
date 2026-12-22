@@ -345,7 +345,7 @@ impl Row {
             x: i32::from((x << 4) >> 4),
             bit: u32::from(
                 (attributes >> 49).to_le_bytes()[0]
-                    & FIRSTPIX_MASKS.get(depth).copied().unwrap_or(0),
+                    & FIRSTPIX_MASKS.as_slice().get(depth).copied().unwrap_or(0),
             ),
             ..Self::default()
         }
@@ -426,10 +426,10 @@ impl Row {
             self.cooldown = scaled && rmw;
 
             let advance = if scaled && depth < 5 {
-                let phase = u16::from(self.hphase) + SCALE_ONE;
+                let accumulated = u16::from(self.hphase) + SCALE_ONE;
                 let hscale = self.hscale();
-                self.hphase = (phase % hscale).to_le_bytes()[0];
-                u32::from(phase / hscale)
+                self.hphase = (accumulated % hscale).to_le_bytes()[0];
+                u32::from(accumulated / hscale)
             } else {
                 1
             };
