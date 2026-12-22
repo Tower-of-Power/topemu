@@ -1,0 +1,103 @@
+// SPDX-License-Identifier: MPL-2.0
+//! The seat contract (ADR-0040 §2.4).
+//!
+//! `top-runtime` implements it. Link ends join the trait with the cable
+//! contract of §2.7.
+
+use alloc::{string::String, vec::Vec};
+
+use top_host_api::{
+    AudioSink, EffectSink, EventError, HostEvent, Ratio, StateError, StopReason, VideoOut,
+};
+use top_time::Time;
+
+/// Position of a seat on the bench. It is part of the seat's identity: seats
+/// are never renumbered, not even when another one is removed.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct SeatIndex(pub u8);
+
+/// What a seat runs. The seat chooses every value; the bench only compares
+/// and stores them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeatIdentity {
+    /// Stable name of the machine.
+    pub system: String,
+    /// Digest of every medium and firmware image.
+    pub media: [u8; 32],
+    /// Digest of the options that change guest state.
+    pub options: [u8; 32],
+    /// Digest of the emulation law: behaviour epoch and state schema.
+    pub law: [u8; 16],
+}
+
+/// The seat's ordinary user-state image. Opaque to the bench.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SeatImage(pub Vec<u8>);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnBound {
+    /// The next field cut.
+    Field,
+    /// An exclusive target on the seat's own grid, for cabled seats only.
+    Until(Time),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TurnOutcome {
+    /// At the bound, at a legal cut.
+    Reached,
+    /// Stopped early at this time after driving a connector.
+    Yielded(Time),
+    /// A breakpoint, a step or a guest fault report. The next turn with the
+    /// same bound continues from here.
+    Stopped(StopReason),
+    Failed(SeatFault),
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SeatFault {
+    /// The seat reported a failure of its own.
+    Reported(String),
+    /// The turn ended at or before the cut where it began.
+    NoProgress,
+    /// The cut left the seat's grid or the 64-bit horizon.
+    BadCut,
+    /// The seat answered with an outcome its bound does not allow.
+    Contract,
+}
+
+/// Where one seat's picture, sound and effects go.
+pub trait SeatSink {
+    fn outputs(&mut self) -> SeatOutputs<'_>;
+    /// The picture of a completed turn, borrowed from the seat.
+    fn video(&mut self, picture: VideoOut<'_>);
+}
+
+/// The two sinks a session needs at the same time.
+pub struct SeatOutputs<'a> {
+    pub audio: &'a mut dyn AudioSink,
+    pub effects: &'a mut dyn EffectSink,
+}
+
+/// One machine on the bench.
+pub trait Seat {
+    /// Exact ticks per second. Constant while the seat is on the bench.
+    fn rate(&self) -> Ratio;
+    /// The seat's own grid and edge.
+    fn cut(&self) -> Time;
+    fn identity(&self) -> SeatIdentity;
+    /// Accept host events at the current cut (ADR-0002 §3.6). The seat stamps
+    /// an event that carries no time.
+    ///
+    /// # Errors
+    /// Returns the first refusal. The seat then accepted none of `events`.
+    fn admit(&mut self, events: &[HostEvent]) -> Result<(), EventError>;
+    /// Advance to `bound` or to an earlier stop.
+    fn turn(&mut self, bound: TurnBound, out: &mut dyn SeatSink) -> TurnOutcome;
+    /// # Errors
+    /// Returns an error if the seat cannot encode at this cut.
+    fn checkpoint(&mut self) -> Result<SeatImage, StateError>;
+    /// # Errors
+    /// Returns an error for an image this seat did not write.
+    fn restore(&mut self, image: &SeatImage) -> Result<(), StateError>;
+}

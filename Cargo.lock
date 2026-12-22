@@ -4215,6 +4215,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-workbench"
+version = "0.1.0"
+dependencies = [
+ "top-host-api",
+ "top-time",
+]
+
+[[package]]
 name = "top-ym2151"
 version = "0.1.0"
 dependencies = [

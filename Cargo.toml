@@ -46,6 +46,7 @@ members = [
     "crates/top-achievements",
     "crates/top-mmi-synth",
     "crates/top-test-pattern",
+    "crates/top-workbench",
     "crates/top-io",
     "crates/top-m92",
     "crates/top-m68000",
