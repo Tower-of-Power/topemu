@@ -739,8 +739,6 @@ settings-ngcd-prepare-card-help = Inicia Universe BIOS en segundo plano para ele
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de arranque de Atari Lynx
-settings-bios-slot-a5200-stock-bios = BIOS original de Atari 5200
-settings-bios-detail-a5200-stock-bios = Necesaria para el modo BIOS original y las modalidades de integridad.
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -903,4 +901,5 @@ tdo-control-coin = Moneda
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
 settings-cartridge-help-a5200 = Auto usa lo que se sabe del archivo. Elige un tipo si el juego no arranca o se ve mal.
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
-settings-bios-slot-a5200-stock-bios = BIOS de Atari 5200
+settings-bios-slot-a5200-stock-bios = BIOS original de Atari 5200
+settings-bios-detail-a5200-stock-bios = Necesaria para el modo BIOS original y las modalidades de integridad.

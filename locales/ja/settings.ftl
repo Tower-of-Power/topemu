@@ -739,8 +739,6 @@ settings-ngcd-prepare-card-help = 裏で Universe BIOS を起動し、CDZ を選
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = Atari Lynx ブート ROM
-settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
-settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 
@@ -903,4 +901,5 @@ tdo-control-coin = コイン
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
 settings-cartridge-help-a5200 = 「自動」はファイルについて分かっている情報を使います。ゲームが起動しない、または表示がおかしい場合は種類を選んでください。
 # Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
-settings-bios-slot-a5200-stock-bios = Atari 5200 BIOS
+settings-bios-slot-a5200-stock-bios = Atari 5200 純正 BIOS
+settings-bios-detail-a5200-stock-bios = 純正 BIOS モードと整合性が必要なモードで使用します。
