@@ -108,7 +108,7 @@ impl PceSession {
     }
 
     /// Primary mirror for a frontend `SAVE_RAM` export. The private working
-    /// image is available separately through [Self::export_save].
+    /// image is available separately through [`Self::export_save`].
     #[must_use]
     pub fn primary_save(&self, store: PceSaveStore) -> Option<&[u8]> {
         Some(&self.saves[store as usize].as_ref()?.image.confirmed)
