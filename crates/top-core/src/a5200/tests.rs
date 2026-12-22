@@ -457,8 +457,9 @@ fn a5200_dli_survives_a_real_dma_hold() {
     assert_eq!(sys.machine.sys.cpu.proposal(), Some(request));
     let mut inspect = Inspect::trace(BusTrace::default(), TableKind::Exact);
     let mut slot = sys.slot();
+    // Abnormal DMA keeps every other slot, so the entry takes twice as long.
     assert!(matches!(
-        sys.run_until(&mut inspect, Time::md(g(9, 60)), &mut slot),
+        sys.run_until(&mut inspect, Time::md(g(9, 100)), &mut slot),
         RunOutcome::Reached(_)
     ));
     assert!(
@@ -799,7 +800,7 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     );
     let mut sys = System::a5200_power_on(
         Config::default(),
-        Scheme::Linear16TwoChip,
+        Scheme::Linear16OneChip,
         &cart,
         FirmwareRole::Stock,
         Some(&bios),
@@ -810,6 +811,7 @@ fn a5200_stock_bios_pc_and_vcount_oracle() {
     let mut slot = sys.slot();
     let mut count = 0;
     let mut expected = core::str::from_utf8(&rows).unwrap().lines();
+    assert_eq!(expected.next(), Some("pc,vcount"));
     for slot_index in 0..2 * FIELD_TICKS / SLOT_TICKS {
         let at = slot_index * SLOT_TICKS;
         let target = Time::md(at + 1);
@@ -864,7 +866,8 @@ fn a5200_open_bios_hands_off_to_the_hello_cartridge() {
         INSTANCE,
     )
     .unwrap();
-    run(&mut system, 600 * FIELD_TICKS);
+    // The monitor hands off when its low frame counter reaches 255.
+    run(&mut system, 270 * FIELD_TICKS);
     assert_eq!(system.a5200_peek(0x80), 0xa5);
     assert!((0xb004..0xb007).contains(&system.a5200_registers().pc));
 }

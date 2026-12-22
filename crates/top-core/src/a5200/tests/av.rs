@@ -408,7 +408,7 @@ fn oracle_probe(bios: &[u8]) -> (PathBuf, System<A5200>) {
     );
     let sys = System::a5200_power_on(
         Config::default(),
-        Scheme::Linear16TwoChip,
+        Scheme::Linear16OneChip,
         &cart,
         FirmwareRole::Stock,
         Some(bios),
