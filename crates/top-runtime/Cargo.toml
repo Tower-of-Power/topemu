@@ -25,6 +25,7 @@ top-cheats = { path = "../top-cheats" }
 top-session = { path = "../top-session" }
 top-content = { path = "../top-content" }
 top-core = { path = "../top-core" }
+top-time = { path = "../top-time" }
 top-sound-rig = { path = "../top-sound-rig" }
 
 [dev-dependencies]
@@ -34,7 +35,6 @@ tempfile = "3"
 top-io = { path = "../top-io" }
 top-bus = { path = "../top-bus" }
 top-cart = { path = "../top-cart" }
-top-time = { path = "../top-time" }
 top-session = { path = "../top-session", features = ["packet-allocation-count", "pac-test-fixtures"] }
 top-test-pattern = { path = "../top-test-pattern" }
 

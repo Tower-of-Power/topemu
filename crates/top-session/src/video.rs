@@ -286,7 +286,8 @@ impl Surface {
             };
             // A stop inside the 24-tick portion of a normal H40 tail can
             // arrive before its stretched dots distinguish it from fast H40.
-            if (FINE..=usize::MAX / 2).contains(&period)
+            if period >= FINE
+                && period <= usize::MAX / 2
                 && !opening_cut_line(field).is_some_and(|(_, cut)| {
                     cut.line_ticks != (self.grid_width(period) * period) as u64
                 })
