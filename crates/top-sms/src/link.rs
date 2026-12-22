@@ -60,7 +60,7 @@
 //!    `ref: mame@f8e4e45:src/devices/machine/sega_md_ioport.cpp:440-456`,
 //!    `ref: mister-sms@bb77fbd:rtl/io.vhd:345-349`,
 //!    `ref: gearsystem@090621c:src/GameGearIOPorts.cpp:553-562`. The FC1004
-//!    model of the related Mega Drive UART does the same for RxData
+//!    model of the related Mega Drive UART does the same for `RxData`
 //!    (`crates/top-io/src/uart.rs`). Sega documents only the request release.
 //!    A debugger peek clears nothing. The rule replaced `HACK-0014`
 //!    (`docs/hacks/HACK-0014-gg-rx-error-clear.md`) and applies in strict
