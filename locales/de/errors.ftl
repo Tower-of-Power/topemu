@@ -278,7 +278,7 @@ pce-save-wrong-size = Die Datei hat { $actual } Bytes; dieser Speicher hat { $ex
 ereader-card-queued = { $count ->
     [one] Kartenstreifen bereit. Lies ihn im e-Reader ein.
    *[other] { $count } Kartenstreifen bereit. Lies sie im e-Reader der Reihe nach ein.
-}
+    }
 # Context: Error when the chosen file is not an e-Reader card image.
 ereader-card-invalid = Das ist keine verwendbare e-Reader-Kartendatei.
 # Context: Error when the running session does not accept a card.
@@ -315,7 +315,7 @@ error-gba-bios-unreadable = { -product-name } konnte { $slot } nicht lesen. Prü
 cheats-gba-lines = { $count ->
     [one] { $count } Zeile
    *[other] { $count } Zeilen
-}
+    }
 # Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
 cheats-gba-note = Zeile { $line }: { $note }
 # Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.

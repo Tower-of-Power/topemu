@@ -277,7 +277,7 @@ pce-save-wrong-size = ファイルは { $actual } バイトですが、このセ
 # Context: Short notice after card strips were sent to the e-Reader; $count is the number of strips.
 ereader-card-queued = { $count ->
    *[other] ドットコード { $count } 本を用意しました。e-Reader で順にスキャンしてください。
-}
+    }
 # Context: Error when the chosen file is not an e-Reader card image.
 ereader-card-invalid = 使用できるカードファイルではありません。
 # Context: Error when the running session does not accept a card.
@@ -313,7 +313,7 @@ error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めま�
 # Context: Under a GBA cheat in the cheats panel: how many code lines it has.
 cheats-gba-lines = { $count ->
    *[other] { $count } 行
-}
+    }
 # Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
 cheats-gba-note = { $line } 行目: { $note }
 # Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.

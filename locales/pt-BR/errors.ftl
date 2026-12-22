@@ -278,7 +278,7 @@ pce-save-wrong-size = O arquivo tem { $actual } bytes; esta memória de save tem
 ereader-card-queued = { $count ->
     [one] Faixa do cartão pronta. Leia-a no e-Reader.
    *[other] { $count } faixas prontas. Leia-as em ordem no e-Reader.
-}
+    }
 # Context: Error when the chosen file is not an e-Reader card image.
 ereader-card-invalid = Este não é um arquivo de cartão do e-Reader utilizável.
 # Context: Error when the running session does not accept a card.
@@ -315,7 +315,7 @@ error-gba-bios-unreadable = { -product-name } não conseguiu ler { $slot }. Veri
 cheats-gba-lines = { $count ->
     [one] { $count } linha
    *[other] { $count } linhas
-}
+    }
 # Context: Under a GBA cheat: a line of its code list that does nothing; $note is English text from the decoder.
 cheats-gba-note = Linha { $line }: { $note }
 # Context: Error when a GBA cheat list cannot be installed; $reason completes the sentence.
@@ -323,4 +323,4 @@ cheats-gba-refused = Os códigos não foram aplicados: { $reason }
 # Context: Reason completing cheats-gba-refused.
 cheats-gba-too-many = há códigos demais ativados.
 # Context: Reason completing cheats-gba-refused.
-cheats-gba-session = a sessão atual não aceita cheats (modo Hardcore ou filme).
+cheats-gba-session = a sessão atual não aceita trapaças (modo Hardcore ou filme).
