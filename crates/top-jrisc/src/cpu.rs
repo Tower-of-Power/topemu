@@ -192,6 +192,17 @@ impl Cpu {
         self.st.ctrl & GO != 0 && (self.st.ctrl & STEP == 0 || self.st.step_go)
     }
 
+    fn clock_idle(&self) -> bool {
+        !self.running()
+            && self.st.local.is_none()
+            && self.st.external.iter().all(Option::is_none)
+            && self.st.gateway.is_none()
+            && self.st.divider.is_none()
+            && self.st.matrix.is_none()
+            && self.st.immediate.is_none()
+            && self.st.results.iter().all(Option::is_none)
+    }
+
     #[must_use]
     pub const fn active_bank(&self) -> u8 {
         if let Some(bank) = self.st.old_bank {
@@ -857,6 +868,12 @@ impl Cpu {
             transfer: None,
             interrupt: None,
         };
+        // Fetch and issue require GO (or an armed single step). A stopped
+        // core can still retire outstanding work, so check the queues too.
+        if !DEBUG && self.clock_idle() {
+            self.st.now += 1;
+            return tick;
+        }
         self.advance_divider();
         let local_busy = self.advance_memory::<DEBUG>(
             bus,
