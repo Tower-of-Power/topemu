@@ -230,6 +230,37 @@ impl Cpu {
         Ok(())
     }
 
+    /// Architectural registers at the cut. During a nominal opcode fetch the
+    /// transfer flag has moved to its instruction latch but is still editable.
+    #[must_use]
+    pub const fn debug_registers(&self) -> Registers {
+        let mut registers = self.state.registers;
+        if self.editable_fetch() && self.state.t_latch {
+            registers.p |= T;
+        }
+        registers
+    }
+
+    const fn editable_fetch(&self) -> bool {
+        matches!(self.state.program, Program::Fetch) && matches!(self.state.phase, Phase::Nominal)
+    }
+
+    /// Edit before the opcode strobe, at the retained fetch cut. The current
+    /// nominal cycle keeps its start edge and the new PC/MPR drives its strobe.
+    ///
+    /// # Errors
+    /// Refuses a cut inside an instruction, interrupt or already decoded wait.
+    pub fn set_debug_registers(&mut self, mut registers: Registers) -> Result<(), StateError> {
+        if !self.editable_fetch() {
+            return self.set_registers(registers);
+        }
+        self.state.t_latch = registers.p & T != 0;
+        self.state.instruction_pc = registers.pc;
+        registers.p &= !(B | T);
+        self.state.registers = registers;
+        Ok(())
+    }
+
     /// Access for the current nominal cycle, if it has a bus effect and
     /// that effect is still outstanding. Safe to inspect repeatedly.
     #[must_use]
