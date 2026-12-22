@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "IRQ, NMI, fatal exception and HALT edges"
+question: "What are the isolated entry and return clock phases, how does NMI relatch, and are both ECR halves and fatal writes visible on retail PC-FX?"
+impact: high
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1704 — IRQ, NMI, fatal exception and HALT edges
 

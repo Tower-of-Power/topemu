@@ -1,3 +1,10 @@
+---
+system: md
+component: "Pier Solar cartridge"
+question: "Which SPI part is fitted, and what is the retail protection handshake?"
+impact: medium
+impact_note: one title, save and boot both unmeasured
+---
 # U-0168 — Pier Solar SPI part and protection handshake
 
 - System: `md`

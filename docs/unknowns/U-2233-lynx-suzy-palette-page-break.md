@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy palette reload"
+question: "Does the six-byte $xxFA palette load have a distinct timing or pointer outcome, and are other page-edge starts affected?"
+impact: medium
+impact_note: "Palette page break and fetch timing"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2233 — Palette page break and fetch timing
 

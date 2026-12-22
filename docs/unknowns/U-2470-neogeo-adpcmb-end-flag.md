@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "ADPCM-B end flag"
+question: "When does the YM2610 set the ADPCM-B end flag: at every loop end of a repeating sample or only when a sample stops, is an end that happens while the flag is masked..."
+impact: medium
+impact_note: "drivers that poll flag B or repeat a sample"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2470 — ADPCM-B end flag
 

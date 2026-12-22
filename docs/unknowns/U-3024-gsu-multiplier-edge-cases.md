@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX multiplier edge cases"
+question: "What does `FMULT`/`LMULT` write when `Dreg == R4`, and what product/corruption occurs when `CLSR = 1` (21.48 MHz) and `CFGR.MS0 = 1` are both set?"
+impact: low
+impact_note: "forbidden multiplier/clock combinations and test ROMs."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3024 — Super FX FMULT/LMULT with Dreg=R4 and CLSR=1 with MS0=1
 

@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Fine scrolling"
+question: "What selects the palette entry for each exposed leading pixel with R0.D5 clear and R8 fine displacement nonzero?"
+impact: medium
+impact_note: screen edges
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0407 — Uncovered pixels at the left of a scrolled line
 

@@ -1,3 +1,10 @@
+---
+system: gba
+component: "What are the first VCOUNT/flag values and palette/VRAM/OAM contents on retail revisions before firmware initialization"
+question: "What are the first VCOUNT/flag values and palette/VRAM/OAM contents on retail revisions before firmware initialization?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2644 — What are the first VCOUNT/flag values and palette/VRAM/OAM contents on retail revisions before firmware initialization
 
 - System: `gba`

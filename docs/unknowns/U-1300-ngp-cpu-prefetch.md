@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "TLCS-900/H queue refill"
+question: "Which states overlap instruction fetch, data beats and redirects?"
+impact: high
+impact_note: "changes execution speed and self-modifying code"
+---
 # U-1300 — TLCS-900/H queue refill
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "PC-FX CD TOC and audio"
+question: "Which raw lead-in/sub-Q fields and boundary behaviors does the retail drive report for mixed-mode, indexed and multisession audio?"
+impact: medium
+impact_note: "The BIOS CD player and disc identification depend on track, control and current-position replies."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1735 — PC-FX CD TOC and audio
 
 **Question**

@@ -1,3 +1,11 @@
+---
+system: md
+component: "Mega Net modem (HLE)"
+question: "Does anything depend on 2400 bit/s pacing, and which result codes and hang-up behaviour did the real modem have?"
+impact: low
+impact_note: the session works without them
+filed_from: "Mega Net spec (meganet.md) on 2026-12-10"
+---
 # U-0592 — Mega Net modem line timing and result codes
 
 - System: `md`

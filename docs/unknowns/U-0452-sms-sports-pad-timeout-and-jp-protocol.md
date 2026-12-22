@@ -1,3 +1,11 @@
+---
+system: sms
+component: "Sports Pad"
+question: "How long can TH remain idle on the US Sports Pad before its phase resets?"
+impact: medium
+impact_note: motion sampling
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0452 — US and Japanese Sports Pad timing
 

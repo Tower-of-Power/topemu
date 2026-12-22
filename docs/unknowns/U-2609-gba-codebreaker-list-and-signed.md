@@ -1,3 +1,11 @@
+---
+system: gba
+component: "CodeBreaker"
+question: "Is the type `5` count in bytes or halfwords, and are `B`/`C` signed?"
+impact: low
+impact_note: "type `5` lists are rejected."
+filed_from: "[GBA cheat format spec](../../crates/top-cheats/src/gba.rs) (#633)"
+---
 # U-2609 — GBA CodeBreaker list write and signed compares
 
 **Question.** Does the count of a type `5` code name bytes or halfwords, and are types `B` and `C` signed?

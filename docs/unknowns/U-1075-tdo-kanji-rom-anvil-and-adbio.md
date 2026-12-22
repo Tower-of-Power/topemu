@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Kanji ROM / `ADBIO` / `AnvilFeature`"
+question: "How does Anvil map Kanji ROM (`0x0380_0000` + `MADAM+0x44` bit 5 vs `0x0600_0000`), what does `ADBIO` read as input, what returns on unpopulated `ROM2`, and what is the native Sanyo TRY Kanji dump?"
+impact: medium
+impact_note: "required for accurate Japanese FZ-10JA (Anvil) and Sanyo TRY Kanji rendering"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1075 — Kanji ROM Anvil `0x0380_0000` decode, `ADBIO` input readback, and Sanyo TRY dump
 

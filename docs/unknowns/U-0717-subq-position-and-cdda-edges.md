@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Sub-Q and CD-DA edges"
+question: "Is report 1 relative Q per board, and what are index, lead-out and audio phases at pause, resume, scan and track change?"
+impact: medium
+impact_note: "CD player display and game timing"
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0717 — subq position and cdda edges
 

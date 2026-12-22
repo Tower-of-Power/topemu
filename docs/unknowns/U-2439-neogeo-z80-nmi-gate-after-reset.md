@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Z80 NMI gate after a reset"
+question: "Is the Z80 command NMI disabled after a hardware, watchdog and soft reset of each board, and does the Neo Geo CD reset the gate as the cartridge boards do?"
+impact: low
+impact_note: "guest-fault detector only; the gate is unknown from capture start and after a reset"
+filed_from: "Neo Geo guest-fault detectors ([`neo_analysis.rs`](../../crates/top-session/src/debug/neo_analysis.rs), issue #946) on 2026-12-18"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2439 — Z80 NMI gate after a reset
 

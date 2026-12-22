@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Bus errata"
+question: "Which named retail Tom/Jerry revisions exhibit the documented OP preemption or short-grant errata?"
+impact: medium
+impact_note: "revision-specific failures under mixed-priority traffic."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2817 — OP preemption and short Jerry grants
 

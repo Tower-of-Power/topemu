@@ -18,7 +18,10 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
 - Hacks are allowed only when registered in
   [docs/process/HACKS.md](docs/process/HACKS.md).
 - When the behaviour is not known, record an unknown
-  ([docs/unknowns/README.md](docs/unknowns/README.md)) instead of guessing.
+  ([docs/unknowns/README.md](docs/unknowns/README.md)) instead of guessing:
+  add only its `U-NNNN-<slug>.md` file, with the metadata header, numbered
+  inside your plan's range. Never edit or regenerate the generated
+  `docs/unknowns/INDEX.md`.
 - Determinism: no wall-clock time, randomness or thread timing inside
   `top-core`.
 - No ROM, BIOS, disc image, extracted asset or memory dump in commits, issues

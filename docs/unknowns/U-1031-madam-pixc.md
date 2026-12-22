@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CEL pixel arithmetic"
+question: "Which bit slices, signed intermediates and corner substitutions apply in exceptional PIXC modes?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1031 — PIXC arithmetic and V/H substitution edge cases
 
 - **Question** — Which bit slices, signed intermediates and corner substitutions apply in exceptional PIXC modes?

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Drive sense and media"
+question: "Which status and sense values do each mechanism and System Card see during a tray change, missing disc, bad CDB, invalid LBA or unreadable sector?"
+impact: medium
+impact_note: "firmware error and disc-change paths."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1663: CD sense, media change and unsupported requests
 
 ## Question

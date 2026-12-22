@@ -1,3 +1,11 @@
+---
+system: gba
+component: "Native AGB PSG"
+question: "In native GBA mode, how do dual-bank Wave RAM start/wrap order, mid-playback bank switches, envelope re-enable, zombie mode, and SOUNDBIAS PWM quantization behave on AGB/AGS silicon?"
+impact: medium
+impact_note: "settled against NanoBoyAdvance when M-GBA extends `Variant::AgbNative` in #495"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2038 — Native AGB PSG divergences (wave RAM banking, envelope re-enable, SOUNDBIAS quantization)
 

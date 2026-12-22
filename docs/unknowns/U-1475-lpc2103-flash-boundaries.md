@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 map"
+question: "Which flash and SRAM ranges can custom code access legally, and what does the chip do outside them?"
+impact: low
+impact_note: "only fault handling is affected."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1475 — Flash and driver area boundaries seen by custom code
 

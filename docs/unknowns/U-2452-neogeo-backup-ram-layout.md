@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Backup RAM layout and BIOS migration"
+question: "Is the backup RAM layout (signature, settings, per-slot records, soft DIPs, game blocks, bookkeeping) the same for every MVS BIOS revision, what lies above offs..."
+impact: low
+impact_note: "debugger views and stored-image migration only"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2452 — Backup RAM layout and BIOS migration
 

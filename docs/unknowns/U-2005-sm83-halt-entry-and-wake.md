@@ -1,3 +1,11 @@
+---
+system: gb
+component: "HALT"
+question: "At which T-cycle of the HALT fetch is the pending test taken, how many T-cycles later does a DMG-family core sample than a CGB-family core during halted cycles, and..."
+impact: medium
+impact_note: "Games and test ROMs that halt at the exact cycle an interrupt is raised (frame loops in `halt_bug`,..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2005 — HALT entry sample and wake phase
 

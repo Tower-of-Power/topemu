@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Four-Player Adapter (`DMG-07`)"
+question: "What are the Motorola `402038` oscillator frequency, exact `RATE == $00` cold-boot vs mid-Ping behaviour, unexplained `0.36..2.15 ms` trailing inter-packet add-on, and resonator drift?"
+impact: medium
+impact_note: "Lockstep packet cadence across *F-1 Race*, *Wave Race*, *Yoshi's Cookie* and *F1 Pole Position*"
+filed_from: "[Game Boy Four-Player Adapter (`DMG-07`) spec](../../crates/top-core/src/gb/dmg07.rs) (issue #839) on 2026-12-20 (remapped from issue text `U-2065..U-2071`, which were already allocated by `#769` R-LINK)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2076 — DMG-07 MCU oscillator, RATE == $00 semantics and trailing inter-packet loop delay
 

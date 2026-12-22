@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Flash busy status"
+question: "What are the per-profile poll bits and deadlines for successful and failed operations?"
+impact: medium
+impact_note: affects save completion, instruction fetches and watchdog interaction
+---
 # U-1354 — Flash busy status
 
 ## Question

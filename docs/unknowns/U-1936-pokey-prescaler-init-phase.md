@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY Prescaler phase"
+question: "Which edge reaches each consumer following a short INIT?"
+impact: medium
+impact_note: slow timer, key and pot alignment
+---
 # U-1936 — POKEY prescaler phase after INIT
 
 **Question** — Which phase reaches each consumer following a short INIT, and

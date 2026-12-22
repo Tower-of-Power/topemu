@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP plane size"
+question: "How do illegal plane-size codes alias, including horizontal code 10?"
+impact: low
+impact_note: the six legal sizes are specified
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0105 — Plane-size aliases: revision confirmation and extended modes
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Window compare, FIFO restart and scanline overrun"
+question: "Which pixel and fetch phase qualify WX=0, WX=166, and moving WX, and how does the raster recover if repeated triggers or writes keep mode 3 running to the line boundary?"
+impact: high
+impact_note: "Late HBlank changes CPU VRAM access and STAT or HDMA timing"
+filed_from: "[DMG/CGB PPU spec](../../crates/top-gb-ppu/src/lib.rs) (issue #755)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2010 — Window compare, FIFO restart and scanline overrun
 

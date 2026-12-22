@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Interrupt dispatch"
+question: "At which T-cycle is IE & IF sampled for the boundary decision, when are IE and IF re-read during the two push cycles, at which instant is the winning IF bit cleared,..."
+impact: high
+impact_note: "Timer, STAT and VBlank handlers that race the dispatch (single-cycle accuracy tests, `intr_timing`,..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2004 — Interrupt sampling and dispatch phases
 

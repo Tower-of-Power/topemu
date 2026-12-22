@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "Which named boards differ in digital output after blanking or mid-line brightness changes, and what effect does SETINI.7 have with the external video pins connected?"
+impact: low
+impact_note: "revision-specific output and diagnostics."
+---
 # U-1529 — S-PPU revisions, 1CHIP artifacts and external sync
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

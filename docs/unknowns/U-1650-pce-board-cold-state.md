@@ -1,3 +1,9 @@
+---
+system: pce
+component: "Board revisions and cold state"
+question: "Which HuC6280-family part is fitted to every retail board revision, and which RAM, latches and clocks have guaranteed electrical cold-start values?"
+impact: medium
+---
 # U-1650 — Board revisions and cold state
 
 ## Question

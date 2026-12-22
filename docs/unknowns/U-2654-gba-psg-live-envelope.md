@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Native live envelope and DAC gate timing"
+question: "When do native NRx2 changes affect current volume, and can a new envelope write wake a channel whose DAC was disabled?"
+impact: unrated
+filed_from: "[GBA sound specification](../../crates/top-core/src/gba/sound.rs) (S-GBA-SOUND #470)"
+---
 # U-2654 — Native live envelope and DAC gate timing
 
 **Question.** When do native NRx2 changes affect current volume, and can a new envelope write wake a channel whose DAC was disabled?

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP slots (H32)"
+question: "Is the H32 mid-burst external slot at slot 156 (Kabuto) or 157 (die model, BlastEm)?"
+impact: medium
+impact_note: "one H32 FIFO slot and CRAM-dot X (265 vs 267)"
+filed_from: "VDP implementation questions (VDP-Q, prior discussion and reference 164) on 2026-11-30"
+---
 # U-0301 — H32: where is the external slot inside the sprite-pattern burst?
 
 - System: `md`

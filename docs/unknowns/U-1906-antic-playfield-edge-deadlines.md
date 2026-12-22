@@ -1,3 +1,11 @@
+---
+system: a5200
+component: "ANTIC playfield edge deadlines"
+question: "Measure width/scroll comparator phase and missed-edge fallback."
+impact: high
+impact_note: "common raster effects."
+filed_from: "[ANTIC specification](../../crates/top-antic/src/lib.rs) for #450"
+---
 # U-1906 — ANTIC playfield edge deadlines
 
 ## Question

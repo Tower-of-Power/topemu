@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU addressing"
+question: "Which indexed instructions on real Mikey take a crossing penalty, and where are the extra read strobes in indirect JMP and the Lynx II bit branches?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2204 — Indexed crossing, indirect JMP and bit-branch bus timing
 

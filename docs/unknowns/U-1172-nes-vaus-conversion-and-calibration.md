@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Arkanoid Vaus"
+question: "How do conversion latency, the ninth bit and trim range vary by revision?"
+impact: medium
+impact_note: raw paddle reads
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1172 — Arkanoid Vaus conversion and calibration
 

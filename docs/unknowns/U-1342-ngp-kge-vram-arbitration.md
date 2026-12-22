@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "VRAM arbitration and fetch deadlines"
+question: "What are the display fetch slots and VRAM contention rules?"
+impact: high
+impact_note: sprite dropout and raster updates
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1342 · VRAM arbitration and fetch deadlines
 

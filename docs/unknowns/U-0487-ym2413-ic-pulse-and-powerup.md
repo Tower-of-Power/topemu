@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 reset"
+question: "Does an 80-clock `IC` pulse clear phase, envelope, LFO and the LFSR, or only the registers?"
+impact: medium
+impact_note: the first frame after reset
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0487 — YM2413 IC pulse versus the cold digital image
 
 - System: `sms`

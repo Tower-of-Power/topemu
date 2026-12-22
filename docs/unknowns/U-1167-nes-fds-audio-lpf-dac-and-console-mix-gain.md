@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS audio `~2 kHz` LPF & mix gain"
+question: "What are the measured `~2 kHz` analog LPF curve, DAC quantization, and 2A03 mix ratio on `HVC-001`, `HVC-101`, and Sharp Twin Famicom?"
+impact: medium
+impact_note: "FDS wavetable aliasing rolloff and relative soundtrack balance (`U-1130`)"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1167 — FDS audio analog `~2 kHz` low-pass filter, 6-bit DAC quantization, and console mix gain
 

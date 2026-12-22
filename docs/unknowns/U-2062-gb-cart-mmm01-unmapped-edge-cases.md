@@ -1,3 +1,11 @@
+---
+system: gb
+component: "MMM01 unmapped mode"
+question: "While MMM01 is unlocked (`MAP_LOCK == 0`), is SRAM reachable, does `ROM_BANK_LOW` bit 0 affect `$4000–$7FFF`, and does a simultaneous mask+lock write latch the new mask first?"
+impact: low
+impact_note: "Menu firmware or homebrew probing MMM01 before locking into a sub-game."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2062 — MMM01 unmapped-mode RAM access, `$4000–$7FFF` LSB and simultaneous mask+lock write
 

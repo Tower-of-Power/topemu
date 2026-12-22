@@ -1,3 +1,10 @@
+---
+system: md
+component: "TMSS"
+question: "What is the exact TMSS lock-out behaviour on each board revision, and is the 315-5402 (MD1 VA5) TMSS actually broken?"
+impact: medium
+impact_note: boot path differs per board
+---
 # U-0011 — TMSS behaviour per revision, including the 315-5402 question
 
 - System: `md`

@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA palette calibration"
+question: "Which measured transfer functions represent NTSC, PAL and SECAM at documented calibration settings?"
+impact: low
+impact_note: "calibration changes the displayed colours for the same TIA codes"
+---
 # U-1417 — TIA palette calibration
 
 **Question** — Which measured transfer functions represent NTSC, PAL and SECAM at documented calibration settings?

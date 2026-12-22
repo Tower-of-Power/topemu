@@ -1,3 +1,11 @@
+---
+system: snes
+component: "ARAM / S-DSP cold state"
+question: "What are the realistic cold power-on patterns in 64 KiB ARAM and 128-byte S-DSP register RAM (including $6C readback vs forced internal $E0 reset)?"
+impact: low
+impact_note: "uninitialized reads on cold boot only."
+filed_from: "[S-SMP (SPC700)](../../crates/top-spc700/src/lib.rs) and [S-DSP](../../crates/top-sdsp/src/lib.rs) specifications (issue #852) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1556 — Cold power-on ARAM and S-DSP register contents ($6C readback vs $E0 reset)
 

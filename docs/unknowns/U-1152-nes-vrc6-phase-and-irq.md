@@ -1,3 +1,10 @@
+---
+system: nes
+component: "VRC6"
+question: "Which step follows pulse enable, does a shift write affect a running divider immediately, and how do prescaler edges behave on non-NTSC consoles?"
+impact: medium
+impact_note: "Phase controls synchronized starts and transitions. The IRQ prescaler affects raster timing even when CPU clocks and PPU dots use different ratios."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1152 — VRC6 first pulse phase, halt transitions and regional IRQ
 

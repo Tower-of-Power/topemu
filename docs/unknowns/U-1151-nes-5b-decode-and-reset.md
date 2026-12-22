@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Sunsoft 5B / FME-7"
+question: "Which untagged mapper-69 boards populate a functional PSG, and which PSG latches reset when M2 stops?"
+impact: medium
+impact_note: "A silent board must suppress audio strobes while preserving FME-7 behavior. A reset-dependent phase affects the first audible samples."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1151 — Sunsoft 5B board identification and reset
 

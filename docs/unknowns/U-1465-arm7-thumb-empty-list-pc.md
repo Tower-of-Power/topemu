@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI Thumb block transfer"
+question: "After Thumb POP {} and LDMIA with an empty list, is bit 0 of the loaded PC kept in R15?"
+impact: low
+impact_note: "no compiler emits it."
+filed_from: "the ARM core implementation (issue #418) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1465 — Thumb empty-list loads of PC
 

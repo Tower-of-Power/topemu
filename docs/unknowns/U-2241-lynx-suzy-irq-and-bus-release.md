@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy bus ownership"
+question: "At which safe process edge does a pending IRQ yield the bus, and what partially completed merge or fetch state survives re-entry?"
+impact: high
+impact_note: "IRQ wake, bus release and restart phase"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2241 — IRQ wake, bus release and restart phase
 

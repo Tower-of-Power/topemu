@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 address error"
+question: "After the faulting cycle, does silicon idle 8 clocks (54 total) or match the manual's 50?"
+impact: medium
+impact_note: "every address-error test in the corpus uses the 54-clock boundary"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0092 — Address-error timing on silicon: 54 clocks or the manual's 50
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "BUSY and host bus timing"
+question: "Which writes commit while BUSY, and which read data pins are driven?"
+impact: medium
+impact_note: "Fast patch loads and XM detection can diverge."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1854 — YM2151 BUSY and host bus timing
 

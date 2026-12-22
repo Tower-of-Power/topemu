@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA BIOS sound work area and private entry points"
+question: "What are the stock driver’s complete layouts, side effects, callbacks, jump-list entries and fixed-point MIDI rounding?"
+impact: medium
+---
 # U-2675 — GBA BIOS sound work area and private entry points
 
 ## Question

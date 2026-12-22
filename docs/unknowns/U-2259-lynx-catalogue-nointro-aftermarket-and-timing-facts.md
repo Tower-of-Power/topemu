@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Cartridge fact table"
+question: "Which hashes, EEPROM/ComLynx flags, and runtime Timer 0/2 LCD refresh rates apply to absent No-Intro Aftermarket/Private sets and unmeasured titles?"
+impact: medium
+impact_note: "aftermarket/private identification and LCD timing; 141 verified rows committed, `unknown` where unmeasured"
+filed_from: "[Atari Lynx cartridge hardware](../../crates/top-core/src/lynx/cart.rs) and [cartridge media/catalogue](../../crates/top-cart/src/lynx/mod.rs) specifications (issue #384) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2259 — Missing No-Intro Aftermarket/Private digests, homebrew EEPROM and per-title LCD frame rates
 

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Watchdog and standby clocks"
+question: "Which console clocks continue in standby and how is watchdog time scaled?"
+impact: high
+impact_note: "BIOS shutdown and resume"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1316 · Watchdog and standby clocks
 

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "DMG OAM corruption"
+question: "Which address does the SM83 drive in the internal cycle of JR and JR cc, which combined events do reads and writes with an incrementing or decrementing address, POP,..."
+impact: high
+impact_note: "The OAM corruption bug changes sprite data in DMG games that execute INC/DEC rr or push and pop with a..."
+filed_from: "[SM83 CPU spec](../../crates/top-sm83/src/lib.rs) (issue #753) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2003 — OAM corruption bus-event details
 

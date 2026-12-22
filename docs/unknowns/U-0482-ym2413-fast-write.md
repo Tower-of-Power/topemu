@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 register writes"
+question: "On an SMS board, what does a write inside the 12/84 window commit, and does alias `$19` commit at the same latency as `$10`? The die edge rules are specified."
+impact: medium
+impact_note: "drivers that stream F-numbers inside the wait"
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0482 — YM2413 write timing on an SMS board
 
 - System: `sms`
