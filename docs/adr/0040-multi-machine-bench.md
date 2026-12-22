@@ -178,7 +178,7 @@ when the bench powered on. The bench instant of seat edge `e` is
 
 ```rust
 /// One machine on the bench. Kernel-free; implemented in `top-runtime`.
-pub trait Seat: Send {
+pub trait Seat {
     fn rate(&self) -> Ratio;                 // exact ticks per second
     fn cut(&self) -> Time;                   // own domain, own edge
     fn identity(&self) -> SeatIdentity;      // system, media, options, law
@@ -365,11 +365,14 @@ available, never what it is.
 
 - Stage 1: one bench thread takes every turn. ADR-0006 rule 1 holds as
   written.
-- Stage 2: `top-runtime` may run turns of **different components** on scoped
-  workers, each borrowing one seat, joined before the bench cut is published.
-  Results are merged in law order, never in arrival order. This stage ships
-  behind a differential test with injected delays, in the manner of
-  ADR-0010.
+- Stage 2: `top-runtime` may run turns of **different components** on
+  worker threads, joined before the bench cut is published. Results are
+  merged in law order, never in arrival order. A session is built on its
+  core thread by a factory today and is not required to be `Send`
+  (`crates/top-runtime/src/lib.rs:578`, `:584`), so the worker is resident:
+  each component's seats are built on their worker and never leave it; the
+  bench thread sends turn requests and waits. This stage ships behind a
+  differential test with injected delays, in the manner of ADR-0010.
 - Nothing in `top-core` or `top-workbench` spawns, parks or reads a clock.
 
 ### 2.13 Cost budget
@@ -481,7 +484,7 @@ of these.
 - Whether every session can run to a `Time` inside a field without a change
   to its family. `CoreSession::run_frame` runs to the next frame cut
   (`crates/top-host-api/src/lib.rs:97`); the kernel entry takes any target.
-- Whether every `RuntimeSession` is `Send`, which `Seat` requires.
+- Whether any session type is `Send`. The design does not need it (§2.12).
 - Hot-plug behaviour of every link connector.
 - Game Boy Advance multi-boot and wireless adapter timing under a bench
   cable were not examined.
