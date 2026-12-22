@@ -15,6 +15,7 @@ use top_io::nes::{
     NesExpansionDevice, NesPortDevice, PowerPadState, SnesMouseState, VausState,
     ZAPPER_APERTURE_HEIGHT, ZapperState, ZapperTrigger,
 };
+use top_nes::joy::JoyPortsState;
 use top_state::{
     Form, Get, MemBlock, Pod, Put, Scratch, StateError, Stateful, Xxh64,
     file::{
@@ -31,7 +32,6 @@ use super::{
     NesBoardTrait, NesCartState, apu_stub,
     dma::DmaState,
     family_basic::{self, FamilyBasicState, NesTapeImage},
-    joy::JoyPortsState,
     machine::{NesBoardScalars, NesMachine, NesPowerOnError, RicohCpu},
     ppu_regs::PpuRegState,
     profile::{NesConfig, NesConsoleProfile, PowerOnRamPattern},

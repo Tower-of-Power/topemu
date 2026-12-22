@@ -527,7 +527,9 @@ struct ExecObserver<'a, 'b, X: Exec>(&'a mut Execution<'b, X>);
 
 impl<X: Exec> DebugObserver for ExecObserver<'_, '_, X> {
     fn cpu_access(&mut self, beat: BusBeat) -> bool {
-        if let Some(event) = super::logical_access(beat) {
+        if X::OBSERVED
+            && let Some(event) = super::logical_access(beat)
+        {
             self.0.probe(&event);
         }
         false
