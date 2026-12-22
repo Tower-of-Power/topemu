@@ -182,6 +182,13 @@ pub(super) struct Irq {
 }
 
 impl Irq {
+    pub(super) fn reset(self) -> Self {
+        Self {
+            keys: self.keys,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn request(&mut self, bits: u16) {
         self.pending.flags |= bits;
         self.publish |= bits != 0;
@@ -225,9 +232,20 @@ impl Irq {
     }
 
     pub(super) fn queue_key_compare(&mut self) {
+        let keys = self.take_key_compare();
+        self.request(keys);
+    }
+
+    pub(super) fn take_key_compare(&mut self) -> u16 {
         if core::mem::take(&mut self.key_request) {
-            self.request(1 << 12);
+            super::power::KEYPAD
+        } else {
+            0
         }
+    }
+
+    pub(super) const fn enabled(&self) -> u16 {
+        self.visible.ie
     }
 
     pub(super) fn key_control(&mut self, lane: u16, size: top_bus::Size, value: u32) {

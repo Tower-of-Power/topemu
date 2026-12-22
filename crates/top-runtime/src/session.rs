@@ -432,6 +432,23 @@ pub trait RuntimeSession {
 
     fn acknowledge_save_ram(&mut self, _id: u64, _ack: WriteAck) {}
 
+    fn pcfx_backup_write(
+        &mut self,
+        _store: top_core::pcfx::PcfxSaveStore,
+    ) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_pcfx_backup(
+        &mut self,
+        _store: top_core::pcfx::PcfxSaveStore,
+        _id: u64,
+        _ack: WriteAck,
+    ) {
+    }
+
+    fn detach_pcfx_backup(&mut self, _store: top_core::pcfx::PcfxSaveStore) {}
+
     fn detach_save_card(&mut self) {}
 
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {

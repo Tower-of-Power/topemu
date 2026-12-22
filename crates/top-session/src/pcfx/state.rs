@@ -195,6 +195,7 @@ impl PcfxSession {
                 .pcfx_load_file(native, tools)
                 .map_err(file_error)?;
             self.gate.record_load_report(report);
+            self.backups.restore(&self.system);
         } else {
             if native.len() != self.system.pcfx_positional_len() {
                 return Err(StateError::Invalid);
@@ -211,6 +212,7 @@ impl PcfxSession {
 
     /// Drop everything that described the replaced timeline.
     fn after_restore(&mut self) {
+        self.backups.rebase(&self.system);
         self.gate.invalidate_cold_boot();
         self.recording = None;
         self.playback = None;
