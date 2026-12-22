@@ -9,3 +9,5 @@
 41375449 1 e3d21082a6c4f871
 # Atari 7800 CART1 bank latch (ADR-0038).
 41374354 1 ff8ff8576d40a21b
+# Atari 7800 cartridge POKEY uses the shared POKY version 1 descriptor.
+4137504b 1 a94ed6508a1a27b8

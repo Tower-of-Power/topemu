@@ -33,6 +33,10 @@ impl CpuSlot {
         self.end - Clock::MASTER_PERIOD
     }
 
+    pub(super) const fn midpoint(self) -> u64 {
+        self.grant + (self.end - self.grant) / 2
+    }
+
     pub(super) const fn timing(self) -> Timing {
         Timing::timed(self.effect(), self.effect(), self.end)
     }
@@ -93,11 +97,11 @@ impl Machine {
             from.saturating_add((Clock::TIA_COLOUR - from % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
         while cursor < target {
             if self.bus.control.fallback() {
-                self.mixer.integrate(cursor);
+                self.integrate_audio(cursor);
                 return Err((cursor, Stop::Atari2600Mode));
             }
             if self.bus.control.tia_video() && output.is_some() {
-                self.mixer.integrate(cursor);
+                self.integrate_audio(cursor);
                 self.normal_boundary(cursor);
                 return Err((cursor, Stop::TiaVideo));
             }
@@ -111,18 +115,28 @@ impl Machine {
                 }
             });
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let at = dot.min(tia).min(audio).min(cpu).min(input);
+            let connector_half = self
+                .board
+                .slot
+                .filter(|slot| self.bus.sound.present() && slot.midpoint() >= cursor)
+                .map_or(u64::MAX, CpuSlot::midpoint);
+            let at = dot
+                .min(tia)
+                .min(audio)
+                .min(cpu)
+                .min(input)
+                .min(connector_half);
             if at >= target {
                 break;
             }
             if at == cpu && !self.slot_fits(at) {
-                self.mixer.integrate(at);
+                self.integrate_audio(at);
                 self.normal_boundary(at);
                 return Err((at, Stop::TimeExhausted));
             }
 
             self.normal_boundary(at);
-            self.mixer.integrate(at);
+            self.integrate_audio(at);
             if at == audio {
                 let (first, sample) = self.mixer.close(hz);
                 if let Some(sink) = output.as_deref_mut() {
@@ -142,6 +156,9 @@ impl Machine {
 
             if at == dot {
                 self.maria.begin_dot();
+            }
+            if at == connector_half {
+                self.bus.sound.clock_half();
             }
             if at == cpu
                 && let Some(strobe) = self.service_slot(at)
@@ -176,7 +193,7 @@ impl Machine {
             }
             cursor = at + 1;
         }
-        self.mixer.integrate(target);
+        self.integrate_audio(target);
         if !self.bus.control.fallback() {
             self.normal_boundary(target);
         }
@@ -255,9 +272,8 @@ impl Machine {
     }
 
     fn clock_slot(&mut self) {
-        // #679: visit the connector here at late Φ2 ahead of addressed
-        // effects. Add the native half-clock to the slot calendar and keep
-        // both edges when #650 introduces held slots.
+        // Late Φ2 precedes the bus effect and the IRQ sample.
+        self.bus.sound.clock_half();
         self.bus.riot.clock(self.bus.ports.swcha());
     }
 

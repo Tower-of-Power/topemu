@@ -522,6 +522,7 @@ pub(super) struct Bus {
     pub(super) tia: Tia,
     pub(super) ports: Ports,
     pub(super) cart: Slot,
+    pub(super) sound: super::sound::ConnectorSound,
     pub(super) bios: Bios,
 }
 

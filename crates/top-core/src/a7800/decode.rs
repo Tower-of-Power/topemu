@@ -130,7 +130,12 @@ impl Machine {
             Target::Riot => bus
                 .riot
                 .peek(decode.address, bus.ports.swcha(), bus.ports.switches),
-            Target::Cart => bus.cart.read(master, decode.address).unwrap_or(bus.residue),
+            Target::Cart => self
+                .bus
+                .sound
+                .read(decode.address)
+                .or_else(|| bus.cart.read(master, decode.address))
+                .unwrap_or(bus.residue),
             Target::Open => bus.residue,
         }
     }
@@ -186,7 +191,11 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            Target::Cart => self.bus.cart.write(decoded.address, data),
+            Target::Cart => {
+                if !self.bus.sound.write(decoded.address, data) {
+                    self.bus.cart.write(decoded.address, data);
+                }
+            }
             Target::Bios | Target::Open => {}
         }
         self.bus.publish_triggers();
