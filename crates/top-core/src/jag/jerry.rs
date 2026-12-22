@@ -11,6 +11,7 @@ use top_state::{MemBlock, MemClass, MemId};
 use super::{
     av::AudioCapture,
     bus::{Arbiter, Beat, RiscPort},
+    debug::{Capture, observe_risc},
     machine::DSP,
 };
 
@@ -147,11 +148,16 @@ impl Jerry {
         }
     }
 
-    pub fn tick(&mut self, at: u64, bus: &mut Arbiter) {
+    pub fn tick<D: Capture>(&mut self, at: u64, bus: &mut Arbiter, debug: &mut D) {
         let mut port = RiscPort { bus, at };
-        let tick = self
-            .dsp
-            .tick(&mut port, core::mem::take(&mut self.host_busy));
+        let busy = core::mem::take(&mut self.host_busy);
+        let tick = if D::ENABLED {
+            let (tick, trace) = self.dsp.tick_debug(&mut port, busy);
+            observe_risc(debug, Variant::Dsp, tick, trace);
+            tick
+        } else {
+            self.dsp.tick(&mut port, busy)
+        };
         if let Some(transfer) = tick.transfer {
             if transfer.seq.is_none() && transfer.kind == Kind::Write {
                 self.sync_word(transfer.address);

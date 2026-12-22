@@ -1062,6 +1062,47 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
 
+## PC Engine bus and IRQ timing.
+
+shell-pce-timing = Bus / IRQ
+shell-pce-timing-record = Registrar tiempos
+shell-pce-timing-clear = Borrar historial
+shell-pce-timing-counts = Interrupciones de captura { $gaps } · Filas descartadas: { $waits } esperas, { $instructions } instrucciones, { $irqs } IRQ
+shell-pce-timing-unit = Tiempos en ciclos del reloj maestro. Filas más recientes primero.
+shell-pce-timing-waits = Esperas de vídeo
+shell-pce-timing-instructions = Cambios de velocidad y transferencias en bloque
+shell-pce-timing-irqs = Latencia de IRQ
+shell-pce-timing-access = Acceso
+shell-pce-timing-request = Petición
+shell-pce-timing-strobe = Estrobo
+shell-pce-timing-end = Fin
+shell-pce-timing-fixed = Fija
+shell-pce-timing-contention = Contención
+shell-pce-timing-read = Lectura
+shell-pce-timing-write = Escritura
+shell-pce-timing-start = Inicio
+shell-pce-timing-duration = Duración
+shell-pce-timing-cycle = Ciclo inicial
+shell-pce-timing-block-bytes = Bytes leídos / escritos
+shell-pce-timing-source = Origen
+shell-pce-timing-asserted = Activada
+shell-pce-timing-eligible = Habilitada
+shell-pce-timing-accepted = Aceptada
+shell-pce-timing-handler = Rutina
+shell-pce-timing-timer = Temporizador
+
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = Fallos del programa
+shell-pce-faults-record = Activar detectores
+shell-pce-faults-empty = Aún no hay hallazgos.
+shell-pce-faults-pad = Lectura del mando { $clocks } ciclos del reloj maestro después de la selección. La espera habitual es de unos 27 ciclos. Casos { $count }.
+shell-pce-faults-palette = Escritura en la paleta durante la imagen activa. Puede causar artefactos en el hardware. Casos { $count }.
+shell-pce-faults-block = Se detectó { $irq } y se retiró durante una transferencia en bloque. Se observó durante { $clocks } ciclos del reloj maestro. Casos { $count }.
+shell-pce-cdl-copy = Copiar código ca65
+shell-pce-cdl-copied = Cobertura por bancos copiada como código ca65.
+shell-pce-cdl-export-error = No se pudo exportar la cobertura.
+
 ## PC-FX debugger
 
 debug-fx-video = Vídeo
@@ -1153,3 +1194,42 @@ debug-fx-block = Bloque de Rainbow { $marker } · { $state }
 debug-fx-input = Puertos de mando
 debug-fx-system = Control del sistema
 debug-fx-timer = Temporizador
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Ejecuta o avanza paso a paso el Atari 5200 para registrar la actividad de vídeo.
+debug-a5200-screen-memory = Memoria de pantalla LMS
+debug-a5200-charset = Juego de caracteres
+debug-a5200-player-missile = Jugadores y misiles
+debug-a5200-single-line = Resolución de una línea
+debug-a5200-double-line = Resolución de dos líneas
+debug-a5200-missiles = Misiles
+debug-a5200-player = Jugador { $number }
+debug-a5200-blank = Líneas en blanco × { $count }
+debug-a5200-mode = Modo { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Refresco de memoria
+debug-a5200-dl = Lista de visualización
+debug-a5200-lms = LMS
+debug-a5200-name = Código de carácter
+debug-a5200-data = Datos de carácter
+debug-a5200-name-data = Código y datos de carácter
+debug-a5200-playfield = Campo de juego
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Inactivo
+debug-a5200-unobserved = Sin registrar
+debug-a5200-register-write = Escritura en registro
+debug-a5200-nmi = NMI
+debug-a5200-irq = IRQ de POKEY
+debug-a5200-grid = Mapa de DMA
+debug-a5200-dma = DMA de ANTIC
+debug-a5200-events = Eventos
+debug-a5200-budget = Presupuesto de ciclos
+debug-a5200-listing = Mostrar en el listado
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = Flanco de NMI
+debug-a5200-entry = Entrada de interrupción
+debug-a5200-screen = Pantalla
+debug-a5200-budget-description = Ciclos de CPU / ciclos registrados. Las líneas DLI también cuentan en el presupuesto de pantalla.
+debug-a5200-no-events = No se registraron escrituras en registros ni interrupciones.

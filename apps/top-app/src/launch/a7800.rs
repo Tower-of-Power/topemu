@@ -47,12 +47,17 @@ pub(crate) struct A7800Start {
 }
 
 impl A7800Start {
-    /// The stores the running console locks: the cartridge battery and the
-    /// High Score Cartridge's scores, which every game shares.
+    /// The stores the running console locks: the cartridge battery, and the
+    /// High Score Cartridge's scores and the `SaveKey` or `AtariVox` memory,
+    /// which every game shares.
     pub(super) fn stores(&self) -> impl Iterator<Item = &Path> {
-        [self.prepared.save_path(), self.prepared.hsc_path()]
-            .into_iter()
-            .flatten()
+        [
+            self.prepared.save_path(),
+            self.prepared.hsc_path(),
+            self.prepared.eeprom_path(),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub(super) const fn region_label(&self) -> &'static str {

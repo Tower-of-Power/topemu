@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! The two jacks and the console switches. See the pin map in `io.rs`.
 //!
-//! `ProLine` pads are resolved here. The 2600 joystick and paddles are the
-//! Atari 2600's [`Jack`], run on its own colour-clock time, and the light gun
-//! is [`Gun`]. A configured device that has no model yet (issue #725: Trak-Ball,
-//! driving, keypad, mice, SNES2Atari, `SaveKey`/`AtariVox`, Mega7800) leaves the
-//! jack empty. To add one, give it a [`Device`] and, for a 2600 device, map it
-//! in [`Device::jack`].
+//! The Atari 2600 jack models provide the compatible controllers. The
+//! SNES2Atari adapter clocks its serial register from RIOT port A (§6).
 
 use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
@@ -14,7 +10,7 @@ use top_maria::{Beam, ColourCode};
 use top_state::Pod;
 use top_time::{A7800Timebase, Time};
 
-use super::{A7800, System, gun::Gun};
+use super::{A7800, PowerOnError, System, gun::Gun};
 use crate::{
     SubmitError,
     a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates},
@@ -23,14 +19,33 @@ use crate::{
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Input {
-    /// Libretro joypad bits for a `ProLine` pad, with B as the left button and
-    /// A as the right, or for a 2600 joystick, where either one is fire.
+    /// Libretro joypad bits. B and A are the left and right `ProLine`
+    /// buttons and either one fires the 2600 joystick. SNES2Atari uses all
+    /// twelve SNES buttons in wire order.
     Pad { port: u8, buttons: u16 },
     /// Both paddles of one jack. The resistance step spans 0 Ω to 1 MΩ.
     Paddles {
         port: u8,
         resistance: [u16; 2],
         fire: [bool; 2],
+    },
+    /// Signed Gray-code wheel steps and the current fire level.
+    Driving { port: u8, steps: i16, fire: bool },
+    /// Four keypad rows, with one bit per column.
+    Keypad { port: u8, rows: [u8; 4] },
+    /// Trak-Ball counts, positive right and down.
+    Trackball {
+        port: u8,
+        dx: i16,
+        dy: i16,
+        fire: bool,
+    },
+    /// ST or Amiga mouse counts, positive right and down.
+    Mouse {
+        port: u8,
+        dx: i16,
+        dy: i16,
+        fire: bool,
     },
     /// XG-1 aim and trigger. `x` is a column of the 160-wide picture and `y`
     /// an absolute native beam line, with any host calibration applied.
@@ -52,6 +67,7 @@ pub enum Input {
     Pause { pressed: bool },
 }
 
+const SNES_MASK: u16 = 0x0fff;
 const PAD_MASK: u16 = 0x01f1;
 /// The two fire bits of [`PAD_MASK`].
 const PAD_BUTTONS: u16 = 0x0101;
@@ -63,6 +79,10 @@ const SWITCHES: u8 = 2;
 const PAUSE: u8 = 3;
 const PADDLES: u8 = 4;
 const GUN: u8 = 6;
+const DRIVING: u8 = 8;
+const KEYPAD: u8 = 10;
+const TRACKBALL: u8 = 12;
+const MOUSE: u8 = 14;
 /// Paddle and gun samples pack two 16-bit values and two flags.
 const PACKED: u64 = 1 << 34;
 
@@ -76,6 +96,13 @@ pub(super) enum Device {
     Joystick = 2,
     Paddles = 3,
     LightGun = 4,
+    Trackball = 5,
+    Driving = 6,
+    Keypad = 7,
+    StMouse = 8,
+    AmigaMouse = 9,
+    Snes2Atari = 10,
+    Eeprom = 11,
 }
 
 impl Device {
@@ -85,15 +112,14 @@ impl Device {
             Controller::Joystick => Self::Joystick,
             Controller::Paddles => Self::Paddles,
             Controller::LightGun => Self::LightGun,
-            Controller::None
-            | Controller::Trackball
-            | Controller::Driving
-            | Controller::Keypad
-            | Controller::StMouse
-            | Controller::AmigaMouse
-            | Controller::AtariVox
-            | Controller::Snes2Atari
-            | Controller::Mega7800 => Self::Empty,
+            Controller::Trackball => Self::Trackball,
+            Controller::Driving => Self::Driving,
+            Controller::Keypad => Self::Keypad,
+            Controller::StMouse => Self::StMouse,
+            Controller::AmigaMouse => Self::AmigaMouse,
+            Controller::Snes2Atari => Self::Snes2Atari,
+            Controller::AtariVox => Self::Eeprom,
+            Controller::None | Controller::Mega7800 => Self::Empty,
         }
     }
 
@@ -102,9 +128,25 @@ impl Device {
         match self {
             Self::Joystick => a2600::Controller::Joystick,
             Self::Paddles => a2600::Controller::Paddles,
-            Self::Empty | Self::ProLine | Self::LightGun => a2600::Controller::Disconnected,
+            Self::Trackball => a2600::Controller::Trackball,
+            Self::Driving => a2600::Controller::Driving,
+            Self::Keypad => a2600::Controller::Keypad,
+            Self::StMouse => a2600::Controller::AtariMouse,
+            Self::AmigaMouse => a2600::Controller::AmigaMouse,
+            Self::Empty | Self::ProLine | Self::LightGun | Self::Snes2Atari | Self::Eeprom => {
+                a2600::Controller::Disconnected
+            }
         }
     }
+}
+
+pub(super) fn validate_controllers([left, right]: [Controller; 2]) -> Result<(), PowerOnError> {
+    for (port, controller) in [(0, left), (1, right)] {
+        if controller == Controller::Mega7800 || (port == 0 && controller == Controller::AtariVox) {
+            return Err(PowerOnError::UnsupportedController { port, controller });
+        }
+    }
+    Ok(())
 }
 
 /// The 2600 jack's time for a board edge: the same colour clock and the same
@@ -134,12 +176,22 @@ impl InputEdge {
                 SWITCHES => self.value & !0xc3 == 0,
                 PAUSE => self.value <= 1,
                 target => match target & !1 {
-                    PAD => {
-                        matches!(device, Device::ProLine | Device::Joystick)
-                            && self.value & !u64::from(PAD_MASK) == 0
-                    }
+                    PAD => match device {
+                        Device::ProLine | Device::Joystick => {
+                            self.value & !u64::from(PAD_MASK) == 0
+                        }
+                        Device::Snes2Atari => self.value <= u64::from(SNES_MASK),
+                        _ => false,
+                    },
                     PADDLES => device == Device::Paddles && self.value < PACKED,
                     GUN => device == Device::LightGun && self.value < PACKED,
+                    DRIVING => device == Device::Driving && self.value < 1 << 17,
+                    KEYPAD => device == Device::Keypad && self.value & !0x0707_0707 == 0,
+                    TRACKBALL => device == Device::Trackball && self.value < 1 << 33,
+                    MOUSE => {
+                        matches!(device, Device::StMouse | Device::AmigaMouse)
+                            && self.value < 1 << 33
+                    }
                     _ => false,
                 },
             }
@@ -158,6 +210,47 @@ fn unpack(value: u64) -> ([u16; 2], [bool; 2]) {
     )
 }
 
+/// The SNES wire order is the low twelve libretro button bits.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
+struct SnesShift {
+    #[id(1)]
+    latched: u16,
+    #[id(2)]
+    position: u8,
+}
+
+impl SnesShift {
+    fn clock(&mut self, before: u8, after: u8, buttons: u16) {
+        const CLOCK: u8 = 1;
+        const LATCH: u8 = 2;
+        if (before | after) & LATCH != 0 {
+            self.latched = buttons;
+            self.position = 0;
+        } else if before & CLOCK == 0 && after & CLOCK != 0 {
+            self.position = (self.position + 1).min(16);
+        }
+    }
+
+    fn data_high(self) -> bool {
+        self.position < 16 && u32::from(self.latched) & (1 << self.position) == 0
+    }
+
+    fn valid(self, rows: u8, buttons: u16) -> bool {
+        self.latched <= SNES_MASK
+            && self.position <= 16
+            && (rows & 2 == 0 || (self.position == 0 && self.latched == buttons))
+    }
+}
+
+/// RIOT presents pin 1 in bit 0 of each jack's nibble.
+fn jack_rows(outputs: u8, port: usize) -> u8 {
+    if port == 0 {
+        outputs >> 4
+    } else {
+        outputs & 15
+    }
+}
+
 #[derive(Clone, Copy, Pod)]
 pub(super) struct Ports {
     #[id(1)]
@@ -170,6 +263,8 @@ pub(super) struct Ports {
     jacks: [Jack; 2],
     #[id(5)]
     guns: [Gun; 2],
+    #[id(6)]
+    snes: [SnesShift; 2],
 }
 
 impl Ports {
@@ -182,10 +277,11 @@ impl Ports {
             devices,
             jacks: devices.map(|device| Jack::cold(device.jack())),
             guns: [Gun::default(); 2],
+            snes: [SnesShift::default(); 2],
         }
     }
 
-    pub(super) fn apply(&mut self, edge: InputEdge) {
+    pub(super) fn apply(&mut self, edge: InputEdge, outputs: u8) {
         let [low, high, ..] = edge.value.to_le_bytes();
         let port = usize::from(edge.target & 1);
         match edge.target {
@@ -197,6 +293,7 @@ impl Ports {
                     if self.devices[port] == Device::Joystick {
                         self.sample(
                             port,
+                            outputs,
                             a2600::Input::Joypad {
                                 port: edge.target & 1,
                                 directions: (low >> 4) & 15,
@@ -206,12 +303,17 @@ impl Ports {
                         );
                     } else {
                         self.pads[port] = buttons;
+                        if self.devices[port] == Device::Snes2Atari {
+                            let rows = jack_rows(outputs, port);
+                            self.snes[port].clock(rows, rows, buttons);
+                        }
                     }
                 }
                 PADDLES => {
                     let (resistance, fire) = unpack(edge.value);
                     self.sample(
                         port,
+                        outputs,
                         a2600::Input::Paddles {
                             port: edge.target & 1,
                             resistance,
@@ -219,41 +321,105 @@ impl Ports {
                         },
                     );
                 }
-                _ => {
+                DRIVING => self.sample(
+                    port,
+                    outputs,
+                    a2600::Input::Driving {
+                        port: edge.target & 1,
+                        steps: i16::from_le_bytes([low, high]),
+                        fire: edge.value & (1 << 16) != 0,
+                    },
+                ),
+                KEYPAD => {
+                    let [a, b, c, d, ..] = edge.value.to_le_bytes();
+                    self.sample(
+                        port,
+                        outputs,
+                        a2600::Input::Keypad {
+                            port: edge.target & 1,
+                            rows: [a, b, c, d],
+                        },
+                    );
+                }
+                TRACKBALL | MOUSE => {
+                    let [xl, xh, yl, yh, fire, ..] = edge.value.to_le_bytes();
+                    self.sample(
+                        port,
+                        outputs,
+                        a2600::Input::Pointer {
+                            port: edge.target & 1,
+                            dx: i16::from_le_bytes([xl, xh]),
+                            dy: i16::from_le_bytes([yl, yh]),
+                            fire: fire != 0,
+                        },
+                    );
+                }
+                GUN => {
                     let ([x, y], [offscreen, trigger]) = unpack(edge.value);
                     self.guns[port].input(x, y, offscreen, trigger);
                 }
+                _ => unreachable!("validated input edge"),
             },
         }
     }
 
-    fn sample(&mut self, port: usize, input: a2600::Input) {
-        // Neither joystick nor paddles look at the port-A outputs.
-        self.jacks[port].sample(A2600InputChange::from_input(input), 15);
+    fn sample(&mut self, port: usize, outputs: u8, input: a2600::Input) {
+        self.jacks[port].sample(
+            A2600InputChange::from_input(input),
+            jack_rows(outputs, port),
+        );
     }
 
-    /// Re-anchor the paddle capacitors after an input or a VBLANK dump change.
-    pub(super) fn publish(&mut self, dumped: bool, at: u64, standard: VideoStandard) {
+    pub(super) fn port_a_changed(&mut self, before: u8, after: u8) {
+        for port in 0..2 {
+            if self.devices[port] == Device::Snes2Atari {
+                self.snes[port].clock(
+                    jack_rows(before, port),
+                    jack_rows(after, port),
+                    self.pads[port],
+                );
+            }
+        }
+    }
+
+    /// Re-anchor the capacitors after an input, row-drive or VBLANK change.
+    pub(super) fn publish(&mut self, outputs: u8, dumped: bool, at: u64, standard: VideoStandard) {
         let mates = mates(&self.jacks);
-        for (jack, mate) in self.jacks.iter_mut().zip(mates) {
-            jack.publish(15, dumped, jack_time(at), standard, mate);
+        for (port, (jack, mate)) in self.jacks.iter_mut().zip(mates).enumerate() {
+            jack.publish(
+                jack_rows(outputs, port),
+                dumped,
+                jack_time(at),
+                standard,
+                mate,
+            );
         }
     }
 
     /// Whether the saved jacks fit the configured devices, with no capacitor
     /// ahead of `bound` in jack time.
-    pub(super) fn valid(self, devices: [Device; 2], dumped: bool, bound: u64) -> bool {
+    pub(super) fn valid(self, devices: [Device; 2], outputs: u8, dumped: bool, bound: u64) -> bool {
         let mates = mates(&self.jacks);
         self.devices == devices
             && self.switches & 0x34 == 0x34
             && (0..2).all(|port| {
                 let device = devices[port];
-                self.pads[port] & !PAD_MASK == 0
-                    && (device == Device::ProLine || self.pads[port] == 0)
+                let rows = jack_rows(outputs, port);
+                let pad_valid = match device {
+                    Device::ProLine => self.pads[port] & !PAD_MASK == 0,
+                    Device::Snes2Atari => self.pads[port] <= SNES_MASK,
+                    _ => self.pads[port] == 0,
+                };
+                pad_valid
                     && self.jacks[port].device == device.jack()
-                    && self.jacks[port].valid(15, dumped, bound, mates[port])
+                    && self.jacks[port].valid(rows, dumped, bound, mates[port])
                     && self.guns[port].valid()
                     && (device == Device::LightGun || self.guns[port] == Gun::default())
+                    && if device == Device::Snes2Atari {
+                        self.snes[port].valid(rows, self.pads[port])
+                    } else {
+                        self.snes[port] == SnesShift::default()
+                    }
             })
     }
 
@@ -284,10 +450,9 @@ impl Ports {
     pub(super) fn swcha(self) -> u8 {
         let mates = mates(&self.jacks);
         let [left, right] = [0, 1].map(|port| match self.devices[port] {
-            Device::Empty => 15,
             Device::ProLine => !(self.pads[port].to_le_bytes()[0] >> 4) & 15,
-            Device::Joystick | Device::Paddles => self.jacks[port].pins(mates[port]),
             Device::LightGun => self.guns[port].pins(),
+            _ => self.jacks[port].pins(mates[port]),
         });
         (left << 4) | right
     }
@@ -298,14 +463,12 @@ impl Ports {
         match self.devices[port] {
             // Pin 5 (even) is the right button and pin 9 the left.
             Device::ProLine => self.pads[port] & if index & 1 == 0 { 0x100 } else { 1 } != 0,
-            Device::Joystick | Device::Paddles => {
-                self.jacks[port].analog(usize::from(index & 1), jack_time(at), standard)
-            }
-            Device::Empty | Device::LightGun => false,
+            _ => self.jacks[port].analog(usize::from(index & 1), jack_time(at), standard),
         }
     }
 
     pub(super) fn trigger_pins(self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
+        let outputs = riot.port_a_outputs();
         let port = riot.view();
         let driven_low = port.direction[1] & !port.latch[1];
         let two_button = if tia_selected { 0 } else { driven_low };
@@ -313,17 +476,24 @@ impl Ports {
         let mut pins = 0;
         for (port, mode) in [4, 16].into_iter().enumerate() {
             let high = match self.devices[port] {
-                Device::Empty => true,
                 Device::ProLine => two_button & mode != 0 || self.pads[port] & PAD_BUTTONS == 0,
-                Device::Joystick | Device::Paddles => {
-                    self.jacks[port].trigger_high(15, mates[port])
-                }
                 Device::LightGun => self.guns[port].pin6_high(),
+                Device::Snes2Atari => driven_low & mode != 0 || self.snes[port].data_high(),
+                _ => self.jacks[port].trigger_high(jack_rows(outputs, port), mates[port]),
             };
             pins |= u8::from(high) << port;
         }
         pins
     }
+}
+
+fn pointer_value(dx: i16, dy: i16, fire: bool) -> u64 {
+    pack(
+        u16::from_le_bytes(dx.to_le_bytes()),
+        u16::from_le_bytes(dy.to_le_bytes()),
+        fire,
+        false,
+    )
 }
 
 impl System<A7800> {
@@ -353,7 +523,15 @@ impl System<A7800> {
             Input::Pad {
                 port: port @ 0..=1,
                 buttons,
-            } => (PAD + port, u64::from(buttons & PAD_MASK)),
+            } => {
+                let device = self.machine.sys.bus.ports.devices[usize::from(port)];
+                let mask = if device == Device::Snes2Atari {
+                    SNES_MASK
+                } else {
+                    PAD_MASK
+                };
+                (PAD + port, u64::from(buttons & mask))
+            }
             Input::Paddles {
                 port: port @ 0..=1,
                 resistance: [a, b],
@@ -366,9 +544,30 @@ impl System<A7800> {
                 offscreen,
                 trigger,
             } => (GUN + port, pack(x, y, offscreen, trigger)),
-            Input::Pad { .. } | Input::Paddles { .. } | Input::Gun { .. } => {
-                return Err(SubmitError::Invalid);
-            }
+            Input::Driving {
+                port: port @ 0..=1,
+                steps,
+                fire,
+            } => (
+                DRIVING + port,
+                u64::from(u16::from_le_bytes(steps.to_le_bytes())) | (u64::from(fire) << 16),
+            ),
+            Input::Keypad {
+                port: port @ 0..=1,
+                rows,
+            } => (KEYPAD + port, u64::from(u32::from_le_bytes(rows))),
+            Input::Trackball {
+                port: port @ 0..=1,
+                dx,
+                dy,
+                fire,
+            } => (TRACKBALL + port, pointer_value(dx, dy, fire)),
+            Input::Mouse {
+                port: port @ 0..=1,
+                dx,
+                dy,
+                fire,
+            } => (MOUSE + port, pointer_value(dx, dy, fire)),
             Input::Switches {
                 reset,
                 select,
@@ -382,6 +581,7 @@ impl System<A7800> {
                     | (u64::from(right_difficulty_a) << 7),
             ),
             Input::Pause { pressed } => (PAUSE, u64::from(!pressed)),
+            _ => return Err(SubmitError::Invalid),
         };
         let edge = InputEdge {
             at: at.edge,

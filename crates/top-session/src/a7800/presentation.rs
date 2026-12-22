@@ -2,16 +2,21 @@
 //! Canonical MARIA capture and downstream RGB presentation (ADR-0038).
 
 use alloc::{vec, vec::Vec};
-use core::num::NonZeroU64;
+use core::{num::NonZeroU64, ops::ControlFlow};
 use top_core::{
-    Time,
-    a7800::{A7800TimingProfile, FrameBoundary},
+    System, Time,
+    a2600::Retain,
+    a7800::{
+        A7800, A7800TimingProfile, BoardEvent, DebugRun, DebugWorkspace, FrameBoundary, RunError,
+    },
     av::{self, FrameSink, PixelCode},
 };
-use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio};
+use top_host_api::{FieldInfo, FrameRef, PixelFormat, Ratio, StopDetail};
 use top_time::A7800Timebase;
 
 use crate::FrameDigests;
+
+use super::debug::A7800SharedObserver;
 
 pub(super) const WIDTH: usize = 454;
 pub(super) const MAX_HEIGHT: usize = 313;
@@ -122,10 +127,39 @@ impl Capture {
 
     pub(super) fn run(
         &mut self,
-        system: &mut top_core::System<top_core::a7800::A7800>,
+        system: &mut System<A7800>,
         cut: Time,
         pixels: bool,
-    ) -> Result<Time, top_core::a7800::RunError> {
+    ) -> Result<Time, RunError> {
+        self.with_output(pixels, |output| system.a7800_run_until_av(cut, output))
+    }
+
+    pub(super) fn run_observed(
+        &mut self,
+        system: &mut System<A7800>,
+        cut: Time,
+        pixels: bool,
+        observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
+    ) -> Result<Time, RunError> {
+        self.with_output(pixels, |output| {
+            system.a7800_run_observed(cut, Some(output), observe)
+        })
+    }
+
+    pub(super) fn run_debug(
+        &mut self,
+        system: &mut System<A7800>,
+        cut: Time,
+        pixels: bool,
+        observer: &mut A7800SharedObserver,
+        workspace: &mut DebugWorkspace,
+    ) -> DebugRun<StopDetail> {
+        self.with_output(pixels, |output| {
+            system.a7800_run_debug(cut, output, observer, workspace)
+        })
+    }
+
+    fn with_output<T>(&mut self, pixels: bool, run: impl FnOnce(&mut Output<'_>) -> T) -> T {
         let mut writer = av::FieldWriter::new(&mut self.lines, &mut self.spans, &mut self.codes);
         if let Some(prefix) = self.prefix {
             writer.resume(prefix);
@@ -136,7 +170,7 @@ impl Capture {
             pcm: &mut self.pcm,
             pixels,
         };
-        let result = system.a7800_run_until_av(cut, &mut output);
+        let result = run(&mut output);
         self.prefix = Some(output.writer.prefix());
         result
     }
@@ -193,6 +227,20 @@ struct Output<'a> {
     first: &'a mut u64,
     pcm: &'a mut Vec<[i16; 2]>,
     pixels: bool,
+}
+
+impl Retain for Output<'_> {
+    type Mark = (av::FieldPrefix, u64, usize);
+
+    fn mark(&self) -> Self::Mark {
+        (self.writer.prefix(), *self.first, self.pcm.len())
+    }
+
+    fn resume(&mut self, (prefix, first, len): Self::Mark) {
+        self.writer.resume(prefix);
+        *self.first = first;
+        self.pcm.truncate(len);
+    }
 }
 
 impl FrameSink for Output<'_> {

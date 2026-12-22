@@ -8,13 +8,13 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{A7800TimingProfile, BiosRole, HscMedia, cartridge_battery_key},
+    a7800::{A7800TimingProfile, BiosRole, HscMedia, SaveMedia, cartridge_battery_key},
     cartridge::a7800::Irq,
 };
 use top_host_api::{EnhancementClass, OptionCategory, OptionDef, OptionValue};
 use top_session::{
     A7800Session,
-    a7800::{Presentation, battery_filename, hsc_filename},
+    a7800::{Presentation, battery_filename, eeprom_filename, hsc_filename},
 };
 
 pub use top_core::a7800::PowerOnError;
@@ -523,6 +523,7 @@ pub struct Prepared {
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
     settings: Settings,
+    eeprom_path: Option<PathBuf>,
     hsc: HscChoice,
     hsc_rom: Option<Vec<u8>>,
     hsc_path: Option<PathBuf>,
@@ -574,6 +575,15 @@ impl Prepared {
             cartridge_battery_key(*resolved.board(), resolved.image.payload)
                 .map(|key| folder.join(battery_filename(key)))
         });
+        let eeprom_path = saves
+            .filter(|_| resolved.board().controllers[1] == Controller::AtariVox)
+            .map(|folder| {
+                let profile = match region {
+                    Region::Ntsc => A7800TimingProfile::Ntsc,
+                    Region::Pal => A7800TimingProfile::Pal,
+                };
+                folder.join(eeprom_filename(profile))
+            });
         let (hsc_rom, hsc_path) = if resolved.board().expansion == Expansion::HighScore {
             let rom = resolve_hsc_rom(explicit_bios(Slot::A7800HscRom).as_deref(), firmware)?;
             (
@@ -589,6 +599,7 @@ impl Prepared {
             bios,
             save_path,
             settings: Settings::default(),
+            eeprom_path,
             hsc,
             hsc_rom,
             hsc_path,
@@ -614,6 +625,12 @@ impl Prepared {
         self.hsc_path.as_deref()
     }
 
+    /// The SaveKey or `AtariVox` memory, when one is in the right jack.
+    #[must_use]
+    pub fn eeprom_path(&self) -> Option<&Path> {
+        self.eeprom_path.as_deref()
+    }
+
     /// Power on once, with the saved battery and scores, so that a refusal
     /// reaches the player before a running game is replaced.
     ///
@@ -632,7 +649,14 @@ impl Prepared {
         };
         let battery = read(self.save_path())?;
         let scores = read(self.hsc_path())?;
-        boot(self, battery.as_deref(), scores.as_deref()).map(drop)
+        let eeprom = read(self.eeprom_path())?;
+        boot(
+            self,
+            battery.as_deref(),
+            scores.as_deref(),
+            eeprom.as_deref(),
+        )
+        .map(drop)
     }
 
     /// # Errors
@@ -642,15 +666,20 @@ impl Prepared {
         clock: impl Clock + Send + 'static,
         options: RuntimeOptions,
     ) -> io::Result<(Runtime, FrameReceiver)> {
-        Runtime::spawn_with_auxiliary(
+        Runtime::spawn_with_auxiliaries(
             clock,
             self.save_path.clone().map(SavePath::A7800Battery),
-            self.hsc_path
-                .clone()
-                .map(|path| (path, AuxiliarySave::A7800Hsc)),
+            [
+                self.hsc_path
+                    .clone()
+                    .map(|path| (path, AuxiliarySave::A7800Hsc)),
+                self.eeprom_path
+                    .clone()
+                    .map(|path| (path, AuxiliarySave::A7800Eeprom)),
+            ],
             options,
-            move |initial, hsc_sram| {
-                boot(&self, initial, hsc_sram).map_err(|error| match error {
+            move |initial, [scores, eeprom]| {
+                boot(&self, initial, scores, eeprom).map_err(|error| match error {
                     PreflightError::Save { error, .. } => error,
                     PreflightError::Content(text) => {
                         io::Error::new(io::ErrorKind::InvalidData, text)
@@ -676,18 +705,22 @@ fn boot(
     prepared: &Prepared,
     battery: Option<&[u8]>,
     scores: Option<&[u8]>,
+    eeprom: Option<&[u8]>,
 ) -> Result<A7800Session, PreflightError> {
     let resolved =
         resolve_with_expansion(&prepared.image, prepared.board, prepared.hsc.expansion())
             .map_err(|error| PreflightError::Content(format!("Atari 7800 content: {error:?}")))?;
-    let mut session = A7800Session::boot_with_hsc(
+    let mut session = A7800Session::boot_with_saves(
         &resolved,
         prepared.settings.power,
         Some(&prepared.bios),
         battery,
-        HscMedia {
-            rom: prepared.hsc_rom.as_deref(),
-            sram: scores,
+        SaveMedia {
+            hsc: HscMedia {
+                rom: prepared.hsc_rom.as_deref(),
+                sram: scores,
+            },
+            eeprom,
         },
         top_cheats::Patches::new(),
         std::num::NonZeroU64::MIN,
