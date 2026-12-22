@@ -590,7 +590,7 @@ impl System<Gba> {
                     .sys
                     .step_with_freezes(at, out, Some(&mut **trace), freezes);
             } else {
-                self.machine.sys.step(at, out, None);
+                self.machine.sys.step_with_freezes(at, out, None, freezes);
             }
         }
         self.machine.set_cut(target.into());

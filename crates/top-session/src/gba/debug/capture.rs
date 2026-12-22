@@ -42,6 +42,7 @@ impl Capture {
         self.through = None;
         self.pc = None;
         self.search = None;
+        self.freeze_applied = false;
         if let Some(console) = &mut self.console {
             *console = ByteConsole::default();
         }
@@ -193,7 +194,7 @@ impl Capture {
 }
 
 pub(super) const fn dma_source(channel: u8) -> SourceId {
-    SourceId(GBA_ARM.0 + channel as u32 + 1)
+    SourceId(GBA_ARM.0 + channel as u32 + 0x10)
 }
 
 pub(super) const fn ram_backing(region: GbaRegion, address: u32) -> Option<(AddressSpace, u64)> {

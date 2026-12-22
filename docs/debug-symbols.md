@@ -503,8 +503,11 @@ explicitly with `GbaSymbols::import` and install the table with
 The linked address identifies the running copy of an instruction. Code
 placed in IWRAM or EWRAM uses its RAM address. The importer clears the Thumb
 state bit on ELF function bindings and preserves odd data addresses.
-Compressed debug sections retain the ELF names and return a warning. A name
-with multiple addresses cannot be a breakpoint. Source breakpoints bind to
+Compressed debug sections retain the ELF names and return a warning. The
+first imported label at an address is displayed. A name with multiple
+addresses cannot be a breakpoint. CPU addresses keep their linked Game Pak
+wait-state window, so a label in one ROM mirror does not cover the others.
+Source breakpoints bind to
 all known starts for the requested line or the next executable line.
 
 The shared profiler reports elapsed ARM cycles from dispatch to retirement.

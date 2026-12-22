@@ -48,18 +48,20 @@ impl GbaSession {
             {
                 let name = format!("{candidate}.{extension}");
                 match read(&name, MAX_SIDECAR_BYTES) {
-                    Ok(None) => continue,
+                    Ok(None) => {}
                     Ok(Some(bytes)) => match symbols.import(&bytes) {
-                        Ok(warnings) => messages.extend(
-                            warnings
-                                .into_iter()
-                                .map(|warning| format!("{name}: {warning}")),
-                        ),
+                        Ok(warnings) => {
+                            messages.extend(
+                                warnings
+                                    .into_iter()
+                                    .map(|warning| format!("{name}: {warning}")),
+                            );
+                            break;
+                        }
                         Err(error) => messages.push(format!("{name}: {error}")),
                     },
                     Err(error) => messages.push(format!("{name}: {error}")),
                 }
-                break;
             }
         }
         symbols.load_sources(source);

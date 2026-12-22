@@ -15,6 +15,8 @@ use elf::{ElfBytes, abi, endian::AnyEndian};
 pub const SIDECAR_EXTENSIONS: [&str; 3] = ["elf", "map", "sym"];
 pub const MAX_SIDECAR_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SYMBOLS: usize = 262_144;
+// Legacy ARM ELF marks Thumb functions with a processor-specific symbol type.
+const STT_ARM_TFUNC: u8 = 13;
 
 #[derive(Clone, Debug)]
 pub struct GbaSymbols {
@@ -119,16 +121,21 @@ impl GbaSymbols {
         {
             return Err("expected a linked little-endian ARM ELF32 executable".into());
         }
+        let mut entries = Vec::new();
         if let Some((table, strings)) = elf.symbol_table().map_err(message)? {
             if table.len() > MAX_SYMBOLS {
                 return Err("too many GBA ELF symbols".into());
             }
             let headers = elf.section_headers().ok_or("missing ELF section headers")?;
-            for symbol in table.iter() {
+            for index in 0..table.len() {
+                let symbol = table.get(index).map_err(message)?;
                 let kind = symbol.st_symtype();
                 if symbol.st_shndx == abi::SHN_UNDEF
                     || symbol.st_shndx >= abi::SHN_LORESERVE
-                    || !matches!(kind, abi::STT_FUNC | abi::STT_OBJECT | abi::STT_NOTYPE | 13)
+                    || !matches!(
+                        kind,
+                        abi::STT_FUNC | abi::STT_OBJECT | abi::STT_NOTYPE | STT_ARM_TFUNC
+                    )
                 {
                     continue;
                 }
@@ -138,19 +145,23 @@ impl GbaSymbols {
                 }
                 let name = strings.get(symbol.st_name as usize).map_err(message)?;
                 let address = u32::try_from(symbol.st_value).map_err(message)?;
-                self.insert(
-                    if matches!(kind, abi::STT_FUNC | 13) {
+                entries.push((
+                    if matches!(kind, abi::STT_FUNC | STT_ARM_TFUNC) {
                         address & !1
                     } else {
                         address
                     },
                     name,
-                );
+                ));
             }
         }
 
+        let compressed = compressed_dwarf_section(&elf)?;
+        for (address, name) in entries {
+            self.insert(address, name);
+        }
         let mut warnings = Vec::new();
-        if let Some(section) = compressed_dwarf_section(&elf)? {
+        if let Some(section) = compressed {
             warnings.push(format!("compressed DWARF section {section} is unsupported"));
             return Ok(warnings);
         }

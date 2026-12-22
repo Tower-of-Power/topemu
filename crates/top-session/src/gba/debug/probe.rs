@@ -432,8 +432,11 @@ impl Probe for GbaSession {
     fn evaluate_address(&self, space: AddressSpace, text: &str) -> Result<u64, DebugError> {
         self.permit_debug()?;
         let len = self.memory_len(space).ok_or(DebugError::InvalidTarget)?;
+        let text = text.trim();
         if space == GBA_ARM_BUS
-            && let Some(address) = self.symbols.lookup(text.trim())
+            && let Some(address) = self
+                .symbols
+                .lookup(text.strip_prefix("arm:").unwrap_or(text))
         {
             return Ok(u64::from(address));
         }
