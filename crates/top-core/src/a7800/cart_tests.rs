@@ -8,7 +8,8 @@ use top_cart::a7800::{Mapper, Pokey, Ram, RamDecode as ResolvedDecode, Window};
 use top_state::file::PowerOn;
 
 use super::{
-    A7800, Bios, BoardConfig, BusMaster, Config, PowerOnError, System, cartridge_battery_key,
+    A7800, Bios, BoardConfig, BusMaster, CartridgeInspect, Config, PowerOnError, System,
+    cartridge_battery_key,
     decode::{Control, Decode, Target},
 };
 
