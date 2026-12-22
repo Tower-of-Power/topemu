@@ -10,6 +10,7 @@ pub use top_bus::{InputKind, av::jag::JagSample};
 pub use top_jrisc::Cpu as RiscCpu;
 pub use top_jrisc::{Decoded, Disassembly, Op, Variant, decode, disassemble};
 pub use top_tom::{
+    blitter::Slot as BlitSlot,
     colour,
     op::Stage as OpStage,
     raster::{Bank, Raster},
@@ -144,6 +145,26 @@ pub enum DebugEvent {
     OpPassEnd {
         cut_off: bool,
     },
+    /// A blitter command launched. Its registers follow in the same phase.
+    BlitStart {
+        vc: u16,
+        hc: u16,
+    },
+    /// One programmed longword at launch, by offset from `$F02200` / 4.
+    BlitRegister {
+        index: u8,
+        value: u32,
+    },
+    /// The bus retired one of the running command's transfers.
+    BlitTransfer {
+        slot: BlitSlot,
+        address: u32,
+        width: u8,
+    },
+    /// The running command ended. `aborted` marks a `B_STOP` ABORT.
+    BlitEnd {
+        aborted: bool,
+    },
     /// Tom interrupt sources raised at this tick, as INT1 bits.
     TomIrq {
         sources: u8,
@@ -270,13 +291,13 @@ const fn risc_master(variant: Variant) -> u8 {
     }
 }
 
-pub(super) fn observe_field(
-    debug: &mut impl Capture,
+pub(super) fn observe_field<D: Capture>(
+    debug: &mut D,
     raster: &top_tom::raster::Raster,
     at: u64,
     period: u64,
 ) {
-    if debug.load_enabled() {
+    if D::ENABLED {
         let end = super::bus::deadline(at, 1, period);
         let (started, ended) = raster.field_edges(at, end);
         if started {

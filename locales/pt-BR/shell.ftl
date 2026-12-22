@@ -1965,6 +1965,30 @@ debug-jag-video-none = nenhuma
 debug-jag-video-irqs = Interrupções geradas, mais recentes primeiro
 debug-jag-video-irqs-empty = Nenhuma gravada.
 debug-jag-video-irqs-start = Inicie a captura para gravá-las.
+debug-jag-blit-log = Log do blitter
+debug-jag-blit-last-field = Último campo completo
+debug-jag-blit-running-field = Campo em andamento
+debug-jag-blit-status = Comandos: { $blits } · { $ticks } ticks
+debug-jag-blit-partial = A captura começou no meio do campo; faltam os comandos anteriores.
+debug-jag-blit-omitted = Log cortado: { $count } comandos omitidos.
+debug-jag-blit-empty = Nenhum comando do blitter neste campo.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } ticks
+debug-jag-blit-aborted = abortado
+debug-jag-blit-mode = Comando ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = sim
+debug-jag-blit-off = não
+debug-jag-blit-source = Origem A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · largura { $width } · passo X { $step }
+debug-jag-blit-destination = Destino A{ $generator }: base ${ $base } · pixel ({ $x }, { $y }) · { $bpp } bpp · largura { $width } · passo X { $step }
+debug-jag-blit-step-phrase = frase
+debug-jag-blit-step-pixel = pixel
+debug-jag-blit-step-hold = parado
+debug-jag-blit-step-increment = incremento
+debug-jag-blit-cost = { $ticks } ticks do sistema · { $reads } leituras · { $writes } escritas · iniciado em HC { $hc } VC { $vc }
+debug-jag-blit-registers = Registradores no início
+debug-jag-blit-overlay = Linhas de tela registradas. Os pixels marcados mostram bytes escritos por este comando; uma escrita de frase conta os oito bytes.
+debug-jag-blit-not-visible = Nenhuma linha de tela registrada mostra os bytes escritos.
+debug-jag-blit-spans-cut = As faixas escritas passaram do limite do registro; as marcas estão incompletas.
 
 ## PC Engine event viewer (#603).
 

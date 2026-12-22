@@ -26,6 +26,7 @@ use top_host_api::{
 
 use crate::{PauseHandle, WriteAck, md::NoMemory};
 
+mod blit_debug;
 mod bus_debug;
 mod debug;
 mod device_debug;

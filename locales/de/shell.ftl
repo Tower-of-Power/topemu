@@ -1965,6 +1965,30 @@ debug-jag-video-none = keine
 debug-jag-video-irqs = Ausgelöste Interrupts, neueste zuerst
 debug-jag-video-irqs-empty = Keine aufgezeichnet.
 debug-jag-video-irqs-start = Aufzeichnung starten, um sie zu erfassen.
+debug-jag-blit-log = Blitter-Log
+debug-jag-blit-last-field = Letztes ganzes Halbbild
+debug-jag-blit-running-field = Laufendes Halbbild
+debug-jag-blit-status = Befehle: { $blits } · { $ticks } Ticks
+debug-jag-blit-partial = Die Aufzeichnung begann mitten im Halbbild; frühere Befehle fehlen.
+debug-jag-blit-omitted = Gekürzt: { $count } Befehle fehlen.
+debug-jag-blit-empty = Kein Blitter-Befehl in diesem Halbbild.
+debug-jag-blit-row = #{ $index } · VC { $vc } · { $size } · A{ $source } → A{ $destination } · { $ticks } Ticks
+debug-jag-blit-aborted = abgebrochen
+debug-jag-blit-mode = Befehl ${ $command } · { $bits }
+debug-jag-blit-shading = Gouraud: { $gouraud } · Z: { $depth }
+debug-jag-blit-on = an
+debug-jag-blit-off = aus
+debug-jag-blit-source = Quelle A{ $generator }: Basis ${ $base } · Pixel ({ $x }, { $y }) · { $bpp } bpp · Breite { $width } · X-Schritt { $step }
+debug-jag-blit-destination = Ziel A{ $generator }: Basis ${ $base } · Pixel ({ $x }, { $y }) · { $bpp } bpp · Breite { $width } · X-Schritt { $step }
+debug-jag-blit-step-phrase = Phrase
+debug-jag-blit-step-pixel = Pixel
+debug-jag-blit-step-hold = fest
+debug-jag-blit-step-increment = Inkrement
+debug-jag-blit-cost = { $ticks } Systemticks · { $reads } Lesezugriffe · { $writes } Schreibzugriffe · gestartet bei HC { $hc } VC { $vc }
+debug-jag-blit-registers = Register beim Start
+debug-jag-blit-overlay = Aufgezeichnete Bildzeilen. Markierte Pixel zeigen Bytes, die dieser Befehl geschrieben hat; ein Phrasenzugriff zählt alle acht Bytes.
+debug-jag-blit-not-visible = Keine aufgezeichnete Bildzeile zeigt die geschriebenen Bytes.
+debug-jag-blit-spans-cut = Die Schreibbereiche überschritten die Grenze; die Markierungen sind unvollständig.
 
 ## PC Engine event viewer (#603).
 

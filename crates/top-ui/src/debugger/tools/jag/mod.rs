@@ -7,6 +7,7 @@
 //! `show` arms, and a file beside this one.
 
 mod audio;
+mod blits;
 mod bus;
 mod cd;
 mod clut;
@@ -34,6 +35,8 @@ pub enum Page {
     Clut,
     /// HC/VC, video registers and Tom interrupts.
     Timing,
+    /// Every blitter command of a field.
+    Blits,
     Audio,
     Cd,
     Saves,
@@ -43,11 +46,12 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Objects,
         Self::LineBuffers,
         Self::Clut,
         Self::Timing,
+        Self::Blits,
         Self::Bus,
         Self::Audio,
         Self::Cd,
@@ -69,6 +73,7 @@ impl Page {
             Self::LineBuffers => t!("debug-jag-video-line-buffers"),
             Self::Clut => t!("debug-jag-video-clut"),
             Self::Timing => t!("debug-jag-video-timing"),
+            Self::Blits => t!("debug-jag-blit-log"),
             Self::Audio => t!("debug-jag-audio"),
             Self::Cd => t!("debug-jag-cd"),
             Self::Saves => t!("debug-jag-saves"),
@@ -79,7 +84,7 @@ impl Page {
 
     fn offered(self, probe: &dyn Probe) -> bool {
         match self {
-            Self::Objects | Self::LineBuffers | Self::Clut | Self::Timing => {
+            Self::Objects | Self::LineBuffers | Self::Clut | Self::Timing | Self::Blits => {
                 probe.jag_video_tracking().is_some()
             }
             Self::Audio | Self::Saves | Self::Ports => probe.jag_devices().is_some(),
@@ -114,7 +119,7 @@ pub(in crate::debugger) enum Data {
 
 pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
     match page {
-        Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing => {
+        Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing | Page::Blits => {
             Data::Video(probe.jag_video_view(request.video).ok().map(Box::new))
         }
         Page::Audio => Data::Audio(probe.jag_audio_view().map(Box::new)),
@@ -138,6 +143,7 @@ pub struct Viewers {
     objects: objects::Viewer,
     line_buffers: line_buffer::Viewer,
     clut: clut::Viewer,
+    blits: blits::Viewer,
     saves: saves::Viewer,
     bus: bus::Viewer,
     jump: Option<(SourceId, u32)>,
@@ -187,6 +193,7 @@ impl Viewers {
                 timing::show(ui, view);
                 None
             }
+            Page::Blits => self.blits.show(ui, view),
             _ => None,
         }
     }
@@ -236,7 +243,7 @@ impl Viewers {
             }
             Data::Video(Some(view)) => {
                 // Registers, CLUT and line buffers are peeks and need no record.
-                let toggle = matches!(page, Page::Objects | Page::Timing)
+                let toggle = matches!(page, Page::Objects | Page::Timing | Page::Blits)
                     .then(|| tracking(ui, view.recording, Action::JagVideo, Action::ClearJagVideo))
                     .flatten();
                 let save = self.show_video(ui, page, view);
