@@ -1,8 +1,8 @@
 ---
 system: sg1000 / sc3000
 component: "SG VDP access slots"
-question: "At which dot is each VRAM transfer or simultaneous status read serviced?"
-impact: unrated
+question: "Do the published slot, overspeed and status-read timings hold on Sega's boards?"
+impact: medium
 ---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0525 · Do the published slot, overspeed and status-read timings hold on Sega's boards?
