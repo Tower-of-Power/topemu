@@ -215,6 +215,7 @@ settings-value-adapters = Homebrew / Adapter
 settings-cartridge-board-heading = { $kind ->
         [neogeo] Platine
         [a2600] Modulschema
+        [a5200] Modultyp
        *[cartridge] Modulplatine
     }
 # Context: Game settings, Cartridge section: label of the menu that chooses which console a cartridge is for. Room: ~20 characters.
@@ -895,6 +896,31 @@ tdo-control-fire = Feuer
 # Context: Control binding label for the 3DO Arcade Pod coin action.
 tdo-control-coin = Münze
 
+## PC Engine CD.
+
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard1 = CD-ROM² System Card 1.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2 = CD-ROM² System Card 2.x
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard2-us = TurboGrafx CD System Card 2.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3 = Super CD-ROM² System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-syscard3-us = Super System Card 3.0
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-blue = Blaue Games-Express-Karte
+# Context: BIOS settings row and launch-failure text: a PC Engine CD boot card. Room: ~44 characters.
+settings-bios-slot-pce-gecard-green = Grüne Games-Express-Karte
+# Context: BIOS list status of a PC Engine CD boot card with no file. Room: ~16 characters.
+pce-bios-missing = Nicht gefunden
+# Context: BIOS list status: the file has the wrong size; $expected is in KiB, $actual in bytes. Room: one line.
+pce-bios-size = Falsche Größe: { $actual } Bytes statt { $expected } KiB
+# Context: BIOS list status: the file is no known boot card. Room: one line.
+pce-bios-unknown = Unbekannter Dump
+# Context: BIOS list status: the file is another card; $found is that card's name. Room: one line.
+pce-bios-mismatch = Das ist { $found }
+
 ## PC-FX desktop.
 
 # Context: Game menu item and Home button that boot a PC-FX console without a disc inserted. Room: ~24 characters.
@@ -913,15 +939,51 @@ pcfx-bios-missing = Wähle unter Einstellungen → BIOS ein PC-FX-BIOS.
 pcfx-bios-size = Diese Datei hat { $bytes } Bytes. Ein PC-FX-BIOS ist 1 MiB groß.
 # Context: The chosen PC-FX BIOS file is not one of the recognised dumps.
 pcfx-bios-unknown = Diese Datei ist kein bekanntes PC-FX-BIOS.
-# Context: The chosen file is the ROM of the PC-FXGA expansion card for PCs.
-pcfx-bios-fxga = Dies ist das ROM der PC-FXGA-Karte, nicht das Konsolen-BIOS.
+# Context: The chosen console BIOS file is the ROM of the PC-FXGA expansion card for PCs, which has its own row.
+pcfx-bios-fxga = Dies ist das ROM der PC-FXGA-Karte. Wähle es in der Zeile PC-FXGA-BIOS.
 # Context: The chosen file is the ROM of the FX-SCSI adapter; FX-SCSI is its product name.
 pcfx-bios-scsi = Dies ist das FX-SCSI-ROM, nicht das Konsolen-BIOS.
 # Context: The chosen PC-FX BIOS file cannot be read; $error is the system's message.
 pcfx-bios-unreadable = Die BIOS-Datei konnte nicht gelesen werden: { $error }
-# Context: Launch refusal for a disc made for the PC-FXGA expansion card.
-pcfx-disc-fxga = PC-FXGA-Discs werden nicht unterstützt.
 # Context: Launch refusal for a disc set that mixes PC-FX discs with another console's.
 pcfx-disc-foreign = Eine Disc dieses Sets gehört zu einem anderen System.
+# Context: BIOS settings row: the PC-FXGA card ROM. Room: ~28 characters.
+settings-bios-slot-pcfx-fxga = PC-FXGA-BIOS
+# Context: BIOS settings status when no PC-FXGA card ROM is chosen; the file is optional. Room: ~20 characters.
+pcfx-fxga-optional = Nicht angegeben
+# Context: BIOS settings note under the PC-FXGA BIOS row; says which files are accepted and when they are needed.
+pcfx-fxga-accepted = ROM der PC-FXGA-Karte, 1 MiB. Nötig für PC-FXGA-Discs und -Programme.
+# Context: BIOS settings note and launch refusal when there is no PC-FXGA card ROM.
+pcfx-fxga-missing = Wähle unter Einstellungen → BIOS ein PC-FXGA-BIOS.
+# Context: The chosen PC-FXGA card ROM file has the wrong size; $bytes is its size.
+pcfx-fxga-size = Diese Datei hat { $bytes } Bytes. Das PC-FXGA-BIOS ist 1 MiB groß.
+# Context: The chosen file is not the recognised PC-FXGA card ROM.
+pcfx-fxga-unknown = Diese Datei ist kein bekanntes PC-FXGA-BIOS.
+# Context: The chosen PC-FXGA card ROM file is a console BIOS.
+pcfx-fxga-console = Dies ist das Konsolen-BIOS, nicht das ROM der PC-FXGA-Karte.
+# Context: The file chosen as PC-FXGA card ROM belongs to the FX-SCSI adapter; FX-SCSI is its product name.
+pcfx-fxga-scsi = Dies ist das FX-SCSI-ROM, nicht das ROM der PC-FXGA-Karte.
+# Context: Launch refusal for a PC-FXGA program (.ex or .huexe) that cannot be loaded; $error is the technical reason.
+pcfx-exe-invalid = Das PC-FXGA-Programm konnte nicht geladen werden: { $error }
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = Wähle eine andere Datei. In diese speichert die Konsole ihr Backup-RAM.
+
+settings-bios-slot-pce-nec-pac = LaserActive NEC-PAC
+pce-ld-bios-missing = Keine NEC-PAC-Firmware gefunden.
+pce-ld-bios-invalid = Wähle ein geprüftes NEC-PAC-Firmware-Abbild mit 512 KiB.
+pce-ld-bios-region = Die gewählte Firmware ({ $found }) gehört zu einer anderen Region.
+pce-ld-bios-required = LD-ROM² benötigt die NEC-PAC-Firmware für diese Region.
+pce-ld-media-invalid = Das LD-ROM²-Abbild konnte nicht geöffnet werden.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
+settings-cartridge-help-a5200 = Auto nutzt, was über die Datei bekannt ist. Wähle einen Typ, wenn das Spiel nicht startet oder falsch aussieht.
+# Context: BIOS settings row and launch-failure text: the Atari 5200 BIOS file. Room: ~32 characters.
+settings-bios-slot-a5200-stock-bios = Atari 5200 Original-BIOS
+settings-bios-detail-a5200-stock-bios = Für den Modus „Original-BIOS“ und Integritätsprüfungen erforderlich.
+
+## Game Boy Advance BIOS (Settings → BIOS).
+
+# Context: BIOS settings row and launch-failure text: the Game Boy Advance BIOS. Room: ~32 characters.
+settings-bios-slot-gba-bios = Game Boy Advance BIOS

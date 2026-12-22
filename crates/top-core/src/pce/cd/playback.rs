@@ -176,6 +176,15 @@ impl AudioState {
         }
     }
 
+    pub fn set_pac_mode(&mut self, play: bool) {
+        self.seek_until = None;
+        self.mode = if play {
+            PlayState::Playing
+        } else {
+            PlayState::Paused
+        };
+    }
+
     pub fn pause(&mut self) {
         self.seek_until = None;
         self.mode = PlayState::Paused;
@@ -224,6 +233,23 @@ impl Playback {
             }
         }
         &self.frame
+    }
+
+    pub fn tick_pac(
+        &mut self,
+        state: &mut AudioState,
+        media: Option<&CdMedia>,
+        lba: u32,
+        sample: [i16; 2],
+        complete: bool,
+    ) -> Tick {
+        let mode = state.mode;
+        state.mode = PlayState::Inactive;
+        let mut result = self.tick(state, media, lba);
+        state.mode = mode;
+        state.live = sample;
+        result.complete = complete;
+        result
     }
 
     pub fn tick(&mut self, s: &mut AudioState, media: Option<&CdMedia>, data_lba: u32) -> Tick {
@@ -362,8 +388,8 @@ pub(super) fn toc(media: &CdMedia, mode: u8, track: u8) -> Option<[u8; 4]> {
     Some([m, s, f, control])
 }
 
-pub(super) fn sub_q(media: &CdMedia, s: &AudioState, data_lba: u32) -> [u8; 10] {
-    let lba = s.position(data_lba);
+pub(super) fn sub_q(media: &CdMedia, s: &AudioState, data_lba: u32, head: Option<u32>) -> [u8; 10] {
+    let lba = head.unwrap_or_else(|| s.position(data_lba));
     let (control, track, relative) = track_at(media, lba).map_or((1, 0, 0), |(index, _)| {
         let t = &media.tracks()[index];
         (

@@ -206,3 +206,70 @@ error-libretro-load-game = libretro コアはこのファイルを読み込め�
 error-libretro-no-core = .{ $extension } ファイルに対応する libretro コアがありません。設定 → Libretro コアから追加してください。
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = この libretro コアは { -product-name } と互換性がありません。{ $detail }
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = このCD構成は日本版PCエンジン専用です。本体を「PC Engine」か「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = Super CD-ROM²は日本版PCエンジン専用です。TurboGrafx-16ではCDドライブを「Duo」か「TurboGrafx-CD」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = PC Engine LTは日本版の本体です。本体を「PC Engine」か「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = SuperGrafxのハードウェアを持つDuoはありません。別のCDドライブか本体を選んでください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = Arcade Card DuoにはSuper CD-ROM²かDuoが必要です。CDドライブを変更するか、Arcade Card Proを使ってください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = Games ExpressのカードはTurboGrafx-CDでは動きません。Super CD-ROM²かDuoを使ってください。
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = BIOSファイルに { $card } がありません。設定 → BIOS で追加してください。
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = { $card } に指定したファイルは使えません。{ $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = Arcade Cardが使うカードスロットは、すでに使われています。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = この構成ではPCエンジンのCDを起動できませんでした。
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = このディスクはGames Expressのディスクではありません。CDのシステムカードを「自動」にしてください。
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = このディスクにはGames Expressと公式の両方の起動データがあるため、Games Expressのカードは選べません。
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = CDユニットが端子を使うため、天の声2は外されています。
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = セーブメモリを書き出しました
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = セーブメモリを読み込みました
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = セーブメモリは置き換えられませんでした。ステートをロードした後や、別のプログラムがセーブファイルを変更した場合は、先にゲームを起動し直してください。
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = ハードコアモードではセーブメモリを読み込めません。
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = そのファイルは実行中のゲームの保存先です。別の名前かフォルダーを選んでください。
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = ファイルは { $actual } バイトですが、このセーブメモリは { $expected } バイトです。
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } が見つかりません。「設定」→「BIOS」でお持ちのファイルを選んでください。
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } は { $slot } を使えませんでした。「設定」→「BIOS」でファイルを確認してください。{ $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = このファイルは不完全です。ゲームの完全なコピーを用意してください。
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = このゲームに選んだカートリッジの種類はファイルに合いません。ゲームの設定で「カートリッジの種類」を「自動」にしてください。
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = このファイルは { $bytes } バイトで、Atari 5200 のカートリッジの大きさではありません。
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = このファイルは 2 種類のカートリッジに当てはまります。ゲームの設定でカートリッジの種類を選んでください。
+
+## Game Boy Advance BIOS failures.
+
+# Context: Launch failure: the Game Boy Advance BIOS dump was asked for but not found; $slot is the BIOS slot name. Room: two lines.
+error-gba-bios-missing = { $slot } が見つかりませんでした。設定 → BIOS で 16 KiB のダンプを選ぶか、BIOS を自動またはオープン BIOS にしてください。
+# Context: Launch failure: the BIOS file has the wrong size; $slot is the slot name, $found and $expected are byte counts. Room: two lines.
+error-gba-bios-wrong-length = { $slot } に選択されたファイルは { $found } バイトですが、{ $expected } バイトが必要です。設定 → BIOS で正しいイメージを選択してください。
+# Context: Launch failure: the BIOS file is not a known dump; $slot is the slot name. Room: two lines.
+error-gba-bios-unknown = { $slot } に選択されたファイルは既知の SHA-1 ダイジェストと一致しません。設定 → BIOS で検証済みイメージを選択してください。
+# Context: Launch failure: the BIOS file could not be read; $slot is the slot name, $detail the system's error text. Room: two lines.
+error-gba-bios-unreadable = { -product-name } は { $slot } を読み込めませんでした。設定 → BIOS でファイルを確認してください。{ $detail }

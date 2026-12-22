@@ -230,7 +230,7 @@ pub fn choose_rom(
         window,
         &[sdl3::dialog::DialogFileFilter {
             name: "Games and disc playlists",
-            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;lnx;lyx;o;sfc;smc;swc;fig;nes;unf;unif;fds;qd;cue;iso;chd;m3u;mmi;zip;7z",
+            pattern: "bin;md;gen;smd;sms;gg;gb;gbc;cgb;sgb;gba;agb;lnx;lyx;o;sfc;smc;swc;fig;nes;unf;unif;fds;qd;cue;iso;chd;m3u;mmi;ex;huexe;zip;7z",
         }],
         finished,
     )
@@ -314,6 +314,23 @@ pub fn choose_firmware(
     finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
 ) -> io::Result<()> {
     choose_file(window, &[], finished)
+}
+
+/// Choose a PNG picture with the native file picker.
+/// # Errors
+/// Returns an error initiating the dialog.
+pub fn choose_picture(
+    window: &Window,
+    finished: impl FnOnce(io::Result<Option<PathBuf>>) + Send + 'static,
+) -> io::Result<()> {
+    choose_file(
+        window,
+        &[sdl3::dialog::DialogFileFilter {
+            name: "PNG",
+            pattern: "png",
+        }],
+        finished,
+    )
 }
 
 /// Choose a tracker project with the native file picker.

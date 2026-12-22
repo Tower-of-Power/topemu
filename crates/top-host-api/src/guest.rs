@@ -4,14 +4,16 @@
 //! "Guest diagnostics"). The wording is shared by every frontend.
 //!
 //! Hardware references are listed with each diagnostic kind.
+mod a7800;
 mod nes;
 
 use alloc::{format, string::String};
 use core::fmt::Write;
 
 pub use top_bus::guest::{
-    GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic, GuestDiagnosticKind,
-    GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader, SnesFaultSource,
+    A7800Evidence, GuestAccess, GuestCause, GuestCpu, GuestDetail, GuestDiagnostic,
+    GuestDiagnosticKind, GuestLatch, LynxEepromViolation, LynxEvidence, LynxRamReader,
+    SnesFaultSource,
 };
 
 /// The first message, for every player: no jargon.
@@ -92,6 +94,9 @@ pub fn notice(d: &GuestDiagnostic) -> GuestNotice {
     use GuestDiagnosticKind as Kind;
     if d.kind.is_tdo() {
         return tdo_notice(d);
+    }
+    if d.kind.is_a7800() {
+        return a7800::notice(d);
     }
     if d.kind == Kind::PcfxFatalException {
         return pcfx_notice(d);
@@ -910,6 +915,9 @@ pub fn prompt(d: &GuestDiagnostic, context: &PromptContext<'_>) -> String {
     }
     if d.kind.is_nes() {
         return nes::prompt(d, context);
+    }
+    if d.kind.is_a7800() {
+        return a7800::prompt(d, context);
     }
     if d.kind.is_tdo() {
         let notice = tdo_notice(d);

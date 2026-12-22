@@ -52,6 +52,7 @@ pub(crate) enum AuxiliarySave {
     LynxNvram,
     LynxLink(top_session::LynxSeat, top_session::LynxSaveStore),
     SnesRtc,
+    GbaRtc,
     PcfxBackup(PcfxSaveStore),
     Pce(top_session::pce::PceSaveStore),
 }
@@ -842,7 +843,9 @@ impl Driver<'_> {
             .map_err(CommandError::Debug)?;
         if enabled {
             self.stepping = None;
-            if let Some(gdb) = &mut self.live_gdb {
+            if self.session.pce_session().is_some() {
+                self.stop_gdb(true);
+            } else if let Some(gdb) = &mut self.live_gdb {
                 gdb.on_rules_detached();
             }
         }
@@ -876,6 +879,26 @@ impl Driver<'_> {
         native.detach_observation();
         self.status.event_version = None;
         Ok(Reply::Done)
+    }
+
+    fn pce_save(
+        &mut self,
+        store: top_session::pce::PceSaveStore,
+        image: Option<&[u8]>,
+    ) -> Result<Reply, CommandError> {
+        let unsupported = || CommandError::State(StateError::Unsupported);
+        if image.is_some() && self.integrity_active() {
+            return Err(CommandError::State(StateError::Refused));
+        }
+        let pce = self.session.pce_session().ok_or_else(unsupported)?;
+        if let Some(bytes) = image {
+            pce.replace_save(store, bytes).map_err(|_| unsupported())?;
+            Ok(Reply::Done)
+        } else {
+            pce.export_save(store)
+                .map(|bytes| Reply::State(bytes.to_vec()))
+                .ok_or_else(unsupported)
+        }
     }
 
     fn cd_bram(&mut self, image: Option<&[u8]>) -> Result<Reply, CommandError> {
@@ -947,9 +970,17 @@ impl Driver<'_> {
             Command::Input(event) => self.input(event)?,
             Command::SetPortDevice { port, device } => self.set_port_device(port, device)?,
             Command::Console(action) => self.update_input(|input| input.console_action(action)),
+            Command::A5200Keypad { port, keys } => {
+                self.update_input(|input| input.set_a5200_keys(port, keys));
+            }
+            Command::A5200Sticks(sticks) => {
+                self.update_input(|input| input.set_a5200_sticks(sticks));
+            }
             Command::NeoGeoCabinet(action) => return self.session.neogeo_cabinet(action),
             Command::ExportCdBram => return self.cd_bram(None),
             Command::ImportCdBram(bytes) => return self.cd_bram(Some(&bytes)),
+            Command::ExportPceSave(store) => return self.pce_save(store, None),
+            Command::ImportPceSave(store, bytes) => return self.pce_save(store, Some(&bytes)),
             Command::ExportPcfxCard => {
                 return self
                     .session
@@ -1076,8 +1107,12 @@ impl Driver<'_> {
         addr: std::net::SocketAddr,
         config: crate::gdb::GdbConfig,
     ) -> Result<std::net::SocketAddr, CommandError> {
-        if self.session.gdb_target().is_none() {
-            return Err(CommandError::Debug(DebugError::Unsupported));
+        let target = self
+            .session
+            .gdb_target()
+            .ok_or(CommandError::Debug(DebugError::Unsupported))?;
+        if !target.permits_gdb() {
+            return Err(CommandError::Debug(DebugError::Refused));
         }
         let gdb = crate::gdb::LiveGdb::bind(addr, config).map_err(CommandError::Io)?;
         let bound = gdb.local_addr().map_err(CommandError::Io)?;
@@ -2253,6 +2288,9 @@ impl SaveRam {
             Some(AuxiliarySave::SnesRtc) => session
                 .snes_rtc_write(force)
                 .map(|(id, bytes)| (id, bytes, false)),
+            Some(AuxiliarySave::GbaRtc) => session
+                .gba_rtc_write(force)
+                .map(|(id, bytes)| (id, bytes, false)),
             Some(AuxiliarySave::LynxNvram) => session
                 .lynx_nvram_write()
                 .map(|(id, bytes)| (id, bytes, false)),
@@ -2306,6 +2344,7 @@ impl SaveRam {
                     session.acknowledge_pcfx_backup(store, id, ack);
                 }
                 Some(AuxiliarySave::SnesRtc) => session.acknowledge_snes_rtc(id, ack),
+                Some(AuxiliarySave::GbaRtc) => session.acknowledge_gba_rtc(id, ack),
                 None => session.acknowledge_save_ram_at(self.seat, id, ack),
             }
         }

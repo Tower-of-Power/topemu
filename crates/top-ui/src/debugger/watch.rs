@@ -4,8 +4,8 @@
 use core::num::NonZeroU32;
 use egui::{Button, TextEdit, Ui};
 use top_host_api::{
-    AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, Probe, Rule,
-    RuleAction, RuleOptions, RuleSelector,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, GbaWatch,
+    GbaWatchWidth, Probe, Rule, RuleAction, RuleOptions, RuleSelector,
 };
 
 use super::{Command, WatchEditor, access_name, access_timing, last_address, parse_address};
@@ -17,10 +17,84 @@ pub(super) struct NativeFilters {
     status: Option<u32>,
     every: u32,
     once: bool,
+    gba_width: Option<GbaWatchWidth>,
     mpr: bool,
 }
 
 impl WatchEditor {
+    pub(super) fn show_gba(&mut self, ui: &mut Ui, cpu: &DebugCpu) -> Option<Command> {
+        egui::CollapsingHeader::new("Watchpoints")
+            .id_salt("gba watchpoints")
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.selectable_value(&mut self.kind, AccessKind::Read, "Read");
+                    ui.selectable_value(&mut self.kind, AccessKind::Write, "Write");
+                    ui.selectable_value(&mut self.kind, AccessKind::Execute, "Execute");
+                    if self.kind == AccessKind::Execute
+                        && self.native.gba_width == Some(GbaWatchWidth::Byte)
+                    {
+                        self.native.gba_width = None;
+                    }
+                    egui::ComboBox::new("GBA access width", "Width")
+                        .selected_text(gba_width_label(self.native.gba_width))
+                        .show_ui(ui, |ui| {
+                            for width in [
+                                None,
+                                Some(GbaWatchWidth::Byte),
+                                Some(GbaWatchWidth::Word),
+                                Some(GbaWatchWidth::Long),
+                            ] {
+                                if self.kind == AccessKind::Execute
+                                    && width == Some(GbaWatchWidth::Byte)
+                                {
+                                    continue;
+                                }
+                                ui.selectable_value(
+                                    &mut self.native.gba_width,
+                                    width,
+                                    gba_width_label(width),
+                                );
+                            }
+                        });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    hex_field(ui, "Address", &mut self.address, "$address");
+                    hex_field(ui, "Through", &mut self.end, "Optional");
+                    hex_field(ui, "Value", &mut self.value, "Optional");
+                });
+                let rule = self.gba_rule(cpu);
+                if ui
+                    .add_enabled(rule.is_some(), Button::new("Add watchpoint"))
+                    .clicked()
+                {
+                    rule.map(Command::SetRule)
+                } else {
+                    None
+                }
+            })
+            .body_returned
+            .flatten()
+    }
+
+    fn gba_rule(&self, cpu: &DebugCpu) -> Option<Rule> {
+        let start = u32::try_from(parse_address(&self.address)?).ok()?;
+        let end = u32::try_from(optional_hex(&self.end).ok()?.unwrap_or(u64::from(start))).ok()?;
+        let value = optional_hex(&self.value)
+            .ok()?
+            .map(u32::try_from)
+            .transpose()
+            .ok()?;
+        (start <= end).then_some(Rule {
+            source: cpu.source,
+            selector: RuleSelector::GbaWatch(GbaWatch {
+                addresses: start..=end,
+                kind: self.kind,
+                width: self.native.gba_width,
+                value,
+            }),
+        })
+    }
+
     pub(super) fn show_native(
         &mut self,
         ui: &mut Ui,
@@ -271,4 +345,13 @@ pub(super) fn describe_native(
         description.push_str(" once");
     }
     description
+}
+
+pub(super) const fn gba_width_label(width: Option<GbaWatchWidth>) -> &'static str {
+    match width {
+        None => "Any",
+        Some(GbaWatchWidth::Byte) => "8-bit",
+        Some(GbaWatchWidth::Word) => "16-bit",
+        Some(GbaWatchWidth::Long) => "32-bit",
+    }
 }

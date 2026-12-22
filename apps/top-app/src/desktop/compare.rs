@@ -227,6 +227,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_mouse(&self, input: Option<TrackballInput>) {
         self.inner.set_mouse(input);
     }
+    fn sticks(&mut self) -> top_runtime::input::Sticks {
+        if self.open() {
+            self.inner.sticks()
+        } else {
+            top_runtime::input::Sticks::default()
+        }
+    }
     fn trackball(&mut self) -> TrackballInput {
         if self.open() {
             self.inner.trackball()
@@ -384,6 +391,19 @@ fn shares_files(running: &Running, staged: &launch::Staged) -> Option<String> {
         return Some(format!(
             "Both screens would share one {store}. Choose a game for another system."
         ));
+    }
+    // PC Engine save memories belong to the hardware, not to a game.
+    if let (Some((saves, held)), Some((other, wanted))) = (&running.pce_saves, staged.pce_saves())
+        && *saves == other
+        && held
+            .iter()
+            .zip(&wanted)
+            .any(|(held, wanted)| held.is_some() && held == wanted)
+    {
+        return Some(
+            "Both screens would share one PC Engine save memory. Choose a game for another system."
+                .into(),
+        );
     }
     if staged.key == running.key || staged.files.save == running.files.save {
         return Some(

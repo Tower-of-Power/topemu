@@ -523,6 +523,29 @@ impl<P: Profile> Cpu<P> {
         )
     }
 
+    /// Whether completing this cycle retires RTI, rather than RTS.
+    #[must_use]
+    pub fn debug_completing_rti(&self) -> bool {
+        self.state.phase == Phase::PullHigh && self.instruction().0 == Op::Rti
+    }
+
+    /// Whether the current data strobe uses an indexed effective address.
+    #[must_use]
+    pub fn debug_indexed_data(&self) -> bool {
+        matches!(
+            self.state.phase,
+            Phase::Data | Phase::OldWrite | Phase::NewWrite | Phase::Store
+        ) && matches!(
+            self.instruction().1,
+            Mode::ZeroX
+                | Mode::ZeroY
+                | Mode::AbsoluteX
+                | Mode::AbsoluteY
+                | Mode::IndirectX
+                | Mode::IndirectY
+        )
+    }
+
     /// Whether the microsequence is at the next opcode or interrupt dispatch.
     #[must_use]
     pub fn debug_at_dispatch(&self) -> bool {

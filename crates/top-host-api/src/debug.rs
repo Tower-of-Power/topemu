@@ -12,11 +12,16 @@ mod a2600;
 mod a2600_events;
 mod a2600_render;
 mod a5200;
+mod a7800_display_list;
+mod a7800_dma;
+mod a7800_graphics;
+mod a7800_memory;
 mod audio;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod gba;
 mod huc6270;
 mod jag_load;
 mod lspc;
@@ -35,6 +40,7 @@ mod pce;
 mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
+mod pce_video;
 mod pcfx;
 mod pcfx_audio_cd;
 mod pcfx_aurora;
@@ -51,11 +57,16 @@ pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
 pub use a5200::*;
+pub use a7800_display_list::*;
+pub use a7800_dma::*;
+pub use a7800_graphics::*;
+pub use a7800_memory::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use gba::*;
 pub use huc6270::*;
 pub use jag_load::*;
 pub use lspc::*;
@@ -74,6 +85,7 @@ pub use pce::*;
 pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
+pub use pce_video::*;
 pub use pcfx::*;
 pub use pcfx_audio_cd::*;
 pub use pcfx_aurora::*;
@@ -86,6 +98,8 @@ pub use tdo_portfolio::*;
 pub use tdo_system::*;
 pub use tdo_video::*;
 pub use ym2610::*;
+mod a7800_audio;
+pub use a7800_audio::*;
 
 pub type RuleId = u64;
 
@@ -140,6 +154,8 @@ pub enum RuleSelector {
         access: AccessFilter,
         options: RuleOptions,
     },
+    /// GBA logical ARM access, with an optional exact transfer width.
+    GbaWatch(GbaWatch),
     Field {
         index: u64,
     },
@@ -1500,7 +1516,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe, MemoryRegion as A7800MemoryRegion};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {
@@ -1509,6 +1525,53 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Passive audio snapshot at the current cut.
+    fn a7800_audio(&self) -> Result<A7800AudioView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_panel(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn set_a7800_audio_mix(&mut self, _mix: A7800AudioMix) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Game Boy Advance BIOS logging support and current capture state.
+    fn gba_swi_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_swi_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn clear_gba_swi_log(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture must be enabled in an admitted GBA session.
+    fn gba_swi_log(&self) -> Result<GbaSwiLog, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// GBA stops at IRQ and synchronous exception entry, respectively.
+    fn gba_exception_stops(&self) -> Option<(bool, bool)> {
+        None
+    }
+
+    /// # Errors
+    /// The current session must admit GBA debug observation.
+    fn set_gba_exception_stops(&mut self, _irq: bool, _exception: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether Atari 5200 video observations are enabled, if supported.
     fn a5200_video_tracking(&self) -> Option<bool> {
         None
@@ -1539,11 +1602,68 @@ pub trait Probe {
         Err(DebugError::Unsupported)
     }
 
+    /// Atari 7800 graphics viewers at the current cut. Unsupported on other
+    /// sessions.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_graphics(
+        &self,
+        _request: &A7800GraphicsRequest,
+    ) -> Result<A7800GraphicsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Enable or disable a single Atari 7800 page's retained capture.
     ///
     /// # Errors
     /// Refuses unsupported sessions and capture under an integrity claim.
     fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Last covered writer to a physical Atari 7800 byte.
+    fn a7800_physical_writer(&self, _address: A7800MemoryAddress) -> Option<LastWriter> {
+        None
+    }
+
+    fn a7800_memory_trace(&self) -> Option<A7800MemoryEvidence<A7800MemoryTransfer>> {
+        None
+    }
+
+    fn a7800_memory_cdl(&self) -> Option<(A7800Cdl, usize)> {
+        None
+    }
+
+    fn a7800_memory_profile(
+        &self,
+    ) -> Option<A7800MemoryEvidence<(A7800ProfilePc, A7800ProfileRow)>> {
+        None
+    }
+
+    /// Recent SALLY opcode addresses with their physical cartridge offsets.
+    fn a7800_opcode_fetches(&self) -> Vec<(u16, Option<usize>)> {
+        Vec::new()
+    }
+
+    /// The retained MARIA frame and display lists, when the page is subscribed.
+    fn a7800_display_list(&self) -> Option<A7800DisplayListView> {
+        None
+    }
+
+    /// Passive observations from the Atari 7800 guest capture and resolver.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn a7800_guest_faults(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Re-arm the Atari 7800 report latch.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn clear_a7800_guest_faults(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -2762,6 +2882,15 @@ pub trait Probe {
     fn clear_profiler(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
+    /// Interrupt handler costs from the Atari 5200 profiler.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` for another family, `Refused` under a claim,
+    /// or `Unavailable` until profiling is enabled.
+    fn a5200_interrupt_profile(&self) -> Result<Vec<A5200InterruptProfile>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Whether this probe supports the two-CPU (68000 and Z80) profiler and whether it is
     /// enabled. Stand-alone MD and the Neo Geo family (T-NEO-DBG7) share this view.
     fn md_profiler_enabled(&self) -> Option<bool> {
@@ -2910,6 +3039,50 @@ pub trait Probe {
     /// # Errors
     /// Refuses cuts outside the supported capture window.
     fn snes_capture_spc(&self, _tags: &SnesSpcTags) -> Result<Vec<u8>, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this probe provides the PC Engine video viewers (`#597`).
+    fn pce_video_supported(&self) -> bool {
+        false
+    }
+
+    /// Read VDC `chip` (0 or 1), the VCE and the VPC at the cut.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `InvalidTarget` for a VDC that
+    /// is not fitted.
+    fn pce_video_view(&self, _chip: u8) -> Result<PceVideoDebug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the PC Engine per-line raster log is recording, or `None`
+    /// without one.
+    fn pce_raster_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the raster log. Stopping releases it.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn set_pce_raster_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the recorded lines and keep recording.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes.
+    fn clear_pce_raster_history(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The recorded lines, while the log is recording.
+    ///
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` while off.
+    fn pce_raster_log(&self) -> Result<PceRasterLog, DebugError> {
         Err(DebugError::Unsupported)
     }
 

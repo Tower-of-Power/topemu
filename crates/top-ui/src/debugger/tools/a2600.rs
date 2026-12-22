@@ -261,7 +261,7 @@ const NOTES: [&str; 12] = [
 
 /// The equal-tempered note nearest a pitch in hertz, with the offset in
 /// cents, at concert pitch A4 = 440 Hz.
-fn note(hertz: f64) -> String {
+pub(super) fn note(hertz: f64) -> String {
     let semitones = 12. * (hertz / 440.).log2() + 69.;
     let nearest = semitones.round();
     let cents = ((semitones - nearest) * 100.).round() as i32;
@@ -299,8 +299,19 @@ fn pitch(channel: A2600Channel, sound: &A2600Sound) -> String {
 
 /// Both audio channels with their mode, divider, volume and resulting pitch.
 pub(super) fn sound(ui: &mut Ui, view: &A2600Debug) {
-    let sound = &view.sound;
     ui.label(text::title("Audio channels"));
+    sound_channels(ui, &view.sound, |_, _| {});
+    ui.weak(
+        "Pitch is the nominal rate of the waveform's repeat, from AUDF and the output shift \
+         rate. A noise setting repeats at that rate but has no single note.",
+    );
+}
+
+pub(super) fn sound_channels(
+    ui: &mut Ui,
+    sound: &A2600Sound,
+    mut controls: impl FnMut(&mut Ui, usize),
+) {
     Grid::new("a2600 sound").striped(true).show(ui, |ui| {
         header(
             ui,
@@ -320,6 +331,7 @@ pub(super) fn sound(ui: &mut Ui, view: &A2600Debug) {
             ui.monospace(format!("{:04b}", channel.shift4));
             ui.monospace(format!("{:05b}", channel.shift5));
             ui.label(if channel.output { "High" } else { "Low" });
+            controls(ui, index);
             ui.end_row();
         }
     });
@@ -327,10 +339,6 @@ pub(super) fn sound(ui: &mut Ui, view: &A2600Debug) {
         "Audio phase {} of 228 · last averages {} and {}",
         sound.phase, sound.stems[0], sound.stems[1],
     ));
-    ui.weak(
-        "Pitch is the nominal rate of the waveform's repeat, from AUDF and the output shift \
-         rate. A noise setting repeats at that rate but has no single note.",
-    );
 }
 
 fn port_row(ui: &mut Ui, name: &str, latch: u8, direction: u8, pins: u8, read: u8) {

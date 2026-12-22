@@ -149,8 +149,8 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 13);
-    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
+    assert_eq!(BEHAVIOUR_EPOCH, 14);
+    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
     assert_eq!(
         DEVICE_CHUNKS,
         [
@@ -189,6 +189,7 @@ fn jaguar_core_state_identity() {
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JAGB", 2), Some(0x0192_bd14_c09a_0a8b));
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
@@ -2208,4 +2209,25 @@ fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
             .iter()
             .all(|(tag, _, _)| tag != b"AURA" && tag != b"FXGA")
     );
+}
+
+#[test]
+fn pce_laseractive_rejects_unidentified_firmware() {
+    use top_core::pce::{
+        PceAccessories, PceError,
+        ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN},
+    };
+
+    for (firmware, expected) in [
+        (None, PceError::LdFirmwareMissing),
+        (Some(vec![0; NEC_PAC_BIOS_LEN]), PceError::LdFirmwareInvalid),
+    ] {
+        let boot = LdBoot {
+            firmware: firmware.as_deref(),
+            media: LdBootMedia::LaserDisc(Box::default()),
+            hucard: None,
+        };
+        let result = System::new_pce_ld(boot, PceAccessories::default(), INSTANCE);
+        assert_eq!(result.err(), Some(expected));
+    }
 }

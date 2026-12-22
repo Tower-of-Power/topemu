@@ -11,6 +11,8 @@ pub enum WorkspaceCommand {
     ClearBus,
     Raster(bool),
     ClearRaster,
+    PceRaster(bool),
+    ClearPceRaster,
     NeoBus(bool),
     JagLoad(bool),
     StopJagCapture,
@@ -99,6 +101,12 @@ pub enum WorkspaceCommand {
     /// Report each element of a TLCS-900/H block repeat. See [`super::Probe::set_ngp_iterations`].
     NgpIterations(bool),
     /// Pocket BIOS system-call log.
+    GbaSwi(bool),
+    ClearGbaSwi,
+    GbaExceptionStops {
+        irq: bool,
+        exception: bool,
+    },
     NgpBios(bool),
     ClearNgpBios,
     /// Game Boy / Game Boy Color 456 × 154 event viewer and PPU mode timeline (`#828`).
@@ -121,6 +129,9 @@ pub enum WorkspaceCommand {
         index: u8,
         bgr555: u16,
     },
+    ClearA7800GuestFaults,
+    A7800AudioPanel(bool),
+    A7800AudioMix(super::A7800AudioMix),
 }
 
 impl WorkspaceCommand {
@@ -152,6 +163,7 @@ impl WorkspaceCommand {
     )]
     pub fn apply(self, probe: &mut dyn Probe) -> Result<(), DebugError> {
         match self {
+            Self::ClearA7800GuestFaults => probe.clear_a7800_guest_faults(),
             Self::Dma(on) => probe.set_dma_fifo_tracking(on),
             Self::ClearDma => probe.clear_dma_fifo_history(),
             Self::Bus(on) => probe.set_bus_irq_telemetry(on),
@@ -174,10 +186,17 @@ impl WorkspaceCommand {
             Self::Profiler(on) => probe.set_md_profiler(on),
             Self::ClearProfile => probe.clear_md_profiler(),
             Self::NgpIterations(on) => probe.set_ngp_iterations(on),
+            Self::GbaSwi(on) => probe.set_gba_swi_tracking(on),
+            Self::ClearGbaSwi => probe.clear_gba_swi_log(),
+            Self::GbaExceptionStops { irq, exception } => {
+                probe.set_gba_exception_stops(irq, exception)
+            }
             Self::NgpBios(on) => probe.set_ngp_bios_log(on),
             Self::ClearNgpBios => probe.clear_ngp_bios_log(),
             Self::GbConsole(config) => probe.set_gb_console(config),
             Self::ClearRaster => probe.clear_vdp_raster_history(),
+            Self::PceRaster(on) => probe.set_pce_raster_tracking(on),
+            Self::ClearPceRaster => probe.clear_pce_raster_history(),
             Self::NeoBus(on) => probe.set_neo_bus(on),
             Self::JagLoad(on) => probe.set_jag_load(on),
             Self::StopJagCapture => {
@@ -255,6 +274,8 @@ impl WorkspaceCommand {
             Self::SnesVoiceMix(mix) => probe.set_snes_voice_mix(mix),
             Self::SnesPpuLayerMask(mask) => probe.set_snes_ppu_layer_mask(mask),
             Self::SnesPpuEditCgram { index, bgr555 } => probe.snes_ppu_edit_cgram(index, bgr555),
+            Self::A7800AudioPanel(enabled) => probe.set_a7800_audio_panel(enabled),
+            Self::A7800AudioMix(mix) => probe.set_a7800_audio_mix(mix),
         }
     }
 }

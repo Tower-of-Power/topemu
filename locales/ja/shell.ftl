@@ -81,6 +81,7 @@ shell-chip-game-count = { $count ->
     }
 # Context: Notice over the paused game after the player asked to save the state while no completed picture exists (just after loading a state). The save is written by itself as soon as the game runs again. Room: ~60 characters.
 shell-notice-save-queued = ゲーム再開時にスロット { $slot } へ保存します。
+shell-notice-a5200-open-bios = 純正 BIOS が利用できないため、内蔵の Atari 5200 オープン BIOS を使用します。
 
 ## Quick menu and background session (UX-A4).
 
@@ -259,10 +260,18 @@ shell-menu-power = 電源
 shell-menu-mega-cd-pairing = Mega CD の組み合わせ
 # Context: Game menu submenu for a cartridge that can play with a companion disc. Room: ~24 characters.
 shell-menu-companion-disc = 組み合わせるディスク
-# Context: Game menu item, Mega CD only: reads the console's backup RAM from a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: reads the console's backup RAM from a file. Room: ~24 characters.
 shell-menu-import-backup-ram = バックアップ RAM を読み込む…
-# Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
+# Context: Game menu item, Mega CD and PC Engine: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = バックアップ RAM を書き出す…
+# Context: Game menu item, PC Engine: reads the Tennokoe Bank save card from a file. Room: ~32 characters.
+shell-menu-import-tennokoe-bank = 天の声バンクを読み込む…
+# Context: Game menu item, PC Engine: writes the Tennokoe Bank save card to a file. Room: ~32 characters.
+shell-menu-export-tennokoe-bank = 天の声バンクを書き出す…
+# Context: Game menu item, PC Engine: reads the Memory Base 128 from a file. Room: ~32 characters.
+shell-menu-import-memory-base = メモリーベース128を読み込む…
+# Context: Game menu item, PC Engine: writes the Memory Base 128 to a file. Room: ~32 characters.
+shell-menu-export-memory-base = メモリーベース128を書き出す…
 # Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
 shell-menu-export-pcfx-card = FX-BMP を書き出す…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
@@ -1312,3 +1321,304 @@ debug-a5200-fault-value = 値 { $value }
 debug-a5200-fault-pc = CPU命令 { $pc }
 debug-a5200-prompt-observation = Atari 5200でこの動作が意図したものかを確認し、実機の動作を説明してください。
 debug-a5200-prompt-fault = Atari 5200でこの結果が出た原因を調べ、必要であれば修正案を出してください。
+# Context: MARIA display list tab in the Atari 7800 debugger.
+debug-a7800-dl = MARIA 表示リスト
+
+# Context: Empty state of the MARIA display list debugger.
+debug-a7800-dl-wait = MARIA の DMA を待機中…
+
+# Context: Zone list heading in the MARIA display list debugger.
+debug-a7800-zones = ゾーン
+
+# Context: Raster line selector in the MARIA display list debugger.
+debug-a7800-lines = 走査線
+
+# Context: Object list heading in the MARIA display list debugger.
+debug-a7800-objects = オブジェクト
+
+# Context: Heading above the indexed-colour object preview.
+debug-a7800-object-preview = オブジェクトのプレビュー（パレット番号）
+
+# Context: Debugger source-line step button and tooltip.
+shell-debugger-step-source = ソースステップ
+shell-debugger-step-source-help = 呼び出し先に入り、次のソース行まで実行
+
+# Context: Atari 7800 debugger tab and headings above the recent opcode fetches.
+debug-a7800-symbols = シンボルとソース
+debug-a7800-fetch-address = SALLY アドレス
+debug-a7800-fetch-offset = ROM オフセット
+debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = グラフィックス
+debug-a7800-gfx-unavailable = この時点ではグラフィックスビューアを使用できません。
+debug-a7800-gfx-frame = フレーム
+debug-a7800-gfx-sheet = グラフィックスと文字
+debug-a7800-gfx-palettes = パレット
+debug-a7800-gfx-lines = ラインバッファ
+debug-a7800-gfx-dropped = { $count } 件の記録がキャプチャに収まりませんでした。
+debug-a7800-gfx-objects = オブジェクトの枠
+debug-a7800-gfx-zones = ゾーンの枠
+debug-a7800-gfx-tia = キャプチャした一部のラインは TIA 映像だったため、ここでは黒で表示されます。
+debug-a7800-gfx-wait = キャプチャを開始し、実行またはステップするとフレームが表示されます。
+debug-a7800-gfx-hide = この表示でのみ非表示
+debug-a7800-gfx-show-all = すべて表示
+debug-a7800-gfx-zone = ゾーン { $address }
+debug-a7800-gfx-characters = 文字
+debug-a7800-gfx-address = アドレス
+debug-a7800-gfx-bytes = 幅のバイト数
+debug-a7800-gfx-rows = ライン数
+debug-a7800-gfx-palette = パレット
+debug-a7800-gfx-shown = 表示中
+debug-a7800-gfx-building = 構築中
+debug-a7800-memory = Atari 7800 メモリ
+debug-a7800-ram = 本体 RAM とミラー
+debug-a7800-riot-ram = RIOT RAM
+debug-a7800-riot-io = RIOT レジスタ
+debug-a7800-maria = MARIA レジスタ
+debug-a7800-tia-shadow = TIA 書き込みシャドウ
+debug-a7800-cart-rom = カートリッジ ROM
+debug-a7800-cart-ram = カートリッジ RAM
+debug-a7800-bios = BIOS ROM
+debug-a7800-hsc-rom = HSC ROM
+debug-a7800-hsc-sram = HSC SRAM
+debug-a7800-xm-ram = XM RAM
+debug-a7800-trace = トレース
+debug-a7800-cdl = コード / データ
+debug-a7800-cdl-key = 01 CPU オペコード · 02 CPU オペランド · 04 CPU データ · 08 DLL · 10 DL · 20 MARIA マップ · 40 MARIA グラフィック
+debug-a7800-profile-columns = PC · 記憶領域 · 命令数 · ティック
+debug-a7800-find-byte = 16 進バイトを検索
+debug-a7800-last-writer = 最後の書き込み
+debug-a7800-no-writer = 記録内に書き込みなし
+debug-a7800-bank = バンク
+debug-a7800-dropped = 破棄された記録
+## Atari 7800 DMA budget and events
+debug-a7800-dma-budget = DMA 予算とイベント
+debug-a7800-dma-wait = Atari 7800 を実行またはステップ実行して、DMA とレジスターの動作を記録します。
+debug-a7800-dma-partial = 部分記録 · { $lost } 件の記録を破棄
+debug-a7800-dma-grid = イベントグリッド
+debug-a7800-dma-halt = MARIA の HALT
+debug-a7800-dma-overrun = 予算上限
+debug-a7800-dma-line = ライン
+debug-a7800-dma-line-budget = DMA { $dma } ドット · CPU に割り当てた { $cpu } サイクル · 低速 { $slow } サイクル · 観測 { $seen } ティック
+debug-a7800-dma-zone = DLL { $address } のイベントを表示
+debug-a7800-dma-timing = DMA と CPU のタイミング
+debug-a7800-dma-clear-zone = DLL フィルターを解除 ({ $address })
+debug-a7800-dma-grid-axis = ライン × ライン内の基準ティック
+debug-a7800-dma-show-all = すべてのイベントを表示 (選択位置 { $line } × { $tick })
+debug-a7800-dma-maria = MARIA
+debug-a7800-dma-tia = TIA
+debug-a7800-dma-riot = RIOT
+debug-a7800-dma-pokey = POKEY
+debug-a7800-dma-bank = バンクレジスター
+debug-a7800-dma-terminator = 終端
+debug-a7800-dma-header-cutoff = 次のヘッダーの前に予算を使い切りました
+debug-a7800-dma-graphics-cutoff = 現在のオブジェクトが途中で打ち切られました
+debug-a7800-dma-pass = DMA 要求 { $request } · { $dots } ドット · 解放予定 { $release } · { $cutoff }
+debug-a7800-dma-release = MARIA が HALT を解除
+debug-a7800-dma-dli = DLI
+debug-a7800-dma-slow = 低速 CPU サイクル
+
+# Atari 7800 guest observations
+debug-a7800-guest = ゲストの問題
+debug-a7800-guest-again = 再度報告
+debug-a7800-guest-ram = RAM の初期化を追跡するには、このパネルを開いたまま本体の電源を入れ直してください。
+debug-a7800-guest-empty = まだ問題は見つかっていません。
+debug-a7800-guest-copy = プロンプトをコピー
+debug-a7800-audio = 7800 オーディオ
+debug-a7800-channel = チャンネル
+debug-a7800-timer = タイマー
+debug-a7800-dac = DAC
+debug-a7800-pitch = 音程
+debug-a7800-mute = ミュート
+debug-a7800-solo = ソロ
+debug-a7800-pitch-hint = POKEY の音名は公称の高速 Φ2 クロックに基づきます。低速バスサイクルでは音程が下がることがあります。
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = テンキー
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = ジョイスティック調整…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = テンキー
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = スタート
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = ポーズ
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = リセット
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = ポート { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = このゲームのテンキー用の画像
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = ジョイスティック調整…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = 画像を選ぶ…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = 画像を外す
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = 十字キーで移動。下のボタンはキーを押して閉じます。右のボタンは閉じるだけです。
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = この画像は表示できません。PNG ファイルを選んでください。
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = このファイル名は保存できません。ファイル名を変えて、もう一度選んでください。
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = ジョイスティック調整（ポート { $port }）
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = スティックから指を離して「次へ」を選んでください。
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = スティックを端まで数回ぐるりと回して「保存」を選んでください。
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = 下のボタン：次へ／保存。右のボタン：キャンセル。
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = 次へ
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = 保存
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = やり直す
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = 初期値を使う
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = スティックの位置
+
+# Atari 5200 debugger
+debug-a5200-gtia-shadow = GTIA 書き込みシャドー
+debug-a5200-antic-shadow = ANTIC 書き込みシャドー
+debug-a5200-pokey-shadow = POKEY 書き込みシャドー
+debug-a5200-profile-banks = カートリッジバンク別の集計
+debug-a5200-unbanked = バンクなし
+debug-a5200-profile-interrupts = 割り込みハンドラー
+debug-a5200-bank-cost = { $name } · { $instructions } 命令 · マスタークロック { $ticks } サイクル
+debug-a5200-handler-cost = { $source } ({ $address }) · { $entries } 回 · マスタークロック { $ticks } サイクル（呼び出し先を含む）
+
+## PC Engine video viewers (#597).
+
+# Context: Video debugger tab of a PC Engine game. Room: ~10 characters.
+shell-debugger-pce-tab = 映像
+# Context: PC Engine video panel while the other video chip is being read. Room: one line.
+shell-debugger-pce-reading = セッションを読み込み中…
+# Context: PC Engine video panel when the viewers cannot be read. Room: one line.
+shell-debugger-pce-unavailable = この停止位置では映像ビューアーを使用できません。
+# Context: Button that picks one of the two video chips of a SuperGrafx; VDC is the chip name. Room: ~8 characters.
+shell-debugger-pce-vdc = VDC { $number }
+# Context: Page button in the PC Engine video panel: tile graphics. Room: ~12 characters.
+shell-debugger-pce-tiles = タイル
+# Context: Page button and table column: color palette. Room: ~12 characters.
+shell-debugger-pce-palette = パレット
+# Context: Page button: chip registers. Room: ~12 characters.
+shell-debugger-pce-registers = レジスタ
+# Context: Page button: per-line raster information. Room: ~12 characters.
+shell-debugger-pce-raster = ラスター
+# Context: Choice of which tiles to show: the background's. Room: ~24 characters.
+shell-debugger-pce-background-tiles = 背景タイル
+# Context: Choice of which tiles to show: the 16×16 sprite blocks. Room: ~24 characters.
+shell-debugger-pce-sprite-cells = スプライトセル
+# Context: Palette picker entry; $number is 0–15. Room: ~14 characters.
+shell-debugger-pce-palette-number = パレット { $number }
+# Context: Checkbox: draw sprite cells from the second pair of bit planes. Room: ~28 characters.
+shell-debugger-pce-plane-pair = 2番目のプレーン組
+# Context: Tooltip of a sprite cell; $cell and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-cell-hover = セル { $cell } · VRAM ワード { $address }
+# Context: Tooltip of a background tile; $tile and $address are hexadecimal numbers. Room: one line.
+shell-debugger-pce-tile-hover = タイル { $tile } · VRAM ワード { $address }
+# Context: Size of the background map (BAT) in tiles. Room: one line.
+shell-debugger-pce-bat-size = BAT: { $width }×{ $height } タイル
+# Context: Legend of the outline drawn on the map; BXR and BYR are register names. Room: one line.
+shell-debugger-pce-bat-window = 枠: BXR/BYR 位置の画面範囲（マップ端で折り返し）
+# Context: Tooltip of a map cell; $tile is a hexadecimal number. Room: one line.
+shell-debugger-pce-bat-hover = 列 { $column }、行 { $row } · タイル { $tile } · パレット { $palette }
+# Context: Sprite page: no screen line exceeds the sprite limit. Room: one line.
+shell-debugger-pce-no-overflow = スプライトセルが16個を超えるラインはありません。
+# Context: Sprite page warning; $lines is a list such as 3–5, 9. Room: one line.
+shell-debugger-pce-overflow-lines = スプライト上限を超えるライン: { $lines }
+# Context: Slider that picks the screen line to inspect. Room: ~20 characters.
+shell-debugger-pce-display-line = 画面ライン
+# Context: Sprite use of the chosen screen line. Room: one line.
+shell-debugger-pce-line-load = ライン { $line }: 必要セル { $cells }、表示は最大 { $limit }
+# Context: Note under the sprite counts; SATB is the sprite table. Room: two lines.
+shell-debugger-pce-selection-note = SATB の順に選択されます。ブランキングが短いと、さらにセルが欠けることがあります。
+# Context: Sprite table column: the sprite picture. Room: ~10 characters.
+shell-debugger-pce-image = 画像
+# Context: Sprite table column: width and height. Room: ~10 characters.
+shell-debugger-pce-size = サイズ
+# Context: Sprite table column: pattern number. Room: ~10 characters.
+shell-debugger-pce-pattern = パターン
+# Context: Sprite table column: priority over the background. Room: ~12 characters.
+shell-debugger-pce-priority = 優先度
+# Context: Sprite table column: mirroring. Room: ~10 characters.
+shell-debugger-pce-flip = 反転
+# Context: Sprite table column: state on the chosen screen line. Room: ~14 characters.
+shell-debugger-pce-on-line = このライン
+# Context: Sprite priority value: drawn over the background. Room: ~10 characters.
+shell-debugger-pce-front = 前面
+# Context: Sprite priority value: drawn behind the background. Room: ~10 characters.
+shell-debugger-pce-behind = 背面
+# Context: Sprite state on the line: displayed. Room: ~12 characters.
+shell-debugger-pce-shown = 表示
+# Context: Sprite state on the line: cut by the sprite limit. Room: ~12 characters.
+shell-debugger-pce-sprite-dropped = 除外
+# Context: Sprite state on the line: half cut by the sprite limit. Room: ~16 characters.
+shell-debugger-pce-partly-dropped = 半分除外
+# Context: Heading over the background colors. Room: ~28 characters.
+shell-debugger-pce-background-palettes = 背景パレット
+# Context: Heading over the sprite colors. Room: ~28 characters.
+shell-debugger-pce-sprite-palettes = スプライトパレット
+# Context: Tooltip of a color; $index and $value are hexadecimal numbers. Room: one line.
+shell-debugger-pce-entry = エントリ { $index } · 値 { $value }
+# Context: Raster page: where the beam stopped; clocks are master clocks. Room: one line.
+shell-debugger-pce-beam = ライン { $line }、クロック { $clocks }、ラスターカウンタ { $counter }
+# Context: Programmed horizontal display window in dots. Room: one line.
+shell-debugger-pce-horizontal = 水平: 同期 { $sync }、開始 { $start }、幅 { $width }、終了 { $end } ドット
+# Context: Programmed vertical display window in lines. Room: one line.
+shell-debugger-pce-vertical = 垂直: 同期 { $sync }、開始 { $start }、高さ { $height }、終了 { $end } ライン
+# Context: Burst mode (display off for the whole field) is active. Room: one line.
+shell-debugger-pce-burst-on = バーストモード: オン
+# Context: Burst mode is not active. Room: one line.
+shell-debugger-pce-burst-off = バーストモード: オフ
+# Context: Registers of the VRAM copy (DMA); values are hexadecimal. Room: one line.
+shell-debugger-pce-vram-dma = VRAM DMA: 転送元 { $source }、転送先 { $destination }、長さ { $length }
+# Context: Sprite table copy that runs when requested. Room: one line.
+shell-debugger-pce-satb-once = SATB DMA: 転送元 { $source }、要求時のみ
+# Context: Sprite table copy that runs every field. Room: one line.
+shell-debugger-pce-satb-repeat = SATB DMA: 転送元 { $source }、毎フィールド
+# Context: Button that starts recording per-line information. Room: ~20 characters.
+shell-debugger-pce-start-capture = 記録開始
+# Context: Button that stops the recording. Room: ~20 characters.
+shell-debugger-pce-stop-capture = 記録停止
+# Context: Button that empties the recording. Room: ~20 characters.
+shell-debugger-pce-clear-capture = 履歴を消去
+# Context: Note under the recording buttons. Room: two lines.
+shell-debugger-pce-capture-hint = 開始後に実行またはステップしてください。停止やステートの読み込みで記録は破棄されます。
+# Context: Checkbox: show the field before the one in progress. Room: ~28 characters.
+shell-debugger-pce-previous-field = 前のフィールドを表示
+# Context: Heading of the recorded lines; $field is the field number. Room: one line.
+shell-debugger-pce-field = フィールド { $field }
+# Context: Raster table column: video line. Room: ~8 characters.
+shell-debugger-pce-line = ライン
+# Context: Raster table column: the chip's raster counter. Room: ~10 characters.
+shell-debugger-pce-counter = カウンタ
+# Context: Raster table column: display, blanking or burst. Room: ~10 characters.
+shell-debugger-pce-state = 状態
+# Context: Raster table column: clock of the line where the raster interrupt fired. Room: ~12 characters.
+shell-debugger-pce-compare-clock = RCR クロック
+# Context: Raster table value: burst mode. Room: ~10 characters.
+shell-debugger-pce-burst = バースト
+# Context: Raster table value: picture lines. Room: ~10 characters.
+shell-debugger-pce-display = 表示
+# Context: Raster table value: lines outside the picture. Room: ~10 characters.
+shell-debugger-pce-blanking = ブランク
+# Context: SuperGrafx priority chip: width of one of its two windows. Room: one line.
+shell-debugger-pce-window = ウィンドウ { $number } の幅: { $width }
+# Context: SuperGrafx: which video chip the ST0, ST1 and ST2 instructions write. Room: one line.
+shell-debugger-pce-st-target = ST0～ST2 の書き込み先: VDC { $number }
+# Context: Button that saves the shown graphics as a PNG file. Room: ~16 characters.
+shell-debugger-pce-save-png = PNG を保存…
+# Context: Context menu item: copy the picture. Room: ~24 characters.
+shell-debugger-pce-copy-image = 画像をコピー
+# Context: Context menu item: save the picture. Room: ~24 characters.
+shell-debugger-pce-save-image = 画像を保存…

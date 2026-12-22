@@ -45,7 +45,8 @@ use top_host_api::{
 use super::a2600::{BUS, CART_RAM, M6507, RAM, RIOT, ROM, TIA_WRITES};
 use super::memory_search::{Candidate, Search, matches, read_bits, region, validate_value, value};
 use super::mutation::{
-    EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog,
+    EntryKind, MAX_FREEZE_BYTES, MAX_FREEZE_ENTRIES, MAX_SINGLE_TXN_BYTES, MutationLog, chunks,
+    mos_register as register, mos_register_name as register_name,
 };
 
 /// The TIA's write registers.
@@ -72,29 +73,6 @@ fn map(error: A2600MutationError) -> DebugError {
             DebugError::Unavailable
         }
         A2600MutationError::InvalidTarget => DebugError::InvalidTarget,
-    }
-}
-
-fn register(name: &str) -> Result<DebugRegister, DebugError> {
-    Ok(match name {
-        "PC" => DebugRegister::Pc,
-        "A" => DebugRegister::A,
-        "X" => DebugRegister::X,
-        "Y" => DebugRegister::Y,
-        "S" => DebugRegister::S,
-        "P" => DebugRegister::P,
-        _ => return Err(DebugError::InvalidTarget),
-    })
-}
-
-const fn register_name(register: DebugRegister) -> &'static str {
-    match register {
-        DebugRegister::Pc => "PC",
-        DebugRegister::A => "A",
-        DebugRegister::X => "X",
-        DebugRegister::Y => "Y",
-        DebugRegister::S => "S",
-        DebugRegister::P => "P",
     }
 }
 
@@ -185,28 +163,6 @@ impl Writers {
 
 /// Split the changes of one transaction into groups of at most
 /// `MAX_SINGLE_TXN_BYTES` changed bytes, keeping each change whole.
-fn chunks(changes: Vec<MutationChange>) -> Vec<Vec<MutationChange>> {
-    let mut groups = Vec::new();
-    let mut group: Vec<MutationChange> = Vec::new();
-    let mut weight = 0;
-    for change in changes {
-        let bytes = match &change {
-            MutationChange::Memory { before, .. } => before.len(),
-            MutationChange::Register { .. } => 0,
-        };
-        if weight + bytes > MAX_SINGLE_TXN_BYTES && !group.is_empty() {
-            groups.push(core::mem::take(&mut group));
-            weight = 0;
-        }
-        weight += bytes;
-        group.push(change);
-    }
-    if !group.is_empty() {
-        groups.push(group);
-    }
-    groups
-}
-
 /// Session metadata of the mutation tools.
 #[derive(Default)]
 pub(crate) struct Edit {
