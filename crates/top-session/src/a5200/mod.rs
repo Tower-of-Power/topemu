@@ -563,6 +563,7 @@ impl A5200Session {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // Each observer brackets the one native run.
     fn play_interval(
         &mut self,
         field: A5200Field,
