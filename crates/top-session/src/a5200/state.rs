@@ -1,13 +1,19 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 session checkpoints and transactional external state loads.
 
-use alloc::vec::Vec;
+use alloc::{
+    collections::{BTreeMap, VecDeque},
+    vec::Vec,
+};
 use top_core::{
     ProbeEvent, ResumeSet, Slot,
-    a5200::{A5200Field, Machine},
+    a5200::{
+        A5200Field, Machine,
+        debug_bus::{Event, Interrupt},
+    },
     av,
 };
-use top_host_api::{StateContext, StateError};
+use top_host_api::{RuleHit, RuleId, RuleStatus, StateContext, StateError};
 
 use super::A5200Session;
 use crate::{
@@ -22,7 +28,17 @@ pub struct A5200Checkpoint {
     capture: Capture,
     digests: Option<FrameDigests>,
     journal: Vec<ProbeEvent>,
-    resume: Option<(Option<u16>, ResumeSet)>,
+    events: Vec<Event>,
+    observer: Option<ObserverCheckpoint>,
+}
+
+struct ObserverCheckpoint {
+    address: Option<u16>,
+    resume: ResumeSet,
+    nmi: Option<Interrupt>,
+    accepted_nmi: Option<Interrupt>,
+    statuses: BTreeMap<RuleId, RuleStatus>,
+    hits: VecDeque<RuleHit>,
 }
 
 impl A5200Session {
@@ -37,11 +53,19 @@ impl A5200Session {
             capture: self.capture.clone(),
             digests: self.digests,
             journal: self.observer_journal().to_vec(),
-            resume: self
+            events: self.a5200_events().to_vec(),
+            observer: self
                 .staging
                 .inspect
                 .as_ref()
-                .map(|inspect| (inspect.obs.stop_address, inspect.resume.clone())),
+                .map(|inspect| ObserverCheckpoint {
+                    address: inspect.obs.stop_address,
+                    resume: inspect.resume.clone(),
+                    nmi: inspect.obs.nmi,
+                    accepted_nmi: inspect.obs.accepted_nmi,
+                    statuses: inspect.obs.statuses.clone(),
+                    hits: inspect.obs.hits.clone(),
+                }),
         })
     }
 
@@ -62,10 +86,26 @@ impl A5200Session {
         self.field_info = self.capture.view.map(|(info, _, _)| info);
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.obs.journal.clone_from(&checkpoint.journal);
-            if let Some((address, resume)) = &checkpoint.resume
-                && inspect.obs.stop_address == *address
-            {
-                self.system.a5200_restore_inspect_resume(inspect, resume);
+            inspect.obs.events.clone_from(&checkpoint.events);
+            if let Some(observer) = &checkpoint.observer {
+                inspect.obs.nmi = observer.nmi;
+                inspect.obs.accepted_nmi = observer.accepted_nmi;
+                inspect.obs.statuses = observer
+                    .statuses
+                    .iter()
+                    .filter(|(id, _)| inspect.obs.rules.contains_key(id))
+                    .map(|(&id, &status)| (id, status))
+                    .collect();
+                inspect.obs.hits = observer
+                    .hits
+                    .iter()
+                    .copied()
+                    .filter(|hit| inspect.obs.rules.contains_key(&hit.rule_id))
+                    .collect();
+                if inspect.obs.stop_address == observer.address {
+                    self.system
+                        .a5200_restore_inspect_resume(inspect, &observer.resume);
+                }
             }
         }
         self.staging.rewind.clear();
@@ -209,7 +249,9 @@ impl A5200Session {
         self.staging.picture.info = None;
         if let Some(inspect) = &mut self.staging.inspect {
             inspect.invalidate_history();
-            inspect.obs.journal.clear();
+            inspect.obs.clear_history();
+            inspect.obs.statuses.clear();
+            inspect.obs.hits.clear();
         }
     }
 }

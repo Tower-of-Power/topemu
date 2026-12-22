@@ -1052,3 +1052,228 @@ shell-pce-message-in = Message in
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade Card RAM
 shell-pce-arcade-ports = Arcade Card ports
+
+## PC Engine bus and IRQ timing.
+
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing = Bus / IRQ
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-record = Record timing
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-clear = Clear history
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-counts = Gaps { $gaps } · Evicted rows { $waits } waits, { $instructions } instructions, { $irqs } IRQs
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-unit = Times in master clocks. Newest rows first.
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-waits = Video waits
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-instructions = Speed changes and block transfers
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-irqs = IRQ latency
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-access = Access
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-request = Request
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-strobe = Strobe
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-end = End
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-fixed = Fixed
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-contention = Contention
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-read = Read
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-write = Write
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-start = Start
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-duration = Duration
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-cycle = Initial cycle
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-block-bytes = Read / written bytes
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-source = Source
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-asserted = Asserted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-eligible = Eligible
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-accepted = Accepted
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-handler = Handler
+# Context: PC Engine debugger timing panel label.
+shell-pce-timing-timer = Timer
+
+## PC Engine debugger diagnostics and coverage export.
+
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults = Guest faults
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-record = Run detectors
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-empty = No findings yet.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-pad = Pad read { $clocks } master clocks after selection. Software typically waits about 27 clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-palette = Palette write during active display. This can cause visible artifacts on hardware. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-faults-block = { $irq } was sampled and then withdrawn during a block transfer. Observed for { $clocks } master clocks. Occurrences { $count }.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copy = Copy ca65 source
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-copied = Copied the banked coverage as ca65 source.
+# Context: PC Engine debugger diagnostic or coverage export control.
+shell-pce-cdl-export-error = Could not export the coverage.
+
+## PC-FX debugger
+
+debug-fx-video = Video
+debug-fx-events = Events
+debug-fx-tiles = Tiles
+debug-fx-tile-page = Tile page
+debug-fx-palette = Palette
+debug-fx-sprite = Sprite
+debug-fx-beam = Line { $line } · Clock { $clock }
+debug-fx-registers = Registers
+debug-fx-register = Register
+debug-fx-save-png = Save PNG…
+debug-fx-png-error = Could not encode the PNG.
+debug-fx-reading = Reading session…
+debug-fx-mode = Mode
+debug-fx-priority = Priority
+debug-fx-scroll = Scroll X / Y
+debug-fx-main = Main map
+debug-fx-sub = Sub-map
+debug-fx-wrap = Wrap coordinates
+debug-fx-matrix = Affine matrix (8.8)
+debug-fx-center = Affine center
+debug-fx-program = KING microprogram
+debug-fx-king-preview = Preview uses the current KRAM and line latches for every row.
+debug-fx-word-address = Word address
+debug-fx-previous = Previous page
+debug-fx-next = Next page
+debug-fx-kram-location = Page { $page } · Bank { $bank }
+debug-fx-on = On
+debug-fx-off = Off
+debug-fx-idle = Idle
+debug-fx-search-marker = Seeking marker
+debug-fx-marker = Block marker
+debug-fx-block-size = Reading block size
+debug-fx-tables = Reading tables
+debug-fx-complete = Complete
+debug-fx-malformed = Malformed block
+debug-fx-no-header = No header
+debug-fx-underrun = Underrun
+debug-fx-phase = Decoder phase
+debug-fx-window-row = Window remaining / Output row
+debug-fx-bytes = Bytes remaining / Scanned
+debug-fx-rle-pixels = RLE pixels
+debug-fx-jpeg-position = JPEG column / Block / Bits
+debug-fx-marker-restart = Marker restart
+debug-fx-no-strips = No decoded strips yet.
+debug-fx-mixer-order = Latched priority order, back to front.
+debug-fx-plane = Plane
+debug-fx-enabled = Enabled
+debug-fx-blend-pair = Blend pair
+debug-fx-palette-offset = Palette offset
+debug-fx-vdc-bg = VDC background
+debug-fx-vdc-sprites = VDC sprites
+debug-fx-live = Live
+debug-fx-latched = Latched
+debug-fx-start = Start capture
+debug-fx-stop = Stop capture
+debug-fx-clear = Clear history
+debug-fx-capture-hint = Start capture, then run or step to collect events.
+debug-fx-no-events = No events captured yet.
+debug-fx-latest = Latest field
+debug-fx-field-picker = Field
+debug-fx-field = Field { $field } · Tick { $tick }
+debug-fx-dropped = Events dropped: { $count }
+debug-fx-writes = Chip writes
+debug-fx-sectors = CD sectors
+debug-fx-rainbow-blocks = Rainbow blocks
+debug-fx-reset = Reset
+debug-fx-map = Field map
+debug-fx-axes = Line ↓ · Dot from raster edge →
+debug-fx-event-count = Events shown: { $count }
+debug-fx-host = Host
+debug-fx-writer = Bus address { $address } · Initiated by { $actor }
+debug-fx-fetch-detail = KRAM word { $word } · Bank match { $accepted }
+debug-fx-listing = Show in listing
+debug-fx-partial = Partial
+debug-fx-open = Open
+debug-fx-write = { $chip } write { $port } ← { $value }
+debug-fx-irq = IRQ lines { $lines } · V810 level { $level }
+debug-fx-irq-accept = V810 accepted IRQ { $code }
+debug-fx-ack = { $initiator } ACK byte { $lane } · { $address } ← { $value }
+debug-fx-unmapped = Unpopulated destination
+debug-fx-data = Data
+debug-fx-header = Header
+debug-fx-audio = Audio
+debug-fx-sector = CD sector { $lba } · { $kind }
+debug-fx-slot = KING slot { $slot } · { $instruction } · Fetch dot { $dot }
+debug-fx-block = Rainbow block { $marker } · { $state }
+debug-fx-input = Controller ports
+debug-fx-system = System control
+debug-fx-timer = Timer
+
+## Atari 5200 video debugger
+
+debug-a5200-wait = Run or step the Atari 5200 to capture video activity.
+debug-a5200-screen-memory = LMS screen memory
+debug-a5200-charset = Character set
+debug-a5200-player-missile = Player/missile
+debug-a5200-single-line = Single-line resolution
+debug-a5200-double-line = Double-line resolution
+debug-a5200-missiles = Missiles
+debug-a5200-player = Player { $number }
+debug-a5200-blank = Blank × { $count }
+debug-a5200-mode = Mode { $mode }
+debug-a5200-cpu = CPU
+debug-a5200-refresh = Refresh
+debug-a5200-dl = Display list
+debug-a5200-lms = LMS
+debug-a5200-name = Character code
+debug-a5200-data = Character data
+debug-a5200-name-data = Character code and data
+debug-a5200-playfield = Playfield
+debug-a5200-wsync = WSYNC
+debug-a5200-idle = Idle
+debug-a5200-unobserved = Unobserved
+debug-a5200-register-write = Register write
+debug-a5200-nmi = NMI
+debug-a5200-irq = POKEY IRQ
+debug-a5200-grid = DMA map
+debug-a5200-dma = ANTIC DMA
+debug-a5200-events = Events
+debug-a5200-budget = Cycle budget
+debug-a5200-listing = Show in listing
+debug-a5200-dli = DLI
+debug-a5200-vbi = VBI
+debug-a5200-edge = NMI edge
+debug-a5200-entry = Interrupt entry
+debug-a5200-screen = Screen
+debug-a5200-budget-description = CPU cycles / observed cycles. DLI lines are also counted in the screen budget.
+debug-a5200-no-events = No register writes or interrupts captured.
+
+shell-debugger-profiler = Profiler
+shell-debugger-capture-start = Start capture
+shell-debugger-capture-stop = Stop capture
+shell-debugger-capture-clear = Clear history
+shell-debugger-jag-profile-totals = { $instructions } instructions · { $ticks } reference ticks
+shell-debugger-jag-profile-time = Counts time from instruction start to retirement. Instruction times can overlap.
+shell-debugger-jag-profile-loss = Partial profile · { $omitted } omitted executions · { $unpaired } unpaired retirements · { $abandoned } abandoned starts
+shell-debugger-jag-profile-columns = Address   Executions        Ticks
+shell-debugger-jag-load = Bus load
+shell-debugger-jag-load-field = Last complete video field · { $ticks } reference ticks
+shell-debugger-jag-load-master = Master
+shell-debugger-jag-load-busy = Bus share
+shell-debugger-jag-load-grants = Grants
+shell-debugger-jag-load-wait = Wait ticks
+shell-debugger-jag-load-waiting = Run through a complete video field to see bus load.
+shell-debugger-jag-object-processor = Object Processor
+shell-debugger-jag-blitter = Blitter

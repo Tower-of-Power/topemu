@@ -655,6 +655,19 @@ option-pce-lcd-off = Off
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = On
 
+option-category-jag-machine = Jaguar machine
+option-jag-cd-speed = CD data speed
+    .help = A fixed override requires a qualified CD row and applies only to data. CD audio stays at 44.1 kHz.
+option-jag-cd-speed-native = Guest-controlled
+option-jag-cd-speed-1x = Fixed 1×
+option-jag-cd-speed-2x = Fixed 2×
+option-jag-clock-scale = Console clock
+    .help = Scales the CPU, system bus, video and internal audio clocks together.
+option-jag-clock-scale-1-1 = Stock (1/1)
+option-jag-clock-scale-5-4 = 5/4
+option-jag-idle-loop-skip = Idle-loop skip
+    .help = Skips bus fetches for a 68000 self-branch in console ROM. This can change contention.
+
 ## Game Boy Advance settings.
 
 # Context: Game Boy Advance General tab, which BIOS to run. Room: ~24 characters.

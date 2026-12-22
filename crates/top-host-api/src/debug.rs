@@ -11,11 +11,14 @@ pub use workspace::WorkspaceCommand;
 mod a2600;
 mod a2600_events;
 mod a2600_render;
+mod a5200;
 mod audio;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod huc6270;
+mod jag_load;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -30,6 +33,9 @@ mod neo_system;
 mod ngp;
 mod pce;
 mod pce_audio_cd;
+mod pce_faults;
+mod pce_timing;
+mod pcfx;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -42,11 +48,14 @@ mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
+pub use a5200::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use huc6270::*;
+pub use jag_load::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -61,6 +70,9 @@ pub use neo_system::*;
 pub use ngp::*;
 pub use pce::*;
 pub use pce_audio_cd::*;
+pub use pce_faults::*;
+pub use pce_timing::*;
+pub use pcfx::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -873,6 +885,19 @@ pub enum TraceRegisters {
         sp: u8,
         psw: u8,
     },
+    V810 {
+        gpr: [u32; 32],
+        psw: u32,
+    },
+    /// `HuC6280` registers and MPR image at the start of the instruction.
+    Huc6280 {
+        a: u8,
+        x: u8,
+        y: u8,
+        s: u8,
+        p: u8,
+        mpr: [u8; 8],
+    },
     /// The 6502 family's registers as an instruction starts. `PC` is the entry's own.
     Mos6502 {
         a: u8,
@@ -1471,7 +1496,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {
@@ -1480,9 +1505,42 @@ impl From<A7800Device> for SourceId {
 }
 
 pub trait Probe {
+    /// Whether Atari 5200 video observations are enabled, if supported.
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    fn set_a5200_video_tracking(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_display_list(&self) -> Result<A5200DisplayListView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn a5200_dma(&self) -> Result<A5200DmaView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
     /// Optional passive Atari 7800 device inspection at the current cut.
     fn a7800(&self) -> Option<&dyn A7800Probe> {
         None
+    }
+
+    /// Open the Atari 7800 workspace explicitly and end its active claim.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and unavailable debugger cuts.
+    fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Enable or disable a single Atari 7800 page's retained capture.
+    ///
+    /// # Errors
+    /// Refuses unsupported sessions and capture under an integrity claim.
+    fn set_a7800_capture(&mut self, _page: A7800Page, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// Stable for a debugger connection, even when history is exhausted.
@@ -1563,6 +1621,51 @@ pub trait Probe {
     /// `Unsupported` outside an Atari 2600 session. `Refused` when debugger
     /// access is disallowed by integrity mode.
     fn a2600_view(&self) -> Result<A2600Debug, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the probe supports PCE diagnostics and is collecting findings.
+    fn pce_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE diagnostics.
+    fn set_pce_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the detectors are unavailable or disabled.
+    fn pce_faults_view(&self) -> Result<PceFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the detectors are unavailable or disabled.
+    fn clear_pce_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether this session provides PC Engine bus and IRQ timing.
+    fn pce_timing_supported(&self) -> bool {
+        false
+    }
+
+    /// PC Engine timing log and its recording state, when supported.
+    fn pce_timing(&self) -> Option<PceTimingView> {
+        None
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE timing.
+    fn set_pce_timing(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns an error when the session does not provide PCE timing.
+    fn clear_pce_timing(&mut self) -> Result<(), DebugError> {
         Err(DebugError::Unsupported)
     }
 
@@ -1797,6 +1900,11 @@ pub trait Probe {
         0xff
     }
 
+    /// Interrupt-entry selectors offered by this CPU.
+    fn interrupt_breaks(&self, _master: SourceId) -> &'static [(&'static str, RuleTrigger)] {
+        &[]
+    }
+
     /// Whether the probe accepts native access expressions and hit policies.
     fn supports_conditional_access(&self, _master: SourceId) -> bool {
         false
@@ -1899,6 +2007,48 @@ pub trait Probe {
 
     fn field_info(&self) -> Option<crate::FieldInfo> {
         self.field().map(|field| field.info)
+    }
+
+    /// Whether this probe provides the passive PC-FX video pages.
+    fn pcfx_video_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture the requested PC-FX video page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the view is unavailable.
+    fn pcfx_video_view(&self, _: PcfxVideoRequest) -> Result<PcfxVideoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The armed state, if the PC-FX event collector is available.
+    fn pcfx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the passive event collector.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn set_pcfx_events(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the retained events and start a fresh history.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn clear_pcfx_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the retained fields at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn pcfx_events_view(&self) -> Result<PcfxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// # Errors
@@ -2428,6 +2578,71 @@ pub trait Probe {
     /// # Errors
     /// Returns the same admission errors as [`Self::lynx_faults_view`].
     fn clear_lynx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the PC-FX timing collector is supported and active.
+    fn pcfx_timing_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_pcfx_timing(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` with timing collection disabled.
+    fn pcfx_timing_view(&self) -> Result<crate::pcfx_timing::PcfxTimingView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::pcfx_timing_view`].
+    fn clear_pcfx_timing(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the V810 guest fault detector is supported and active.
+    fn pcfx_faults_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes or `Refused` when debugging is unavailable.
+    fn set_pcfx_faults(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns `Unsupported` on other probes, `Refused` when debugging is unavailable,
+    /// or `Unavailable` with detection disabled.
+    fn pcfx_faults_view(&self) -> Result<GuestFaultsView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Returns the same errors as [`Self::pcfx_faults_view`].
+    fn clear_pcfx_faults(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Whether the Jaguar bus load capture is running, when supported.
+    fn jag_load_enabled(&self) -> Option<bool> {
+        None
+    }
+
+    /// # Errors
+    /// The session does not support Jaguar bus load capture.
+    fn set_jag_load(&mut self, _enabled: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// # Errors
+    /// Capture is disabled or has yet to cover a complete field.
+    fn jag_load_view(&self) -> Result<JagLoadView, DebugError> {
         Err(DebugError::Unsupported)
     }
 

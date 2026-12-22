@@ -653,6 +653,17 @@ pod_struct!(PokeyState {
     12 => serial: Serial,
 });
 
+/// Passive audio and timer view for a fitted POKEY.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DebugView {
+    pub audf: [u8; 4],
+    pub audc: [u8; 4],
+    pub audctl: u8,
+    pub skctl: u8,
+    pub counters: [u8; 4],
+    pub output: AudioOutput,
+}
+
 /// POKEY with caller-driven clock, bus transactions and external pins.
 ///
 /// Even half-clock timestamps are input-clock boundaries. Advance through the
@@ -826,6 +837,19 @@ impl Pokey {
     #[must_use]
     pub const fn irq_asserted(&self) -> bool {
         self.state.irqen & !self.state.irqst != 0
+    }
+
+    /// Snapshot the sound registers, timer counters and current pin level.
+    #[must_use]
+    pub fn debug_view(&self) -> DebugView {
+        DebugView {
+            audf: self.state.timers.audf,
+            audc: self.state.audio.audc,
+            audctl: self.state.audctl,
+            skctl: self.state.skctl,
+            counters: self.state.timers.counters,
+            output: self.audio(),
+        }
     }
 
     /// The four DAC codes and exact nonlinear pin level at the current cut.

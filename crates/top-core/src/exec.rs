@@ -412,6 +412,9 @@ pub trait Exec {
         false
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<Self> {}
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.hooks()
+    }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.hooks()
     }
@@ -522,6 +525,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()
+    }
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.0.pce_hooks()
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.0.md_device_hooks()
@@ -749,9 +755,28 @@ pub struct Inspect<O: Observer> {
     pub counters: Counters,
     pub(crate) future: Vec<Hit<O::Reason>>,
     pub(crate) history: Option<DebugHistory>,
+    pce_profile: Option<crate::profile::PceInspectProfile>,
 }
 
 impl<O: Observer> Inspect<O> {
+    /// Attach host profiling to a PC Engine command using the same observer
+    /// and scheduler specialization as an unprofiled inspection.
+    pub fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<crate::profile::Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let save = core::mem::replace(
+            &mut self.pce_profile,
+            callbacks.map(crate::profile::PceInspectProfile::new),
+        );
+        let result = run(self);
+        if let Some(profile) = core::mem::replace(&mut self.pce_profile, save) {
+            profile.finish();
+        }
+        result
+    }
+
     /// Lend the current rules and stop history to another static observer for
     /// one run. A capture can join the existing rules without a second matcher.
     pub fn with_observer<'a, P: Observer<Reason = O::Reason>, R>(
@@ -768,12 +793,14 @@ impl<O: Observer> Inspect<O> {
             counters: core::mem::take(&mut self.counters),
             future: core::mem::take(&mut self.future),
             history: self.history,
+            pce_profile: self.pce_profile.take(),
         };
         let result = run(&mut wrapped);
         self.resume = wrapped.resume;
         self.counters = wrapped.counters;
         self.future = wrapped.future;
         self.history = wrapped.history;
+        self.pce_profile = wrapped.pce_profile;
         result
     }
 
@@ -787,6 +814,7 @@ impl<O: Observer> Inspect<O> {
             resume: ResumeSet::new(),
             future: Vec::new(),
             history: None,
+            pce_profile: None,
             counters: Counters {
                 masters: [MasterCounters::EMPTY; MAX_MASTERS],
                 buses: [BusCounters {
@@ -852,6 +880,9 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
 }
 
 impl<O: Observer> Exec for Inspect<O> {
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        crate::profile::PceInspectHooks(self.pce_profile.as_ref())
+    }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         CaptureHooks(&self.obs, ())
     }
@@ -1005,6 +1036,14 @@ impl ResumeSet {
         self.events
             .iter()
             .any(|key| key.site == site && key.at == at && key.occurrence == occurrence)
+    }
+
+    fn rules(&self, site: StopSite, at: Time, occurrence: u64) -> Vec<u64> {
+        self.events
+            .iter()
+            .filter(|key| key.site == site && key.at == at && key.occurrence == occurrence)
+            .map(|key| key.rule_id)
+            .collect()
     }
 
     pub(crate) fn filter<R>(
@@ -1838,6 +1877,79 @@ impl<X: Exec> Execution<'_, X> {
     #[inline(always)]
     pub(crate) fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
         if X::OBSERVED {
+            self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
+                if resumed && let Some(probe) = exact {
+                    run_exact_probe(probe, obs, event)
+                } else {
+                    obs.probe(event, resumed)
+                }
+            });
+        }
+    }
+
+    pub(crate) fn a5200_timing(
+        &mut self,
+        position: top_bus::a5200::Position,
+        odd: bool,
+        edge: u64,
+        reset: bool,
+    ) {
+        if X::OBSERVED && self.filter.is_some() {
+            let at = self.time(edge);
+            let clock = u16::from(position.cycle) * 2 + u16::from(odd);
+            if let Some(obs) = self.exec.observer()
+                && let Flow::Stop(reason) = obs.a5200_timing(position, clock, at)
+            {
+                let site = if clock == 0 {
+                    StopSite::LineStart {
+                        raster: position.scanline,
+                    }
+                } else {
+                    StopSite::Observed { kind: clock }
+                };
+                self.collect_hit(
+                    Hit {
+                        site,
+                        at,
+                        source: top_bus::SourceId::Device(0),
+                        cut: Time {
+                            edge: edge + u64::from(reset),
+                            ..at
+                        },
+                        occurrence: 0,
+                        pending: !reset,
+                        reason,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn a5200_probe<P: Fn(u16) -> u8>(
+        &mut self,
+        event: &ProbeEvent,
+        context: &top_bus::a5200::Context<P>,
+    ) {
+        self.probe_using::<true>(event, None, |obs, resumed, _, waived| {
+            obs.a5200_probe(event, context, resumed, waived)
+        });
+    }
+
+    #[allow(clippy::inline_always)] // Preserve the compile-time unobserved path.
+    #[inline(always)]
+    fn probe_using<const CONTEXTUAL: bool>(
+        &mut self,
+        event: &ProbeEvent,
+        commit: Option<u64>,
+        probe: impl FnOnce(
+            &mut X::Obs,
+            bool,
+            Option<ExactProbe<X::Obs, Reason<X>>>,
+            &[u64],
+        ) -> Flow<Reason<X>>,
+    ) {
+        if X::OBSERVED {
             let collecting = self.filter.is_some();
             #[cfg(test)]
             let collecting = collecting || self.pass == Pass::Legacy;
@@ -1850,7 +1962,7 @@ impl<X: Exec> Execution<'_, X> {
                 }
                 let resumed = self.exec.resumed(event);
                 if let Some(obs) = self.exec.observer() {
-                    obs.probe(event, resumed);
+                    probe(obs, resumed, None, &[]);
                 }
                 return;
             }
@@ -1882,18 +1994,20 @@ impl<X: Exec> Execution<'_, X> {
                 && (master == MasterSlot::MasterSh2 as u8 || master == MasterSlot::SlaveSh2 as u8);
             let shared = !sh_instruction && self.last_commit[usize::from(master)] == at.edge;
             let pending = pending && !shared;
-            let resumed = pending
-                && self.exec.resume_set().is_some_and(|set| {
-                    !set.events.is_empty() && set.includes(site(), at, occurrence)
-                });
+            let resume = pending.then(|| self.exec.resume_set()).flatten();
+            let resumed = resume.is_some_and(|set| set.includes(site(), at, occurrence));
+            let exact = self.exact_probe;
+            let waived_ids = if CONTEXTUAL && resumed {
+                self.exec
+                    .resume_set()
+                    .map(|set| set.rules(site(), at, occurrence))
+            } else {
+                None
+            };
             let Some(obs) = self.exec.observer() else {
                 return;
             };
-            let flow = if resumed && let Some(probe) = self.exact_probe {
-                run_exact_probe(probe, obs, event)
-            } else {
-                obs.probe(event, resumed)
-            };
+            let flow = probe(obs, resumed, exact, waived_ids.as_deref().unwrap_or(&[]));
             let Flow::Stop(reason) = flow else {
                 return;
             };
