@@ -4,6 +4,7 @@ mod a5200;
 mod a7800;
 mod gb;
 mod gdb;
+mod jag;
 mod lynx;
 #[cfg(feature = "serial-measurement")]
 mod measurement;
@@ -552,6 +553,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--pce").is_some() {
         return pce::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--jag").is_some() {
+        return jag::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
@@ -640,7 +644,7 @@ fn main() -> ExitCode {
             a5200::USAGE,
             pce::USAGE
         );
-        println!("       {}", a7800::USAGE);
+        println!("       {}\n       {}", a7800::USAGE, jag::USAGE);
         return ExitCode::SUCCESS;
     }
     match dispatch(env::args_os().skip(1)) {
