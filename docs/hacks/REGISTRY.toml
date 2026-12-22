@@ -188,7 +188,7 @@ id = "HACK-0022"
 title = "XBAND disconnected modem status"
 status = "active"
 component = "top-cart"
-issue = 689
+issue = 265
 default = true
 
 [[hacks]]
