@@ -144,11 +144,12 @@ fn run<C: Composition>(system: &mut System<C>, kind: TableKind, expected_sources
 
 #[test]
 fn jaguar_core_state_identity() {
-    use top_core::jag::{AUDIO_CHUNK, DEVICE_CHUNKS, Jag, JagMachine};
+    use top_core::jag::{AUDIO_CHUNK, BEHAVIOUR_EPOCH, DEVICE_CHUNKS, Jag, JagMachine};
     use top_state::{Stateful, file::locked_layout};
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
+    assert_eq!(BEHAVIOUR_EPOCH, 3);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -178,6 +179,8 @@ fn jaguar_core_state_identity() {
         (*b"JTOM", 0x4315_4564_94f6_ace5),
         (*b"JRIS", 0x3fb5_7584_32a6_0a16),
         (*b"JPRT", 0x2d68_ac50_cbae_e2df),
+        (*b"JJRY", 0x408a_cc79_17d9_7298),
+        (*b"JAUD", 0x6a2b_3297_a6ad_7c95),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
@@ -1677,7 +1680,7 @@ fn pce_core1_identity() {
     assert_eq!(Pce::REFERENCE_DOMAIN, top_time::DomainId::Pce);
     let tables = KINDS.map(|kind| Pce::table(kind).fingerprint());
     assert_eq!(tables, [0x0fd9_03a2_74b6_e875; 3]);
-    assert_eq!(sys.pce_schema_digest(), 0x1abc_446c_b465_bf85);
+    assert_eq!(sys.pce_schema_digest(), 0x71e8_5d0c_adb8_2a6d);
     assert_eq!(
         sys.pce_fingerprint(),
         [
@@ -1690,7 +1693,7 @@ fn pce_core1_identity() {
     let len = sys.pce_save_file(&mut file, &mut tools).unwrap();
     let chunks = file_chunks(&file[..len]);
     for expected in [
-        (*b"PCCA", 1, 0x5d48_b05d_66de_8786),
+        (*b"PCCA", 2, 0xc0d8_58c9_9802_f473),
         (*b"6280", 1, 0x42bd_d9d4_2399_9c11),
         (*b"PCIO", 1, 0xc0d8_58c9_9802_f473),
         (*b"PCMX", 1, 0x6b19_a695_b51e_3b51),

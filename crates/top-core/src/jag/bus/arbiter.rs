@@ -617,10 +617,10 @@ impl BusState {
         self.receipts[master].is_none() && queued == request
     }
 
-    pub fn matches_gpu(self, request: Option<top_jrisc::Request>) -> bool {
-        let board = self.pending[usize::from(GPU)]
-            .or_else(|| self.active.filter(|g| g.req.owner == GPU).map(|g| g.req))
-            .or_else(|| self.receipts[usize::from(GPU)].map(|r| r.req));
+    pub fn matches_risc(self, owner: u8, request: Option<top_jrisc::Request>) -> bool {
+        let board = self.pending[usize::from(owner)]
+            .or_else(|| self.active.filter(|g| g.req.owner == owner).map(|g| g.req))
+            .or_else(|| self.receipts[usize::from(owner)].map(|r| r.req));
         board
             .zip(request)
             .map_or(board.is_none() && request.is_none(), |(b, r)| {
