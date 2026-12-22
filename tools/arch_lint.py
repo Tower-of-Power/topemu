@@ -449,7 +449,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-core/src/a7800/gun.rs": {"Gun"},
     "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
-    "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
+    "crates/top-cart/src/gb/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},
     "crates/top-core/src/gba/board.rs": {"Context"},
     "crates/top-core/src/gba/cart/eeprom.rs": {"Eeprom"},

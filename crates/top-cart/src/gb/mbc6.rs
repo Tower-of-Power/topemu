@@ -142,7 +142,7 @@
 //!    `ares/gb/cartridge/board/mbc6.cpp:1-137`.
 //! 5. MAME 0.289 software list (`gbcolor.xml`, CC0-1.0), `netdeget` (`DMG-A32-01` PCB inventory).
 
-use top_cart::gb::{MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MBC6_SRAM_BYTES};
+use super::{MBC6_FLASH_BYTES, MBC6_HIDDEN_BYTES, MBC6_SRAM_BYTES};
 use top_state::{MemBlock, Pod};
 
 const SECTOR: usize = MBC6_FLASH_BYTES / 8;
@@ -164,7 +164,7 @@ enum FlashMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub rom_banks: [u8; 2],
     #[id(2)]

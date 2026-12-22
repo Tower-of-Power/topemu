@@ -138,7 +138,7 @@
 use top_state::Pod;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     enable: u8,
     #[id(2)]

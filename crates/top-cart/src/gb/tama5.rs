@@ -154,7 +154,7 @@ const ALARM_MASKS: [u8; 13] = [0, 0, 15, 7, 15, 3, 7, 15, 3, 0, 1, 3, 0];
 const MONTHS: [u64; 12] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     index: u8,
     #[id(2)]
@@ -172,7 +172,7 @@ pub(super) struct Registers {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Clock {
+pub struct Clock {
     #[id(1)]
     pub pages: [u8; 64],
     #[id(2)]

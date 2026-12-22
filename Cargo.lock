@@ -3346,6 +3346,7 @@ dependencies = [
  "top-cheats",
  "top-clio",
  "top-dspp",
+ "top-gb",
  "top-gb-apu",
  "top-gb-ppu",
  "top-gsu",
@@ -3423,6 +3424,18 @@ name = "top-enhance"
 version = "0.1.0"
 dependencies = [
  "top-bus",
+]
+
+[[package]]
+name = "top-gb"
+version = "0.1.0"
+dependencies = [
+ "sha1",
+ "sha2 0.10.9",
+ "top-gb-ppu",
+ "top-sm83",
+ "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -4055,6 +4068,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "top-systems"
+version = "0.1.0"
+dependencies = [
+ "top-core",
+ "top-state",
+]
+
+[[package]]
 name = "top-test-pattern"
 version = "0.1.0"
 dependencies = [
@@ -4066,14 +4087,6 @@ name = "top-tia"
 version = "0.1.0"
 dependencies = [
  "top-bus",
- "top-state",
-]
-
-[[package]]
-name = "top-systems"
-version = "0.1.0"
-dependencies = [
- "top-core",
  "top-state",
 ]
 

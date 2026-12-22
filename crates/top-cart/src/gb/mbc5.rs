@@ -108,7 +108,7 @@ use top_bus::av::{Level, RumbleMotor};
 use top_state::Pod;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub ram_enable: bool,
     #[id(2)]
@@ -149,7 +149,7 @@ impl Registers {
         }
     }
 
-    pub(super) const fn set_rumble(&mut self, enabled: bool) {
+    pub const fn set_rumble(&mut self, enabled: bool) {
         self.rumble_on = enabled;
     }
 

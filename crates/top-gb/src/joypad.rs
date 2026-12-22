@@ -91,7 +91,7 @@
 
 use top_state::{MemBlock, Pod, StateError, Stateful};
 
-use crate::gb::board::GbProfile;
+use crate::board::GbProfile;
 
 /// Active-high Game Boy button bitmask constants (directions in bits 3:0, actions in bits 7:4).
 pub mod gb_buttons {

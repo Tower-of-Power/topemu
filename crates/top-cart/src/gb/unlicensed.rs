@@ -177,7 +177,7 @@ use top_state::Pod;
 use super::{MapperKind as M, mbc5};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     bank: u8,
     #[id(2)]

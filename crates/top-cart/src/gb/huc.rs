@@ -187,7 +187,7 @@ const DAY: u64 = 1440;
 const CYCLE: u64 = DAY * 65536;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Pod)]
-pub(super) struct Registers {
+pub struct Registers {
     #[id(1)]
     pub rom_bank: u8,
     #[id(2)]

@@ -2,7 +2,7 @@
 ; Project-authored open Game Boy Color / AGB boot ROM body (2,304 bytes).
 ;
 ; Clean-room implementation from firmware/gb-boot/README.md (R-BOOT #766),
-; crates/top-core/src/gb/boot.rs, crates/top-core/src/gb/board.rs (R-SYS #761),
+; crates/top-gb/src/boot.rs, crates/top-gb/src/board.rs (R-SYS #761),
 ; and docs/adr/0025-game-boy-family.md.
 ;
 ; Properties:
