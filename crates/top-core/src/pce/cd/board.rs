@@ -232,8 +232,9 @@ impl CdUnit {
         self,
         profile: PceProfile,
     ) -> Result<(), GamesExpressHardwareError> {
-        if matches!(self, Self::TurboGrafxCd) {
-            return Err(GamesExpressHardwareError::TurboGrafxCd);
+        match self {
+            Self::Ifu30 | Self::SuperCd | Self::Duo => {}
+            Self::TurboGrafxCd => return Err(GamesExpressHardwareError::TurboGrafxCd),
         }
         if !matches!(
             (profile.base, profile.region),
