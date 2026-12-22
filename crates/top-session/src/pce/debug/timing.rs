@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Timing panels built from retained HuC6280 transfer and interrupt facts.
+//! Timing panels built from retained `HuC6280` transfer and interrupt facts.
 //!
-//! The HuC6280 module header describes block transfers (§7), IRQ priority and
+//! The `HuC6280` module header describes block transfers (§7), IRQ priority and
 //! sampling (§8), clock changes (§11), and the fixed video wait and contention
 //! retry (§12). This log measures the observed edges and counts each retry
 //! quantum. A write finishes its fixed idle after the strobe. Block and speed
