@@ -373,8 +373,6 @@ impl Default for VideoHacks {
 
 impl VideoHacks {
     pub const STRICT: Self = Self(0);
-    /// Registry defaults for the discrete TI VDP.
-    pub const TI_DEFAULT: Self = Self::STRICT.with(HackId::TiVdpAccessPhase, true);
     /// Registry defaults for video hypotheses.
     pub const DEFAULT: Self = Self::STRICT
         .with(HackId::DisplayTransition, true)
