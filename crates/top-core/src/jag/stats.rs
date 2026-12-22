@@ -141,6 +141,8 @@ pub struct PlayStats {
     /// One counter per master, in bus master order.
     pub grants: [u64; 6],
     pub blitter_slots: u64,
+    pub chained_blitter_edges: u64,
+    pub chained_risc_beats: u64,
     pub op_visits: u64,
     pub op_pixel_visits: u64,
     pub raster_visits: u64,

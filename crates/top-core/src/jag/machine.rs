@@ -808,16 +808,141 @@ impl JagMachine {
             self.play_stats.raster_batches += 1;
             self.play_stats.skipped_system_edges += clocks;
         }
+        Some(self.advance_quiet_devices(at, clocks, wait, windows) - period + 1)
+    }
+
+    fn advance_quiet_devices(
+        &mut self,
+        at: u64,
+        clocks: u64,
+        wait: CpuWait,
+        windows: &RiscWindows,
+    ) -> u64 {
         windows.skip_idle(&mut self.board, clocks);
-        let next = deadline(at, clocks, period);
-        let last = next - period;
+        let next = deadline(at, clocks, self.bus.period);
         self.board.state.next_system = next;
         if wait == CpuWait::Dormant {
+            let last = next - self.bus.period;
             let cpu_period = self.params.grid.m68000_period();
             self.cpu
                 .skip_to(deadline(last - last % cpu_period, 1, cpu_period));
         }
-        Some(last + 1)
+        next
+    }
+
+    /// Advance a private DRAM chain with no intervening board work.
+    /// The arbiter, scanout and the blitter still consume their canonical
+    /// physical edges. A final RISC beat stays on the ordinary path because
+    /// its acknowledgement can change issue on that same edge.
+    fn chain_play_bus<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        peripherals: u64,
+        wait: CpuWait,
+        windows: &mut RiscWindows,
+    ) -> Option<u64> {
+        if wait == CpuWait::Bus
+            || windows.frontier <= at
+            || (!self.board.blitter.active() && self.bus.risc_burst_deadline().is_none())
+            || !self.board.op.idle()
+            || !self.board.can_skip_board_clocks(at)
+        {
+            return None;
+        }
+        let period = self.bus.period;
+        let mut limit = peripherals
+            .min(windows.frontier)
+            .min(run.target)
+            .min(self.bus.refresh_deadline().unwrap_or(u64::MAX))
+            .min(deadline(at, self.board.tom.raster.board_fence(), period));
+        if wait == CpuWait::Clock {
+            limit = limit.min(self.cpu.now());
+        }
+        let mut next = at;
+        while next < limit {
+            let (edge, blitter) = if let Some(edge) = self.bus.risc_burst_deadline() {
+                if self.board.blitter.deadline().is_some_and(|t| t <= edge) {
+                    break;
+                }
+                (edge, false)
+            } else if let Some(bus_edge) = self.bus.blitter_only_deadline() {
+                (
+                    self.board
+                        .blitter
+                        .deadline()
+                        .map_or(bus_edge, |t| t.min(bus_edge)),
+                    true,
+                )
+            } else {
+                break;
+            };
+            if edge < next || edge >= limit || (edge - next) % period != 0 {
+                break;
+            }
+            let clocks = (edge - next) / period + 1;
+            let raster =
+                self.board
+                    .tom
+                    .raster
+                    .advance_scanout(next, period, clocks, &mut self.av.video);
+            if raster == 0 {
+                break;
+            }
+            next = self.advance_quiet_devices(next, raster, wait, windows);
+            #[cfg(feature = "jag-play-stats")]
+            {
+                self.play_stats.raster_batches += 1;
+                self.play_stats.skipped_system_edges += raster - u64::from(raster == clocks);
+            }
+            if raster != clocks {
+                break;
+            }
+            if !blitter {
+                // In-flight beats cannot grant or fire an unrelated local
+                // blitter slot. Enter only if none is due by this beat.
+                self.bus
+                    .effect_observed(edge, &mut self.board, run, &mut ());
+                #[cfg(feature = "jag-play-stats")]
+                {
+                    self.play_stats.chained_risc_beats += 1;
+                }
+                continue;
+            }
+
+            let irq = self.chain_blitter_edge(run, edge, windows);
+            if irq {
+                break;
+            }
+        }
+        (next > at).then(|| next - period + 1)
+    }
+
+    fn chain_blitter_edge<X: Exec>(
+        &mut self,
+        run: &mut Execution<'_, X>,
+        at: u64,
+        windows: &mut RiscWindows,
+    ) -> bool {
+        #[cfg(feature = "jag-play-stats")]
+        let previous = self.board.blitter.stats_sequence();
+        #[cfg(feature = "jag-play-stats")]
+        let local = self.board.blitter.deadline() == Some(at);
+        let mut signals = Signals::default();
+        self.board
+            .blitter_phase(&mut self.bus, at, run, &mut signals, &mut ());
+        #[cfg(feature = "jag-play-stats")]
+        {
+            self.play_stats.chained_blitter_edges += 1;
+            self.play_stats.blitter_slots +=
+                u64::from(local) + u64::from(previous != self.board.blitter.stats_sequence());
+        }
+        if signals.gpu != 0 {
+            windows.before_settle(&mut self.board, signals.gpu, 0, self.bus.period);
+            self.board.settle(at, &mut signals, &mut self.bus);
+        }
+        self.post_and_grant(at, run, &mut (), Some(windows));
+        signals.gpu != 0
     }
 }
 
@@ -930,6 +1055,12 @@ impl Composition for Jag {
                     if at >= windows.frontier {
                         let limit = machine.play_window_limit(at, boundary, run.target, cpu_wait);
                         windows.prepare(&mut machine.board, limit);
+                    }
+                    if let Some(after) =
+                        machine.chain_play_bus(run, at, peripherals.next, cpu_wait, &mut windows)
+                    {
+                        cursor = after;
+                        continue;
                     }
                     if let Some(after) = machine.skip_quiet_clocks(
                         at,

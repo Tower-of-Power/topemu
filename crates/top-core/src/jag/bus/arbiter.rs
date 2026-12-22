@@ -671,6 +671,46 @@ impl Arbiter {
         }
     }
 
+    pub fn blitter_only_deadline(&self) -> Option<u64> {
+        if self.state.tas
+            || self.state.refresh_due != 0
+            || self
+                .state
+                .pending
+                .iter()
+                .flatten()
+                .any(|req| req.owner != BLITTER)
+            || self.state.receipts.iter().any(Option::is_some)
+        {
+            return None;
+        }
+        let idle = u64::MAX;
+        if let Some(grant) = &self.state.active {
+            return (grant.req.owner == BLITTER
+                && matches!(grant.beat.target, Target::Dram0 | Target::Dram1))
+            .then_some(grant.effect);
+        }
+        Some(
+            self.state.pending[usize::from(BLITTER)]
+                .as_ref()
+                .map_or(idle, |req| self.state.release.max(req.ready)),
+        )
+    }
+
+    /// The current beat already owns the bus and cannot acknowledge the
+    /// request. Only DRAM is admitted, since MMIO can change board deadlines.
+    pub fn risc_burst_deadline(&self) -> Option<u64> {
+        if self.state.refresh_due != 0 {
+            return None;
+        }
+        self.state.active.as_ref().and_then(|grant| {
+            (matches!(grant.req.owner, GPU | DSP)
+                && matches!(grant.beat.target, Target::Dram0 | Target::Dram1)
+                && grant.offset + grant.beat.len < grant.req.width)
+                .then_some(grant.effect)
+        })
+    }
+
     pub fn deadline_owner_at(&self, at: u64) -> DeadlineOwner {
         let Some(grant) = self.state.active.filter(|grant| grant.effect == at) else {
             return DeadlineOwner::None;
