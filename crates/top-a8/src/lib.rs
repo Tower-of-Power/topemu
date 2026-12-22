@@ -15,6 +15,7 @@ pub mod controller;
 pub mod controller_peripherals;
 pub mod drive;
 pub mod early_board;
+pub mod expansion;
 pub mod keyboard;
 pub mod mmu;
 pub mod pia_wiring;
