@@ -14,6 +14,7 @@ pub const REFERENCE_DOMAIN: top_time::DomainId = top_time::A7800Timebase::REFERE
 pub const MARIA_SOURCE: top_bus::av::SourceId = top_bus::av::SourceId::Maria;
 
 mod audio;
+mod debug;
 mod decode;
 mod ports;
 mod session;
@@ -43,12 +44,23 @@ use decode::Decode;
 use state::Parameters;
 
 pub use cart::{CartridgeInspect, cartridge_battery_key};
+pub use debug::{
+    DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
+};
+pub use decode::Target as BoardTarget;
 pub use expansion::HscMedia;
 pub use ports::Input;
-pub use slots::{BoardEvent, CpuWait};
+pub use slots::{BoardEvent, CpuWait, DmaTarget};
 pub use state::{A7800FileTools, a7800_file_layouts};
+pub use top_6502::{
+    AccessKind as SallyAccessKind, Direction as SallyDirection, Proposal as SallyProposal,
+    Registers as SallyRegisters,
+};
 pub use top_a7800::BusMaster;
 pub use top_cart::a7800::BoardConfig;
+pub use top_maria::{Beam as MariaBeam, Zone as MariaZone};
+pub use top_pokey::DebugView as PokeyDebugView;
+pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;
 pub use video::{FrameBoundary, FrameEnd};
 
@@ -306,11 +318,19 @@ impl Composition for A7800 {
                     },
                 );
             }
-            ControlFlow::Continue(())
+            slots::TraceControl::Continue
         };
         let observe = X::OBSERVED && <X::Obs as Observer>::BUS_STREAMS;
         machine
-            .advance(from, limit, None, observe.then_some(&mut trace))
+            .advance(
+                from,
+                None,
+                slots::Trace {
+                    target: limit,
+                    callback: observe.then_some(&mut trace),
+                },
+            )
+            .map(|_| ())
             .map_err(|(at, stop)| (Time::a7800(at), RunFault::UnknownHardware(stop.evidence())))
     }
 }
@@ -580,7 +600,13 @@ impl System<A7800> {
     /// Refuses invalid target times or provisional state, and returns a
     /// typed stop on fallback or time exhaustion.
     pub fn a7800_run_until(&mut self, target: Time) -> Result<Time, RunError> {
-        self.run_board(target, None, None)
+        self.run_board(
+            None,
+            slots::Trace {
+                target: self.live_target(target)?,
+                callback: None,
+            },
+        )
     }
 
     /// Advance the board and stream native MARIA spans and indexed PCM.
@@ -593,7 +619,13 @@ impl System<A7800> {
         target: Time,
         output: &mut dyn FrameSink,
     ) -> Result<Time, RunError> {
-        self.run_board(target, Some(output), None)
+        self.run_board(
+            Some(output),
+            slots::Trace {
+                target: self.live_target(target)?,
+                callback: None,
+            },
+        )
     }
 
     /// Stream ordered board events with optional native video and PCM.
@@ -611,25 +643,42 @@ impl System<A7800> {
         output: Option<&mut dyn FrameSink>,
         observe: &mut dyn FnMut(BoardEvent) -> ControlFlow<()>,
     ) -> Result<Time, RunError> {
-        self.run_board(target, output, Some(observe))
+        let target = self.live_target(target)?;
+        let mut callback = |event| match observe(event) {
+            ControlFlow::Continue(()) => slots::TraceControl::Continue,
+            ControlFlow::Break(()) => slots::TraceControl::BreakDma,
+        };
+        self.run_board(
+            output,
+            slots::Trace {
+                target,
+                callback: Some(&mut callback),
+            },
+        )
+    }
+
+    fn live_target(&self, target: Time) -> Result<u64, RunError> {
+        A7800::reference_bounds(&self.machine.sys, self.cut(), target)
+            .ok_or(RunError::InvalidTarget)?;
+        self.machine.canonical().map_err(RunError::State)?;
+        Ok(target.edge)
     }
 
     fn run_board(
         &mut self,
-        target: Time,
         output: Option<&mut dyn FrameSink>,
-        trace: Option<&mut dyn FnMut(BoardEvent) -> ControlFlow<()>>,
+        trace: slots::Trace<'_>,
     ) -> Result<Time, RunError> {
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let from = self.cut();
-        A7800::reference_bounds(&self.machine.sys, from, target).ok_or(RunError::InvalidTarget)?;
-        self.machine.canonical().map_err(RunError::State)?;
         self.machine.begin_provisional();
         let m = &mut self.machine.sys;
-        let (cut, stop) = match m.advance(from.edge, target.edge, output, trace) {
-            Ok(()) if m.bus.control.fallback() => (target, Some(Stop::Atari2600Mode)),
-            Ok(()) if present_video && m.bus.control.tia_video() => (target, Some(Stop::TiaVideo)),
-            Ok(()) => (target, None),
+        let (cut, stop) = match m.advance(from.edge, output, trace) {
+            Ok(edge) if m.bus.control.fallback() => (Time::a7800(edge), Some(Stop::Atari2600Mode)),
+            Ok(edge) if present_video && m.bus.control.tia_video() => {
+                (Time::a7800(edge), Some(Stop::TiaVideo))
+            }
+            Ok(edge) => (Time::a7800(edge), None),
             Err((edge, reason)) => (Time::a7800(edge), Some(reason)),
         };
         self.machine.set_cut(cut);

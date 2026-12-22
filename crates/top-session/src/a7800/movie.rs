@@ -165,7 +165,11 @@ impl A7800Session {
     /// # Errors
     /// Refuses speculative state, duplicate recording or an invalid start cut.
     pub fn begin_movie(&mut self) -> Result<(), StateError> {
-        if self.speculative || self.movie.is_some() {
+        if self.speculative
+            || self.movie.is_some()
+            || self.debug_active()
+            || self.integrity_gate.forced
+        {
             return Err(StateError::Refused);
         }
         self.movie = Some(A7800Movie {

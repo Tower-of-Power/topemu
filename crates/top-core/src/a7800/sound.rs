@@ -324,6 +324,20 @@ impl ConnectorSound {
         (!self.write_only).then(|| chip.read(address.to_le_bytes()[0] & 15))
     }
 
+    pub(super) fn inspect_register(&self, address: u16) -> Option<u8> {
+        let chip = self.chips[self.select(address)?].as_ref()?;
+        let view = chip.debug_view();
+        let register = address.to_le_bytes()[0] & 15;
+        let channel = usize::from(register / 2);
+        match register {
+            0 | 2 | 4 | 6 => Some(view.audf[channel]),
+            1 | 3 | 5 | 7 => Some(view.audc[channel]),
+            8 => Some(view.audctl),
+            15 => Some(view.skctl),
+            _ => None,
+        }
+    }
+
     pub(super) fn write(&mut self, address: u16, value: u8) -> bool {
         let Some(chip) = self.select(address).and_then(|i| self.chips[i].as_mut()) else {
             return false;
@@ -407,6 +421,18 @@ impl Machine {
 }
 
 impl System<A7800> {
+    /// Passive per-chip inspection in POKEY 1, POKEY 2 order.
+    #[must_use]
+    pub fn a7800_pokey_debug(&self) -> [Option<top_pokey::DebugView>; 2] {
+        self.machine
+            .sys
+            .bus
+            .sound
+            .chips
+            .each_ref()
+            .map(|chip| chip.as_ref().map(Pokey::debug_view))
+    }
+
     /// Inspect the per-channel DAC codes and pin level in POKEY 1, POKEY 2 order.
     #[must_use]
     pub fn a7800_cartridge_pokey_audio(&self) -> [Option<AudioOutput>; 2] {

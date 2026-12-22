@@ -7,8 +7,11 @@ use core::num::{NonZeroU8, NonZeroU64};
 use sha2::{Digest, Sha256};
 use top_core::{
     System, Time,
-    a7800::{A7800, A7800TimingProfile, Config, HscMedia, RunError, Stop, cartridge_battery_key},
-    cartridge::a7800::Resolution,
+    a7800::{
+        A7800, A7800TimingProfile, Config, DebugRun, HscMedia, RunError, Stop,
+        cartridge_battery_key,
+    },
+    cartridge::a7800::{Conflicts, Resolution},
 };
 use top_host_api::{
     AddressSpace, AvInfo, CoreInfo, CoreSession, EnhancementClass, EventError, ExecutionPhase,
@@ -22,7 +25,7 @@ use crate::{FrameDigests, PauseHandle};
 use durable::Battery;
 use presentation::{Capture, Picture, field_info, ratio};
 
-mod debug;
+pub mod debug;
 mod durable;
 mod input;
 mod movie;
@@ -42,7 +45,7 @@ pub const FRAME_CUT: u8 = 3;
 const _: () = assert!(FRAME_CUT as u16 == top_core::a7800::FRAME_CUT_REVISION);
 
 const CAPABILITIES: SessionCaps = SessionCaps {
-    probe: false,
+    probe: true,
     layers: false,
     timestamped_input: true,
     managed_states: false,
@@ -111,6 +114,10 @@ pub struct A7800Session {
     digests: Option<FrameDigests>,
     pause: PauseHandle,
     speculative: bool,
+    debugger: Option<Box<debug::Debugger>>,
+    integrity_gate: crate::IntegrityGate,
+    catalogued_stock: bool,
+    cartridge_conflicts: Conflicts,
     info: CoreInfo,
 }
 
@@ -198,6 +205,9 @@ impl A7800Session {
         let mut session = Self::from_system(system, hash.finalize().into());
         session.cold = Some(cold);
         session.patches = patches;
+        session.catalogued_stock =
+            resolved.is_catalogued_game() && power.seed == Config::default().seed;
+        session.cartridge_conflicts = resolved.conflicts;
         session.battery = key
             .zip(session.system.a7800_cartridge_battery())
             .map(|(key, bytes)| Battery::new(key, bytes));
@@ -231,6 +241,10 @@ impl A7800Session {
             digests: None,
             pause: PauseHandle::default(),
             speculative: false,
+            debugger: None,
+            integrity_gate: crate::IntegrityGate::default(),
+            catalogued_stock: false,
+            cartridge_conflicts: Conflicts::default(),
             info: CoreInfo {
                 name: "Tower of Power Atari 7800".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -331,6 +345,9 @@ impl A7800Session {
         cold.instance = instance;
         self.system = system;
         self.states.power_cycled(&self.system);
+        if let Some(debugger) = &mut self.debugger {
+            debugger.power_cycled();
+        }
         self.picture = Picture::default();
         self.after_restore();
         Ok(())
@@ -349,13 +366,30 @@ impl A7800Session {
         self.picture.stamp(info);
     }
 
+    fn advance_interval(
+        &mut self,
+        target: Time,
+        pixels: bool,
+        debug: bool,
+    ) -> DebugRun<top_host_api::StopDetail> {
+        if debug {
+            self.advance_debug(target, pixels)
+        } else {
+            DebugRun {
+                board: self.capture.run(&mut self.system, target, pixels),
+                hits: Vec::new(),
+            }
+        }
+    }
+
     fn run_interval(&mut self, ctl: RunControl, out: &mut FrameOutputs<'_, '_>) -> RunOutcome {
         self.digests = None;
         self.last_field = None;
         self.last_stop = None;
         self.predicted = None;
         let cut = self.cut();
-        if ctl.phase == ExecutionPhase::Speculative && self.movie.is_some() {
+        let debug = self.debug_active();
+        if ctl.phase == ExecutionPhase::Speculative && (self.movie.is_some() || debug) {
             return RunOutcome::Stopped(crate::system::stopped(cut, cut));
         }
         self.speculative |= ctl.phase == ExecutionPhase::Speculative;
@@ -378,16 +412,20 @@ impl A7800Session {
         };
         if self.capture.sealed() {
             self.capture.clear();
+            if let Some(debugger) = &mut self.debugger {
+                debugger.clear_field(cut);
+            }
         }
         if self.capture.prefix.is_none() && !self.capture.incomplete {
             Self::apply_ram(&mut self.system, &self.patches);
         }
         // Capture MARIA independently of delivery. A headless caller can run
         // through a TIA selection with PCM only.
-        let mut result = self.capture.run(&mut self.system, target, true);
+        let mut run = self.advance_interval(target, true, debug);
         if !ctl.video
+            && run.hits.is_empty()
             && matches!(
-                result,
+                run.board,
                 Err(RunError::Stopped {
                     reason: Stop::TiaVideo,
                     ..
@@ -395,7 +433,7 @@ impl A7800Session {
             )
         {
             self.capture.incomplete = true;
-            result = self.capture.run(&mut self.system, target, false);
+            run = self.advance_interval(target, false, debug);
         }
         let region = self.region();
         let boundary = self
@@ -417,21 +455,41 @@ impl A7800Session {
             self.last_field = Some(info);
             self.publish(ctl, out, info);
         }
-        if let Err(error) = result {
-            self.last_stop = Some(error);
-            return RunOutcome::Stopped(debug::board_stop(
-                error,
-                self.cut(),
-                target,
-                boundary.is_some(),
-            ));
+        self.interval_outcome(ctl, target, boundary.is_some(), run)
+    }
+
+    fn interval_outcome(
+        &mut self,
+        ctl: RunControl,
+        target: Time,
+        finalized: bool,
+        run: DebugRun<top_host_api::StopDetail>,
+    ) -> RunOutcome {
+        let cut = self.cut();
+        let mut stops = debug::project_hits(run.hits);
+        let mut step_pending = false;
+        if let Some(debugger) = &mut self.debugger {
+            if finalized && let Some(stop) = debugger.end_field_step(cut) {
+                stops.push(stop);
+            }
+            step_pending = debugger.observer.step.is_some();
         }
-        if ctl.phase == ExecutionPhase::Retained && self.pause.take_field_pause() {
-            let mut stop = crate::system::stopped(self.cut(), target);
-            stop.field_finalized = boundary.is_some();
-            return RunOutcome::Stopped(stop);
+        let board_error = run.board.err();
+        if board_error.is_none()
+            && stops.is_empty()
+            && !(ctl.phase == ExecutionPhase::Retained && self.pause.take_field_pause())
+        {
+            return RunOutcome::FrameDone;
         }
-        RunOutcome::FrameDone
+        self.last_stop = board_error;
+        let mut stop = board_error.map_or_else(
+            || crate::system::stopped(cut, target),
+            |error| debug::board_stop(error, cut, target, finalized),
+        );
+        stop.field_finalized = finalized;
+        stop.stops = stops;
+        stop.step_pending = step_pending;
+        RunOutcome::Stopped(stop)
     }
 }
 
@@ -483,7 +541,7 @@ impl CoreSession for A7800Session {
         None
     }
     fn probe(&mut self) -> Option<&mut dyn Probe> {
-        None
+        Some(self)
     }
     fn layers(&mut self) -> Option<&mut dyn LayerTap> {
         None
