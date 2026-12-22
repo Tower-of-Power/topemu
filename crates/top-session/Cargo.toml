@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
+a7800-bench = ["top-core/native-bench"]
 pac-test-fixtures = ["top-core/pac-test-fixtures"]
 md-bench = []
 x32-bench = ["top-core/native-bench"]
@@ -26,4 +27,5 @@ top-time = { path = "../top-time" }
 workspace = true
 
 [dev-dependencies]
+top-core = { path = "../top-core", features = ["native-bench"] }
 top-mmi-synth = { path = "../top-mmi-synth" }

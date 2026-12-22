@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 mod a2600;
 mod a5200;
+mod a7800;
 mod gb;
 mod gdb;
 mod lynx;
@@ -554,6 +555,9 @@ fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), String> {
     if args.next_if(|arg| arg == "--lynx").is_some() {
         return lynx::dispatch(args);
     }
+    if args.next_if(|arg| arg == "--a7800").is_some() {
+        return a7800::dispatch(args);
+    }
     if args.next_if(|arg| arg == "--a5200").is_some()
         || args.peek().is_some_and(|arg| {
             std::path::Path::new(arg)
@@ -636,6 +640,7 @@ fn main() -> ExitCode {
             a5200::USAGE,
             pce::USAGE
         );
+        println!("       {}", a7800::USAGE);
         return ExitCode::SUCCESS;
     }
     match dispatch(env::args_os().skip(1)) {

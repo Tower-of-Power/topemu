@@ -29,6 +29,13 @@ impl Default for Interrupt {
 }
 
 impl Interrupt {
+    pub fn fxga() -> Self {
+        Self {
+            level0: 7,
+            ..Self::default()
+        }
+    }
+
     pub fn read(self, port: u32, lines: u8) -> u16 {
         match port & 0xc0 {
             0 => u16::from(lines),

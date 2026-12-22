@@ -44,6 +44,27 @@ impl Cache {
             .then(|| halfword(entry.words[slot], address))
     }
 
+    pub(crate) fn occupancy(&self) -> (u16, u16) {
+        self.entries
+            .iter()
+            .fold((0, 0), |(entries, blocks), entry| {
+                (
+                    entries + u16::from(entry.valid != 0),
+                    blocks + u16::from(entry.valid & 1) + u16::from(entry.valid >> 1),
+                )
+            })
+    }
+
+    pub(crate) fn replaced_subblocks(&self, address: u32) -> u8 {
+        let (index, tag, _) = Self::split(address);
+        let entry = self.entries[index];
+        if entry.tag == tag {
+            0
+        } else {
+            (entry.valid & 1) + (entry.valid >> 1)
+        }
+    }
+
     pub(crate) fn fill(&mut self, address: u32, data: u32) {
         let (index, tag, slot) = Self::split(address);
         let entry = &mut self.entries[index];
@@ -95,3 +116,23 @@ top_state::pod_struct!(Entry {
     1 => tag: u32 => 0..0x0040_0000, 2 => valid: u8 => 0..4, 3 => words: [u32; 2],
 });
 top_state::pod_struct!(Cache { 1 => entries: [Entry; ICACHE_ENTRIES] });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_different_tag_displaces_valid_subblocks() {
+        let mut cache = Cache::EMPTY;
+        cache.fill(0, 0);
+        cache.fill(4, 0);
+        assert_eq!(cache.occupancy(), (1, 2));
+        assert_eq!(cache.replaced_subblocks(4), 0);
+        assert_eq!(cache.replaced_subblocks(0x400), 2);
+        cache.fill(0x400, 0);
+        assert_eq!(cache.occupancy(), (1, 1));
+        cache.clear(1 << 8);
+        assert_eq!(cache.occupancy(), (0, 0));
+        assert_eq!(cache.replaced_subblocks(0), 0);
+    }
+}
