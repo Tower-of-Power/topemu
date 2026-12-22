@@ -17,8 +17,8 @@ use super::{
     board::BoardState,
     bus::BusState,
     firmware::{Firmware, Image},
-    gpu,
-    machine::{EPOCH, POLICY, cpu_config},
+    gpu, jerry,
+    machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
     ports::Ports,
     tom::Tom,
 };
@@ -47,7 +47,7 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
     super::cdunit::NVM_CHUNK,
 ];
 
-/// Canonical audio continuation reservation.
+/// Canonical audio continuation.
 pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 
 pub struct Parameters {
@@ -152,6 +152,12 @@ pub struct JagScalars {
     gpu: top_jrisc::Continuation,
     #[id(6)]
     ports: Ports,
+    #[id(7)]
+    jerry: top_jerry::Jerry,
+    #[id(8)]
+    dsp: top_jrisc::Continuation,
+    #[id(9)]
+    audio: top_audio::StereoBox,
 }
 
 impl JagMachine {
@@ -165,6 +171,9 @@ impl JagMachine {
             tom: self.board.tom,
             gpu: self.board.gpu.state().continuation(),
             ports: self.board.ports,
+            jerry: self.board.jerry.chip,
+            dsp: self.board.jerry.dsp.state().continuation(),
+            audio: self.board.jerry.audio,
         }
     }
 }
@@ -203,6 +212,7 @@ impl Stateful for JagMachine {
         }
         self.board.gpu = top_jrisc::Cpu::from_state(&top_jrisc::State::with_sram(s.gpu, sram))
             .expect("validated GPU continuation");
+        self.board.jerry.restore(s.jerry, &s.dsp, s.audio);
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
@@ -211,7 +221,10 @@ impl Stateful for JagMachine {
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
         describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
+        describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
+        describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
         describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -226,15 +239,21 @@ impl Stateful for JagMachine {
         hash!(CPU, s.cpu);
         hash!(super::tom::CHUNK, s.tom);
         hash!(gpu::CHUNK, s.gpu);
+        hash!(jerry::CHUNK, s.jerry);
+        hash!(jerry::DSP_CHUNK, s.dsp);
         hash!(super::ports::CHUNK, s.ports);
+        hash!(AUDIO_CHUNK, s.audio);
     }
 
     fn validate(s: &JagScalars, config: &Parameters) -> Result<(), StateError> {
         M68000::validate(&s.cpu, &cpu_config(config.grid))?;
         s.gpu.validate()?;
+        s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
+            || s.dsp.variant() != top_jrisc::Variant::Dsp
             || !s.tom.valid(config.profile.region, config.grid)
             || !matches!(s.board.ipl.level, 0 | 2)
+            || s.board.dint != s.jerry.dint()
         {
             return Err(StateError::InvalidScalar);
         }
@@ -252,8 +271,12 @@ impl Stateful for JagMachine {
                 .is_some_and(|at| !(cut.edge..u64::MAX).contains(&at))
             || s.board.ipl.since > cut.edge
             || s.gpu.now() > cut.edge.div_ceil(period)
+            || s.dsp.now() > cut.edge.div_ceil(period)
             || !s.bus.valid_at(cut)
-            || !s.bus.matches_gpu(s.gpu.pending())
+            || !s.bus.matches_risc(GPU, s.gpu.pending())
+            || !s.bus.matches_risc(DSP, s.dsp.pending())
+            || !s.jerry.valid_at(cut.edge, period)
+            || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
         {
             return Err(StateError::InvalidScalar);
         }
@@ -264,6 +287,7 @@ impl Stateful for JagMachine {
     top_state::ordered_blocks!(
         board.dram => MemId { path: BOARD.1, key: 16 },
         board.gpu_ram => MemId { path: gpu::CHUNK.1, key: 1 },
+        board.jerry.ram => jerry::DSP_RAM,
     );
 }
 
@@ -299,7 +323,10 @@ impl FileMachine for JagMachine {
         )?;
         visit(v, super::tom::CHUNK, super::tom::VERSION, &mut s.tom)?;
         visit(v, gpu::CHUNK, 1, &mut s.gpu)?;
-        visit(v, super::ports::CHUNK, 1, &mut s.ports)
+        visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
+        visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
+        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
 }
 
@@ -413,6 +440,8 @@ fn registered_file_layouts_match_descriptors() {
         (BUS.0, layout::<BusState>()),
         (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
+        (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
+        (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (super::ports::CHUNK.0, layout::<Ports>()),
     ] {
         assert_locked_layout(tag, 1, digest);

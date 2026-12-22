@@ -13,6 +13,15 @@ pub mod a2600 {
     pub use top_cart::a2600::{CatalogueEntry, MapperSource, ResolveError, classify};
     pub use top_cart::{A2600MapperError as MapperError, A2600Scheme as Scheme};
 }
+/// Atari 5200 resolver and mounted cartridge, shared by every host.
+pub mod a5200 {
+    pub use top_cart::a5200::{
+        CATALOGUE_SCHEMA, CartState, Cartridge, CartridgeError, Fact, HeaderEvidence,
+        HeaderRejection, Hotspot, Introspect, Provenance, Resolution, ResolveError, Scheme, Window,
+        facts, lookup_sha1, resolve,
+    };
+}
+
 /// The Atari Lynx cartridge resolver, for hosts that may not depend on
 /// `top-cart` directly (ADR-0027 §6.2, "Single shared resolver").
 pub mod lynx {
@@ -47,12 +56,12 @@ pub use disc::{
     IndexPoint, IsoDiagnostic, METADATA_CAP, ManifestTrack, MdPlusLoop, MdPlusPack, MdPlusTrack,
     NORMALIZER_MATH, OperaAvatar, OperaDiagnostic, OperaDirectoryEntry, OperaIndex,
     OperaLabelProvenance, OperaProbe, OperaSectorMatch, OperaSectorRole, OperaVolumeLabel,
-    OperaVolumeSummary, PCM_POLICY, PairedDisc, Provenance, RESIDENT_CAP, ResidentDisc,
-    SCRATCH_CAP, SECTOR_BYTES, SESSION_SCHEMA, SUBCODE_POLICY, SegaDiscTargetHint,
-    SessionCatalogue, SessionDiagnostic, StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord,
-    TrimRecord, cue_bin_members, cue_watch_paths, identify_disc, import_cooked_iso, import_cue,
-    import_mdplus_cue, import_pro_cue, open_paired_disc, probe_disc_file, read_disc_playlist,
-    stream_disc,
+    OperaVolumeSummary, PCM_POLICY, PairedDisc, PcfxBoard, PcfxBootRecord, PcfxBootVerdict,
+    PcfxDisc, PcfxRecordFault, Provenance, RESIDENT_CAP, ResidentDisc, SCRATCH_CAP, SECTOR_BYTES,
+    SESSION_SCHEMA, SUBCODE_POLICY, SegaDiscTargetHint, SessionCatalogue, SessionDiagnostic,
+    StreamOptions, TRACK_META_BOUND, TRIM_POLICY, TextRecord, TrimRecord, cue_bin_members,
+    cue_watch_paths, identify_disc, import_cooked_iso, import_cue, import_mdplus_cue,
+    import_pro_cue, open_paired_disc, probe_disc_file, read_disc_playlist, stream_disc,
 };
 pub use identify::{
     CartridgeLaunch, DeclaredSystem, Family, FamilyCandidates, FamilyChoice, FamilyError,
