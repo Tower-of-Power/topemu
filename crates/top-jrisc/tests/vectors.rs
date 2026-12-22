@@ -336,6 +336,26 @@ fn errata_indexed_store_stale_data_alias_and_external_load_waw() {
 }
 
 #[test]
+fn a_local_load_waits_for_an_older_external_load_into_its_register() {
+    for variant in [Variant::Gpu, Variant::Dsp] {
+        let row = variant.sram_base() + 0x100;
+        let mut cpu = program(variant, &[ins(41, 1, 2), ins(41, 3, 2), ins(35, 5, 4), NOP]);
+        assert!(cpu.write_local(row, 0xcafe));
+        cpu.set_register(0, 1, EXTERNAL);
+        cpu.set_register(0, 3, row);
+        let mut bus = FixtureBus {
+            ready: 12,
+            ..FixtureBus::default()
+        };
+        run(&mut cpu, &mut bus, 11);
+        assert_eq!(cpu.registers(0)[4], 0, "the local load overtook");
+        run(&mut cpu, &mut bus, 20);
+        assert_eq!(cpu.registers(0)[2], 0xcafe);
+        assert_eq!(cpu.registers(0)[4], 5);
+    }
+}
+
+#[test]
 fn divider_raw_remainder_fixed_zero_and_dependent_divides() {
     for (d, divisor, mode, quotient, remain) in [
         (10, 3, 0, 3, 1),

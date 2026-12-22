@@ -527,7 +527,11 @@
 //!   external loads can be outstanding, subject to gateway backpressure.
 //!   Preserve ordering through the gateway: a store waits for older
 //!   external loads in the normal path, and later accesses wait on a busy
-//!   gateway. The DSP erratum in note 12 applies separately. **Official
+//!   gateway. A load waits for an older load into the same register, also
+//!   when the older one is external and the newer one is local: the Jaguar CD
+//!   boot code's I²S handler reads a serial register and then its own
+//!   return address into one register.
+//!   The DSP erratum in note 12 applies separately. **Official
 //!   stage timings and queue bounds / single-source (VJ timing analysis)
 //!   local-store estimate.** [1](#references) [2](#references) [7](#references) U-2820.
 //! - When a request is external, submit the master, physical byte address,

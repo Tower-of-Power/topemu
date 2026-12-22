@@ -20,14 +20,18 @@ use top_core::{
     },
 };
 use top_host_api::{
-    CoreSession, ExecutionPhase, FrameOutputs, HostEvent, HostEventKind, RunControl, RunOutcome,
-    StateContext, StateError, StateSink, StateSource, VideoOut,
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CoreSession, ExecutionPhase, FrameOutputs,
+    HostEvent, HostEventKind, JagDeviceCapture, Probe, Rule, RuleAction, RuleSelector, RunControl,
+    RunOutcome, SourceId, StateContext, StateError, StateSink, StateSource, StepUnit, VideoOut,
 };
-use top_session::jag::JagSession;
+use top_session::{
+    M68K, M68K_SPACE,
+    jag::{DSP, DSP_SPACE, GPU, GPU_SPACE, JagSession},
+};
 
 use super::pce::{write_output, write_ppm, write_wav};
 
-pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
+pub(super) const USAGE: &str = "top-run --jag FIELDS --boot FILE --wave FILE [--cart FILE] [--cd-bios FILE [--disc FILE]] [--memory-track FILE] [--model k|m|stub93|stub94] [--developer] [--pal]\n         [--pad FIELD:KEY+KEY]... [--shots DIR] [--every N] [--audio-out PATH.wav] [--saves DIR] [--reload FIELD] [--state-in FILE] [--state-out FILE] [--probe] [--peek 68000|gpu|dsp:ADDRESS:LENGTH]... [--list 68000|gpu|dsp:ADDRESS:ROWS]...\n         [--watch 68000|gpu|dsp:ADDRESS]... [--trace 68000|gpu|dsp[@PC]:STEPS] | [--exact]\n         keys: up down left right a b c option pause 0-9 star hash; an empty list releases everything";
 
 const KEYS: [(&str, u16); 9] = [
     ("b", 1),
@@ -95,6 +99,13 @@ struct Options {
     audio: Option<PathBuf>,
     saves: Option<PathBuf>,
     reload: Option<u64>,
+    state_in: Option<PathBuf>,
+    state_out: Option<PathBuf>,
+    probe: bool,
+    peeks: Vec<Range>,
+    lists: Vec<Range>,
+    watches: Vec<(SourceId, AddressSpace, u64)>,
+    trace: Option<Trace>,
     exact: bool,
 }
 
@@ -104,7 +115,6 @@ impl Options {
             fields: args
                 .next()
                 .and_then(|n| n.to_str()?.parse().ok())
-                .filter(|&n| n > 0)
                 .ok_or(USAGE)?,
             ..Self::default()
         };
@@ -114,6 +124,7 @@ impl Options {
                 "--developer" => out.developer = true,
                 "--pal" => out.pal = true,
                 "--exact" => out.exact = true,
+                "--probe" => out.probe = true,
                 _ => {
                     let value = args.next().ok_or(USAGE)?;
                     let number = || value.to_str()?.parse::<u64>().ok().filter(|&n| n > 0);
@@ -126,6 +137,22 @@ impl Options {
                         "--memory-track" => out.memory_track = Some(value.into()),
                         "--shots" => out.shots = Some(value.into()),
                         "--audio-out" => out.audio = Some(value.into()),
+                        "--state-in" => out.state_in = Some(value.into()),
+                        "--state-out" => out.state_out = Some(value.into()),
+                        "--peek" => {
+                            out.peeks
+                                .push(value.to_str().and_then(peek_range).ok_or(USAGE)?);
+                        }
+                        "--list" => {
+                            out.lists
+                                .push(value.to_str().and_then(peek_range).ok_or(USAGE)?);
+                        }
+                        "--watch" => out
+                            .watches
+                            .push(value.to_str().and_then(watch).ok_or(USAGE)?),
+                        "--trace" => {
+                            out.trace = Some(value.to_str().and_then(Trace::parse).ok_or(USAGE)?);
+                        }
                         "--saves" => out.saves = Some(value.into()),
                         "--every" => out.every = Some(number().ok_or(USAGE)?),
                         "--reload" => out.reload = Some(number().ok_or(USAGE)?),
@@ -305,7 +332,45 @@ pub(super) fn dispatch(args: impl Iterator<Item = OsString>) -> Result<(), Strin
     if let Some(dir) = &options.shots {
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
     }
+    if let Some(path) = &options.state_in {
+        session
+            .load_state(StateContext::File, StateSource::Bytes(&read(path)?))
+            .map_err(|error| format!("{}: {error:?}", path.display()))?;
+    }
+    if options.probe {
+        session
+            .set_jag_faults(true)
+            .map_err(|error| format!("guest faults: {error:?}"))?;
+        if options.cd_bios.is_some() {
+            session
+                .set_jag_device_capture(Some(JagDeviceCapture::Cd))
+                .map_err(|error| format!("CD history: {error:?}"))?;
+        }
+    }
+    for &(source, space, address) in &options.watches {
+        session
+            .set_rule(Rule {
+                source,
+                selector: RuleSelector::Access {
+                    space: AccessSpace::Architectural(space),
+                    addresses: address..=address,
+                    kind: AccessKind::Write,
+                    lanes: 0,
+                    phase: AccessPhase::Post,
+                    value: None,
+                    status: None,
+                    action: RuleAction::Stop,
+                },
+            })
+            .map_err(|error| format!("watch: {error:?}"))?;
+    }
     play(&options, &mut session)?;
+    if let Some(trace) = options.trace {
+        trace.run(&mut session)?;
+    }
+    if let Some(path) = &options.state_out {
+        write_output(path, &state(&mut session)?)?;
+    }
     if let Some(dir) = &options.saves {
         fs::create_dir_all(dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         for kind in SaveKind::ALL {
@@ -344,28 +409,38 @@ fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
                     .map_err(|error| format!("input at field {field}: {error:?}"))?;
             }
         }
-        let mut out = FrameOutputs {
-            video: VideoOut::None,
-            audio: &mut sound,
-            effects: &mut Effects,
-        };
         let control = RunControl {
             video: true,
             audio: true,
             audio_never_needed: false,
             phase: ExecutionPhase::Retained,
         };
-        let outcome = session.run_frame(control, &mut out);
-        if let VideoOut::Software(frame) = out.video {
-            video.update(frame.width.to_le_bytes());
-            video.update(frame.height.to_le_bytes());
-            video.update(frame.pixels);
-            if (field % every == 0 || field == options.fields)
-                && let Some(dir) = &options.shots
-            {
-                write_ppm(&dir.join(format!("{field:06}.ppm")), frame)?;
+        let outcome = loop {
+            let mut out = FrameOutputs {
+                video: VideoOut::None,
+                audio: &mut sound,
+                effects: &mut Effects,
+            };
+            let outcome = session.run_frame(control, &mut out);
+            if let VideoOut::Software(frame) = out.video {
+                video.update(frame.width.to_le_bytes());
+                video.update(frame.height.to_le_bytes());
+                video.update(frame.pixels);
+                if (field % every == 0 || field == options.fields)
+                    && let Some(dir) = &options.shots
+                {
+                    write_ppm(&dir.join(format!("{field:06}.ppm")), frame)?;
+                }
             }
-        }
+            match &outcome {
+                RunOutcome::Stopped(stop) if !options.watches.is_empty() => {
+                    for hit in &stop.stops {
+                        println!("field={field} stop {hit:?}");
+                    }
+                }
+                _ => break outcome,
+            }
+        };
         if outcome != RunOutcome::FrameDone {
             return Err(format!("stopped in field {field}: {outcome:?}"));
         }
@@ -388,6 +463,9 @@ fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
                 digests.line()
             );
             sound.peak = 0;
+            if options.probe || !options.peeks.is_empty() || !options.lists.is_empty() {
+                describe(session, options);
+            }
         }
     }
     let speed = started.elapsed();
@@ -403,15 +481,165 @@ fn play(options: &Options, session: &mut JagSession) -> Result<(), String> {
     Ok(())
 }
 
+fn state(session: &mut JagSession) -> Result<Vec<u8>, String> {
+    let mut bytes = Bytes::default();
+    session
+        .save_state(StateContext::File, &mut bytes)
+        .map_err(|error| format!("save state: {error:?}"))?;
+    Ok(bytes.0)
+}
+
+type Range = (SourceId, AddressSpace, u64, usize);
+
+fn cpu(name: &str) -> Option<(SourceId, AddressSpace)> {
+    Some(match name {
+        "68000" => (M68K, M68K_SPACE),
+        "gpu" => (GPU, GPU_SPACE),
+        "dsp" => (DSP, DSP_SPACE),
+        _ => return None,
+    })
+}
+
+/// `CPU:ADDRESS:LENGTH`, with a hexadecimal address.
+fn peek_range(text: &str) -> Option<Range> {
+    let (range, len) = text.rsplit_once(':')?;
+    let (source, space, address) = watch(range)?;
+    Some((source, space, address, len.parse().ok()?))
+}
+
+/// `CPU:ADDRESS`, with a hexadecimal address.
+fn watch(text: &str) -> Option<(SourceId, AddressSpace, u64)> {
+    let (name, address) = text.split_once(':')?;
+    let (source, space) = cpu(name)?;
+    Some((source, space, u64::from_str_radix(address, 16).ok()?))
+}
+
+/// One processor followed instruction by instruction after the run.
+#[derive(Clone, Copy)]
+struct Trace {
+    source: SourceId,
+    from: Option<u32>,
+    steps: u32,
+}
+
+impl Trace {
+    fn parse(text: &str) -> Option<Self> {
+        let (target, steps) = text.split_once(':')?;
+        let (name, from) = target.split_once('@').unzip();
+        Some(Self {
+            source: cpu(name.unwrap_or(target))?.0,
+            from: match from {
+                Some(pc) => Some(u32::from_str_radix(pc, 16).ok()?),
+                None => None,
+            },
+            steps: steps.parse().ok()?,
+        })
+    }
+
+    /// Print each instruction with the registers it changed.
+    fn run(self, session: &mut JagSession) -> Result<(), String> {
+        let resume = |session: &mut JagSession| loop {
+            let outcome = session.run_frame(
+                RunControl {
+                    video: false,
+                    audio: false,
+                    audio_never_needed: false,
+                    phase: ExecutionPhase::Retained,
+                },
+                &mut FrameOutputs {
+                    video: VideoOut::None,
+                    audio: &mut Sound::default(),
+                    effects: &mut Effects,
+                },
+            );
+            if outcome != RunOutcome::FrameDone {
+                break;
+            }
+        };
+        let failed = |error| format!("trace: {error:?}");
+        if let Some(pc) = self.from {
+            let rule = session
+                .set_rule(Rule {
+                    source: self.source,
+                    selector: RuleSelector::Instruction { pc },
+                })
+                .map_err(failed)?;
+            resume(session);
+            session.clear_rule(rule).map_err(failed)?;
+        }
+        let mut before = session.registers(self.source).map_err(failed)?;
+        for _ in 0..self.steps {
+            let pc = session.location(self.source).map_err(failed)?.pc;
+            let text = session
+                .listing(self.source, pc, 1)
+                .ok()
+                .and_then(|rows| rows.first().map(|row| row.text.clone()))
+                .unwrap_or_default();
+            session
+                .step(StepUnit::Instruction {
+                    master: self.source,
+                })
+                .map_err(failed)?;
+            resume(session);
+            let after = session.registers(self.source).map_err(failed)?;
+            let changed: Vec<_> = before
+                .iter()
+                .zip(&after)
+                .filter(|(old, new)| old.value != new.value && new.name != "PC")
+                .map(|(_, new)| format!("{}={:x}", new.name, new.value))
+                .collect();
+            println!(
+                "{} {pc:06x} {text:<40} {}",
+                session.cut().edge,
+                changed.join(" ")
+            );
+            before = after;
+        }
+        Ok(())
+    }
+}
+
+/// Print every processor's registers and the next instructions, the CD unit
+/// and the requested memory.
+fn describe(session: &JagSession, options: &Options) {
+    for cpu in session.cpus() {
+        let registers = session.registers(cpu.source).unwrap_or_default();
+        let line: Vec<_> = registers
+            .iter()
+            .map(|register| format!("{}={:x}", register.name, register.value))
+            .collect();
+        println!("  {}: {}", cpu.name, line.join(" "));
+        if let Ok(at) = session.location(cpu.source) {
+            for row in session.listing(cpu.source, at.pc, 6).unwrap_or_default() {
+                println!("    {:06x} {}", row.pc, row.text);
+            }
+        }
+    }
+    if let Some(cd) = session.jag_cd_view() {
+        println!("  {cd:?}");
+    }
+    for &(source, _, address, rows) in &options.lists {
+        let start = u32::try_from(address).unwrap_or(u32::MAX);
+        for row in session.listing(source, start, rows).unwrap_or_default() {
+            println!("    {:06x} {}", row.pc, row.text);
+        }
+    }
+    for &(_, space, address, len) in &options.peeks {
+        let mut bytes = vec![0; len];
+        match session.peek(space, address, &mut bytes) {
+            Ok(()) => {
+                for (row, chunk) in bytes.chunks(16).enumerate() {
+                    let hex: Vec<_> = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
+                    println!("  {:06x} {}", address + 16 * row as u64, hex.join(" "));
+                }
+            }
+            Err(error) => println!("  {address:06x} {error:?}"),
+        }
+    }
+}
+
 /// Save a File state, load it back and require the same bytes again.
 fn reload(session: &mut JagSession) -> Result<(), String> {
-    let state = |session: &mut JagSession| {
-        let mut bytes = Bytes::default();
-        session
-            .save_state(StateContext::File, &mut bytes)
-            .map_err(|error| format!("save state: {error:?}"))?;
-        Ok::<_, String>(bytes.0)
-    };
     let saved = state(session)?;
     session
         .load_state(StateContext::File, StateSource::Bytes(&saved))

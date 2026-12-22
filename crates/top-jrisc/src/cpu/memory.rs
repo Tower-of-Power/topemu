@@ -102,6 +102,15 @@ impl Cpu {
     }
 
     pub(super) fn can_enqueue(&self, memory: Memory) -> bool {
+        // Note 8. Loads into one register finish in program order.
+        if memory.kind == Kind::Read
+            && (self.external_load_pending(memory.register, None)
+                || self.st.local.is_some_and(|older| {
+                    older.kind == Kind::Read && older.register == memory.register
+                }))
+        {
+            return false;
+        }
         if self.local_data(memory.address) {
             return self.st.local.is_none() && self.st.matrix.is_none();
         }
