@@ -6,7 +6,7 @@ use top_agb_ppu::ports::VideoSpace;
 use top_arm::gba::GbaSnapshot;
 use top_bus::{CycleKind, CycleReq, ProbeEvent, Size};
 
-use super::{Gba, GbaCut, RunError, System, board::reference};
+use super::{Gba, GbaCut, RunError, Sound, System, board::reference};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GbaRegion {
@@ -268,6 +268,12 @@ impl System<Gba> {
             request.request = top_time::Time::gba(reference(request.request.edge));
         }
         snapshot
+    }
+
+    /// Board sound for observers: per-channel stems, FIFO levels and the PSG.
+    #[must_use]
+    pub const fn gba_sound(&self) -> &Sound {
+        &self.machine.sys.devices.sound
     }
 
     /// Saved context for attaching an observer during a held transaction.

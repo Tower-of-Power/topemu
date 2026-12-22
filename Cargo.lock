@@ -3314,6 +3314,7 @@ dependencies = [
  "top-6502",
  "top-a2600",
  "top-agb-ppu",
+ "top-antic",
  "top-apu",
  "top-arm",
  "top-audio",
@@ -3326,9 +3327,12 @@ dependencies = [
  "top-gb-apu",
  "top-gb-ppu",
  "top-gsu",
+ "top-gtia",
  "top-hg51b",
+ "top-huc6271",
  "top-huc6272",
  "top-huc6280",
+ "top-hucpsg",
  "top-io",
  "top-jerry",
  "top-jrisc",
@@ -3337,6 +3341,7 @@ dependencies = [
  "top-m68000",
  "top-m92",
  "top-madam",
+ "top-maria",
  "top-md",
  "top-mikey",
  "top-mmi-synth",
@@ -3853,6 +3858,7 @@ dependencies = [
  "top-mmi-synth",
  "top-probe",
  "top-state",
+ "top-time",
 ]
 
 [[package]]
@@ -3994,6 +4000,10 @@ dependencies = [
 [[package]]
 name = "top-tom"
 version = "0.1.0"
+dependencies = [
+ "top-bus",
+ "top-state",
+]
 
 [[package]]
 name = "top-ui"

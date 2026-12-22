@@ -385,7 +385,7 @@ use top_agb_ppu::{
 };
 use top_arm::gba::{GbaBusReceipt, GbaConfig as ArmConfig, GbaCpu, GbaInputs, GbaSnapshot};
 use top_bus::arm::{ArmCycleKind, ArmEndian, ArmMeta, arm_cycle_req, extract_read};
-use top_bus::av::FrameSink;
+use top_bus::av::{FrameSink, PcmBatch};
 use top_bus::{
     Access, Bus, Cycle, CycleKind, CycleReq, CycleStatus, Finish, Limit, Master, MasterId,
     ProbeEvent, Received, SampleAt, Size, Timing,
@@ -398,7 +398,7 @@ use super::{
     SeatId,
     cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
-    devices::{Devices, SilentSound, Slot},
+    devices::{Devices, Slot},
     dma::Dma,
     frame::PixelOutput,
     irq::Irq,
@@ -503,7 +503,7 @@ impl GbaConfig {
             id.tie_rev,
             id.frame_cut_rev,
             id.audio_rev,
-        ) != (1, 1, 1, 1, 1)
+        ) != (super::state::GBA_BEHAVIOR_EPOCH, 1, 1, 1, 1)
             || id.schema_sha256 != super::state::layout_identity()
         {
             return Err(GbaConfigError::Revisions);
@@ -1111,7 +1111,7 @@ impl Machine {
 
     pub(super) fn next(&self) -> u64 {
         reference(self.board.tick)
-            .min(self.devices.sound.deadline())
+            .min(self.devices.sound.next_sample_edge().edge())
             .min(
                 self.devices
                     .cart
@@ -1154,6 +1154,7 @@ impl Machine {
         };
         self.devices.ppu.reset_raster(MasterCycle(at));
         self.devices.sio = SerialBaseline::default();
+        self.devices.sound.reset(MasterCycle(at));
         self.devices.cart.reset();
         self.dma = Dma::default();
         self.timers = Timers::default();
@@ -1168,9 +1169,7 @@ impl Machine {
         let at = self.board.tick;
         let cycle = MasterCycle(at);
         let oscillator = edge == reference(at);
-        if self.devices.sound.deadline() == edge {
-            self.devices.sound.advance(edge, out);
-        }
+        self.publish_audio(edge, out);
         while let Some(input) = self.board.inputs[0].filter(|e| e.edge == edge) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[INPUT_SLOTS - 1] = None;
@@ -1235,7 +1234,9 @@ impl Machine {
                 self.dma.request(cycle, DmaRequest::FifoB);
             }
         });
-        self.devices.sound.latch_pwm(cycle);
+        if self.devices.sound.next_deadline() == Some(cycle) {
+            self.devices.sound.latch_pwm(cycle);
+        }
         raises |= self.prefetch_edge(at, &mut trace);
 
         self.board.irq = irq;
@@ -1271,6 +1272,21 @@ impl Machine {
             &mut trace,
         );
         self.board.tick += 1;
+    }
+
+    /// Row 1 of the same-edge table: close the audio window and publish the
+    /// sample due at `edge`.
+    fn publish_audio(&mut self, edge: u64, out: &mut dyn FrameSink) {
+        if self.devices.sound.next_sample_edge().edge() != edge {
+            return;
+        }
+        if let Some(sample) = self.devices.sound.publish_sample(GbaCut::new(edge)) {
+            out.pcm(PcmBatch {
+                first: sample.index,
+                rate: 48_000,
+                frames: &[sample.frame],
+            });
+        }
     }
 
     fn cart_edge(&mut self, edge: u64) -> u16 {
@@ -1793,7 +1809,7 @@ impl Machine {
         }
         match offset {
             0..=0x57 => self.devices.ppu.peek_mmio(offset, size),
-            0x60..=0xa7 => SilentSound::peek_mmio(offset, size),
+            0x60..=0xa7 => self.devices.sound.peek(MasterCycle(at), offset, size),
             _ => read_mmio_lanes(offset, size, |lane| match lane {
                 0xb0..=0xdf => self.dma.read(lane),
                 0x100..=0x10f => Some(self.timers.read(at, lane)),
@@ -2277,6 +2293,11 @@ impl Machine {
         self.dma.write(at, 0xd8, Size::Long, 0x0300_0100);
         self.dma
             .write(at, 0xdc, Size::Long, 0x8000_0000 | u32::from(count));
+    }
+
+    /// Stop the CPU so only devices and DMA use the bus.
+    pub(super) fn seed_halt_fixture(&mut self) {
+        self.board.halted = true;
     }
 
     pub(super) fn seed_split_fixture(&mut self) {

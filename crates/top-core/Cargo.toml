@@ -28,12 +28,17 @@ psg-coverage = ["top-psg/path-coverage"]
 
 [dependencies]
 top-mikey = { path = "../top-mikey" }
+top-maria = { path = "../top-maria" }
 top-suzy = { path = "../top-suzy" }
 top-6502 = { path = "../top-6502" }
+top-antic = { path = "../top-antic" }
+top-gtia = { path = "../top-gtia" }
+top-pokey = { path = "../top-pokey" }
 top-w65c816 = { path = "../top-w65c816" }
 top-gsu = { path = "../top-gsu" }
 top-hg51b = { path = "../top-hg51b" }
 top-huc6280 = { path = "../top-huc6280" }
+top-hucpsg = { path = "../top-hucpsg" }
 top-spc700 = { path = "../top-spc700" }
 top-upd77c25 = { path = "../top-upd77c25" }
 top-sdsp = { path = "../top-sdsp" }
@@ -74,6 +79,7 @@ top-sm83 = { path = "../top-sm83" }
 top-agb-ppu = { path = "../top-agb-ppu" }
 top-gb-ppu = { path = "../top-gb-ppu" }
 top-svp = { path = "../top-svp" }
+top-huc6271 = { path = "../top-huc6271" }
 top-huc6272 = { path = "../top-huc6272" }
 top-v810 = { path = "../top-v810" }
 top-vdp = { path = "../top-vdp" }
@@ -86,7 +92,6 @@ top-a2600 = { path = "../top-a2600" }
 top-sms = { path = "../top-sms" }
 
 [dev-dependencies]
-top-pokey = { path = "../top-pokey" }
 top-cart = { path = "../top-cart", features = ["identify"] }
 tempfile = "3"
 top-music = { path = "../top-music" }

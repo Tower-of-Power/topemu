@@ -18,6 +18,7 @@ use super::{
     Pce, PceHostInput,
     board::{CD, CD_DMA, CPU, Machine, TABLE, VIDEO, VIDEO_DMA},
     cpu_bus::{self, CpuBus, Effect},
+    expansion::Expansion,
     state::PceScalars,
 };
 use crate::{
@@ -54,6 +55,7 @@ impl Machine {
     fn deadline(&self, cut: u64, limit: u64) -> Option<u64> {
         let mut next = Deadline::new(limit);
         next.include(self.board.next_host());
+        next.include(self.devices.expansion.next_tray().map(|e| e.at));
         next.include(Some(self.board.next_master));
         next.include(Some(self.devices.sound.next_edge()));
         next.include(Some(self.devices.video.next_edge()));
@@ -83,12 +85,11 @@ impl Machine {
             cursor = at + 1;
             run.verify_cut(at);
         }
-        self.devices.sound.advance_cut(run.stop_at);
     }
 
     fn service<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, sink: &mut dyn FrameSink) {
         let master_due = self.board.next_master == at;
-        self.admit_inputs(run, at);
+        let tray_changed = self.admit_inputs(run, at);
         let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
         if reset {
             if let Some(pins) = self.devices.reset(at) {
@@ -107,6 +108,8 @@ impl Machine {
             }
             if reset {
                 self.devices.sound.reset(at);
+            } else if tray_changed {
+                self.devices.sound.set_cdda(at, [0; 2]);
             }
         }
         self.service_video(run, at, sink);
@@ -123,8 +126,22 @@ impl Machine {
         }
     }
 
-    fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) {
-        while let Some(event) = self.board.take_host(at) {
+    fn admit_inputs<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64) -> bool {
+        let mut tray_changed = false;
+        loop {
+            let pad_ordinal = self.board.next_host_ordinal(at);
+            if let Expansion::Cd(cd) = &mut self.devices.expansion
+                && cd.next_tray().is_some_and(|e| {
+                    e.at == at && pad_ordinal.is_none_or(|ordinal| e.ordinal < ordinal)
+                })
+            {
+                tray_changed |= cd.apply_tray();
+                run.exec.hooks().work(Stage::PceExpansion, 1);
+                continue;
+            }
+            let Some(event) = self.board.take_host(at) else {
+                break;
+            };
             let buttons = {
                 let hooks = run.exec.hooks();
                 let _guard = hooks.scope(Stage::PceInput);
@@ -150,6 +167,7 @@ impl Machine {
                 },
             );
         }
+        tray_changed
     }
 
     fn service_video<X: Exec>(
@@ -182,8 +200,8 @@ impl Machine {
         if wire_due || dma_due {
             let hooks = run.exec.hooks();
             let _guard = hooks.scope(Stage::PceExpansion);
-            if wire_due {
-                self.devices.expansion.service(at);
+            if wire_due && let Some(sample) = self.devices.expansion.service(at) {
+                self.devices.sound.set_cdda(at, sample);
             }
             if dma_due {
                 self.devices.expansion.service_dma(CD_DMA, at);

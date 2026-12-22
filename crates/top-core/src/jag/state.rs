@@ -181,10 +181,10 @@ impl JagMachine {
     }
 }
 
-fn describe<T: Pod>(w: &mut impl Put, (tag, path): ([u8; 4], [u8; 4])) {
+fn describe<T: Pod>(w: &mut impl Put, (tag, path): ([u8; 4], [u8; 4]), version: u16) {
     w.put(&path);
     w.put(&tag);
-    1u16.put(w);
+    version.put(w);
     T::describe(w);
 }
 
@@ -221,16 +221,16 @@ impl Stateful for JagMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<BoardState>(w, BOARD);
-        describe::<BusState>(w, BUS);
-        describe::<top_m68000::Scalars>(w, CPU);
-        describe::<Tom>(w, super::tom::CHUNK);
-        describe::<top_jrisc::Continuation>(w, gpu::CHUNK);
-        describe::<blitter::State>(w, blitter::CHUNK);
-        describe::<top_jerry::Jerry>(w, jerry::CHUNK);
-        describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK);
-        describe::<Ports>(w, super::ports::CHUNK);
-        describe::<top_audio::StereoBox>(w, AUDIO_CHUNK);
+        describe::<BoardState>(w, BOARD, 1);
+        describe::<BusState>(w, BUS, 1);
+        describe::<top_m68000::Scalars>(w, CPU, 1);
+        describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
+        describe::<top_jrisc::Continuation>(w, gpu::CHUNK, 1);
+        describe::<blitter::State>(w, blitter::CHUNK, 1);
+        describe::<top_jerry::Jerry>(w, jerry::CHUNK, 1);
+        describe::<top_jrisc::Continuation>(w, jerry::DSP_CHUNK, 1);
+        describe::<Ports>(w, super::ports::CHUNK, 1);
+        describe::<top_audio::StereoBox>(w, AUDIO_CHUNK, 1);
     }
 
     fn scalar_instances<F: FnMut([u8; 4], [u8; 4], u64)>(s: &JagScalars, mut f: F) {
@@ -258,7 +258,7 @@ impl Stateful for JagMachine {
         s.dsp.validate()?;
         if s.gpu.variant() != top_jrisc::Variant::Gpu
             || s.dsp.variant() != top_jrisc::Variant::Dsp
-            || !s.tom.valid()
+            || !s.tom.valid(config.profile.region, config.grid)
             || blitter::Blitter::from_state(&s.blitter).is_none()
             || !matches!(s.board.ipl.level, 0 | 2)
             || s.board.dint != s.jerry.dint()
@@ -304,13 +304,14 @@ impl Stateful for JagMachine {
 fn visit<T: Pod>(
     v: &mut impl Visitor,
     (tag, path): ([u8; 4], [u8; 4]),
+    version: u16,
     value: &mut T,
 ) -> Result<(), Error> {
     v.instance(
         path,
         &Schema {
             tag,
-            version: 1,
+            version,
             previous: None,
         },
         value,
@@ -319,8 +320,8 @@ fn visit<T: Pod>(
 
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
-        visit(v, BOARD, &mut s.board)?;
-        visit(v, BUS, &mut s.bus)?;
+        visit(v, BOARD, 1, &mut s.board)?;
+        visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
             CPU.1,
             &Schema {
@@ -330,13 +331,13 @@ impl FileMachine for JagMachine {
             },
             v,
         )?;
-        visit(v, super::tom::CHUNK, &mut s.tom)?;
-        visit(v, gpu::CHUNK, &mut s.gpu)?;
-        visit(v, blitter::CHUNK, &mut s.blitter)?;
-        visit(v, jerry::CHUNK, &mut s.jerry)?;
-        visit(v, jerry::DSP_CHUNK, &mut s.dsp)?;
-        visit(v, super::ports::CHUNK, &mut s.ports)?;
-        visit(v, AUDIO_CHUNK, &mut s.audio)
+        visit(v, super::tom::CHUNK, super::tom::VERSION, &mut s.tom)?;
+        visit(v, gpu::CHUNK, 1, &mut s.gpu)?;
+        visit(v, blitter::CHUNK, 1, &mut s.blitter)?;
+        visit(v, jerry::CHUNK, 1, &mut s.jerry)?;
+        visit(v, jerry::DSP_CHUNK, 1, &mut s.dsp)?;
+        visit(v, super::ports::CHUNK, 1, &mut s.ports)?;
+        visit(v, AUDIO_CHUNK, 1, &mut s.audio)
     }
 }
 
@@ -449,7 +450,6 @@ fn registered_file_layouts_match_descriptors() {
         (BOARD.0, layout::<BoardState>()),
         (BUS.0, layout::<BusState>()),
         (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
-        (super::tom::CHUNK.0, layout::<Tom>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
         (jerry::CHUNK.0, layout::<top_jerry::Jerry>()),
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
@@ -458,4 +458,5 @@ fn registered_file_layouts_match_descriptors() {
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(super::tom::CHUNK.0, super::tom::VERSION, layout::<Tom>());
 }
