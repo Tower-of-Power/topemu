@@ -617,9 +617,10 @@ Ordering, set by the architecture guardian:
   (`docs/adr/0041-pluggable-connections-mega-drive.md:679-681`).
 
 1. This ADR. Check: `python3 tools/arch_lint.py`.
-2. `top-workbench`: instants, `Seat`, turn rule, router, log, and hold and release (§2.9.1), with synthetic
-   seats of unequal rates. Checks: `cargo test -p top-workbench`,
-   `python3 tools/arch_lint.py`, clippy for the crate.
+2. `top-workbench`: instants, `Seat`, turn rule, router, log, and hold and
+   release (§2.9.1), with synthetic seats of unequal rates. Checks:
+   `cargo test -p top-workbench`, `python3 tools/arch_lint.py`, clippy for
+   the crate.
 3. Bench file and bench movie, golden bytes. Check:
    `cargo test -p top-workbench`.
 4. `FieldSeat` and `BenchDriver` in `top-runtime`, headless. The existing
@@ -628,8 +629,9 @@ Ordering, set by the architecture guardian:
    (`crates/top-test-pattern/src/lib.rs:28`); it gains a rate parameter so
    two seats can differ. A test injects host-clock jitter and requires equal
    state hashes. Check: `cargo test -p top-runtime bench`.
-5. Split layout in `top-ui` and wiring in `apps/top-app`; router and audio
-   balance, hold and advance controls. Checks: the interface gallery test and a frame dump.
+5. Split layout in `top-ui` and wiring in `apps/top-app`; router, balance,
+   hold and advance controls. Checks: the interface gallery test and a frame
+   dump.
 6. Bench rewind and bench save slots. Check: `cargo test -p top-runtime bench`.
 7. Bench mode in `tools/top-bench`; then parallel components behind the
    delay-injection test.
