@@ -181,8 +181,35 @@ fn controller(value: &str) -> Option<Controller> {
         "joystick" => Controller::Joystick,
         "paddles" => Controller::Paddles,
         "lightgun" => Controller::LightGun,
+        "driving" => Controller::Driving,
+        "keypad" => Controller::Keypad,
+        "trackball" => Controller::Trackball,
+        "st-mouse" => Controller::StMouse,
+        "amiga-mouse" => Controller::AmigaMouse,
+        "snes2atari" => Controller::Snes2Atari,
+        "atarivox" => Controller::AtariVox,
         "none" => Controller::None,
         _ => return None,
+    })
+}
+
+/// The session's device id for a stored jack choice; `None` for "From the
+/// game" and unknown values.
+#[must_use]
+pub fn device_id(value: &str) -> Option<u32> {
+    Some(match controller(value)? {
+        Controller::ProLine => crate::input::A7800_PROLINE,
+        Controller::Joystick => crate::input::A7800_JOYSTICK,
+        Controller::Paddles => crate::input::A7800_PADDLES,
+        Controller::LightGun => crate::input::A7800_LIGHT_GUN,
+        Controller::Driving => crate::input::A7800_DRIVING,
+        Controller::Keypad => crate::input::A7800_KEYPAD,
+        Controller::Trackball => crate::input::A7800_TRACKBALL,
+        Controller::StMouse => crate::input::A7800_ST_MOUSE,
+        Controller::AmigaMouse => crate::input::A7800_AMIGA_MOUSE,
+        Controller::Snes2Atari => crate::input::A7800_SNES2ATARI,
+        Controller::AtariVox => crate::input::A7800_ATARIVOX,
+        Controller::None | Controller::Mega7800 => 0,
     })
 }
 
@@ -407,8 +434,17 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
         ("joystick", "Atari joystick"),
         ("paddles", "Atari paddles"),
         ("lightgun", "XG-1 light gun"),
+        ("driving", "Driving controller"),
+        ("keypad", "Atari keypad"),
+        ("trackball", "Trak-Ball"),
+        ("st-mouse", "Atari ST mouse"),
+        ("amiga-mouse", "Amiga mouse"),
+        ("snes2atari", "SNES2Atari adapter"),
         ("none", "Nothing"),
     ];
+    // The save device only works in the right jack.
+    let mut right_devices = devices.to_vec();
+    right_devices.insert(devices.len() - 1, ("atarivox", "SaveKey / AtariVox"));
     let mut rows = vec![at_start(def(
         "general",
         A7800_REGION_KEY,
@@ -423,7 +459,7 @@ pub fn a7800_option_schema() -> (Vec<OptionCategory>, Vec<OptionDef>) {
             key,
             if port == 0 { "Left jack" } else { "Right jack" },
             "What is plugged into this jack.",
-            &devices,
+            if port == 0 { &devices } else { &right_devices },
             EnhancementClass::Configuration,
         ));
         row.enhancement = None;

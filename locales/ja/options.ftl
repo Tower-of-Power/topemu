@@ -673,6 +673,18 @@ option-a7800-port-1-paddles = Atari パドル
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
 option-a7800-port-1-lightgun = XG-1 光線銃
 # Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
 option-a7800-port-1-none = なし
 
 # Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
@@ -688,6 +700,20 @@ option-a7800-port-2-joystick = Atari ジョイスティック
 option-a7800-port-2-paddles = Atari パドル
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-lightgun = XG-1 光線銃
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-driving = ドライビングコントローラー
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-keypad = Atari キーパッド
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-trackball = Trak-Ball
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-st-mouse = Atari ST マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-amiga-mouse = Amiga マウス
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-snes2atari = SNES2Atari アダプター
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-atarivox = SaveKey / AtariVox
 # Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
 option-a7800-port-2-none = なし
 

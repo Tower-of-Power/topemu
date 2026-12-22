@@ -29,15 +29,18 @@ compatibility sweep has been run.
   on a bar under the picture, in a Console menu and on hotkeys. The 7800 has no soft
   reset: Power turns the console off and on.
 - **Controllers.** Each jack takes a ProLine pad, an Atari joystick, paddles (moved by
-  the mouse or keys) or the XG-1 light gun (aimed with the mouse), or stays empty. A
-  change applies the next time the game starts.
+  the mouse or keys), the XG-1 light gun (aimed with the mouse), a driving controller, a
+  keypad (keys 1–9, 0, `[` for `*`, `]` for `#`), a Trak-Ball, an Atari ST or Amiga
+  mouse or a SNES pad on a SNES2Atari adapter, or stays empty. The right jack also
+  takes a SaveKey or AtariVox, which saves to one store per TV standard; its speech is
+  not reproduced. A change applies the next time the game starts.
 - **Settings.** TV standard, the jacks, the difficulty switches at power-on, run-ahead,
   the palette, the visible picture and the shader.
 
 ## Not yet covered
 
 - The composite artifact filter.
-- The other controllers (issue #725).
+- AtariVox speech.
 - Cheats and achievements.
 
 Owner-verified results: none recorded yet.

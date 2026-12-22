@@ -63,7 +63,7 @@ const POINTER_KEY_COUNTS: i32 = 2;
 /// dropped: a guest cannot follow more than a count or two per read anyway.
 const POINTER_MAX_COUNTS: i32 = 8;
 /// Scan lines between two encoder counts of one field.
-const POINTER_SPACING_LINES: u64 = 24;
+pub(super) const POINTER_SPACING_LINES: u64 = 24;
 
 /// The word a `MindLink` holds at power-on and after an attach.
 const MINDLINK_POWER_ON: u16 = 0x2a00;
@@ -328,14 +328,10 @@ impl Input {
                     }
                 }
                 top_session::A2600_DRIVING => {
-                    let wheel = &mut self.atari.wheel[port];
-                    *wheel += i32::from(mouse.delta[0]);
-                    let from_mouse = *wheel / DRIVING_MOUSE_COUNTS;
-                    *wheel -= from_mouse * DRIVING_MOUSE_COUNTS;
                     let from_keys = i32::from(bit(Button::Right)) - i32::from(bit(Button::Left));
                     HostEventKind::AtariDriving {
                         port: jack,
-                        steps: i16::try_from(from_mouse + from_keys).unwrap_or(0),
+                        steps: wheel_steps(&mut self.atari.wheel[port], mouse.delta[0], from_keys),
                         fire: bit(Button::B) || mouse.buttons & 1 != 0,
                     }
                 }
@@ -350,7 +346,7 @@ impl Input {
                         i32::from(bit(Button::Right)) - i32::from(bit(Button::Left)),
                         i32::from(bit(Button::Down)) - i32::from(bit(Button::Up)),
                     ];
-                    let steps = self.pointer_steps(port, mouse.delta, keys);
+                    let steps = pointer_steps(&mut self.atari.counts[port], mouse.delta, keys);
                     let fire = bit(Button::B) || mouse.buttons != 0;
                     let count = steps.map(i32::unsigned_abs).into_iter().max().unwrap_or(0);
                     // With no motion, the button level goes out only when it changed.
@@ -399,25 +395,6 @@ impl Input {
                 self.atari.mind_position[port] = i32::from(MINDLINK_POWER_ON);
             }
         }
-    }
-
-    /// Encoder counts for one field from the mouse and the direction keys:
-    /// right and down are positive. Motion short of a whole count waits for
-    /// the next field.
-    fn pointer_steps(&mut self, port: usize, mouse: [i16; 2], keys: [i32; 2]) -> [i32; 2] {
-        let mut steps = [0; 2];
-        for ((step, rest), (&delta, &key)) in steps
-            .iter_mut()
-            .zip(&mut self.atari.counts[port])
-            .zip(mouse.iter().zip(&keys))
-        {
-            *rest += i32::from(delta);
-            let whole = *rest / POINTER_MOUSE_COUNTS;
-            *rest -= whole * POINTER_MOUSE_COUNTS;
-            *step =
-                (whole + key * POINTER_KEY_COUNTS).clamp(-POINTER_MAX_COUNTS, POINTER_MAX_COUNTS);
-        }
-        steps
     }
 
     /// The word a `MindLink` presents: the sensor position, which the mouse
@@ -488,6 +465,29 @@ impl Input {
     }
 }
 
+/// Encoder counts for one field from the mouse and the direction keys: right
+/// and down are positive. Motion short of a whole count waits in `rest` for
+/// the next field.
+pub(super) fn pointer_steps(rest: &mut [i32; 2], mouse: [i16; 2], keys: [i32; 2]) -> [i32; 2] {
+    let mut steps = [0; 2];
+    for ((step, rest), (&delta, &key)) in steps.iter_mut().zip(rest).zip(mouse.iter().zip(&keys)) {
+        *rest += i32::from(delta);
+        let whole = *rest / POINTER_MOUSE_COUNTS;
+        *rest -= whole * POINTER_MOUSE_COUNTS;
+        *step = (whole + key * POINTER_KEY_COUNTS).clamp(-POINTER_MAX_COUNTS, POINTER_MAX_COUNTS);
+    }
+    steps
+}
+
+/// Driving-wheel steps for one field, with the part of a step the mouse has
+/// not completed kept in `rest`.
+pub(super) fn wheel_steps(rest: &mut i32, mouse: i16, keys: i32) -> i16 {
+    *rest += i32::from(mouse);
+    let from_mouse = *rest / DRIVING_MOUSE_COUNTS;
+    *rest -= from_mouse * DRIVING_MOUSE_COUNTS;
+    i16::try_from(from_mouse + keys).unwrap_or(0)
+}
+
 fn pointer_event(port: u32, delta: [i16; 2], fire: bool) -> HostEventKind {
     HostEventKind::Trackball {
         port,
@@ -510,7 +510,7 @@ fn mate_down(held: &BTreeSet<u16>, row: usize, column: usize) -> bool {
         }
 }
 
-fn keypad_rows(pressed: &BTreeSet<Control>) -> [u8; 4] {
+pub(super) fn keypad_rows(pressed: &BTreeSet<Control>) -> [u8; 4] {
     KEYPAD.map(|row| {
         row.iter().enumerate().fold(0, |bits, (column, keys)| {
             let down = keys

@@ -972,13 +972,21 @@ const A26_CONSOLE: [(Button, &str); 2] =
 
 /// An Atari 7800 jack: the stick and the `ProLine` pad's two buttons. A 2600
 /// joystick and paddles use the left one, or both.
-const A78_ROWS: [(Button, &str); 6] = [
+/// Every button a 7800 jack can take. The last six belong to a SNES pad on a
+/// SNES2Atari adapter, and the page drops them for every other controller.
+const A78_ROWS: [(Button, &str); 12] = [
     SMS_ROWS[0],
     SMS_ROWS[1],
     SMS_ROWS[2],
     SMS_ROWS[3],
     (Button::B, "Left button"),
     (Button::A, "Right button"),
+    (Button::Y, "Y"),
+    (Button::Select, "Select"),
+    (Button::Start, "Start"),
+    (Button::X, "X"),
+    (Button::L, "L"),
+    (Button::R, "R"),
 ];
 const A78_CONSOLE: [(Button, &str); 3] = [
     (Button::Start, "Pause"),
@@ -1173,7 +1181,10 @@ pub(crate) fn row_name(layout: Layout, port: Port, button: Button) -> String {
         Layout::Atari7800 => Some(A78_CONSOLE.as_slice()),
         _ => None,
     };
+    // The console's buttons are the left jack's; on the 7800 the right jack
+    // has its own Start, Select and X for a SNES2Atari adapter.
     if let Some(rows) = console
+        && (layout != Layout::Atari7800 || port == Port::One)
         && let Some((_, label)) = rows.iter().find(|(candidate, _)| *candidate == button)
     {
         return (*label).into();

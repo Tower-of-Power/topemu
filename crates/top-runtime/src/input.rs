@@ -6,7 +6,9 @@ mod a7800;
 mod atari;
 mod profiles;
 pub use a7800::{
-    A7800_JOYSTICK, A7800_LIGHT_GUN, A7800_PADDLES, A7800_PROLINE, Observed as A7800Observed,
+    A7800_AMIGA_MOUSE, A7800_ATARIVOX, A7800_DRIVING, A7800_JOYSTICK, A7800_KEYPAD,
+    A7800_LIGHT_GUN, A7800_PADDLES, A7800_PROLINE, A7800_SNES2ATARI, A7800_ST_MOUSE,
+    A7800_TRACKBALL, Observed as A7800Observed,
 };
 pub use atari::ConsoleAction;
 pub use profiles::{Profile, ProfileBindings};
@@ -443,6 +445,8 @@ pub(crate) fn default_lynx_bindings() -> Vec<Binding> {
 /// Atari 7800 rows: the stick, the `ProLine` pad's left and right buttons on
 /// `B` and `A`, and on the first port the console's Pause on `Start`, Select
 /// on `Select` and Reset on `X`. Reset has no key: its hotkey presses it.
+/// A controller also carries the other SNES buttons, which only a SNES2Atari
+/// adapter reads.
 pub(crate) fn default_a78_bindings() -> Vec<Binding> {
     let buttons = [
         Button::Up,
@@ -464,6 +468,19 @@ pub(crate) fn default_a78_bindings() -> Vec<Binding> {
     }
     for button in [Button::Start, Button::Select, Button::X] {
         bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+    }
+    for button in [Button::Y, Button::L, Button::R] {
+        bindings.push(Binding::new(Control::Gamepad(0, button), Port::One, button));
+    }
+    for button in [
+        Button::Y,
+        Button::Select,
+        Button::Start,
+        Button::X,
+        Button::L,
+        Button::R,
+    ] {
+        bindings.push(Binding::new(Control::Gamepad(1, button), Port::Two, button));
     }
     bindings.push(Binding::new(Control::Key(0x28), Port::One, Button::Start));
     bindings.push(Binding::new(Control::Key(0x15), Port::One, Button::Select));
