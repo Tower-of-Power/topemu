@@ -1520,7 +1520,7 @@ impl super::NgcdMachine {
         let board = self.config.profile.board;
         let period = self.controls.drive.period(board);
         let was_data = self.controls.drive.is_data_playing();
-        let system_sha256 = self.memory.firmware.identity.system_sha256;
+        let system_sha256 = self.memory.firmware.identity().system_sha256;
         let c = &mut self.controls;
         let mut response = None;
         let word = req.size == top_bus::Size::Word;
@@ -1690,7 +1690,7 @@ impl super::NgcdMachine {
         let board = self.config.profile.board;
         let speed = self.config.options.speed;
         let protection = self.config.options.protection;
-        let system_sha256 = self.memory.firmware.identity.system_sha256;
+        let system_sha256 = self.memory.firmware.identity().system_sha256;
         while self.controls.next_data.min(self.controls.next_comm) <= at {
             let _scope = exec.exec.hooks().scope(Stage::CdDrive);
             let data_at = self.controls.next_data;

@@ -46,9 +46,9 @@ pub enum FirmwareSize {
 /// inputs and computes their canonical identity without doing host I/O.
 #[derive(Clone)]
 pub struct Firmware {
-    pub(super) system: Box<[u8]>,
-    pub(super) zoom: Box<[u8]>,
-    pub(super) identity: FirmwareIdentity,
+    system: Box<[u8]>,
+    zoom: Box<[u8]>,
+    identity: FirmwareIdentity,
 }
 
 impl Firmware {
@@ -74,6 +74,18 @@ impl Firmware {
             zoom,
             identity,
         })
+    }
+
+    /// Guest-ordered system ROM.
+    #[must_use]
+    pub fn system(&self) -> &[u8] {
+        &self.system
+    }
+
+    /// Guest-ordered zoom ROM.
+    #[must_use]
+    pub fn zoom(&self) -> &[u8] {
+        &self.zoom
     }
 
     #[must_use]

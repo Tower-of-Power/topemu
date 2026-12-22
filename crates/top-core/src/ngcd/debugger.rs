@@ -531,7 +531,7 @@ impl System<Ngcd> {
         Some(top_lspc::Graphics {
             sprites: memory.ram[board::SPRITE].bytes().try_into().ok()?,
             fix: memory.ram[board::FIX].bytes().try_into().ok()?,
-            zoom: memory.firmware.zoom.first_chunk()?,
+            zoom: memory.firmware.zoom().first_chunk()?,
         })
     }
 
@@ -541,7 +541,7 @@ impl System<Ngcd> {
         let memory = &self.machine.sys.memory;
         match storage {
             NgcdDebugMemory::Program => memory.ram[board::PROGRAM].bytes(),
-            NgcdDebugMemory::SystemRom => &memory.firmware.system,
+            NgcdDebugMemory::SystemRom => memory.firmware.system(),
             NgcdDebugMemory::Palette => memory.video.palette_bytes(),
             NgcdDebugMemory::Sprite => memory.ram[board::SPRITE].bytes(),
             NgcdDebugMemory::Pcm => memory.ram[board::PCM].bytes(),

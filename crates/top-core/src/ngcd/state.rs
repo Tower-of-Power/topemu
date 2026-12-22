@@ -559,7 +559,7 @@ impl FileConfig {
             ],
             protection_mode: [machine.config.options.protection as u8],
             rules_digest: machine.config.rules_digest,
-            firmware: machine.memory.firmware.identity,
+            firmware: machine.memory.firmware.identity(),
             discs: machine
                 .config
                 .discs

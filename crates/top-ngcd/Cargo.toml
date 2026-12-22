@@ -11,6 +11,7 @@ description = "Neo Geo CD family hardware modules for TopEmu"
 workspace = true
 
 [dependencies]
+sha2 = { version = "0.10", default-features = false }
 top-bus = { path = "../top-bus" }
 top-state = { path = "../top-state" }
 

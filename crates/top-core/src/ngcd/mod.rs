@@ -1,5 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Native Neo Geo CD composition (ADR-0016).
+//!
+//! ## Physical units and connectors
+//!
+//! | Unit or connector | Implementation | Kernel needed |
+//! |---|---|---|
+//! | Front, early top, late top and CDZ main boards (68000, Z80, RAM, input and upload decode, watchdog and sound mailbox) | `mod.rs`, `board`, `bus`; `top_ngcd::{firmware, irq}` | Assembly, decode and bus wiring |
+//! | Video and sound chips | `top_lspc`, `top_opnb`; `board`, `audio` | Board adapters and scheduling |
+//! | Controller ports | `board` (input register decode), `mod.rs` (host inputs) | Yes |
+//! | Built-in memory card and board interface | `board`, `mod.rs` | Yes |
+//! | CD transport, lid, disc and ten-nibble command/response link | `drive`, `options` | Drive orchestration and shared disc support |
+//! | LC89515/LC89513 sector decoder | `decoder` | Shared disc support |
+//! | Program DMA and upload aperture | `dma`, `board` | Board controls, memory and decoder transfer |
+
 mod audio;
 mod board;
 mod bus;
@@ -7,7 +20,6 @@ mod debugger;
 mod decoder;
 mod dma;
 mod drive;
-mod firmware;
 mod options;
 mod protection_catalogue;
 mod state;
@@ -38,10 +50,6 @@ use top_z80::{Silicon, Z80, Z80Config, Z80Inputs};
 use NgcdTimebase as Grid;
 pub use debugger::{NgcdCpu, NgcdDebugMemory, NgcdMemoryChange, NgcdMemoryWrite, NgcdWriteSpace};
 pub use drive::{Disc, DiscAdmissionError};
-pub use firmware::{
-    Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,
-    ZOOM_ROM_LEN,
-};
 pub use options::{
     BootRecordOverlayRule, CdSpeed, DECODER_TIMING_REVISION, HARDCORE_PROTECTION_NOTICE,
     NgcdBootError, NgcdFirmwareClass, NgcdOptions, PROTECTION_HACK, PROTECTION_RULES_VERSION,
@@ -55,6 +63,10 @@ pub use state::NgcdScalars;
 pub use top_lspc::{
     Beam, Controls as LspcControls, HEIGHT as VIDEO_HEIGHT, Pixel, Signal, Surface,
     WIDTH as VIDEO_WIDTH,
+};
+pub use top_ngcd::firmware::{
+    Board, CARD_LEN, Firmware, FirmwareIdentity, FirmwareSize, Profile, Region, SYSTEM_ROM_LEN,
+    ZOOM_ROM_LEN,
 };
 pub use top_ngcd::irq;
 pub use top_opnb::{OpnbSnapshot, StemMask};
@@ -995,8 +1007,8 @@ impl System<Ngcd> {
         digest.update(top_audio::NgcdMixer::VERSION.to_le_bytes());
         digest.update(enabled.map(u8::from));
         digest.update([profile.board as u8, profile.region as u8]);
-        digest.update(firmware.identity.system_sha256);
-        digest.update(firmware.identity.zoom_sha256);
+        digest.update(firmware.identity().system_sha256);
+        digest.update(firmware.identity().zoom_sha256);
         let cdz_boot_records = discs
             .iter()
             .map(|disc| {
@@ -1005,7 +1017,7 @@ impl System<Ngcd> {
                     options.rules.derive_cdz_boot_record(
                         disc,
                         profile.board,
-                        firmware.identity.system_sha256,
+                        firmware.identity().system_sha256,
                     )
                 } else {
                     None
@@ -1099,7 +1111,7 @@ impl System<Ngcd> {
 
     #[must_use]
     pub const fn ngcd_firmware_identity(&self) -> FirmwareIdentity {
-        self.machine.sys.memory.firmware.identity
+        self.machine.sys.memory.firmware.identity()
     }
 
     #[must_use]
