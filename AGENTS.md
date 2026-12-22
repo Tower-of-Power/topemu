@@ -32,6 +32,9 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md). In addition:
 - Before a pull request: `cargo fmt --all -- --check`,
   `cargo clippy --workspace --all-targets -- -D warnings`, and the focused tests
   for what you touched.
+- New debugger methods and commands for one family go in
+  `crates/top-host-api/src/debug/family/<fam>.rs`, not on `Probe` or
+  `WorkspaceCommand` (see `CONTRIBUTING.md`, "Family debugger extensions").
 - Keep build output and scratch files out of the repository tree.
 - Write everything in English. The single exception is `locales/<lang>/`,
   which holds product text in that language (ADR-0023); everything else stays
