@@ -114,10 +114,10 @@ default = true
 [[hacks]]
 id = "HACK-0013"
 title = "Native MD Mode 4 timing"
-status = "active"
+status = "replaced-by-model"
 component = "top-vdp"
 issue = 514
-default = true
+default = false
 
 [[hacks]]
 id = "HACK-0014"

@@ -573,9 +573,12 @@ impl<'a, const DIRECT: bool> AdapterWindow<'a, DIRECT> {
             }
         } else {
             chips.apply(hooks, route, req, at);
+            // With M5 clear, R0.M4 also moves the picture and the V step.
             if route.target == Target::VdpStatus
                 && req.kind.is_write()
-                && matches!(req.data & 0xff00, 0x8100 | 0x8c00)
+                && (matches!(req.data & 0xff00, 0x8100 | 0x8c00)
+                    || (req.data & 0xff00 == 0x8000
+                        && chips.vdp.raster().observed_position().mode[1] & 4 == 0))
             {
                 self.changes.timing_changed = true;
                 self.changes.map_changed = Some(at);

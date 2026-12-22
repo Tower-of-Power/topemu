@@ -1531,7 +1531,7 @@ fn pbc_settings_toggle_and_report_registry_default() {
     let mut enabled = load(&settings);
     assert_eq!(settings.value("HACK-0012"), Some("on"));
     assert_eq!(settings.value("HACK-0013"), None);
-    assert_eq!(MdSettings::default().value("HACK-0013"), Some("on"));
+    assert_eq!(MdSettings::default().value("HACK-0013"), Some("off"));
     assert!(
         enabled
             .integrity()

@@ -237,13 +237,10 @@ fn mf1() {
     run(&output, &fixture, &["--fields", "12"]);
     let result = &records(&output)[0];
     // The fixture sets R0.M4 one instruction before setting R1.M5.
-    // Strict replay records that brief native Mode 4 interval and continues.
-    assert_eq!(result["class"], "hypotheses", "{result}");
+    // Strict replay runs that brief native Mode 4 interval without a hypothesis.
+    assert_eq!(result["class"], "ok", "{result}");
     assert_eq!(result["strict"]["fields"], 12);
-    assert_eq!(
-        result["strict"]["hypotheses"],
-        serde_json::json!([{"field": 0, "tick": 2460, "unknowns": ["U-0002"]}])
-    );
+    assert!(result["strict"].get("hypotheses").is_none(), "{result}");
     assert_eq!(result["black"], false);
     assert_eq!(result["stuck"], false);
     assert_eq!(result["silent"], false);

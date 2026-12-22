@@ -460,8 +460,16 @@ impl Ports {
 
     pub(super) fn mode4_output_line(&self) -> u16 {
         let s = &self.raster.state;
-        if (V_STEP..LINE_ORIGIN).contains(&s.h) {
-            previous_v(self.raster.config.region, s.v)
+        let region = self.raster.config.region;
+        if self.pbc.is_none() {
+            // Native V steps nine dots after the raster line begins.
+            if (mode4::NATIVE_LINE_ORIGIN..mode4::NATIVE_V_STEP).contains(&s.h) {
+                next_v(region, s.v)
+            } else {
+                s.v
+            }
+        } else if (V_STEP..LINE_ORIGIN).contains(&s.h) {
+            previous_v(region, s.v)
         } else {
             s.v
         }
@@ -474,7 +482,7 @@ impl Ports {
         }
     }
 
-    /// The two bus profiles share the fetches and differ at an external slot.
+    /// The converter's rotated slot phase. Native play shares the fetches.
     fn mode4_slot(&mut self) -> Option<(u16, u16, u16, bool)> {
         let s = &self.raster.state;
         let dot = mode4::pbc_dot(s.h);
@@ -495,22 +503,43 @@ impl Ports {
             v
         };
         let scheduled = (line < HEIGHT || line == 511) && display;
-        self.mode4_fetch_slot(v, slot);
+        self.mode4_fetch_slot(v, slot, v < HEIGHT);
         Some((line, dot, slot, !scheduled || mode4::pbc_external(slot)))
     }
 
     pub(super) fn native_mode4_slot(&mut self, read: impl FnOnce(u32) -> Option<u16>) {
-        if self.raster.state.h == 0x1ed {
+        use crate::Access;
+        let s = &self.raster.state;
+        let (h, v) = (s.h, s.v);
+        let display = s.reg[1] & 0x40 != 0;
+        if h == 0 {
+            self.mode4_picture.start_line();
+        } else if h == 0x1ed {
             self.mode4_latch_scroll();
         }
-        if let Some((_, _, _, external)) = self.mode4_slot() {
-            if external {
-                self.service_bus_slot(crate::Access::External, read);
+        let Some(slot) = mode4::native_slot(h) else {
+            return;
+        };
+        let line = if (mode4::NATIVE_V_STEP..mode4::NATIVE_SCHEDULE_SWITCH).contains(&h) {
+            previous_v(self.raster.config.region, v)
+        } else {
+            v
+        };
+        let active = line < HEIGHT || line == 511;
+        self.mode4_fetch_slot(v, slot, active);
+        let access = if active && display {
+            if mode4::pbc_external(slot) {
+                Access::External
             } else {
-                // A fetch ages the FIFO, but cannot commit a native word.
-                self.destination_slot(crate::Access::PatternA);
+                // Any fetch only ages the FIFO and lets the source side run.
+                Access::PatternA
             }
-        }
+        } else if mode4::native_refresh(slot) {
+            Access::Refresh
+        } else {
+            Access::External
+        };
+        self.service_bus_slot(access, read);
     }
 
     fn mode4_latch_scroll(&mut self) {
@@ -536,11 +565,11 @@ impl Ports {
         }
     }
 
-    fn mode4_fetch_slot(&mut self, v: u16, slot: u16) {
+    fn mode4_fetch_slot(&mut self, v: u16, slot: u16, sprites: bool) {
         let regs = self.mode4_registers();
         let mut picture;
         match slot {
-            0..=11 | 17..=28 if v < HEIGHT => {
+            0..=11 | 17..=28 if sprites => {
                 let (run, offset) = if slot < 12 {
                     (Mode4Run::Sprites0To3, slot)
                 } else {

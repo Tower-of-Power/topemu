@@ -79,6 +79,8 @@ impl MdOptions {
             .with(HackId::XbandOffline, false)
             .with(HackId::SvpClockMultiplier, false)
             .with(HackId::PbcMode4SlotPhase, false)
+            // Replaced by the model. A stored toggle selects nothing.
+            .with(HackId::NativeMode4Timing, false)
     }
 
     pub(super) const fn pbc_vdp_hacks(self) -> VideoHacks {
@@ -99,14 +101,10 @@ impl MdOptions {
             return (!self.strict_video && video != VideoHacks::PBC_DEFAULT).then_some(video);
         }
         let video = self.vdp_hacks();
-        // Encode the new default-on bit as a deviation. Existing Files with
-        // other custom toggles keep their v3 configuration fingerprint.
-        (!self.strict_video && video != VideoHacks::DEFAULT).then(|| {
-            video.with(
-                HackId::NativeMode4Timing,
-                !video.used(HackId::NativeMode4Timing),
-            )
-        })
+        // HACK-0013 used to be encoded as a deviation from its default. It is
+        // always clear now, so Files with other custom toggles keep their v3
+        // configuration fingerprint.
+        (!self.strict_video && video != VideoHacks::DEFAULT).then_some(video)
     }
 }
 
@@ -1889,7 +1887,10 @@ impl Stateful for MdMachine {
         } else {
             config.options.vdp_hacks()
         }
-        .with(HackId::SvpCartridgeBoot, cartridge_boot);
+        .with(HackId::SvpCartridgeBoot, cartridge_boot)
+        // States from before HACK-0013 was replaced can record its firing.
+        // Boot code that sets R0.M4 before R1.M5 is enough to raise it.
+        .with(HackId::NativeMode4Timing, !config.is_pbc());
         if s.timing.hacks & !hacks.legacy_bits() != 0 {
             return Err(StateError::InvalidScalar);
         }
@@ -2493,8 +2494,9 @@ impl System<Md> {
     #[must_use]
     pub fn video_observations(&self) -> VideoObservations {
         let state = &self.machine.sys.chips.timing;
+        let retired = VideoHacks::STRICT.with(HackId::NativeMode4Timing, true);
         VideoObservations {
-            hacks: state.hacks,
+            hacks: state.hacks & !retired.legacy_bits(),
             dma_source_hazard: state.hazard,
             copy_cd4_clear: state.copy_cd4_clear,
         }
