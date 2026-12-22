@@ -63,6 +63,38 @@ impl Capture {
         }
     }
 
+    fn record_instruction(
+        &mut self,
+        at: Time,
+        context: top_core::gba::ArmDebugContext,
+        opcode: u32,
+    ) {
+        self.pc = Some(context.pc);
+        if let Some(trace) = &mut self.trace {
+            let len = if context.cpsr & T == 0 { 4 } else { 2 };
+            let mut bytes = [0; MAX_TRACE_BYTES];
+            bytes[..usize::from(len)].copy_from_slice(&opcode.to_le_bytes()[..usize::from(len)]);
+            trace.record(TraceEntry {
+                seq: 0,
+                cut: at,
+                source: GBA_ARM,
+                pc: context.pc,
+                bank: None,
+                bytes,
+                len,
+                snes: None,
+                registers: trace
+                    .config()
+                    .capture_registers
+                    .then_some(TraceRegisters::GbaArm {
+                        args: context.args,
+                        sp: context.sp,
+                        cpsr: context.cpsr,
+                    }),
+            });
+        }
+    }
+
     pub fn observe(&mut self, event: GbaEvent, flow: &Flow) {
         if let GbaEvent::Flow {
             at, clock, event, ..
@@ -70,30 +102,7 @@ impl Capture {
         {
             match event {
                 ArmDebugEvent::Instruction { context, opcode } => {
-                    self.pc = Some(context.pc);
-                    if let Some(trace) = &mut self.trace {
-                        let len = if context.cpsr & T == 0 { 4 } else { 2 };
-                        let mut bytes = [0; MAX_TRACE_BYTES];
-                        bytes[..usize::from(len)]
-                            .copy_from_slice(&opcode.to_le_bytes()[..usize::from(len)]);
-                        trace.record(TraceEntry {
-                            seq: 0,
-                            cut: at.into(),
-                            source: GBA_ARM,
-                            pc: context.pc,
-                            bank: None,
-                            bytes,
-                            len,
-                            snes: None,
-                            registers: trace.config().capture_registers.then_some(
-                                TraceRegisters::GbaArm {
-                                    args: context.args,
-                                    sp: context.sp,
-                                    cpsr: context.cpsr,
-                                },
-                            ),
-                        });
-                    }
+                    self.record_instruction(at.into(), context, opcode);
                     if let Some(profile) = &mut self.profile {
                         profile.start(context.pc, clock, flow);
                     }

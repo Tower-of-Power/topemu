@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Host-only source and symbol bindings.
 
-use alloc::{string::String, sync::Arc};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 use top_host_api::{DebugError, GBA_ARM, Probe, Rule, RuleId, RuleSelector, SourceId};
-use top_probe::symbols::gba::GbaSymbols;
+use top_probe::symbols::gba::{GbaSymbols, MAX_SIDECAR_BYTES, SIDECAR_EXTENSIONS};
 
 use super::GbaSession;
 
@@ -24,6 +24,47 @@ impl GbaSession {
                 .retain(|rule| !matches!(rule.selector, super::Selector::Source(_)));
             debug.revision = debug.revision.wrapping_add(1);
         }
+    }
+
+    /// Discover sidecars by basename, with appended extensions as fallbacks.
+    /// The host supplies bounded file and source readers. Missing files are
+    /// routine, and an individual failure becomes a diagnostic.
+    pub fn gba_load_symbols(
+        &mut self,
+        image_name: &str,
+        mut read: impl FnMut(&str, usize) -> Result<Option<Vec<u8>>, String>,
+        source: impl FnMut(&str, Option<&str>, usize) -> Result<String, String>,
+    ) -> Vec<String> {
+        let stem = image_name
+            .rsplit_once('.')
+            .map_or(image_name, |(stem, _)| stem);
+        let mut symbols = GbaSymbols::default();
+        let mut messages = Vec::new();
+        for extension in SIDECAR_EXTENSIONS {
+            for candidate in
+                [stem, image_name]
+                    .into_iter()
+                    .take(if stem == image_name { 1 } else { 2 })
+            {
+                let name = format!("{candidate}.{extension}");
+                match read(&name, MAX_SIDECAR_BYTES) {
+                    Ok(None) => continue,
+                    Ok(Some(bytes)) => match symbols.import(&bytes) {
+                        Ok(warnings) => messages.extend(
+                            warnings
+                                .into_iter()
+                                .map(|warning| format!("{name}: {warning}")),
+                        ),
+                        Err(error) => messages.push(format!("{name}: {error}")),
+                    },
+                    Err(error) => messages.push(format!("{name}: {error}")),
+                }
+                break;
+            }
+        }
+        symbols.load_sources(source);
+        self.set_symbols(symbols);
+        messages
     }
 
     /// The host metadata loaded for this session.
