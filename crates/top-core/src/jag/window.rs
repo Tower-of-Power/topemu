@@ -141,6 +141,25 @@ impl Window {
         if cpu.can_skip_idle_clocks() {
             return target;
         }
+        if let Some(stop) = cpu.local_stop_now() {
+            #[cfg(feature = "jag-play-stats")]
+            self.stats.record_stop(stop, true);
+            if stop == LocalStop::WaitingGateway {
+                let end = deadline(at, target.saturating_sub(at).div_ceil(period), period);
+                self.span = Some(Span {
+                    start: at,
+                    end,
+                    advanced: at,
+                    stop,
+                    reversible: false,
+                    held_rank: Self::held_rank(cpu),
+                    dirty: DirtySram::default(),
+                });
+                return end;
+            }
+            self.ordinary_at = Some(at);
+            return at;
+        }
         let cap = match self.rollbacks {
             0..=3 => WINDOW_CLOCKS,
             4..=15 => 64,

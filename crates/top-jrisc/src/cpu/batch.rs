@@ -43,7 +43,7 @@ pub enum LocalStop {
 }
 
 /// SRAM rows written during a window, relative to the core's SRAM base.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct DirtySram {
     groups: u32,
     rows: [u64; 32],
@@ -260,19 +260,64 @@ impl Cpu {
         self.run_local_inner::<true, false>(until, &mut LocalUndo::default())
     }
 
+    /// Identify a boundary requiring the board before opening a window.
+    /// This does no clock, register or SRAM work and allocates no undo data.
+    pub fn local_stop_now(&mut self) -> Option<LocalStop> {
+        if let Some(stop) = self
+            .local_entry_stop()
+            .or_else(|| self.local_boundary(None))
+        {
+            return Some(stop);
+        }
+        if !self.gateway_quiet() {
+            return None;
+        }
+        if !self.running() {
+            return Some(LocalStop::WaitingGateway);
+        }
+        if self
+            .fetch_address_unblocked()
+            .is_some_and(|address| self.own_sram(address))
+        {
+            return None;
+        }
+        if self.st.words_ready == 0 {
+            return Some(LocalStop::WaitingGateway);
+        }
+        if self.st.immediate.is_some() {
+            return None;
+        }
+        let bank = self.active_bank();
+        let inst = decode(self.variant(), self.st.words[0]);
+        (!self.can_issue::<true>(inst, bank, NO_REG)).then_some(LocalStop::WaitingGateway)
+    }
+
     /// Run like `run_local_fenced` and retain the data needed for replay.
     pub fn run_local_reversible(&mut self, until: u64, undo: &mut LocalUndo) -> LocalRun {
-        undo.scalars = None;
+        let early = if self.now() >= until {
+            Some(LocalStop::Deadline)
+        } else {
+            self.local_stop_now()
+        };
+        if let Some(stop) = early {
+            undo.scalars = None;
+            return self.empty_run(stop);
+        }
         undo.rows.clear();
         undo.registers.clear();
         undo.registers_seen = 0;
-        if self.now() < until
-            && self.local_entry_stop().is_none()
-            && self.local_boundary(None).is_none()
-        {
-            undo.scalars = Some(LocalScalars::capture(&self.st));
-        }
+        undo.scalars = Some(LocalScalars::capture(&self.st));
         self.run_local_inner::<true, true>(until, undo)
+    }
+
+    fn empty_run(&self, stop: LocalStop) -> LocalRun {
+        LocalRun {
+            now: self.now(),
+            stop,
+            dirty: DirtySram::new(),
+            #[cfg(feature = "jag-play-stats")]
+            instructions: 0,
+        }
     }
 
     /// Rewind the most recent reversible window on this core. The decoded
@@ -326,7 +371,7 @@ impl Cpu {
         let mut dirty = DirtySram::new();
         let stop = if self.now() >= until {
             LocalStop::Deadline
-        } else if let Some(stop) = self.local_entry_stop() {
+        } else if let Some(stop) = self.local_stop_now() {
             stop
         } else {
             loop {

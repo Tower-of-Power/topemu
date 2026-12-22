@@ -17,6 +17,7 @@ pub struct RiscPlayStats {
     /// Uses the same buckets as `tick_histogram`.
     pub instruction_histogram: [u64; 9],
     pub stops: [u64; 11],
+    pub zero_stops: [u64; 11],
     pub gateway_sleep_ticks: u64,
     pub rollbacks: u64,
     pub replayed_ticks: u64,
@@ -46,13 +47,25 @@ impl RiscPlayStats {
         ticks: u64,
         checkpoint: Option<(usize, usize)>,
     ) {
-        self.attempts += 1;
         if let Some((scalars, journal)) = checkpoint {
             self.checkpoint_copies += 1;
             self.checkpoint_bytes += scalars as u64;
             self.journal_bytes += journal as u64;
         }
-        let stop = match run.stop {
+        self.record_stop(run.stop, ticks == 0);
+        if ticks != 0 {
+            self.windows += 1;
+            self.ticks += ticks;
+            self.instructions += run.instructions;
+            let bucket = |n: u64| (64 - n.leading_zeros()).min(8) as usize;
+            self.tick_histogram[bucket(ticks)] += 1;
+            self.instruction_histogram[bucket(run.instructions)] += 1;
+        }
+    }
+
+    pub(super) fn record_stop(&mut self, reason: LocalStop, zero: bool) {
+        self.attempts += 1;
+        let stop = match reason {
             LocalStop::Deadline => 0,
             LocalStop::Stopped => 1,
             LocalStop::SingleStep => 2,
@@ -66,14 +79,7 @@ impl RiscPlayStats {
             LocalStop::WaitingGateway => 10,
         };
         self.stops[stop] += 1;
-        if ticks != 0 {
-            self.windows += 1;
-            self.ticks += ticks;
-            self.instructions += run.instructions;
-            let bucket = |n: u64| (64 - n.leading_zeros()).min(8) as usize;
-            self.tick_histogram[bucket(ticks)] += 1;
-            self.instruction_histogram[bucket(run.instructions)] += 1;
-        }
+        self.zero_stops[stop] += u64::from(zero);
     }
 
     pub(super) fn accumulate(&mut self, pass: &Self) {
@@ -98,6 +104,9 @@ impl RiscPlayStats {
             *sum += value;
         }
         for (sum, &value) in self.stops.iter_mut().zip(&pass.stops) {
+            *sum += value;
+        }
+        for (sum, &value) in self.zero_stops.iter_mut().zip(&pass.zero_stops) {
             *sum += value;
         }
     }
