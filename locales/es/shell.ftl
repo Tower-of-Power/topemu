@@ -1053,3 +1053,26 @@ shell-pce-message-in = Entrada de mensajes
 shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = RAM de Arcade Card
 shell-pce-arcade-ports = Puertos de Arcade Card
+
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Avanzar una línea
+shell-debugger-pce-step-source-help = Ejecutar hasta la siguiente línea de código fuente, entrando en las llamadas
+shell-debugger-pce-console = Consola de depuración de PC Engine
+shell-debugger-pce-break-hint = archivo:línea, etiqueta o banco:desplazamiento
+shell-debugger-pce-symbols = Símbolos
+shell-debugger-pce-symbol-search = Nombre, dirección o archivo
+shell-debugger-pce-symbol-empty = No hay símbolos coincidentes.
+shell-debugger-pce-symbol-listing = Ir al listado
+shell-debugger-pce-symbol-break = Poner punto de interrupción
+shell-debugger-pce-symbol-memory = Abrir en memoria
+shell-debugger-pce-copy = Copiar todo
+shell-debugger-pce-clear = Borrar
+shell-debugger-pce-dropped = { $count } líneas descartadas
+shell-debugger-pce-waiting = Esperando la salida de depuración de PC Engine.
+shell-debugger-pce-print-address = Dirección de escritura
+shell-debugger-pce-print-enable = Activar regla de salida
+shell-debugger-pce-print-disable = Desactivar
+shell-debugger-pce-print-active = Mostrando escrituras en { $address }
+shell-debugger-pce-print-invalid = Introduce una dirección de CPU hexadecimal o banco:desplazamiento.
+shell-debugger-pce-console-line = [{ $edge } ciclos de PCE] { $text }

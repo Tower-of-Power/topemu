@@ -21,7 +21,12 @@
 //! saves folder and are shared by every card that runs on them. Both devices
 //! are off by default, as on a console bought alone.
 
-use std::{io, num::NonZeroU64, path::PathBuf};
+use std::{
+    io,
+    num::NonZeroU64,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use top_content::{
     Family, FamilyResolution, Source,
@@ -33,6 +38,7 @@ use top_runtime::{
     PceLaunchOptions, PceLiveOptions, PceRegion, PceViewport, PreparedPce, Runtime, RuntimeOptions,
     config::Config,
 };
+use top_session::pce_symbols::{ImageLayout, PceSymbols};
 use top_ui::settings::DataFolder;
 
 use super::{BoardSource, BoardStatus, Launch, Refusal, Staged, system_status};
@@ -55,6 +61,8 @@ pub(crate) struct PceStart {
     prepared: PreparedPce,
     accessories: PceAccessories,
     save_dir: PathBuf,
+    pub(super) symbols: Arc<PceSymbols>,
+    pub(super) symbol_diagnostics: Vec<String>,
 }
 
 impl PceStart {
@@ -74,10 +82,13 @@ impl PceStart {
     ) -> io::Result<(Runtime, top_runtime::FrameReceiver)> {
         let prepared = self.prepared.clone();
         let accessories = self.accessories;
+        let symbols = Arc::clone(&self.symbols);
         Runtime::spawn_pce_with_saves(clock, self.save_dir.clone(), options, move || {
-            prepared
+            let mut session = prepared
                 .boot_with_accessories(accessories, NonZeroU64::MIN)
-                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))
+                .map_err(|error| io::Error::other(format!("PC Engine launch: {error:?}")))?;
+            session.set_pce_symbols(symbols);
+            Ok(session)
         })
     }
 }
@@ -88,6 +99,42 @@ const fn console_name(base: PceBase) -> &'static str {
         PceBase::TurboGrafx16 => "TurboGrafx-16",
         PceBase::SuperGrafx => "SuperGrafx",
     }
+}
+
+fn symbol_sidecars(image: &Path, rom_len: u32) -> (Arc<PceSymbols>, Vec<String>) {
+    let mut files = Vec::new();
+    let mut diagnostics = Vec::new();
+    for extension in ["map", "sym", "dbg"] {
+        let beside = image.with_extension(extension);
+        let mut appended = image.as_os_str().to_os_string();
+        appended.push(".");
+        appended.push(extension);
+        let appended = PathBuf::from(appended);
+        for path in [beside.as_path(), appended.as_path()] {
+            if path == appended && appended == beside {
+                continue;
+            }
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            match super::read_sidecar(path, top_session::pce_symbols::MAX_BYTES) {
+                Ok(bytes) => match String::from_utf8(bytes) {
+                    Ok(text) => files.push((name.into_owned(), text)),
+                    Err(_) => diagnostics.push(format!("{name}: invalid UTF-8")),
+                },
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => diagnostics.push(format!("{name}: {error}")),
+            }
+        }
+    }
+    let (mut symbols, messages) = PceSymbols::import(
+        files
+            .iter()
+            .map(|(name, text)| (name.as_str(), text.as_str()))
+            .collect(),
+        ImageLayout::HuCard { len: rom_len },
+    );
+    diagnostics.extend(messages);
+    symbols.load_sources(|recorded, limit| super::source::read_beside(image, recorded, limit));
+    (Arc::new(symbols), diagnostics)
 }
 
 /// The effective setting `name` for `key`: the game's, then the global one.
@@ -331,6 +378,8 @@ pub(crate) fn stage(
     let accessories = accessories(config, &key);
     let save_dir = folders.path(DataFolder::Saves, config);
     let board = board_status(&prepared, resolution);
+    let rom_len = u32::try_from(prepared.card().rom.len()).unwrap_or_default();
+    let (symbols, symbol_diagnostics) = symbol_sidecars(&source.path, rom_len);
     Ok(Staged {
         trace: crate::load_trace::Trace::start(),
         discovery: None,
@@ -348,6 +397,8 @@ pub(crate) fn stage(
             prepared,
             accessories,
             save_dir,
+            symbols,
+            symbol_diagnostics,
         })),
         save_enabled: false,
         bytes,

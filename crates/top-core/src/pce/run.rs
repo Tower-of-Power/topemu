@@ -603,6 +603,26 @@ impl Machine {
                 pc: r.pc,
                 mpr: r.mpr,
             };
+            let access = if matches!(event, ProbeEvent::Insn { .. })
+                && observer.wants_pce_instruction_storage()
+            {
+                let physical = top_huc6280::translate(&r.mpr, r.pc);
+                let read = self.devices.peek(
+                    physical,
+                    super::debug::IoView::new(&self.cpu, self.devices.lines()),
+                );
+                Some(AccessSample {
+                    address: top_bus::pce_observe::Address::Mapped {
+                        logical: r.pc,
+                        physical,
+                    },
+                    data: None,
+                    status: None,
+                    storage: read.storage,
+                })
+            } else {
+                access
+            };
             observer.pce_debug(&event, cpu, access, &|physical, address| {
                 let physical = if physical {
                     (address < 0x20_0000).then_some(address)?

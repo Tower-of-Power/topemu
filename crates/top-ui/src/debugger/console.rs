@@ -3,7 +3,10 @@
 use super::{Command, Debugger, View};
 use egui::{Label, RichText, Role, ScrollArea, TextStyle, Ui, Window, accesskit::Live};
 use std::fmt::Write as _;
-use top_host_api::{ConsoleLine, ConsoleView, DomainId, Probe as _};
+use top_host_api::{
+    ConsoleLine, ConsoleView, DomainId, PceCodeAddress, Probe as _, WorkspaceCommand,
+};
+use top_i18n::t;
 
 impl Debugger {
     #[must_use]
@@ -20,80 +23,172 @@ impl Debugger {
     pub fn show_console(&mut self, ui: &Ui, view: &View) -> Option<Command> {
         let console = view.console.as_ref().filter(|_| self.console_open)?;
         let is_gb = is_gb_console(view, console);
+        let is_pce = view
+            .cpus()
+            .iter()
+            .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME);
+        let print_input = &mut self.pce_print_input;
+        let print_invalid = &mut self.pce_print_invalid;
         let mut command = None;
-        Window::new("Console")
-            .id(egui::Id::unique("kdebug console"))
-            .open(&mut self.console_open)
-            .fade_in(false)
-            .fade_out(false)
-            .default_size([560., 250.])
-            .show(ui.ctx(), |ui| {
-                ui.horizontal(|ui| {
-                    let mut capture = console.enabled;
-                    let capture_label = if is_gb {
-                        "Capture GB debug console"
-                    } else {
-                        "Capture KDebug output"
-                    };
-                    if ui.checkbox(&mut capture, capture_label).changed() {
-                        command = Some(Command::SetKDebugConsole(capture));
-                    }
-                    let has_output = !console.lines.is_empty() || console.dropped != 0;
-                    if ui
-                        .add_enabled(has_output, egui::Button::new("Copy all"))
-                        .clicked()
-                    {
-                        ui.ctx().copy_text(copy_all(console));
-                    }
-                    if ui
-                        .add_enabled(has_output, egui::Button::new("Clear"))
-                        .clicked()
-                    {
-                        command = Some(Command::ClearKDebugConsole);
-                    }
-                });
-                if console.dropped != 0 {
-                    let dropped = ui.weak(dropped_text(console));
-                    ui.ctx()
-                        .accesskit_node_builder(dropped.id, |node| node.set_live(Live::Polite));
+        Window::new(if is_pce {
+            t!("shell-debugger-pce-console")
+        } else {
+            "Console".into()
+        })
+        .id(egui::Id::unique("kdebug console"))
+        .open(&mut self.console_open)
+        .fade_in(false)
+        .fade_out(false)
+        .default_size([560., 250.])
+        .show(ui.ctx(), |ui| {
+            if is_pce {
+                command = pce_controls(ui, view.pce_print_address, print_input, print_invalid);
+            }
+            ui.horizontal(|ui| {
+                let mut capture = console.enabled;
+                let capture_label = if is_gb {
+                    "Capture GB debug console"
+                } else {
+                    "Capture KDebug output"
+                };
+                if !is_pce && ui.checkbox(&mut capture, capture_label).changed() {
+                    command = Some(Command::SetKDebugConsole(capture));
                 }
-                ui.separator();
-                if console.enabled && console.lines.is_empty() {
-                    ui.weak(if is_gb {
-                        "Waiting for Game Boy debug output."
-                    } else {
-                        "Waiting for KDebug output."
-                    });
-                }
-                ui.scope(|ui| {
-                    ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
-                        node.set_role(Role::Group);
-                        node.set_label(if is_gb {
-                            "Game Boy debug output with GB tick timestamps"
+                let has_output = !console.lines.is_empty() || console.dropped != 0;
+                if ui
+                    .add_enabled(
+                        has_output,
+                        egui::Button::new(if is_pce {
+                            t!("shell-debugger-pce-copy")
                         } else {
-                            "KDebug output with MD tick timestamps"
-                        });
-                    });
-                    ScrollArea::both()
-                        .stick_to_bottom(true)
-                        .auto_shrink(false)
-                        .show_rows(
-                            ui,
-                            ui.text_style_height(&TextStyle::Monospace),
-                            console.lines.len(),
-                            |ui, rows| {
-                                for line in &console.lines[rows] {
-                                    ui.add(
-                                        Label::new(RichText::new(line_text(line)).monospace())
-                                            .extend(),
-                                    );
-                                }
-                            },
-                        );
-                });
+                            "Copy all".into()
+                        }),
+                    )
+                    .clicked()
+                {
+                    ui.ctx().copy_text(copy_all(console));
+                }
+                if ui
+                    .add_enabled(
+                        has_output,
+                        egui::Button::new(if is_pce {
+                            t!("shell-debugger-pce-clear")
+                        } else {
+                            "Clear".into()
+                        }),
+                    )
+                    .clicked()
+                {
+                    command = Some(Command::ClearKDebugConsole);
+                }
             });
+            if console.dropped != 0 {
+                let dropped = ui.weak(if is_pce {
+                    t!(
+                        "shell-debugger-pce-dropped",
+                        count = console.dropped.to_string()
+                    )
+                } else {
+                    dropped_text(console)
+                });
+                ui.ctx()
+                    .accesskit_node_builder(dropped.id, |node| node.set_live(Live::Polite));
+            }
+            ui.separator();
+            if console.enabled && console.lines.is_empty() {
+                ui.weak(if is_pce {
+                    t!("shell-debugger-pce-waiting")
+                } else if is_gb {
+                    "Waiting for Game Boy debug output.".into()
+                } else {
+                    "Waiting for KDebug output.".into()
+                });
+            }
+            ui.scope(|ui| {
+                ui.ctx().accesskit_node_builder(ui.unique_id(), |node| {
+                    node.set_role(Role::Group);
+                    node.set_label(if is_pce {
+                        t!("shell-debugger-pce-console")
+                    } else if is_gb {
+                        "Game Boy debug output with GB tick timestamps".into()
+                    } else {
+                        "KDebug output with MD tick timestamps".into()
+                    });
+                });
+                ScrollArea::both()
+                    .stick_to_bottom(true)
+                    .auto_shrink(false)
+                    .show_rows(
+                        ui,
+                        ui.text_style_height(&TextStyle::Monospace),
+                        console.lines.len(),
+                        |ui, rows| {
+                            for line in &console.lines[rows] {
+                                ui.add(
+                                    Label::new(RichText::new(line_text(line)).monospace()).extend(),
+                                );
+                            }
+                        },
+                    );
+            });
+        });
         command
     }
+}
+
+fn pce_controls(
+    ui: &mut Ui,
+    active: Option<PceCodeAddress>,
+    input: &mut String,
+    invalid: &mut bool,
+) -> Option<Command> {
+    let mut command = None;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(t!("shell-debugger-pce-print-address"));
+        let field = ui
+            .add(
+                egui::TextEdit::singleline(input)
+                    .desired_width(100.)
+                    .hint_text("2200 / F8:0200"),
+            )
+            .labelled_by(label.id);
+        if field.changed() {
+            *invalid = false;
+        }
+        if ui.button(t!("shell-debugger-pce-print-enable")).clicked() {
+            if let Some(address @ (PceCodeAddress::Logical(_) | PceCodeAddress::Physical(_))) =
+                super::pce_listing_address(input)
+            {
+                *invalid = false;
+                command = Some(Command::Workspace(WorkspaceCommand::PcePrintAddress(Some(
+                    address,
+                ))));
+            } else {
+                *invalid = true;
+            }
+        }
+        if let Some(active) = active {
+            let address = match active {
+                PceCodeAddress::Logical(pc) => format!("${pc:04X}"),
+                PceCodeAddress::Physical(address) => address.to_string(),
+                PceCodeAddress::Rom(offset) => format!("ROM:{offset:X}"),
+            };
+            ui.label(t!("shell-debugger-pce-print-active", address = address));
+            if ui.button(t!("shell-debugger-pce-print-disable")).clicked() {
+                *invalid = false;
+                command = Some(Command::Workspace(WorkspaceCommand::PcePrintAddress(None)));
+            }
+        }
+    });
+    if *invalid {
+        let error = ui.colored_label(
+            ui.visuals().error_fg_color,
+            t!("shell-debugger-pce-print-invalid"),
+        );
+        ui.ctx()
+            .accesskit_node_builder(error.id, |node| node.set_live(Live::Polite));
+    }
+    command
 }
 
 fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
@@ -105,6 +200,13 @@ fn is_gb_console(view: &View, console: &ConsoleView) -> bool {
 }
 
 fn line_text(line: &ConsoleLine) -> String {
+    if line.at.domain == DomainId::Pce {
+        return t!(
+            "shell-debugger-pce-console-line",
+            edge = line.at.edge.to_string(),
+            text = line.text.to_string()
+        );
+    }
     let unit = match line.at.domain {
         DomainId::Gb => "GB ticks",
         DomainId::Gba => "GBA edges",
@@ -121,7 +223,19 @@ fn dropped_text(console: &ConsoleView) -> String {
 fn copy_all(console: &ConsoleView) -> String {
     let mut text = String::new();
     if console.dropped != 0 {
-        let _ = writeln!(text, "{}", dropped_text(console));
+        let dropped = if console
+            .lines
+            .first()
+            .is_some_and(|line| line.at.domain == DomainId::Pce)
+        {
+            t!(
+                "shell-debugger-pce-dropped",
+                count = console.dropped.to_string()
+            )
+        } else {
+            dropped_text(console)
+        };
+        let _ = writeln!(text, "{dropped}");
     }
     for line in console.lines.iter() {
         let _ = writeln!(text, "{}", line_text(line));

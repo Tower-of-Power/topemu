@@ -41,7 +41,7 @@ struct MappingEntry {
 
 /// Returns `true` if `text` contains a recognised `WLA-DX` `.sym` section header.
 #[must_use]
-pub(super) fn is_wla_sym(text: &str) -> bool {
+pub(crate) fn is_wla_sym(text: &str) -> bool {
     text.lines().any(|raw| {
         let trimmed = raw.trim();
         matches!(
@@ -57,7 +57,7 @@ pub(super) fn is_wla_sym(text: &str) -> bool {
     })
 }
 
-pub(super) fn parse(
+pub(crate) fn parse(
     origin: &str,
     text: &str,
     cpu: SnesCpu,

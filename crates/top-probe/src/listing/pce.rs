@@ -26,6 +26,25 @@ pub fn physical_text(
     row: &crate::huc6280::Row<'_>,
     address: top_core::pce::PceBankAddress,
 ) -> String {
+    relative_text(row, address.offset(), |offset| {
+        top_core::pce::PceBankAddress::new(address.bank(), offset)
+            .map(|target| format!("${target}"))
+    })
+}
+
+/// Format a relative jump in a linear HuCard listing, within its image page.
+#[must_use]
+pub fn rom_text(row: &crate::huc6280::Row<'_>, offset: u32) -> String {
+    relative_text(row, (offset as u16) & 0x1fff, |target| {
+        (target < 0x2000).then(|| format!("ROM:{:X}", (offset & !0x1fff) | u32::from(target)))
+    })
+}
+
+fn relative_text(
+    row: &crate::huc6280::Row<'_>,
+    offset: u16,
+    target: impl FnOnce(u16) -> Option<String>,
+) -> String {
     if !matches!(
         row.opcode.mode,
         crate::huc6280::Mode::Rel | crate::huc6280::Mode::Zr
@@ -36,15 +55,11 @@ pub fn physical_text(
         return row.text.clone();
     };
     let displacement = i8::from_ne_bytes([operand]);
-    let offset =
-        i32::from(address.offset()) + i32::from(row.opcode.bytes) + i32::from(displacement);
+    let offset = i32::from(offset) + i32::from(row.opcode.bytes) + i32::from(displacement);
     let target = u16::try_from(offset)
         .ok()
-        .and_then(|offset| top_core::pce::PceBankAddress::new(address.bank(), offset))
-        .map_or_else(
-            || format!("{displacement:+}"),
-            |target| format!("${target}"),
-        );
+        .and_then(target)
+        .unwrap_or_else(|| format!("{displacement:+}"));
     match (row.opcode.mode, row.bytes.get(1)) {
         (crate::huc6280::Mode::Zr, Some(byte)) => {
             format!("{} ${byte:02X},{target}", row.opcode.mnemonic)
