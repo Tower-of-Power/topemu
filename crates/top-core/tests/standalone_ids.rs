@@ -1958,3 +1958,17 @@ fn gba_sound_identity() {
     assert_eq!(psg, 0x1bcc_edc1_422a_0f1c);
     file::assert_locked_layout(AgbApu::CHUNK, AgbApu::VERSION, psg);
 }
+
+#[test]
+fn aurora_front_end_chunk_identity() {
+    use top_huc6273::{CHUNK, FrontState, SCHEMA, VERSION};
+    use top_state::file;
+
+    let digest = file::layout::<FrontState>();
+    assert_eq!(
+        (CHUNK, VERSION, digest),
+        (*b"AURA", 1, 0xaec5_0052_7dc8_4763)
+    );
+    assert_eq!((SCHEMA.tag, SCHEMA.version), (CHUNK, VERSION));
+    file::assert_locked_layout(CHUNK, VERSION, digest);
+}

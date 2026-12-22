@@ -20,4 +20,12 @@ Use synthetic primitive and sprite commands, register readback and framebuffer p
 
 ## Current implementation choice
 
-None yet. The specification defines the documented behavior.
+The front end uses a signed 32-bit wrapping matrix accumulator and retains
+its fractional bits through projection. It uses 16 fractional bits for the
+divide and clip intersections, truncates when handing off 8-fraction window
+coordinates, and truncates/clamps intensity to six bits. It clips normalized
+Z to the first representable point above −1 through zero. Lighting uses
+positive normal/light dots, the optional eighth-power half-vector specular
+term, and material intensity multiplied by the accumulated contributions.
+The view-directed model applies the same arithmetic to all commands.
+Matrix-to-light copies take the first three destination-vector words.

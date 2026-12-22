@@ -707,3 +707,147 @@
 //! original wording. No vendor implementation, game media, emulator code,
 //! or executable trace was incorporated. No emulator or target software
 //! was run during this task.
+
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+mod command;
+mod contract;
+mod fifo;
+mod geometry;
+mod light;
+mod regs;
+mod state;
+mod timing;
+mod transform;
+mod video;
+
+pub use contract::{
+    ColorSource, DisplayControl, Drawing, ImageOp, SUBPIXEL_BITS, Source, SpriteFlags, SwapTrigger,
+    Vertex, Work,
+};
+pub use state::{CHUNK, FrontState, SCHEMA, VERSION};
+
+/// Number of populated texture banks. Each bank holds 65,536 texels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextureBanks {
+    /// Eight banks.
+    Eight,
+    /// Sixteen banks, the nominal manual configuration.
+    #[default]
+    Sixteen,
+    /// Thirty-two banks.
+    ThirtyTwo,
+}
+
+/// Board and chip straps visible through the configuration register.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Straps {
+    /// False for 9-bit texels, true for 12-bit texels.
+    pub wide_texels: bool,
+    /// Physical texture storage, which wraps at the populated bank count.
+    pub banks: TextureBanks,
+    /// Low four bits of the silicon revision.
+    pub revision: u8,
+}
+
+impl Straps {
+    /// Configuration value returned by a halfword read of offset 0x2E.
+    #[must_use]
+    pub fn bits(self) -> u16 {
+        let banks = match self.banks {
+            TextureBanks::Eight => 0,
+            TextureBanks::Sixteen => 1,
+            TextureBanks::ThirtyTwo => 2,
+        };
+        (u16::from(self.wide_texels) << 10) | (banks << 8) | u16::from(self.revision & 15)
+    }
+
+    /// Number of texels addressable by the configured board.
+    #[must_use]
+    pub const fn texel_count(self) -> u32 {
+        match self.banks {
+            TextureBanks::Eight => 8 * 65536,
+            TextureBanks::Sixteen => 16 * 65536,
+            TextureBanks::ThirtyTwo => 32 * 65536,
+        }
+    }
+
+    const fn address_mask(self) -> u32 {
+        self.texel_count() - 1
+    }
+
+    /// Bit mask of one physical texel.
+    #[must_use]
+    pub const fn texel_mask(self) -> u16 {
+        if self.wide_texels { 0x0fff } else { 0x01ff }
+    }
+}
+
+/// Aurora command processor, host interface and machine-cycle timeline.
+///
+/// The drawing engines supply the shared texture and pixel storage. Pass the
+/// same board straps when restoring their state and the front-end continuation.
+pub struct HuC6273<B> {
+    front: FrontState,
+    drawing: B,
+    straps: Straps,
+}
+
+impl<B: Drawing> HuC6273<B> {
+    /// Create a chip with power-on host and transformation state.
+    #[must_use]
+    pub fn new(mut drawing: B, straps: Straps) -> Self {
+        drawing.reset();
+        Self {
+            front: FrontState::default(),
+            drawing,
+            straps,
+        }
+    }
+
+    /// Snapshot scalar front-end state, including work in progress.
+    #[must_use]
+    pub fn front_state(&self) -> FrontState {
+        self.front
+    }
+
+    /// Restore the scalar front-end continuation.
+    /// Restore its companion drawing state at the same machine time.
+    ///
+    /// # Errors
+    /// Rejects inconsistent parser state from an invalid save image.
+    pub fn restore_front(&mut self, state: FrontState) -> Result<(), top_state::StateError> {
+        state.validate()?;
+        self.front = state;
+        Ok(())
+    }
+
+    /// Access drawing state for a coordinated snapshot.
+    #[must_use]
+    pub fn drawing(&self) -> &B {
+        &self.drawing
+    }
+
+    /// Access drawing state for a coordinated restore.
+    pub fn drawing_mut(&mut self) -> &mut B {
+        &mut self.drawing
+    }
+
+    /// Current level sent to the board interrupt controller.
+    #[must_use]
+    pub fn irq_line(&self) -> bool {
+        self.front.regs.irq_status & self.front.regs.irq_mask & !1 != 0
+    }
+
+    /// The SEL pin selecting Aurora in place of the lower `HuC6270`.
+    #[must_use]
+    pub fn video_selected(&self) -> bool {
+        self.front.regs.mode & regs::SEL != 0
+    }
+}
+
+#[cfg(test)]
+mod tests;

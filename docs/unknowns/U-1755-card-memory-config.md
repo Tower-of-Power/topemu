@@ -20,4 +20,6 @@ Read the gate-array version and Aurora config on both retail variants and verify
 
 ## Current implementation choice
 
-None yet. The specification defines the documented behavior.
+The front end takes explicit bank-count, texel-width and revision straps. The
+default uses the manual’s nominal 16 banks and 9-bit texels, with revision zero
+for the unspecified revision. Bank accesses wrap at the populated capacity.

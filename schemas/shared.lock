@@ -49,3 +49,5 @@
 41474250 1 1bccedc1422a0f1c
 # HuC6270 fixed little-endian v1 scalar image wrapped as a File byte array.
 36323730 1 cc12951fabd40b76
+# Hudson HuC6273 front-end scalar continuation (PC-FXGA).
+41555241 1 aec500527dc84763
