@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Console boot ROM. Its window and behaviour are specified in
-//! `top-core/src/a7800/board.rs`.
+//! `top-a7800/src/board.rs`.
 
 use alloc::boxed::Box;
 

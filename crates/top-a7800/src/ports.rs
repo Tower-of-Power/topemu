@@ -4,14 +4,17 @@
 //! The Atari 2600 jack models provide the compatible controllers. The
 //! SNES2Atari adapter clocks its serial register from RIOT port A (§6).
 
+use top_a2600::{
+    COLOUR_TICKS,
+    io::{self as a2600, A2600InputChange, Jack, mates},
+};
 use top_bus::av::VideoStandard;
 use top_cart::a7800::Controller;
 use top_maria::{Beam, ColourCode};
 use top_state::Pod;
 use top_time::A7800Timebase;
 
-use super::{PowerOnError, gun::Gun};
-use crate::a2600::{self, A2600InputChange, COLOUR_TICKS, Jack, mates};
+use crate::{gun::Gun, launch::PowerOnError};
 
 /// A timestamped board input. Ports are 0 (left) and 1 (right).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -70,7 +73,7 @@ const SNES_MASK: u16 = 0x0fff;
 const PAD_MASK: u16 = 0x01f1;
 /// The two fire bits of [`PAD_MASK`].
 const PAD_BUTTONS: u16 = 0x0101;
-pub(super) const HOST_SLOTS: usize = 32;
+pub const HOST_SLOTS: usize = 32;
 
 // Queued event kinds. Per-port kinds add the port.
 const PAD: u8 = 0;
@@ -89,7 +92,7 @@ const PACKED: u64 = 1 << 34;
 /// What one jack holds, fixed by the resolved cartridge configuration.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Pod)]
 #[repr(u8)]
-pub(super) enum Device {
+pub enum Device {
     #[default]
     Empty = 0,
     ProLine = 1,
@@ -106,7 +109,7 @@ pub(super) enum Device {
 }
 
 impl Device {
-    pub(super) const fn new(controller: Controller) -> Self {
+    pub const fn new(controller: Controller) -> Self {
         match controller {
             Controller::ProLine => Self::ProLine,
             Controller::Joystick => Self::Joystick,
@@ -123,7 +126,7 @@ impl Device {
         }
     }
 
-    pub(super) const fn controller(self) -> Controller {
+    pub const fn controller(self) -> Controller {
         match self {
             Self::Empty => Controller::None,
             Self::ProLine => Controller::ProLine,
@@ -182,7 +185,7 @@ impl Device {
     }
 }
 
-pub(super) fn validate_controllers([left, right]: [Controller; 2]) -> Result<(), PowerOnError> {
+pub fn validate_controllers([left, right]: [Controller; 2]) -> Result<(), PowerOnError> {
     for (port, controller) in [(0, left), (1, right)] {
         if controller == Controller::Mega7800 || (port == 0 && controller == Controller::AtariVox) {
             return Err(PowerOnError::UnsupportedController { port, controller });
@@ -193,7 +196,7 @@ pub(super) fn validate_controllers([left, right]: [Controller; 2]) -> Result<(),
 
 /// The 2600 jack's time for a board edge: the same colour clock and the same
 /// fraction of it.
-pub(super) const fn jack_time(at: u64) -> u64 {
+pub const fn jack_time(at: u64) -> u64 {
     let colour = A7800Timebase::TIA_COLOUR;
     (at / colour)
         .saturating_mul(COLOUR_TICKS)
@@ -201,9 +204,9 @@ pub(super) const fn jack_time(at: u64) -> u64 {
 }
 
 #[derive(Clone, Copy, Default, Pod)]
-pub(super) struct InputEdge {
+pub struct InputEdge {
     #[id(1)]
-    pub(super) at: u64,
+    pub at: u64,
     #[id(2)]
     target: u8,
     #[id(3)]
@@ -214,7 +217,7 @@ impl InputEdge {
     /// Encode a host input against `devices`, the jacks when it lands.
     /// `None` for a port or controller this console does not have.
     #[allow(clippy::too_many_lines)] // One arm per input event.
-    pub(super) fn new(at: u64, input: Input, devices: [Device; 2]) -> Option<Self> {
+    pub fn new(at: u64, input: Input, devices: [Device; 2]) -> Option<Self> {
         let (target, value) = match input {
             Input::Pad {
                 port: port @ 0..=1,
@@ -287,13 +290,13 @@ impl InputEdge {
         Some(Self { at, target, value })
     }
 
-    pub(super) fn attaches_gun(self) -> bool {
+    pub fn attaches_gun(self) -> bool {
         self.attaches()
             .is_some_and(|(_, device)| device == Device::LightGun)
     }
 
     /// The port this edge samples or attaches; the console switches have none.
-    pub(super) fn port(self) -> Option<usize> {
+    pub fn port(self) -> Option<usize> {
         match self.target {
             SWITCHES | PAUSE => None,
             target => Some(usize::from(target & 1)),
@@ -301,7 +304,7 @@ impl InputEdge {
     }
 
     /// The device this edge plugs in.
-    pub(super) fn attaches(self) -> Option<(usize, Device)> {
+    pub fn attaches(self) -> Option<(usize, Device)> {
         if self.target & !1 != ATTACH {
             return None;
         }
@@ -312,7 +315,7 @@ impl InputEdge {
     }
 
     /// Whether the edge fits `devices`, the jacks as they are when it lands.
-    pub(super) fn valid(self, devices: [Device; 2], eeprom_slot: bool) -> bool {
+    pub fn valid(self, devices: [Device; 2], eeprom_slot: bool) -> bool {
         let port = usize::from(self.target & 1);
         let device = devices[port];
         self.at < u64::MAX
@@ -398,13 +401,13 @@ fn jack_rows(outputs: u8, port: usize) -> u8 {
 }
 
 #[derive(Clone, Copy, Pod)]
-pub(super) struct Ports {
+pub struct Ports {
     #[id(1)]
     pads: [u16; 2],
     #[id(2)]
-    pub(super) switches: u8,
+    pub switches: u8,
     #[id(3)]
-    pub(super) devices: [Device; 2],
+    pub devices: [Device; 2],
     #[id(4)]
     jacks: [Jack; 2],
     #[id(5)]
@@ -415,7 +418,7 @@ pub(super) struct Ports {
 
 impl Ports {
     /// The jacks still need [`Ports::publish`] at time zero.
-    pub(super) fn cold(controllers: [Controller; 2], left_a: bool, right_a: bool) -> Self {
+    pub fn cold(controllers: [Controller; 2], left_a: bool, right_a: bool) -> Self {
         let devices = controllers.map(Device::new);
         Self {
             pads: [0; 2],
@@ -427,7 +430,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn apply(&mut self, edge: InputEdge, outputs: u8) {
+    pub fn apply(&mut self, edge: InputEdge, outputs: u8) {
         let [low, high, ..] = edge.value.to_le_bytes();
         let port = usize::from(edge.target & 1);
         match edge.target {
@@ -528,7 +531,7 @@ impl Ports {
 
     /// Check an ordered queue against these jacks. An attach changes what the
     /// later samples must match.
-    pub(super) fn queue_valid(
+    pub fn queue_valid(
         self,
         eeprom_slot: bool,
         edges: impl IntoIterator<Item = InputEdge>,
@@ -544,7 +547,7 @@ impl Ports {
     }
 
     /// Whether the right jack holds the save device now.
-    pub(super) fn holds_eeprom(self) -> bool {
+    pub fn holds_eeprom(self) -> bool {
         self.devices[1] == Device::Eeprom
     }
 
@@ -555,7 +558,7 @@ impl Ports {
         );
     }
 
-    pub(super) fn port_a_changed(&mut self, before: u8, after: u8) {
+    pub fn port_a_changed(&mut self, before: u8, after: u8) {
         for port in 0..2 {
             if self.devices[port] == Device::Snes2Atari {
                 self.snes[port].clock(
@@ -568,7 +571,7 @@ impl Ports {
     }
 
     /// Re-anchor the capacitors after an input, row-drive or VBLANK change.
-    pub(super) fn publish(&mut self, outputs: u8, dumped: bool, at: u64, standard: VideoStandard) {
+    pub fn publish(&mut self, outputs: u8, dumped: bool, at: u64, standard: VideoStandard) {
         let mates = mates(&self.jacks);
         for (port, (jack, mate)) in self.jacks.iter_mut().zip(mates).enumerate() {
             jack.publish(
@@ -583,7 +586,7 @@ impl Ports {
 
     /// Whether the saved jacks are ones this machine can hold, with no
     /// capacitor ahead of `bound` in jack time.
-    pub(super) fn valid(self, eeprom_slot: bool, outputs: u8, dumped: bool, bound: u64) -> bool {
+    pub fn valid(self, eeprom_slot: bool, outputs: u8, dumped: bool, bound: u64) -> bool {
         let mates = mates(&self.jacks);
         let devices = self.devices;
         (0..2).all(|port| devices[port].pluggable(port, eeprom_slot))
@@ -609,13 +612,13 @@ impl Ports {
             })
     }
 
-    pub(super) fn has_gun(&self) -> bool {
+    pub fn has_gun(&self) -> bool {
         self.devices.contains(&Device::LightGun)
     }
 
     /// Move the light sensors to the current dot edge. True when a pin-6 level
     /// changes and has to reach the TIA.
-    pub(super) fn settle_guns(&mut self) -> bool {
+    pub fn settle_guns(&mut self) -> bool {
         let mut changed = false;
         for (gun, device) in self.guns.iter_mut().zip(self.devices) {
             if device == Device::LightGun {
@@ -625,7 +628,7 @@ impl Ports {
         changed
     }
 
-    pub(super) fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
+    pub fn see(&mut self, beam: Beam, code: ColourCode, shown: bool) {
         for (gun, device) in self.guns.iter_mut().zip(self.devices) {
             if device == Device::LightGun {
                 gun.see(beam, code, shown);
@@ -633,13 +636,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn see_tia(
-        &mut self,
-        x: u16,
-        line: u16,
-        code: top_bus::av::PixelCode,
-        selected: bool,
-    ) {
+    pub fn see_tia(&mut self, x: u16, line: u16, code: top_bus::av::PixelCode, selected: bool) {
         for (device, gun) in self.devices.into_iter().zip(&mut self.guns) {
             if device == Device::LightGun {
                 gun.see_tia(x, line, code, selected);
@@ -647,7 +644,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn repeat_gun_sample(&mut self) {
+    pub fn repeat_gun_sample(&mut self) {
         for (device, gun) in self.devices.into_iter().zip(&mut self.guns) {
             if device == Device::LightGun {
                 gun.repeat();
@@ -655,7 +652,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn swcha(&self) -> u8 {
+    pub fn swcha(&self) -> u8 {
         let mates = mates(&self.jacks);
         let [left, right] = [0, 1].map(|port| match self.devices[port] {
             Device::ProLine => !(self.pads[port].to_le_bytes()[0] >> 4) & 15,
@@ -666,7 +663,7 @@ impl Ports {
     }
 
     /// The level of INPT0 to INPT3 while the ports are not dumped.
-    pub(super) fn analog(&self, index: u8, at: u64, standard: VideoStandard) -> bool {
+    pub fn analog(&self, index: u8, at: u64, standard: VideoStandard) -> bool {
         let port = usize::from(index / 2);
         match self.devices[port] {
             // Pin 5 (even) is the right button and pin 9 the left.
@@ -675,7 +672,7 @@ impl Ports {
         }
     }
 
-    pub(super) fn trigger_pins(&self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
+    pub fn trigger_pins(&self, riot: top_riot::Registers, tia_selected: bool) -> u8 {
         let outputs = riot.port_a_outputs();
         let port = riot.view();
         let driven_low = port.direction[1] & !port.latch[1];

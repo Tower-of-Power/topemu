@@ -5,15 +5,15 @@
 //!
 //! | Physical unit | Connects through | Implementation | Needs kernel |
 //! | --- | --- | --- | --- |
-//! | Console board: SALLY, MARIA, TIA, RIOT, RAM, BIOS, `INPTCTRL` | owns every connector below | `board`, `decode`, `slots`, `batch`, `audio`; `top_a7800::{bios, decode, video, audio}`; chips in `top-6502`, `top-maria`, `top-tia`, `top-riot` | Yes for the calendar and assembly; no for the rest |
-//! | Game cartridge: mapper, RAM and battery RAM | cartridge slot | `top_cart::a7800::mapper`; `cart` (slot routing) | No |
+//! | Console board: SALLY, MARIA, TIA, RIOT, RAM, BIOS, `INPTCTRL` | owns every connector below | `top_a7800::{board, decode, bios, video, audio}`; `slots`, `batch`, `decode`, `audio` (calendar and CPU transfers); chips in `top-6502`, `top-maria`, `top-tia`, `top-riot` | Yes for the calendar and assembly; no for the rest |
+//! | Game cartridge: mapper, RAM and battery RAM | cartridge slot | `top_a7800::cart`, `top_cart::a7800::mapper` | No |
 //! | Cartridge POKEY | the cartridge that carries it | `top_a7800::sound`, `top-pokey` | No |
 //! | High Score Cartridge | cartridge slot, passes a game cartridge through | `top_a7800::expansion` | No |
 //! | XM expansion module: RAM, POKEY, YM2151 | cartridge slot, passes a game cartridge through | `top_a7800::expansion`, `top-pokey`, `top-ym2151` | No |
-//! | Atari 2600 cartridge | cartridge slot, in 2600 mode | `top_a2600::cart`; `cart::compatibility_cart` (accepted schemes) | No |
-//! | Console switches, joysticks, `ProLine` pads, SNES2Atari and the Atari 2600 devices | front panel and the two controller jacks | `ports` over `top_a2600::io` (specified in `io`); `input` (host queue) | No for the pin models; yes for the queue |
+//! | Atari 2600 cartridge | cartridge slot, in 2600 mode | `top_a2600::cart`; accepted schemes in `top_a7800::cart` | No |
+//! | Console switches, joysticks, `ProLine` pads, SNES2Atari and the Atari 2600 devices | front panel and the two controller jacks | `top_a7800::ports` over `top_a2600::io` (specified in `top_a7800::io`); `input` (host queue) | No for the pin models; yes for the queue |
 //! | XG-1 light gun | a controller jack | `top_a7800::gun` | No |
-//! | `SaveKey` or `AtariVox` EEPROM | the right controller jack | `eeprom` over `top_a2600::eeprom` | No |
+//! | `SaveKey` or `AtariVox` EEPROM | the right controller jack | `top_a7800::eeprom` over `top_a2600::eeprom` | No |
 //!
 //! `mod`, `slots`, `batch` and `state` hold the composition: execution,
 //! scheduling and savestates. `debug`, `guest`, `mutation`, `session` and
@@ -28,11 +28,8 @@
 //! `impl System<A7800>` blocks: `mod` (power-on and runs), `debug`, `input`,
 //! `mutation`, `session` and `state`. Only `mod` imports `crate::exec`.
 
-mod board;
-mod cart;
 mod guest;
 mod input;
-mod io;
 
 /// Reference domain for the Atari 7800 composition in both operating modes.
 pub const REFERENCE_DOMAIN: top_time::DomainId = top_time::A7800Timebase::REFERENCE_DOMAIN;
@@ -40,13 +37,13 @@ pub const REFERENCE_DOMAIN: top_time::DomainId = top_time::A7800Timebase::REFERE
 mod audio;
 mod debug;
 mod decode;
-mod eeprom;
 mod mutation;
-mod ports;
 mod session;
 mod slots;
 mod state;
 
+#[cfg(test)]
+mod cart_tests;
 #[cfg(test)]
 mod io_tests;
 #[cfg(test)]
@@ -56,7 +53,11 @@ use alloc::boxed::Box;
 use core::{num::NonZeroU64, ops::ControlFlow};
 
 use top_6502::{Cpu, Direction, Registers, Sally};
-use top_a7800::{expansion, gun, sound, video};
+use top_a7800::{
+    bios::Bios,
+    board::{self, Bus},
+    cart, eeprom, expansion, ports, sound, video,
+};
 use top_bus::{Apply, Class, CycleStatus, Observer, SourceId, av::FrameSink};
 use top_maria::Maria;
 use top_state::{MachineIdentity, MemBlock, MemClass, MemId, StateError, Synced, file::PowerOn};
@@ -66,31 +67,31 @@ use crate::{
     Resource, System,
     exec::{Composition, Exec, Execution, ResourceTable, RunFault, TableKind},
 };
-use board::{Bios, Bus};
 use decode::Decode;
 use state::Parameters;
 
-pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
 pub use decode::{MemoryLocation, Target as BoardTarget};
-pub use eeprom::EEPROM_LEN;
 pub use guest::{GuestBoardEvent, GuestRam, GuestStrobe};
 pub use mutation::{
     A7800Memory, A7800MemoryChange, A7800MemoryWrite, A7800MutationError, A7800RegisterChange,
     DebugRegister,
 };
-pub use ports::Input;
-pub use slots::{BoardEvent, CpuWait, DmaTarget};
+pub use slots::{BoardEvent, CpuWait};
 pub use state::{A7800FileTools, a7800_file_layouts};
 pub use top_6502::{
     AccessKind as SallyAccessKind, Direction as SallyDirection, Proposal as SallyProposal,
     Registers as SallyRegisters,
 };
 pub use top_a7800::{
+    cart::{CartridgeInspect, cartridge_battery_key},
+    decode::DmaTarget,
+    eeprom::EEPROM_LEN,
     expansion::HscMedia,
     launch::{BiosRole, PowerOnError},
+    ports::Input,
     video::{FrameBoundary, FrameEnd, MARIA_SOURCE},
 };
 pub use top_bus::a7800::MemoryRegion;
@@ -206,6 +207,9 @@ pub struct Machine {
     line_ram: MemBlock,
     board: slots::BoardState,
     mixer: audio::Mixer,
+    /// A chip on the connector whose IRQ pin a test can leave open.
+    #[cfg(test)]
+    test_pokey: Option<(top_pokey::Pokey, bool)>,
 }
 
 impl Composition for A7800 {
@@ -553,8 +557,6 @@ impl System<A7800> {
                 .then(|| Box::new(expansion::Xm::new())),
             sound: sound::ConnectorSound::new(config.cartridge, payload.len()),
             bios,
-            #[cfg(test)]
-            test_pokey: None,
         };
         bus.publish_jacks(0);
         bus.publish_triggers();
@@ -570,6 +572,8 @@ impl System<A7800> {
             ),
             board: slots::BoardState::default(),
             mixer: audio::Mixer::default(),
+            #[cfg(test)]
+            test_pokey: None,
         };
         let mut synced = Synced::new(machine, instance, &identity).map_err(PowerOnError::State)?;
         synced.set_cut(Time::a7800(0));

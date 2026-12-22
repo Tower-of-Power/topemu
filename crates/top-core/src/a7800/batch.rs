@@ -78,7 +78,7 @@ impl Machine {
         let first = from.div_ceil(COLOUR) * COLOUR;
         let connector = self.bus.sound.fitted();
         #[cfg(test)]
-        let connector = connector || self.bus.test_pokey.is_some();
+        let connector = connector || self.test_pokey.is_some();
         let mut clock = Calendar {
             cpu: self.board.slot.map_or(0, |slot| slot.next(from)),
             maria: self.maria.next_event_dot() * DOT,
@@ -306,11 +306,11 @@ impl Machine {
                 }
                 clock.cpu = self.next_batch_cpu(at + 1, clock.connector);
             } else if clock.connector && at == slot.half_clock() {
-                self.bus.clock_connector_half();
+                self.clock_connector_half();
                 clock.cpu = slot.effect();
             } else {
                 if clock.connector {
-                    self.bus.clock_connector_half();
+                    self.clock_connector_half();
                 }
                 self.bus.riot.clock(swcha);
                 if slot.wait.is_some() {

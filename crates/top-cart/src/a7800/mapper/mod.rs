@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 7800 cartridge mapping. The slot contract and evidence are in
-//! `top-core/src/a7800/cart/mod.rs` (S-A78-CART). The console supplies the
+//! `top-a7800/src/cart/mod.rs` (S-A78-CART). The console supplies the
 //! bus master and calls writes only when the bus strobe takes effect.
 
 mod absolute;

@@ -6,6 +6,18 @@ use top_6502::{Cpu, Direction, Lines, Registers, Sally, Snapshot};
 use top_a2600::cart::{
     Geometry as CompatGeometry, Latches as CompatLatches, Scheme as CompatScheme,
 };
+use top_a7800::{
+    audio::Mixer,
+    bios::Bios,
+    board::{Tia, maria_region},
+    cart::{self, CART_PATH},
+    decode::{Control, Decode},
+    eeprom::{self, Serial},
+    expansion::{HSC_PATH, HighScore, XM_PATH, Xm, XmState},
+    ports::{Ports, jack_time},
+    sound::ConnectorSound,
+    video::FrameEnd,
+};
 use top_cart::a7800::{
     Controller, Window,
     mapper::{self, Latches},
@@ -24,16 +36,7 @@ use top_time::{A7800Timebase, Time};
 use super::{
     A7800, A7800TimingProfile, BusMaster, Config, FRAME_CUT_REVISION, MACHINE_TAG, Machine, POLICY,
     POSITIONAL_REVISION, System, TIE_REVISION,
-    audio::Mixer,
-    board::{Bios, Tia, maria_region},
-    cart::{self, CART_PATH},
-    decode::{Control, Decode},
-    eeprom::{self, Serial},
-    expansion::{HSC_PATH, HighScore, XM_PATH, Xm, XmState},
-    ports::{Ports, jack_time},
     slots::{BoardState, CpuWait},
-    sound::ConnectorSound,
-    video::FrameEnd,
 };
 
 pub(super) const BOARD_PATH: [u8; 4] = [0; 4];

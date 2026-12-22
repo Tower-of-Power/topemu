@@ -112,7 +112,7 @@ impl System<A7800> {
         Self::assemble(
             config,
             &cart,
-            super::board::Bios::synthetic(&bios),
+            super::Bios::synthetic(&bios),
             instance,
             None,
             None,
@@ -181,7 +181,7 @@ impl System<A7800> {
         Self::assemble(
             config,
             &rom,
-            super::board::Bios::synthetic(&bios),
+            super::Bios::synthetic(&bios),
             instance,
             None,
             hsc,

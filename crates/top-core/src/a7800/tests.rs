@@ -6,9 +6,8 @@ use top_6502::Direction;
 use top_time::{A7800Timebase, Time};
 
 use super::{
-    A7800, A7800TimingProfile, BiosRole, BoardConfig, BusMaster, Config, FrameEnd, PowerOnError,
-    System,
-    board::Bios,
+    A7800, A7800TimingProfile, Bios, BiosRole, BoardConfig, BusMaster, Config, FrameEnd,
+    PowerOnError, System,
     decode::{Control, Decode, Target},
 };
 

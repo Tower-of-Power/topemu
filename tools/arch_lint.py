@@ -455,7 +455,7 @@ DERIVED_POWER_ON: dict[str, set[str]] = {
     "crates/top-a7800/src/audio.rs": {"Mixer"},
     "crates/top-a7800/src/decode.rs": {"Control"},
     "crates/top-a7800/src/gun.rs": {"Gun"},
-    "crates/top-core/src/a7800/ports.rs": {"SnesShift"},
+    "crates/top-a7800/src/ports.rs": {"SnesShift"},
     "crates/top-core/src/a7800/slots.rs": {"BoardState"},
     "crates/top-core/src/gb/cart/mbc3.rs": {"RtcSnapshot"},
     "crates/top-core/src/gb/pair.rs": {"Drives"},

@@ -3134,10 +3134,13 @@ name = "top-a7800"
 version = "0.1.0"
 dependencies = [
  "sha1",
+ "sha2 0.10.9",
+ "top-a2600",
  "top-bus",
  "top-cart",
  "top-maria",
  "top-pokey",
+ "top-riot",
  "top-state",
  "top-tia",
  "top-time",

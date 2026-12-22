@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 //! XG-1 light gun: the trigger wire and the digital optical model of
-//! `top-core/src/a7800/io.rs` §4 (quirks 12-19, U-1843).
+//! `io.rs` §4 (quirks 12-19, U-1843).
 //!
 //! The sensor level at dot `d` reports the pixel emitted at dot `d - 56`, so
 //! the only state is one lit bit per dot still in flight. The board feeds it
