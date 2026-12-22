@@ -783,6 +783,7 @@ impl ConfigFile {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One entry per controller layout.
     fn queue_save(&mut self, preserve_defaults: bool) -> io::Result<bool> {
         let worker = self.worker.as_ref().ok_or_else(|| worker_gone(()))?;
         if !self.split_needed && self.saved.as_ref() == Some(&self.settings) {

@@ -641,6 +641,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::float_cmp)] // The ends and the centre are exact values.
     fn calibration_round_trips_and_rejects_a_short_travel() {
         let calibration = StickCalibration {
             centre: [100, -200],
