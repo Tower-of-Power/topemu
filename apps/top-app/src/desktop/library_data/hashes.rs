@@ -100,7 +100,14 @@ fn lookup_with(
     .ok_or(io::ErrorKind::NotFound)?;
     let normalize_md = matches!(
         job.family,
-        Some(Family::MegaDrive | Family::S32x | Family::Snes | Family::Nes)
+        Some(
+            Family::MegaDrive
+                | Family::S32x
+                | Family::Snes
+                | Family::Nes
+                | Family::PcEngine
+                | Family::SuperGrafx
+        )
     );
     if let Some(prev) = prev.filter(|entry| {
         entry.stamp == stamp
@@ -162,6 +169,12 @@ fn lookup_with(
         };
         match top_content::snes::resolve_snes_desktop(&bytes, &opts) {
             Ok(resolved) => Cow::Owned(resolved.rom.into_vec()),
+            Err(_) => Cow::Borrowed(&bytes),
+        }
+    } else if job.family.is_some_and(Family::is_pc_engine) {
+        // Headerless CPU-order image; an ambiguous dump is hashed as stored.
+        match top_content::pce::prepare_hucard(&bytes, top_content::pce::Options::default(), &[]) {
+            Ok(prepared) => Cow::Owned(prepared.rom),
             Err(_) => Cow::Borrowed(&bytes),
         }
     } else if job.family == Some(Family::Nes) {
@@ -325,6 +338,9 @@ impl<'a> Saves<'a> {
             Some(Family::Lynx) => {
                 self.lynx_saves.contains(key)
                     || self.states.contains(&("lynx".to_owned(), key.to_owned()))
+            }
+            Some(Family::PcEngine | Family::SuperGrafx) => {
+                self.states.contains(&("pce".to_owned(), key.to_owned()))
             }
             Some(Family::Snes) => {
                 let identity = ("snes".to_owned(), key.to_owned());

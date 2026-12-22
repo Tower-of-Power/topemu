@@ -33,10 +33,11 @@ pub enum Profile {
     NesPad,
     NesFourScore,
     NesHori4p,
+    PcePad,
 }
 
 impl Profile {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Md3,
         Self::Md6,
         Self::TeamPlayer,
@@ -65,6 +66,7 @@ impl Profile {
         Self::NesPad,
         Self::NesFourScore,
         Self::NesHori4p,
+        Self::PcePad,
     ];
 
     #[must_use]
@@ -98,6 +100,7 @@ impl Profile {
             Self::NesPad => "NES / Famicom Controller",
             Self::NesFourScore => "Four Score (Players 1–4)",
             Self::NesHori4p => "Hori 4 Players Adapter (Players 3–6)",
+            Self::PcePad => "PC Engine Controller",
         }
     }
 
@@ -132,6 +135,7 @@ impl Profile {
             Self::NesPad => "nes-pad",
             Self::NesFourScore => "nes-four-score",
             Self::NesHori4p => "nes-hori-4p",
+            Self::PcePad => "pce-pad",
         }
     }
 
@@ -172,6 +176,7 @@ impl Profile {
             (Layout::Nes, Some(top_session::NES_JOYPAD)) => Some(Self::NesPad),
             (Layout::Nes, Some(top_session::NES_FOUR_SCORE)) => Some(Self::NesFourScore),
             (Layout::Nes, Some(top_session::NES_HORI_4P)) => Some(Self::NesHori4p),
+            (Layout::PcEngine, Some(top_session::pce::PCE_JOYPAD)) => Some(Self::PcePad),
             _ => None,
         }
     }
@@ -241,6 +246,15 @@ impl Profile {
                 rows
             }
             Self::SnesMultitap => Self::multitap_actions(Self::SnesPad, None),
+            Self::PcePad => {
+                rows.extend([
+                    pad(Button::B, "II"),
+                    pad(Button::A, "I"),
+                    pad(Button::Select, "Select"),
+                    pad(Start, "Run"),
+                ]);
+                rows
+            }
             Self::NesFourScore | Self::NesHori4p => {
                 Self::multitap_actions(Self::NesPad, Some(Button::X as u16))
             }

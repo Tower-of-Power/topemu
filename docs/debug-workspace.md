@@ -70,6 +70,23 @@ generations cannot be distinguished. Z80 IM0 interrupt instructions can
 lose attribution, reflected in the loss counters. Load
 [symbols](debug-symbols.md) to identify function entries.
 
+### PC-FX timing and capture
+
+**Bus / Cache / IRQ** measures V810 beats from grant to actual application,
+including device retries, and groups them by decoded bus region. IRQ latency
+starts when the board presents a level at the CPU pin and ends at first
+acceptance, including any time spent masked in the V810. Unpaired events
+increment the gap counters. Cache occupancy counts valid sub-blocks even
+while lookup is disabled. Evictions count demand refills that replace a
+valid tag. Software invalidate, restore and reset do not count as evictions.
+
+The V810 trace uses the words that retired, including cache hits. Code / data
+shows physical DRAM, BIOS and fitted backup storage. The profiler measures
+reference ticks from instruction issue to retirement, including the board
+waits in that interval, and follows observed calls and exception entries.
+The optional guest detector reports a fatal synchronous exception with
+PSW.NP set, as documented in the V810 specification.
+
 ### Neo Geo guest-fault detectors
 
 On the Neo Geo family the probe also offers passive guest-fault detectors
@@ -132,3 +149,25 @@ that store private to the session. **Track last writer** attributes applied
 guest writes to the issuing instruction, including writes through backup
 mirrors. Inspection, stops and last-writer capture preserve the board's
 schedule and retained A/V prefix.
+
+## PC Engine
+
+The HuC6280 listing shows the logical PC and the physical bank and offset.
+Enter a logical hexadecimal address or a physical address such as `F8:0100`
+in **Go to listing**. A breakpoint set on a physical row follows that bank
+when the MPRs map it to a different logical page. Physical disassembly reads
+within one bank at a time. Relative operands that cross its edge are shown as
+signed displacements because their physical target depends on the MPR mapping.
+
+In **CPU access rules**, choose logical addresses, physical bank addresses, or
+MPR indices 0–7. Read and write rules can stop before or after a bus strobe.
+A before-read rule sees no sampled byte. An execute stop leaves the opcode
+strobe due and admits edits to the architectural registers, including the MPRs.
+The speed, timer and interrupt rows are inspection values.
+
+Last-writer tracking follows backing bytes across mirrors and mapper changes.
+Memory searches and freezes use linear writable RAM views. Freezes apply at
+field boundaries. The transcript can undo or redo the newest memory or
+register change at the same cut. Edits through CPU addresses resolve to
+writable storage when admitted. Use the linear Arcade Card RAM and ADPCM RAM
+views to edit those stores directly.
