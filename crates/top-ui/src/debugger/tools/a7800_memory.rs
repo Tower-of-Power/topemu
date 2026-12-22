@@ -492,7 +492,7 @@ fn trace_line(event: A7800MemoryTransfer) -> String {
 /// Virtualized memory rows shared by the device browsers.
 pub(super) fn hex_rows(
     ui: &mut Ui,
-    id: impl std::hash::Hash,
+    id: impl egui::AsIdSalt,
     count: usize,
     jump: Option<u16>,
     show: impl FnOnce(&mut Ui, std::ops::Range<usize>),

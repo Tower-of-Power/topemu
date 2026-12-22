@@ -94,7 +94,7 @@ impl JagSession {
             clock: status.pins.clock,
             word_select: status.pins.word_select,
             data: status.pins.data,
-            receive: status.receive,
+            receive: status.rx,
             output: recorder.map_or_else(JagHistory::default, |r| r.output.view()),
             cd_input: recorder.map_or_else(JagHistory::default, |r| r.input.view()),
         }

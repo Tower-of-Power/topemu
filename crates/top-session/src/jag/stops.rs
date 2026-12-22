@@ -9,8 +9,8 @@ use top_core::{
     jag::debug::{self, DebugAccess, DebugEvent, Debugger, InputKind, Variant},
 };
 use top_host_api::{
-    AccessKind, AccessPhase, AccessSpace, AppliedWrite, DebugStop, Rule, RuleId, RuleSelector,
-    SourceId, StepUnit, StopDetail, Time, WriterOrigin,
+    AccessKind, AccessPhase, AccessSpace, AppliedWrite, DebugStop, JagDeviceCapture, Rule, RuleId,
+    RuleSelector, SourceId, StepUnit, StopDetail, Time, WriterOrigin,
 };
 
 use super::{
