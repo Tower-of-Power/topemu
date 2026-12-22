@@ -3314,6 +3314,7 @@ dependencies = [
  "top-6502",
  "top-a2600",
  "top-agb-ppu",
+ "top-antic",
  "top-apu",
  "top-arm",
  "top-audio",
@@ -3326,10 +3327,13 @@ dependencies = [
  "top-gb-apu",
  "top-gb-ppu",
  "top-gsu",
+ "top-gtia",
  "top-hg51b",
  "top-huc6272",
  "top-huc6280",
+ "top-hucpsg",
  "top-io",
+ "top-jerry",
  "top-jrisc",
  "top-k2ge",
  "top-lspc",
@@ -3362,6 +3366,7 @@ dependencies = [
  "top-tia",
  "top-time",
  "top-tlcs900",
+ "top-tom",
  "top-upd77c25",
  "top-v810",
  "top-vdp",
@@ -3518,6 +3523,9 @@ dependencies = [
 [[package]]
 name = "top-jerry"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-jrisc"
