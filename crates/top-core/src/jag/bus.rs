@@ -356,6 +356,8 @@
 //! - U-2818 — Calibration beyond the single NTSC console. Repeat the
 //!   same isolated and contended access probes on PAL and another NTSC
 //!   revision with wait/clock traces.
+//! - U-2819 — Internal ASIC beat cost and its position relative to CPU
+//!   sampling. Use two system ticks from decode as the initial cost.
 //!
 //! # References
 //!
@@ -392,3 +394,7 @@
 //! Provenance: Stage 1 used the public Atari and Motorola manuals and
 //! the pinned public emulator implementations. Stage 2 works from this
 //! header and project fixtures.
+
+pub(super) mod arbiter;
+
+pub(super) use arbiter::{Arbiter, Beat, BusState, Port, RiscPort, Target, deadline};

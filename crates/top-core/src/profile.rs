@@ -50,10 +50,20 @@ pub enum Stage {
     SnesSmp,
     SnesDsp,
     NesVideo,
+    PceBoard,
+    PceCpu,
+    PceVideo,
+    PceSound,
+    PceInput,
+    PceExpansion,
+    PcfxCpu,
+    PcfxVideo,
+    PcfxKing,
+    PcfxAudio,
 }
 
 impl Stage {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 55] = [
         Self::M68000,
         Self::Z80,
         Self::Video,
@@ -99,6 +109,16 @@ impl Stage {
         Self::SnesSmp,
         Self::SnesDsp,
         Self::NesVideo,
+        Self::PceBoard,
+        Self::PceCpu,
+        Self::PceVideo,
+        Self::PceSound,
+        Self::PceInput,
+        Self::PceExpansion,
+        Self::PcfxCpu,
+        Self::PcfxVideo,
+        Self::PcfxKing,
+        Self::PcfxAudio,
     ];
 
     #[must_use]
@@ -149,6 +169,16 @@ impl Stage {
             Self::SnesSmp => "S-SMP (SPC700)",
             Self::SnesDsp => "S-DSP",
             Self::NesVideo => "NES video (palette, crop, NTSC)",
+            Self::PceBoard => "PC Engine board",
+            Self::PceCpu => "HuC6280",
+            Self::PceVideo => "PC Engine video",
+            Self::PceSound => "PC Engine sound",
+            Self::PceInput => "PC Engine input",
+            Self::PceExpansion => "PC Engine expansion",
+            Self::PcfxCpu => "V810",
+            Self::PcfxVideo => "PC-FX video timing",
+            Self::PcfxKing => "KING / drive",
+            Self::PcfxAudio => "PC-FX audio",
         }
     }
 
@@ -162,12 +192,17 @@ impl Stage {
             | Self::ShSlave
             | Self::Tlcs900
             | Self::SnesCpu
-            | Self::SnesSmp => "instructions",
-            Self::Video | Self::SnesPpu => "dots",
-            Self::Vdp => "device edges",
+            | Self::SnesSmp
+            | Self::PcfxCpu => "instructions",
+            Self::Video | Self::SnesPpu | Self::PceVideo => "dots",
+            Self::Vdp | Self::PcfxVideo | Self::PcfxKing => "device edges",
             Self::Fm => "operator slots",
             Self::Psg => "master ticks",
-            Self::Mix | Self::NgcdMix | Self::NgpMix => "PCM frames",
+            Self::PceCpu => "master clocks",
+            Self::PceBoard | Self::PceExpansion => "service edges",
+            Self::Mix | Self::NgcdMix | Self::NgpMix | Self::PceSound | Self::PcfxAudio => {
+                "PCM frames"
+            }
             Self::LspcRender | Self::K2geRender | Self::NesVideo => "scanlines",
             Self::T6w28 => "PSG visits",
             Self::NgpMcu => "device updates",
@@ -176,6 +211,7 @@ impl Stage {
             Self::CdDrive => "Sub CDC host reads",
             Self::XDevices => "DREQ DMA read bytes",
             Self::Scheduler => "bus requests",
+            Self::PceInput => "input effects",
             _ => "",
         }
     }

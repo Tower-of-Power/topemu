@@ -205,6 +205,9 @@
 //! - U-2805 — IPL1 timing across IACK and multiple pending sources. Blocked
 //!   on hardware. Capture IPL1, FC lines and INT1/INT2 writes with two
 //!   independent pending sources.
+//! - U-2806 — Board-visible GPU bootstrap completion. The epoch-1 board
+//!   gates host access and models the fixed start address. Ordinary firmware
+//!   execution needs a verified completion input.
 //!
 //! ## References
 //!
@@ -254,3 +257,25 @@
 
 pub mod bus;
 pub mod ports;
+
+mod av;
+mod blitter;
+mod board;
+mod cart;
+mod cdunit;
+mod device;
+mod firmware;
+mod gpu;
+mod jerry;
+mod machine;
+mod op;
+mod state;
+mod tom;
+
+pub use firmware::{Board, BootError, Console, Expansion, Firmware, Profile, Role};
+pub use machine::{Jag, JagBootError, JagMachine};
+pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools};
+pub use top_time::{JagStandard, JagTimebase};
+
+#[cfg(test)]
+mod tests;

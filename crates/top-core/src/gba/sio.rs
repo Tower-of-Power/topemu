@@ -241,3 +241,83 @@
 //!    Normal and Multiplayer timing diagrams and cable topology.
 //! 7. Nintendo, [AGB Programming Manual](https://mutantstargoat.com/~nuclear/tmp/gba_prog_manual.pdf),
 //!    AGB-06-0001-002B6 pp. 137–154, Multiplayer, UART and JOY Bus.
+
+use top_agb_ppu::ports::{Mmio, MmioReply};
+use top_bus::Size;
+use top_state::Pod;
+use top_time::gba::MasterCycle;
+
+use super::board::merge_bytes;
+
+/// Partial standalone shifter. Full pin-level serial replaces this in #518.
+#[derive(Clone, Copy, Default, Pod)]
+pub(super) struct SerialBaseline {
+    #[id(1)]
+    siocnt: u16,
+    #[id(2)]
+    rcnt: u16,
+    #[id(3)]
+    end: Option<u64>,
+}
+
+impl SerialBaseline {
+    pub(super) fn advance(&mut self, at: MasterCycle) -> u16 {
+        if self.end != Some(at.0) {
+            return 0;
+        }
+        self.end = None;
+        self.siocnt &= !0x80;
+        if self.siocnt & 0x4000 != 0 { 1 << 7 } else { 0 }
+    }
+
+    pub(super) fn read(&self, offset: u16) -> Option<u8> {
+        let word = match offset & !1 {
+            0x128 => self.siocnt,
+            0x134 => self.rcnt,
+            0x136 | 0x142 | 0x15a => 0,
+            _ => return None,
+        };
+        Some(word.to_le_bytes()[usize::from(offset & 1)])
+    }
+
+    pub(super) fn mmio(&mut self, at: MasterCycle, op: Mmio) -> MmioReply {
+        match op {
+            Mmio::Read { offset, size } => {
+                super::board::read_mmio_lanes(offset, size, |lane| self.read(lane))
+            }
+            Mmio::Write {
+                offset,
+                size,
+                value,
+            } => {
+                let size = if size == Size::Long { Size::Word } else { size };
+                match offset & !1 {
+                    0x128 => {
+                        let old = self.siocnt;
+                        self.siocnt = merge_bytes(u32::from(old), offset & 1, size, value) as u16;
+                        if self.siocnt & 0x80 == 0 {
+                            self.end = None;
+                        } else if old & 0x80 == 0 {
+                            let shift = if self.siocnt & 0x1000 != 0 { 2 } else { 0 };
+                            let base = if self.siocnt & 2 != 0 { 64 } else { 512 };
+                            self.end = Some(at.0 + (base << shift));
+                        }
+                    }
+                    0x134 => {
+                        self.rcnt =
+                            merge_bytes(u32::from(self.rcnt), offset & 1, size, value) as u16;
+                    }
+                    _ => {}
+                }
+                MmioReply::default()
+            }
+        }
+    }
+
+    pub(super) fn valid(&self, tick: u64) -> bool {
+        self.end.is_some() == (self.siocnt & 0x80 != 0)
+            && self
+                .end
+                .is_none_or(|end| (tick..=tick + 2048).contains(&end))
+    }
+}

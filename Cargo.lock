@@ -3150,6 +3150,9 @@ dependencies = [
 [[package]]
 name = "top-antic"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-app"
@@ -3327,6 +3330,7 @@ dependencies = [
  "top-huc6272",
  "top-huc6280",
  "top-io",
+ "top-jrisc",
  "top-k2ge",
  "top-lspc",
  "top-m68000",
@@ -3359,6 +3363,7 @@ dependencies = [
  "top-time",
  "top-tlcs900",
  "top-upd77c25",
+ "top-v810",
  "top-vdp",
  "top-w65c816",
  "top-ym2413",
@@ -3437,6 +3442,9 @@ dependencies = [
 [[package]]
 name = "top-gtia"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-hg51b"
@@ -3595,6 +3603,9 @@ dependencies = [
 [[package]]
 name = "top-maria"
 version = "0.1.0"
+dependencies = [
+ "top-state",
+]
 
 [[package]]
 name = "top-md"

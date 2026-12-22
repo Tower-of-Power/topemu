@@ -70,7 +70,7 @@ impl CdTrackExtent {
     /// Main-channel provenance for an address within this track.
     #[must_use]
     pub fn raw_status(&self, frame: u32) -> Option<CdRawStatus> {
-        (self.start..self.end).contains(&frame).then(|| {
+        (self.start..self.end).contains(&frame).then_some({
             if frame < self.stored_start {
                 self.virtual_pregap
             } else if frame < self.index_one {
