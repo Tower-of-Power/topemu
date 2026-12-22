@@ -2,22 +2,22 @@
 
 ## Question
 
-What does the card BIOS expect from the parallel block and the SCSI host, and what state should a direct program load produce?
+Which parallel signals and ROM mirrors does the BIOS need for hostless boot, and what CPU and device state does the real loader leave at program entry?
 
 ## Why it matters
 
-Needed for CD boot and for uploaded programs.
+Needed for CD boot and multi-file HuEXE programs.
 
 ## What the references say
 
-PCFXemu models a small parallel handshake, waits a fitted number of frames and then writes the program into memory (`single-source`). NEC driver notes give the host port layout only.
+The board table gives three 8-bit debugger port addresses at `0xF8000000`, `0xF8000002` and `0xF8000004` and lists ROM mirrors beginning at `0xFF000000`. The gate-array map gives the wider ROM decode. PCFXemu uses a broad parallel mirror with a small handshake and starts a parsed HuEXE image after a fitted delay. Its loader documents a working model subset of segment layout, symbols and startup. Exact segment flags, relocation, BSS and BIOS ABI state beyond that subset are unverified.
 
-Sources and confidence are listed in [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md).
+The [Aurora specification](../../crates/top-huc6273/src/lib.rs) identifies the sources and confidence levels.
 
 ## How it could be settled
 
-Disassemble the card BIOS; capture a host upload on real hardware.
+Capture a hostless CD boot and a multi-file debugger upload, then compare bus accesses, memory and CPU state at transfer to the guest.
 
 ## Current implementation choice
 
-Not implemented. Recommended: direct loader at a fixed emulated point.
+None yet. The specification defines the documented behavior.

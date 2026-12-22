@@ -118,6 +118,11 @@ impl SaveRam {
         self.pending.as_ref()
     }
 
+    pub(crate) fn offer_with_base(&mut self) -> Option<(&SaveWrite, &[u8])> {
+        self.offer()?;
+        Some((self.pending.as_ref()?, &self.persisted))
+    }
+
     pub(crate) fn acknowledge(&mut self, id: u64, ack: WriteAck) -> bool {
         let Some(write) = self.pending.take_if(|write| write.id == id) else {
             return false;
