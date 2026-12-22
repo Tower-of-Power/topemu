@@ -99,10 +99,12 @@ impl Capture {
         let start = span.start.checked_sub(origin)?;
         let count = u16::try_from(codes.len()).ok()?;
         let first = u32::try_from(self.codes.len()).ok()?;
+        let clipped_last_dot =
+            span.period == Grid::MASTER && count == 1 && start == Grid::LINE - Grid::MASTER;
         if span.raster >= MAX_LINES
             || self.codes.len() + codes.len() > MAX_CODES
             || start >= Grid::LINE
-            || !Grid::DOT.contains(&span.period)
+            || !(Grid::DOT.contains(&span.period) || clipped_last_dot)
             || start % Grid::MASTER != 0
         {
             return None;
