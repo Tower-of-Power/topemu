@@ -45,7 +45,7 @@ pub enum GbLcdCorrection {
     Agb,
 }
 
-/// Where the picture sits when the cartridge runs on a GBA (ADR-0025 §9).
+/// Where the picture sits when the cartridge runs on a GBA (ADR-0025 §5).
 ///
 /// `Native` is the Game Boy's own 160×144 panel. The other two are the GBA's
 /// 240×160 panel with the same picture centred at its native size, or stretched

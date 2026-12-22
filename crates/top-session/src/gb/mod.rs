@@ -57,6 +57,8 @@ pub struct GbSession {
     display: Display,
     presentation: GbPresentation,
     /// `L` and `R` as last seen, so that only a press switches the GBA view.
+    /// Like the view it is host state: a state load or movie keeps the current
+    /// one.
     shoulders: u16,
     digests: Option<FrameDigests>,
     cadence: Option<(u64, bool)>,
