@@ -173,7 +173,7 @@ fn baseline_mode1_volume_boot_and_uploads() {
         actual,
         Baseline {
             trace: 0xa21b_dbc4_5be8_739f,
-            file: actual.file,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0x9306_de30_19cd_f01a,
             pcm: 0x556d_0ac9_f0df_fea8,
             ram: 0x7b1e_0908_f096_387f,
@@ -191,7 +191,7 @@ fn baseline_video_dma_sound_and_reset() {
         actual,
         Baseline {
             trace: 0x504d_76ee_22e3_8de6,
-            file: actual.file,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0xb8cf_be0a_d848_a784,
             pcm: 0xbf9c_d2a3_ae26_2328,
             ram: 0x4ed7_c4b4_7c3b_948d,
@@ -208,7 +208,7 @@ fn baseline_opnb_sound_rig_parity_program() {
         actual,
         Baseline {
             trace: 0x8abb_8c9d_2719_5fbd,
-            file: actual.file,
+            file: actual.file, // Pinned in `baseline_file_digests`.
             video: 0x9306_de30_19cd_f01a,
             pcm: 0xe134_e3fd_514e_65b6,
             ram: 0x5d03_e2a2_853f_1060,
