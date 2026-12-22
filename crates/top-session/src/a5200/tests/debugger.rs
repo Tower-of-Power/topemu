@@ -446,3 +446,15 @@ fn wsync_step_leaves_the_write_applied_and_records_the_held_slots() {
             && e.position.scanline == 0
     }));
 }
+
+#[test]
+fn beam_step_follows_the_real_beam_after_a_queued_reset() {
+    let mut session = fixture();
+    session.advance_to(Time::md(COLOUR_TICKS + 1)).unwrap();
+    session.reset(ResetKind::Soft).unwrap();
+    let target = BeamTarget::Position { line: 0, clock: 0 };
+    let hit = step(&mut session, StepUnit::Beam(target));
+    assert_eq!(hit.cut.edge, 2 * COLOUR_TICKS + 1);
+    assert_eq!(session.beam().unwrap().line, 0);
+    assert_eq!(session.beam().unwrap().clock, 0);
+}

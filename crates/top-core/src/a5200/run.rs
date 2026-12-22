@@ -128,9 +128,9 @@ impl Machine {
     }
 
     fn open_slot<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, output: &mut Output<'_>) {
-        let beam = self.antic.beam();
-        self.complete_cpu(run, at, beam);
-        if self.board.reset_pending {
+        self.complete_cpu(run, at, self.antic.beam());
+        let reset = self.board.reset_pending;
+        if reset {
             if X::OBSERVED {
                 self.observe(run, at, beam, Detail::Reset);
             }
@@ -143,6 +143,10 @@ impl Machine {
         } else if self.board.reset_held {
             self.cpu.reset(false);
             self.board.reset_held = false;
+        }
+        let beam = self.antic.beam();
+        if X::OBSERVED {
+            run.a5200_timing(self.debug_position(beam), false, at, reset);
         }
         let start = self.antic.begin_slot(self.board.shared_bus);
         let opening = if X::OBSERVED {
@@ -271,13 +275,16 @@ impl Machine {
         pot_inputs_changed: bool,
         output: &mut Output<'_>,
     ) {
+        let beam = self.antic.beam();
+        if X::OBSERVED {
+            run.a5200_timing(self.debug_position(beam), true, at, false);
+        }
         // The key scan sees newly accepted pins. The charge increment ends
         // at this edge with the old drive, before changing the POT inputs.
         self.clock_pokey();
         if pot_inputs_changed {
             self.drive_pots(since_input_clock(at));
         }
-        let beam = self.antic.beam();
         let grant = self.cpu.in_flight().map(|(request, _, _)| request);
         if let Some(request) = grant
             && X::OBSERVED

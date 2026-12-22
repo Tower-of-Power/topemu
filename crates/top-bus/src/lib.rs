@@ -1624,6 +1624,16 @@ pub trait Observer {
     /// Receive a physical Atari 5200 observation from the observed board loop.
     fn a5200_event(&mut self, _event: a5200::Event) {}
 
+    /// Match an exclusive beam coordinate before its next colour clock.
+    fn a5200_timing(
+        &mut self,
+        _position: a5200::Position,
+        _clock: u16,
+        _at: Time,
+    ) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+
     /// Evaluate a SALLY probe with synchronous, side-effect-free operands.
     fn a5200_probe<P: Fn(u16) -> u8>(
         &mut self,

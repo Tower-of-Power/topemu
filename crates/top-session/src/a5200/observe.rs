@@ -30,7 +30,7 @@ use alloc::{
     collections::{BTreeMap, VecDeque},
     vec::Vec,
 };
-use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt};
+use top_core::a5200::debug_bus::{Context, Detail, Event as BoardEvent, Interrupt, Position};
 use top_core::{Apply, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, RuleHit, RuleHitCategory, RuleId, RuleStatus, StopDetail,
@@ -175,6 +175,25 @@ impl Observer for A5200SharedObserver {
     fn probe(&mut self, event: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
         self.keep_probe(event);
         Flow::Continue
+    }
+
+    fn a5200_timing(&mut self, position: Position, clock: u16, at: Time) -> Flow<Self::Reason> {
+        let Some(step) = self.step.filter(|step| at.edge > step.start.edge) else {
+            return Flow::Continue;
+        };
+        let matches = match step.goal {
+            rules::Goal::Line => clock == 0,
+            rules::Goal::Beam { line, clock: want } => position.scanline == line && clock == want,
+            _ => false,
+        };
+        if matches {
+            Flow::Stop(alloc::vec![RuleMatch {
+                rule_id: step.id,
+                reason: StopDetail::Step(step.unit)
+            }])
+        } else {
+            Flow::Continue
+        }
     }
 
     fn a5200_probe<P: Fn(u16) -> u8>(

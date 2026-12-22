@@ -1856,6 +1856,45 @@ impl<X: Exec> Execution<'_, X> {
         }
     }
 
+    pub(crate) fn a5200_timing(
+        &mut self,
+        position: top_bus::a5200::Position,
+        odd: bool,
+        edge: u64,
+        reset: bool,
+    ) {
+        if X::OBSERVED && self.filter.is_some() {
+            let at = self.time(edge);
+            let clock = u16::from(position.cycle) * 2 + u16::from(odd);
+            if let Some(obs) = self.exec.observer()
+                && let Flow::Stop(reason) = obs.a5200_timing(position, clock, at)
+            {
+                let site = if clock == 0 {
+                    StopSite::LineStart {
+                        raster: position.scanline,
+                    }
+                } else {
+                    StopSite::Observed { kind: clock }
+                };
+                self.collect_hit(
+                    Hit {
+                        site,
+                        at,
+                        source: top_bus::SourceId::Device(0),
+                        cut: Time {
+                            edge: edge + u64::from(reset),
+                            ..at
+                        },
+                        occurrence: 0,
+                        pending: !reset,
+                        reason,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
     pub(crate) fn a5200_probe<P: Fn(u16) -> u8>(
         &mut self,
         event: &ProbeEvent,

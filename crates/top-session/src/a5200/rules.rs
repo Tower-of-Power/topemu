@@ -23,6 +23,8 @@ pub(super) enum Goal {
     AtPc { pc: u16, stack: Option<u16> },
     Out { stack: u8 },
     Wsync,
+    Line,
+    Beam { line: u16, clock: u16 },
     Timing(Time),
 }
 
@@ -60,7 +62,7 @@ impl PendingStep {
                         .address
                         .is_some_and(|address| address & 0xff0f == 0xd40a)
             }
-            Goal::Timing(_) => false,
+            Goal::Line | Goal::Beam { .. } | Goal::Timing(_) => false,
         }
     }
 }

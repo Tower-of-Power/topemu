@@ -4,7 +4,7 @@
 use alloc::{format, string::String, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
-    a5200::{COLOUR_TICKS, LINE_TICKS, SLOT_TICKS, debug_bus::Event},
+    a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
 };
 use top_host_api::{
     A5200_INTERRUPTS, AddressSpace, BeamPosition, BeamTarget, CoreSession, DebugCpu, DebugError,
@@ -114,12 +114,7 @@ impl A5200Session {
     }
 
     fn step_goal(&self, unit: StepUnit) -> Result<Goal, DebugError> {
-        let cut = self.cut();
         let registers = self.system.a5200_registers();
-        let timing = |edge| Ok(Goal::Timing(Time::md(edge)));
-        let position = self.system.a5200_position();
-        let clock = u64::from(position.cycle) * SLOT_TICKS + cut.edge % SLOT_TICKS;
-        let slot_start = cut.edge - cut.edge % SLOT_TICKS;
         match unit {
             StepUnit::Instruction { master: SALLY } => Ok(Goal::Instruction),
             StepUnit::Over { master: SALLY } => {
@@ -140,9 +135,7 @@ impl A5200Session {
                 let pc = u16::try_from(pc).map_err(|_| DebugError::InvalidTarget)?;
                 Ok(Goal::AtPc { pc, stack: None })
             }
-            StepUnit::Line => {
-                timing(slot_start + LINE_TICKS - u64::from(position.cycle) * SLOT_TICKS)
-            }
+            StepUnit::Line => Ok(Goal::Line),
             StepUnit::Field => {
                 let edge = self
                     .staging
@@ -152,24 +145,11 @@ impl A5200Session {
                     .ok_or(DebugError::Unavailable)?
                     .target
                     .edge;
-                timing(edge)
+                Ok(Goal::Timing(Time::md(edge)))
             }
             StepUnit::Beam(BeamTarget::Wsync) => Ok(Goal::Wsync),
-            StepUnit::Beam(BeamTarget::Position { line, clock: color })
-                if line < 262 && color < 228 =>
-            {
-                let origin = position.scanline;
-                let offset = u64::from(color) * COLOUR_TICKS;
-                let lines = if line == origin && offset <= clock {
-                    262
-                } else {
-                    (line + 262 - origin) % 262
-                };
-                timing(
-                    slot_start - u64::from(position.cycle) * SLOT_TICKS
-                        + u64::from(lines) * LINE_TICKS
-                        + offset,
-                )
+            StepUnit::Beam(BeamTarget::Position { line, clock }) if line < 262 && clock < 228 => {
+                Ok(Goal::Beam { line, clock })
             }
             _ => Err(DebugError::Unsupported),
         }
