@@ -1972,3 +1972,18 @@ shell-debugger-pce-events-data-sector = Datensektor { $lba }
 shell-debugger-pce-events-audio-sector = CD-DA-Sektor { $lba }
 # Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
 shell-debugger-pce-events-nibble = ADPCM-Nibble { $value } von { $address }
+
+debug-jag-bus-timeline = Busarbitrierung
+debug-jag-bus-unavailable = Der Buszeitverlauf ist an diesem Haltepunkt nicht verfügbar.
+debug-jag-bus-field = Halbbild · Takte { $start }–{ $end }
+debug-jag-bus-truncated = Das Aufzeichnungslimit wurde erreicht. Die Auslastung gilt für das gesamte Halbbild.
+debug-jag-bus-refresh = DRAM-Refresh
+debug-jag-bus-columns = Referenztakte · Businhaber · Wartende Busmaster
+debug-jag-bus-idle = Leerlauf
+debug-jag-bus-page = DRAM-Bank { $bank } · Zeile { $row } geöffnet
+debug-jag-bus-address = DRAM-Adresse (hex)
+debug-jag-bus-invalid-address = Gib eine DRAM-Adresse zwischen $000000 und $1FFFFF ein.
+debug-jag-bus-writer-pc = Zum letzten Schreibbefehl bei { $pc }
+debug-jag-bus-writer-dma = Letzter Schreibzugriff: DMA-Transfer { $beat } bei Takt { $at }
+debug-jag-bus-writer-unknown = Der letzte Schreibzugriff wurde erfasst, der zugehörige Befehl ist unbekannt.
+debug-jag-bus-writer-missing = Seit Takt { $from } wurde kein Schreibzugriff auf dieses Byte aufgezeichnet.
