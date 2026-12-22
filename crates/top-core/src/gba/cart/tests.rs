@@ -22,6 +22,7 @@ const PLAIN: CartWiring = CartWiring {
     save: SaveHardware::None,
     mirroring: false,
     gpio: None,
+    video_pak: false,
 };
 const RTC_BOARD: CartWiring = CartWiring {
     save: SaveHardware::None,
@@ -30,6 +31,7 @@ const RTC_BOARD: CartWiring = CartWiring {
         rtc: true,
         readback: GpioReadback::Device,
     }),
+    video_pak: false,
 };
 
 fn board(save: SaveHardware) -> CartWiring {
@@ -741,4 +743,189 @@ fn state_restores_a_transaction_in_flight() {
     let mut blocks = Vec::new();
     cart.blocks(|block| blocks.push(block.id()));
     assert_eq!(blocks, [BACKUP]);
+}
+
+// Video Pak mapper.
+
+const VIDEO_PAK: CartWiring = CartWiring {
+    video_pak: true,
+    ..PLAIN
+};
+
+/// First byte of the physical page behind each probe.
+fn paged_image() -> Vec<u8> {
+    let mut rom = vec![0; 0x2000];
+    for (at, byte) in [(0, 0xa0), (0x200, 0xa1), (0x1000, 0xa8), (0x1200, 0xa9)] {
+        rom[at] = byte;
+    }
+    rom
+}
+
+fn first_byte(cart: &mut Cartridge, address: u32) -> u8 {
+    read(cart, address).to_le_bytes()[0]
+}
+
+/// The two beats of a word write, as the board splits it.
+fn write_word(cart: &mut Cartridge, address: u32, value: u32) {
+    for index in 0..2_u8 {
+        let at = address + u32::from(index) * 2;
+        let half = (value >> (16 * index)).to_le_bytes();
+        cart.rom_beat(
+            T0,
+            PakBeat {
+                logical_addr: address,
+                logical_size: Size::Long,
+                logical_write: Some(value),
+                beat_index: index,
+                beat_count: 2,
+                ..beat(at)
+            },
+            RomOp::Write(u16::from_le_bytes([half[0], half[1]])),
+        );
+    }
+}
+
+fn write_half(cart: &mut Cartridge, address: u32, value: u16) {
+    cart.rom_beat(
+        T0,
+        PakBeat {
+            logical_size: Size::Word,
+            logical_write: Some(u32::from(value)),
+            ..beat(address)
+        },
+        RomOp::Write(value),
+    );
+}
+
+fn remap(cart: &mut Cartridge, source: u32, destination: u32, pages: u32) {
+    write_word(cart, 0x0880_0104, source);
+    write_word(cart, 0x0880_0108, destination);
+    write_word(cart, 0x0880_010c, pages);
+    write_word(cart, 0x0880_0100, 0x11);
+}
+
+#[test]
+fn video_pak_resets_to_the_startup_aperture_in_every_window() {
+    let mut cart = mount(paged_image(), VIDEO_PAK);
+    for base in [0x0800_0000, 0x0a00_0000, 0x0c00_0000] {
+        assert_eq!(first_byte(&mut cart, base), 0xa0);
+        assert_eq!(first_byte(&mut cart, base + 0x1000), 0xa1);
+        assert_eq!(first_byte(&mut cart, base + 0x1e00), 0xa8);
+    }
+    // Past the window the backing is zero, then undriven at 16 MiB.
+    assert_eq!(read(&mut cart, 0x0800_2000), 0);
+    assert_eq!(read(&mut cart, 0x08ff_fffe), 0);
+    assert_eq!(read(&mut cart, 0x0900_0004), 0x0002);
+}
+
+#[test]
+fn video_pak_switches_banks_only_on_command_and_restores_at_reset() {
+    let mut rom = vec![0; 0x0234_5600];
+    for (at, value) in [
+        (0x0c00, 0x1111),
+        (0x0234_5000, 0x2222),
+        (0x0234_5200, 0x3333),
+        (0x0234_5400, 0x4444),
+        (0x4000, 0x5555),
+    ] {
+        put(&mut rom, at, value);
+    }
+    let mut cart = mount(rom, VIDEO_PAK);
+    // Page 13 starts on physical C00h.
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x1111);
+    write_word(&mut cart, 0x0880_0104, 0x0234_5000);
+    write_word(&mut cart, 0x0880_0108, 0x1a00);
+    write_word(&mut cart, 0x0880_010c, 3);
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x1111);
+    write_word(&mut cart, 0x0880_0100, 0x11);
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x2222);
+    assert_eq!(read(&mut cart, 0x0800_1c00), 0x3333);
+    assert_eq!(read(&mut cart, 0x0800_1e00), 0x4444);
+    // Page 12 keeps physical A00h.
+    assert_eq!(read(&mut cart, 0x0800_1800), 0);
+
+    write_word(&mut cart, 0x0880_0104, 0x4000);
+    write_word(&mut cart, 0x0880_0100, 0x01);
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x5555);
+
+    cart.reset();
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x1111);
+}
+
+#[test]
+fn video_pak_decodes_aliases_and_keeps_pages_on_bad_commands() {
+    let mut rom = paged_image();
+    rom.resize(0x4000, 0);
+    put(&mut rom, 0x2000, 0x6666);
+    let mut cart = mount(rom, VIDEO_PAK);
+    write_word(&mut cart, 0x0880_0144, 0x2000);
+    write_word(&mut cart, 0x0a80_0148, 0x1a00);
+    write_word(&mut cart, 0x0c80_014c, 1);
+    write_half(&mut cart, 0x0880_0140, 1);
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x6666);
+
+    // Zero keeps the one-page length. Out-of-range requests change nothing.
+    write_word(&mut cart, 0x0880_010c, 0);
+    write_word(&mut cart, 0x0880_0104, 0x1000);
+    for (destination, pages) in [(0x1f00, 1), (0x1e00, 2), (0x2000, 1), (0, 16)] {
+        remap(&mut cart, 0x1000, destination, pages);
+        assert_eq!(read(&mut cart, 0x0800_1a00), 0x6666);
+        assert_eq!(first_byte(&mut cart, 0x0800_1e00), 0xa8);
+        assert_eq!(first_byte(&mut cart, 0x0800_0000), 0xa0);
+    }
+    // A source range past the image is refused whole.
+    remap(&mut cart, 0x3e00, 0x1a00, 2);
+    assert_eq!(read(&mut cart, 0x0800_1a00), 0x6666);
+}
+
+#[test]
+fn video_pak_ignores_bytes_and_halfwords_outside_the_first_window() {
+    let mut cart = mount(paged_image(), VIDEO_PAK);
+    write_word(&mut cart, 0x0880_0104, 0x1200);
+    write_word(&mut cart, 0x0880_0108, 0);
+    write_word(&mut cart, 0x0880_010c, 1);
+    write_half(&mut cart, 0x0a80_0100, 0x11);
+    cart.rom_beat(
+        T0,
+        PakBeat {
+            logical_size: Size::Byte,
+            logical_write: Some(0x11),
+            ..beat(0x0880_0100)
+        },
+        RomOp::Write(0x1111),
+    );
+    assert_eq!(first_byte(&mut cart, 0x0800_0000), 0xa0);
+    write_half(&mut cart, 0x0880_0102, 0x11);
+    assert_eq!(first_byte(&mut cart, 0x0800_0000), 0xa9);
+}
+
+#[test]
+fn ordinary_boards_keep_the_linear_window() {
+    let mut rom = vec![0; 0x2000];
+    put(&mut rom, 0x1000, 0x1234);
+    let mut cart = mount(rom, PLAIN);
+    remap(&mut cart, 0, 0x1000, 1);
+    assert_eq!(read(&mut cart, 0x0800_1000), 0x1234);
+    assert_eq!(cart.video_pak_state(), None);
+}
+
+#[test]
+fn only_the_mapper_accepts_images_past_32_mib() {
+    let mount = |len: usize, wiring| {
+        Cartridge::new(
+            vec![0; len].into_boxed_slice(),
+            wiring,
+            CartCold {
+                save: None,
+                rtc: RtcSeed::default(),
+            },
+            BACKUP,
+        )
+        .err()
+    };
+    let past = ROM_MAX + 2;
+    assert_eq!(mount(past, PLAIN), Some(CartError::RomTooLarge(past)));
+    assert_eq!(mount(past, VIDEO_PAK), None);
+    let over = video_pak::IMAGE_MAX + 2;
+    assert_eq!(mount(over, VIDEO_PAK), Some(CartError::RomTooLarge(over)));
 }

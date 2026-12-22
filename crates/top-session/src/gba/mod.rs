@@ -72,7 +72,12 @@ impl GbaGamePak {
         overrides: cart::Overrides,
         catalog: Option<cart::CatalogRecord>,
     ) -> Result<Self, GbaConfigError> {
-        if rom.is_empty() || rom.len() > cart::ROM_MAX {
+        let limit = if catalog.is_some_and(|record| record.video_pak) {
+            cart::video_pak::IMAGE_MAX
+        } else {
+            cart::ROM_MAX
+        };
+        if rom.is_empty() || rom.len() > limit {
             return Err(GbaConfigError::Rom);
         }
         let profile = cart::resolve(&rom, overrides, catalog);
@@ -166,6 +171,7 @@ impl GbaSession {
                         save: cart::SaveHardware::None,
                         mirroring: false,
                         gpio: None,
+                        video_pak: false,
                     },
                 )
             },
@@ -180,6 +186,7 @@ impl GbaSession {
         let cartridge = GbaCartConfig {
             mirroring: wiring.mirroring,
             gpio: wiring.gpio,
+            video_pak: wiring.video_pak,
             save: cold.save,
             rtc: cold.rtc,
         };

@@ -183,6 +183,14 @@ impl<'a> Parser<'a> {
                 let space = SnesSpace::parse(name)
                     .ok_or_else(|| self.error(ParseError::Expected("SNES address space")))?;
                 PeekSpace::Snes(space)
+            } else if self.selector == Selector::Pcfx {
+                PeekSpace::Pcfx {
+                    io: match name {
+                        "v810" => false,
+                        "io" => true,
+                        _ => return Err(self.error(ParseError::Expected("v810 or io"))),
+                    },
+                }
             } else if self.selector == Selector::Nes {
                 PeekSpace::Nes(
                     super::nes::space(name)
@@ -274,6 +282,22 @@ impl<'a> Parser<'a> {
                         a7800_device(name).ok_or_else(|| error(ParseError::UnknownName))?;
                     Op::Constant(i64::from(device as u8))
                 }
+            }
+        } else if self.selector == Selector::Pcfx {
+            if let Some(reg) = super::pcfx::register(token) {
+                Op::PcfxOperand(reg)
+            } else if let Some(
+                field @ (Field::Pc
+                | Field::Tick
+                | Field::Address
+                | Field::Value
+                | Field::Status
+                | Field::Lanes),
+            ) = Field::parse(token)
+            {
+                Op::Field(field)
+            } else {
+                return Err(error(ParseError::UnknownName));
             }
         } else if self.selector == Selector::Nes {
             Op::NesOperand(

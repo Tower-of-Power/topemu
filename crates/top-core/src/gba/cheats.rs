@@ -57,9 +57,9 @@ impl PatchList {
         self.records.iter().copied().map_while(Self::decode)
     }
 
-    fn valid(&self, identity: &GbaIdentity) -> bool {
+    fn valid(&self, identity: &GbaIdentity, mapped_rom: bool) -> bool {
         let rom_len = match identity.content {
-            GbaContent::Cartridge(media) => media.len,
+            GbaContent::Cartridge(media) if !mapped_rom => media.len,
             _ => 0,
         };
         let count = self
@@ -97,11 +97,11 @@ pub(super) struct Cheats {
 }
 
 impl Cheats {
-    pub(super) fn valid(&self, identity: &GbaIdentity) -> bool {
-        self.active.valid(identity)
+    pub(super) fn valid(&self, identity: &GbaIdentity, mapped_rom: bool) -> bool {
+        self.active.valid(identity, mapped_rom)
             && self
                 .pending
-                .is_none_or(|pending| pending.patches.valid(identity))
+                .is_none_or(|pending| pending.patches.valid(identity, mapped_rom))
     }
 }
 

@@ -397,7 +397,10 @@ use top_time::{DomainId, Time};
 use super::{
     BiosImage, GbaBoot, GbaConsole, GbaContent, GbaCut, GbaIdentity, GbaInput, GbaTimebase,
     MasterCycle, SaveHardware, SeatId, SioSignals,
-    cart::{CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, RtcSeed},
+    cart::{
+        CartCold, CartError, CartWiring, Cartridge, GpioReadback, GpioWiring, ROM_MAX, RtcSeed,
+        video_pak,
+    },
     debug::{GbaBeat, GbaEvent, GbaWait, GbaWriter},
     devices::{Devices, Slot},
     dma::Dma,
@@ -464,6 +467,8 @@ pub struct GbaCartConfig {
     pub save: Option<Box<[u8]>>,
     /// Calendar at power-on, used by boards with an RTC.
     pub rtc: RtcSeed,
+    /// The board carries the 64 MiB Video Pak mapper.
+    pub video_pak: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -490,7 +495,9 @@ fn wiring_record(save: SaveHardware, cart: &GbaCartConfig) -> [u8; 5] {
     let gpio = cart.gpio.map_or(0, |gpio| {
         1 | u8::from(gpio.rtc) << 1 | u8::from(gpio.readback == GpioReadback::Merged) << 2
     });
-    [chip, manufacturer, device, u8::from(cart.mirroring), gpio]
+    // Board layout bits. The mapper bit leaves older fingerprints unchanged.
+    let layout = u8::from(cart.mirroring) | u8::from(cart.video_pak) << 1;
+    [chip, manufacturer, device, layout, gpio]
 }
 
 impl GbaConfig {
@@ -534,10 +541,16 @@ impl GbaConfig {
             (GbaBoot::DirectMultiboot { .. }, GbaContent::Multiboot(_)) => 2,
             _ => return Err(GbaConfigError::Rom),
         };
+        let rom_max = if self.cartridge.video_pak {
+            video_pak::IMAGE_MAX
+        } else {
+            ROM_MAX
+        };
         if !match id.content {
             GbaContent::NoPak => self.rom.is_empty() && self.empty_pak(),
             GbaContent::Cartridge(media) => {
-                (1..=super::cart::ROM_MAX).contains(&self.rom.len())
+                (1..=rom_max).contains(&self.rom.len())
+                    && (!self.cartridge.video_pak || self.rom.len() >= 2 && self.rom.len() % 2 == 0)
                     && media_matches(media, &self.rom)
             }
             GbaContent::Multiboot(media) => {
@@ -572,6 +585,7 @@ impl GbaConfig {
             && !self.cartridge.mirroring
             && self.cartridge.gpio.is_none()
             && self.cartridge.save.is_none()
+            && !self.cartridge.video_pak
     }
 }
 
@@ -1112,6 +1126,7 @@ impl Machine {
                             save: config.identity.save_hardware,
                             mirroring: config.cartridge.mirroring,
                             gpio: config.cartridge.gpio,
+                            video_pak: config.cartridge.video_pak,
                         },
                         CartCold {
                             save: config.cartridge.save.as_deref(),

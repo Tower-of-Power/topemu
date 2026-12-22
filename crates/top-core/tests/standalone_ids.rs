@@ -149,7 +149,7 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 10);
+    assert_eq!(BEHAVIOUR_EPOCH, 11);
     assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
     assert_eq!(
         DEVICE_CHUNKS,
@@ -189,6 +189,7 @@ fn jaguar_core_state_identity() {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
+    assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JBLT", 3), Some(0x0954_df23_f040_5f37));
     assert_eq!(locked_layout(*b"JOPR", 2), Some(0xa96f_913a_66f8_e7d5));
@@ -1631,6 +1632,17 @@ fn gba_shared_tags_are_append_only() {
     assert_eq!(GBA_VIDEO_SOURCE as u8, 18);
     assert_eq!(GBA_AUDIO_SOURCE, SourceId::GbaSound);
     assert_eq!(GBA_AUDIO_SOURCE as u8, 19);
+}
+
+#[test]
+fn gba_video_pak_identity() {
+    use top_core::gba::gba_video_pak_layout;
+    use top_state::file;
+
+    let (tag, version, layout) = gba_video_pak_layout();
+    assert_eq!((tag, version), (*b"GBAX", 1));
+    assert_eq!(layout, 0x9116_bfab_9a1c_f8ef);
+    file::assert_locked_layout(tag, version, layout);
 }
 
 #[test]
