@@ -254,19 +254,19 @@ impl Debug {
         matches
     }
 
-    fn rules(
-        &mut self,
-        at: u64,
-        occurrence: u64,
-        source: SourceId,
-        pending: bool,
-        detail: StopDetail,
-    ) {
+    fn breakpoint(&mut self, at: u64, occurrence: u64, source: SourceId, pc: u32) {
         for (id, rule) in &self.rules {
-            if rule.source == source && matches_rule(&rule.selector, &detail) {
+            if rule.source == source && matches_pc(&rule.selector, pc) {
                 self.stops.offer(
-                    at + u64::from(!pending),
-                    stop(*id, source, at, occurrence, pending, detail.clone()),
+                    at,
+                    stop(
+                        *id,
+                        source,
+                        at,
+                        occurrence,
+                        true,
+                        StopDetail::Instruction { pc },
+                    ),
                 );
             }
         }
@@ -343,22 +343,14 @@ impl Debug {
                 }
             }
             DebugEvent::Cpu(ProbeEvent::Insn { pc, .. }) => {
-                self.rules(
-                    at,
-                    ordinal,
-                    M68K,
-                    true,
-                    StopDetail::Instruction {
-                        pc: pc & MAX_ADDRESS,
-                    },
-                );
+                self.breakpoint(at, ordinal, M68K, pc & MAX_ADDRESS);
             }
             DebugEvent::RiscStart {
                 variant: Variant::Gpu,
                 pc,
                 ..
             } => {
-                self.rules(at, ordinal, GPU, true, StopDetail::Instruction { pc });
+                self.breakpoint(at, ordinal, GPU, pc);
             }
             DebugEvent::CpuWriteIssue { sequence, pc } => {
                 progress.cpu_writer = Some((sequence, pc));
@@ -439,7 +431,7 @@ impl Debugger for Debug {
         let mut progress = self.progress.clone();
         let mut cpu_ordinal = 0;
         let mut gpu_ordinal = 0;
-        for event in events.iter().copied() {
+        for &event in events {
             let ordinal = match event {
                 DebugEvent::RiscStart { .. }
                 | DebugEvent::RiscOperand { .. }
@@ -574,21 +566,18 @@ fn advance_step(step: &mut Step, at: u64, event: DebugEvent) {
     }
 }
 
-fn matches_rule(rule: &RuleSelector, detail: &StopDetail) -> bool {
-    let StopDetail::Instruction { pc } = detail else {
-        return false;
-    };
+fn matches_pc(rule: &RuleSelector, pc: u32) -> bool {
     match rule {
         RuleSelector::Instruction { pc: wanted }
         | RuleSelector::Conditional {
             trigger: top_host_api::RuleTrigger::Pc(wanted),
             ..
-        } => wanted == pc,
+        } => *wanted == pc,
         RuleSelector::Access {
             addresses,
             kind: AccessKind::Execute,
             ..
-        } => addresses.contains(&u64::from(*pc)),
+        } => addresses.contains(&u64::from(pc)),
         _ => false,
     }
 }
