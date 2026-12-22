@@ -86,7 +86,7 @@ fn disconnected_sound_irq_is_independent_of_pending_chip_status() {
         pokey_1: true,
         ..Irq::default()
     };
-    let payload = [0; 0x8000];
+    let payload = vec![0; 0x8000];
     let disconnected = Slot::new(config, &payload, PowerOn::default(), None).unwrap();
     let connected = Slot::new(
         BoardConfig {
@@ -153,7 +153,7 @@ fn cartridge_ram_mirrors_are_visible_to_both_masters() {
 #[test]
 fn battery_exposes_only_the_wired_window_and_restores_working_bytes() {
     let config = ram_config(32768, ResolvedDecode::Full, true);
-    let payload = [0; 0x8000];
+    let payload = vec![0; 0x8000];
     let mut cold = board(config, &payload, None);
     assert_eq!(cold.a7800_cartridge_battery(), Some(&[0xff; 16384][..]));
     assert!(matches!(

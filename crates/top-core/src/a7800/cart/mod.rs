@@ -474,13 +474,5 @@ pub(super) const fn decode(ram: Ram) -> Option<RamDecode> {
     })
 }
 
-impl super::Machine {
-    // #679 and #704 supply the live device output levels here. SALLY samples
-    // the connector after the addressed device's effect.
-    pub(super) fn cartridge_irq_low(&self) -> bool {
-        self.bus.cart.irq_low(Irq::default())
-    }
-}
-
 #[cfg(test)]
 mod tests;
