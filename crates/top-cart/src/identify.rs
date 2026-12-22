@@ -22,9 +22,9 @@ pub enum Foreign {
     OtherSystem(&'static str),
 }
 
-/// [`Foreign::OtherSystem`] name of a `.pce` `HuCard`, which the Sega checks
-/// of [`identify`] reject and the [`Family::PcEngine`] route accepts. `.sgx`
-/// is not recognised.
+/// [`Foreign::OtherSystem`] name of a `.pce` or `.sgx` `HuCard`, which the Sega
+/// checks of [`identify`] reject and the [`Family::PcEngine`] and
+/// [`Family::SuperGrafx`] routes accept.
 pub const PC_ENGINE_LABEL: &str = "PC Engine";
 
 /// Ordinary identification prefix, covering the Master System check at
@@ -38,7 +38,7 @@ pub const ROM_EXTENSIONS: &[&str] = &[
     "md", "bin", "gen", "smd", "32x", "68k", "sgd", "rom", "mgd", "sms", "gg", "sg", "sg1000",
     "sc", "sc3000", "a26", "ngp", "ngc", "npc", "gb", "gbc", "cgb", "sgb", "lnx", "lyx", "o",
     "sfc", "smc", "swc", "fig", "nes", "unf", "unif", "fds", "qd", "a52", "car", "a78", "pce",
-    "gba", "agb",
+    "sgx", "gba", "agb",
 ];
 
 /// Whether an extension warrants inspecting an archive member.
@@ -233,7 +233,7 @@ fn identify_md(
     }
     // HuCards have no header, so the name is the only evidence. Every positive
     // signature above outranks it, as do the ones checked here.
-    if name.has_extension("pce")
+    if (name.has_extension("pce") || name.has_extension("sgx"))
         && ![0x7ff0, 0x3ff0, 0x1ff0].iter().any(|&o| at(o, b"TMR SEGA"))
         && !a2600::catalogue_match(head, len)
     {
@@ -308,9 +308,12 @@ pub enum Family {
     Atari5200,
     /// Atari 7800 cartridge software (ADR-0038).
     Atari7800,
-    /// PC Engine and TurboGrafx-16 `HuCard` software (ADR-0033). One native
-    /// family: the console model is a launch choice, not a separate family.
+    /// PC Engine and TurboGrafx-16 `HuCard` software (ADR-0033). The region
+    /// model is a launch choice, not a separate family.
     PcEngine,
+    /// SuperGrafx `HuCard` software: the same native core and session as
+    /// [`Self::PcEngine`], listed as its own library system.
+    SuperGrafx,
 }
 
 impl From<sms::System> for Family {
@@ -359,11 +362,18 @@ impl Family {
             Self::GameBoyAdvance => "Game Boy Advance",
             Self::Atari7800 => "Atari 7800",
             Self::PcEngine => PC_ENGINE_LABEL,
+            Self::SuperGrafx => "SuperGrafx",
         }
     }
 
     const fn is_atari(self) -> bool {
         matches!(self, Self::Atari2600 | Self::Atari5200)
+    }
+
+    /// Either `HuCard` row: one native family, one session.
+    #[must_use]
+    pub const fn is_pc_engine(self) -> bool {
+        matches!(self, Self::PcEngine | Self::SuperGrafx)
     }
 
     /// Either NES / Famicom or Famicom Disk System row (ADR-0029 §1.3).
@@ -608,6 +618,7 @@ impl FamilyCandidates {
                                 | Family::Nes
                                 | Family::Fds
                                 | Family::PcEngine
+                                | Family::SuperGrafx
                         )
                     })
                     .map(Family::label)
@@ -1205,42 +1216,47 @@ impl FamilyCandidates {
             })
             .or_else(|| (self.md_header || self.known_md_board).then_some(Family::MegaDrive))
             .or_else(|| (self.atari == AtariEvidence::Catalogue).then_some(Family::Atari2600));
-        let provenance = match choice {
-            FamilyChoice::Explicit(Family::PcEngine) => FamilyProvenance::Explicit,
+        let (family, provenance) = match choice {
+            FamilyChoice::Explicit(family) if family.is_pc_engine() => {
+                (family, FamilyProvenance::Explicit)
+            }
             FamilyChoice::Auto => {
-                let provenance = if self.extension == Some(Family::PcEngine) {
-                    FamilyProvenance::Extension
-                } else if self.declaration == Some(Family::PcEngine) {
-                    FamilyProvenance::Declaration
+                let (family, provenance) = if let Some(family) =
+                    self.extension.filter(|family| family.is_pc_engine())
+                {
+                    (family, FamilyProvenance::Extension)
+                } else if let Some(family) = self.declaration.filter(|family| family.is_pc_engine())
+                {
+                    (family, FamilyProvenance::Declaration)
                 } else {
                     return Ok(None);
                 };
                 if let Some(competing) = other {
                     return Err(FamilyError::Ambiguous {
-                        first: Family::PcEngine,
+                        first: family,
                         second: competing,
                     });
                 }
                 if let Some(declared) = self.declaration
-                    && declared != Family::PcEngine
+                    && declared != family
                 {
                     return Err(FamilyError::Ambiguous {
                         first: declared,
-                        second: Family::PcEngine,
+                        second: family,
                     });
                 }
-                provenance
+                (family, provenance)
             }
             FamilyChoice::Explicit(_) => return Ok(None),
         };
         Ok(Some(FamilyResolution {
-            family: Family::PcEngine,
+            family,
             provenance,
             conflicting_hints: other.is_some()
                 || [self.extension, self.declaration]
                     .into_iter()
                     .flatten()
-                    .any(|hint| hint != Family::PcEngine),
+                    .any(|hint| hint != family),
         }))
     }
 
@@ -1423,6 +1439,8 @@ fn extension_family(name: FileName<'_>) -> Option<Family> {
                 Some(Family::S32x)
             } else if ext.eq_ignore_ascii_case("pce") {
                 Some(Family::PcEngine)
+            } else if ext.eq_ignore_ascii_case("sgx") {
+                Some(Family::SuperGrafx)
             } else if ext.eq_ignore_ascii_case("sms") {
                 Some(Family::MasterSystem)
             } else if ext.eq_ignore_ascii_case("gg") {
@@ -1842,9 +1860,17 @@ mod tests {
         for extension in ["pce", "PCE"] {
             assert_eq!(resolve(extension, &image, FamilyChoice::Auto), pce);
         }
-        for extension in ["bin", "sgx"] {
-            assert_ne!(resolve(extension, &image, FamilyChoice::Auto), pce);
-        }
+        assert_ne!(resolve("bin", &image, FamilyChoice::Auto), pce);
+        let sgx = Ok(super::Family::SuperGrafx);
+        assert_eq!(resolve("sgx", &image, FamilyChoice::Auto), sgx);
+        assert_eq!(
+            resolve(
+                "pce",
+                &image,
+                FamilyChoice::Explicit(super::Family::SuperGrafx)
+            ),
+            sgx
+        );
         let mut md = image.clone();
         md[0x100..0x104].copy_from_slice(b"SEGA");
         assert_ne!(resolve("pce", &md, FamilyChoice::Auto), pce);
