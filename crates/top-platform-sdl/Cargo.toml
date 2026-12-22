@@ -10,7 +10,8 @@ rust-version = "1.95"
 top-ui = { path = "../top-ui" }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
-sdl3 = "=0.23.0"
+# `hidapi` only gates the gamepad motion sensor bindings.
+sdl3 = { version = "=0.23.0", features = ["hidapi"] }
 sdl3-sys = { version = "=0.7.4", features = ["build-from-source-static"], default-features = false }
 top-gfx = { path = "../top-gfx" }
 top-gfx-sdl = { path = "../top-gfx-sdl" }

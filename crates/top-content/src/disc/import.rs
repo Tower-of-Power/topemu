@@ -284,6 +284,27 @@ impl ResidentDisc {
         Ok(hash.finalize().into())
     }
 
+    /// The 2,048 user bytes of sector `relative` of the first data track,
+    /// counted from INDEX 01. `None` without such a sector.
+    ///
+    /// # Errors
+    /// Reports a host failure reading admitted media.
+    pub fn data_sector(&self, relative: u32) -> Result<Option<Box<[u8; 2048]>>, DiscError> {
+        let Some(track) = self.manifest.tracks.iter().find(|track| track.data) else {
+            return Ok(None);
+        };
+        if relative >= track.program {
+            return Ok(None);
+        }
+        let mut frame = top_core::Frame::default();
+        self.toc
+            .read_normalized(track.index_one + relative, &mut frame)
+            .map_err(|error| super::family::read_error(&error))?;
+        let mut user = Box::new([0; 2048]);
+        user.copy_from_slice(&frame.raw[16..2064]);
+        Ok(Some(user))
+    }
+
     /// Versioned SHA-256 of the NGCD sector-evidence view, when available.
     #[must_use]
     pub fn ngcd_evidence_digest(&self) -> Option<[u8; 32]> {

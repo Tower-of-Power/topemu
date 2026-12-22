@@ -8,7 +8,7 @@ use alloc::{
 use top_core::jag::debug::{Disassembly, RiscCpu, Variant, decode, disassemble};
 use top_host_api::{
     AccessKind, AccessPhase, AccessSpace, AddressSpace, DebugCpu, DebugError, JagAudioView,
-    JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
+    JagBusView, JagCdView, JagDeviceCapture, JagLoadView, JagPortsView, JagSaveDevice, JagSaveView,
     JagVideoRequest, JagVideoView, LastWriter, ListingLine, Location, Probe, ProfilerView,
     Register, Rule, RuleAction, RuleId, RuleSelector, RuleTrigger, SourceId, StepUnit, Time,
 };
@@ -17,7 +17,7 @@ use top_probe::listing;
 use super::{
     JagSession,
     metrics::{Load, Profile},
-    stops::{Step, Writes, covers},
+    stops::{Step, covers},
     video_debug::Recorder,
 };
 use crate::{M68K, M68K_SPACE, debug::m68k_registers};
@@ -442,6 +442,37 @@ impl Probe for JagSession {
         Some(self.ports_view())
     }
 
+    fn jag_bus_timeline_supported(&self) -> bool {
+        true
+    }
+
+    fn set_jag_bus_timeline(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if enabled != self.debug.bus_timeline.is_some() {
+            let cut = self.cut();
+            self.debug.bus_timeline = enabled.then(|| {
+                Box::new(Load::new(cut, self.system.jag_debug_bus_hold()).with_timeline())
+            });
+            self.debug.sync_writes(cut);
+        }
+        Ok(())
+    }
+
+    fn jag_bus_timeline(&self, address: Option<u32>) -> Result<JagBusView, DebugError> {
+        Ok(JagBusView {
+            field: self
+                .debug
+                .bus_timeline
+                .as_ref()
+                .and_then(|load| load.timeline.as_ref())
+                .and_then(|timeline| timeline.last.clone()),
+            writer: address.and_then(|address| {
+                self.last_writer(DRAM, u64::from(address))
+                    .ok()
+                    .map(|writer| (address, writer))
+            }),
+        })
+    }
+
     fn jag_video_tracking(&self) -> Option<bool> {
         Some(self.debug.video.is_some())
     }
@@ -464,13 +495,13 @@ impl Probe for JagSession {
     }
 
     fn last_writer_tracking(&self) -> Option<bool> {
-        Some(self.debug.writes.is_some())
+        Some(self.debug.track_writes)
     }
 
     fn set_last_writer_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
-        if enabled != self.debug.writes.is_some() {
-            self.debug.writes = enabled.then(|| Writes::new(self.cut()));
-        }
+        let cut = self.cut();
+        self.debug.track_writes = enabled;
+        self.debug.sync_writes(cut);
         Ok(())
     }
 

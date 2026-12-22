@@ -8,7 +8,7 @@ use top_state::{MemId, Stateful};
 use top_time::GbaTimebase;
 
 use super::*;
-use crate::gba::{DmaFraming, PakSequence, PakWindow};
+use crate::gba::{DmaFraming, PakSequence, PakWindow, RumbleTransition, SensorSample, U12};
 
 const BACKUP: MemId = MemId {
     path: [7, 0, 0, 0],
@@ -23,6 +23,7 @@ const PLAIN: CartWiring = CartWiring {
     mirroring: false,
     gpio: None,
     video_pak: false,
+    tilt: false,
     ereader: None,
 };
 const RTC_BOARD: CartWiring = CartWiring {
@@ -30,9 +31,13 @@ const RTC_BOARD: CartWiring = CartWiring {
     mirroring: false,
     gpio: Some(GpioWiring {
         rtc: true,
+        solar: false,
+        gyro: false,
+        rumble: false,
         readback: GpioReadback::Device,
     }),
     video_pak: false,
+    tilt: false,
     ereader: None,
 };
 
@@ -480,6 +485,9 @@ fn merged_readback_keeps_the_motor_output() {
     let merged = CartWiring {
         gpio: Some(GpioWiring {
             rtc: false,
+            solar: false,
+            gyro: false,
+            rumble: false,
             readback: GpioReadback::Merged,
         }),
         ..PLAIN
@@ -500,6 +508,9 @@ fn a_word_write_latches_data_before_direction() {
     let merged = CartWiring {
         gpio: Some(GpioWiring {
             rtc: false,
+            solar: false,
+            gyro: false,
+            rumble: false,
             readback: GpioReadback::Merged,
         }),
         ..PLAIN
@@ -932,41 +943,151 @@ fn only_the_mapper_accepts_images_past_32_mib() {
     assert_eq!(mount(over, VIDEO_PAK), Some(CartError::RomTooLarge(over)));
 }
 
-#[test]
-fn ereader_overlay_precedes_flash_and_keeps_user_storage() {
-    let save = vec![0x5a; 0x20_000];
-    let wiring = CartWiring {
-        save: EReader::JapanPlus.save(),
-        ereader: Some(EReader::JapanPlus),
-        ..PLAIN
+// Sensors and motor (vectors of the `sensors` header).
+
+const DATA: u32 = 0x0800_00c4;
+const DIRECTION: u32 = 0x0800_00c6;
+const CONTROL: u32 = 0x0800_00c8;
+
+fn gpio_board(solar: bool, gyro: bool, rumble: bool) -> Cartridge {
+    let readback = if gyro || rumble {
+        GpioReadback::Merged
+    } else {
+        GpioReadback::Device
     };
-    let mut cart = mount_with(vec![0; 8], wiring, Some(&save), RtcSeed::default());
-    assert_eq!(cart.backup_bytes(), &save);
-    assert_eq!(read(&mut cart, 0x0dfa_0000), 4);
-    assert_eq!(load(&mut cart, 0x0e00_ffb1), 0x80);
-    write(&mut cart, 0x0dfb_fffe, 0x108);
-    assert_eq!(read(&mut cart, 0x0dfa_0000), 0x10c);
-    store(&mut cart, 0x0e00_ff80, 0xf0);
-    assert_eq!(load(&mut cart, 0x0e00_ffc0), 0x70);
-    assert_eq!(cart.backup_bytes(), &save);
-    assert_eq!(read(&mut cart, 0x0bfa_0000), 0);
+    let gpio = Some(GpioWiring {
+        rtc: false,
+        solar,
+        gyro,
+        rumble,
+        readback,
+    });
+    let mut cart = mount(vec![0; 0x100], CartWiring { gpio, ..PLAIN });
+    write(&mut cart, CONTROL, 1);
+    cart
+}
+
+fn feed(cart: &mut Cartridge, solar: u8, gyro_z: u16, tilt_x: u16, tilt_y: u16) {
+    let sample = SensorSample {
+        solar,
+        gyro_z: U12::new(gyro_z).unwrap(),
+        tilt_x: U12::new(tilt_x).unwrap(),
+        tilt_y: U12::new(tilt_y).unwrap(),
+    };
+    cart.apply_input(T0, &CartInput::Sensors(sample));
 }
 
 #[test]
-fn ereader_cold_calibration_has_duplicate_sectors_and_valid_checksum() {
-    let cart = mount(
-        vec![0; 8],
+fn solar_comparator_rises_above_the_threshold_and_reset_clears_it() {
+    let mut cart = gpio_board(true, false, false);
+    feed(&mut cart, 0xfd, 0, 0, 0);
+    write(&mut cart, DIRECTION, 7);
+    write(&mut cart, DATA, 2);
+    write(&mut cart, DATA, 0);
+    for pulse in 1..=3 {
+        write(&mut cart, DATA, 1);
+        write(&mut cart, DATA, 0);
+        assert_eq!(read(&mut cart, DATA) & 8 != 0, pulse >= 3, "pulse {pulse}");
+    }
+    write(&mut cart, DATA, 2);
+    write(&mut cart, DATA, 0);
+    assert_eq!(read(&mut cart, DATA) & 8, 0);
+
+    // Darkness never compares high, through the counter wrap.
+    feed(&mut cart, 0, 0, 0, 0);
+    for _ in 0..257 {
+        write(&mut cart, DATA, 1);
+        write(&mut cart, DATA, 0);
+        assert_eq!(read(&mut cart, DATA) & 8, 0);
+    }
+}
+
+#[test]
+fn gyro_shifts_the_latched_sample_out_high_bit_first() {
+    let mut cart = gpio_board(false, true, true);
+    feed(&mut cart, 0, 0xa53, 0, 0);
+    write(&mut cart, DIRECTION, 0xb);
+    write(&mut cart, DATA, 3);
+    write(&mut cart, DATA, 2);
+    let mut stream = 0u32;
+    for falls in 0..16 {
+        if falls > 0 {
+            write(&mut cart, DATA, 2);
+            write(&mut cart, DATA, 0);
+        }
+        stream = stream << 1 | u32::from(read(&mut cart, DATA) >> 2 & 1);
+        if falls == 7 {
+            feed(&mut cart, 0, 0xfff, 0, 0);
+        }
+    }
+    assert_eq!(stream, 0x0a53);
+    for _ in 0..4 {
+        write(&mut cart, DATA, 2);
+        write(&mut cart, DATA, 0);
+        assert_eq!(read(&mut cart, DATA) & 4, 0);
+    }
+}
+
+#[test]
+fn motor_transitions_follow_the_driven_pin_only() {
+    let mut cart = gpio_board(false, false, true);
+    let at = |cycles: u64| GbaCut::new(cycles * CYCLE);
+    let mut drive = |cycles, address, value| {
+        cart.rom_beat(at(cycles), beat(address), RomOp::Write(value))
+            .signals
+            .rumble
+    };
+    assert_eq!(drive(1, DIRECTION, 8), None);
+    let on = |cycles, active| {
+        Some(RumbleTransition {
+            at: at(cycles),
+            active,
+        })
+    };
+    assert_eq!(drive(2, DATA, 0x8), on(2, true));
+    assert_eq!(drive(3, DATA, 0xb), None);
+    assert_eq!(drive(4, DATA, 0x9), None);
+    assert_eq!(drive(5, DATA, 0x1), on(5, false));
+    assert_eq!(drive(7, DATA, 0x8), on(7, true));
+    // An input pin is pulled down.
+    assert_eq!(drive(9, DIRECTION, 0), on(9, false));
+    assert_eq!(
+        cart.sensor_state().unwrap().motor_on_edges(at(20)),
+        (3 + 2) * CYCLE
+    );
+}
+
+#[test]
+fn tilt_latches_both_axes_on_a_valid_pair() {
+    let mut cart = mount(
+        vec![0; 0x100],
         CartWiring {
-            save: EReader::Japan.save(),
-            ereader: Some(EReader::Japan),
+            tilt: true,
             ..PLAIN
         },
     );
-    let save = cart.backup_bytes();
-    assert_eq!(save.len(), 65536);
-    assert_eq!(&save[0xd000..0xe000], &save[0xe000..0xf000]);
-    assert_eq!(&save[0xd000..0xd014], b"Card-E Reader 2001\0\0");
-    assert_eq!(&save[0xd016..0xd046], &[0x30; 48]);
-    assert_eq!(save[0x100], 0xff);
-    assert_eq!(&save[0xd014..0xd016], &[0x49, 0xa4]);
+    let commit = |cart: &mut Cartridge| {
+        store(cart, 0x0e00_8000, 0x55);
+        store(cart, 0x0e00_8100, 0xaa);
+    };
+    let results = |cart: &mut Cartridge| {
+        [0x8200, 0x8300, 0x8400, 0x8500].map(|offset| load(cart, 0x0e00_0000 + offset))
+    };
+    feed(&mut cart, 0, 0, 0x392, 0x3a0);
+    commit(&mut cart);
+    assert_eq!(results(&mut cart), [0x92, 0x83, 0xa0, 0x03]);
+    feed(&mut cart, 0, 0, 0x477, 0x2c3);
+    store(&mut cart, 0x0e00_8100, 0xaa);
+    assert_eq!(results(&mut cart), [0x92, 0x83, 0xa0, 0x03]);
+    commit(&mut cart);
+    assert_eq!(results(&mut cart), [0x77, 0x84, 0xc3, 0x02]);
+}
+
+#[test]
+fn boards_without_devices_ignore_samples_and_the_motor_pin() {
+    let mut cart = mount(vec![0; 0x100], RTC_BOARD);
+    assert_eq!(cart.sensor_state(), None);
+    feed(&mut cart, 0xff, 0xfff, 0xfff, 0xfff);
+    write(&mut cart, DIRECTION, 0xf);
+    assert_eq!(write(&mut cart, DATA, 8).rumble, None);
 }

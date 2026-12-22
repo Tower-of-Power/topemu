@@ -207,6 +207,33 @@ error-libretro-no-core = Kein installierter libretro-Kern unterstützt .{ $exten
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Dieser libretro-Kern ist nicht mit { -product-name } kompatibel. { $detail }
 
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = { $slot } wurde nicht gefunden. Wähle die Datei unter Einstellungen → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 firmware slot is not that image; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = Die für { $slot } gewählte Datei ist nicht das erwartete Abbild. Wähle unter Einstellungen → BIOS ein geprüftes.
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = Mehrere Dateien im BIOS-Ordner könnten { $slot } sein. Wähle eine unter Einstellungen → BIOS.
+# Context: Launch-failure reason: the High Score Cartridge is plugged in and its ROM is missing; $slot names the ROM. Room: a paragraph.
+error-a7800-hsc-missing = { $slot } wurde nicht gefunden. Wähle die Datei unter Einstellungen → BIOS, oder stelle High Score Cartridge in den Einstellungen auf Aus.
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = Diese Datei ist ein Konsolen-BIOS oder das ROM des High Score Cartridge, kein Spiel.
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = Der Modul-Header ist beschädigt oder nennt Hardware, die { -product-name } nicht kennt.
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = Dieses Modul nutzt Hardware, die { -product-name } noch nicht unterstützt.
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = Nichts in dieser Datei sagt, welche Modulplatine sie nutzt. Wähle eine im Abschnitt Modul der Spieleinstellungen.
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = Keine von { -product-name } unterstützte Modulplatine passt zu einer Datei dieser Größe.
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = Der Header der Datei und die Modul-Datenbank nennen verschiedene Platinen. Wähle eine im Abschnitt Modul der Spieleinstellungen.
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = Das BIOS der Konsole hat dieses Modul abgelehnt und in den Modus der Atari 2600 gewechselt, daher läuft das Spiel nicht. Die Datei kann beschädigt oder unsigniert sein; nur das NTSC-BIOS prüft eine Signatur.
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = Das Spiel hat die Konsole auf das Video der Atari 2600 umgeschaltet und kann nicht als Spiel der Atari 7800 weiterlaufen.
+
 ## PC Engine CD.
 
 # Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.

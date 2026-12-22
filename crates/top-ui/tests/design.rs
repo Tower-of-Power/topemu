@@ -473,6 +473,7 @@ fn settings_window_opens_from_the_toolbar() {
             fast_forward_speed: Some(4),
             rewind_controller: None,
         }),
+        solar_light: None,
         master_volume: Some(volume),
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -1253,6 +1254,7 @@ fn svp_clock_row_is_per_game_svp_only_and_integrity_locked() {
             controls: None,
             hotkeys: None,
             playback: None,
+            solar_light: None,
             master_volume: None,
             audio_latency: None,
             save_diagnostic_logs: None,
@@ -2949,6 +2951,7 @@ fn atari_2600_cartridge_page_offers_schemes_and_says_which_one_runs() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -3007,6 +3010,7 @@ fn atari_2600_settings_page_lists_the_console_rows() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -3109,6 +3113,7 @@ fn atari_2600_controllers_page_offers_the_pointing_devices_and_the_keyboard() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -3261,6 +3266,7 @@ fn the_pocket_bios_settings_controls_and_refusal_screens() {
         controls: Some(&controls),
         hotkeys: Some(&hotkeys),
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -3532,6 +3538,7 @@ fn the_pocket_lcd_settings_are_on_the_console_page() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -4197,6 +4204,7 @@ fn the_pocket_hle_bios_setting_states_its_limits_and_locks_under_integrity() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -4979,6 +4987,7 @@ fn ngcd_universe_card_prep_button_emits_edit_and_respects_busy_and_running_state
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -5085,6 +5094,7 @@ fn audio_latency_page_renders_fallback_and_emits_target_edit() {
         controls: None,
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: Some(AudioLatencyPage {
             requested_ms: 30,
@@ -5386,6 +5396,7 @@ fn the_game_boy_bios_settings_controls_and_refusal_screens() {
         controls: Some(&controls),
         hotkeys: None,
         playback: None,
+        solar_light: None,
         master_volume: None,
         audio_latency: None,
         save_diagnostic_logs: None,
@@ -5961,4 +5972,81 @@ fn jag_ports_page_shows_live_registers_and_ports() {
     state.node(Role::Label, "Team Tap");
     state.node(Role::Label, "Amiga mouse");
     state.dump("jag-ports");
+}
+
+#[test]
+fn jag_bus_timeline_lists_waiters_refresh_and_page_changes() {
+    // GOLDEN: design-jag-bus-timeline.png via TOP_UI_DUMP.
+    use top_host_api::{JagBusEntry, JagBusField, JagBusLoad, JagBusView};
+
+    let view = JagBusView {
+        field: Some(std::sync::Arc::new(JagBusField {
+            start: 100,
+            end: 140,
+            masters: vec![
+                (
+                    "68000",
+                    JagBusLoad {
+                        busy: 20,
+                        transfers: 1,
+                        wait: 0,
+                    },
+                ),
+                (
+                    "GPU",
+                    JagBusLoad {
+                        busy: 15,
+                        transfers: 1,
+                        wait: 25,
+                    },
+                ),
+                (
+                    "Refresh",
+                    JagBusLoad {
+                        busy: 5,
+                        transfers: 1,
+                        wait: 0,
+                    },
+                ),
+            ],
+            entries: vec![
+                JagBusEntry::Page {
+                    at: 100,
+                    bank: 0,
+                    row: 2,
+                    address: 0x1000,
+                },
+                JagBusEntry::Span {
+                    start: 100,
+                    end: 120,
+                    owner: Some(0),
+                    waiting: 2,
+                },
+                JagBusEntry::Span {
+                    start: 120,
+                    end: 125,
+                    owner: Some(2),
+                    waiting: 2,
+                },
+            ],
+            truncated: true,
+        })),
+        ..JagBusView::default()
+    };
+    let mut viewers = top_ui::debugger::JagViewers::default();
+    let mut gallery = gallery();
+    gallery.page([], |ui| {
+        let _ = viewers.show_bus(ui, &view);
+    });
+    let state = gallery.see().page([], |ui| {
+        let _ = viewers.show_bus(ui, &view);
+    });
+    state.node(Role::Label, "Bus arbitration");
+    state.node(Role::Label, "DRAM bank 0 · Open row 2");
+    state.node(Role::Label, "120–125");
+    state.node(
+        Role::Label,
+        "Timeline cut at the recording limit. Occupancy covers the entire field.",
+    );
+    state.dump("jag-bus-timeline");
 }

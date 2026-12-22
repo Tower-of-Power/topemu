@@ -7,6 +7,7 @@
 //! `show` arms, and a file beside this one.
 
 mod audio;
+mod bus;
 mod cd;
 mod clut;
 mod line_buffer;
@@ -17,8 +18,8 @@ mod timing;
 
 use egui::{Color32, ColorImage, Ui};
 use top_host_api::{
-    JagAudioView, JagCdView, JagDeviceCapture, JagPortsView, JagSaveDevice, JagSaveView,
-    JagVideoRequest, JagVideoView, Probe, WorkspaceCommand as Action,
+    JagAudioView, JagBusView, JagCdView, JagDeviceCapture, JagPortsView, JagSaveDevice,
+    JagSaveView, JagVideoRequest, JagVideoView, Probe, SourceId, WorkspaceCommand as Action,
 };
 use top_i18n::t;
 
@@ -37,14 +38,17 @@ pub enum Page {
     Cd,
     Saves,
     Ports,
+    /// Main-bus ownership, waiting masters and DRAM page changes.
+    Bus,
 }
 
 impl Page {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Objects,
         Self::LineBuffers,
         Self::Clut,
         Self::Timing,
+        Self::Bus,
         Self::Audio,
         Self::Cd,
         Self::Saves,
@@ -69,6 +73,7 @@ impl Page {
             Self::Cd => t!("debug-jag-cd"),
             Self::Saves => t!("debug-jag-saves"),
             Self::Ports => t!("debug-jag-ports"),
+            Self::Bus => t!("debug-jag-bus-timeline"),
         }
     }
 
@@ -79,6 +84,7 @@ impl Page {
             }
             Self::Audio | Self::Saves | Self::Ports => probe.jag_devices().is_some(),
             Self::Cd => probe.jag_devices() == Some(true),
+            Self::Bus => probe.jag_bus_timeline_supported(),
         }
     }
 }
@@ -93,6 +99,7 @@ pub(super) fn pages(probe: &dyn Probe) -> impl Iterator<Item = Page> {
 pub(super) struct Request {
     video: JagVideoRequest,
     save: JagSaveDevice,
+    bus_address: Option<u32>,
 }
 
 /// One viewer's snapshot, taken on the core thread.
@@ -102,6 +109,7 @@ pub(in crate::debugger) enum Data {
     Cd(Option<Box<JagCdView>>),
     Save(JagSaveDevice, Option<JagSaveView>),
     Ports(Option<Box<JagPortsView>>),
+    Bus(Option<JagBusView>),
 }
 
 pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
@@ -113,6 +121,7 @@ pub(super) fn capture(probe: &dyn Probe, page: Page, request: Request) -> Data {
         Page::Cd => Data::Cd(probe.jag_cd_view().map(Box::new)),
         Page::Saves => Data::Save(request.save, probe.jag_save_view(request.save)),
         Page::Ports => Data::Ports(probe.jag_ports_view().map(Box::new)),
+        Page::Bus => Data::Bus(probe.jag_bus_timeline(request.bus_address).ok()),
     }
 }
 
@@ -130,11 +139,14 @@ pub struct Viewers {
     line_buffers: line_buffer::Viewer,
     clut: clut::Viewer,
     saves: saves::Viewer,
+    bus: bus::Viewer,
+    jump: Option<(SourceId, u32)>,
 }
 
 impl Viewers {
     pub(super) fn request(&self) -> Request {
         Request {
+            bus_address: self.bus.address(),
             video: JagVideoRequest {
                 object: self.objects.selected(),
             },
@@ -142,8 +154,24 @@ impl Viewers {
         }
     }
 
+    /// Paint the bus timeline and return an instruction link when clicked.
+    pub fn show_bus(&mut self, ui: &mut Ui, view: &JagBusView) -> Option<(SourceId, u32)> {
+        ui.heading(Page::Bus.label());
+        self.bus.show(ui, view)
+    }
+
+    pub(super) fn take_jump(&mut self) -> Option<(SourceId, u32)> {
+        self.jump.take()
+    }
+
     /// Paint one video page.
     pub fn show_video(&mut self, ui: &mut Ui, page: Page, view: &JagVideoView) -> Option<Save> {
+        if !matches!(
+            page,
+            Page::Objects | Page::LineBuffers | Page::Clut | Page::Timing
+        ) {
+            return None;
+        }
         ui.heading(page.label());
         match page {
             Page::Objects => self.objects.show(ui, view),
@@ -189,6 +217,13 @@ impl Viewers {
 
     pub(super) fn show(&mut self, ui: &mut Ui, page: Page, data: &Data) -> Option<Command> {
         match data {
+            Data::Bus(view) => {
+                if let Some(view) = view {
+                    self.jump = self.show_bus(ui, view);
+                } else {
+                    ui.label(t!("debug-jag-bus-unavailable"));
+                }
+            }
             Data::Audio(Some(view)) => Self::show_audio(ui, view),
             Data::Cd(Some(view)) => Self::show_cd(ui, view),
             Data::Save(device, view) => self.show_save(ui, *device, view.as_ref()),
@@ -247,7 +282,7 @@ fn omitted(ui: &mut Ui, count: u64) {
 mod tests {
     use super::*;
     use top_host_api::{
-        AddressSpace, DebugError, LastWriter, Register, Rule, RuleId, SourceId, StepUnit, Time,
+        AddressSpace, DebugError, LastWriter, Register, Rule, RuleId, StepUnit, Time,
     };
 
     struct DeviceProbe(Option<bool>);
@@ -294,5 +329,11 @@ mod tests {
         assert_eq!(Page::Cd.device_capture(), Some(JagDeviceCapture::Cd));
         assert_eq!(Page::Saves.device_capture(), None);
         assert_eq!(Page::Ports.device_capture(), None);
+    }
+
+    #[test]
+    fn unavailable_bus_timeline_is_not_offered() {
+        let probe = crate::debugger::View::default();
+        assert!(!Page::Bus.offered(&probe));
     }
 }

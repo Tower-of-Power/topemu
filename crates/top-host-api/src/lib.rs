@@ -489,6 +489,16 @@ pub enum HostEventKind {
         x: i16,
         y: i16,
     },
+    /// Sensor sample for a Game Boy Advance cartridge (ADR-0034): solar
+    /// brightness (0 dark, 255 bright) and the 12-bit gyro and tilt ADC
+    /// codes. Movies and netplay record it like any other input.
+    GbaSensors {
+        seat: u8,
+        solar: u8,
+        gyro_z: u16,
+        tilt_x: u16,
+        tilt_y: u16,
+    },
     /// Normalized `128 × 112` L8 frame supplied to a Game Boy Pocket Camera
     /// cartridge as recorded data (ADR-0025 §7.1). Host acquisition and
     /// normalization never run in the core.

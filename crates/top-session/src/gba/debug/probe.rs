@@ -661,6 +661,9 @@ impl Probe for GbaSession {
             .ok_or(DebugError::QueueFull)?;
         self.debugger().map_err(|_| DebugError::Refused)?;
         self.next_freeze = id;
+        if let Some(faults) = &mut self.faults {
+            faults.invalidate_wram();
+        }
         self.freezes.push(FreezeEntry {
             id,
             space,
@@ -1095,6 +1098,104 @@ impl Probe for GbaSession {
             .filter(|mux| mux.cdl.config.is_some())
             .ok_or(DebugError::Unavailable)?;
         mux.cdl.clear();
+        Ok(())
+    }
+
+    fn gba_panels_supported(&self) -> bool {
+        self.debugger_permitted()
+    }
+
+    fn gba_graphics_view(
+        &self,
+        request: top_host_api::GbaGraphicsRequest,
+    ) -> Result<top_host_api::GbaGraphicsView, DebugError> {
+        self.permit_debug()?;
+        Ok(self.graphics_panel(request))
+    }
+
+    fn gba_io_panel(&self) -> Result<top_host_api::GbaIoPanel, DebugError> {
+        self.permit_debug()?;
+        Ok(self.io_panel())
+    }
+
+    fn gba_audio_view(&self) -> Result<top_host_api::GbaAudioView, DebugError> {
+        self.permit_debug()?;
+        Ok(self.audio_panel())
+    }
+
+    fn gba_events_enabled(&self) -> bool {
+        self.debugger_permitted() && self.debugger.as_ref().is_some_and(|mux| mux.raster.enabled)
+    }
+
+    fn gba_events_view(&self) -> Result<top_host_api::GbaEventsView, DebugError> {
+        self.permit_debug()?;
+        self.debugger
+            .as_ref()
+            .filter(|mux| mux.raster.enabled)
+            .map(|mux| mux.raster.view())
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn set_gba_events(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        let mux = self.debugger().map_err(|_| DebugError::Refused)?;
+        if mux.raster.enabled != enabled {
+            mux.raster.clear();
+            mux.raster.enabled = enabled;
+        }
+        Ok(())
+    }
+
+    fn clear_gba_events(&mut self) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        self.debugger()
+            .map_err(|_| DebugError::Refused)?
+            .raster
+            .clear();
+        Ok(())
+    }
+
+    fn gba_edit_palette(&mut self, index: u16, value: u16) -> Result<(), DebugError> {
+        if index >= 512 {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.write(
+            GBA_ARM_BUS,
+            0x0500_0000 + 2 * u64::from(index),
+            3,
+            u64::from(value),
+            self.cut().into(),
+        )
+    }
+
+    fn gba_edit_video(
+        &mut self,
+        region: top_host_api::GbaVideoRegion,
+        offset: u32,
+        value: u16,
+    ) -> Result<(), DebugError> {
+        let base = match region {
+            top_host_api::GbaVideoRegion::Vram => 0x0600_0000,
+            top_host_api::GbaVideoRegion::Oam => 0x0700_0000,
+        };
+        if !region.contains_halfword(offset) {
+            return Err(DebugError::InvalidTarget);
+        }
+        self.write(
+            GBA_ARM_BUS,
+            base + u64::from(offset),
+            3,
+            u64::from(value),
+            self.cut().into(),
+        )
+    }
+
+    fn set_gba_audio_mix(&mut self, muted: u8, solo: u8) -> Result<(), DebugError> {
+        self.permit_debug()?;
+        self.debugger()
+            .map_err(|_| DebugError::Refused)?
+            .monitor
+            .configure(muted, solo);
         Ok(())
     }
 

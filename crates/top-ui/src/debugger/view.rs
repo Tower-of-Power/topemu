@@ -47,6 +47,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a7800_audio)
     }
 
+    /// Whether the Jaguar arbitration timeline is visible.
+    #[must_use]
+    pub fn jag_bus_timeline(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::jag_bus_timeline)
+    }
+
     /// Whether the Atari 5200 video pages need the field observer.
     #[must_use]
     pub fn a5200_video(&self) -> bool {

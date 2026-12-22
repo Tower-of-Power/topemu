@@ -248,13 +248,13 @@ shell-menu-tools = ツール
 shell-menu-debug = デバッグ
 # Context: Menu bar title of the Help menu. Room: ~10 characters.
 shell-menu-help = ヘルプ
-# Context: Menu bar title of the Console menu, shown while an Atari 2600 runs: its console switches. Room: ~10 characters.
+# Context: Menu bar title of the Console menu, shown while an Atari 2600 or 7800 runs: its console switches. Room: ~10 characters.
 shell-menu-console = 本体
 # Context: Game menu item and toolbar button that pauses the running game. Same text in both. Room: ~12 characters.
 shell-menu-pause = 一時停止
 # Context: Game menu item and toolbar button that lets the paused game run again. Same text in both. Room: ~12 characters.
 shell-menu-resume = 再開
-# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
+# Context: Game menu item and toolbar button, in place of Reset while an Atari 2600 or 7800 runs: turns the console off and on. Also the first button of the console switches bar. Room: ~12 characters.
 shell-menu-power = 電源
 # Context: Game menu submenu, shown for a 32X cartridge or a game paired with a Mega CD disc: the disc that plays with it. Room: ~24 characters.
 shell-menu-mega-cd-pairing = Mega CD の組み合わせ
@@ -470,16 +470,18 @@ shell-hotkey-volume-up = 音量を上げる
 shell-hotkey-volume-down = 音量を下げる
 # Context: Hotkey action that steps through the 32X video views. Room: ~32 characters.
 shell-hotkey-cycle-32x-view = 32X の映像表示を切り替え
-# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch. Room: ~40 characters.
-shell-hotkey-console-game-reset = Atari 2600 Game Reset
-# Context: Hotkey action and Console menu item: the Atari 2600's Select switch. Room: ~40 characters.
-shell-hotkey-console-select = Atari 2600 Select
+# Context: Hotkey action and Console menu item: the Atari 2600's Game Reset switch, the 7800's Reset switch. Room: ~40 characters.
+shell-hotkey-console-game-reset = Atari Game Reset
+# Context: Hotkey action and Console menu item: the Select switch of the Atari 2600 and 7800. Room: ~40 characters.
+shell-hotkey-console-select = Atari Select
 # Context: Hotkey action: flips the Atari 2600's TV type switch between Color and black and white. Room: ~40 characters.
 shell-hotkey-console-tv-type = Atari 2600 TV タイプ（カラー / 白黒）
-# Context: Hotkey action: flips the Atari 2600's left difficulty switch. Room: ~40 characters.
-shell-hotkey-console-left-difficulty = Atari 2600 左の難易度（A / B）
-# Context: Hotkey action: flips the Atari 2600's right difficulty switch. Room: ~40 characters.
-shell-hotkey-console-right-difficulty = Atari 2600 右の難易度（A / B）
+# Context: Hotkey action: flips the left difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-left-difficulty = Atari 左の難易度（A / B）
+# Context: Hotkey action: flips the right difficulty switch of the Atari 2600 or 7800. Room: ~40 characters.
+shell-hotkey-console-right-difficulty = Atari 右の難易度（A / B）
+# Context: Hotkey action and Console menu item: the Atari 7800's Pause button, which the game reads. It does not pause the emulator. Room: ~40 characters.
+shell-hotkey-console-pause = Atari 7800 Pause
 # Context: Hotkey action and Game menu item: the Neo Geo Pocket's Power switch, which ends the game. Room: ~32 characters.
 shell-hotkey-pocket-power = Neo Geo Pocket 電源
 # Context: Hotkey action and Game menu item: the Neo Geo arcade cabinet's first coin slot. Room: ~32 characters.
@@ -927,7 +929,7 @@ shell-menu-tape = テープ
 # Context: Radio item of the Tape submenu; $load is the load's number. Room: ~10 characters.
 shell-menu-tape-load = ロード { $load }
 
-## Atari 2600 console switches (UX-B1). Game Reset and Select are printed on the console; keep them as the console's own words where a translation exists.
+## Atari 2600 and 7800 console switches (UX-B1). Game Reset, Reset, Select and Pause are printed on the console; keep them as the console's own words where a translation exists.
 
 # Context: What a screen reader says for the console switches bar under the picture. Read by screen readers only.
 shell-console-region = 本体のスイッチ
@@ -941,6 +943,12 @@ shell-console-press-hint = 押して離します。
 shell-console-secam = SECAM 版の本体はこのスイッチを無視します。
 # Context: Console switch name: the momentary Game Reset switch. Room: ~12 characters.
 shell-console-game-reset = Game Reset
+# Context: Console switch name: the Atari 7800's momentary Reset button. Room: ~12 characters.
+shell-console-reset = Reset
+# Context: Console switch name: the Atari 7800's momentary Pause button, read by the game. Room: ~12 characters.
+shell-console-pause = Pause
+# Context: Tooltip of the Atari 7800's Pause button. Room: one line.
+shell-console-pause-hint = 押して離します。このボタンの働きはゲームが決めます。
 # Context: Console switch name: the momentary Select switch. Room: ~12 characters.
 shell-console-select = Select
 # Context: Console switch name: TV type, Color or black and white. Room: ~16 characters.
@@ -1729,6 +1737,83 @@ shell-debugger-pce-copy-image = 画像をコピー
 # Context: Context menu item: save the picture. Room: ~24 characters.
 shell-debugger-pce-save-image = 画像を保存…
 
+# Game Boy Advance debugger panels
+debug-gba-active = アクティブ
+debug-gba-apply = 適用
+debug-gba-audio = GBA オーディオ
+debug-gba-bitmap = ビットマップページ
+debug-gba-charblock = キャラクターブロック
+debug-gba-clear = 履歴を消去
+debug-gba-dma = DMA
+debug-gba-dropped = 破棄されたイベント
+debug-gba-envelope = エンベロープ
+debug-gba-events = GBA イベント
+debug-gba-field = フィールド
+debug-gba-fifo-request = FIFO 補充要求
+debug-gba-hblank = 水平帰線
+debug-gba-io = GBA I/O
+debug-gba-io-write = I/O 書き込み
+debug-gba-irq = IRQ 要求
+debug-gba-latest = 最新フィールド
+debug-gba-layers = レイヤー
+debug-gba-line = ライン
+debug-gba-line-preview = 現在の表示ラインを再合成
+debug-gba-map = タイルマップ
+debug-gba-mute = ホスト再生をミュート
+debug-gba-no-events = 実行またはステップしてイベントを記録します。
+debug-gba-no-image = 現在のモードではこの画像を表示できません。
+debug-gba-oam = オブジェクト
+debug-gba-obj-cost = ラインの OAM 負荷 / 上限（サイクル）
+debug-gba-open-engine = ユニットを開く
+debug-gba-open-instruction = 命令を開く
+debug-gba-palette = パレット
+debug-gba-palette-banks = 上が BG、下が OBJ
+debug-gba-period = 周期
+debug-gba-pipe-bytes = 再生パイプ内のバイト
+debug-gba-ppu = GBA PPU
+debug-gba-prefetch = ゲームパックのプリフェッチ
+debug-gba-raster-axis = ライン ↓ · ドット → · 詳細では D+サイクル
+debug-gba-ready = 準備完了オシレーターサイクル
+debug-gba-reload = リロード値
+debug-gba-remaining = 残り
+debug-gba-runnable = 実行可能
+debug-gba-save = PNG を保存…
+debug-gba-sequencer = シーケンサーステップ
+debug-gba-solo = ホスト再生でソロ
+debug-gba-start = 記録を開始
+debug-gba-stop = 記録を停止
+debug-gba-tiles = タイル
+debug-gba-timer = タイマーオーバーフロー
+debug-gba-wave = 波形 RAM
+debug-gba-window-preview = ウィンドウの範囲と現在のラインでサンプリングされた OBJ ウィンドウ
+debug-gba-windows = ウィンドウと色合成
+debug-gba-mode = モード
+debug-gba-page = ページ
+debug-gba-hblank-obj = HBlank 中の OBJ アクセス
+debug-gba-obj-layout = OBJ 1D
+debug-gba-blank = 強制ブランク
+debug-gba-vcount-match = VCOUNT 一致
+debug-gba-priority = 優先度
+debug-gba-mosaic = モザイク
+debug-gba-screenblock = スクリーンブロック
+debug-gba-wrap = ラップ
+debug-gba-size = サイズ
+debug-gba-dst-mode = 転送先モード
+debug-gba-src-mode = 転送元モード
+debug-gba-repeat = リピート
+debug-gba-start-timing = 開始タイミング
+debug-gba-enable = 有効
+debug-gba-prescaler = プリスケーラー
+debug-gba-cascade = カスケード
+debug-gba-pak-type = ゲームパックの種類
+debug-gba-fifo-refill = DMA による FIFO 補充
+debug-gba-blend-none = 色効果なし
+debug-gba-blend-alpha = アルファ合成
+debug-gba-blend-light = 明るくする
+debug-gba-blend-dark = 暗くする
+debug-gba-edit = 編集
+debug-gba-offset = バイトオフセット（16 進）
+debug-gba-word = 半ワード（16 進）
 ## Atari 7800 CPU and bus
 
 debug-a7800-cpu-bus = CPU とバス
@@ -1815,6 +1900,90 @@ debug-jag-video-none = なし
 debug-jag-video-irqs = 発生した割り込み（新しい順）
 debug-jag-video-irqs-empty = 記録はありません。
 debug-jag-video-irqs-start = 記録するにはキャプチャを開始してください。
+
+## PC Engine event viewer (#603).
+
+# Context: Debugger tab: timeline of hardware events of the PC Engine. Room: ~14 characters.
+shell-debugger-pce-events-tab = PCE イベント
+# Context: Button that begins recording events. Room: ~20 characters.
+shell-debugger-pce-events-start = キャプチャ開始
+# Context: Button that stops recording events. Room: ~20 characters.
+shell-debugger-pce-events-stop = キャプチャ停止
+# Context: Button that empties the recorded history. Room: ~20 characters.
+shell-debugger-pce-events-clear = 履歴を消去
+# Context: Shown while the event capture is off. Room: ~70 characters.
+shell-debugger-pce-events-hint = キャプチャを開始してから、ゲームを実行またはステップしてください。
+# Context: Shown while the recorded events are being fetched. Room: ~30 characters.
+shell-debugger-pce-events-reading = セッションを読み込み中…
+# Context: Shown when the capture is on and nothing was recorded yet. Room: ~50 characters.
+shell-debugger-pce-events-empty = イベントはまだありません。ゲームを実行してください。
+# Context: List entry that always shows the newest video field. Room: ~30 characters.
+shell-debugger-pce-events-latest = 最新の完全なフィールド
+# Context: Label of the list of video fields. Room: ~12 characters.
+shell-debugger-pce-events-field-picker = フィールド
+# Context: One video field, numbered. Room: ~20 characters.
+shell-debugger-pce-events-field = フィールド { $field }
+# Context: Mark on a video field recorded only in part. Room: ~12 characters.
+shell-debugger-pce-events-partial = 一部
+# Context: Warning: events beyond the limit were not kept. Room: ~50 characters.
+shell-debugger-pce-events-lost = { $count } 件がフィールドの上限を超えました
+# Context: Number of events listed below. Room: ~30 characters.
+shell-debugger-pce-events-count = { $count } 件を表示
+# Context: Accessible name of the plot of events by scanline and position. Room: ~40 characters.
+shell-debugger-pce-events-map = PC Engine フィールドのイベント図
+# Context: Caption of the plot: rows are scanlines, columns are master clocks. Room: ~40 characters.
+shell-debugger-pce-events-axes = ライン ↓ · マスタークロック →
+# Context: Which CPU instruction was running when the event happened. Room: ~40 characters.
+shell-debugger-pce-events-during = { $address } の命令の実行中
+# Context: Button that opens the disassembly at that instruction. Room: ~24 characters.
+shell-debugger-pce-events-listing = リストで表示
+# Context: Filter checkbox: CPU writes to the video display controller. Room: ~16 characters.
+shell-debugger-pce-events-vdc = VDC 書き込み
+# Context: Filter checkbox: CPU writes to the color encoder. Room: ~16 characters.
+shell-debugger-pce-events-vce = VCE 書き込み
+# Context: Filter checkbox: CPU writes to the sound generator. Room: ~16 characters.
+shell-debugger-pce-events-psg = PSG 書き込み
+# Context: Filter checkbox: interrupt activity. Room: ~16 characters.
+shell-debugger-pce-events-irq = 割り込み
+# Context: Filter checkbox: direct memory transfers. Room: ~16 characters.
+shell-debugger-pce-events-dma = DMA
+# Context: Filter checkbox: CD sectors delivered by the drive. Room: ~16 characters.
+shell-debugger-pce-events-cd = CD セクタ
+# Context: Filter checkbox: 4-bit samples of the ADPCM decoder. Room: ~16 characters.
+shell-debugger-pce-events-adpcm = ADPCM ニブル
+# Context: Event: the video controller raised status bits. Room: ~30 characters.
+shell-debugger-pce-events-status = { $chip } ステータス { $bits }
+# Context: Event: an interrupt input became active. Room: ~30 characters.
+shell-debugger-pce-events-asserted = { $line } アサート
+# Context: Event: an interrupt input became inactive. Room: ~30 characters.
+shell-debugger-pce-events-released = { $line } 解除
+# Context: Event: the timer asked for an interrupt. Room: ~30 characters.
+shell-debugger-pce-events-timer-set = タイマー要求セット
+# Context: Event: the timer interrupt request was cleared. Room: ~30 characters.
+shell-debugger-pce-events-timer-clear = タイマー要求クリア
+# Context: Event: the CPU read an interrupt vector. Room: ~40 characters.
+shell-debugger-pce-events-handler = 割り込みベクタ { $vector } → { $target }
+# Context: Event: the drive delivered a data sector. Room: ~30 characters.
+shell-debugger-pce-events-data-sector = データセクタ { $lba }
+# Context: Event: playback reached an audio sector. Room: ~30 characters.
+shell-debugger-pce-events-audio-sector = CD-DA セクタ { $lba }
+# Context: Event: the ADPCM decoder read a 4-bit sample. Room: ~40 characters.
+shell-debugger-pce-events-nibble = ADPCM ニブル { $value }({ $address })
+
+debug-jag-bus-timeline = バス調停
+debug-jag-bus-unavailable = この停止位置ではバスのタイムラインを使用できません。
+debug-jag-bus-field = フィールド · ティック { $start }–{ $end }
+debug-jag-bus-truncated = 記録上限に達しました。占有率はフィールド全体の値です。
+debug-jag-bus-refresh = DRAM リフレッシュ
+debug-jag-bus-columns = 基準ティック · バス占有 · 待機中のマスター
+debug-jag-bus-idle = アイドル
+debug-jag-bus-page = DRAM バンク { $bank } · 行 { $row } を開く
+debug-jag-bus-address = DRAM アドレス（16 進）
+debug-jag-bus-invalid-address = $000000 から $1FFFFF までの DRAM アドレスを入力してください。
+debug-jag-bus-writer-pc = 最後に書き込んだ命令 { $pc } へ移動
+debug-jag-bus-writer-dma = 最後の書き込み：ティック { $at } の DMA 転送 { $beat }
+debug-jag-bus-writer-unknown = 最後の書き込みは記録されていますが、実行した命令は不明です。
+debug-jag-bus-writer-missing = ティック { $from } 以降、このバイトへの書き込みは記録されていません。
 
 debug-jag-audio = Jaguar オーディオ
 debug-jag-cd = Jaguar CD
