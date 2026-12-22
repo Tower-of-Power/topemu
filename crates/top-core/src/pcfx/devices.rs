@@ -13,4 +13,10 @@ pub(super) trait Device {
     }
 
     fn write(&mut self, _port: u32, _width: Width, _data: u16, _at: u64) {}
+
+    fn next_edge(&self) -> u64 {
+        u64::MAX
+    }
+
+    fn reset(&mut self, _at: u64) {}
 }

@@ -327,10 +327,10 @@ fn fxga_dots_take_the_lower_encoder_palette_path() {
     let [_, front, ..] = aurora.memory_mut();
     let len = front.len();
     assert!(front.fill(0, len, 1)); // 0x0101 in the 12-bit indexed mode.
-    io(&mut core, 0, 0x500028, 0x8000); // SEL.
-    io(&mut core, 0, 0x50002c, 0);
+    io(&mut core, 0, 0x0050_0028, 0x8000); // SEL.
+    io(&mut core, 0, 0x0050_002c, 0);
     for word in [0x9302, 0x0600, 0xbeef, 0x9502, 0x0001, 0xbeef] {
-        io(&mut core, 0, 0x500000, word);
+        io(&mut core, 0, 0x0050_0000, word);
     }
     register(&mut core, 0, 0x300, 0, 0x0300);
     register(&mut core, 0, 0x300, 4, 0x0100); // Sprite palette base 2.
@@ -350,7 +350,7 @@ fn fxga_dots_take_the_lower_encoder_palette_path() {
     run(&mut core, start(23) + 1024 * Q + 1, &mut picture);
     assert_eq!(picture.yuv(23), Some(PcfxSample::Yuv([0x50, 0x80, 0x80])));
 
-    io(&mut core, start(24), 0x500028, 0);
+    io(&mut core, start(24), 0x0050_0028, 0);
     run(&mut core, start(24) + 1024 * Q + 1, &mut picture);
     assert_eq!(picture.yuv(24), Some(PcfxSample::Yuv([0x28, 0x80, 0x80])));
 }

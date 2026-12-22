@@ -18,6 +18,7 @@ use super::{
     bus::{BoardBus, Gates, Receipt},
     cd::Drive,
     debug,
+    devices::Device,
     fxga::Fxga,
     host::{self, HOST_SLOTS},
     huc6261::{Huc6261, LineEvent},

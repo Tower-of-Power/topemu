@@ -845,7 +845,7 @@ fn fxga_aliases_irq_and_mid_command_state() {
     }
     assert_eq!(card.pcfx_peek(PcfxSpace::Io, 0xe80, PcfxWidth::Half), 7);
     for (space, address, width, data) in [
-        (PcfxSpace::Memory, MEM + 0x20000, PcfxWidth::Half, 0x01a5),
+        (PcfxSpace::Memory, MEM + 0x2_0000, PcfxWidth::Half, 0x01a5),
         (PcfxSpace::Io, IO + 0x0c, PcfxWidth::Half, 0x0200),
         (PcfxSpace::Io, 0xe40, PcfxWidth::Half, 0x7e),
         (PcfxSpace::Memory, MEM, PcfxWidth::Word, 0xbeef_a201),
@@ -869,7 +869,7 @@ fn fxga_aliases_irq_and_mid_command_state() {
     );
     assert_eq!(card.pcfx_peek(PcfxSpace::Io, IO, PcfxWidth::Half), 30);
     assert_eq!(
-        card.pcfx_peek(PcfxSpace::Io, IO + 0x10000, PcfxWidth::Half),
+        card.pcfx_peek(PcfxSpace::Io, IO + 0x1_0000, PcfxWidth::Half),
         0xa5
     );
     assert_eq!(
