@@ -476,7 +476,7 @@ use super::{
     input::{Input, PadState, PceButtons},
     mapper::{self, SlotCard},
     profile::PceProfile,
-    sound::{MixState, Sound},
+    sound::Sound,
     state::{BoardState, Parameters, StampedInput},
     video::{Raster, Video},
 };
@@ -614,16 +614,16 @@ impl System<Pce> {
     ) -> Result<Self, PceError> {
         let card = SlotCard::new(rom, profile.mapper)?;
         let mut params = Parameters::new(profile, card.bytes());
-        let (expansion, sound) = if let Some(boot) = boot {
+        let expansion = if let Some(boot) = boot {
             if !boot.board.accepts_firmware(rom.len()) {
                 return Err(PceError::RomSize);
             }
             params.install_cd(boot.board, &boot.discs)?;
-            let sound = Sound::Cd(params.cd_mixer().expect("installed CD has a mixer"));
-            (Expansion::cd(boot), sound)
+            Expansion::cd(boot)
         } else {
-            (Expansion::Absent, Sound::Silent(MixState::default()))
+            Expansion::Absent
         };
+        let sound = Sound::new(profile, params.mixer());
         let fingerprint = params.machine_identity();
         let sys = Machine {
             params,

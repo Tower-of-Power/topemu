@@ -443,16 +443,10 @@ fn board_fader_write_restarts_selected_stem() {
         dev.sound.close_output(at, &mut pcm);
     }
     assert_eq!(pcm.0.first(), Some(&[5000, -5000]));
-    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
-        unreachable!();
-    };
-    let before = mixer.cdda_stem();
+    let before = dev.sound.mixer().cdda_stem();
     assert!(before[0] < 10000);
     dev.write(0x1f_f80f, 0x0c, later);
-    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
-        unreachable!();
-    };
-    let after = mixer.cdda_stem();
+    let after = dev.sound.mixer().cdda_stem();
     assert_eq!(after, [10000, -10000]);
     assert_eq!(dev.expansion.peek(0x1f_f80f).value, Read::Driven(0x0c));
     dev.sound.set_adpcm(later, 2548);
@@ -460,9 +454,7 @@ fn board_fader_write_restarts_selected_stem() {
     for at in (later + Grid::PCM..=2 * later).step_by(usize::try_from(Grid::PCM).unwrap()) {
         dev.sound.close_output(at, &mut pcm);
     }
-    let crate::pce::sound::Sound::Cd(mixer) = &dev.sound else {
-        unreachable!();
-    };
+    let mixer = dev.sound.mixer();
     assert!(mixer.adpcm_stem() < 5000);
     assert_eq!(mixer.cdda_stem(), [10000, -10000]);
 }
@@ -607,9 +599,7 @@ fn adpcm_playback_changes_divider_decodes_high_first_and_drives_both_irqs() {
     );
     assert_eq!(s.rate, 0xaf);
     assert_eq!(s.phase, 301 * service - 826_875);
-    let crate::pce::sound::Sound::Cd(mixer) = &sys.machine.sys.devices.sound else {
-        unreachable!();
-    };
+    let mixer = sys.machine.sys.devices.sound.mixer();
     assert_eq!(mixer.adpcm_stem(), 300);
     assert!(sys.pce_cpu().irq_pins.irq2);
     assert_eq!(sys.pce_peek_physical(PORT + 3).value, Read::Driven(6));
