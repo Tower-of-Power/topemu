@@ -231,7 +231,7 @@ impl Machine {
 
     #[inline]
     fn complete_cpu<X: Exec>(&mut self, run: &mut Execution<'_, X>, at: u64, beam: Beam) {
-        if let Some((request, _, _)) = self.cpu.in_flight() {
+        if let Some(id) = self.cpu.occupied() {
             let (interrupt, instruction, returning, nmi_selected) = if X::OBSERVED {
                 (
                     self.cpu.debug_interrupt_vector(),
@@ -243,7 +243,7 @@ impl Machine {
                 (None, false, false, false)
             };
             self.cpu
-                .complete(request.id, at)
+                .complete(id, at)
                 .expect("previous phi2 sample is due");
             if X::OBSERVED {
                 run.last_commit[usize::from(SALLY)] = at;
@@ -340,7 +340,7 @@ impl Machine {
                 self.observe_cpu_effect(run, at, beam, request, byte, (banks, window));
             }
             self.cpu
-                .effect(request.id, at, |_| byte)
+                .effect_on(request, at, |_| byte)
                 .expect("SALLY effect follows grant once")
         });
         if !gtia_read {

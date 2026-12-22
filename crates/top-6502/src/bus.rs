@@ -181,10 +181,17 @@ impl<P: Profile> Cpu<P> {
     /// # Errors
     /// The request must be pending and eligible for a hold.
     pub fn hold(&mut self, id: u64, lines: Lines) -> Result<(), BusError> {
-        let request = self.pending(id)?;
-        debug_assert!(request.hold_eligible);
-        if !request.hold_eligible {
-            return Err(BusError::IneligibleHold);
+        // Every request of a HALT profile can wait, so skip building it.
+        if P::HOLD_WRITES {
+            if !self.offers(id) {
+                return Err(BusError::WrongRequest);
+            }
+        } else {
+            let request = self.pending(id)?;
+            debug_assert!(request.hold_eligible);
+            if !request.hold_eligible {
+                return Err(BusError::IneligibleHold);
+            }
         }
         self.on_hold(lines);
         Ok(())
@@ -251,7 +258,26 @@ impl<P: Profile> Cpu<P> {
         apply: impl FnOnce(Proposal) -> u8,
     ) -> Result<Transfer, BusError> {
         let proposal = self.current_request();
-        let receipt = self.receipt_mut(id)?;
+        if proposal.id != id {
+            return Err(BusError::WrongRequest);
+        }
+        self.effect_on(proposal, at, apply)
+    }
+
+    /// [`Self::effect`] for a board that still holds the request it read
+    /// from [`Self::in_flight`] at this same edge.
+    ///
+    /// # Errors
+    /// As [`Self::effect`].
+    #[inline]
+    pub fn effect_on(
+        &mut self,
+        proposal: Proposal,
+        at: u64,
+        apply: impl FnOnce(Proposal) -> u8,
+    ) -> Result<Transfer, BusError> {
+        debug_assert_eq!(proposal, self.current_request());
+        let receipt = self.receipt_mut(proposal.id)?;
         if receipt.timing.effect != Some(at) || receipt.data.is_some() {
             return Err(BusError::PhaseNotDue);
         }
@@ -284,6 +310,16 @@ impl<P: Profile> Cpu<P> {
         self.state.receipt = None;
         self.advance(data, lines);
         Ok(cost)
+    }
+
+    /// The id of an occupied cycle, without rebuilding its request.
+    #[must_use]
+    pub const fn occupied(&self) -> Option<u64> {
+        if self.state.receipt.is_some() {
+            Some(self.state.id)
+        } else {
+            None
+        }
     }
 
     /// Timing of an occupied cycle, including open edges, for scheduling.
