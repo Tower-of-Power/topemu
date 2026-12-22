@@ -167,6 +167,7 @@ impl JagSession {
             return Err(StateError::Invalid);
         }
 
+        self.debug.restored(self.cut());
         self.events = pending;
         self.movie = None;
         self.field = None;

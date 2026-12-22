@@ -283,7 +283,7 @@ impl Core {
             Session::Md(Box::new(session))
         } else {
             match payload.family {
-                // Pocket, Neo Geo, Game Boy, Lynx, SNES and NES have separate libretro work (#314, #968, #275, #449, #866).
+                // Pocket, Neo Geo, Game Boy, Lynx, SNES, NES and PC Engine have separate libretro work (#314, #968, #275, #449, #866, #586).
                 Family::Atari2600
                 | Family::Atari5200
                 | Family::NeoGeoPocket
@@ -296,7 +296,9 @@ impl Core {
                 | Family::Nes
                 | Family::Fds
                 | Family::GameBoyAdvance
-                | Family::Atari7800 => {
+                | Family::Atari7800
+                | Family::PcEngine
+                | Family::SuperGrafx => {
                     let error = top_session::UnsupportedCartridgeFamily(payload.family.label());
                     self.diagnostic(abi::LogLevel::Error, &error.to_string());
                     return false;

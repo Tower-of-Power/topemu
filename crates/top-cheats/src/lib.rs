@@ -64,6 +64,12 @@
 //!   times bank size plus the in-bank offset. The console has no code
 //!   device, so Game Genie and PAR forms are refused, and a ROM patch
 //!   changes the cartridge image the session powers on with.
+//! * PC Engine / TurboGrafx-16: a RAM code is `ADDRESS:VALUE` with up to six
+//!   hex digits, at the work RAM's usual logical window `$2000..=$3FFF` or its
+//!   physical address `$1F0000..=$1F1FFF`, a byte or a little-endian word. The
+//!   logical window names work RAM whatever the MPRs hold at the moment.
+//!   `HuCards` are ROM and the console has no code device, so Game Genie, PAR
+//!   and ROM forms are refused.
 //! * Atari 5200: byte codes use `ADDRESS:VALUE` for DRAM ($0000–$3FFF)
 //!   and `BANK:ADDRESS:VALUE` for cartridge ROM ($4000–$BFFF). The
 //!   hexadecimal bank is relative to the addressed mapper window.
@@ -300,6 +306,12 @@ pub enum System {
     Nes,
     /// 3DO Interactive Multiplayer. Raw byte and big-endian halfword RAM cheats.
     Tdo,
+    /// PC Engine and TurboGrafx-16. RAM codes are `ADDRESS:VALUE` over the
+    /// 8 KiB work RAM, at its usual logical window (`$2000..=$3FFF`, MPR1 =
+    /// `$F8`) or its physical address (`$1F0000..=$1F1FFF`); words are
+    /// little-endian. `HuCards` are ROM and the console has no code device, so
+    /// ROM, Game Genie and PAR forms are refused (ROM hacks use IPS/BPS).
+    PcEngine,
 }
 
 impl System {
@@ -318,6 +330,7 @@ impl System {
             Self::Snes => "snes",
             Self::Nes => "nes",
             Self::Tdo => "tdo",
+            Self::PcEngine => "pce",
         }
     }
 
@@ -336,6 +349,7 @@ impl System {
             "snes" => Some(Self::Snes),
             "nes" => Some(Self::Nes),
             "tdo" => Some(Self::Tdo),
+            "pce" => Some(Self::PcEngine),
             _ => None,
         }
     }
@@ -496,7 +510,8 @@ pub fn decode(system: System, kind: Kind, code: &str) -> Result<Patch, DecodeErr
             | System::NeoGeo
             | System::NeoGeoPocket
             | System::Lynx
-            | System::Tdo,
+            | System::Tdo
+            | System::PcEngine,
             Kind::GameGenie | Kind::Par,
         )
         | (_, Kind::Rom) => Err(DecodeError::OutOfRange("the codes this system uses")),
@@ -617,6 +632,17 @@ const fn snes_same_ram_window(address: u32, last: u32) -> bool {
     bank_a == bank_b && snes_is_candidate_sram(address) && snes_is_candidate_sram(last)
 }
 
+/// The offset into PC Engine work RAM of a cheat address, in either form
+/// [`System::PcEngine`] accepts.
+#[must_use]
+pub const fn pce_wram_offset(address: u32) -> Option<u32> {
+    match address {
+        0x2000..=0x3FFF => Some(address - 0x2000),
+        0x1F_0000..=0x1F_1FFF => Some(address - 0x1F_0000),
+        _ => None,
+    }
+}
+
 /// Check a decoded patch against the address map it will run on.
 /// Decoding accepts any well-formed code; this is the range gate the
 /// panel applies before a code can be enabled.
@@ -649,6 +675,9 @@ pub fn validate(system: System, patch: Patch) -> Result<(), DecodeError> {
             }
             System::Snes => snes_same_ram_window(address, last),
             System::Nes => nes_same_ram_window(address, last),
+            System::PcEngine => pce_wram_offset(address).is_some_and(|first| {
+                pce_wram_offset(last).is_some_and(|end| end == first + (last - address))
+            }),
             System::Tdo => {
                 address <= last && last <= 0x001F_FFFF
                     || (0x0020_0000..=last).contains(&address) && last <= 0x002F_FFFF
@@ -1230,9 +1259,11 @@ fn decode_raw(system: System, code: &str) -> Result<Patch, DecodeError> {
     // not silently alias into the 16-bit map. A Mega Drive address
     // is at most six.
     let address_ok = match system {
-        System::MegaDrive | System::NeoGeo | System::NeoGeoPocket | System::Snes => {
-            !address_text.is_empty() && address_text.len() <= 6
-        }
+        System::MegaDrive
+        | System::NeoGeo
+        | System::NeoGeoPocket
+        | System::Snes
+        | System::PcEngine => !address_text.is_empty() && address_text.len() <= 6,
         System::MasterSystem | System::GameBoy => address_text.len() == 4,
         System::Atari2600 | System::Atari5200 | System::Lynx | System::Nes => {
             !address_text.is_empty() && address_text.len() <= 4
@@ -1443,7 +1474,8 @@ pub fn apply_ram(system: System, patches: &Patches, memory: &mut impl Memory) {
                     | System::NeoGeoPocket
                     | System::GameBoy
                     | System::Snes
-                    | System::Nes => value.to_le_bytes(),
+                    | System::Nes
+                    | System::PcEngine => value.to_le_bytes(),
                 };
                 memory.write_word(address, bytes);
             }

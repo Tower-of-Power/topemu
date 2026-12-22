@@ -1697,7 +1697,11 @@ impl DebugObserver for SnesObserver<'_> {
             let instruction = fetched
                 .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
                 .map(|fetch| (fetch.pc, fetch.at));
-            profile.cpus[0].retire(instruction, at, self.cpu_stack.frames());
+            profile.cpus[0].retire(
+                instruction
+                    .map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
+                self.cpu_stack.frames().iter().map(|frame| frame.target_pc),
+            );
         }
         if self.call_stack_enabled
             && let Some(fetch) = fetched
@@ -1903,7 +1907,11 @@ impl DebugObserver for SnesObserver<'_> {
             let instruction = fetched
                 .filter(|fetch| fetch.profile_epoch == Some(self.profile_epoch))
                 .map(|fetch| (u32::from(fetch.pc), fetch.at));
-            profile.cpus[1].retire(instruction, at, self.smp_stack.frames());
+            profile.cpus[1].retire(
+                instruction
+                    .map(|(pc, start)| (pc, at.edge.saturating_sub(start.edge).saturating_add(1))),
+                self.smp_stack.frames().iter().map(|frame| frame.target_pc),
+            );
         }
         if self.call_stack_enabled
             && let Some(fetch) = fetched
@@ -3135,7 +3143,8 @@ impl Probe for SnesDebugSession {
             | StepUnit::Beam(_)
             | StepUnit::Source { .. }
             | StepUnit::MariaZone
-            | StepUnit::MariaDli => {
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
         };

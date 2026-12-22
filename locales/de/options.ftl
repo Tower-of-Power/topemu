@@ -589,3 +589,60 @@ option-nes-port2-family-trainer-b = Family Trainer (Seite B)
 option-nes-port2-family-trainer-a = Family Trainer (Seite A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES-Maus
+
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Konsole
+    .help = Die Region ist fest in der Konsole verdrahtet, daher startet eine neue Wahl das Spiel neu. Automatisch richtet sich nach der Karte.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Automatisch
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japan)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (USA)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Dateireihenfolge
+    .help = Wie die Spieldatei von der Karte kopiert wurde. Ändere sie, wenn das Spiel nur einen schwarzen Bildschirm oder Bildsalat zeigt.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Automatisch
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Standard
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Gespiegelt
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Tennokoe-2-Speichereinheit
+    .help = Schließt das Zubehör an, das die Spielstände von HuCard-Spielen aufbewahrt. Eine neue Wahl startet das Spiel neu.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Steckt den Zusatzspeicher, den manche Spiele nutzen, zwischen Konsole und Controller. Eine neue Wahl startet das Spiel neu.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Bildbereich
+    .help = Zeigt den üblichen Ausschnitt oder das gesamte Raster der PC Engine.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Standardausschnitt
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Gesamtes Raster
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-ahead
+    .help = Berechnet das Bild voraus und behält dabei den aktuellen Ablauf von Eingaben und Ton.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Aus
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 Feld
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 Felder
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = GT-LCD-Bildschirm
+    .help = Verwischt jedes Bild mit dem vorigen, wie auf dem Bildschirm von PC Engine GT und TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Aus
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = Ein

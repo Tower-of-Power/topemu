@@ -219,6 +219,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
             Layout::NeoGeoPocket
         }
         top_content::Family::Snes => Layout::Snes,
+        top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
     }
 }
@@ -357,6 +358,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.lynx_geometry_prompt.is_some()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
+            || self.pce_order_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()
@@ -376,6 +378,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             || self.lynx_geometry_prompt.is_some()
             || self.libretro.picker.is_open()
             || self.nes_board_prompt.is_some()
+            || self.pce_order_prompt.is_some()
             || self.link_prompt.is_some()
             || self.link_picker.is_some()
             || self.xband_prompt.is_some()

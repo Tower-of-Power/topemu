@@ -27,6 +27,10 @@ pub enum WorkspaceCommand {
     ClearGbFaults,
     LynxFaults(bool),
     ClearLynxFaults,
+    PcfxTiming(bool),
+    ClearPcfxTiming,
+    PcfxFaults(bool),
+    ClearPcfxFaults,
     Profiler(bool),
     ClearProfile,
     Trace(Option<TraceConfig>),
@@ -55,6 +59,10 @@ pub enum WorkspaceCommand {
     LynxAudioPanel(bool),
     /// Change the Lynx host playback mix.
     LynxAudioMix(super::LynxAudioMix),
+    /// Set host-only PC Engine PSG mute.
+    PcePsgMute([bool; 6]),
+    /// Capture PC Engine CD bus phases and data sectors.
+    PceCdTrace(bool),
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -168,6 +176,10 @@ impl WorkspaceCommand {
             Self::ClearGbFaults => probe.clear_gb_faults(),
             Self::LynxFaults(on) => probe.set_lynx_faults(on),
             Self::ClearLynxFaults => probe.clear_lynx_faults(),
+            Self::PcfxTiming(on) => probe.set_pcfx_timing(on),
+            Self::ClearPcfxTiming => probe.clear_pcfx_timing(),
+            Self::PcfxFaults(on) => probe.set_pcfx_faults(on),
+            Self::ClearPcfxFaults => probe.clear_pcfx_faults(),
             Self::Trace(config) => probe.set_trace_logging(config),
             Self::ClearTrace => probe.clear_trace_log(),
             Self::Cdl(config) => probe.set_cdl_logging(config),
@@ -190,6 +202,8 @@ impl WorkspaceCommand {
             Self::GbApuScope(enabled) => probe.set_gb_apu_scope(enabled),
             Self::LynxAudioPanel(enabled) => probe.set_lynx_audio_panel(enabled),
             Self::LynxAudioMix(mix) => probe.set_lynx_audio_mix(mix),
+            Self::PcePsgMute(muted) => probe.set_pce_psg_mute(muted),
+            Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),

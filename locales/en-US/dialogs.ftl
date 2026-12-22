@@ -80,3 +80,14 @@ dialog-libretro-picker-launch = Launch
 dialog-nes-board-title = Choose a cartridge board for { $title }
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = This legacy cartridge image matches more than one board wiring ({ $reason }). Choose its board to start it.
+
+## PC Engine card file order dialog (#542).
+
+# Context: Title of the dialog asking which way round a PC Engine game file was copied; $title is the game's title. Room: one line.
+dialog-pce-order-title = Which way round is the file for { $title }?
+# Context: Body of that dialog, in plain words for a player. Room: four lines.
+dialog-pce-order-body = This game file could have been copied from its card in two ways, and the file does not say which. Choose one to start the game. If you see a black screen or garbage, change Card file order in the game settings.
+# Context: Primary button of that dialog, the usual file order. Room: ~28 characters.
+dialog-pce-order-standard = Standard (most files)
+# Context: Second button of that dialog, the flipped file order. Room: ~36 characters.
+dialog-pce-order-flipped = Flipped (some US card copies)

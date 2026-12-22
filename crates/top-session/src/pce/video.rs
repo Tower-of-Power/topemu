@@ -50,6 +50,7 @@ pub(super) struct Capture {
     codes: Vec<PixelCode>,
     pub first_pcm: u64,
     pub pcm: Vec<[i16; 2]>,
+    listening: Option<Vec<[i16; 2]>>,
     valid: bool,
 }
 
@@ -63,8 +64,13 @@ impl Capture {
             codes: Vec::with_capacity(MAX_CODES / 4),
             first_pcm: pcm_index(prefix.edge),
             pcm: Vec::with_capacity(804),
+            listening: None,
             valid: true,
         }
+    }
+
+    pub fn playback(&self) -> &[[i16; 2]] {
+        self.listening.as_deref().unwrap_or(&self.pcm)
     }
 
     pub fn field(&self, mut info: av::FieldInfo) -> av::Field<'_> {
@@ -169,9 +175,21 @@ impl FrameSink for Capture {
         }
         self.valid &= batch.rate == 48_000 && self.first_pcm + self.pcm.len() as u64 == batch.first;
         self.pcm.extend_from_slice(batch.frames);
+        if let Some(listening) = &mut self.listening {
+            listening.extend_from_slice(batch.frames);
+        }
+    }
+
+    fn pce_pcm(&mut self, canonical: av::PcmBatch<'_>, listening: [i16; 2]) {
+        self.listening.get_or_insert_with(|| self.pcm.clone());
+        self.pcm(canonical);
+        if let Some(last) = self.listening.as_mut().and_then(|frames| frames.last_mut()) {
+            *last = listening;
+        }
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Picture {
     pixels: Vec<u8>,
     info: FieldInfo,
@@ -228,6 +246,21 @@ impl Picture {
                 aperture: f.aperture,
             },
         }
+    }
+
+    /// This picture as the slow LCD of the GT and `TurboExpress` shows it:
+    /// three parts of it over one part of the field before. A picture that does
+    /// not follow `previous` is shown as it is. The blend is a product choice,
+    /// not a panel measurement.
+    pub fn ghosted(&self, previous: &Self) -> Self {
+        let mut shown = self.clone();
+        if self.lines == previous.lines && previous.info.index + 1 == self.info.index {
+            for (new, old) in shown.pixels.iter_mut().zip(&previous.pixels) {
+                let blend = (u16::from(*new) * 3 + u16::from(*old)) / 4;
+                *new = u8::try_from(blend).expect("a weighted mean of two bytes");
+            }
+        }
+        shown
     }
 
     pub fn frame(&self, viewport: PceViewport) -> FrameRef<'_> {

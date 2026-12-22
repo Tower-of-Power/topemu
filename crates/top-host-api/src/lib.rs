@@ -13,6 +13,8 @@ mod debug;
 pub mod guest;
 pub mod keyboard;
 pub mod observe;
+#[path = "debug/pcfx_timing.rs"]
+pub mod pcfx_timing;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
