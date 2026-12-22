@@ -2,7 +2,7 @@
 //! Game Boy link and optical connector types and infrared receiver timing.
 //!
 //! R-LINK in `top-core::gb::pair` specifies the cable wiring, the CGB
-//! infrared port and HuC cartridge optics (§§1–3, 7–8).
+//! infrared port and `HuC` cartridge optics (§§1–3, 7–8).
 
 use top_state::Pod;
 

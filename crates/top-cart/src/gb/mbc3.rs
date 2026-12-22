@@ -233,6 +233,7 @@ impl RtcSnapshot {
                 .all(|(byte, mask)| byte & !mask == 0)
     }
 
+    #[must_use]
     pub fn normalized(mut self) -> Self {
         for (reg, mask) in MASKS.into_iter().enumerate() {
             self.live[reg] &= mask;
