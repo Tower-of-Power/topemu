@@ -16,6 +16,7 @@ use top_host_api::{
 use super::{
     debug::{DSP, GPU, MAX_ADDRESS, source_space},
     metrics::{Load, Profile},
+    video_debug::Recorder,
 };
 use crate::M68K;
 
@@ -177,6 +178,7 @@ impl StopMatches {
 pub(super) struct Debug {
     pub rules: Vec<(RuleId, Rule)>,
     pub writes: Option<Writes>,
+    pub video: Option<Recorder>,
     pub profile: Option<Box<Profile>>,
     pub load: Option<Box<Load>>,
     pub profile_epoch: u64,
@@ -194,6 +196,7 @@ impl Debug {
             || self.writes.is_some()
             || self.profile.is_some()
             || self.load.is_some()
+            || self.video.is_some()
     }
 
     pub fn id(&mut self) -> RuleId {
@@ -241,6 +244,7 @@ impl Debug {
         if let Some(load) = &mut self.load {
             **load = Load::new(cut, hold);
         }
+        self.video = self.video.as_ref().map(|_| Recorder::default());
     }
 
     pub fn begin(&mut self, target: Time, pending_input: bool) {
@@ -502,6 +506,11 @@ impl Debugger for Debug {
         if let Some(load) = &mut self.load {
             for &event in events {
                 load.event(at, event);
+            }
+        }
+        if let Some(video) = &mut self.video {
+            for &event in events {
+                video.retain(at, event);
             }
         }
         core::mem::swap(&mut self.progress, &mut self.trial);

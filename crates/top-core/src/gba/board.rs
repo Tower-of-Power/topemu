@@ -719,7 +719,7 @@ pub(super) struct Board {
     #[id(1)]
     pub(super) tick: u64,
     #[id(2)]
-    waitcnt: u16,
+    pub(super) waitcnt: u16,
     #[id(3)]
     wram: u32,
     #[id(6)]
@@ -733,7 +733,7 @@ pub(super) struct Board {
     #[id(10)]
     irq: Irq,
     #[id(11)]
-    prefetch: Prefetch,
+    pub(super) prefetch: Prefetch,
     #[id(12)]
     posted: Option<Posted>,
     #[id(13)]
@@ -1274,18 +1274,90 @@ impl Machine {
         &mut self,
         edge: u64,
         out: &mut dyn FrameSink,
+        trace: Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        self.step_with_freezes(edge, out, trace, &[], None);
+    }
+
+    pub(super) fn debug_ram_region(&self, address: u32) -> Option<super::GbaRegion> {
+        match Region::at(address, self.board.wram) {
+            Region::Ewram => Some(super::GbaRegion::Ewram),
+            Region::Iwram => Some(super::GbaRegion::Iwram),
+            _ => None,
+        }
+    }
+
+    pub(super) fn step_with_freezes(
+        &mut self,
+        edge: u64,
+        out: &mut dyn FrameSink,
         mut trace: Option<&mut dyn FnMut(GbaEvent)>,
+        freezes: &[super::GbaRamFreeze<'_>],
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) {
         let (mut serial, cart_irq) = self.begin_edge(edge, out, true);
         let shift = self.stage_sio_clock(edge);
         let wire = self.devices.sio.resolve_detached(shift);
         serial.serial_irq |= wire.serial_irq;
         serial.gpio_si_wake |= wire.gpio_si_wake;
-        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace);
+        if !freezes.is_empty()
+            && edge == self.firmware.power.next(self.board.tick)
+            && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(self.board.tick))
+        {
+            self.apply_debug_freezes(edge, freezes, &mut trace);
+        }
+        let phase = self.bus_phase(edge, out, serial, cart_irq, &mut trace, pwm);
         self.devices.sio.take_multi_start();
         let wire = self.devices.sio.resolve_detached(false);
         self.post_sio(edge, wire, phase.oscillator);
         self.finish_edge(&phase, &mut trace);
+    }
+
+    fn apply_debug_freezes(
+        &mut self,
+        edge: u64,
+        freezes: &[super::GbaRamFreeze<'_>],
+        trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+    ) {
+        for freeze in freezes {
+            let (ram, base, len) = match freeze.region {
+                super::GbaRegion::Ewram => (&mut self.ewram, 0x0200_0000, 0x40000),
+                super::GbaRegion::Iwram => (&mut self.iwram, 0x0300_0000, 0x8000),
+                _ => continue,
+            };
+            if freeze
+                .offset
+                .checked_add(freeze.bytes.len())
+                .is_none_or(|end| end > len)
+            {
+                continue;
+            }
+            for (offset, &value) in (freeze.offset..).zip(freeze.bytes) {
+                if ram_access(ram, offset, Size::Byte, None) == u32::from(value) {
+                    continue;
+                }
+                ram_access(ram, offset, Size::Byte, Some(u32::from(value)));
+                let address = base + u32::try_from(offset).unwrap_or_default();
+                emit(trace, || {
+                    GbaEvent::Beat(GbaBeat {
+                        at: GbaCut::new(edge),
+                        grant: GbaCut::new(edge),
+                        seat: SeatId(0),
+                        writer: GbaWriter::Freeze,
+                        sequence: 0,
+                        address,
+                        ram: Some(freeze.region),
+                        size: Size::Byte,
+                        lanes: 1 << (address & 3),
+                        kind: CycleKind::Write,
+                        requested_sequential: false,
+                        effective_sequential: false,
+                        wait: GbaWait::Internal,
+                        data: u32::from(value),
+                    })
+                });
+            }
+        }
     }
 
     pub(super) fn begin_edge(
@@ -1328,6 +1400,7 @@ impl Machine {
         serial: SioSignals,
         cart_irq: u16,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> BusPhase {
         let at = self.board.tick;
         let was_stopped = self.firmware.power.stopped;
@@ -1337,7 +1410,7 @@ impl Machine {
             oscillator && (edge == 0 || self.devices.ppu.next_field_edge() == MasterCycle(at));
         self.apply_cheats(edge, field, trace);
         let result = if oscillator {
-            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace)
+            self.oscillator_bus(edge, at, sio_irq | cart_irq, out, trace, pwm)
         } else {
             let cart_irq = cart_irq | self.cart_edge(edge);
             if self.firmware.power.waiting() {
@@ -1371,6 +1444,7 @@ impl Machine {
         input_irq: u16,
         out: &mut dyn FrameSink,
         trace: &mut Option<&mut dyn FnMut(GbaEvent)>,
+        pwm: Option<&mut Option<super::sound::MonitorPwm>>,
     ) -> Option<(Transfer, u32)> {
         let cycle = MasterCycle(at);
         if self.firmware.power.waiting() {
@@ -1396,6 +1470,12 @@ impl Machine {
                 self.board.field_start = edge;
             }
             raises |= signals.irq_bits;
+            if trace.is_some() && self.devices.ppu.at_hblank_start() {
+                emit(trace, || GbaEvent::Peripheral {
+                    at: GbaCut::new(edge),
+                    kind: super::debug::PeripheralEdge::HBlank,
+                });
+            }
             for (active, request) in [
                 (signals.vblank, DmaRequest::VBlank),
                 (signals.hblank, DmaRequest::HBlank),
@@ -1418,6 +1498,13 @@ impl Machine {
         self.timers.step(at, |id, bits| {
             raises |= bits;
             let requests = self.devices.sound.timer_overflow(cycle, id);
+            emit(trace, || GbaEvent::Peripheral {
+                at: GbaCut::new(edge),
+                kind: super::debug::PeripheralEdge::Timer {
+                    channel: id as u8,
+                    fifo_requests: u8::from(requests.a) | (u8::from(requests.b) << 1),
+                },
+            });
             if requests.a {
                 self.dma.request(cycle, DmaRequest::FifoA);
             }
@@ -1427,6 +1514,9 @@ impl Machine {
         });
         if self.devices.sound.next_deadline() == Some(cycle) {
             self.devices.sound.latch_pwm(cycle);
+            if let Some(pwm) = pwm {
+                *pwm = Some(self.devices.sound.monitor_pwm());
+            }
         }
         raises |= self.prefetch_edge(at, trace);
 
@@ -1798,6 +1888,7 @@ impl Machine {
                     writer: GbaWriter::Prefetch,
                     sequence: addr >> 1,
                     address: raw_addr,
+                    ram: None,
                     size: Size::Word,
                     lanes: 3 << (raw_addr & 2),
                     kind: CycleKind::Fetch,
@@ -1857,6 +1948,11 @@ impl Machine {
             writer: tx.writer(),
             sequence: tx.req.seq,
             address,
+            ram: match tx.region() {
+                Region::Ewram => Some(super::GbaRegion::Ewram),
+                Region::Iwram => Some(super::GbaRegion::Iwram),
+                _ => None,
+            },
             size,
             lanes: ((1 << size as u8) - 1) << (address & 3),
             kind: tx.req.kind,
@@ -1904,6 +2000,13 @@ impl Machine {
             });
         }
         let data = self.effect(at, &mut tx);
+        if tx.prefetch {
+            emit(trace, || GbaEvent::PrefetchDemand {
+                at: GbaCut::new(self.firmware.power.edge(at)),
+                cycles: at.saturating_sub(tx.beat_grant),
+                buffered: tx.buffered,
+            });
+        }
         if physical {
             emit(trace, || {
                 GbaEvent::Beat(self.beat(
@@ -2149,6 +2252,11 @@ fn trace_cheat(
             writer: GbaWriter::Cheat,
             sequence: 0,
             address,
+            ram: match address >> 24 {
+                2 => Some(super::GbaRegion::Ewram),
+                3 => Some(super::GbaRegion::Iwram),
+                _ => None,
+            },
             size,
             lanes: ((1 << u32::from(size as u8)) - 1) << (address & 3),
             kind: CycleKind::Write,
@@ -2650,6 +2758,7 @@ impl Bus for ArmPort<'_, '_, '_> {
 
     fn arm_debug(&mut self, at: u64, event: top_bus::arm::ArmDebugEvent) {
         emit(self.trace, || GbaEvent::Flow {
+            clock: at,
             at: GbaCut::new(self.power.edge(at.min(self.at))),
             event,
             committed: self.committed_here
@@ -2741,6 +2850,7 @@ impl Bus for ArmPort<'_, '_, '_> {
         // Internal work completes architecturally when charged, whose commit
         // is the current scheduler edge even if the next CPU edge is later.
         emit(self.trace, || GbaEvent::Retired {
+            clock: at,
             at: GbaCut::new(self.power.edge(at.min(self.at))),
         });
     }

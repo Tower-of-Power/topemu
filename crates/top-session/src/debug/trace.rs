@@ -185,9 +185,9 @@ impl Pass {
 pub(super) const PASS_HEADROOM: usize = 64;
 
 /// The retained trace ring and counters shared by the CPU collectors.
-pub(super) struct TraceBuffer {
+pub(crate) struct TraceBuffer {
     config: TraceConfig,
-    pub(super) entries: VecDeque<TraceEntry>,
+    pub(crate) entries: VecDeque<TraceEntry>,
     total_recorded: u64,
     dropped: u64,
     epoch: u64,
@@ -195,7 +195,7 @@ pub(super) struct TraceBuffer {
 }
 
 impl TraceBuffer {
-    pub(super) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
+    pub(crate) fn new(config: TraceConfig, epoch: u64, next_seq: u64) -> Self {
         Self {
             config,
             entries: VecDeque::new(),
@@ -206,15 +206,15 @@ impl TraceBuffer {
         }
     }
 
-    pub(super) const fn config(&self) -> TraceConfig {
+    pub(crate) const fn config(&self) -> TraceConfig {
         self.config
     }
 
-    pub(super) const fn next_seq(&self) -> u64 {
+    pub(crate) const fn next_seq(&self) -> u64 {
         self.next_seq
     }
 
-    pub(super) fn reconfigure(&mut self, config: TraceConfig, new_epoch: u64) -> bool {
+    pub(crate) fn reconfigure(&mut self, config: TraceConfig, new_epoch: u64) -> bool {
         if self.config == config {
             return false;
         }
@@ -229,14 +229,14 @@ impl TraceBuffer {
         true
     }
 
-    pub(super) fn clear(&mut self, new_epoch: u64) {
+    pub(crate) fn clear(&mut self, new_epoch: u64) {
         self.entries.clear();
         self.total_recorded = 0;
         self.dropped = 0;
         self.epoch = new_epoch;
     }
 
-    pub(super) fn view(&self) -> TraceLogView {
+    pub(crate) fn view(&self) -> TraceLogView {
         TraceLogView {
             config: Some(self.config),
             entries: self.entries.iter().copied().collect(),
@@ -246,7 +246,7 @@ impl TraceBuffer {
         }
     }
 
-    pub(super) fn record(&mut self, mut entry: TraceEntry) {
+    pub(crate) fn record(&mut self, mut entry: TraceEntry) {
         entry.seq = self.next_seq;
         self.next_seq = self.next_seq.wrapping_add(1);
         self.total_recorded = self.total_recorded.saturating_add(1);
@@ -837,7 +837,8 @@ pub(super) fn format_entry(entry: &TraceEntry, symbols: &Symbols) -> Option<Stri
         | TraceRegisters::W65c816 { .. }
         | TraceRegisters::Huc6280 { .. }
         | TraceRegisters::Spc700 { .. }
-        | TraceRegisters::V810 { .. } => None,
+        | TraceRegisters::V810 { .. }
+        | TraceRegisters::GbaArm { .. } => None,
     });
     let record = TraceRecord {
         seq: entry.seq,
