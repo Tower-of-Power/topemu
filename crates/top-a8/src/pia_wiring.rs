@@ -11,7 +11,7 @@ use top_state::file::PowerOn;
 
 use crate::{
     controller::ControllerDevice,
-    profile::{BoardProfile, Model, RamLayout},
+    profile::{BoardProfile, Model},
 };
 
 /// A pair of scanlines, 114 slots each at 90 ticks per slot.
@@ -31,9 +31,9 @@ pub const fn mapping_mask(profile: BoardProfile) -> u8 {
         return 0;
     }
     let stock = if profile.has_game_rom() { 0xc3 } else { 0x83 };
-    match profile.ram {
-        RamLayout::Linear(_) => stock,
-        RamLayout::Stock130Xe => stock | 0x3c,
+    match profile.bank_scheme() {
+        None => stock,
+        Some(scheme) => stock | scheme.mapping_mask(),
     }
 }
 
