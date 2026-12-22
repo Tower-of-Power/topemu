@@ -13,11 +13,13 @@
 //! | Game Gear board | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::GgIo, audio}` | Assembly and scheduled bus only |
 //! | SG-1000, SG-1000 II and SC-3000 boards | `top_sms::board`, `SmsMachine`, `bus`, `top_sms::{io::ScIo, audio}`, `top_vdp::ti` | Assembly and scheduled bus only |
 //! | Onboard SMS/GG boot ROM | `top_sms::bios::SmsBios` | No |
-//! | Cartridge, Sega Card and Card Catcher or Dahjee pass-through wiring | `top_cart::sms`; native slot decode in `bus` | Media no; scheduled slot decode yes |
+//! | Cartridge and cartridge slot, Sega Card and card slot | `top_cart::sms`; native slot decode in `bus` | Media no; scheduled slot decode yes |
+//! | Card Catcher and Dahjee RAM adaptors | `top_cart::sms` models linear card media and Dahjee A/B RAM geometry | No |
 //! | Controller ports, captive SG/GG controls and two-button pad | `top_sms::io`; pad pins in `top_io` | No |
 //! | Light Phaser, Paddle Control and Sports Pad | `top_sms::io::{PeripheralState, Device}` | No |
 //! | SegaScope 3-D glasses and card-slot adaptor / built-in shutter jack | `top_sms::io::ShutterEye`, latch dispatch in `bus` | Eye type no; scheduled latch dispatch yes |
-//! | SC-3000 keyboard, 8255A and cassette pins | `top_sms::io::{ScIo, ScContact}` | No |
+//! | SC-3000 keyboard, 8255A, cassette and printer pins | `top_sms::io::{ScIo, ScContact}` models the keyboard and unconnected pins | No |
+//! | SG keyboard expansion, external Rapid Fire and Terebi Oekaki tablet | Documented in `bus`, `top_sms::io` and `top_cart::sms` respectively | No implemented units |
 //! | Enhanced PSG (optional software model) | `top_sms::enhanced_psg` | No |
 //! | Built-in Japanese SMS FM and Mark III expansion connector | `top_sms::audio`, `top_audio::sms`, `bus`; external FM Sound Unit documented only | Audio/FM device no; scheduled decode yes |
 //! | Game Gear EXT ports and Gear-to-Gear cable | `top_sms::{io::GgIo, link}`, `bus::LinkPort` | Cable and endpoint no; scheduled dispatch yes |
