@@ -294,7 +294,7 @@ fn read_pcb(path: &Path, capacity: usize) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Exclusive, generation-checked writes to one Atari 7800 cartridge store.
+/// Exclusive, generation-checked writes to one Atari 7800 durable store.
 pub struct A7800BatteryFile {
     path: PathBuf,
     _lock: File,
@@ -305,10 +305,7 @@ impl A7800BatteryFile {
     /// # Errors
     /// Reports locked storage and initial read errors.
     pub fn open(path: PathBuf) -> io::Result<Self> {
-        let lock = lock_battery(
-            &path,
-            "This Atari 7800 cartridge battery is already mounted.",
-        )?;
+        let lock = lock_battery(&path, "This Atari 7800 durable store is already mounted.")?;
         let base = Self::read(&path)?;
         Ok(Self {
             path,
@@ -332,9 +329,7 @@ impl A7800BatteryFile {
             sync_dir(parent)?;
         } else {
             if current != self.base {
-                return Err(io::Error::other(
-                    "Atari 7800 cartridge battery changed on disk",
-                ));
+                return Err(io::Error::other("Atari 7800 durable store changed on disk"));
             }
             atomic_replace(&self.path, bytes)?;
         }
@@ -353,7 +348,7 @@ impl A7800BatteryFile {
         if bytes.len() > 32_768 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Atari 7800 battery image exceeds the cartridge limit",
+                "Atari 7800 save image exceeds the 32 KiB limit",
             ));
         }
         Ok(Some(bytes))

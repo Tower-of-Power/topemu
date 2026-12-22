@@ -17,3 +17,6 @@
 # Atari 7800 IO1: controllers, light gun and 64-bit input samples (#685).
 41374244 3 717e8d511f398233
 4137494f 2 ccc8ef361b22086e
+# Atari 7800 IO2: SNES2Atari and right-jack 24LC256 continuation (#725).
+4137494f 3 9621c7da1faee3c0
+41374558 1 3be59809e1e23ceb

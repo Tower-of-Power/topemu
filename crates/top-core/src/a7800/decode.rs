@@ -136,7 +136,7 @@ impl Bus {
             }
             Target::Riot => self
                 .riot
-                .peek(decode.address, self.ports.swcha(), self.ports.switches),
+                .peek(decode.address, self.swcha(), self.ports.switches),
             Target::Cart => self
                 .sound
                 .read(decode.address)
@@ -192,7 +192,7 @@ impl Machine {
             Direction::Read if decoded.target == Target::Riot => {
                 let bus = &mut self.bus;
                 bus.riot
-                    .read(decoded.address, bus.ports.swcha(), bus.ports.switches)
+                    .read(decoded.address, bus.swcha(), bus.ports.switches)
             }
             Direction::Read => self.peek(decoded, address, BusMaster::Sally, at),
             Direction::Write(data) => {
@@ -225,7 +225,12 @@ impl Machine {
                 assert!(self.bus.ram.set(usize::from(decoded.address), data));
             }
             Target::Maria => self.maria.write_register(decoded.address, data),
-            Target::Riot => self.bus.riot.write(decoded.address, data),
+            Target::Riot => {
+                let before = self.bus.riot.port_a_outputs();
+                self.bus.riot.write(decoded.address, data);
+                self.bus
+                    .port_a_changed(before, at, self.parameters.timebase);
+            }
             Target::Tia => {
                 let register = u8::try_from(decoded.address).expect("decoded TIA register");
                 if register == 1

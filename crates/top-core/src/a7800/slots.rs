@@ -334,7 +334,7 @@ impl Machine {
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.at == at) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
-            self.bus.ports.apply(edge);
+            self.bus.ports.apply(edge, self.bus.riot.port_a_outputs());
             self.bus.publish_jacks(at);
             self.bus.publish_triggers();
         }
@@ -382,7 +382,7 @@ impl Machine {
         }
 
         self.bus.clock_connector_half();
-        self.bus.riot.clock(self.bus.ports.swcha());
+        self.bus.riot.clock(self.bus.swcha());
         if slot.wait.is_some() {
             self.hold_pins(self.board.nmi_edge);
             self.board.nmi_edge = false;

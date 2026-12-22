@@ -23,6 +23,7 @@ use super::{
     board::{Bios, Tia, maria_region},
     cart::{self, CART_PATH},
     decode::{Control, Decode},
+    eeprom::{self, Serial},
     ports::{Device, Ports, jack_time},
     slots::{BoardState, CpuWait},
     sound::ConnectorSound,
@@ -34,6 +35,7 @@ pub(super) const CPU_PATH: [u8; 4] = [1, 0, 0, 0];
 const MARIA_PATH: [u8; 4] = [2, 0, 0, 0];
 const TIA_PATH: [u8; 4] = [3, 0, 0, 0];
 pub(super) const RIOT_PATH: [u8; 4] = [4, 0, 0, 0];
+const EEPROM_PATH: [u8; 4] = eeprom::PATH;
 const IO_PATH: [u8; 4] = [6, 0, 0, 0];
 const AUDIO_PATH: [u8; 4] = [10, 0, 0, 0];
 const POKEY_PATHS: [[u8; 4]; 2] = [[CART_PATH[0], 1, 0, 0], [CART_PATH[0], 2, 0, 0]];
@@ -53,15 +55,25 @@ pub struct Parameters {
     config: Config,
     media: [Medium; 2],
     initial_battery: [u8; 40],
+    initial_eeprom: [u8; 40],
 }
 
 impl Parameters {
-    pub(super) fn new(config: Config, bios: &Bios, payload: &[u8], battery: Option<&[u8]>) -> Self {
-        let mut initial_battery = [0; 40];
-        if let Some(bytes) = battery {
-            initial_battery[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
-            initial_battery[8..].copy_from_slice(&Sha256::digest(bytes));
-        }
+    pub(super) fn new(
+        config: Config,
+        bios: &Bios,
+        payload: &[u8],
+        battery: Option<&[u8]>,
+        eeprom: Option<&[u8]>,
+    ) -> Self {
+        let medium_identity = |bytes: Option<&[u8]>| {
+            let mut identity = [0; 40];
+            if let Some(bytes) = bytes {
+                identity[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+                identity[8..].copy_from_slice(&Sha256::digest(bytes));
+            }
+            identity
+        };
         Self {
             timebase: A7800Timebase::new(config.timing()),
             config,
@@ -69,7 +81,8 @@ impl Parameters {
                 hash: Sha256::digest(bytes).into(),
                 len: bytes.len() as u64,
             }),
-            initial_battery,
+            initial_battery: medium_identity(battery),
+            initial_eeprom: medium_identity(eeprom),
         }
     }
 
@@ -145,6 +158,7 @@ impl Parameters {
         hash.update(self.hardware());
         hash.update(self.cartridge_hardware());
         hash.update(self.initial_battery);
+        hash.update(self.initial_eeprom);
         hash.update(self.config.seed.to_le_bytes());
         for medium in &self.media {
             hash.update(medium.hash);
@@ -181,6 +195,10 @@ impl Parameters {
                     name: "initial cartridge battery",
                     bytes: &self.initial_battery,
                 },
+                IdentityField {
+                    name: "initial controller EEPROM",
+                    bytes: &self.initial_eeprom,
+                },
             ],
             manifest: &self.media,
         })
@@ -191,6 +209,7 @@ impl Parameters {
             timebase: self.timebase,
             config: self.config,
             initial_battery: self.initial_battery,
+            initial_eeprom: self.initial_eeprom,
             media: self.media.each_ref().map(|m| Medium {
                 hash: m.hash,
                 len: m.len,
@@ -229,6 +248,8 @@ pub struct Scalars {
     cart_latches: Latches,
     #[id(9)]
     pokeys: [Option<PokeyState>; 2],
+    #[id(10)]
+    serial: Serial,
 }
 
 // Single instance list for File traversal, Positional descriptors and scalar
@@ -242,9 +263,10 @@ macro_rules! instances {
             maria: Maria, MARIA_PATH, b"A7MA", 1;
             tia: Tia, TIA_PATH, b"A7TI", 1;
             riot: top_riot::Registers, RIOT_PATH, b"A7RI", 1;
-            ports: Ports, IO_PATH, b"A7IO", 2;
+            ports: Ports, IO_PATH, b"A7IO", 3;
             mixer: Mixer, AUDIO_PATH, b"A7AU", 1;
             cart_latches: Latches, CART_PATH, b"A7CT", 2 => migrate_cart_v1;
+            serial: Serial, EEPROM_PATH, b"A7EX", 1;
         }
     };
 }
@@ -302,8 +324,8 @@ fn migrate_cart_v1(prior: file::Prior<'_>, latches: &mut Latches) -> Result<(), 
 
 /// Current File chunk tags, versions and layout digests, in instance order.
 #[must_use]
-pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 9] {
-    let [board, cpu, maria, tia, riot, io, audio, cart] = instances!(layouts);
+pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 10] {
+    let [board, cpu, maria, tia, riot, io, audio, cart, serial] = instances!(layouts);
     [
         board,
         cpu,
@@ -313,6 +335,7 @@ pub fn a7800_file_layouts() -> [([u8; 4], u16, u64); 9] {
         io,
         audio,
         cart,
+        serial,
         (
             POKEY_SCHEMA.tag,
             POKEY_SCHEMA.version,
@@ -337,6 +360,7 @@ impl Machine {
             mixer: self.mixer,
             cart_latches: self.bus.cart.latches(),
             pokeys: self.bus.sound.snapshot(),
+            serial: self.bus.serial,
         }
     }
 }
@@ -364,6 +388,7 @@ impl Stateful for Machine {
         self.bus.tia = s.tia;
         self.bus.riot.registers = s.riot;
         self.bus.ports = s.ports;
+        self.bus.serial = s.serial;
         self.mixer = s.mixer;
         self.bus.sound.restore(&s.pokeys);
         self.bus.cart.restore_latches(s.cart_latches);
@@ -389,9 +414,11 @@ impl Stateful for Machine {
             })
             || !s.ports.valid(
                 parameters.devices(),
+                s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 u64::MAX,
             )
+            || !s.valid_serial(parameters, u64::MAX)
             || !parameters.valid_cart_latches(s.cart_latches)
         {
             return Err(StateError::InvalidScalar);
@@ -423,9 +450,11 @@ impl Stateful for Machine {
             )
             || !s.ports.valid(
                 parameters.devices(),
+                s.riot.port_a_outputs(),
                 s.tia.timing.vblank_pins() & 0x80 != 0,
                 jack_time(consumed_through),
             )
+            || !s.valid_serial(parameters, consumed_through)
             || !s.valid_dma(cut.edge)
             || !s.valid_slot(cut.edge, partial)
             || !s.valid_pokey_clock(consumed_through)
@@ -442,6 +471,9 @@ impl Stateful for Machine {
         if let Some(ram) = self.bus.cart.memory() {
             f(ram);
         }
+        if let Some(image) = self.bus.eeprom.as_ref() {
+            f(image);
+        }
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
@@ -450,6 +482,9 @@ impl Stateful for Machine {
         f(&mut self.bus.riot.ram);
         if let Some(ram) = self.bus.cart.memory_mut() {
             f(ram);
+        }
+        if let Some(image) = self.bus.eeprom.as_mut() {
+            f(image);
         }
     }
 
@@ -495,6 +530,18 @@ const fn valid_control(control: Control) -> bool {
 }
 
 impl Scalars {
+    fn valid_serial(&self, parameters: &Parameters, at: u64) -> bool {
+        if parameters.devices()[1] == Device::Eeprom {
+            self.serial.valid(
+                self.riot.port_a_outputs(),
+                at,
+                eeprom::busy_ticks(parameters.timebase),
+            )
+        } else {
+            self.serial == Serial::COLD
+        }
+    }
+
     fn valid_pokey_clock(&self, cut: u64) -> bool {
         let Some(state) = self.pokeys.iter().flatten().next() else {
             return true;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Atari 7800 content, firmware and per-title battery preflight for headless hosts.
+//! Atari 7800 content, firmware and durable storage preflight for headless hosts.
 
 use std::{
     io,
@@ -7,17 +7,20 @@ use std::{
 };
 use top_content::firmware::{Folder, Slot};
 use top_core::{
-    a7800::{BiosRole, PowerOnError, cartridge_battery_key},
-    cartridge::a7800::{Region, resolve},
+    a7800::{A7800TimingProfile, BiosRole, PowerOnError, cartridge_battery_key},
+    cartridge::a7800::{Controller, Region, resolve},
 };
 use top_session::{
     A7800Session,
-    a7800::{LaunchError, PowerOn, battery_filename},
+    a7800::{LaunchError, PowerOn, battery_filename, eeprom_filename},
 };
 
 pub use top_core::cartridge::a7800::BoardChoice;
 
-use crate::{Clock, FrameReceiver, Runtime, RuntimeOptions, driver::SavePath};
+use crate::{
+    Clock, FrameReceiver, Runtime, RuntimeOptions,
+    driver::{AuxiliarySave, SavePath},
+};
 
 #[must_use]
 pub const fn firmware_slot(region: Region) -> Slot {
@@ -74,6 +77,7 @@ pub struct Prepared {
     board: BoardChoice,
     bios: Vec<u8>,
     save_path: Option<PathBuf>,
+    eeprom_path: Option<PathBuf>,
 }
 
 impl Prepared {
@@ -102,11 +106,21 @@ impl Prepared {
             cartridge_battery_key(*resolved.board(), resolved.image.payload)
                 .map(|key| folder.join(battery_filename(key)))
         });
+        let eeprom_path = saves
+            .filter(|_| resolved.board().controllers[1] == Controller::AtariVox)
+            .map(|folder| {
+                let profile = match region {
+                    Region::Ntsc => A7800TimingProfile::Ntsc,
+                    Region::Pal => A7800TimingProfile::Pal,
+                };
+                folder.join(eeprom_filename(profile))
+            });
         Ok(Self {
             image,
             board,
             bios,
             save_path,
+            eeprom_path,
         })
     }
 
@@ -120,20 +134,22 @@ impl Prepared {
         Runtime::spawn_with_auxiliary(
             clock,
             self.save_path.map(SavePath::A7800Battery),
-            None,
+            self.eeprom_path
+                .map(|path| (path, AuxiliarySave::A7800Eeprom)),
             options,
-            move |initial, _| {
+            move |initial, eeprom| {
                 let resolved = resolve(&self.image, self.board).map_err(|error| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
                         format!("Atari 7800 content: {error:?}"),
                     )
                 })?;
-                A7800Session::boot(
+                A7800Session::boot_with_eeprom(
                     &resolved,
                     PowerOn::default(),
                     Some(&self.bios),
                     initial,
+                    eeprom,
                     top_cheats::Patches::new(),
                     std::num::NonZeroU64::MIN,
                 )

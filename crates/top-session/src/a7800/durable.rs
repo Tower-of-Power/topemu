@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Confirmed-frame storage. HSC (#704) and EEPROM (#725) can each attach a
-//! separate store here, keyed by timing profile instead of cartridge.
+//! Confirmed-frame storage for cartridge battery RAM and controller EEPROM.
 
 use crate::{SaveWrite, WriteAck, persistence::SaveRam};
 use alloc::string::String;
+use top_time::A7800TimingProfile;
 
 use super::A7800Session;
 
@@ -17,6 +17,20 @@ impl Battery {
     pub(super) fn new(key: [u8; 32], bytes: &[u8]) -> Self {
         Self {
             key,
+            writer: SaveRam::new(bytes),
+            detached: false,
+        }
+    }
+}
+
+pub(super) struct EepromStore {
+    writer: SaveRam,
+    pub(super) detached: bool,
+}
+
+impl EepromStore {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self {
             writer: SaveRam::new(bytes),
             detached: false,
         }
@@ -49,6 +63,30 @@ impl A7800Session {
             .is_some_and(|battery| battery.writer.acknowledge(id, ack))
     }
 
+    /// Filename of the fitted controller store, shared by all eligible
+    /// cartridges under this timing profile.
+    #[must_use]
+    pub fn eeprom_save_filename(&self) -> Option<&'static str> {
+        self.eeprom.as_ref().map(|_| eeprom_filename(self.region()))
+    }
+
+    #[must_use]
+    pub fn eeprom_detached(&self) -> bool {
+        self.eeprom.as_ref().is_some_and(|store| store.detached)
+    }
+
+    /// Offer confirmed pages and their persisted base for an atomic host write.
+    pub fn eeprom_write(&mut self) -> Option<(&SaveWrite, &[u8])> {
+        let store = self.eeprom.as_mut().filter(|store| !store.detached)?;
+        store.writer.offer_with_base()
+    }
+
+    pub fn acknowledge_eeprom(&mut self, id: u64, ack: WriteAck) -> bool {
+        self.eeprom
+            .as_mut()
+            .is_some_and(|store| store.writer.acknowledge(id, ack))
+    }
+
     pub(super) fn confirm_battery(&mut self) {
         if let Some(battery) = self.battery.as_mut().filter(|battery| !battery.detached)
             && let Some(bytes) = self.system.a7800_cartridge_battery()
@@ -57,10 +95,21 @@ impl A7800Session {
         }
     }
 
+    pub(super) fn confirm_eeprom(&mut self) {
+        if let Some(store) = self.eeprom.as_mut().filter(|store| !store.detached)
+            && let Some(bytes) = self.system.a7800_eeprom()
+        {
+            store.writer.confirm(bytes);
+        }
+    }
+
     pub(super) fn detach_divergent_battery(&mut self) {
         if let Some(battery) = &mut self.battery {
             battery.detached |=
                 self.system.a7800_cartridge_battery() != Some(battery.writer.confirmed.as_slice());
+        }
+        if let Some(store) = &mut self.eeprom {
+            store.detached |= self.system.a7800_eeprom() != Some(store.writer.confirmed.as_slice());
         }
     }
 }
@@ -75,4 +124,57 @@ pub fn battery_filename(key: [u8; 32]) -> String {
     }
     name.push_str(".ram");
     name
+}
+
+/// Controller EEPROM storage is scoped to the 7800 timing profile.
+#[must_use]
+pub const fn eeprom_filename(profile: A7800TimingProfile) -> &'static str {
+    match profile {
+        A7800TimingProfile::Ntsc => "a7800-ntsc-savekey.eeprom",
+        A7800TimingProfile::Pal => "a7800-pal-savekey.eeprom",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::num::NonZeroU64;
+
+    use top_core::{
+        a7800::{Config, EEPROM_LEN},
+        cartridge::a7800::{Controller, Region},
+    };
+
+    use super::*;
+
+    #[test]
+    fn eeprom_stores_are_profile_scoped_and_detach_after_a_divergent_restore() {
+        let mut config = Config::default();
+        config.cartridge.controllers[1] = Controller::AtariVox;
+        let mut ntsc = A7800Session::dma_fixture(config, NonZeroU64::MIN).unwrap();
+        config.cartridge.region = Region::Pal;
+        let mut pal = A7800Session::dma_fixture(config, NonZeroU64::MIN).unwrap();
+        assert_eq!(
+            ntsc.eeprom_save_filename(),
+            Some("a7800-ntsc-savekey.eeprom")
+        );
+        assert_eq!(pal.eeprom_save_filename(), Some("a7800-pal-savekey.eeprom"));
+        assert!(ntsc.eeprom_write().is_none());
+        let mut cold = ntsc.checkpoint().unwrap();
+
+        // Simulate the confirmed generation established by a retained frame.
+        let mut confirmed = alloc::vec![0xff; EEPROM_LEN];
+        confirmed[0x22] = 0x35;
+        ntsc.eeprom.as_mut().unwrap().writer.confirm(&confirmed);
+        let (write, base) = ntsc.eeprom_write().unwrap();
+        assert_eq!(base[0x22], 0xff);
+        assert_eq!(write.pages[0].bytes[0x22], 0x35);
+        let id = write.id;
+        assert!(ntsc.acknowledge_eeprom(id, WriteAck::Complete));
+        assert!(ntsc.eeprom_write().is_none());
+        assert!(pal.eeprom_write().is_none());
+        ntsc.restore_checkpoint(&mut cold).unwrap();
+        assert!(ntsc.eeprom_detached());
+        assert_eq!(ntsc.system.a7800_eeprom().unwrap()[0x22], 0xff);
+        assert!(ntsc.eeprom_write().is_none());
+    }
 }

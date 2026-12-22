@@ -515,6 +515,12 @@ pub trait RuntimeSession {
         Err(top_host_api::DebugError::Unsupported)
     }
 
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        None
+    }
+
+    fn acknowledge_a7800_eeprom(&mut self, _id: u64, _ack: WriteAck) {}
+
     fn cd_bram_write(&mut self) -> Option<(u64, Vec<u8>, bool)> {
         None
     }
@@ -1154,6 +1160,13 @@ impl RuntimeSession for top_session::A7800Session {
     }
     fn acknowledge_save_ram(&mut self, id: u64, ack: WriteAck) {
         self.acknowledge_battery(id, ack);
+    }
+    fn a7800_eeprom_write(&mut self) -> Option<(u64, Vec<u8>)> {
+        let (write, base) = self.eeprom_write()?;
+        Some(save_image(write, base))
+    }
+    fn acknowledge_a7800_eeprom(&mut self, id: u64, ack: WriteAck) {
+        self.acknowledge_eeprom(id, ack);
     }
 }
 
