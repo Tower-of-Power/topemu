@@ -54,10 +54,11 @@ Tests that define the enhancement:
   `svp_clock_identity_restore_exact_and_strict`.
 - `crates/top-session/tests/support/md.rs`, module `svp_clock_tests`: schema
   scope, integrity refusal, strict mode, rewind, replay and run-ahead.
-- `crates/top-libretro/src/ffi/options.rs`, module `svp_clock_tests`, and
-  `apps/top-app/src/desktop/config_edits.rs`:
+- `crates/top-libretro/src/ffi/options.rs`:
+  `svp_clock_registers_and_reads_all_values_in_legacy_and_v2`.
+- `apps/top-app/src/desktop/config_edits.rs`:
   `svp_clock_roundtrips_all_values_as_one_game_option`.
 
-They use synthetic programs, and none loops in cartridge ROM at an accelerated
-clock, so the ROM wait-state scaling above follows from the clock model rather
+They use synthetic programs. No SVP program in them loops in cartridge ROM at
+an accelerated clock, so the ROM wait-state scaling above follows from the clock model rather
 than from a dedicated test.
