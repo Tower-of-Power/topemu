@@ -122,8 +122,8 @@ fn launch_strobes_diagnostic_and_phrase_hang() {
     }
 
     write(&mut blitter, 0x38, PATTERN);
-    for _ in 0..3 {
-        assert!(matches!(blitter.action(), Action::Transfer(_)));
+    for address in [0, 8, 16] {
+        expect_transfer(&blitter, Slot::Colour, address, 8, Some(0));
         assert!(!blitter.complete(0));
         assert_eq!(blitter.status() >> 16, 1);
     }

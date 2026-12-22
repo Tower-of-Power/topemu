@@ -371,9 +371,12 @@ impl Operation {
         let (bpp, phrase, _) = self.format();
         let coverage = self.colour_mask();
         let compare = self.has(BCOMPEN | DCOMPEN) || (bpp == 16 && self.has(ZMODE));
-        let implicit_read = !self.has(BKGWREN)
-            && coverage != 0
-            && ((phrase && (coverage != u64::MAX || compare)) || bpp < 8);
+        let merge = if phrase {
+            coverage != u64::MAX || compare
+        } else {
+            bpp < 8
+        };
+        let implicit_read = !self.has(BKGWREN) && coverage != 0 && merge;
         if self.has(DSTEN) || implicit_read {
             Phase::Destination
         } else {
