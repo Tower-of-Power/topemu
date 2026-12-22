@@ -36,7 +36,8 @@ fn ports(profile: Profile) -> &'static [usize] {
         | Profile::NeoGeoMahjong
         | Profile::NeoGeoIrrMaze
         | Profile::NeoGeoKizuna4p
-        | Profile::NesFourScore => &[0],
+        | Profile::NesFourScore
+        | Profile::PcePad => &[0],
         _ => &[0, 1],
     }
 }
@@ -154,6 +155,7 @@ fn group(profile: Profile) -> &'static str {
         | Profile::NeoGeoDial => "Neo Geo",
         Profile::SnesPad | Profile::SnesMultitap => "Super Nintendo",
         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p => "NES / Famicom",
+        Profile::PcePad => "PC Engine / TurboGrafx-16",
         _ => "Master System",
     }
 }
@@ -221,6 +223,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                         p,
                         Profile::NesPad | Profile::NesFourScore | Profile::NesHori4p
                     ),
+                    System::PcEngine | System::SuperGrafx => p == Profile::PcePad,
                     System::NeoGeoCd
                     | System::Tdo
                     | System::Atari2600
@@ -261,6 +264,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             Profile::GgPad => Some(Layout::GameGear),
             Profile::SnesPad => Some(Layout::Snes),
             Profile::NesPad => Some(Layout::Nes),
+            Profile::PcePad => Some(Layout::PcEngine),
             _ => None,
         }
     }
@@ -270,7 +274,12 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
     fn standard_pad(profile: Profile, port: usize, action: u16) -> Option<(Layout, BindingTarget)> {
         if !matches!(
             profile,
-            Profile::Md3 | Profile::SmsPad | Profile::GgPad | Profile::SnesPad | Profile::NesPad
+            Profile::Md3
+                | Profile::SmsPad
+                | Profile::GgPad
+                | Profile::SnesPad
+                | Profile::NesPad
+                | Profile::PcePad
         ) {
             return None;
         }

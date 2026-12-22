@@ -57,6 +57,7 @@ mod ngp_cdl;
 mod ngp_condition;
 mod ngp_profiler;
 mod ngp_views;
+pub(crate) mod pce_audio_cd;
 pub(crate) mod pcfx;
 mod profiler;
 pub(crate) mod snes;
@@ -2436,7 +2437,8 @@ impl Probe for DebugSession {
             | StepUnit::Beam(_)
             | StepUnit::Source { .. }
             | StepUnit::MariaZone
-            | StepUnit::MariaDli => {
+            | StepUnit::MariaDli
+            | StepUnit::BranchAndDelaySlot { .. } => {
                 return Err(DebugError::Unsupported);
             }
             _ if self.is_pbc() => return Err(DebugError::Unsupported),

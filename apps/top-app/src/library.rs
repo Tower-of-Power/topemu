@@ -1038,6 +1038,18 @@ const NES_PORT2_ROWS: [(Button, &str); 9] = [
     (Button::X, "Mic (Famicom)"),
 ];
 
+/// The PC Engine's two-button pad.
+const PCE_ROWS: [(Button, &str); 8] = [
+    SMS_ROWS[0],
+    SMS_ROWS[1],
+    SMS_ROWS[2],
+    SMS_ROWS[3],
+    (Button::B, "II"),
+    (Button::A, "I"),
+    (Button::Select, "Select"),
+    (Button::Start, "Run"),
+];
+
 type ButtonRows = &'static [(Button, &'static str)];
 
 pub(crate) fn binding_section(
@@ -1062,6 +1074,7 @@ pub(crate) fn binding_section(
         Layout::GameBoy => GB_ROWS.as_slice(),
         Layout::Lynx => LYNX_ROWS.as_slice(),
         Layout::Snes => SNES_ROWS.as_slice(),
+        Layout::PcEngine => PCE_ROWS.as_slice(),
         Layout::Libretro => LIBRETRO_ROWS.as_slice(),
         Layout::Nes => {
             if port == Port::Two {
@@ -1127,6 +1140,7 @@ fn port_title(layout: Layout, port: Port) -> &'static str {
         (Layout::NeoGeoPocket, _) => "Pocket pad",
         (Layout::GameBoy, _) => "Game Boy pad",
         (Layout::Lynx, _) => "Atari Lynx controls",
+        (Layout::PcEngine, _) => "PC Engine pad",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::One) => "Player 1",
         (Layout::NeoGeoCd | Layout::NeoGeo, Port::Two) => "Player 2",
         (Layout::Atari2600, Port::One) => "Left jack",
@@ -1282,6 +1296,7 @@ where
                 | Layout::NeoGeoPocket
                 | Layout::GameBoy
                 | Layout::Lynx
+                | Layout::PcEngine
                 | Layout::Libretro => None,
             };
             let mark_six =

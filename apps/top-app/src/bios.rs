@@ -643,6 +643,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         System::Atari2600 => key == a2600::BIOS_KEY,
         System::Atari5200 => key == Slot::A5200Stock.key(),
         System::Lynx => key == Slot::LynxBoot.key(),
+        // HuCards need no firmware.
+        System::PcEngine | System::SuperGrafx => false,
         System::Snes => {
             key == Slot::SnesIpl.key() || key == Slot::SgbBios.key() || key == Slot::Sgb2Bios.key()
         }

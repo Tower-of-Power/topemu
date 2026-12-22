@@ -424,10 +424,37 @@ mod playback;
 mod transport;
 
 pub use adpcm::AdpcmView;
-pub use board::{CdBoard, CdBoot, CdUnit, FirmwareRole, GamesExpressHardwareError, SuperProvider};
+pub use board::{
+    ARCADE_PRO_FIRMWARE_SHA1, CdBoard, CdBoot, CdUnit, FirmwareRole, GamesExpressHardwareError,
+    SuperProvider,
+};
 pub use playback::PlayState;
 pub use transport::{BusPhase, CommandRecord};
 pub(super) use transport::{CHUNK, Drive, DriveState, PATH, TrayEvent};
+
+/// One data sector staged for the guest at a reference tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SectorRecord {
+    pub at: u64,
+    pub lba: u32,
+    pub readable: bool,
+}
+
+/// A bus phase observed at a reference tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PhaseRecord {
+    pub at: u64,
+    pub phase: BusPhase,
+}
+
+/// Live READ transfer cursor and deadline. FIFO bytes exclude the bus latch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransferView {
+    pub next_lba: u32,
+    pub remaining: u16,
+    pub deadline: Option<u64>,
+    pub fifo_bytes: u16,
+}
 
 /// A read-only CD panel snapshot. The current target byte is represented by
 /// the register view and is distinct from the remaining FIFO.

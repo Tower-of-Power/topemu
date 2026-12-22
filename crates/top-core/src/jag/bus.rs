@@ -397,4 +397,4 @@
 
 pub(super) mod arbiter;
 
-pub(super) use arbiter::{Arbiter, Beat, BusState, Port, RiscPort, Target, deadline};
+pub(super) use arbiter::{Arbiter, Beat, BusState, Port, RiscPort, Target, deadline, risc_kind};

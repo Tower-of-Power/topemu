@@ -590,6 +590,63 @@ option-nes-port2-family-trainer-a = Family Trainer (Cara A)
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = Ratón SNES
 
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = Consola
+    .help = La región va fijada en la consola, así que una nueva elección reinicia el juego. Automático sigue a la tarjeta.
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = Automático
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PC Engine (Japón)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16 (EE. UU.)
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = Orden del archivo
+    .help = Cómo se copió el archivo del juego desde la tarjeta. Cámbialo si el juego solo muestra una pantalla negra o basura.
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = Automático
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = Estándar
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = Invertido
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = Unidad de guardado Tennokoe 2
+    .help = Conecta el accesorio que conserva las partidas de los juegos HuCard. Al cambiarlo, el juego vuelve a empezar.
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = Memory Base 128
+    .help = Conecta entre la consola y el mando la memoria adicional que usan algunos juegos. Al cambiarlo, el juego vuelve a empezar.
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = Área de imagen
+    .help = Muestra el recorte estándar o el cuadro completo de PC Engine.
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = Recorte estándar
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = Cuadro completo
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = Run-ahead
+    .help = Predice el vídeo futuro manteniendo la línea de tiempo actual de controles y audio.
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = Desactivado
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1 campo
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2 campos
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = Pantalla LCD de GT
+    .help = Mezcla cada imagen con la anterior, como en la pantalla de PC Engine GT y TurboExpress.
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = Desactivada
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = Activada
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.

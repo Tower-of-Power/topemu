@@ -84,6 +84,17 @@ dialog-nes-board-title = Elegir placa de cartucho para { $title }
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = Esta imagen antigua de cartucho coincide con más de una placa ({ $reason }). Elige su placa para iniciarlo.
 
+## PC Engine card file order dialog (#542).
+
+# Context: Title of the dialog asking which way round a PC Engine game file was copied; $title is the game's title. Room: one line.
+dialog-pce-order-title = ¿En qué orden está el archivo de { $title }?
+# Context: Body of that dialog, in plain words for a player. Room: four lines.
+dialog-pce-order-body = Este archivo pudo copiarse de la tarjeta de dos maneras y no indica cuál. Elige una para iniciar el juego. Si ves una pantalla negra o basura, cambia Orden del archivo en los ajustes del juego.
+# Context: Primary button of that dialog, the usual file order. Room: ~28 characters.
+dialog-pce-order-standard = Estándar (la mayoría)
+# Context: Second button of that dialog, the flipped file order. Room: ~36 characters.
+dialog-pce-order-flipped = Invertido (algunas copias de EE. UU.)
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Title of the dialog asking which kind of Atari 5200 cartridge a file is; $title is the game's title. Room: one line.

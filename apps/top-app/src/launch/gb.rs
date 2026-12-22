@@ -715,6 +715,7 @@ pub(super) fn stage(
         libretro_choice: None,
         a5200_scheme: None,
         nes_board: None,
+        pce_order: None,
         problem: Box::new(problem),
     };
     let ext = source

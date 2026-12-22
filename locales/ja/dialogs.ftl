@@ -84,6 +84,17 @@ dialog-nes-board-title = { $title } のカートリッジ基板を選択
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = この旧形式のカートリッジイメージは複数の基板配線に一致します（{ $reason }）。起動する基板を選んでください。
 
+## PC Engine card file order dialog (#542).
+
+# Context: Title of the dialog asking which way round a PC Engine game file was copied; $title is the game's title. Room: one line.
+dialog-pce-order-title = { $title } のファイルの並びはどちらですか？
+# Context: Body of that dialog, in plain words for a player. Room: four lines.
+dialog-pce-order-body = このゲームファイルは 2 通りの方法でカードから吸い出された可能性があり、ファイルからは判別できません。どちらかを選んで起動してください。黒い画面や乱れた表示になる場合は、ゲーム設定の「ファイルの並び」を変更してください。
+# Context: Primary button of that dialog, the usual file order. Room: ~28 characters.
+dialog-pce-order-standard = 標準（ほとんど）
+# Context: Second button of that dialog, the flipped file order. Room: ~36 characters.
+dialog-pce-order-flipped = 反転（一部の北米版）
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Title of the dialog asking which kind of Atari 5200 cartridge a file is; $title is the game's title. Room: one line.

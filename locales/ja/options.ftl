@@ -590,6 +590,63 @@ option-nes-port2-family-trainer-a = ファミリートレーナー（A 面）
 # Context: NES / Famicom port 2 choice. Room: ~28 characters.
 option-nes-port2-snes-mouse = SNES マウス
 
+## PC Engine / TurboGrafx-16 settings.
+
+# Context: PC Engine General tab, console model and region choice. Room: ~24 characters.
+option-pce-model = 本体
+    .help = リージョンは本体側で決まるため、変更するとゲームが再起動します。自動はカードに合わせます。
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-auto = 自動
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-japan = PCエンジン（日本）
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-us = TurboGrafx-16（北米）
+# Context: PC Engine console choice. Room: ~28 characters.
+option-pce-model-sgx = SuperGrafx
+
+# Context: PC Engine General tab, the way round the game file was copied from the card. Room: ~24 characters.
+option-pce-encoding = ファイルの並び
+    .help = ゲームファイルがカードから吸い出されたときの並びです。黒い画面や乱れた表示になる場合は変更してください。
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-auto = 自動
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-cpu = 標準
+# Context: PC Engine card file order choice. Room: ~28 characters.
+option-pce-encoding-reversed = 反転
+
+# Context: PC Engine General tab, the backup memory add-on for HuCard games. Room: ~30 characters.
+option-pce-tennokoe2 = 天の声2（セーブユニット）
+    .help = HuCARDゲームのセーブを保存する周辺機器を接続します。変更するとゲームを最初から起動し直します。
+# Context: PC Engine General tab, the external save memory on the controller port. Room: ~30 characters.
+option-pce-memory-base = メモリーベース128
+    .help = 一部のゲームが使う増設セーブメモリーを、本体とコントローラーの間に接続します。変更するとゲームを最初から起動し直します。
+
+# Context: PC Engine Video tab, how much of the picture to show. Room: ~24 characters.
+option-pce-viewport = 表示範囲
+    .help = 標準の切り出し、または PCエンジンの全画面を表示します。
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-active = 標準の切り出し
+# Context: PC Engine display area choice. Room: ~28 characters.
+option-pce-viewport-full = 全画面
+
+# Context: PC Engine General tab, run-ahead depth. Room: ~24 characters.
+option-pce-run-ahead = 先行実行
+    .help = 現在の入力と音声の流れを保ったまま、先の映像を予測します。
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-off = オフ
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-1 = 1フィールド
+# Context: PC Engine run-ahead choice. Room: ~16 characters.
+option-pce-run-ahead-2 = 2フィールド
+
+# Context: PC Engine Video tab, switch for the blur of the handheld PC Engine GT screen. Room: ~24 characters.
+option-pce-lcd = GT液晶画面
+    .help = PCエンジンGT や TurboExpress の画面のように、前の映像と混ぜて表示します。
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-off = オフ
+# Context: PC Engine GT screen choice. Room: ~16 characters.
+option-pce-lcd-on = オン
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Atari 5200 General tab: how many controller ports the console has. Room: ~24 characters.
