@@ -2,6 +2,7 @@
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
 mod a5200;
+mod a7800_memory;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -107,6 +108,7 @@ pub(super) enum Panel {
     Bios,
     /// The Game Boy / Game Boy Color cartridge mapper panel (`#832`).
     GbMapper,
+    A7800Memory,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -124,6 +126,7 @@ pub(super) struct Request {
     lynx_events_selected: Option<u16>,
     a5200_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
+    a7800_memory: Option<a7800_memory::Request>,
 }
 
 pub(super) type TraceMeta = Vec<(Option<String>, Option<(String, u32)>)>;
@@ -229,6 +232,7 @@ pub(super) enum Data {
     A2600Render(A2600RenderOptions, Option<Box<A2600RenderFrame>>),
     /// Game Boy / Game Boy Color cartridge mapper snapshot (`#832`).
     GbMapper(Option<Box<GbMapperDebug>>),
+    A7800Memory(Box<a7800_memory::Snapshot>),
 }
 
 /// The panels a session offers. The Mega Drive family has all of them. Another machine
@@ -358,10 +362,17 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_mapper_supported() {
         panels.push(Panel::GbMapper);
     }
+    if probe.a7800().is_some() {
+        panels.push(Panel::A7800Memory);
+    }
     panels
 }
 
 impl Request {
+    pub(super) const fn a7800_memory(&self) -> bool {
+        self.a7800_memory.is_some()
+    }
+
     pub(super) fn a5200_video(&self) -> bool {
         matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
     }
@@ -557,6 +568,7 @@ impl Request {
             }
             Panel::NeoSystem => Data::NeoSystem(probe.neogeo_system_view().ok().map(Box::new)),
             Panel::GbMapper => Data::GbMapper(probe.gb_mapper_view().ok().map(Box::new)),
+            Panel::A7800Memory => Data::A7800Memory(Box::new(self.a7800_memory?.capture(probe)?)),
             Panel::Events => {
                 let tracking = probe.a2600_events_tracking()?;
                 // The history is copied only while its panel is open.
@@ -646,6 +658,7 @@ pub(super) struct Tools {
     lynx_events: lynx_events::LynxEvents,
     a5200_display_list: a5200::display_list::DisplayList,
     a5200_dma: a5200::dma::Dma,
+    a7800_memory: a7800_memory::Page,
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
@@ -789,6 +802,7 @@ impl Tools {
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
             pcfx_video: self.pcfx_video.request(),
+            a7800_memory: (self.panel == Panel::A7800Memory).then(|| self.a7800_memory.request()),
         }
     }
 
@@ -849,6 +863,7 @@ impl Tools {
             for (panel, id) in [
                 (Panel::A5200DisplayList, "debug-a5200-dl"),
                 (Panel::A5200Dma, "debug-a5200-dma"),
+                (Panel::A7800Memory, "debug-a7800-memory"),
             ] {
                 if self.panels.contains(&panel) {
                     ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
@@ -1053,6 +1068,10 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::A7800Memory, Data::A7800Memory(view)) => {
+                self.a7800_memory.show(ui, view);
+                None
             }
             (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
                 self.a5200_display_list.show(ui, view);

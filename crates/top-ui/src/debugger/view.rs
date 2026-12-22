@@ -31,6 +31,14 @@ impl ViewRequest {
             .is_some_and(super::tools::Request::a5200_video)
     }
 
+    /// Whether the Atari 7800 memory page needs capture.
+    #[must_use]
+    pub fn a7800_memory(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a7800_memory)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {

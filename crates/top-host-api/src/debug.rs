@@ -1483,7 +1483,7 @@ pub enum ReverseStop {
     HistoryStart,
 }
 
-pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe};
+pub use top_bus::a7800::{A7800Device, A7800Page, A7800Probe, MemoryRegion as A7800MemoryRegion};
 
 impl From<A7800Device> for SourceId {
     fn from(device: A7800Device) -> Self {

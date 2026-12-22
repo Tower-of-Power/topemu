@@ -178,11 +178,13 @@ impl Debugger {
     }
 
     pub(super) fn clear_field(&mut self, cut: Time) {
+        self.observer.collectors.memory.finish_field();
         self.observer.collectors.clear(cut);
     }
 
     pub(super) fn clear_history(&mut self, cut: Time) {
-        self.clear_field(cut);
+        self.observer.collectors.memory.reset_history();
+        self.observer.collectors.clear(cut);
         self.invalidate_resume();
         self.observer.step = None;
     }
@@ -338,6 +340,21 @@ impl A7800Probe for A7800Session {
         self.admit_debug().ok()?;
         self.system
             .a7800_device_byte(device, u16::try_from(address).ok()?)
+    }
+
+    fn memory_cut(&self) -> Option<Time> {
+        self.admit_debug().ok()?;
+        Some(self.cut())
+    }
+
+    fn region_len(&self, region: top_host_api::A7800MemoryRegion) -> Option<usize> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_len(region)
+    }
+
+    fn region_byte(&self, region: top_host_api::A7800MemoryRegion, offset: usize) -> Option<u8> {
+        self.admit_debug().ok()?;
+        self.system.a7800_debug_region_byte(region, offset)
     }
 
     fn beam(&self) -> Option<(u16, u16)> {

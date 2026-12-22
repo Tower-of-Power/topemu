@@ -47,7 +47,7 @@ pub use cart::{CartridgeInspect, cartridge_battery_key};
 pub use debug::{
     DebugHit, DebugMatch, DebugObserver, DebugPhase, DebugRun, DebugWorkspace, InputPins,
 };
-pub use decode::Target as BoardTarget;
+pub use decode::{MemoryLocation, Target as BoardTarget};
 pub use expansion::HscMedia;
 pub use ports::Input;
 pub use slots::{BoardEvent, CpuWait, DmaTarget};
@@ -57,8 +57,9 @@ pub use top_6502::{
     Registers as SallyRegisters,
 };
 pub use top_a7800::BusMaster;
+pub use top_bus::a7800::MemoryRegion;
 pub use top_cart::a7800::BoardConfig;
-pub use top_maria::{Beam as MariaBeam, Zone as MariaZone};
+pub use top_maria::{Beam as MariaBeam, FetchKind as MariaFetchKind, Zone as MariaZone};
 pub use top_pokey::DebugView as PokeyDebugView;
 pub use top_tia::SoundView as TiaSoundView;
 pub use top_time::A7800TimingProfile;
@@ -298,6 +299,7 @@ impl Composition for A7800 {
                 proposal,
                 data,
                 target,
+                ..
             } = event
             {
                 let (class, written) = match proposal.direction {

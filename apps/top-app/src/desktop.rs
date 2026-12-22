@@ -687,6 +687,7 @@ struct Running {
     request: Option<ViewRequest>,
     palette_capture: bool,
     a5200_video_capture: bool,
+    a7800_memory_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,
@@ -1829,6 +1830,11 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             self.stop_jag_capture()?;
         }
         if let Some(game) = &mut self.game {
+            if !self.show_debugger && game.family == top_content::Family::Atari7800 {
+                game.core.send(top_runtime::Command::Workspace(
+                    top_host_api::WorkspaceCommand::A7800OpenDebugger,
+                ))?;
+            }
             self.debugger
                 .set_running(!game.core.runtime.status().paused);
             game.refresh = true;
