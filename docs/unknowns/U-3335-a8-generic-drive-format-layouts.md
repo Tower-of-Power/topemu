@@ -37,6 +37,8 @@ double-density drive of the XF551 class.
 ## Current implementation choice
 
 The block holds the larger of the image and the largest density of the fitted
-drives (double sided double density, 368,640 bytes, for the generic drive). A
+drives (double sided double density, 368,640 bytes, for the generic drive and
+the XF551; single sided double density, 184,320 bytes, for the US Doubler,
+whose 1050 mechanism has one head). A
 layout that does not fit ends with `E` and the refused-format frame, and the
 controller status is kept.

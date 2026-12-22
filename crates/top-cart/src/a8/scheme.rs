@@ -18,7 +18,7 @@ pub struct Geometry {
 
 macro_rules! schemes {
     ($($name:ident = $id:literal, $kib:literal, $bank_kib:literal, $slot:ident;)+) => {
-        /// Supported tier 1 cartridge wiring, indexed by CART type ID.
+        /// Supported cartridge wiring, indexed by CART type ID.
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         #[repr(u8)]
         pub enum Scheme {
@@ -112,4 +112,23 @@ schemes! {
     AtraxRaw = 68, 128, 8, Primary;
     MaxFlash1024First = 75, 1024, 8, Primary;
     Williams16 = 76, 16, 8, Primary;
+    Ast32 = 47, 32, 8, Primary;
+    TurboSoft64 = 50, 64, 8, Primary;
+    TurboSoft128 = 51, 128, 8, Primary;
+    UltraCart = 52, 32, 8, Primary;
+    MegaMax = 61, 2048, 16, Primary;
+    TheCart128 = 62, 131_072, 8, Primary;
+    TheCart32 = 65, 32768, 8, Primary;
+    TheCart64 = 66, 65536, 8, Primary;
+    Corina1024 = 84, 1032, 16, Primary;
+    Corina512 = 85, 520, 16, Primary;
+    RamCart64 = 94, 64, 16, Primary;
+    RamCart128 = 95, 128, 16, Primary;
+    RamCart256 = 96, 256, 16, Primary;
+    RamCart1024 = 97, 1024, 16, Primary;
+    RamCart2048 = 98, 2048, 16, Primary;
+    RamCart4096 = 99, 4096, 16, Primary;
+    RamCart8192 = 100, 8192, 16, Primary;
+    RamCart16384 = 101, 16384, 16, Primary;
+    RamCart32768 = 102, 32768, 16, Primary;
 }
