@@ -123,13 +123,6 @@ impl Decode {
 
 impl Bus {
     fn peek(&self, decode: Decode, master: BusMaster, maria_status: u8) -> u8 {
-        #[cfg(test)]
-        if decode.target == Target::Cart
-            && decode.address == 0xa000
-            && let Some(bank) = self.test_bank
-        {
-            return bank | if master == BusMaster::Maria { 0x80 } else { 0 };
-        }
         match decode.target {
             Target::Sram => self.ram.bytes()[usize::from(decode.address)],
             Target::Bios => self.bios.read(decode.address),
@@ -237,24 +230,17 @@ impl Machine {
                     self.bus.tia.pending = Some([register, data]);
                 }
             }
-            Target::Cart | Target::Bios | Target::Open => {
-                // #669 installs the cartridge strobe, including writes under
-                // the read-only BIOS overlay. Exercise the same select with
-                // a test connector before the mapper and POKEY land.
+            Target::Cart => {
+                self.bus.cart.write(decoded.address, data);
+                // #679 replaces the injected device with fitted POKEYs.
                 #[cfg(test)]
-                if decoded.target == Target::Cart {
-                    if let Some(bank) = &mut self.bus.test_bank
-                        && decoded.address & 0xfff0 == 0xff80
-                    {
-                        *bank = decoded.address.to_le_bytes()[0] & 7;
-                    }
-                    if let Some((pokey, _)) = &mut self.bus.test_pokey
-                        && decoded.address == 0x044e
-                    {
-                        pokey.write(14, data);
-                    }
+                if let Some((pokey, _)) = &mut self.bus.test_pokey
+                    && decoded.address == 0x044e
+                {
+                    pokey.write(14, data);
                 }
             }
+            Target::Bios | Target::Open => {}
         }
         self.bus.publish_triggers();
     }

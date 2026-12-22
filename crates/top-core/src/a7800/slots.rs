@@ -239,37 +239,13 @@ impl Machine {
 
             if at == dot {
                 self.maria.begin_dot();
-                if self.maria.dma_bus() == DmaBus::Idle {
-                    if self.board.dma_grant.take().is_some() {
-                        observe(&mut trace, BoardEvent::DmaRelease { at });
-                    }
+                if self.maria.dma_bus() == DmaBus::Idle
+                    && self.board.dma_grant.take().is_some()
+                {
+                    observe(&mut trace, BoardEvent::DmaRelease { at });
                 }
             }
-            let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
-            let strobe = if at == cpu {
-                self.service_slot(at)
-            } else {
-                None
-            };
-            if let Some((proposal, data, target)) = strobe {
-                observe(
-                    &mut trace,
-                    BoardEvent::CpuStrobe {
-                        at,
-                        proposal,
-                        data,
-                        target,
-                    },
-                );
-            }
-            if self.maria.take_dli() {
-                self.deliver_dli(held);
-                observe(&mut trace, BoardEvent::Dli { at });
-            }
-            if let Some((proposal, _, _)) = strobe {
-                let lines = self.sample_slot(proposal, at);
-                observe(&mut trace, BoardEvent::CpuSample { at, lines });
-            }
+            self.service_cpu_pins(at, at == cpu, &mut trace);
             if at == dot
                 && let Some(sample) = self.maria.emit_dot(line_ram)
             {
@@ -351,6 +327,23 @@ impl Machine {
         }
     }
 
+    fn service_cpu_pins(&mut self, at: u64, cpu_due: bool, trace: &mut Trace<'_>) {
+        let held = self.board.slot.is_some_and(|slot| slot.wait.is_some());
+        let strobe = if cpu_due { self.service_slot(at) } else { None };
+        if let Some((proposal, data, target)) = strobe {
+            observe(trace, BoardEvent::CpuStrobe { at, proposal, data, target });
+        }
+        // Sample only after the transfer has committed any gate or IRQ write.
+        if self.maria.take_dli() {
+            self.deliver_dli(held);
+            observe(trace, BoardEvent::Dli { at });
+        }
+        if let Some((proposal, _, _)) = strobe {
+            let lines = self.sample_slot(proposal, at);
+            observe(trace, BoardEvent::CpuSample { at, lines });
+        }
+    }
+
     fn service_slot(&mut self, at: u64) -> Option<(Proposal, u8, u16)> {
         let mut slot = self.board.slot?;
         if at == slot.half_clock() {
@@ -395,8 +388,11 @@ impl Machine {
     }
 
     fn lines(&self, nmi: bool) -> Lines {
+        let irq_low = self.cartridge_irq_low();
+        #[cfg(test)]
+        let irq_low = irq_low || self.bus.connector_irq();
         Lines {
-            irq_low: self.bus.connector_irq(),
+            irq_low,
             nmi_low: nmi,
             so_low: false,
         }

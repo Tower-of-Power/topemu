@@ -3,7 +3,10 @@
 
 use top_time::Time;
 
-use super::bus::{Arbiter, Beat};
+use super::{
+    SaveImage, SaveKind,
+    bus::{Arbiter, Beat},
+};
 
 /// Edges staged before INT1 clear and enable writes are resolved.
 #[derive(Default)]
@@ -22,16 +25,24 @@ pub(super) struct Signals {
 pub(super) trait Device {
     /// Clear volatile state at phase 1. Retained media and saves stay fitted.
     fn reset(&mut self) {}
+    /// #646 and the CD save device provide private working storage here.
+    fn save_image(&self, _kind: SaveKind) -> Option<SaveImage<'_>> {
+        None
+    }
+    fn seed_save(&mut self, _kind: SaveKind, _bytes: &[u8]) -> bool {
+        false
+    }
+
     fn host_cut(&mut self, _at: u64) {}
 
     fn mmio(&mut self, _beat: Beat, _write: bool, _at: u64) -> Option<u64> {
         None
     }
-    // The Jaguar session uses this hook to plan its capture cuts.
-    #[allow(dead_code, reason = "field capture consumer lands in #595")]
+    /// Next exclusive field cut and number completed at the current cut.
     fn field_timing(&self, _cut: Time) -> Option<(Time, u64)> {
         None
     }
+
     fn deadline(&self) -> Option<u64> {
         None
     }

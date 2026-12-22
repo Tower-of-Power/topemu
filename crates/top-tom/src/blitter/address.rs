@@ -51,6 +51,12 @@ impl Generator {
         (addr & 0xff_ffff, bits & 7)
     }
 
+    pub fn depth_address(self, regs: &Registers, phrase: bool) -> u32 {
+        let (address, _) = self.address(regs, phrase);
+        let offset = (self.flags(regs) >> 6) & 3;
+        (address + 8 * offset) & 0xff_ffff
+    }
+
     pub fn step(self, regs: &mut Registers) {
         let flags = self.flags(regs);
         let pos = self.pointer();

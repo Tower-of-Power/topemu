@@ -199,27 +199,32 @@ fn ctrl_write_straddles_dot_28_while_the_cpu_owns_the_bus() {
 
 #[test]
 fn mapper_hotspot_strobe_under_bios_is_visible_to_the_first_dma_read() {
+    let mut payload = vec![0; 0x20000];
+    payload[0] = 0x80;
+    payload[3 * 0x4000] = 0x83;
+    let mut bios = [0xea; 4096];
+    bios[..9].copy_from_slice(&[0xa9, 2, 0x85, 8, 0x85, 8, 0x4c, 6, 0xf0]);
+    bios[0x102] = 0xff;
+    bios[0xffc..0xffe].copy_from_slice(&[0, 0xf0]);
+    let config = super::super::Config {
+        cartridge: super::super::BoardConfig {
+            mapper: top_cart::a7800::Mapper::Activision,
+            ..super::super::BoardConfig::default()
+        },
+        ..super::super::Config::default()
+    };
     for end in REQUEST - 1..=REQUEST + 1 {
-        let mut system = with_list(0, 0);
+        let mut system = System::<A7800>::power_on(
+            config, &payload, super::super::Bios::synthetic(&bios),
+            core::num::NonZeroU64::MIN, None,
+        ).unwrap();
         let m = &mut system.machine.sys;
         m.maria.write_register(0x2c, 0xa0);
-        m.bus.test_bank = Some(0);
-        // Shift the sequence by one cycle in the late case: the same
-        // hotspot write is pending when HALT wins instead of in flight.
-        let (prefix, g) = if end > REQUEST {
-            (&[0x8d, 0x83][..], end - 88)
-        } else {
-            (&[0x8d, 0x83, 0xff][..], end - 88)
-        };
-        inject(&mut system, g, prefix, 0x47);
-        // The injected operand read needs the actual high byte from BIOS.
-        // Idle BIOS bytes at F102 are EA, so redirect that read to a seeded ROM byte.
-        if end > REQUEST {
-            let m = &mut system.machine.sys;
-            let mut rom = m.bus.bios.bytes().to_vec();
-            rom[0x102] = 0xff;
-            m.bus.bios = super::super::Bios::synthetic(&rom);
-        }
+        m.maria.write_register(0x3c, 0x40);
+        // Keep the high operand fetch in flight in the late case, so
+        // HALT denies the hotspot write that follows it.
+        let prefix: &[u8] = if end > REQUEST { &[0x8d, 0x83] } else { &[0x8d, 0x83, 0xff] };
+        inject(&mut system, end - 88, prefix, 0x47);
         assert_eq!(system.a7800_peek(BusMaster::Sally, 0xff83), 0xea);
         let events = collect(&mut system, REQUEST + 175);
         let (grant, access, data) = first_dma(&events);
@@ -228,7 +233,8 @@ fn mapper_hotspot_strobe_under_bios_is_visible_to_the_first_dma_read() {
             (access.address, access.ordinal, data),
             (0xa000, 0, if end > REQUEST { 0x80 } else { 0x83 })
         );
-        assert_eq!(system.a7800_peek(BusMaster::Sally, 0xa000), data & 7);
+        assert_eq!(system.a7800_peek(BusMaster::Sally, 0xa000), data);
+        assert_eq!(system.a7800_cartridge().selected_bank(), Some(data & 7));
         assert_eq!(system.a7800_peek(BusMaster::Sally, 0xff83), 0xea);
     }
 }
@@ -724,6 +730,7 @@ fn maria_timing_oracle_golden() {
         &payload,
         super::super::Bios::synthetic(&[0; 4096]),
         core::num::NonZeroU64::MIN,
+        None,
     )
     .unwrap();
     let m = &mut system.machine.sys;
