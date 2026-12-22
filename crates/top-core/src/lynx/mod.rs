@@ -25,8 +25,14 @@
 //! | Mikey (timers, audio, LCD DMA, ComLynx UART) and its 65SC02 CPU | `top-mikey`, `top-6502` | No |
 //! | Suzy (sprite, math and input hardware) | `top-suzy` | No |
 //! | Built-in LCD and audio output | `video.rs`, `top-mikey` (LCD), `top_lynx::audio` (PCM) | LCD output wiring only |
-//! | Cartridge, including on-cart RAM and Microwire EEPROM variants | `cart.rs`; media parsing in `top-cart::lynx` | No |
+//! | Cartridge, including on-cart RAM and Microwire EEPROM variants | `top_cart::lynx::cart` | No |
 //! | ComLynx port and cable | `top-mikey` (UART), `link.rs` (wire and linked assembly) | Linked assembly only |
+//!
+//! `link.rs` assembles two to eight consoles on one wire. It keeps the
+//! connected-seat mask, sampled wire level, staged drives and pending edge
+//! with the linked state. Each Mikey holds its own UART state. The linked
+//! assembly uses the kernel to advance all seats on the same timeline and
+//! preserve tie order and recovery across cuts.
 //!
 //! ## Register / port / signal map
 //!
@@ -328,15 +334,16 @@
 //! qualitative stock-panel comparisons. TFT/IPS replacement kit descriptions
 //! refer to the aftermarket panels.
 
-pub mod cart;
+pub mod cart {
+    pub use top_cart::lynx::cart::{LynxDurableSnapshot, LynxSaveError};
+}
 pub mod link;
 
 mod board;
 mod debug;
-mod debugger;
-mod frame;
 mod mutation;
 mod state;
+mod system;
 mod video;
 
 pub use board::{
@@ -351,12 +358,12 @@ pub use debug::{
     LYNX_APPLY_UART_TICK, LynxCartDebugView, LynxCpuDebugView, LynxMapDebugView, LynxMappedTarget,
     LynxMixerDebugView, lynx_event_trace, lynx_guest_trace, lynx_scb_trace,
 };
-pub use frame::{FIELD_MAX, LynxField};
 pub use mutation::{
     DebugPokeError as LynxDebugPokeError, DebugRegister as LynxDebugRegister, LynxMemoryChange,
     LynxMemorySpace, LynxMemoryWrite, LynxMutationError, LynxRegisterChange,
 };
 pub use state::LynxFileTools;
+pub use system::{FIELD_MAX, LynxField};
 use top_lynx::audio;
 pub use top_lynx::audio::{MIXER_REV, boundary as lynx_pcm_boundary};
 pub use top_mikey::{
@@ -370,6 +377,8 @@ pub use video::{
 
 #[cfg(test)]
 mod audio_tests;
+#[cfg(test)]
+mod cart_tests;
 #[cfg(test)]
 mod suzy_tests;
 #[cfg(test)]

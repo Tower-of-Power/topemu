@@ -41,7 +41,7 @@
 //! Bank 0A / Bank 1A, half-duplex Microwire `DI`/`DO` for a `93Cxx` serial
 //! EEPROM, or custom flashcart signaling) \[1]\[2]\[5].
 //!
-//! **Determinism boundary:** Inside `top-core`, wall-clock time, host
+//! **Determinism boundary:** Inside the emulated cartridge, wall-clock time, host
 //! randomness, and host filesystem I/O are forbidden. Cartridge ROM slices are
 //! immutable after load; persistent EEPROM and NVRAM buffers expose dirty flags
 //! and raw byte slices to the session layer, which owns all disk persistence.
@@ -406,18 +406,16 @@
 use alloc::{boxed::Box, vec::Vec};
 use core::fmt;
 
-use top_cart::lynx::{
+use super::{
     Bank, BankKind, Eeprom, EepromChip, EepromOrg, Format, Resolved, SaveError, SaveWarning,
     import_e2p, import_save_bytes,
 };
-use top_mikey::CartPins;
 use top_state::{MemBlock, MemClass, MemId, Pod};
-use top_suzy::CartAccess;
 
-pub(super) const CHUNK: [u8; 4] = *b"LXCT";
-pub(super) const VERSION: u16 = 2;
-pub(super) const CART_PATH: [u8; 4] = [4, 0, 0, 0];
-pub(super) const EEPROM_BUSY_POLLS: u8 = 100;
+pub const CHUNK: [u8; 4] = *b"LXCT";
+pub const VERSION: u16 = 2;
+pub const CART_PATH: [u8; 4] = [4, 0, 0, 0];
+pub const EEPROM_BUSY_POLLS: u8 = 100;
 
 /// Detached durable save payload for Lynx Microwire EEPROM (`.e2p`) and
 /// Bank-1 NVRAM / `LNX2` persistent RAM, paired with a writer confirmation token.
@@ -456,7 +454,7 @@ impl From<SaveError> for LynxSaveError {
     }
 }
 
-pub(super) struct Cart {
+pub struct Cart {
     payload: Box<[u8]>,
     unpatched: Option<Box<[u8]>>,
     banks: [Bank; 4],
@@ -465,8 +463,8 @@ pub(super) struct Cart {
     nvram_blank_fill: u8,
     bank_rams: [Option<MemBlock>; 4],
     eeprom_mem: Option<MemBlock>,
-    pub(super) counter: Counter,
-    pub(super) eeprom: EepromState,
+    pub counter: Counter,
+    pub eeprom: EepromState,
     // Host-side confirmed-write bookkeeping (excluded from savestate `Pod`).
     generation: u64,
     confirmed: u64,
@@ -475,36 +473,36 @@ pub(super) struct Cart {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(super) struct Counter {
+pub struct Counter {
     #[id(1)]
-    pub(super) block: u8,
+    pub block: u8,
     #[id(2)]
-    pub(super) offset: u16,
+    pub offset: u16,
     #[id(3)]
-    pub(super) strobe: bool,
+    pub strobe: bool,
     #[id(4)]
-    pub(super) audin: bool,
+    pub audin: bool,
 }
 
 impl Counter {
-    pub(super) const COLD: Self = Self {
+    const COLD: Self = Self {
         block: 0,
         offset: 0,
         strobe: false,
         audin: false,
     };
 
-    pub(super) fn valid(self, pins: CartPins) -> bool {
-        self.strobe == pins.strobe
+    fn valid(self, strobe: bool, audin: Option<bool>) -> bool {
+        self.strobe == strobe
             && self.offset < 2048
             && (!self.strobe || self.offset == 0)
-            && self.audin == pins.audin.unwrap_or(false)
+            && self.audin == audin.unwrap_or(false)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[repr(u8)]
-pub(super) enum EepromPhase {
+pub enum EepromPhase {
     Idle = 0,
     Command = 1,
     ReadData = 2,
@@ -514,29 +512,29 @@ pub(super) enum EepromPhase {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
 #[allow(clippy::struct_excessive_bools)] // Independent Microwire pin and write-protect latches.
-pub(super) struct EepromState {
+pub struct EepromState {
     #[id(1)]
-    pub(super) phase: EepromPhase,
+    pub phase: EepromPhase,
     #[id(2)]
-    pub(super) readonly: bool,
+    pub readonly: bool,
     #[id(3)]
-    pub(super) output_high: bool,
+    pub output_high: bool,
     #[id(4)]
-    pub(super) busy_polls: u8,
+    pub busy_polls: u8,
     #[id(5)]
-    pub(super) bits_remaining: u8,
+    pub bits_remaining: u8,
     #[id(6)]
-    pub(super) shift_reg: u16,
+    pub shift_reg: u16,
     #[id(7)]
-    pub(super) address: u16,
+    pub address: u16,
     #[id(8)]
-    pub(super) prev_cs: bool,
+    pub prev_cs: bool,
     #[id(9)]
-    pub(super) prev_clk: bool,
+    pub prev_clk: bool,
 }
 
 impl EepromState {
-    pub(super) const COLD: Self = Self {
+    const COLD: Self = Self {
         phase: EepromPhase::Idle,
         readonly: true,
         output_high: true,
@@ -548,7 +546,7 @@ impl EepromState {
         prev_clk: false,
     };
 
-    pub(super) fn valid(self, kind: Eeprom, offset: u16) -> bool {
+    fn valid(self, kind: Eeprom, offset: u16) -> bool {
         let Eeprom::Microwire(chip, org) = kind else {
             return self == Self::COLD;
         };
@@ -585,21 +583,27 @@ impl EepromState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Pod)]
-pub(super) struct CartState {
+pub struct CartState {
     #[id(1)]
-    pub(super) counter: Counter,
+    pub counter: Counter,
     #[id(2)]
-    pub(super) eeprom: EepromState,
+    pub eeprom: EepromState,
 }
 
 impl CartState {
-    pub(super) fn valid(self, pins: CartPins, eeprom: Eeprom) -> bool {
-        self.counter.valid(pins) && self.eeprom.valid(eeprom, self.counter.offset)
+    #[must_use]
+    pub fn valid(self, strobe: bool, audin: Option<bool>, eeprom: Eeprom) -> bool {
+        self.counter.valid(strobe, audin) && self.eeprom.valid(eeprom, self.counter.offset)
     }
 }
 
 impl Cart {
-    pub(super) fn from_resolved(image: &Resolved<'_>) -> Self {
+    /// Mount a resolved cartridge in its cold state.
+    ///
+    /// # Panics
+    /// Panics if a bank cannot be initialized to its resolved geometry.
+    #[must_use]
+    pub fn from_resolved(image: &Resolved<'_>) -> Self {
         let profile = image.board();
         let banks = profile.geometry.banks;
         let nvram_blank_fill = image.nvram_blank_fill();
@@ -662,20 +666,25 @@ impl Cart {
         cart
     }
 
-    pub(super) const fn state(&self) -> CartState {
+    #[must_use]
+    pub const fn state(&self) -> CartState {
         CartState {
             counter: self.counter,
             eeprom: self.eeprom,
         }
     }
 
-    pub(super) fn load_state(&mut self, state: CartState) {
+    pub fn load_state(&mut self, state: CartState) {
         self.counter = state.counter;
         self.eeprom = state.eeprom;
         self.invalidate_writer();
     }
 
-    pub(super) fn reset_power_on(&mut self) {
+    /// Reset the cartridge bus and clear volatile bank RAM on power-on.
+    ///
+    /// # Panics
+    /// Panics if a volatile bank's backing block cannot be cleared.
+    pub fn reset_power_on(&mut self) {
         self.counter = Counter::COLD;
         self.eeprom = EepromState::COLD;
         for (bank, slot) in self.banks.iter().zip(self.bank_rams.iter_mut()) {
@@ -687,7 +696,7 @@ impl Cart {
         }
     }
 
-    pub(super) fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
+    pub fn blocks(&self, mut f: impl FnMut(&MemBlock)) {
         for ram in self.bank_rams.iter().flatten() {
             f(ram);
         }
@@ -696,7 +705,7 @@ impl Cart {
         }
     }
 
-    pub(super) fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
+    pub fn blocks_mut(&mut self, mut f: impl FnMut(&mut MemBlock)) {
         for ram in self.bank_rams.iter_mut().flatten() {
             f(ram);
         }
@@ -708,7 +717,7 @@ impl Cart {
     /// Side-effect-free `AUDIN` (`IODAT.4`) output level driven by the cartridge.
     /// Defaults high (`true`) when no EEPROM is fitted or the EEPROM is idle/ready.
     #[must_use]
-    pub(super) const fn audin_out(&self) -> bool {
+    pub const fn audin_out(&self) -> bool {
         match self.eeprom_kind {
             Eeprom::None => true,
             Eeprom::Microwire(_, _) => self.eeprom.busy_polls == 0 && self.eeprom.output_high,
@@ -718,7 +727,7 @@ impl Cart {
     /// Live CPU read of `IODAT` (`$FD8B`) with `IODIR.4 == 0`: returns the
     /// current `DO` level and decrements the 100-poll self-timed busy counter
     /// (`U-2255`). Never call from `peek`.
-    pub(super) fn poll_audin(&mut self) -> bool {
+    pub fn poll_audin(&mut self) -> bool {
         let out = self.audin_out();
         if self.eeprom_kind != Eeprom::None && self.eeprom.busy_polls > 0 {
             self.eeprom.busy_polls -= 1;
@@ -729,21 +738,21 @@ impl Cart {
         out
     }
 
-    pub(super) fn pins(&mut self, pins: CartPins) {
-        if pins.strobe {
+    pub fn pins(&mut self, strobe: bool, serial_data: bool, audin: Option<bool>) {
+        if strobe {
             self.counter.offset = 0;
             if !self.counter.strobe {
-                self.counter.block = (self.counter.block << 1) | u8::from(pins.serial_data);
+                self.counter.block = (self.counter.block << 1) | u8::from(serial_data);
             }
         }
-        self.counter.strobe = pins.strobe;
-        self.counter.audin = pins.audin.unwrap_or(false);
+        self.counter.strobe = strobe;
+        self.counter.audin = audin.unwrap_or(false);
         self.update_eeprom_pins();
     }
 
     // Prepare a complete replacement off the cartridge read path. Retain the
     // immutable original only while a replacement is installed.
-    pub(super) fn patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
+    pub fn patch_rom(&mut self, writes: &[(u8, u8, u16, u8)]) -> bool {
         if writes.is_empty() {
             if let Some(original) = self.unpatched.take() {
                 self.payload = original;
@@ -799,7 +808,8 @@ impl Cart {
         usize::from(block) * usize::from(bank.page_size) + usize::from(offset)
     }
 
-    pub(super) fn peek(&self, port: u8) -> u8 {
+    #[must_use]
+    pub fn peek(&self, port: u8) -> u8 {
         let index = self.select_bank(port);
         match self.banks[index].kind {
             BankKind::Unused => 0xff,
@@ -818,10 +828,14 @@ impl Cart {
         }
     }
 
-    pub(super) fn access(&mut self, port: u8, access: CartAccess) -> u8 {
-        let data = match access {
-            CartAccess::Read => self.peek(port),
-            CartAccess::Write(byte) => {
+    /// Strobe `RCART0` or `RCART1`. A byte denotes a write; `None` reads.
+    ///
+    /// # Panics
+    /// Panics if `port` exceeds 1 or a write falls outside a mounted RAM bank.
+    pub fn access(&mut self, port: u8, write: Option<u8>) -> u8 {
+        let data = match write {
+            None => self.peek(port),
+            Some(byte) => {
                 let index = self.select_bank(port);
                 let kind = self.banks[index].kind;
                 if matches!(kind, BankKind::Ram | BankKind::PersistentRam) {
@@ -845,7 +859,8 @@ impl Cart {
 
     /// Classify a rejected or truncated command from the pins and state
     /// on either side of the real bus strobe.
-    pub(super) fn eeprom_violation_since(
+    #[must_use]
+    pub fn eeprom_violation_since(
         &self,
         before: EepromState,
     ) -> Option<top_bus::guest::LynxEepromViolation> {
@@ -1052,12 +1067,12 @@ impl Cart {
     }
 
     #[must_use]
-    pub(super) const fn battery_dirty(&self) -> bool {
+    pub const fn battery_dirty(&self) -> bool {
         self.generation != self.confirmed
     }
 
     #[must_use]
-    pub(super) const fn dirty_generation(&self) -> Option<u64> {
+    pub const fn dirty_generation(&self) -> Option<u64> {
         if self.battery_dirty() {
             Some(self.generation)
         } else {
@@ -1066,22 +1081,22 @@ impl Cart {
     }
 
     #[must_use]
-    pub(super) const fn eeprom_kind(&self) -> Eeprom {
+    pub const fn eeprom_kind(&self) -> Eeprom {
         self.eeprom_kind
     }
 
     #[must_use]
-    pub(super) const fn banks(&self) -> [Bank; 4] {
+    pub const fn banks(&self) -> [Bank; 4] {
         self.banks
     }
 
     #[must_use]
-    pub(super) const fn rom_offsets(&self) -> [usize; 4] {
+    pub const fn rom_offsets(&self) -> [usize; 4] {
         self.offsets
     }
 
     #[must_use]
-    pub(super) fn payload(&self) -> &[u8] {
+    pub fn payload(&self) -> &[u8] {
         &self.payload
     }
 
@@ -1090,7 +1105,7 @@ impl Cart {
     /// Returns the number of bytes copied into `out`, or `None` when the bank is
     /// unused or the coordinates are out of range.
     #[must_use]
-    pub(super) fn peek_bank_page(
+    pub fn peek_bank_page(
         &self,
         bank_index: usize,
         page: u16,
@@ -1146,7 +1161,7 @@ impl Cart {
     /// Returns `(space_tag, bank_index, physical_offset)` where `space_tag` is
     /// `0` for `CART_ROM` and `1` for `CART_NVRAM`.
     #[must_use]
-    pub(super) fn current_access_backing(&self, port: u8) -> Option<(u8, u8, u32)> {
+    pub fn current_access_backing(&self, port: u8) -> Option<(u8, u8, u32)> {
         let index = self.select_bank(port);
         let bank_tag = u8::try_from(index).ok()?;
         match self.banks[index].kind {
@@ -1170,7 +1185,7 @@ impl Cart {
     }
 
     #[must_use]
-    pub(super) fn read_nvram_slice(&self, start: usize, len: usize) -> Option<Vec<u8>> {
+    pub fn read_nvram_slice(&self, start: usize, len: usize) -> Option<Vec<u8>> {
         let end = start.checked_add(len)?;
         if end > self.nvram_len() {
             return None;
@@ -1196,7 +1211,7 @@ impl Cart {
         Some(out)
     }
 
-    pub(super) fn debug_write_nvram(&mut self, start: usize, bytes: &[u8]) -> bool {
+    pub fn debug_write_nvram(&mut self, start: usize, bytes: &[u8]) -> bool {
         let Some(end) = start.checked_add(bytes.len()) else {
             return false;
         };
@@ -1232,7 +1247,7 @@ impl Cart {
         true
     }
 
-    pub(super) fn debug_write_eeprom(&mut self, start: usize, bytes: &[u8]) -> bool {
+    pub fn debug_write_eeprom(&mut self, start: usize, bytes: &[u8]) -> bool {
         let Some(mem) = &mut self.eeprom_mem else {
             return false;
         };
@@ -1246,17 +1261,17 @@ impl Cart {
     }
 
     #[must_use]
-    pub(super) fn bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
+    pub fn bank_ram_bytes(&self, bank: usize) -> Option<&[u8]> {
         self.bank_rams.get(bank)?.as_ref().map(MemBlock::bytes)
     }
 
     #[must_use]
-    pub(super) fn eeprom_bytes(&self) -> Option<&[u8]> {
+    pub fn eeprom_bytes(&self) -> Option<&[u8]> {
         self.eeprom_mem.as_ref().map(MemBlock::bytes)
     }
 
     #[must_use]
-    pub(super) fn nvram_len(&self) -> usize {
+    pub fn nvram_len(&self) -> usize {
         self.banks
             .iter()
             .zip(self.bank_rams.iter())
@@ -1272,7 +1287,7 @@ impl Cart {
             .map_or_else(Box::default, |mem| Box::from(mem.bytes()))
     }
 
-    pub(super) fn export_nvram_raw(&self) -> Box<[u8]> {
+    pub fn export_nvram_raw(&self) -> Box<[u8]> {
         let len = self.nvram_len();
         if len == 0 {
             return Box::default();
@@ -1289,7 +1304,7 @@ impl Cart {
     }
 
     #[must_use]
-    pub(super) fn durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
+    pub fn durable_snapshot(&self) -> Option<LynxDurableSnapshot> {
         let generation = self.dirty_generation()?;
         let eeprom = self.eeprom_mem.as_ref().map(|mem| Box::from(mem.bytes()));
         let nvram = (self.nvram_len() > 0).then(|| self.export_nvram_raw());
@@ -1300,7 +1315,7 @@ impl Cart {
         })
     }
 
-    pub(super) fn confirm_saved(&mut self, generation: u64) -> bool {
+    pub fn confirm_saved(&mut self, generation: u64) -> bool {
         if self.dirty_generation() == Some(generation) {
             self.saved_eeprom = self.export_eeprom_raw();
             self.saved_nvram = self.export_nvram_raw();
@@ -1311,7 +1326,14 @@ impl Cart {
         }
     }
 
-    pub(super) fn import_eeprom(
+    /// Load confirmed data into the mounted EEPROM.
+    ///
+    /// # Errors
+    /// Returns an error if no EEPROM is mounted or the data has invalid geometry.
+    ///
+    /// # Panics
+    /// Panics if the backing block cannot hold the imported EEPROM bytes.
+    pub fn import_eeprom(
         &mut self,
         data: Option<&[u8]>,
     ) -> Result<Option<SaveWarning>, LynxSaveError> {
@@ -1327,7 +1349,14 @@ impl Cart {
         Ok(imported.warning)
     }
 
-    pub(super) fn import_nvram(
+    /// Load confirmed data into the mounted persistent RAM banks.
+    ///
+    /// # Errors
+    /// Returns an error if no persistent RAM is mounted or the data has invalid geometry.
+    ///
+    /// # Panics
+    /// Panics if the backing blocks cannot hold the imported NVRAM bytes.
+    pub fn import_nvram(
         &mut self,
         data: Option<&[u8]>,
     ) -> Result<Option<SaveWarning>, LynxSaveError> {
