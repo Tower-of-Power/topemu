@@ -73,6 +73,8 @@ pub enum WorkspaceCommand {
     PceCdTrace(bool),
     PceTiming(bool),
     ClearPceTiming,
+    PceFaults(bool),
+    ClearPceFaults,
     /// Send a sound command byte directly to the Z80 driver through the session gate.
     Ym2610SendCommand(u8),
     /// Park or release the 68000 for Z80-only sound-command auditioning.
@@ -227,6 +229,8 @@ impl WorkspaceCommand {
             Self::PceCdTrace(enabled) => probe.set_pce_cd_trace(enabled),
             Self::PceTiming(enabled) => probe.set_pce_timing(enabled),
             Self::ClearPceTiming => probe.clear_pce_timing(),
+            Self::PceFaults(enabled) => probe.set_pce_faults(enabled),
+            Self::ClearPceFaults => probe.clear_pce_faults(),
             Self::Ym2610SendCommand(cmd) => probe.ym2610_send_sound_command(cmd),
             Self::Ym2610Hold68000(held) => probe.ym2610_set_hold_68000(held),
             Self::Ym2610ResetSound => probe.ym2610_reset_sound(),

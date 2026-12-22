@@ -10,8 +10,8 @@ use alloc::{
 use top_core::{
     Apply, CycleKind, Event, Flow, Observer, ProbeEvent, Rewind, RuleMatch, Time,
     pce::{
-        PceAccessSample, PceAddress, PceBankAddress, PceCpuSample, PceFact, PceObservation,
-        PceResolvedAddress, StorageByte, TransferPhase, VideoOwner, cpu_translate,
+        PceAccessSample, PceAddress, PceBankAddress, PceCaptureDetail, PceCpuSample, PceFact,
+        PceObservation, PceResolvedAddress, StorageByte, TransferPhase, VideoOwner, cpu_translate,
     },
 };
 use top_host_api::{
@@ -29,6 +29,7 @@ use top_probe::{
 };
 
 use super::timing::Timing;
+use crate::debug::pce_code::PceCode;
 
 pub(super) struct RuleEntry {
     pub rule: Rule,
@@ -333,6 +334,7 @@ pub(super) struct Watch {
     pub step: Option<Step>,
     pub writers: Option<Writers>,
     pub timing: Option<Box<Timing>>,
+    pub code: Option<Box<PceCode>>,
     pub capture_only: bool,
     pub hits: VecDeque<RuleHit>,
     transitions: Vec<Transition>,
@@ -407,6 +409,7 @@ impl Writers {
 
 impl Watch {
     pub(super) fn retained(&mut self, cut: Time) {
+        self.capture_retained(cut);
         self.changes.clear();
         for hit in self.hit_journal.drain(..) {
             if self.hits.len() == 128 {
@@ -452,7 +455,18 @@ impl Watch {
         }
     }
 
+    pub(super) fn capture_retained(&mut self, cut: Time) {
+        if let Some(code) = &mut self.code {
+            code.retained(cut);
+        }
+    }
+
     pub(super) fn capture_gap(&mut self) {
+        if let Some(code) = &mut self.code
+            && code.active()
+        {
+            code.gap();
+        }
         if let Some(timing) = &mut self.timing
             && timing.recording
         {
@@ -497,9 +511,32 @@ impl Observer for Watch {
 
     fn wants_pce_capture(&self) -> bool {
         self.timing.as_ref().is_some_and(|timing| timing.recording)
+            || self.code.as_ref().is_some_and(|code| code.active())
+    }
+
+    fn wants_pce_detail(&self, detail: PceCaptureDetail) -> bool {
+        let timing = self.timing.as_ref().is_some_and(|timing| timing.recording);
+        match detail {
+            PceCaptureDetail::Timing => timing,
+            PceCaptureDetail::Instruction => {
+                timing
+                    || self
+                        .code
+                        .as_ref()
+                        .is_some_and(|code| code.needs_instructions())
+            }
+            PceCaptureDetail::ActivePalette => {
+                self.code.as_ref().is_some_and(|code| code.finding_faults())
+            }
+        }
     }
 
     fn pce_capture(&mut self, _: u8, observation: PceObservation) {
+        if let Some(code) = &mut self.code
+            && code.active()
+        {
+            code.observe(observation);
+        }
         if let Some(timing) = &mut self.timing
             && timing.recording
         {
