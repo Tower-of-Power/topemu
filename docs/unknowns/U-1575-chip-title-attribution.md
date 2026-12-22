@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Retail title attribution"
+question: "Which additional retail board specimens establish part-level DSP-1 revisions or ambiguous Super FX package revisions?"
+impact: medium
+impact_note: "Catalogue counts and legal firmware selection depend on physical parts. Region/revision records can reuse PRG while changing silicon."
+---
 # U-1575 — Retail title attribution
 
 ## Question

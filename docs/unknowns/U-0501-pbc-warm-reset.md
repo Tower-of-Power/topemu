@@ -1,3 +1,9 @@
+---
+system: md / pbc
+component: "Warm reset after cartridge entry"
+question: "Does host Reset re-arm the PLA or reset the mapper, RAM or peripheral latches? A game can distinguish cold and warm starts at its first fetch."
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0501 — Warm reset after cartridge entry
 

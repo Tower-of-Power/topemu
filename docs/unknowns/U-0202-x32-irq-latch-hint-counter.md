@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X interrupts / H Count"
+question: "How do V/H/PWM/CMD latch, mask and expire, what does an H Count write mid-count do, and how many HINTs per frame?"
+impact: high
+impact_note: raster effects and handlers depend on it
+---
 # U-0202 — 32X interrupt latch, mask and expiry rules, and the H Count counter
 
 - System: `32x`

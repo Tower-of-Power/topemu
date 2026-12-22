@@ -1,3 +1,9 @@
+---
+system: sg1000 / sc3000
+component: "SC keyboard matrix"
+question: "Which multi-contact combinations produce phantom keys and pad inputs?"
+impact: unrated
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0522 · Which multi-contact combinations produce phantom keys and pad inputs?
 

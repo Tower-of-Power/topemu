@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "GTIA mode switching"
+question: "What does real hardware output during the clocks after a `PRIOR` mode or fifth-player change?"
+impact: low
+impact_note: "a few colour clocks in effects that switch modes mid-line"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1929 — GTIA mode and fifth-player switching artifacts
 

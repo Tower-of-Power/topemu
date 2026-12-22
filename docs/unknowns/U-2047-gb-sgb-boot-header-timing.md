@@ -1,3 +1,10 @@
+---
+system: gb
+component: "Super Game Boy boot"
+question: "What are the header-dependent CPU cut and SNES host acceptance/reset times?"
+impact: medium
+impact_note: affects packet and host alignment
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2047 — SGB boot packet timing and host handover
 

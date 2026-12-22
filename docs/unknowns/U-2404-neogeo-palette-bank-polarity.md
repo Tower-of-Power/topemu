@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Palette bank latch polarity"
+question: "Does a write to 3A000F select palette bank 1 (Geolith, FBNeo) or bank 0 (the inverse, MAME), and which bank does a write to 3A001F select?"
+impact: medium
+filed_from: "[Neo Geo cartridge system spec](../../crates/top-neogeo/src/board.rs) (issue #836) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2404 — Palette bank latch polarity
 

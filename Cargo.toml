@@ -15,6 +15,7 @@ members = [
     "crates/top-cart",
     "crates/top-content",
     "crates/top-core",
+    "crates/top-enhance",
     "crates/top-neogeo",
     "crates/top-ngcd",
     "crates/top-ngp",
@@ -97,6 +98,7 @@ members = [
     "crates/top-sh7604",
     "crates/top-sh2-reference",
     "crates/top-sh2-lockstep",
+    "crates/top-mcp",
     "apps/top-app",
     "tools/tablegen",
     "tools/md-bench",
@@ -116,7 +118,7 @@ lto = "fat"
 codegen-units = 1
 
 [workspace.package]
-version = "0.0.32-dev"
+version = "0.0.33-dev"
 edition = "2024"
 license = "MPL-2.0"
 rust-version = "1.85"

@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA UART and JOY Bus wire timing"
+question: "What are the verified UART wire polarity, threshold and phase timings, and JOY Bus pulse and status sampling rules?"
+impact: medium
+---
 # U-2679 — GBA UART and JOY Bus wire timing
 
 ## Question

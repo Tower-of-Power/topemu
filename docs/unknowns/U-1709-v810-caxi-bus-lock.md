@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "CAXI bus lock and mixed widths"
+question: "When can another bus master observe or acquire the bus around a CAXI, and how are clocks allocated when read and write widths differ?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1709 — CAXI bus lock and mixed widths
 

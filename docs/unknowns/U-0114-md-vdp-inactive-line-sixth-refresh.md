@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP refresh / DMA bandwidth"
+question: "Inactive-line DMA source count: 198/161 or Kabuto's 200? (The sixth refresh itself is confirmed on the die model, 2026-11-30.)"
+impact: medium
+impact_note: "two source words per line of inactive DMA"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0114 — Does an inactive line have a sixth refresh slot?
 
 - System: `md`

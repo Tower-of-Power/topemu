@@ -1,3 +1,10 @@
+---
+system: nes
+component: "MMC5 audio"
+question: "Which pulse and envelope divider phases apply by timing profile, and how do DMA, open bus and immediate enable writes interact with PCM trip?"
+impact: high
+impact_note: "Pulse timing sets pitch and transient phase. PCM read ordering determines the actual DAC byte and IRQ delivered to the CPU."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1158 — MMC5 pulse divider and PCM bus edges
 

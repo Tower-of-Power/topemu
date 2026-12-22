@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Mega Drive pad"
+question: "Which pad variants deliver B+C on a 2600 (pin 7 fixed +5 V), and does C survive per-frame paddle dumping?"
+impact: low
+impact_note: "two-button homebrew on real pads"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1455 — Mega Drive pad variants and C-button readability on a 2600
 

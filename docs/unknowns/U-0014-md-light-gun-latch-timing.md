@@ -1,3 +1,10 @@
+---
+system: md
+component: "Light guns"
+question: "What are the exact H/V-counter latch timing and position-readback semantics for the Menacer and Konami Justifier light guns? The Justifier level gate is specified; V7, V11 and TL-high button readback are still unmeasured on a Konami PCB."
+impact: medium
+impact_note: "latch timing unmeasured; original-PCB select cases open"
+---
 # U-0014 — Menacer / Justifier H/V latch timing and position readback
 
 - System: `md`

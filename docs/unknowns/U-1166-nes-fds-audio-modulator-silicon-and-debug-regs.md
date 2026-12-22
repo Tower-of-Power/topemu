@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS audio modulator & `$4094–$4097`"
+question: "Does `$4085` reset mod-table phase, how does `$4087.6` force carry, does `$4087` reload the mod envelope timer, and what do `$4094–$4097` return?"
+impact: low
+impact_note: "silicon audio test ROMs and advanced chiptune modulation effects"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1166 — FDS audio modulator silicon edge cases (`$4085` phase reset, `$4087.6`, `$4087` envelope reload, `$4094–$4097`)
 

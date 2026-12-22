@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Super FX `STOP`/`CACHE` errata"
+question: "What are the exact failure windows for `STOP` after a RAM write on MC1/GSU-1 and `CACHE` shortly after modifying `R14`?"
+impact: low
+impact_note: "guest-fault detection and silicon-exact errata checks."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3025 — Super FX hardware errata: STOP after RAM write and CACHE after R14 write
 

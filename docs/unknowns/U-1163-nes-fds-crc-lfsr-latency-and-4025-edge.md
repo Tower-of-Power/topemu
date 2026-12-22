@@ -1,3 +1,11 @@
+---
+system: nes
+component: "FDS CRC-16-CCITT LFSR & `$4025.4`"
+question: "Does the `RP2C33` 16-bit CRC LFSR require two zero-byte shift-out cycles on write, raise IRQs during CRC writes, and update `$4030.4` on a specific bit edge?"
+impact: medium
+impact_note: "custom disk writers, copy protection, and `.qd` Error-27 tests"
+filed_from: "Famicom Disk System research (#853)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1163 — RP2C33 CRC-16-CCITT 16-bit LFSR shift-out latency and `$4025.4` edge timing
 

@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "uPD4990A power-on state and output phases"
+question: "Is the phase of the 1 Hz and timing-pulse outputs tied to the free-running divider or restarted by a command, which timing pulse does a chip show after a batter..."
+impact: medium
+impact_note: "RTC seed contents and the timing of TP and 1 Hz edges"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2453 — uPD4990A power-on state and output phases
 

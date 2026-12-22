@@ -1,3 +1,11 @@
+---
+system: snes
+component: "5A22 DMA bus"
+question: "Which $4000–$437F A-bus ranges are blocked during DMA, do blocked reads return MDR or $00, does $2180->WRAM write $FF or $00, and how does refresh split a DMA byte?"
+impact: medium
+impact_note: "DMA restriction test fixtures and long transfers crossing refresh."
+filed_from: "[65C816 CPU](../../crates/top-w65c816/src/lib.rs) and [5A22 board](../../crates/top-core/src/snes/board.rs) specifications (issue #778) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1506 — 5A22 DMA A-bus restriction readback (`$00` vs MDR), `$2180`→WRAM value (`$FF` vs `$00`), and refresh overlap
 

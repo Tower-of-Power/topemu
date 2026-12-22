@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND storage"
+question: "Which SRAM banks retain data, and did any SNES retail variant use writable flash?"
+impact: medium
+impact_note: "preserving XBAND accounts, mail and patch state"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3069 — What storage survives power loss on each SNES XBAND board?
 

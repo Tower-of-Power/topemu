@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy sprite geometry"
+question: "Which adders retain a ninth integer bit, and do transformed position and tilt fraction survive a quadrant change or rejected row?"
+impact: medium
+impact_note: "Accumulator carry and transform updates across clipping"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2236 — Accumulator carry and transform updates across clipping
 

@@ -1,3 +1,10 @@
+---
+system: pce
+component: "GT screen response"
+question: "How much of the previous picture does the PC Engine GT and TurboExpress LCD keep, per colour and direction?"
+impact: low
+impact_note: "flicker transparency in the optional screen effect."
+---
 # U-1634 — PC Engine GT and TurboExpress screen response
 
 ## Question

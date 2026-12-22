@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Board video DAC chain"
+question: "How do the AES and the MVS differ after the RGB resistor ladder (output divider, buffer, encoder), is the dark and shadow pull-down model exact, and which lane does a..."
+impact: low
+impact_note: analogue presentation only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2476 — Board video DAC chain
 

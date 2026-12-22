@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "PBUS DMA and controller input"
+question: "How does silicon handle a channel 8 descriptor rewrite while an earlier packet is shifting? Stage 2 implements field completion and fresh Load. Road Rash reaches an active race in epoch 15."
+impact: high
+impact_note: "hardware confirmation open. Milestone D passed"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1079 — Road Rash PBUS DMA rearm across a vertical field
 

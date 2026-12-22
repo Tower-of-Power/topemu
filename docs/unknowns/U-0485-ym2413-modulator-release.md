@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 envelope"
+question: "Does a percussive modulator keep decaying on key-off? The sustained freeze is measured."
+impact: medium
+impact_note: "the tail of percussive FM notes"
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0485 — YM2413 percussive-modulator key-off
 
 - System: `sms`

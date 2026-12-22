@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge save via 32X"
+question: "Can either SH-2 reach an MD cartridge save device, in each RV/bank state?"
+impact: medium
+impact_note: "32X titles with MD-side saves"
+---
 # U-0262 — Cartridge save access from the 32X side
 
 - System: `32x`

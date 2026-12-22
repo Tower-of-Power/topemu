@@ -1,3 +1,10 @@
+---
+system: gba
+component: bus trace
+question: "Which address bits and transfer-size signals are visible on AGB during internal cycles, unaligned data requests, and an odd LDRSH?"
+impact: unrated
+impact_note: "A byte versus a halfword can affect I/O behaviour and external timing, even if the architectural value matches."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2605 — CPU address signals
 

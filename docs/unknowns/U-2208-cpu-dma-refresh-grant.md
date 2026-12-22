@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "Mikey bus arbitration"
+question: "Which live CPU or Suzy phase can a display DMA or refresh request interrupt, and what are the exact grant delay, refresh cost and row-reopen phase?"
+impact: high
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2208 — DMA and refresh grant phase
 

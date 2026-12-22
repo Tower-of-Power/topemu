@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Gate reset and revisions"
+question: "Which commands, RAM, gains, hold and handshake survive each reset or tray change on S1 and S10?"
+impact: high
+impact_note: "the Mega CD firmware handoff can stall"
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0863 — Mega LD Gate reset and revisions
 

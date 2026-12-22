@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Mikey CPUSLEEP / SDONEACK / REST"
+question: "What do non-zero `CPUSLEEP` writes, unmasked-disabled `INTSET` bits, cold-reset `suzy_done_pending`, and Lynx I vs II forced-low `REST` do on real silicon?"
+impact: high
+impact_note: "Every Suzy sprite wait loop (`sdoneack.lnx`) and frame blanking"
+filed_from: "[Atari Lynx Mikey spec](../../crates/top-mikey/src/lib.rs) (issue #380) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2220 — CPUSLEEP, SDONEACK, IRQ-wake gating, and Lynx I vs II REST blanking
 

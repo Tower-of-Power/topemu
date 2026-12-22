@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 FRT"
+question: "FRT register access cost and timer-drive phase"
+impact: low
+impact_note: "FRT polling loops and timer-compare interrupt timing to a few clocks; Sega's initialization leaves the FRT interrupt off"
+---
 # U-0185 — FRT register access cost and timer-drive phase
 
 - System: `32x`

@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "SALLY clock phase after DMA"
+question: "Which clock phase resumes after DMA near slow I/O, WSYNC or DLI?"
+impact: medium
+impact_note: "The first resumed access may land on a different pixel or input level."
+filed_from: "[Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569)"
+---
 # U-1803 — 7800 clock phase at DMA release
 
 **Question** — Which phase is present at the first resumed CPU access after a DMA hold that starts or ends next to slow I/O, and how does that phase interact with WSYNC and a DLI?

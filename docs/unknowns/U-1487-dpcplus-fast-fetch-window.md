@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "DPC+"
+question: "What does the 6507 read at $1028-$107F, and does a phantom read between $A9 and its operand cancel fast fetch?"
+impact: medium
+impact_note: "a misfire corrupts display data fetches."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1487 — DPC+ fast fetch window and the registers' read-back
 

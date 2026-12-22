@@ -1,3 +1,11 @@
+---
+system: gg
+component: "Port decoding"
+question: "How do native $00 bits 4–0, $06 reads and the memory/I/O control mirrors vary by revision?"
+impact: medium
+impact_note: software detection
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0443 — Game Gear status, stereo reads and control mirrors
 

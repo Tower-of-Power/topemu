@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING BG program hazards"
+question: "What data is retained or fetched by duplicate, misordered, wrong-bank and mode-mismatched slots?"
+impact: medium
+impact_note: "Malformed but usable BG programs can depend on previous-group or stale data and change CPU contention."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1727 — KING BG program hazards
 
 **Question**

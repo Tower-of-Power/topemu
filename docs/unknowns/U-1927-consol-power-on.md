@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "CONSOL power-on"
+question: "Which levels do the console output pins drive at power-on, and which controller port and pot power state does that give a 5200?"
+impact: low
+impact_note: "only the time before software writes `CONSOL`"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1927 — Console latch and port selection before the first write
 

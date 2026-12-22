@@ -1,3 +1,10 @@
+---
+system: pce
+component: "HuC6280 remote debugging"
+question: "Which 65xx debugger client accepts the HuC6280 RSP target description and banked code?"
+impact: medium
+impact_note: "packet clients have a documented layout, source debugging remains unqualified."
+---
 # U-1611 — HuC6280 remote debugger client
 
 ## Question

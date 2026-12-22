@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP video DAC"
+question: "Fine-resolution bench cross-check, per-channel R/G/B, board-load dependence and per-revision provenance for the VDP DAC levels? (`TmEE` 17-tap table, coarsely cross-checked, and projection policy added to `crates/top-vdp/src/lib.rs` 2026-12-04, unblocking Q46 / M-F1.)"
+impact: medium
+impact_note: "cited table unblocks M-F1; fine-resolution, per-channel, per-load and per-revision bounds stay open"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0106 — Video DAC output levels and shadow/highlight analog gain
 
 - System: `md`

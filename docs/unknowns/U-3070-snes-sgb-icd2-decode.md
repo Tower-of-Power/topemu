@@ -1,3 +1,10 @@
+---
+system: snes
+component: "ICD2 revision and decode"
+question: "Which signatures, mirrors and unused reads occur on each ICD2 revision?"
+impact: medium
+impact_note: bus probes and firmware identification
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3070 — ICD2 revision signatures and SNES decode
 

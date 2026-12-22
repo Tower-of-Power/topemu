@@ -1,0 +1,66 @@
+<!-- SPDX-License-Identifier: MPL-2.0 -->
+# Unknown number ranges
+
+Every `U-NNNN` number belongs to one range of this table. Edit it by hand **once per plan**, when a
+plan reserves its block, not once per pull request. `tools/unknowns_index.py --check` (run by
+`tools/arch_lint.py`) parses the table and rejects overlapping ranges, a number outside every
+range, and a file whose `system` is not in the Systems column of its range (`any` accepts all).
+
+`python3 tools/unknowns_index.py --free` lists the unused numbers of each range. Parallel threads of
+one plan take numbers from the sub-range of their own component.
+
+| Range | Plan | Epic | Systems | Sub-ranges |
+|---|---|---|---|---|
+| U-0001..U-0699 | Mega Drive, 32X, Mega CD and Master System family | — | any | original ledger U-0001..U-0490 |
+| U-0700..U-0759 | M-NGCD, Neo Geo CD | — | ngcd | |
+| U-0760..U-0799 | Mega Drive family maintenance | — | md, 32x, mcd, 32xcd, sms, gg | |
+| U-0800..U-0839 | M6, 32X CD | #60 | 32xcd, 32x | composition U-0800..U-0808; RAM carts U-0820..U-0823 |
+| U-0860..U-0919 | M-MLD, Mega LD | — | mld | |
+| U-0920..U-0959 | M14, music editor | #5 | md, mcd, 32x, ngcd, sms, gg, sg1000 | |
+| U-0960..U-0999 | Mega Drive family maintenance | — | md, 32x, mcd, 32xcd, sms, gg | |
+| U-1000..U-1079 | M-3DO, 3DO Interactive Multiplayer | #422 | tdo, 3do | S-3DO-SYS U-1000..U-1014; S-ARM60 U-1015..U-1024; S-MADAM U-1025..U-1044; S-CLIO-DSPP U-1045..U-1059; S-3DO-CD U-1060..U-1069; S-3DO-IO U-1070..U-1079 |
+| U-1080..U-1089 | M-3DO, Portfolio OS debugging (`T-3DO-DBG3`) | #898 | tdo, 3do | |
+| U-1100..U-1199 | M-NES, NES / Famicom | #353 | nes | PPU U-1110..U-1129; tier-1 and tier-2 boards U-1140..U-1149, U-1180..U-1189; FDS U-1160..U-1169 |
+| U-1300..U-1359 | M-NGP, Neo Geo Pocket / Pocket Color | #350 | ngp | TLCS-900/H CPU U-1300..U-1311; TMP95C061 peripherals U-1312..U-1323; system U-1324..U-1335; K1GE/K2GE U-1336..U-1345; sound U-1346..U-1351; cartridge flash U-1352..U-1355; link cable U-1356..U-1359 |
+| U-1400..U-1459 | M-A26, Atari 2600 | #317 | a2600, nes, full-pin 6502 | 6502/6507 U-1400..U-1409; TIA U-1410..U-1429; RIOT U-1430..U-1434; cartridges U-1435..U-1449, U-1459; controllers and TV standards U-1450..U-1458 |
+| U-1460..U-1499 | M-A26 phase 6, ARM-assisted cartridges | #416 | a2600 | ARM7TDMI instruction set and exceptions U-1460..U-1469; LPC2103 flash/MAM/RAM/peripherals U-1470..U-1479; ARM time against the 6507 timeline U-1480..U-1485; DPC+ U-1486..U-1489; CDF/CDFJ/CDFJ+ U-1490..U-1495; board implementation U-1496..U-1498; spare U-1499 |
+| U-1500..U-1599 | M-SNES, SNES / Super Famicom base console | #651 | snes | S-CPU/5A22 U-1500..U-1519; S-PPU1/S-PPU2 U-1520..U-1549; S-SMP/S-DSP U-1550..U-1569; cartridges/MSU-1 U-1570..U-1584; system/board/peripherals U-1585..U-1599 |
+| U-1600..U-1694 | M-PCE, PC Engine / TurboGrafx-16 family | #854 | pce | HuC6280 CPU U-1600..U-1614; PSG U-1615..U-1624; video U-1625..U-1644; system U-1645..U-1659; CD U-1660..U-1679; LD-ROM² U-1680..U-1694 |
+| U-1700..U-1759 | M-PCFX, NEC PC-FX | #856 | pcfx | V810 CPU U-1700..U-1711; board/system U-1712..U-1723; KING U-1724..U-1735; Rainbow/HuC6261 video U-1736..U-1745; SoundBox audio U-1746..U-1751; PC-FXGA U-1752..U-1759 |
+| U-1800..U-1859 | M-A78, Atari 7800 | #535 | a7800, a5200, ym2151 | SALLY U-1800..U-1803; MARIA U-1804..U-1819; bus and BIOS U-1820..U-1827; cartridges U-1828..U-1835; POKEY U-1836..U-1841; controllers U-1842..U-1847; XM and HSC U-1848..U-1853; YM2151 U-1854..U-1859 |
+| U-1900..U-1959 | M-A52, Atari 5200 | #438 | a5200, a7800 | SALLY U-1900..U-1904; ANTIC U-1905..U-1924; GTIA U-1925..U-1934; POKEY U-1935..U-1944; board, cartridges, controllers and BIOS API U-1945..U-1959 |
+| U-2000..U-2079 | M-GB, Game Boy / Game Boy Color | #742 | gb, gba | SM83 CPU U-2000..U-2009; PPU U-2010..U-2029; APU U-2030..U-2039; system U-2040..U-2049; cartridges U-2050..U-2064; peripherals and link U-2065..U-2071; Super Game Boy U-2072..U-2075; tools U-2076..U-2079 |
+| U-2200..U-2269 | M-LYNX, Atari Lynx | #370 | lynx | CPU U-2200..U-2209; Mikey U-2210..U-2229; Suzy U-2230..U-2249; cartridge U-2250..U-2259; I/O U-2260..U-2269 |
+| U-2400..U-2479 | M-NG, Neo Geo AES / MVS cartridge | #816 | neogeo | system U-2400..U-2414; cartridge U-2415..U-2429; protection U-2430..U-2449; MVS U-2450..U-2464; audio and video U-2465..U-2479 |
+| U-2600..U-2679 | M-GBA, Game Boy Advance | #458 | gba | CPU U-2600..U-2609; bus, DMA and timers U-2610..U-2624; PPU U-2625..U-2644; sound U-2645..U-2654; cartridge U-2655..U-2664; e-Reader U-2665..U-2669; system, BIOS and SIO U-2670..U-2679 |
+| U-2800..U-2879 | M-JAG, Atari Jaguar / Jaguar CD | #523 | jaguar, jag | system U-2800..U-2809; bus U-2810..U-2819; GPU/DSP RISC core U-2820..U-2834; Object Processor and video U-2835..U-2841; blitter U-2842..U-2849; Jerry U-2850..U-2859; CD unit U-2860..U-2867; disc media U-2868..U-2871; controllers and cartridges U-2872..U-2879 |
+| U-3000..U-3079 | M-SNES, cartridge chips and add-ons | #651 | snes | cartridge chips, MSU-1, BS-X/Sufami, XBAND, Super Game Boy (SGB) and tools |
+| U-3100..U-3139 | M-A26 phase 7, optional Atari 2600 work | #317 | a2600 | Supercharger fast load U-3100..U-3109 (#1098); ELF cartridges and Cortex-M U-3110..U-3129 (#425); TIA as a music editor target U-3130..U-3135 (#428); spare U-3136..U-3139 |
+| U-3200..U-3219 | E10.1, RetroAchievements | #159 | any | |
+| U-3220 | M-UX, player and developer interface | #1031 | any | |
+| U-3300..U-3379 | M-A8, Atari 400/800, XL, XE and XEGS | #1805 | a8 | board, banking, reset, keyboard and ROMs U-3300..U-3314; PIA U-3315..U-3319; SIO and drives U-3320..U-3339; media formats U-3340..U-3349; cartridges U-3350..U-3364; computer and PAL deltas for ANTIC, GTIA and POKEY U-3365..U-3374; spare U-3375..U-3379 |
+
+## Notes
+
+- The ranges U-0001..U-0699, U-0760..U-0799 and U-0960..U-0999 were never reserved by a plan. They
+  were written down when this table was created, around numbers that were already filed.
+- U-0060 through U-0081 are unclassified known-bugs divergences whose subsystem is not yet
+  identified. They carry their known-bugs id in the component field and must not be cited as
+  evidence for any mechanism.
+- M-3DO: the knowledge desk platform tag is `3do`.
+- M-NGP: U-1357..U-1359 stay reserved. The Dreamcast cable (#311) and the wireless-unit questions
+  (#312) extend U-1320 and do not take new numbers.
+- M-PCE and M-PCFX: the ADR number and the `top-time` `DomainId` tag are not reserved here. Each
+  takes the next free value when the family ADR merges.
+- M-SNES uses the second block at U-3000 because M-GB had already reserved U-2000..U-2079. See
+  [the numbering update in #677](https://github.com/Tower-of-Power/topemu/issues/677#issuecomment-7799333032).
+- M-GB: see [ADR-0025](../adr/0025-game-boy-family.md) for the family contract. U-2018 through
+  U-2023 (Barcode Boy, Pocket Sonar) use free PPU numbers because the cartridge and peripheral
+  sub-ranges are full.
+- M-GBA: U-2607 through U-2609 (cheat formats, #633) use the CPU spares because the other
+  sub-ranges are full.
+- M-NG: U-2426 through U-2429 (link cable) use the cartridge sub-range because the MVS sub-range is
+  full and the link hardware sits on the cartridge. U-2438, U-2439, U-2440, U-2443, U-2447 and
+  U-2449 use free numbers of the protection sub-range because the system, cartridge and MVS
+  sub-ranges are full.
+- Stage 2 implementation questions take the free numbers of their component's sub-range.

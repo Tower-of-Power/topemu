@@ -1,3 +1,11 @@
+---
+system: 32x
+component: "SH pair TAS lock"
+question: "Does the board hold the SDRAM bus across one SH's TAS against the other SH?"
+impact: medium
+impact_note: "SH mutexes; peer contract PR 2 target"
+filed_from: "reference 681 review on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0599 — Does the 32X board hold the SDRAM bus across an SH-2 TAS?
 

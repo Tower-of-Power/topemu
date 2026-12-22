@@ -1,3 +1,10 @@
+---
+system: gba
+component: "Which OBJ/OAM slots persist during forced blank, and what is the exact assertion and release phase"
+question: "Which OBJ/OAM slots persist during forced blank, and what is the exact assertion and release phase?"
+impact: unrated
+filed_from: "S-GBA-PPU (#468)"
+---
 # U-2627 — Which OBJ/OAM slots persist during forced blank, and what is the exact assertion and release phase
 
 - System: `gba`

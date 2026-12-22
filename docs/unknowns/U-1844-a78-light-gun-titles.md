@@ -1,3 +1,10 @@
+---
+system: a7800
+component: "Which titles require the XG-1, and its trigger circuit"
+question: "Which of Alien Brigade, Crossbow, Barnyard Blaster, Meltdown and Sentinel require the gun rather than merely support it, and what is the XG-1 trigger circuit behind the 0-at-rest reading?"
+impact: low
+filed_from: "[Atari 7800 I/O specification](../../crates/top-core/src/a7800/io.rs) (S-A78-IO #588) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1844 — Which titles require the XG-1, and its trigger circuit
 

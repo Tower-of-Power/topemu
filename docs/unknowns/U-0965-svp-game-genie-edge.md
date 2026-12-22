@@ -1,3 +1,10 @@
+---
+system: md
+component: "SVP Game Genie"
+question: "Does a patch follow the connector (68000 reads, DMA beats after the latch) and never reach DSP ROM reads?"
+impact: low
+impact_note: "only codes on DSP code or latched DMA words differ"
+---
 # U-0965 — Game Genie on an SVP cartridge
 
 **Question.** With a Mega Drive Game Genie between the console and an

@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CD-R optics"
+question: "Which mechanisms reproducibly focus, read the TOC and deliver sectors from representative CD-R media?"
+impact: medium
+impact_note: hardware fixture qualification
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1066 — CD-R optical readability by mechanism
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 RESET / board reset tree"
+question: "Which chips does the 68000 RESET instruction reset on MD1 discrete boards?"
+impact: medium
+impact_note: "homebrew or rare software that executes RESET"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0086 — Which MD1 chips the 68000 RESET instruction actually resets
 
 - System: `md`

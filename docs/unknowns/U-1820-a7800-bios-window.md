@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "BIOS overlay"
+question: "Does the overlay cover `$8000` or `$C000` upward, and what reads below the NTSC ROM?"
+impact: low
+impact_note: "no BIOS start-up dependence seen"
+filed_from: "[Atari 7800 board specification](../../crates/top-core/src/a7800/board.rs) (S-A78-BUS #577) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1820 — BIOS window size and NTSC fill
 

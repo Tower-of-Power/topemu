@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 FRT on 32X"
+question: "On the 32X: which net drives FTI, does the mandated FRT init write E2 to TOCR or TCR, and is the free-running counter actually clocked afterwards?"
+impact: high
+impact_note: "ROADMAP E1.7 timing uses the SH-2 timer"
+---
 # U-0040 — SH-2 FRT on 32X: FTI net, mandated init register, and whether FRC ticks
 
 - System: `32x`

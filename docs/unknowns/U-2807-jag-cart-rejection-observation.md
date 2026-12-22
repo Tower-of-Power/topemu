@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Cartridge boot"
+question: "Which observable events identify a retail rejection across Series K and Model M?"
+impact: low
+impact_note: automatic diagnosis only
+---
 # U-2807 — Retail cartridge rejection observation
 
 - Status: open

@@ -1,3 +1,9 @@
+---
+system: pce
+component: "CLR edges behind a TurboTap"
+question: "Which levels does a TurboTap drive to unselected sockets, and which CLR rises does a mouse, turbo pad or Pad 6 behind it see?"
+impact: medium
+---
 # U-1655 — CLR edges behind a TurboTap
 
 ## Question

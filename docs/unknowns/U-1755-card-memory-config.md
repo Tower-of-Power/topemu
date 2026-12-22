@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "PC-FXGA memory and gate-array differences"
+question: "What are the retail gate-array version and Aurora configuration values, and which memory or address strap differences exist between PC-98 and DOS/V cards?"
+impact: medium
+impact_note: "card composition only."
+filed_from: "[PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md) report (S-FX-GA #668) on 2026-12-21"
+---
 # U-1755 — PC-FXGA memory and gate-array differences
 
 ## Question

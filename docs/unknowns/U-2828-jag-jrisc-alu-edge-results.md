@@ -1,3 +1,11 @@
+---
+system: jaguar
+component: "ALU edge results and flags"
+question: "Which flags and edge results do the saturation, multiply, floating-point helper and quick-shift instructions produce?"
+impact: medium
+impact_note: "The next conditional branch and fixed-point conversion can diverge even with the same destination value."
+filed_from: "[GPU/DSP RISC core spec](../../crates/top-jrisc/src/lib.rs) (issue #545)"
+---
 # U-2828 — Jaguar RISC alu edge results and flags
 
 **Question.** Which flags and edge results do the saturation, multiply, floating-point helper and quick-shift instructions produce?

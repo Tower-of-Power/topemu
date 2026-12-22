@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Dendy-family composite border and phase"
+question: "Which Dendy-family revisions match RP2C07 border gates and carrier polarity, and where do their picture, burst and sync edges fall relative to PPU dot coordinates?"
+impact: medium
+impact_note: "per-dot full-raster output and PAL decoding depend on the distinction between driven palette data and encoder blanking"
+filed_from: "NES PPU research (#499)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1117 — Dendy-family composite border and phase
 

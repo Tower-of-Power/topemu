@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Link cabinet-number encoding"
+question: "Which setting of hard DIP switches 4 and 5 is cabinet 2 and which is cabinet 3 in the link-play modes of Riding Hero, League Bowling and Thrash Rally? Encoding settled by game trace 2026-12-18 (#1064): identifier = switch 4 on + 2 × switch 5 on, MAME's input-port order; the printed cabinet number is not seen"
+impact: low
+impact_note: link play with two or more cabinets
+filed_from: "link-cable section of the [Neo Geo MVS specification](../../crates/top-neogeo/src/mvs.rs) (issue #974) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2426 — Link cabinet-number encoding (MVS DIP switches 4 and 5)
 
