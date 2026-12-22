@@ -164,6 +164,15 @@ fn guest_sender_uploads_to_the_empty_receiver() {
         assert_eq!(receiver(GBA_MULTIBOOT_STATUS, Size::Long), Some(MARKER));
         assert_eq!(receiver(0x0200_00c4, Size::Byte), Some(mode));
         assert_eq!(receiver(0x0200_00c5, Size::Byte), Some(1));
+
+        let mut scratch = system.gba_link_scratch();
+        let mut saved = vec![0; system.gba_link_positional_size()];
+        system
+            .save_gba_link_positional(&mut saved, &mut scratch)
+            .unwrap();
+        system
+            .load_gba_link_positional(&saved, &mut scratch)
+            .unwrap();
     }
 }
 

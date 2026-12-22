@@ -1646,6 +1646,14 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_ereader_identity() {
+    let (tag, version, layout) = top_core::gba::gba_ereader_layout();
+    assert_eq!((tag, version), (*b"GBAE", 1));
+    assert_eq!(layout, 0x572e_d697_21c3_9bd0);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_multiboot_identity() {
     use top_core::gba::gba_multiboot_layout;
     use top_state::file;
@@ -2071,7 +2079,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 2, 2, 5, 3)
+        (*b"A780", 3, 2, 7, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -2082,10 +2090,12 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7MA", 1),
             (*b"A7TI", 1),
             (*b"A7RI", 1),
-            (*b"A7IO", 2),
+            (*b"A7IO", 3),
             (*b"A7AU", 1),
             (*b"A7CT", 2),
+            (*b"A7EX", 2),
             (*b"A7PK", 1),
+            (*b"A7EX", 1),
         ]
     );
     for (tag, version, layout) in layouts {

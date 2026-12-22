@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Atari 5200 CPU workspace and the shared host debugger commands.
 
-use alloc::{format, string::String, vec::Vec};
+use alloc::{boxed::Box, format, string::String, vec::Vec};
 use top_core::{
     Inspect, TableKind, Time,
     a5200::{COLOUR_TICKS, SLOT_TICKS, debug_bus::Event},
@@ -68,7 +68,7 @@ impl A5200Session {
         Ok(())
     }
 
-    fn debugger(&mut self) -> &mut A5200Inspect {
+    pub(super) fn debugger(&mut self) -> &mut A5200Inspect {
         self.staging
             .inspect
             .get_or_insert_with(|| Inspect::trace(A5200SharedObserver::default(), TableKind::Exact))
@@ -156,6 +156,88 @@ impl A5200Session {
 }
 
 impl Probe for A5200Session {
+    fn a5200_faults_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.faults.is_some()),
+        )
+    }
+
+    fn set_a5200_faults(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled && self.a5200_faults_tracking() == Some(false) {
+            let cold = !self.integrity_gate.is_tainted(self.system.cut().edge);
+            let ranges = self.system.a5200_bank_write_ranges().collect();
+            let single_line = self.system.a5200_antic_memory_layout().single_line;
+            self.debugger().obs.faults = Some(Box::new(super::faults::Capture::new(
+                cold,
+                ranges,
+                single_line,
+            )));
+        } else if !enabled && let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.faults = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_faults_view(&self) -> Result<top_host_api::GuestFaultsView, DebugError> {
+        self.admit_debug()?;
+        self.staging
+            .inspect
+            .as_ref()
+            .and_then(|inspect| inspect.obs.faults.as_deref())
+            .map(super::faults::Capture::view)
+            .ok_or(DebugError::Unavailable)
+    }
+
+    fn clear_a5200_faults(&mut self) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let faults = self
+            .staging
+            .inspect
+            .as_mut()
+            .and_then(|inspect| inspect.obs.faults.as_deref_mut())
+            .ok_or(DebugError::Unavailable)?;
+        faults.clear();
+        Ok(())
+    }
+
+    fn a5200_video_tracking(&self) -> Option<bool> {
+        Some(
+            self.staging
+                .inspect
+                .as_ref()
+                .is_some_and(|inspect| inspect.obs.video.is_some()),
+        )
+    }
+
+    fn set_a5200_video_tracking(&mut self, enabled: bool) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        if enabled {
+            self.debugger()
+                .obs
+                .video
+                .get_or_insert_with(Default::default);
+        } else if let Some(inspect) = &mut self.staging.inspect {
+            inspect.obs.video = None;
+            self.detach_idle_observer();
+        }
+        Ok(())
+    }
+
+    fn a5200_display_list(&self) -> Result<top_host_api::A5200DisplayListView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.display_list_view())
+    }
+
+    fn a5200_dma(&self) -> Result<top_host_api::A5200DmaView, DebugError> {
+        self.admit_debug()?;
+        Ok(self.dma_view())
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         CPUS
     }
@@ -427,6 +509,8 @@ impl A5200Session {
     pub(super) fn detach_idle_observer(&mut self) {
         if let Some(inspect) = &mut self.staging.inspect
             && !inspect.obs.collect
+            && inspect.obs.video.is_none()
+            && inspect.obs.faults.is_none()
             && inspect.obs.stop_address.is_none()
             && inspect.obs.rules.is_empty()
             && inspect.obs.step.is_none()
