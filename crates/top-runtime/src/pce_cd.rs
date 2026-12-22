@@ -91,8 +91,8 @@ impl PreparedPceCd {
     }
 
     #[must_use]
-    pub const fn ld(&self) -> Option<&Arc<MmiSet>> {
-        self.ld.as_ref()
+    pub fn ld(&self) -> Option<&MmiSet> {
+        self.ld.as_deref()
     }
 
     #[must_use]
