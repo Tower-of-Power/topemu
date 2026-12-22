@@ -26,7 +26,7 @@ impl Cpu {
 
     /// Board devices on the core's own local bus: the blitter for the GPU,
     /// Jerry's audio registers and the wave ROM for the DSP.
-    fn local_device(&self, address: u32) -> bool {
+    pub(super) fn local_device(&self, address: u32) -> bool {
         match self.variant() {
             Variant::Gpu => matches!(address, 0xf0_2200..=0xf0_229f),
             Variant::Dsp => matches!(address, 0xf1_a124..=0xf1_afff | 0xf1_d000..=0xf1_dfff),
@@ -292,7 +292,7 @@ impl Cpu {
         clippy::cast_possible_truncation,
         reason = "SRAM is addressed in 32-bit rows"
     )]
-    fn service_local(&mut self, memory: Memory) -> u64 {
+    pub(super) fn service_local(&mut self, memory: Memory) -> u64 {
         let address = memory.address;
         if memory.kind == Kind::Read {
             let high = u64::from(self.read_local(address).unwrap_or(0));
