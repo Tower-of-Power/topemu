@@ -1,4 +1,4 @@
-behaviour_rev 1 be16d319125e6c22 The new leap.rs reaches the states of Cpu::advance, and form metadata moved from a match to a table with the same rows.
+behaviour_rev 1 77eb5d15ad5a8c3b The new leap.rs reaches the states of Cpu::advance, and form metadata moved from a match to a table with the same rows.
 Decode 1 Short,Long,Illegal
 Execute 1 Clock,Commit,Exception,Abort,Bus,String,Maintenance ca2b4b6d185a00df load_system only became visible to the debugger register edit.
 Transfer 1 Clock,Request,Grant,Complete,NextBeat 86a92b346df9213b cpu.rs only gained debugger register edits, which restart an uncommitted instruction from decode, and read-only queries.

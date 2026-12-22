@@ -56,10 +56,7 @@ impl Cpu {
             return run;
         }
         // Wherever this stops, the phase says what the ordinary path does next.
-        loop {
-            let Some(first) = self.leap_fetch(bus, &mut run, limit, 0) else {
-                break;
-            };
+        while let Some(first) = self.leap_fetch(bus, &mut run, limit, 0) {
             let mut tail = 0;
             if instruction_len(first) == 4 {
                 self.s.frame.first = first;
