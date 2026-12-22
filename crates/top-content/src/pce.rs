@@ -24,8 +24,8 @@ use crate::{
     patch::{self, PatchError},
 };
 
-/// Whether a file is recognised as a `HuCard`: a `.pce` name and no other
-/// system's signature. `.sgx` is not recognised.
+/// Whether a file is recognised as a `HuCard`: a `.pce` or `.sgx` name and no
+/// other system's signature.
 #[must_use]
 pub fn is_hucard(path: &Path, head: &[u8], len: u64) -> bool {
     identify(path, head, len) == Err(Foreign::OtherSystem(top_cart::identify::PC_ENGINE_LABEL))
@@ -178,7 +178,8 @@ mod tests {
         let rom = card();
         let len = rom.len() as u64;
         assert!(is_hucard(Path::new("card.PCE"), &rom, len));
-        for name in ["card.bin", "card.sgx", "card"] {
+        assert!(is_hucard(Path::new("card.sgx"), &rom, len));
+        for name in ["card.bin", "card"] {
             assert!(!is_hucard(Path::new(name), &rom, len), "{name}");
         }
         assert!(!is_hucard(Path::new("card.pce"), b"PK\x03\x04", 4));

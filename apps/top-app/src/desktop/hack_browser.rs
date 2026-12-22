@@ -22,6 +22,9 @@ use top_ui::{
     settings::DataFolder,
 };
 
+/// The image choices and library system of a PC Engine card being patched.
+type PceKeep = (PceCard, top_content::Family);
+
 enum Job {
     Pictures(usize, u64),
     Play(usize),
@@ -30,8 +33,8 @@ enum Update {
     List(String, Vec<Hack>),
     Picture(u64, Picture),
     Progress(&'static str),
-    /// A patched image, with the image choices a PC Engine card keeps.
-    Launch(String, Vec<u8>, Option<PceCard>),
+    /// A patched image, with what a PC Engine card keeps.
+    Launch(String, Vec<u8>, Option<PceKeep>),
     Failed(String),
 }
 
@@ -97,7 +100,7 @@ impl Browser {
         false
     }
 
-    fn receive(&mut self, update: Update) -> Option<(String, Vec<u8>, Option<PceCard>)> {
+    fn receive(&mut self, update: Update) -> Option<(String, Vec<u8>, Option<PceKeep>)> {
         match update {
             Update::List(hash, entries) => {
                 self.sha1 = hash;
@@ -165,7 +168,7 @@ fn worker(
     };
     // PC Engine patches and hashes use the headerless CPU-order image. The
     // mapper is read from the unpatched card, so a patched copy keeps it.
-    let (bytes, card) = if family == top_content::Family::PcEngine {
+    let (bytes, card) = if family.is_pc_engine() {
         let prepared =
             top_content::pce::prepare_hucard(&bytes, launch::pce::card_options(config, &key), &[])
                 .map_err(io::Error::other)?;
@@ -173,7 +176,7 @@ fn worker(
             encoding: Some(top_content::pce::Encoding::CpuOrder),
             mapper: prepared.mapper().into(),
         };
-        (Arc::new(prepared.rom), Some(card))
+        (Arc::new(prepared.rom), Some((card, family)))
     } else {
         (bytes, None)
     };
@@ -346,7 +349,7 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         source: Source,
         title: String,
         bytes: Vec<u8>,
-        card: Option<PceCard>,
+        card: Option<PceKeep>,
     ) -> io::Result<()> {
         self.begin_launch();
         self.load_trace = crate::load_trace::Trace::start();
@@ -356,9 +359,14 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
             .filter(|g| g.files.notice.is_some())
             .map(|g| (g.key.as_str(), &g.files));
         let staged = match card {
-            Some(card) => {
-                launch::stage_pce_patched(&self.config.settings, &self.folders, source, bytes, card)
-            }
+            Some((card, family)) => launch::stage_pce_patched(
+                &self.config.settings,
+                &self.folders,
+                source,
+                bytes,
+                card,
+                family,
+            ),
             None => launch::stage_bytes_traced(
                 &self.config.settings,
                 &self.folders,

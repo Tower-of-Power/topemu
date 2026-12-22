@@ -620,7 +620,8 @@ pub(crate) fn bios_row_belongs_to(system: top_ui::game_list::System, key: &str) 
         | System::All
         | System::Unidentified
         | System::Nes
-        | System::PcEngine => false,
+        | System::PcEngine
+        | System::SuperGrafx => false,
         System::GameBoy => {
             key == Slot::SgbBios.key()
                 || key == Slot::Sgb2Bios.key()

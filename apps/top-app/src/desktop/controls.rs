@@ -219,7 +219,7 @@ const fn input_layout(family: top_content::Family) -> Layout {
             Layout::NeoGeoPocket
         }
         top_content::Family::Snes => Layout::Snes,
-        top_content::Family::PcEngine => Layout::PcEngine,
+        top_content::Family::PcEngine | top_content::Family::SuperGrafx => Layout::PcEngine,
         top_content::Family::Nes | top_content::Family::Fds => Layout::Nes,
     }
 }
