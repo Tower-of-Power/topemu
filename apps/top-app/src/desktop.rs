@@ -686,6 +686,7 @@ struct Running {
     reader: Option<Receiver<View>>,
     request: Option<ViewRequest>,
     palette_capture: bool,
+    a5200_video_capture: bool,
     event_feed: Option<events::Reader>,
     refresh: bool,
     display_rate: Option<Ratio>,

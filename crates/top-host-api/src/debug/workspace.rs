@@ -94,6 +94,7 @@ pub enum WorkspaceCommand {
     /// Atari Lynx event viewer and 16 MHz frame budget (`#424`).
     LynxEvents(bool),
     ClearLynxEvents,
+    A5200Video(bool),
     /// Configure opt-in Game Boy homebrew debug console hooks (`ld b,b` / `ld d,d`).
     GbConsole(super::GbConsoleConfig),
     /// Presentation-only SNES PPU layer visibility mask (`#959`).
@@ -180,6 +181,7 @@ impl WorkspaceCommand {
             Self::GbEvents(on) => probe.set_gb_events(on),
             Self::ClearGbEvents => probe.clear_gb_events(),
             Self::LynxEvents(on) => probe.set_lynx_events(on),
+            Self::A5200Video(on) => probe.set_a5200_video_tracking(on),
             Self::ClearLynxEvents => probe.clear_lynx_events(),
             Self::A2600Faults(on) => probe.set_a2600_faults(on),
             Self::ClearA2600Faults => probe.clear_a2600_faults(),

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Sample just the selected debugger tool, on the core thread.
 mod a2600;
+mod a5200;
 mod beam;
 mod faults;
 mod gb_apu;
@@ -69,6 +70,8 @@ pub(super) enum Panel {
     GbEvents,
     /// The Atari Lynx line × time event viewer and 16 MHz frame budget.
     LynxEvents,
+    A5200DisplayList,
+    A5200Dma,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
     PcfxTiming,
@@ -119,6 +122,7 @@ pub(super) struct Request {
     snes_spc_download: bool,
     gb_events_selected: Option<(u16, u16)>,
     lynx_events_selected: Option<u16>,
+    a5200_selected: Option<u16>,
     pcfx_video: top_host_api::PcfxVideoRequest,
 }
 
@@ -200,6 +204,11 @@ pub(super) enum Data {
         on: bool,
         view: Option<Box<GbEventsView>>,
         selected: Option<Box<gb_events::SelectedSource>>,
+    },
+    A5200DisplayList(Box<top_host_api::A5200DisplayListView>),
+    A5200Dma {
+        view: Box<top_host_api::A5200DmaView>,
+        selected: Option<Box<lynx_events::SelectedSource>>,
     },
     LynxEvents {
         on: bool,
@@ -291,6 +300,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.gb_events_tracking().is_some() {
         panels.push(Panel::GbEvents);
     }
+    if probe.a5200_video_tracking().is_some() {
+        panels.extend([Panel::A5200DisplayList, Panel::A5200Dma]);
+    }
     if probe.lynx_events_tracking().is_some() {
         panels.push(Panel::LynxEvents);
     }
@@ -350,6 +362,10 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
 }
 
 impl Request {
+    pub(super) fn a5200_video(&self) -> bool {
+        matches!(self.panel, Panel::A5200DisplayList | Panel::A5200Dma)
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per debugger panel.
     pub(super) fn capture(self, probe: &dyn Probe) -> Option<Data> {
         if self.panel == Panel::Render
@@ -560,6 +576,16 @@ impl Request {
                     .map(Box::new);
                 Data::GbEvents { on, view, selected }
             }
+            Panel::A5200DisplayList => {
+                Data::A5200DisplayList(Box::new(probe.a5200_display_list().ok()?))
+            }
+            Panel::A5200Dma => Data::A5200Dma {
+                view: Box::new(probe.a5200_dma().ok()?),
+                selected: self
+                    .a5200_selected
+                    .and_then(|pc| lynx_events::capture_selected(probe, pc))
+                    .map(Box::new),
+            },
             Panel::LynxEvents => {
                 let on = probe.lynx_events_tracking()?;
                 let view = on
@@ -618,6 +644,8 @@ pub(super) struct Tools {
     beam: beam::Beam,
     gb_events: gb_events::GbEvents,
     lynx_events: lynx_events::LynxEvents,
+    a5200_display_list: a5200::display_list::DisplayList,
+    a5200_dma: a5200::dma::Dma,
     neo_events: neo_events::NeoEvents,
     pcfx_events: pcfx_events::Events,
     pcfx_video: pcfx_video::Video,
@@ -754,6 +782,9 @@ impl Tools {
             gb_events_selected: (self.panel == Panel::GbEvents)
                 .then(|| self.gb_events.selected_pc())
                 .flatten(),
+            a5200_selected: (self.panel == Panel::A5200Dma)
+                .then_some(self.a5200_dma.selected_pc)
+                .flatten(),
             lynx_events_selected: (self.panel == Panel::LynxEvents)
                 .then(|| self.lynx_events.selected_pc())
                 .flatten(),
@@ -815,6 +846,14 @@ impl Tools {
                     ui.selectable_value(&mut self.panel, panel, name);
                 }
             }
+            for (panel, id) in [
+                (Panel::A5200DisplayList, "debug-a5200-dl"),
+                (Panel::A5200Dma, "debug-a5200-dma"),
+            ] {
+                if self.panels.contains(&panel) {
+                    ui.selectable_value(&mut self.panel, panel, top_i18n::t!(id));
+                }
+            }
             if self.panels.contains(&Panel::PcfxVideo) {
                 ui.selectable_value(
                     &mut self.panel,
@@ -860,6 +899,7 @@ impl Tools {
             .take_jump()
             .or_else(|| self.gb_events.take_jump())
             .or_else(|| self.lynx_events.take_jump())
+            .or_else(|| self.a5200_dma.jump.take())
             .or_else(|| self.pcfx_events.take_jump())?;
         self.panel = Panel::Cpu;
         Some((source, pc))
@@ -1013,6 +1053,14 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::A5200DisplayList, Data::A5200DisplayList(view)) => {
+                self.a5200_display_list.show(ui, view);
+                None
+            }
+            (Panel::A5200Dma, Data::A5200Dma { view, selected }) => {
+                self.a5200_dma.show(ui, view, selected.as_deref());
+                None
             }
             (Panel::LynxEvents, Data::LynxEvents { on, view, selected }) => {
                 let cmd = tracking(ui, *on, Action::LynxEvents, Action::ClearLynxEvents);
