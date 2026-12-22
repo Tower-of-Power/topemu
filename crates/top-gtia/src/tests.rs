@@ -705,3 +705,67 @@ fn invalid_state_is_rejected() {
 fn state_layout_is_locked() {
     top_state::file::assert_locked_layout(*b"GTIA", 1, top_state::file::layout::<State>());
 }
+
+#[test]
+fn bulk_matches_individual_clocks_with_register_and_dma_traffic() {
+    let mut random = 0x6ab7_189d_u32;
+    let mut byte = || {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        random.to_be_bytes()[0]
+    };
+    for mode in [0, 0x40, 0x80, 0xc0] {
+        let mut single = Gtia::power_on(NTSC);
+        single.write(0, W_PRIOR, mode);
+        let mut bulk = single.clone();
+        let mut expected = [None; LINE_CLOCKS as usize + 1];
+        for line in 0..192 {
+            let codes = [(); LINE_CLOCKS as usize].map(|()| byte());
+            let mut x = 0;
+            while x < LINE_CLOCKS {
+                let cycle = x / 2;
+                if x < 12 {
+                    let slot = if x < 2 {
+                        DmaSlot::Missiles
+                    } else {
+                        DmaSlot::Player((x / 2 - 1) & 3)
+                    };
+                    let value = byte();
+                    single.dma(cycle, slot, value, line & 1 != 0);
+                    bulk.dma(cycle, slot, value, line & 1 != 0);
+                }
+                let register = u16::from(byte() & 31);
+                let mut value = byte();
+                if register == W_PRIOR {
+                    value = if line % 8 == 0 {
+                        value
+                    } else {
+                        value & 0x3f | mode
+                    };
+                }
+                assert_eq!(
+                    single.write(cycle, register, value),
+                    bulk.write(cycle, register, value)
+                );
+                let count = usize::from((1 + byte() % 57).min(LINE_CLOCKS - x));
+                let start = usize::from(x);
+                let codes = &codes[start..start + count];
+                let expected = &mut expected[..=count];
+                expected.fill(None);
+                for (i, &code) in codes.iter().enumerate() {
+                    let at = x + u8::try_from(i).unwrap();
+                    let resolved = single.clock(at, code);
+                    if let Some(held) = resolved.held {
+                        expected[i] = Some(held);
+                    }
+                    expected[i + 1] = resolved.current;
+                }
+                let mut actual = [None; LINE_CLOCKS as usize];
+                let actual = &mut actual[..count];
+                assert_eq!(bulk.clock_bulk(x, codes, actual, Some), expected[0]);
+                assert_eq!(&*actual, &expected[1..]);
+                assert_eq!(bulk.snapshot(), single.snapshot(), "line {line}, x {x}");
+                x += u8::try_from(count).unwrap();
+            }
+        }
+    }
+}

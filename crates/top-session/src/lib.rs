@@ -548,11 +548,23 @@ impl Capture {
     }
 }
 
-#[derive(Clone)]
 struct Pcm {
     first: u64,
     frames: Vec<[i16; 2]>,
     complete: bool,
+}
+
+impl Clone for Pcm {
+    /// The capacity is the field's sample budget, so a copy must keep it.
+    fn clone(&self) -> Self {
+        let mut frames = Vec::with_capacity(self.frames.capacity());
+        frames.extend_from_slice(&self.frames);
+        Self {
+            first: self.first,
+            frames,
+            complete: self.complete,
+        }
+    }
 }
 
 impl Pcm {
