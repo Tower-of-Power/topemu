@@ -5,11 +5,11 @@
 //! coverage. A provisional pass is rewound before the core publishes retained
 //! picture, sound, rule actions or writes.
 
-use alloc::{boxed::Box, format, vec, vec::Vec};
+use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
     Inspect, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead, PceSpace},
+    pce::{Pce, PceRead},
 };
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
