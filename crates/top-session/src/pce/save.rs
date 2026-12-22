@@ -225,7 +225,7 @@ impl PceSession {
         Some(Effect {
             time: detach.cut,
             source: SourceId(0),
-            ordinal: detach.store as u64,
+            ordinal: detach.store as u16,
             kind: EffectKind::Message(Message {
                 text: format!(
                     "{name} is private to this session. Its progress is kept in savestates. Reopen the console to resume the shared save."
