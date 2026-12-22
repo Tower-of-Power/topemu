@@ -2209,3 +2209,24 @@ fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
             .all(|(tag, _, _)| tag != b"AURA" && tag != b"FXGA")
     );
 }
+
+#[test]
+fn pce_laseractive_rejects_unidentified_firmware() {
+    use top_core::pce::{
+        PceAccessories, PceError,
+        ld::{LdBoot, LdBootMedia, NEC_PAC_BIOS_LEN},
+    };
+
+    for (firmware, expected) in [
+        (None, PceError::LdFirmwareMissing),
+        (Some(vec![0; NEC_PAC_BIOS_LEN]), PceError::LdFirmwareInvalid),
+    ] {
+        let boot = LdBoot {
+            firmware: firmware.as_deref(),
+            media: LdBootMedia::LaserDisc(Box::default()),
+            hucard: None,
+        };
+        let result = System::new_pce_ld(boot, PceAccessories::default(), INSTANCE);
+        assert_eq!(result.err(), Some(expected));
+    }
+}

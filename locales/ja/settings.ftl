@@ -968,6 +968,13 @@ pcfx-exe-invalid = PC-FXGA のプログラムを読み込めませんでした: 
 # Context: Refusal to export PC-FX backup memory onto the file the console is saving to.
 pcfx-export-live = 別のファイルを選んでください。このファイルには本体がバックアップメモリを保存しています。
 
+settings-bios-slot-pce-nec-pac = LaserActive NEC PAC
+pce-ld-bios-missing = NEC PAC のファームウェアが見つかりません。
+pce-ld-bios-invalid = 検証済みの 512 KiB の NEC PAC ファームウェアイメージを選択してください。
+pce-ld-bios-region = 選択したファームウェア（{ $found }）は別の地域用です。
+pce-ld-bios-required = LD-ROM² にはこの地域用の NEC PAC ファームウェアが必要です。
+pce-ld-media-invalid = LD-ROM² イメージを開けませんでした。
+
 ## Atari 5200 (M-A52, ADR-0036 section 6).
 
 # Context: Cartridge section, Atari 5200 games: help above the cartridge type menu. Auto is the menu choice. Room: two lines.
