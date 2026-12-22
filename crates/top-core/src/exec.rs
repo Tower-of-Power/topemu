@@ -1037,6 +1037,14 @@ impl ResumeSet {
             .any(|key| key.site == site && key.at == at && key.occurrence == occurrence)
     }
 
+    fn rules(&self, site: StopSite, at: Time, occurrence: u64) -> Vec<u64> {
+        self.events
+            .iter()
+            .filter(|key| key.site == site && key.at == at && key.occurrence == occurrence)
+            .map(|key| key.rule_id)
+            .collect()
+    }
+
     pub(crate) fn filter<R>(
         &self,
         matches: &mut Vec<RuleMatch<R>>,
@@ -1868,6 +1876,79 @@ impl<X: Exec> Execution<'_, X> {
     #[inline(always)]
     pub(crate) fn probe_committed(&mut self, event: &ProbeEvent, commit: Option<u64>) {
         if X::OBSERVED {
+            self.probe_using::<false>(event, commit, |obs, resumed, exact, _| {
+                if resumed && let Some(probe) = exact {
+                    run_exact_probe(probe, obs, event)
+                } else {
+                    obs.probe(event, resumed)
+                }
+            });
+        }
+    }
+
+    pub(crate) fn a5200_timing(
+        &mut self,
+        position: top_bus::a5200::Position,
+        odd: bool,
+        edge: u64,
+        reset: bool,
+    ) {
+        if X::OBSERVED && self.filter.is_some() {
+            let at = self.time(edge);
+            let clock = u16::from(position.cycle) * 2 + u16::from(odd);
+            if let Some(obs) = self.exec.observer()
+                && let Flow::Stop(reason) = obs.a5200_timing(position, clock, at)
+            {
+                let site = if clock == 0 {
+                    StopSite::LineStart {
+                        raster: position.scanline,
+                    }
+                } else {
+                    StopSite::Observed { kind: clock }
+                };
+                self.collect_hit(
+                    Hit {
+                        site,
+                        at,
+                        source: top_bus::SourceId::Device(0),
+                        cut: Time {
+                            edge: edge + u64::from(reset),
+                            ..at
+                        },
+                        occurrence: 0,
+                        pending: !reset,
+                        reason,
+                    },
+                    false,
+                );
+            }
+        }
+    }
+
+    pub(crate) fn a5200_probe<P: Fn(u16) -> u8>(
+        &mut self,
+        event: &ProbeEvent,
+        context: &top_bus::a5200::Context<P>,
+    ) {
+        self.probe_using::<true>(event, None, |obs, resumed, _, waived| {
+            obs.a5200_probe(event, context, resumed, waived)
+        });
+    }
+
+    #[allow(clippy::inline_always)] // Preserve the compile-time unobserved path.
+    #[inline(always)]
+    fn probe_using<const CONTEXTUAL: bool>(
+        &mut self,
+        event: &ProbeEvent,
+        commit: Option<u64>,
+        probe: impl FnOnce(
+            &mut X::Obs,
+            bool,
+            Option<ExactProbe<X::Obs, Reason<X>>>,
+            &[u64],
+        ) -> Flow<Reason<X>>,
+    ) {
+        if X::OBSERVED {
             let collecting = self.filter.is_some();
             #[cfg(test)]
             let collecting = collecting || self.pass == Pass::Legacy;
@@ -1880,7 +1961,7 @@ impl<X: Exec> Execution<'_, X> {
                 }
                 let resumed = self.exec.resumed(event);
                 if let Some(obs) = self.exec.observer() {
-                    obs.probe(event, resumed);
+                    probe(obs, resumed, None, &[]);
                 }
                 return;
             }
@@ -1912,18 +1993,20 @@ impl<X: Exec> Execution<'_, X> {
                 && (master == MasterSlot::MasterSh2 as u8 || master == MasterSlot::SlaveSh2 as u8);
             let shared = !sh_instruction && self.last_commit[usize::from(master)] == at.edge;
             let pending = pending && !shared;
-            let resumed = pending
-                && self.exec.resume_set().is_some_and(|set| {
-                    !set.events.is_empty() && set.includes(site(), at, occurrence)
-                });
+            let resume = pending.then(|| self.exec.resume_set()).flatten();
+            let resumed = resume.is_some_and(|set| set.includes(site(), at, occurrence));
+            let exact = self.exact_probe;
+            let waived_ids = if CONTEXTUAL && resumed {
+                self.exec
+                    .resume_set()
+                    .map(|set| set.rules(site(), at, occurrence))
+            } else {
+                None
+            };
             let Some(obs) = self.exec.observer() else {
                 return;
             };
-            let flow = if resumed && let Some(probe) = self.exact_probe {
-                run_exact_probe(probe, obs, event)
-            } else {
-                obs.probe(event, resumed)
-            };
+            let flow = probe(obs, resumed, exact, waived_ids.as_deref().unwrap_or(&[]));
             let Flow::Stop(reason) = flow else {
                 return;
             };

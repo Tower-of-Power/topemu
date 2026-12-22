@@ -11,11 +11,13 @@ pub use workspace::WorkspaceCommand;
 mod a2600;
 mod a2600_events;
 mod a2600_render;
+mod a5200;
 mod audio;
 mod gb_apu;
 mod gb_events;
 mod gb_mapper;
 mod gb_ppu;
+mod huc6270;
 mod lspc;
 mod lynx_audio;
 mod lynx_buffers;
@@ -32,6 +34,7 @@ mod pce;
 mod pce_audio_cd;
 mod pce_faults;
 mod pce_timing;
+mod pcfx;
 mod profiler;
 mod snes_events;
 mod snes_hw;
@@ -44,11 +47,13 @@ mod ym2610;
 pub use a2600::*;
 pub use a2600_events::*;
 pub use a2600_render::*;
+pub use a5200::*;
 pub use audio::*;
 pub use gb_apu::*;
 pub use gb_events::*;
 pub use gb_mapper::*;
 pub use gb_ppu::*;
+pub use huc6270::*;
 pub use lspc::*;
 pub use lynx_audio::*;
 pub use lynx_buffers::*;
@@ -65,6 +70,7 @@ pub use pce::*;
 pub use pce_audio_cd::*;
 pub use pce_faults::*;
 pub use pce_timing::*;
+pub use pcfx::*;
 pub use profiler::*;
 pub use snes_events::*;
 pub use snes_hw::*;
@@ -1859,6 +1865,11 @@ pub trait Probe {
         0xff
     }
 
+    /// Interrupt-entry selectors offered by this CPU.
+    fn interrupt_breaks(&self, _master: SourceId) -> &'static [(&'static str, RuleTrigger)] {
+        &[]
+    }
+
     /// Whether the probe accepts native access expressions and hit policies.
     fn supports_conditional_access(&self, _master: SourceId) -> bool {
         false
@@ -1961,6 +1972,48 @@ pub trait Probe {
 
     fn field_info(&self) -> Option<crate::FieldInfo> {
         self.field().map(|field| field.info)
+    }
+
+    /// Whether this probe provides the passive PC-FX video pages.
+    fn pcfx_video_supported(&self) -> bool {
+        false
+    }
+
+    /// Capture the requested PC-FX video page at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if the view is unavailable.
+    fn pcfx_video_view(&self, _: PcfxVideoRequest) -> Result<PcfxVideoView, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// The armed state, if the PC-FX event collector is available.
+    fn pcfx_events_tracking(&self) -> Option<bool> {
+        None
+    }
+
+    /// Start or stop the passive event collector.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn set_pcfx_events(&mut self, _: bool) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Drop the retained events and start a fresh history.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn clear_pcfx_events(&mut self) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    /// Read the retained fields at the current cut.
+    ///
+    /// # Errors
+    /// Returns an admission error if capture is unavailable.
+    fn pcfx_events_view(&self) -> Result<PcfxEventsView, DebugError> {
+        Err(DebugError::Unsupported)
     }
 
     /// # Errors

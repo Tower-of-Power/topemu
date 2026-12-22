@@ -14,6 +14,19 @@
 //! normalized view has placeholder bytes (ADR-0035, U-2869). A failed read
 //! ends the stream after clocking out the preceding pair's last bit if needed
 //! (provisional error handling, U-2862/U-2867).
+//!
+//! A fixed host override changes data serialization at the same sector
+//! boundary as a guest speed change, using the latched guest mode to
+//! distinguish data from CD-DA. DSA replies, seeking, and CD-DA retain
+//! stock timing. Butch's FIFO accepts pairs while its feed is enabled and
+//! space is available. The spindle and Jerry route run without FIFO
+//! backpressure: at capacity the newest FIFO pair is dropped and unread
+//! pairs stay ordered. The existing threshold IRQ behavior remains in
+//! effect. Retail FIFO/BIOS qualification is open under U-2860; the
+//! fixed overrides are covered by the authored transport fixture.
+//!
+//! [1] `docs/adr/0035-atari-jaguar-family.md:99–147,336–341`.
+//! [2] `crates/top-butch/src/lib.rs:164–182`, FIFO and IRQ contract.
 
 use alloc::sync::Arc;
 use top_butch::Butch;
@@ -161,10 +174,11 @@ pub(super) struct Drive {
     pub sector: MemBlock,
     media: Arc<[CdMedia]>,
     grid: JagTimebase,
+    speed: super::CdSpeed,
 }
 
 impl Drive {
-    pub fn new(media: Arc<[CdMedia]>, grid: JagTimebase) -> Self {
+    pub fn new(media: Arc<[CdMedia]>, grid: JagTimebase, speed: super::CdSpeed) -> Self {
         let mut drive = Self {
             state: DriveState {
                 disc: (!media.is_empty()).then_some(0),
@@ -180,6 +194,7 @@ impl Drive {
             ),
             media,
             grid,
+            speed,
         };
         drive.reset(0, false);
         drive
@@ -303,12 +318,7 @@ impl Drive {
             }
             0x05 if arg == 0 => {
                 if core::mem::take(&mut self.state.paused) {
-                    self.state.next = Some(
-                        at.saturating_add(
-                            self.grid
-                                .external_half_period(self.state.sector_mode & 15 == 10),
-                        ),
-                    );
+                    self.state.next = Some(at.saturating_add(self.half_period()));
                 }
                 Some(OK)
             }
@@ -431,6 +441,11 @@ impl Drive {
         None
     }
 
+    fn half_period(&self) -> u64 {
+        self.grid
+            .external_half_period(self.speed.double_data(self.state.sector_mode))
+    }
+
     fn serial_edge(&mut self, at: u64, chip: &mut Butch) -> Option<SerialInput> {
         let phase = self.state.phase;
         if phase == 0 {
@@ -470,12 +485,7 @@ impl Drive {
             self.stop();
         } else {
             self.state.phase = (phase + 1) % HALF_EDGES;
-            self.state.next = Some(
-                at.saturating_add(
-                    self.grid
-                        .external_half_period(self.state.sector_mode & 15 == 10),
-                ),
-            );
+            self.state.next = Some(at.saturating_add(self.half_period()));
             if self.state.phase == 0 {
                 self.state.pair += 1;
                 if self.state.pair == PAIRS {

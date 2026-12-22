@@ -113,6 +113,12 @@ impl Cartridge {
         &self.rom
     }
 
+    /// The live bank selectors in window order.
+    #[must_use]
+    pub const fn banks(&self) -> [u8; 2] {
+        self.banks
+    }
+
     /// Reset bank state for a cold start: every register selects bank 0.
     pub fn power_on(&mut self) {
         self.banks = [0; 2];
