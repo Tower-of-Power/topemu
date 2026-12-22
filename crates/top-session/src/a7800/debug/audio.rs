@@ -67,7 +67,7 @@ impl super::A7800Session {
         let (tia, pokey) = self.a7800_debug_sound()?;
         let hz = self.system.a7800_timebase().ticks_per_second();
         Ok(A7800AudioView {
-            tia: crate::a2600::chips::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
+            tia: crate::tia::sound(&tia, hz, A7800Timebase::TIA_COLOUR),
             pokey: pokey
                 .map(|chip| chip.map(|chip| pokey_view(chip, hz * 1000 / A7800Timebase::CPU_FAST))),
             xm_pokey: self
