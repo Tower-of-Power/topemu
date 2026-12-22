@@ -3836,7 +3836,7 @@ pub trait Probe {
     /// The Atari 5200 cartridge payload as MADS source.
     ///
     /// # Errors
-    /// The same availability and integrity checks as [Self::cdl_export_source].
+    /// The same availability and integrity checks as [`Self::cdl_export_source`].
     fn a5200_cdl_export_mads(&self) -> Result<String, DebugError> {
         Err(DebugError::Unsupported)
     }

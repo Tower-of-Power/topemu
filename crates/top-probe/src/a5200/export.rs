@@ -293,9 +293,9 @@ fn bytes(out: &mut String, bytes: &[u8], comment: &str, dialect: Dialect) {
         }
         write!(out, "${byte:02X}").expect("writing to a string cannot fail");
     }
-    if !comment.is_empty() {
-        line!(out, " ; {comment}");
-    } else {
+    if comment.is_empty() {
         out.push('\n');
+    } else {
+        line!(out, " ; {comment}");
     }
 }
