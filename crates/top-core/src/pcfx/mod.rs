@@ -11,8 +11,10 @@ mod cd;
 pub mod debug;
 mod devices;
 mod frame;
+mod fxga;
 mod host;
 pub mod huc6261;
+mod huexe;
 mod input;
 mod interrupt;
 mod king;
@@ -31,9 +33,10 @@ pub use debug::{
 };
 pub use frame::{PcfxField, PcfxOutput};
 pub use host::PcfxHostEvent;
+pub use huexe::{HuExeError, HuExeProgram};
 pub use input::PcfxPortDevice;
 pub use machine::{
-    Pcfx, PcfxBios, PcfxBiosError, PcfxBiosQualification, PcfxBiosRevision, PcfxMachine,
+    Pcfx, PcfxBios, PcfxBiosError, PcfxBiosQualification, PcfxBiosRevision, PcfxBoard, PcfxMachine,
     PcfxProfile,
 };
 pub use state::{PcfxFileTools, PcfxScalars};
