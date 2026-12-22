@@ -149,8 +149,8 @@ fn jaguar_core_state_identity() {
     use top_time::DomainId;
 
     assert_eq!(Jag::REFERENCE_DOMAIN, DomainId::Jag);
-    assert_eq!(BEHAVIOUR_EPOCH, 12);
-    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 1));
+    assert_eq!(BEHAVIOUR_EPOCH, 14);
+    assert_eq!((JagMachine::CHUNK, JagMachine::VERSION), (*b"JAGB", 2));
     assert_eq!(
         DEVICE_CHUNKS,
         [
@@ -185,9 +185,11 @@ fn jaguar_core_state_identity() {
         (*b"JCRT", 0xe203_d0cd_ca61_0512),
         (*b"JBUT", 0xcdf4_8465_1ace_ed44),
         (*b"JDRV", 0x454b_1395_c5ac_3be4),
+        (*b"JNVM", 0x9559_3bb1_2db8_71f6),
     ] {
         assert_eq!(locked_layout(tag, 1), Some(digest));
     }
+    assert_eq!(locked_layout(*b"JAGB", 2), Some(0x0192_bd14_c09a_0a8b));
     assert_eq!(locked_layout(*b"JTOM", 2), Some(0x1ac3_3e42_2461_8d75));
     assert_eq!(locked_layout(*b"JPRT", 2), Some(0x2d2b_896e_b842_51aa));
     assert_eq!(locked_layout(*b"JBLT", 2), Some(0x0954_df23_f040_5f37));
@@ -1646,6 +1648,14 @@ fn gba_video_pak_identity() {
 }
 
 #[test]
+fn gba_ereader_identity() {
+    let (tag, version, layout) = top_core::gba::gba_ereader_layout();
+    assert_eq!((tag, version), (*b"GBAE", 1));
+    assert_eq!(layout, 0x572e_d697_21c3_9bd0);
+    top_state::file::assert_locked_layout(tag, version, layout);
+}
+
+#[test]
 fn gba_standalone_board_identity() {
     use top_core::gba::{GBA_BEHAVIOR_EPOCH, GBA_MACHINE_TAG, gba_file_layouts};
     use top_state::file;
@@ -1667,7 +1677,7 @@ fn gba_standalone_board_identity() {
             (*b"GBAC", 1),
             (*b"GBAF", 1),
             (*b"GBAI", 1),
-            (*b"GBAR", 1)
+            (*b"GBAR", 2)
         ]
     );
     for (tag, version, layout) in layouts {
@@ -2060,7 +2070,7 @@ fn atari_7800_board_chunk_registration() {
             POSITIONAL_REVISION,
             FRAME_CUT_REVISION
         ),
-        (*b"A780", 2, 2, 5, 3)
+        (*b"A780", 3, 2, 7, 3)
     );
     let layouts = a7800_file_layouts();
     assert_eq!(
@@ -2071,10 +2081,12 @@ fn atari_7800_board_chunk_registration() {
             (*b"A7MA", 1),
             (*b"A7TI", 1),
             (*b"A7RI", 1),
-            (*b"A7IO", 2),
+            (*b"A7IO", 3),
             (*b"A7AU", 1),
             (*b"A7CT", 2),
+            (*b"A7EX", 2),
             (*b"A7PK", 1),
+            (*b"A7EX", 1),
         ]
     );
     for (tag, version, layout) in layouts {
@@ -2145,4 +2157,55 @@ fn aurora_chunk_identity() {
         (id.path, id.key)
     });
     assert_eq!(memories, [(CHUNK, 1), (CHUNK, 2), (CHUNK, 3), (CHUNK, 4)]);
+}
+
+#[test]
+fn pcfxga_standalone_identity_requires_aurora_and_parallel_state() {
+    use top_core::pcfx::{Pcfx, PcfxBios, PcfxProfile};
+    use top_state::file;
+
+    let boot = |fxga| {
+        let bios = PcfxBios::synthetic(pcfx_fixture::mailbox_image().into_boxed_slice()).unwrap();
+        let profile = if fxga {
+            PcfxProfile::fxga(&bios, false)
+        } else {
+            PcfxProfile::console(&bios, false)
+        };
+        System::<Pcfx>::pcfx_power_on(profile, bios, INSTANCE).unwrap()
+    };
+    let card = boot(true);
+    let mut console = boot(false);
+    assert_eq!(console.behaviour_epoch(), 5);
+    assert_eq!(card.behaviour_epoch(), 1);
+    assert_ne!(
+        console.pcfx_replay_fingerprint(),
+        card.pcfx_replay_fingerprint()
+    );
+    assert!(card.pcfx_positional_len() > console.pcfx_positional_len());
+    let mut tools = card.pcfx_file_tools().unwrap();
+    let mut wire = vec![0; tools.bound];
+    let len = card.pcfx_save_file(&mut wire, &mut tools).unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    for (tag, version, layout) in [
+        (*b"FXGA", 1, 0xda85_2927_3d44_8dbc),
+        (*b"AURA", 1, 0xff8a_7126_1c4f_0e15),
+    ] {
+        assert!(chunks.contains(&(tag, version, layout)));
+        file::assert_locked_layout(tag, version, layout);
+    }
+    let mut console_tools = console.pcfx_file_tools().unwrap();
+    assert!(
+        console
+            .pcfx_load_file(&wire[..len], &mut console_tools)
+            .is_err()
+    );
+    let len = console
+        .pcfx_save_file(&mut wire, &mut console_tools)
+        .unwrap();
+    let chunks = file_chunks(&wire[..len]);
+    assert!(
+        chunks
+            .iter()
+            .all(|(tag, _, _)| tag != b"AURA" && tag != b"FXGA")
+    );
 }

@@ -31,6 +31,11 @@ pub enum PceSpace {
     ArcadeRam = 18,
     /// Arcade Card registers, offset 0 at CPU page `FF` offset `$1A00`.
     ArcadePorts = 19,
+    CardRam = 21,
+    BackupRam = 22,
+    CdWorkRam = 23,
+    SuperRam = 24,
+    AdpcmRam = 25,
 }
 
 #[derive(Clone, Copy)]
@@ -181,7 +186,7 @@ impl Devices {
                     base.write(data & 3);
                 }
                 PortWrite {
-                    pins: self.input.write(data),
+                    pins: self.input.write(data, at),
                     storage: None,
                 }
             }

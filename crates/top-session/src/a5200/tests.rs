@@ -306,7 +306,10 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
             session.active_integrity_claim(),
             Some(IntegrityClaim::Ranked)
         );
-        session.leave_integrity_claim();
+        assert!(CoreSession::probe(&mut session).is_none());
+        assert!(session.open_debugger().is_ok());
+        assert_eq!(session.active_integrity_claim(), None);
+        assert!(CoreSession::probe(&mut session).is_some());
         assert_eq!(session.reset(ResetKind::Soft), Ok(()));
         assert!(
             session
@@ -326,6 +329,11 @@ fn claim_dispatch_requires_eligible_cold_identity_and_sealed_verify_source() {
 
     let mut verify = fixture();
     verify.staging.firmware = FirmwareRole::Stock;
+    let mut recorder = fixture();
+    recorder.staging.firmware = FirmwareRole::Stock;
+    recorder.begin_movie().unwrap();
+    field(&mut recorder);
+    let movie = recorder.finish_movie().unwrap().unwrap();
     verify.start_movie(movie, true).unwrap();
     assert_eq!(
         verify.active_integrity_claim(),
@@ -453,4 +461,139 @@ fn full_input_queue_refuses_trackball_motion_and_fire_as_one_report() {
         Err(EventError::Full),
     );
     assert_eq!(session.state_hash().unwrap(), before);
+}
+
+#[test]
+fn open_monitor_pins_boot_identity_and_refuses_every_claim() {
+    let image = [0; 4096];
+    let resolved = resolve(&image, None).unwrap();
+    let boot = |role, firmware| {
+        A5200Session::boot(
+            &resolved,
+            Config::default(),
+            role,
+            firmware,
+            A5200Seed::Default,
+            NonZeroU64::MIN,
+        )
+        .unwrap()
+    };
+    let mut open = boot(FirmwareRole::Open, None);
+    let mut testboot = boot(FirmwareRole::Testboot, Some(&top_core::a5200::OPEN_BIOS));
+    let identity = open.boot_identity().unwrap();
+    assert_eq!(
+        identity.firmware,
+        Some((FirmwareRole::Open, open.machine().a5200_bios_sha256()))
+    );
+    assert_ne!(
+        identity.fingerprint,
+        testboot.boot_identity().unwrap().fingerprint
+    );
+    // Isolate the firmware gate from cartridge provenance.
+    open.staging.catalogued = true;
+    for claim in [IntegrityClaim::Hardcore, IntegrityClaim::Ranked] {
+        assert_eq!(
+            open.enter_integrity_claim(claim, Some(identity)),
+            Err(DebugError::Refused)
+        );
+        assert_eq!(open.active_integrity_claim(), None);
+    }
+    open.begin_movie().unwrap();
+    let movie = open.finish_movie().unwrap().unwrap();
+    let mut replay = boot(FirmwareRole::Open, None);
+    assert_eq!(
+        replay.start_movie(movie.clone(), true),
+        Err(StateError::Refused)
+    );
+    assert_eq!(replay.active_integrity_claim(), None);
+    assert_eq!(
+        testboot.start_movie(movie.clone(), false),
+        Err(StateError::Incompatible)
+    );
+    replay
+        .start_movie(A5200Movie::decode(&movie.encode()).unwrap(), false)
+        .unwrap();
+}
+mod debugger;
+
+mod memory_tools;
+
+#[test]
+fn video_debug_capture_is_read_only_and_detaches_when_disabled() {
+    let mut plain = fixture();
+    let mut observed = fixture();
+    assert_eq!(observed.a5200_video_tracking(), Some(false));
+    observed.set_a5200_video_tracking(true).unwrap();
+
+    // A cold field starts at raster zero. Use the next field to exercise all
+    // physical lines, including vertical blanking before the visible screen.
+    for index in 0..2 {
+        let expected = field(&mut plain);
+        let actual = field(&mut observed);
+        assert_eq!(
+            (actual.0, actual.1, actual.2.0, actual.3),
+            (expected.0, expected.1, expected.2.0, expected.3)
+        );
+        if index == 0 {
+            assert!(
+                observed
+                    .a5200_dma()
+                    .unwrap()
+                    .events
+                    .iter()
+                    .any(|event| matches!(
+                        event.detail,
+                        top_host_api::A5200EventDetail::Write {
+                            address: 0xc01a,
+                            ..
+                        }
+                    ) && event.pc == Some(0xb003))
+            );
+        }
+    }
+    let cut = observed.cut();
+    let hash = observed.state_hash().unwrap();
+    let dma = observed.a5200_dma().unwrap();
+    assert!(dma.slots.iter().all(|slot| slot.owner.is_some()));
+    assert_eq!(dma.screen.observed + dma.vbi.observed, 262 * 114);
+    let list = observed.a5200_display_list().unwrap();
+    assert_eq!(list.frame, dma.frame);
+    assert!(list.picture.is_some());
+    assert_eq!(list.charset[0].bytes.len(), 1024);
+    assert_eq!(observed.cut(), cut);
+    assert_eq!(observed.state_hash().unwrap(), hash);
+
+    observed.set_a5200_video_tracking(false).unwrap();
+    assert!(observed.staging.inspect.is_none());
+    assert!(observed.a5200_dma().unwrap().frame.is_none());
+}
+
+#[test]
+fn guest_fault_capture_is_opt_in_passive_and_clears() {
+    use top_host_api::{DebugError, Probe, guest::GuestDiagnosticKind};
+
+    let mut baseline = fixture();
+    let mut observed = fixture();
+    assert_eq!(observed.a5200_faults_tracking(), Some(false));
+    assert_eq!(observed.a5200_faults_view(), Err(DebugError::Unavailable));
+    observed.set_a5200_faults(true).unwrap();
+    assert!(observed.a5200_faults_view().unwrap().ram_armed);
+    let baseline_field = field(&mut baseline);
+    let observed_field = field(&mut observed);
+    assert_eq!(baseline_field.0, observed_field.0);
+    assert_eq!(baseline_field.1, observed_field.1);
+    assert_eq!(baseline_field.2.0, observed_field.2.0);
+    let view = observed.a5200_faults_view().unwrap();
+    assert!(
+        view.found
+            .iter()
+            .any(|d| d.kind == GuestDiagnosticKind::A5200UninitialisedRam && d.address == 0x80)
+    );
+
+    observed.clear_a5200_faults().unwrap();
+    assert!(observed.a5200_faults_view().unwrap().found.is_empty());
+    observed.set_a5200_faults(false).unwrap();
+    assert!(observed.staging.inspect.is_none());
+    observed.set_a5200_faults(true).unwrap();
+    assert!(!observed.a5200_faults_view().unwrap().ram_armed);
 }

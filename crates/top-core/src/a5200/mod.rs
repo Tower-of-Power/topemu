@@ -292,17 +292,24 @@ pub const FIELD_MAX: u64 = FIELD_TICKS + LINE_TICKS;
 pub const FIRST_FIELD_CUT: u64 = 248 * LINE_TICKS;
 
 mod board;
+mod mutation;
+pub use mutation::{DebugRegister, MutationError};
 mod controller;
+mod debug;
 mod gtia;
 mod output;
 mod run;
 mod state;
 mod video;
 
+mod open_bios;
 pub use board::{Config, Error, FirmwareRole, Input, Machine, Model};
 pub use controller::Device;
+pub use open_bios::{OPEN_BIOS, OPEN_BIOS_SHA1};
+pub use output::A5200ArmedOutput;
 pub use run::A5200Field;
 pub use state::A5200FileTools;
+pub use top_bus::a5200 as debug_bus;
 
 /// Static NTSC Atari 5200 composition.
 pub struct A5200;

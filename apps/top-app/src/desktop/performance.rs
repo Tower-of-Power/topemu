@@ -67,7 +67,7 @@ impl System {
                 Family::Snes => Self::Snes,
                 Family::Nes | Family::Fds => Self::Nes,
                 Family::Lynx => Self::Lynx,
-                Family::PcEngine => Self::PcEngine,
+                Family::PcEngine | Family::SuperGrafx => Self::PcEngine,
                 Family::MasterSystem | Family::GameGear | Family::Sg1000 | Family::Sc3000 => {
                     Self::Sega8
                 }
@@ -178,6 +178,9 @@ impl System {
             Stage::Presentation => "Frame overhead",
             Stage::Scheduler if matches!(self, Self::Ngcd | Self::NeoGeo) => "Scheduler loop",
             Stage::Scheduler if matches!(self, Self::Atari2600) => "Console (6507, TIA, RIOT)",
+            Stage::Scheduler if matches!(self, Self::Atari5200) => {
+                "Console (6502, ANTIC, GTIA, POKEY)"
+            }
             Stage::Scheduler if matches!(self, Self::Pocket) => "Console (scheduler, RTC, flash)",
             Stage::Scheduler if matches!(self, Self::GameBoy) => "Console (SM83, PPU, APU)",
             Stage::Scheduler if matches!(self, Self::Lynx) => "Console (65SC02, Mikey, Suzy)",
@@ -531,6 +534,7 @@ impl<I: top_runtime::input::InputProvider + Clone + 'static> Desktop<I> {
                 (Family::Fds, _) => "fds",
                 (Family::Lynx, _) => "lynx",
                 (Family::PcEngine, _) => "pce",
+                (Family::SuperGrafx, _) => "sgx",
                 (Family::Atari5200, _) => "a52",
             }
         };

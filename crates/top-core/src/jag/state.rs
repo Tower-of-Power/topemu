@@ -12,7 +12,7 @@ use top_state::{
         MediaPolicy, Medium, PowerOn, Schema, Visitor,
     },
 };
-use top_time::{Ratio, Time};
+use top_time::Time;
 
 use super::{
     Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
@@ -24,6 +24,7 @@ use super::{
     firmware::{Console, Firmware, Image},
     gpu, jerry,
     machine::{DSP, EPOCH, GPU, POLICY, cpu_config},
+    nvm::{MemoryTrack, NvmState},
     op,
     ports::Ports,
     tom::Tom,
@@ -31,6 +32,7 @@ use super::{
 use crate::{CdMedia, System};
 
 const BOARD: ([u8; 4], [u8; 4]) = (*b"JAGB", [0; 4]);
+const BOARD_VERSION: u16 = 2;
 const BUS: ([u8; 4], [u8; 4]) = (*b"JBUS", [1, 0, 0, 0]);
 const CPU: ([u8; 4], [u8; 4]) = (*b"JG68", [2, 0, 0, 0]);
 
@@ -56,13 +58,18 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
 /// Canonical audio continuation.
 pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 
+/// Stable File identity field that includes resolved machine options.
+pub const STATE_SETTINGS: &str = "board, firmware and grid";
+
 pub struct Parameters {
     pub(super) profile: Profile,
     pub(super) grid: JagTimebase,
     pub(super) console: Console,
+    pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
+    memory_track: Option<MemoryTrack>,
     seed: u64,
-    geometry: [u8; 40],
+    geometry: [u8; 42],
     media: Vec<Medium>,
     pub(super) discs: Arc<[CdMedia]>,
 }
@@ -74,9 +81,10 @@ impl Parameters {
         discs: Arc<[CdMedia]>,
         seed: u64,
         tables: u64,
+        options: super::JagOptions,
     ) -> Self {
-        let grid = JagTimebase::new(firmware.profile.region, Ratio::IDENTITY)
-            .expect("stock Jaguar timebase");
+        let grid = JagTimebase::new(firmware.profile.region, options.clock_scale.ratio())
+            .expect("supported Jaguar timebase");
         let medium = |image: Option<&Image>| {
             image.map_or(
                 Medium {
@@ -95,10 +103,19 @@ impl Parameters {
             medium(firmware.expansion.as_ref()),
             medium(cart.map(|cart| &cart.image)),
         ]);
+        if let Some(seed) = &firmware.cd_eeprom_seed {
+            media.push(Medium {
+                hash: Sha256::digest(seed).into(),
+                len: seed.len() as u64,
+            });
+        }
         media.extend(discs.iter().map(disc_medium));
         let cart_profile = cart.map(Cartridge::profile);
-        let eeprom = cart_profile.and_then(|profile| profile.eeprom);
-        let mut geometry = [0; 40];
+        let memory_track = firmware.memory_track;
+        let eeprom = cart_profile
+            .filter(|_| memory_track.is_none())
+            .and_then(|profile| profile.eeprom);
+        let mut geometry = [0; 42];
         geometry[0] = firmware.profile.board as u8;
         geometry[1] = u8::from(firmware.profile.region == JagStandard::Pal);
         geometry[2] = firmware.console_class as u8;
@@ -108,17 +125,28 @@ impl Parameters {
             .map_or(0, |_| firmware.expansion_class as u8 + 1);
         geometry[4] = if firmware.expansion.is_some() { 2 } else { 0 }; // Butch revision
         geometry[5] = eeprom.map_or(0, |part| part as u8);
+        // Stock timing and idle-loop settings leave these option bytes zero.
+        geometry[6] = options.cd_speed as u8;
+        geometry[7] = if options.idle_loop_skip {
+            super::JagOptions::IDLE_RULES
+        } else {
+            0
+        };
         geometry[8..16].copy_from_slice(&grid.ticks_per_second().to_be_bytes());
         geometry[16..24].copy_from_slice(&grid.system_period().get().to_be_bytes());
         geometry[24..32].copy_from_slice(&tables.to_be_bytes());
         geometry[32..40].copy_from_slice(
             &(cart_profile.map_or(0, |profile| profile.rom_bytes) as u64).to_be_bytes(),
         );
+        geometry[40] = memory_track.map_or(0, |part| part as u8);
+        geometry[41] = u8::from(firmware.cd_eeprom_seed.is_some());
         Self {
             profile: firmware.profile,
             console: firmware.console_class,
             eeprom,
+            memory_track,
             grid,
+            options,
             seed,
             geometry,
             media,
@@ -158,7 +186,7 @@ impl Parameters {
                     bytes: POLICY,
                 },
                 IdentityField {
-                    name: "board, firmware and grid",
+                    name: STATE_SETTINGS,
                     bytes: &self.geometry,
                 },
             ],
@@ -227,6 +255,8 @@ struct CdScalars {
     chip: top_butch::Butch,
     #[id(2)]
     drive: DriveState,
+    #[id(3)]
+    nvm: NvmState,
 }
 
 #[derive(Clone, Copy, Pod)]
@@ -265,6 +295,7 @@ impl JagMachine {
             cd: self.board.cd.as_ref().map(|cd| CdScalars {
                 chip: cd.chip,
                 drive: cd.drive.state,
+                nvm: cd.nvm.state(),
             }),
             base: BoardScalars {
                 cpu,
@@ -295,7 +326,7 @@ impl Stateful for JagMachine {
     type Scalars = JagScalars;
     type Config = Parameters;
     const CHUNK: [u8; 4] = BOARD.0;
-    const VERSION: u16 = 1;
+    const VERSION: u16 = BOARD_VERSION;
 
     fn config(&self) -> &Parameters {
         &self.params
@@ -309,6 +340,7 @@ impl Stateful for JagMachine {
         if let (Some(cd), Some(saved)) = (&mut self.board.cd, &s.cd) {
             cd.chip = saved.chip;
             cd.drive.state = saved.drive;
+            cd.nvm.restore(saved.nvm);
         }
         let s = &s.base;
         self.board.state = s.board;
@@ -333,7 +365,7 @@ impl Stateful for JagMachine {
     }
 
     fn describe_instances<W: Put>(w: &mut W) {
-        describe::<BoardState>(w, BOARD, 1);
+        describe::<BoardState>(w, BOARD, BOARD_VERSION);
         describe::<BusState>(w, BUS, 1);
         describe::<top_m68000::Scalars>(w, CPU, 1);
         describe::<Tom>(w, super::tom::CHUNK, super::tom::VERSION);
@@ -352,6 +384,7 @@ impl Stateful for JagMachine {
         if self.params.has_cd() {
             describe::<top_butch::Butch>(w, cdunit::CHUNK, 1);
             describe::<DriveState>(w, cdunit::DRIVE_CHUNK, 1);
+            describe::<NvmState>(w, cdunit::NVM_CHUNK, cdunit::NVM_VERSION);
         }
     }
 
@@ -400,6 +433,7 @@ impl Stateful for JagMachine {
         if let Some(cd) = cd {
             hash!(cdunit::CHUNK, cd.chip);
             hash!(cdunit::DRIVE_CHUNK, cd.drive);
+            hash!(cdunit::NVM_CHUNK, cd.nvm);
         }
         hash!(AUDIO_CHUNK, s.audio);
     }
@@ -436,6 +470,11 @@ impl Stateful for JagMachine {
                 cut.edge,
                 cd.chip.mechanism_reset(),
             ) || !cd.chip.valid_at(cut.edge, turn, cd.drive.seeking())
+                || !cd.nvm.valid_at(
+                    config.memory_track,
+                    cut.edge,
+                    config.grid.ticks_per_second(),
+                )
             {
                 return Err(StateError::InvalidScalar);
             }
@@ -461,11 +500,9 @@ impl Stateful for JagMachine {
             || !s.bus.matches_risc(DSP, s.dsp.pending())
             || !s.jerry.valid_at(cut.edge, period)
             || !s.audio.valid_at(cut.edge, config.grid.audio_48k_period())
-            || !s
-                .op
-                .valid_at(&s.bus, &s.tom.raster, cut.edge, period, s.board.unlocked)
+            || !s.op.valid_at(&s.bus, &s.tom.raster, cut.edge, period)
             || !blitter::Blitter::from_state(&s.blitter)
-                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period, s.board.unlocked))
+                .is_some_and(|b| b.valid_at(&s.bus, cut.edge, period))
         {
             return Err(StateError::InvalidScalar);
         }
@@ -482,6 +519,10 @@ impl Stateful for JagMachine {
         }
         if let Some(cd) = &self.board.cd {
             f(&cd.drive.sector);
+            f(&cd.nvm.eeprom.memory);
+            if let Some(flash) = cd.nvm.flash_memory() {
+                f(flash);
+            }
         }
     }
 
@@ -494,6 +535,10 @@ impl Stateful for JagMachine {
         }
         if let Some(cd) = &mut self.board.cd {
             f(&mut cd.drive.sector);
+            f(&mut cd.nvm.eeprom.memory);
+            if let Some(flash) = cd.nvm.flash_memory_mut() {
+                f(flash);
+            }
         }
     }
 }
@@ -518,7 +563,7 @@ fn visit<T: Pod>(
 impl FileMachine for JagMachine {
     fn visit<V: Visitor>(s: &mut JagScalars, v: &mut V) -> Result<(), Error> {
         let s = &mut s.base;
-        visit(v, BOARD, 1, &mut s.board)?;
+        visit(v, BOARD, BOARD_VERSION, &mut s.board)?;
         visit(v, BUS, 1, &mut s.bus)?;
         s.cpu.visit_cpu(
             CPU.1,
@@ -546,6 +591,7 @@ impl FileMachine for JagMachine {
             let cd = s.cd.get_or_insert_with(CdScalars::default);
             visit(v, cdunit::CHUNK, 1, &mut cd.chip)?;
             visit(v, cdunit::DRIVE_CHUNK, 1, &mut cd.drive)?;
+            visit(v, cdunit::NVM_CHUNK, cdunit::NVM_VERSION, &mut cd.nvm)?;
         } else {
             s.cd = None;
         }
@@ -643,7 +689,9 @@ impl System<Jag> {
             profile: src.profile,
             grid: src.grid,
             console: src.console,
+            options: src.options,
             eeprom: src.eeprom,
+            memory_track: src.memory_track,
             seed: src.seed,
             geometry: src.geometry,
             media: src
@@ -676,7 +724,6 @@ impl System<Jag> {
 fn registered_file_layouts_match_descriptors() {
     use file::{CpuImage, assert_locked_layout, layout};
     for (tag, digest) in [
-        (BOARD.0, layout::<BoardState>()),
         (BUS.0, layout::<BusState>()),
         (CPU.0, layout::<CpuImage<top_m68000::Scalars>>()),
         (gpu::CHUNK.0, layout::<top_jrisc::Continuation>()),
@@ -684,9 +731,11 @@ fn registered_file_layouts_match_descriptors() {
         (AUDIO_CHUNK.0, layout::<top_audio::StereoBox>()),
         (cdunit::CHUNK.0, layout::<top_butch::Butch>()),
         (cdunit::DRIVE_CHUNK.0, layout::<DriveState>()),
+        (cdunit::NVM_CHUNK.0, layout::<NvmState>()),
     ] {
         assert_locked_layout(tag, 1, digest);
     }
+    assert_locked_layout(BOARD.0, BOARD_VERSION, layout::<BoardState>());
     assert_locked_layout(
         super::ports::CHUNK.0,
         super::ports::VERSION,

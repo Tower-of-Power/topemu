@@ -278,8 +278,19 @@ impl Window {
                 let text = self.input.trim();
                 if cpu.is_some() {
                     request.expression = Some(text.to_owned());
-                } else if let Some(offset) =
-                    super::parse_address(text).filter(|&offset| offset <= region.end)
+                } else if let Some(offset) = (if request.space == top_host_api::PCE_PHYSICAL_SPACE
+                    && view
+                        .cpus()
+                        .iter()
+                        .any(|cpu| cpu.name == top_host_api::PCE_CPU_NAME)
+                    && text.contains(':')
+                {
+                    top_host_api::parse_pce_bank_address(text)
+                        .map(|address| u64::from(address.physical()))
+                } else {
+                    super::parse_address(text)
+                })
+                .filter(|&offset| offset <= region.end)
                 {
                     request.start = offset;
                 } else {
@@ -401,10 +412,10 @@ fn show_writer(
                         format!(" ({name}+${offset:X})")
                     }
                 });
+            let address = super::listing_address(cpu, pc);
             let text = format!(
-                "Last written by {} at PC ${pc:0w$X}{symbol} {value_time}",
-                cpu.name,
-                w = cpu.address_digits
+                "Last written by {} at PC ${address}{symbol} {value_time}",
+                cpu.name
             );
             let link = ui.link(text);
             describe(ui, &link, "Show writing instruction in the listing");
@@ -418,7 +429,7 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
         let label = ui.label("Space");
         let name = space_name(view, *space).unwrap_or("Unavailable");
         egui::ComboBox::from_id_salt("space")
-            .selected_text(name)
+            .selected_text(memory_label(name))
             .show_ui(ui, |ui| {
                 for cpu in view.cpus() {
                     if ui.selectable_value(space, cpu.space, cpu.name).clicked() {
@@ -428,7 +439,7 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
                 for &(id, name) in view.address_spaces() {
                     if !view.cpus().iter().any(|cpu| cpu.space == id)
                         && view.memory_len(id).is_some_and(|length| length != 0)
-                        && ui.selectable_value(space, id, name).clicked()
+                        && ui.selectable_value(space, id, memory_label(name)).clicked()
                     {
                         ui.close();
                     }
@@ -450,6 +461,15 @@ fn selectors(ui: &mut Ui, view: &View, space: &mut AddressSpace, group: &mut Gro
             .labelled_by(label.id)
             .on_hover_text("Big-endian byte order");
     });
+}
+
+pub(super) fn memory_label(name: &str) -> egui::WidgetText {
+    use top_probe::symbols::pce::{ARCADE_PORTS, ARCADE_RAM};
+    match name {
+        ARCADE_RAM => top_i18n::t!("shell-pce-arcade-ram").into(),
+        ARCADE_PORTS => top_i18n::t!("shell-pce-arcade-ports").into(),
+        _ => super::tools::a5200_shadow_label(name).map_or_else(|| name.into(), Into::into),
+    }
 }
 
 fn space_name(view: &View, space: AddressSpace) -> Option<&'static str> {

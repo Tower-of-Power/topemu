@@ -13,6 +13,8 @@ mod debug;
 pub mod guest;
 pub mod keyboard;
 pub mod observe;
+#[path = "debug/pcfx_timing.rs"]
+pub mod pcfx_timing;
 
 pub use achievements::{AchievementConsole, AchievementMemory};
 pub use av::*;
@@ -545,7 +547,9 @@ impl OptionDef {
 }
 
 pub trait OptionSet {
-    /// An option may be visible only under a particular parent choice.
+    /// An option may be visible only under particular choices of a parent
+    /// option, listed in the second string and separated by `|`. An option
+    /// under a hidden parent is hidden too.
     fn visible_when(&self, _key: &str) -> Option<(&str, &str)> {
         None
     }

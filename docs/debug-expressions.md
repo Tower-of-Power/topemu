@@ -278,3 +278,32 @@ accept an optional space `lynx`/`bus` (default when omitted), `dram`/`ram`,
 Loaded 65SC02 symbols resolve as bare unique names or `65sc02:name` /
 `lynx:name`. See the [Atari Lynx debugger guide](debug-atari-lynx.md#expressions)
 for examples.
+
+## PC Engine conditions
+
+Use `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S`, `cpu.P`, `cpu.PC` and
+`cpu.MPR0` through `cpu.MPR7` for the register image at the probe.
+`flag_n`, `flag_v`, `flag_t`, `flag_d`, `flag_i`, `flag_z` and
+`flag_c` read individual status bits. `tick` is the master edge.
+
+`address`, `physical`, `page` and `bank` describe the matched transfer.
+`value` reads the write payload, sampled read byte or storage-backed opcode.
+`status` exists after a read or write strobe. `peek8(cpu, address)` and
+`peek8(physical, address)` read backed storage without invoking guest ports.
+For example, `cpu.MPR1 == $f8 && value == $42` can qualify a write rule
+on MPR page 1.
+
+## Atari 5200
+
+SALLY rules use `cpu.PC`, `cpu.A`, `cpu.X`, `cpu.Y`, `cpu.S` and
+`cpu.P`. Names are case-insensitive. `scanline` is the physical ANTIC
+line, `cycle` is its 0–113 CPU slot, and `frame` is the number of
+elapsed field boundaries. `tick` is the scheduler edge. Access rules
+can reference `address` and, on post-access rules, `value`.
+
+ANTIC, GTIA and POKEY register symbols have their canonical CPU addresses.
+For example, `address == gtia.COLBK && value == $28` can qualify a write,
+and `peek8(cpu, antic.NMIST) & $80` reads ANTIC's interrupt status.
+`peek8`, `peek16le` and `peek16be` use the live cartridge mapping and
+leave the bus, bank selectors and chips untouched. A write-only symbol
+still has an address. Peeking there has the chip's normal read decode.

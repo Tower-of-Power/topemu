@@ -113,14 +113,26 @@ impl Cartridge {
         &self.rom
     }
 
+    /// The live bank selectors in window order.
+    #[must_use]
+    pub const fn banks(&self) -> [u8; 2] {
+        self.banks
+    }
+
     /// Reset bank state for a cold start: every register selects bank 0.
     pub fn power_on(&mut self) {
         self.banks = [0; 2];
     }
 
+    /// Whether a selecting read drives the newly selected bank.
+    #[must_use]
+    pub const fn reads_from_switched_bank(&self) -> bool {
+        self.super_cart_banks().is_some()
+    }
+
     /// A real bus read, including any bank switch it causes.
     pub fn read(&mut self, address: u16) -> Option<u8> {
-        if self.super_cart_banks().is_some() {
+        if self.reads_from_switched_bank() {
             // The byte comes from the newly selected bank.
             self.access(address);
             self.peek(address)

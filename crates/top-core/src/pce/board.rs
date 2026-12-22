@@ -400,6 +400,7 @@
 //! - U-1649 tracks Memory Base 128 serial tail timing.
 //! - U-1650 tracks board revisions and cold-state behavior.
 //! - U-1651 tracks expansion signature, BRAM gate and firmware differences.
+//! - U-1653 tracks the minimum controller select settling interval.
 //!
 //! ## References and provenance
 //!
@@ -478,8 +479,9 @@ use super::{
     cd::{self, CdBoot, CdView, CommandRecord, TrayEvent},
     expansion::Expansion,
     input::{
-        Input, PadState, PceButtons,
+        Input, PceButtons, PceDeviceInput,
         memory_base::{MemoryBase, MemoryBaseState},
+        port::PortEvent,
     },
     mapper::{self, SlotCard, arcade::PceArcadeView},
     profile::{PceMapper, PceProfile},
@@ -527,6 +529,8 @@ pub enum PceError {
     Past,
     QueueFull,
     OrdinalExhausted,
+    /// The installed topology has no device in that slot that takes the input.
+    Device,
     CdMedia,
     CdUnavailable,
     /// The Arcade Card Duo adds no 192 KiB, so it needs Super CD-ROM² or
@@ -540,7 +544,13 @@ pub enum PceError {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceHostInput {
+    /// Buttons of the pad in the socket, or in the tap's first socket.
     Pad(PceButtons),
+    /// A change to the device in a tap slot. A single socket is slot 0.
+    Device {
+        slot: u8,
+        input: PceDeviceInput,
+    },
     Reset,
 }
 
@@ -767,7 +777,7 @@ impl System<Pce> {
                     mapper::PAGE * if dual_video { 4 } else { 1 },
                 ),
                 card,
-                input: Input::Pad(PadState::default()),
+                input: Input::new(profile.controller),
                 memory_base: accessories.memory_base.then(MemoryBase::new),
                 expansion,
                 video: if single_video {
@@ -786,8 +796,9 @@ impl System<Pce> {
     /// Enqueue a host input on the PCE grid. An omitted time means the cut.
     ///
     /// # Errors
-    /// Rejects a foreign, past or out-of-range time, a full queue or an
-    /// exhausted acceptance ordinal before changing the board.
+    /// Rejects a foreign, past or out-of-range time, an input the installed
+    /// controller does not take, a full queue or an exhausted acceptance
+    /// ordinal before changing the board.
     pub fn pce_input(&mut self, at: Option<Time>, input: PceHostInput) -> Result<u64, PceError> {
         let cut = self.cut();
         let tick = Grid::edge(at.unwrap_or(cut)).map_err(PceError::Time)?;
@@ -797,18 +808,48 @@ impl System<Pce> {
         if !Machine::live_cut(tick) || !Machine::live_cut(tick + 1) {
             return Err(PceError::Time(PceTimeError::Horizon));
         }
-        let tray_queued = self.machine.sys.devices.expansion.queued_tray();
-        let board = &mut self.machine.sys.board;
+        // The CORE1 pad and every reset use the board queue. Port topologies
+        // keep their device events with the port.
+        let controller = self.machine.sys.params.profile.controller;
+        let (slot, device) = match input {
+            PceHostInput::Reset => (0, None),
+            PceHostInput::Pad(pressed) => (0, Some(PceDeviceInput::Buttons(pressed))),
+            PceHostInput::Device { slot, input } => (slot, Some(input)),
+        };
+        if let Some(device) = device {
+            let fitted = controller.slots().get(usize::from(slot)).copied();
+            let digital_only =
+                controller.is_digital() && !matches!(device, PceDeviceInput::Buttons(_));
+            if digital_only || !fitted.is_some_and(|fitted| fitted.accepts(device)) {
+                return Err(PceError::Device);
+            }
+        }
+        let sys = &mut self.machine.sys;
+        let tray_queued = sys.devices.expansion.queued_tray();
+        let board = &mut sys.board;
         let ordinal = board.ordinal;
         let next = ordinal.checked_add(1).ok_or(PceError::OrdinalExhausted)?;
+        let port = sys.devices.input.port_mut();
         let len = board.queued();
-        if len + tray_queued == usize::from(QUEUE) {
+        let port_queued = port.as_ref().map_or(0, |port| port.queued());
+        if len + tray_queued + port_queued >= usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
-        let index = board.queue[..len].partition_point(|event| event.tick <= tick);
-        board.queue.copy_within(index..len, index + 1);
-        board.queue[index] = StampedInput::new(tick, ordinal, input);
-        board.queue_len += 1;
+        match (port, device) {
+            (Some(port), Some(device)) => {
+                port.push(PortEvent::new(tick, ordinal, slot, device));
+            }
+            (_, device) => {
+                let pad = match device {
+                    Some(PceDeviceInput::Buttons(pressed)) => Some(pressed),
+                    _ => None,
+                };
+                let index = board.queue[..len].partition_point(|event| event.tick <= tick);
+                board.queue.copy_within(index..len, index + 1);
+                board.queue[index] = StampedInput::new(tick, ordinal, pad);
+                board.queue_len += 1;
+            }
+        }
         board.ordinal = next;
         self.debug_admissions = self.debug_admissions.wrapping_add(1);
         Ok(ordinal)
@@ -840,8 +881,13 @@ impl System<Pce> {
         if disc.is_some_and(|slot| usize::from(slot) >= machine.params.disc_count()) {
             return Err(PceError::CdMedia);
         }
+        let port_queued = machine
+            .devices
+            .input
+            .port()
+            .map_or(0, super::input::port::PortState::queued);
         let board = &mut machine.board;
-        if board.queued() + cd.queued() == usize::from(QUEUE) {
+        if board.queued() + cd.queued() + port_queued >= usize::from(QUEUE) {
             return Err(PceError::QueueFull);
         }
         let ordinal = board.ordinal;

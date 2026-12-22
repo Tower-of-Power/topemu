@@ -130,6 +130,22 @@ fn a2600_scheme(
     }
 }
 
+/// The Atari 5200 cartridge type: Auto, or the one the player forces.
+fn a5200_scheme(
+    page: &mut CartridgePage,
+    config: &top_runtime::config::Config,
+    key: &str,
+    bytes: &[u8],
+) {
+    page.a5200_cartridge = true;
+    page.choices = std::iter::once((AUTO_BOARD.to_owned(), "Auto".to_owned()))
+        .chain(launch::a5200::scheme_choices())
+        .collect();
+    page.selected = launch::a5200::chosen_scheme(config, key)
+        .map_or_else(|| AUTO_BOARD.to_owned(), launch::a5200::scheme_id);
+    (page.in_use, page.problem) = launch::a5200::cartridge_status(config, key, bytes);
+}
+
 /// The interface language a config value asks for, resolved against the
 /// system locale when it is Auto (ADR-0023).
 pub(super) fn interface_locale(language: &str) -> top_i18n::LocaleSnapshot {
@@ -553,6 +569,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         };
         if launch::ngcd::game_key(&key)
             || launch::tdo::game_key(&key)
+            || launch::pcfx::game_key(&key)
             || launch::mld::is_game_key(&key)
             || self
                 .game
@@ -689,13 +706,15 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                     }
                     if resolution.family == Family::Atari2600 {
                         a2600_scheme(&mut page, config, &key, &bytes, &source);
+                    } else if resolution.family == Family::Atari5200 {
+                        a5200_scheme(&mut page, config, &key, &bytes);
                     } else if resolution.family.is_game_boy() {
                         (page.in_use, page.problem) =
                             launch::gb::cartridge_status(config, &key, &bytes, &source);
                     } else if resolution.family == Family::Lynx {
                         (page.in_use, page.problem) =
                             launch::lynx::cartridge_status(config, &key, &bytes);
-                    } else if resolution.family == Family::PcEngine {
+                    } else if resolution.family.is_pc_engine() {
                         page.in_use = launch::pce::describe_board_short(config, &key, &bytes)
                             .unwrap_or_default();
                     } else if resolution.family == Family::Snes {
@@ -915,6 +934,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         let snes_key = change.key.starts_with("snes.");
         let nes_key = change.key.starts_with("nes.");
         let pce_key = change.key.starts_with("pce.");
+        let a5200_key = change.key.starts_with("a5200.");
         let md_port = top_session::PAD_KEYS.contains(&change.key.as_str());
         let sms_port = top_session::SMS_PORT_KEYS.contains(&change.key.as_str());
         let sms_3d = matches!(
@@ -1020,6 +1040,38 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             }
             return Ok(());
         }
+        // The controllers in an Atari 5200's jacks are read at start; how the
+        // host drives them applies now.
+        if changed_key.starts_with("a5200.port") {
+            if let Some(game) = &mut self.game
+                && game.family == Family::Atari5200
+                && scope.as_ref().is_none_or(|key| key == &game.key)
+            {
+                let sticks = launch::a5200::sticks(&self.config.settings, &game.key);
+                game.core.send(Command::A5200Sticks(sticks))?;
+            }
+            return Ok(());
+        }
+        if let Some(port) = launch::pcfx::PORTS
+            .iter()
+            .position(|&key| key == changed_key)
+        {
+            for game in self.game.iter_mut().chain(
+                self.compare
+                    .iter_mut()
+                    .map(super::compare::Compare::running_mut),
+            ) {
+                if launch::pcfx::game_key(&game.key)
+                    && scope.as_ref().is_none_or(|key| key == &game.key)
+                {
+                    let [one, two] = launch::pcfx::ports(&self.config.settings, &game.key);
+                    let (port, device) = if port == 0 { (0, one) } else { (1, two) };
+                    game.core.send(Command::SetPortDevice { port, device })?;
+                    game.refresh = true;
+                }
+            }
+            return Ok(());
+        }
         if let ApplySetting::Live(event) | ApplySetting::FinalPresentation(event) = change.apply
             && let Some(game) = &mut self.game
             && self
@@ -1029,12 +1081,13 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 .iter()
                 .any(|def| def.key == changed_key)
             && (a2600_key == (game.family == Family::Atari2600))
+            && (a5200_key == (game.family == Family::Atari5200))
             && (gb_key == game.family.is_game_boy())
             && (lynx_key == (game.family == Family::Lynx))
             && (ngp_key == game.family.is_pocket())
             && (snes_key == (game.family == Family::Snes))
             && (nes_key == matches!(game.family, Family::Nes | Family::Fds))
-            && (pce_key == (game.family == Family::PcEngine))
+            && (pce_key == game.family.is_pc_engine())
             && (!ngcd_run_ahead || game.ngcd)
             && (!game.ngcd || ngcd_run_ahead)
             && (!sms_aperture
@@ -1128,12 +1181,16 @@ pub(super) fn running_system(game: &Running) -> System {
         System::MegaDrive
     } else if launch::tdo::game_key(&game.key) {
         System::Tdo
+    } else if launch::pcfx::game_key(&game.key) {
+        System::PcFx
     } else if game.ngcd {
         System::NeoGeoCd
     } else if game.cd.as_ref().is_some_and(|cd| cd.x32cd) {
         System::X32Cd
     } else if launch::mld::is_game_key(&game.key) {
         System::MegaLd
+    } else if launch::pcecd::game_key(&game.key) {
+        System::PcEngineCd
     } else if game.family == Family::Fds {
         System::Fds
     } else if game.cd.is_some() {

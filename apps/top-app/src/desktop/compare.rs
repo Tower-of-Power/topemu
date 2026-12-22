@@ -227,6 +227,13 @@ impl<P: InputProvider> InputProvider for Gated<P> {
     fn set_mouse(&self, input: Option<TrackballInput>) {
         self.inner.set_mouse(input);
     }
+    fn sticks(&mut self) -> top_runtime::input::Sticks {
+        if self.open() {
+            self.inner.sticks()
+        } else {
+            top_runtime::input::Sticks::default()
+        }
+    }
     fn trackball(&mut self) -> TrackballInput {
         if self.open() {
             self.inner.trackball()
@@ -303,6 +310,7 @@ fn system_name(running: &Running) -> &'static str {
         return match cd.reading.kind {
             top_ui::shell::DiscKind::X32Cd { .. } => "32X CD",
             top_ui::shell::DiscKind::Tdo => "3DO",
+            top_ui::shell::DiscKind::PcFx { .. } => crate::launch::pcfx::NAME,
             top_ui::shell::DiscKind::NeoGeoCd => "Neo Geo CD",
             top_ui::shell::DiscKind::MegaLd => "Mega LD",
             top_ui::shell::DiscKind::MegaCd => "Mega CD",
@@ -329,6 +337,7 @@ fn system_name(running: &Running) -> &'static str {
         Family::Fds => Family::Fds.label(),
         Family::Lynx => Family::Lynx.label(),
         Family::PcEngine => Family::PcEngine.label(),
+        Family::SuperGrafx => Family::SuperGrafx.label(),
         Family::GameBoyAdvance => Family::GameBoyAdvance.label(),
         Family::Atari5200 => Family::Atari5200.label(),
         Family::Atari7800 => Family::Atari7800.label(),
@@ -338,6 +347,7 @@ fn system_name(running: &Running) -> &'static str {
 const MEGA_CD_BRAM: &str = "Mega CD backup RAM";
 const NGCD_CARD: &str = "Neo Geo CD memory card";
 const MLD_BRAM: &str = "Mega LD backup RAM";
+const PCFX_BACKUP: &str = "PC-FX backup memory";
 
 /// The backup store a disc system shares across games, if any.
 fn shared_store(running: &Running) -> Option<&'static str> {
@@ -350,6 +360,7 @@ fn shared_store(running: &Running) -> Option<&'static str> {
             top_ui::shell::DiscKind::MegaCd | top_ui::shell::DiscKind::X32Cd { .. } => MEGA_CD_BRAM,
             top_ui::shell::DiscKind::NeoGeoCd => NGCD_CARD,
             top_ui::shell::DiscKind::MegaLd => MLD_BRAM,
+            top_ui::shell::DiscKind::PcFx { .. } => PCFX_BACKUP,
         })
     })
 }
@@ -361,6 +372,8 @@ fn staged_store(staged: &launch::Staged) -> Option<&'static str> {
         Some(MEGA_CD_BRAM)
     } else if staged.mld().is_some() {
         Some(MLD_BRAM)
+    } else if staged.pcfx().is_some() {
+        Some(PCFX_BACKUP)
     } else {
         None
     }
@@ -378,6 +391,19 @@ fn shares_files(running: &Running, staged: &launch::Staged) -> Option<String> {
         return Some(format!(
             "Both screens would share one {store}. Choose a game for another system."
         ));
+    }
+    // PC Engine save memories belong to the hardware, not to a game.
+    if let (Some((saves, held)), Some((other, wanted))) = (&running.pce_saves, staged.pce_saves())
+        && *saves == other
+        && held
+            .iter()
+            .zip(&wanted)
+            .any(|(held, wanted)| held.is_some() && held == wanted)
+    {
+        return Some(
+            "Both screens would share one PC Engine save memory. Choose a game for another system."
+                .into(),
+        );
     }
     if staged.key == running.key || staged.files.save == running.files.save {
         return Some(

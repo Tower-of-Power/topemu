@@ -38,7 +38,7 @@ const fn reg(number: usize, name: &'static str) -> GdbRegister {
     }
 }
 
-const REGISTERS: [GdbRegister; 17] = [
+pub(super) const REGISTERS: [GdbRegister; 17] = [
     reg(0, "r0"),
     reg(1, "r1"),
     reg(2, "r2"),
@@ -60,7 +60,7 @@ const REGISTERS: [GdbRegister; 17] = [
 
 // GDB's ARM core feature uses the architectural aliases for R13 through R15
 // and keeps the legacy CPSR register number even without FPA registers.
-const XML: &str = r#"<?xml version="1.0"?>
+pub(super) const XML: &str = r#"<?xml version="1.0"?>
 <!DOCTYPE target SYSTEM "gdb-target.dtd">
 <target>
 <architecture>arm</architecture>

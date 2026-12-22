@@ -2,14 +2,14 @@
 //! Video snapshots and the per-line raster log of a PC Engine session (#597).
 //!
 //! Snapshots read the core's inspection views and change nothing. The log is
-//! built from the board's observation facts: `Raster` opens a field, `VdcLine`
+//! built from the board's retained capture facts: `Raster` opens a field, `VdcLine`
 //! opens a line for one VDC, and the status, bus and DMA facts that follow
 //! belong to that line until the next one.
 
 use alloc::{boxed::Box, vec::Vec};
 
 use top_core::{
-    Event, System,
+    System,
     pce::{Pce, PceFact, PceObservation, VideoOwner},
 };
 use top_host_api::{
@@ -56,7 +56,7 @@ pub(super) fn snapshot(system: &System<Pce>, chip: u8) -> Result<PceVideoDebug, 
     })
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Recording {
     previous: Option<PceRasterField>,
     current: PceRasterField,
@@ -66,7 +66,7 @@ struct Recording {
 }
 
 /// `None` while the log is off.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(super) struct RasterCapture(Option<Box<Recording>>);
 
 impl RasterCapture {
@@ -98,11 +98,8 @@ impl RasterCapture {
         Some(PceRasterLog { fields })
     }
 
-    pub(super) fn event(&mut self, event: &Event) {
+    pub(super) fn observe(&mut self, PceObservation { at, fact }: PceObservation) {
         let Some(recording) = &mut self.0 else {
-            return;
-        };
-        let Event::Pce(PceObservation { at, fact }) = *event else {
             return;
         };
         match fact {
@@ -173,19 +170,19 @@ mod tests {
     use super::*;
     use top_core::{Time, pce::VdcLine};
 
-    fn event(at: u64, fact: PceFact) -> Event {
-        Event::Pce(PceObservation {
+    fn event(at: u64, fact: PceFact) -> PceObservation {
+        PceObservation {
             at: Time::pce(at),
             fact,
-        })
+        }
     }
 
     #[test]
     fn status_bits_and_the_compare_dot_belong_to_their_line() {
         let mut capture = RasterCapture::default();
         capture.set(true);
-        capture.event(&event(0, PceFact::Raster { field: 1, line: 3 }));
-        capture.event(&event(
+        capture.observe(event(0, PceFact::Raster { field: 1, line: 3 }));
+        capture.observe(event(
             0,
             PceFact::VdcLine {
                 chip: 0,
@@ -195,7 +192,7 @@ mod tests {
                 },
             },
         ));
-        capture.event(&event(
+        capture.observe(event(
             100 * Grid::MASTER,
             PceFact::VideoStatus(STATUS_RASTER),
         ));

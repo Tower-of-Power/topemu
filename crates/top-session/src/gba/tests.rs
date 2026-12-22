@@ -18,11 +18,13 @@ const STARTUP: u64 = 74_928_750;
 const FIELD: u64 = 105_336_000;
 const KEYS: u32 = 0x0400_0130;
 
-fn launch(instance: u64) -> GbaSession {
+pub(super) fn launch(instance: u64) -> GbaSession {
     let (boot, bytes) =
         resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
     // ARM B . executes forever without guests, hardware media, or a stock BIOS.
-    let rom = 0xeaff_fffeu32.to_le_bytes().to_vec().into_boxed_slice();
+    let mut rom = 0xeaff_fffeu32.to_le_bytes().to_vec();
+    rom.extend([0; 4]);
+    let rom = rom.into_boxed_slice();
     let pak = GbaGamePak::resolve(
         rom,
         Overrides {
@@ -60,7 +62,10 @@ impl top_host_api::EffectSink for Sink {
     fn stage(&mut self, _: top_host_api::Effect) {}
 }
 
-fn run(session: &mut GbaSession, video: bool) -> (RunOutcome, Option<top_host_api::FieldInfo>) {
+pub(super) fn run(
+    session: &mut GbaSession,
+    video: bool,
+) -> (RunOutcome, Option<top_host_api::FieldInfo>) {
     let mut out = FrameOutputs {
         video: VideoOut::None,
         audio: &mut Sink,
@@ -246,4 +251,280 @@ fn debugger_admits_a_write_at_a_pc_stop_and_keeps_its_prefix() {
         session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(),
         0
     );
+}
+
+fn debugger_fixture(words: &[u32]) -> GbaSession {
+    let (boot, bytes) =
+        resolve_gba_firmware(GbaFirmwareSource::Open, GbaEntry::DirectCart, None).unwrap();
+    let rom = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect::<Vec<_>>();
+    let pak = GbaGamePak::resolve(rom.into_boxed_slice(), Overrides::default(), None).unwrap();
+    GbaSession::launch(
+        GbaConsole::Agb001,
+        NonZeroU64::MIN,
+        GbaFirmware { boot, bytes },
+        Some(pak),
+        GbaCartInputs {
+            save: None,
+            rtc: RtcSeed::default(),
+        },
+    )
+    .unwrap()
+}
+
+fn debug_stop(session: &mut GbaSession) -> top_host_api::StopReason {
+    let RunOutcome::Stopped(stop) = run(session, false).0 else {
+        panic!("expected a debugger stop");
+    };
+    stop
+}
+
+#[test]
+fn arm_watch_matches_the_logical_range_payload_and_width() {
+    use top_host_api::{
+        AccessKind, CdlConfig, CdlFlags, GBA_ARM, GBA_ARM_BUS, GbaWatch, Probe, Rule, RuleSelector,
+        StopDetail,
+    };
+    let mut session = debugger_fixture(&[
+        0xe3a0_0402, // mov r0, #0x02000000
+        0xe3a0_1012, // mov r1, #0x12
+        0xe5c0_1004, // strb r1, [r0, #4]
+        0xeaff_fffe, // b .
+    ]);
+    session.set_cdl_logging(Some(CdlConfig::default())).unwrap();
+    let mut watch = GbaWatch {
+        kind: AccessKind::Write,
+        addresses: 0x0200_0003..=0x0200_0007,
+        value: Some(0x12),
+        width: Some(Size::Word),
+    };
+    session
+        .set_rule(Rule {
+            source: GBA_ARM,
+            selector: RuleSelector::GbaWatch(watch.clone()),
+        })
+        .unwrap();
+    watch.width = Some(Size::Byte);
+    let id = session
+        .set_rule(Rule {
+            source: GBA_ARM,
+            selector: RuleSelector::GbaWatch(watch),
+        })
+        .unwrap();
+    let stop = debug_stop(&mut session);
+    assert_eq!(stop.stops.len(), 1);
+    assert_eq!(stop.stops[0].rule_id, id);
+    assert_eq!(stop.cut.edge, stop.stops[0].at.edge + 1);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::Access {
+            address: 0x0200_0004,
+            value: Some(0x12),
+            ..
+        }
+    ));
+    assert_eq!(
+        session.debug_peek(session.cut(), 0x0200_0004, Size::Byte),
+        Ok(0x12)
+    );
+    let marks = session.cdl_read(GBA_ARM_BUS, 0x0800_0008, 4).unwrap();
+    assert_eq!(
+        marks,
+        [
+            CdlFlags::CODE,
+            CdlFlags::OPERAND,
+            CdlFlags::OPERAND,
+            CdlFlags::OPERAND
+        ]
+    );
+}
+
+#[test]
+fn arm_step_over_and_out_follow_committed_calls_then_switch_to_thumb() {
+    use top_host_api::observe::StackFlow;
+    use top_host_api::{GBA_ARM, Probe, Rule, RuleSelector, StepUnit, StopDetail};
+    let rom = [
+        0xeb00_0004, // bl 0x08000018
+        0xeb00_0003, // bl 0x08000018
+        0xe28f_2015, // add r2, pc, #0x15 -> 0x08000025
+        0xe12f_ff12, // bx r2
+        0xeaff_fffe,
+        0xeaff_fffe,
+        0xe281_1001, // add r1, r1, #1
+        0xe12f_ff1e, // bx lr
+        0xeaff_fffe,
+        0xe7fe_2305, // movs r3, #5; b .
+    ];
+    let mut session = debugger_fixture(&rom);
+    let pc = |pc| Rule {
+        source: GBA_ARM,
+        selector: RuleSelector::Instruction { pc },
+    };
+    let entry = session.set_rule(pc(0x0800_0000)).unwrap();
+    let stop = debug_stop(&mut session);
+    assert_eq!(stop.stops[0].rule_id, entry);
+    let over = StepUnit::Over { master: GBA_ARM };
+    session.step(over).unwrap();
+    assert_eq!(
+        debug_stop(&mut session).stops[0].detail,
+        StopDetail::Step(over)
+    );
+    assert_eq!(session.location(GBA_ARM).unwrap().pc, 0x0800_0004);
+
+    let in_call = session.set_rule(pc(0x0800_0018)).unwrap();
+    assert_eq!(debug_stop(&mut session).stops[0].rule_id, in_call);
+    let out = StepUnit::Out { master: GBA_ARM };
+    session.step(out).unwrap();
+    assert_eq!(
+        debug_stop(&mut session).stops[0].detail,
+        StopDetail::Step(out)
+    );
+    assert_eq!(session.location(GBA_ARM).unwrap().pc, 0x0800_0008);
+    let history = session.call_history(GBA_ARM).unwrap();
+    assert_eq!(history.events.len(), 4);
+    assert!(matches!(
+        history.events[2].0.flow,
+        StackFlow::Call {
+            return_pc: 0x0800_0008,
+            ..
+        }
+    ));
+
+    let run_to = StepUnit::RunTo {
+        master: GBA_ARM,
+        pc: 0x0800_0024,
+    };
+    session.step(run_to).unwrap();
+    assert_eq!(
+        debug_stop(&mut session).stops[0].detail,
+        StopDetail::Step(run_to)
+    );
+    let listing = session.listing(GBA_ARM, 0x0800_0024, 2).unwrap();
+    assert_eq!(listing[0].bytes, [0x05, 0x23]);
+    assert!(listing[0].text.contains("r3"));
+    assert_eq!(listing[1].pc, 0x0800_0026);
+    let regs = session.registers(GBA_ARM).unwrap();
+    assert!(
+        regs.iter()
+            .any(|reg| reg.name == "cpsr" && reg.value & 0x20 != 0)
+    );
+    assert!(regs.iter().any(|reg| reg.name == "spsr_irq"));
+}
+
+#[test]
+fn open_bios_swi_records_arguments_then_the_observed_return() {
+    use top_host_api::{GBA_ARM, Probe, Rule, RuleSelector, StopDetail};
+    let mut session = debugger_fixture(&[
+        0xe3a0_0011, // mov r0, #17
+        0xe3a0_1005, // mov r1, #5
+        0xef06_0000, // ARM SWI #6 (Div)
+        0xeaff_fffe, // b .
+    ]);
+    session.set_gba_swi_tracking(true).unwrap();
+    session.set_gba_exception_stops(false, true).unwrap();
+    session
+        .set_rule(Rule {
+            source: GBA_ARM,
+            selector: RuleSelector::Instruction { pc: 0x0800_000c },
+        })
+        .unwrap();
+    assert!(matches!(
+        debug_stop(&mut session).stops[0].detail,
+        StopDetail::HandlerEntry { pc: 8, .. }
+    ));
+    let entry = session.gba_swi_log().unwrap().calls[0];
+    assert_eq!(entry.number, 6);
+    assert_eq!(entry.pc, 0x0800_0008);
+    assert_eq!(&entry.args[..2], &[17, 5]);
+    assert_eq!(entry.result, None);
+    assert_eq!(
+        debug_stop(&mut session).stops[0].detail,
+        StopDetail::Instruction { pc: 0x0800_000c }
+    );
+    let log = session.gba_swi_log().unwrap();
+    assert_eq!(log.calls.len(), 1);
+    assert_eq!(&log.calls[0].result.unwrap()[..2], &[3, 2]);
+}
+
+#[test]
+fn timer_irq_stops_at_arm_handler_entry_and_exposes_the_irq_bank() {
+    use top_host_api::{GBA_ARM, Probe, StopDetail, observe::StackFlow};
+    let mut session = debugger_fixture(&[
+        0xe3a0_0301, // mov r0, #0x04000000
+        0xe3a0_1008, // mov r1, #8 (IE.Timer0)
+        0xe280_2c02, // add r2, r0, #0x200
+        0xe1c2_10b0, // strh r1, [r2] (IE)
+        0xe3a0_1001, // mov r1, #1
+        0xe582_1008, // str r1, [r2, #8] (IME)
+        0xe280_2c01, // add r2, r0, #0x100
+        0xe3e0_1000, // mvn r1, #0
+        0xe1c2_10b0, // strh r1, [r2] (TM0 reload)
+        0xe3a0_10c0, // mov r1, #0xc0 (enable and request IRQ)
+        0xe1c2_10b2, // strh r1, [r2, #2] (TM0 control)
+        0xeaff_fffe, // b .
+    ]);
+    session.set_gba_exception_stops(true, false).unwrap();
+    let stop = debug_stop(&mut session);
+    assert!(matches!(
+        stop.stops[0].detail,
+        StopDetail::HandlerEntry { pc: 0x18, .. }
+    ));
+    let registers = session.registers(GBA_ARM).unwrap();
+    let read = |name| registers.iter().find(|r| r.name == name).unwrap().value;
+    assert_eq!(read("cpsr") & 0x3f, 0x12);
+    assert_eq!(read("spsr_irq") & 0x3f, 0x1f);
+    assert_eq!(read("r13"), read("sp_irq"));
+    let history = session.call_history(GBA_ARM).unwrap();
+    assert_eq!(history.events[0].0.flow, StackFlow::Interrupt);
+}
+
+#[test]
+fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
+    use top_cheats::gba::{DeviceFormat, decode_device};
+
+    let mut session = launch(1);
+    let at = session.cut();
+    session.start_recording().unwrap();
+    let mut program = decode_device(DeviceFormat::RawV1, "22000020 02000010").unwrap();
+    program.append(decode_device(DeviceFormat::CodeBreaker,
+        "82000000 0001\n72000000 0001\n42000004 FFFF\n00010003 0002\nE2000000 0003\n22000000 0080\n62000000 0084"
+    ).unwrap());
+    program.append(
+        decode_device(
+            DeviceFormat::RawV3,
+            "42200020 0001ABCD\n0A200000 00000084\n00000000 18000002\n00002100 00000000",
+        )
+        .unwrap(),
+    );
+    session.set_live_cheat_program(at, &program).unwrap();
+    assert_eq!(run(&mut session, false).0, RunOutcome::FrameDone);
+    let movie = session.finish_recording().unwrap();
+    let file = session.save_bytes(StateContext::File).unwrap();
+
+    let mut replay = launch(2);
+    replay
+        .start_playback(GbaMovie::decode(&movie.encode().unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(run(&mut replay, false).0, RunOutcome::FrameDone);
+    assert!(replay.playback_finished());
+
+    let mut restored = launch(3);
+    restored.load_bytes(StateContext::File, &file).unwrap();
+    for session in [&session, &replay, &restored] {
+        let at = session.cut();
+        for (addr, expected) in [
+            (0x0200_0000, 0x84),
+            (0x0200_0004, 0xffff),
+            (0x0200_0006, 0),
+            (0x0200_0008, 1),
+            (0x0200_0012, 0xabcd),
+            (0x0800_0004, 0x2100),
+            (0x0a00_0004, 0x2100),
+            (0x0c00_0004, 0x2100),
+        ] {
+            assert_eq!(session.debug_peek(at, addr, Size::Word).unwrap(), expected);
+        }
+    }
 }

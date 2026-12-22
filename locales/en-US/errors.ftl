@@ -209,10 +209,74 @@ error-libretro-core-incompatible = This libretro core is not compatible with { -
 jaguar-console = Jaguar
 jaguar-cd-console = Jaguar CD
 jaguar-standard-pad = Jaguar Control Pad
-jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-boot retail|developer] [--region ntsc|pal]
+jaguar-launch-usage = topemu --jaguar --console FILE --wave FILE [--cart FILE] [--boot k|m|stub93|stub94|open] [--cd FILE] [--cd-eeprom FILE] [--memory-track atmel|amd] [--cd-boot retail|developer] [--region ntsc|pal] [--cd-speed native|1x|2x] [--clock-scale 1/1|5/4] [--idle-loop-skip off|on]
 jaguar-launch-read = Could not read { $role } from { $path }. { $error }
 jaguar-firmware-pairing = { $profile } cannot use console firmware { $console } with expansion selection { $expansion }.
 jaguar-firmware-expected = { $profile } requires { $role } ({ $image }, { $length } bytes)
 jaguar-firmware-missing = { $expected }. The image was not supplied.
 jaguar-firmware-mismatch = { $expected }. The supplied image has { $length } bytes and SHA-1 { $hash }.
 jaguar-start-failed = Could not start Jaguar. { $error }
+
+jaguar-cd-eeprom-size = The Jaguar CD EEPROM image must contain exactly 128 bytes.
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = This CD setup exists only for the Japanese PC Engine. Set Console to PC Engine or Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = The Super CD-ROM² unit was only made for the Japanese PC Engine. For a TurboGrafx-16, choose the CD drive Duo or TurboGrafx-CD.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = The PC Engine LT is a Japanese console. Set Console to PC Engine or Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = There is no Duo with SuperGrafx hardware. Choose another CD drive or another console.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = The Arcade Card Duo needs a Super CD-ROM² unit or a Duo. Change the CD drive, or use the Arcade Card Pro.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = The Games Express cards do not work with the TurboGrafx-CD unit. Use Super CD-ROM² or a Duo.
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = { $card } is not among your BIOS files. Add it under Settings → BIOS.
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = The file chosen for { $card } cannot be used. { $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = The Arcade Card uses the card slot, which is already taken.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = The PC Engine CD could not be started with this setup.
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = This disc is not a Games Express disc. Set CD System Card to Auto.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = This disc carries both Games Express and licensed boot data, so no Games Express card can be chosen for it.
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = The Tennokoe 2 is unplugged: the CD unit uses its port.
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = Save memory exported
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = Save memory imported
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = The save memory was not replaced. After a state was loaded, or when another program changed the save file, start the game again first.
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = Save memory cannot be imported in Hardcore mode.
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = That is the file the running game saves to. Choose another name or folder.
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = The file is { $actual } bytes; this save memory is { $expected } bytes.
+jaguar-cd-speed-unqualified = Fixed CD speeds require a qualified Jaguar CD firmware row. Select native CD speed to continue.
+jaguar-state-machine-mismatch = Slot { $slot } requires the original Jaguar firmware, board and machine options.
+jaguar-claim-cd-speed = Integrity claims require guest-controlled Jaguar CD data speed.
+jaguar-claim-clock-scale = Integrity claims require the stock Jaguar console clock.
+jaguar-claim-idle-loop = Integrity claims require Jaguar idle-loop skipping to be off.
+jaguar-claim-unqualified = This Jaguar firmware and media combination is still awaiting qualification for integrity claims.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Launch-failure reason: an Atari 5200 game needs the console's BIOS and none was found; $slot names it. Room: a paragraph.
+error-a5200-bios-missing = { $slot } was not found. Choose your copy in Settings → BIOS.
+# Context: Launch-failure reason: the chosen Atari 5200 BIOS file cannot be used; $slot names it, $detail is the program's error. Room: a paragraph.
+error-a5200-bios-unusable = { -product-name } could not use { $slot }. Check the file in Settings → BIOS. { $detail }
+# Context: Launch-failure reason: an incomplete Atari 5200 .car file. Room: a paragraph.
+error-a5200-cart-truncated = This file is incomplete. Get a complete copy of the game.
+# Context: Launch-failure reason: the cartridge type saved for this game does not match the file. Auto is the menu choice. Room: a paragraph.
+error-a5200-cart-wrong-choice = The cartridge type chosen for this game does not fit the file. In the game's settings, set Cartridge type to Auto.
+# Context: Launch-failure reason: the file is not the size of any Atari 5200 cartridge; $bytes is the size in bytes as plain digits. Room: a paragraph.
+error-a5200-cart-size = This file is { $bytes } bytes, which is not the size of an Atari 5200 cartridge.
+# Context: Cartridge page status: the file fits two kinds of cartridge and none is chosen yet. Room: a paragraph.
+error-a5200-cart-ambiguous = This file fits two kinds of cartridge. Choose its cartridge type in the game's settings.

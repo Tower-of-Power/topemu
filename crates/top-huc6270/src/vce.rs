@@ -222,6 +222,14 @@ pub struct NativeDot {
     pub code: u32,
 }
 
+impl NativeDot {
+    /// Whether this held dot belongs to the active picture.
+    #[must_use]
+    pub const fn active(self) -> bool {
+        self.code & ACTIVE != 0
+    }
+}
+
 wire_fields!(NativeDot {
     master: u64,
     h: u16,

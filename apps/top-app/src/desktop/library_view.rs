@@ -39,6 +39,7 @@ fn system_label(disc: Option<ListedDisc>, game: &Listed, paired: bool) -> Option
         Some(ListedDisc::MegaLd) => crate::launch::mld::NAME,
         Some(ListedDisc::NeoGeoCd) => crate::launch::ngcd::NAME,
         Some(ListedDisc::Tdo) => "3DO",
+        Some(ListedDisc::PcFx) => crate::launch::pcfx::NAME,
         Some(ListedDisc::PceCd) => top_content::DiscFamily::PceCd.label(),
         Some(ListedDisc::JaguarCd) => top_content::DiscFamily::JaguarCd.label(),
         _ if paired && game.family == Some(top_content::Family::S32x) => MODE1_BADGE,
@@ -234,6 +235,7 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Sg1000), false) => System::Sg1000,
         (Some(Family::Sc3000), false) => System::Sc3000,
         (Some(Family::Atari2600), false) => System::Atari2600,
+        (Some(Family::Atari5200), false) => System::Atari5200,
         (Some(Family::NeoGeo), false) => System::NeoGeo,
         (Some(Family::NeoGeoCd), false) => System::NeoGeoCd,
         (Some(Family::NeoGeoPocket), false) => System::NeoGeoPocket,
@@ -245,9 +247,8 @@ fn catalogue_system(family: Option<top_content::Family>, pbc: bool) -> System {
         (Some(Family::Snes), false) => System::Snes,
         (Some(Family::Lynx), false) => System::Lynx,
         (Some(Family::PcEngine), false) => System::PcEngine,
-        (None | Some(Family::GameBoyAdvance | Family::Atari5200 | Family::Atari7800), false) => {
-            System::Unidentified
-        }
+        (Some(Family::SuperGrafx), false) => System::SuperGrafx,
+        (None | Some(Family::GameBoyAdvance | Family::Atari7800), false) => System::Unidentified,
     }
 }
 
@@ -373,9 +374,9 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         Some(ListedDisc::MegaLd) => System::MegaLd,
                         Some(ListedDisc::NeoGeoCd) => System::NeoGeoCd,
                         Some(ListedDisc::Tdo) => System::Tdo,
-                        Some(ListedDisc::Ambiguous | ListedDisc::PceCd | ListedDisc::JaguarCd) => {
-                            System::Unidentified
-                        }
+                        Some(ListedDisc::PceCd) => System::PcEngineCd,
+                        Some(ListedDisc::PcFx) => System::PcFx,
+                        Some(ListedDisc::Ambiguous | ListedDisc::JaguarCd) => System::Unidentified,
                         None => catalogue_system(game.family, game.pbc),
                     },
                     size_bytes: Some(game.size),
@@ -488,6 +489,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_lines)] // One settings key per kind of entry.
     pub(super) fn open_library_settings(&mut self, id: GameId, opener: &top_ui::Response) {
         self.library_settings = None;
         let Some(game) = self.library.game_of(id) else {
@@ -524,20 +526,17 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
             .name("library game settings".into())
             .spawn(move || {
                 let settings = match disc {
-                    Some(
-                        ListedDisc::MegaCd
-                        | ListedDisc::X32Cd
-                        | ListedDisc::PceCd
-                        | ListedDisc::JaguarCd,
-                    ) => crate::launch::stage_game_traced(
-                        &config,
-                        &folders,
-                        &source,
-                        None,
-                        &crate::load_trace::Trace::default(),
-                    )
-                    .map(|staged| (staged.key, staged.source))
-                    .map_err(|refusal| io::Error::other(refusal.problem.summary)),
+                    Some(ListedDisc::MegaCd | ListedDisc::X32Cd | ListedDisc::JaguarCd) => {
+                        crate::launch::stage_game_traced(
+                            &config,
+                            &folders,
+                            &source,
+                            None,
+                            &crate::load_trace::Trace::default(),
+                        )
+                        .map(|staged| (staged.key, staged.source))
+                        .map_err(|refusal| io::Error::other(refusal.problem.summary))
+                    }
                     Some(ListedDisc::NeoGeoCd | ListedDisc::Tdo) => crate::launch::ngcd::probe(
                         &source.path,
                         &top_content::ImportOptions::new(),
@@ -552,6 +551,45 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                         (key, source)
                     })
                     .map_err(io::Error::other),
+                    // Settings open without the System Card the start needs.
+                    Some(ListedDisc::PceCd) => {
+                        let streaming = crate::launch::ngcd::stream_options(&folders, &config);
+                        crate::launch::ngcd::probe(
+                            &source.path,
+                            &top_content::ImportOptions::new(),
+                            &streaming,
+                        )
+                        .and_then(|probe| {
+                            crate::launch::pcecd::disc_key(
+                                &probe.disc,
+                                streaming.cache_dir.as_deref(),
+                            )
+                        })
+                        .map(|key| (key, source))
+                        .map_err(io::Error::other)
+                    }
+                    Some(ListedDisc::PcFx) => {
+                        // A playlist is keyed by the disc it boots.
+                        if crate::disc_target::is_playlist(&source.path) {
+                            top_content::read_disc_playlist(&source.path).and_then(|members| {
+                                members
+                                    .into_iter()
+                                    .next()
+                                    .ok_or_else(|| io::ErrorKind::NotFound.into())
+                            })
+                        } else {
+                            Ok(source.path.clone())
+                        }
+                        .and_then(|path| {
+                            crate::launch::ngcd::probe(
+                                &path,
+                                &top_content::ImportOptions::new(),
+                                &crate::launch::ngcd::stream_options(&folders, &config),
+                            )
+                            .map_err(io::Error::other)
+                        })
+                        .map(|probe| (crate::launch::pcfx::disc_key(&probe.disc), source))
+                    }
                     Some(ListedDisc::MegaLd) => {
                         crate::launch::mld::game_key(&source.path).map(|key| (key, source))
                     }
@@ -627,6 +665,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
         self.save_library_view();
         self.audience = audience;
         if !audience.is_developer() {
+            let _ = self.stop_jag_capture();
             self.show_debugger = false;
             self.events.open = false;
             self.debugger.close_memory_windows();

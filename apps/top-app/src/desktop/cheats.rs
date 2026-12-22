@@ -31,8 +31,9 @@ fn cheat_system(family: Family) -> Option<System> {
         }
         Family::GameBoy | Family::GameBoyColor => Some(System::GameBoy),
         Family::Lynx => Some(System::Lynx),
+        Family::Atari5200 => Some(System::Atari5200),
         Family::Snes => Some(System::Snes),
-        Family::PcEngine => Some(System::PcEngine),
+        Family::PcEngine | Family::SuperGrafx => Some(System::PcEngine),
         // Neo Geo cartridge cheats arrive with F-NG-CHEATS (#954); Pocket with #341; NES with #694.
         Family::NeoGeo
         | Family::NeoGeoCd
@@ -41,7 +42,6 @@ fn cheat_system(family: Family) -> Option<System> {
         | Family::NeoGeoPocketColor
         | Family::Nes
         | Family::Fds
-        | Family::Atari5200
         | Family::GameBoyAdvance
         | Family::Atari7800 => None,
     }
@@ -335,8 +335,9 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let family = game.family;
         // A linked Game Gear pair runs in a session without a cheat
         // path yet. A Power Base Converter game goes through the
-        // normal send; the session reports no support for it.
-        let unsupported = game.linked;
+        // normal send; the session reports no support for it. PC-FX has no
+        // cheat path, and its family tag would otherwise pick another one.
+        let unsupported = game.linked || game.is_pcfx();
         self.cheats = State::default();
         self.cheats.launch = Some(launch);
         self.cheats.sha1.clone_from(&sha1);

@@ -323,7 +323,9 @@ impl Viewer {
                     (true, true) => {
                         ui.colored_label(WARNING, t!("shell-debugger-pce-partly-dropped"))
                     }
-                    (false, true) => ui.colored_label(WARNING, t!("shell-debugger-pce-dropped")),
+                    (false, true) => {
+                        ui.colored_label(WARNING, t!("shell-debugger-pce-sprite-dropped"))
+                    }
                     (false, false) => ui.label("—"),
                 };
                 ui.end_row();
