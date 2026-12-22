@@ -242,5 +242,8 @@ fn debugger_admits_a_write_at_a_pc_stop_and_keeps_its_prefix() {
     );
     session.restore_checkpoint(&mut checkpoint).unwrap();
     assert_eq!(session.cut(), stop);
-    assert_eq!(session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(), 0);
+    assert_eq!(
+        session.debug_peek(stop, 0x0200_0000, Size::Word).unwrap(),
+        0
+    );
 }

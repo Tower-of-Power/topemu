@@ -159,7 +159,10 @@ mod tests {
         .unwrap();
         let end = GbaCut::new(24_000);
         assert_eq!(system.run_to(end, &mut ()).unwrap(), end);
-        assert_eq!(system.debug_peek(end, 0x0800_0020, Size::Word).unwrap(), 0x9142);
+        assert_eq!(
+            system.debug_peek(end, 0x0800_0020, Size::Word).unwrap(),
+            0x9142
+        );
     }
 
     #[test]
