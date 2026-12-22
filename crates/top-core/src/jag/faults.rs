@@ -3,7 +3,7 @@
 //!
 //! The predicates cite JRISC notes 7, 8, 10 and 12, blitter note 3,
 //! Object Processor notes 1, 5 and 7, and Microwire notes 3 and 4.
-//! See U-2809 for cases that require more evidence.
+//! See U-2832 for cases that require more evidence.
 //!
 //! # References
 //!

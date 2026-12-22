@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: MPL-2.0 -->
-# U-2809 — Evidence for Jaguar guest-fault diagnostics
+# U-2832 — Evidence for Jaguar guest-fault diagnostics
 
 - System — `jaguar`
 - Impact — low

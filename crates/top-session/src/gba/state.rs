@@ -62,6 +62,7 @@ impl GbaSession {
     pub fn restore_checkpoint(&mut self, checkpoint: &mut GbaCheckpoint) -> Result<(), StateError> {
         self.allow_external_load()?;
         self.restore_private(checkpoint)?;
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         self.clear_rewind();
@@ -123,6 +124,7 @@ impl GbaSession {
     pub fn load_bytes(&mut self, ctx: StateContext, bytes: &[u8]) -> Result<(), StateError> {
         self.allow_external_load()?;
         self.install_bytes(ctx, bytes)?;
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         self.clear_rewind();
@@ -170,6 +172,7 @@ impl GbaSession {
         self.capture.field = None;
         self.capture.prefix = None;
         self.capture.pcm.clear();
+        self.capture.log.clear();
         self.picture.layout = None;
         self.predicted.layout = None;
         self.display.invalidate();
@@ -265,6 +268,7 @@ impl GbaSession {
                 .map_err(positional_error)
         })?;
         self.after_restore();
+        self.clear_console();
         self.gate.invalidate_cold_boot();
         self.saves_detached = true;
         if let Some(picture) = picture {

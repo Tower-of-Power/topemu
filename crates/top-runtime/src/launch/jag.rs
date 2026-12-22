@@ -3,8 +3,9 @@
 
 use std::{io, num::NonZeroU64, path::PathBuf, sync::Arc};
 pub use top_core::jag::{
-    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
-    Firmware, JagOptions, JagStandard, MemoryTrack, Profile, Role,
+    Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Executable,
+    Expansion, Firmware, JagOptions, JagStandard, MAX_EXECUTABLE_LEN, MemoryTrack, Profile, Role,
+    Sideload, SideloadError,
 };
 use top_core::{CdMedia, jag::SaveKind};
 use top_host_api::{CoreSession, PortSet, StateError, Time};
@@ -24,6 +25,8 @@ pub struct JagLaunch {
     pub firmware: Firmware,
     pub machine_options: JagOptions,
     pub cartridge: Option<Cartridge>,
+    /// An explicit development upload, which never has a cartridge beside it.
+    pub sideload: Option<Sideload>,
     pub save_paths: [PathBuf; 3],
     pub label: String,
     /// Names of the port devices, indexed by [`top_core::jag::Controller`]
@@ -58,15 +61,26 @@ impl JagLaunch {
     }
 
     fn open_with_discs(self, discs: Arc<[CdMedia]>) -> io::Result<JagRuntime> {
-        let mut session = JagSession::boot_with_options(
-            self.firmware,
-            self.cartridge,
-            discs,
-            0,
-            NonZeroU64::MIN,
-            (&self.label, &self.device_labels),
-            self.machine_options,
-        )
+        let mut session = match self.sideload {
+            // An upload has its own constructor and never mounts discs.
+            Some(sideload) => JagSession::boot_sideload(
+                self.firmware,
+                sideload,
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.device_labels),
+                self.machine_options,
+            ),
+            None => JagSession::boot_with_options(
+                self.firmware,
+                self.cartridge,
+                discs,
+                0,
+                NonZeroU64::MIN,
+                (&self.label, &self.device_labels),
+                self.machine_options,
+            ),
+        }
         .map_err(io::Error::other)?;
         let mut stores = Vec::new();
         for (kind, path) in SaveKind::ALL.into_iter().zip(self.save_paths) {
@@ -329,6 +343,7 @@ mod tests {
                 .with_memory_track(MemoryTrack::Am29f010),
             machine_options: JagOptions::default(),
             cartridge: Some(Cartridge::parse(&cart, CartridgeFormat::Raw).unwrap()),
+            sideload: None,
             save_paths: [
                 "cart.srm",
                 "cd-eeprom.srm",

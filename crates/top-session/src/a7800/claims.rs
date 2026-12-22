@@ -224,15 +224,16 @@ impl A7800Session {
         let cold = self
             .save_bytes(StateContext::File)
             .map_err(|_| DebugError::Refused)?;
-        let controllers = self.system.a7800_cartridge().configuration().controllers;
+        // A cold boot: the jacks hold what was fitted at power-on.
+        let fits = input::inputs_fit(
+            self.system.a7800_controllers(),
+            self.system.a7800_eeprom().is_some(),
+            movie.entries().iter().map(|entry| &entry.event),
+        );
         if movie.identity != self.replay_identity()
             || movie.start_cut != self.cut()
             || movie.start != cold
-            || movie.entries().iter().any(|entry| {
-                input::board_input(&entry.event)
-                    .and_then(|input| input::validate_device(controllers, input))
-                    .is_err()
-            })
+            || !fits
         {
             return Err(DebugError::IntegrityOption(MOVIE));
         }

@@ -197,7 +197,7 @@
 //!
 //! ## Known unknowns
 //!
-//! - U-2809 — Guest diagnostics for host GPU SRAM contention and USP
+//! - U-2832 — Guest diagnostics for host GPU SRAM contention and USP
 //!   provenance; see also U-2829 for DSP grant timing.
 //!
 //! - U-2800 — Board open-bus values and absent DRAM selects. Blocked on
@@ -295,6 +295,7 @@ mod occupancy;
 mod op;
 mod options;
 mod save;
+mod sideload;
 mod state;
 mod tom;
 
@@ -306,6 +307,7 @@ pub use occupancy::{BUS_MASTERS, BusOccupancy, MasterOccupancy};
 pub use options::{CdSpeed, ClockScale, JagOptions};
 pub use ports::{Controller, Pad};
 pub use save::{SaveImage, SaveKind};
+pub use sideload::{Executable, ExecutableFormat, MAX_EXECUTABLE_LEN, Sideload, SideloadError};
 pub use state::{AUDIO_CHUNK, DEVICE_CHUNKS, JagFileTools, STATE_SETTINGS};
 pub use top_time::{JagStandard, JagTimebase};
 pub use top_tom::colour as present;

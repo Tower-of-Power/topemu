@@ -37,6 +37,8 @@ use crate::{
     load_error::{self, Problem},
 };
 
+mod symbols;
+
 /// The console's port count: `four` or `two`.
 pub(crate) const MODEL_KEY: &str = "a5200.model";
 /// The controller in each jack.
@@ -270,6 +272,7 @@ pub(crate) struct A5200Start {
     sticks: [A5200Stick; A5200_JACKS],
     presentation: A5200Presentation,
     firmware: rt::SelectedBios,
+    symbols: symbols::Sidecars,
 }
 
 impl A5200Start {
@@ -282,7 +285,13 @@ impl A5200Start {
             sticks: sticks(config, key),
             presentation: presentation(config, key),
             firmware,
+            symbols: symbols::Sidecars::default(),
         }
+    }
+
+    /// Why a file beside the image was not loaded.
+    pub(super) fn symbol_diagnostics(&self) -> &[String] {
+        &self.symbols.diagnostics
     }
 
     /// The controllers in the jacks and how the host drives them.
@@ -328,6 +337,7 @@ impl A5200Start {
         )
         .map_err(|error| io::Error::other(format!("Atari 5200 launch: {error:?}")))?;
         session.set_presentation(self.presentation.clone());
+        self.symbols.install(&mut session);
         Ok(session)
     }
 
@@ -373,6 +383,10 @@ pub(super) fn stage(
         firmware(config, &key, &folders.path(DataFolder::Bios, config)).map_err(&refuse)?;
     let start = A5200Start {
         labels,
+        symbols: symbols::Sidecars::discover(
+            &source.path,
+            u32::try_from(scheme.payload_len()).unwrap_or(u32::MAX),
+        ),
         ..A5200Start::new(config, &key, firmware)
     };
     // A trial boot, so that a refusal leaves the running game alone.

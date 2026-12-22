@@ -19,7 +19,7 @@ use top_bus::{
     CycleKind, CycleStatus, Event, HackId, Limit, Master,
     arbitration::{Deadline, DmaChannel},
 };
-use top_m68000::{Config, Inputs, M68000};
+use top_m68000::{Config, DebugRegister, Inputs, M68000};
 use top_state::{MachineIdentity, StateError, Synced};
 use top_time::{ClockDef, DomainId, Ratio, Time};
 
@@ -27,12 +27,13 @@ use super::{
     CdSpeed, JagOptions, JagTimebase, Profile,
     av::AvCapture,
     board::Board,
-    bus::{Arbiter, Port, RiscPort, deadline},
+    bus::{Arbiter, Port, ReadyPort, RiscPort, deadline},
     cart::{Cartridge, CartridgeFormat},
     debug::{Capture, DebugEvent, Variant, observe_field, observe_risc},
     device::{Device, Signals},
     firmware::Firmware,
     ports::{Controller, Pad},
+    sideload::{Sideload, SideloadError, development},
     state::{JagScalars, Parameters},
 };
 use crate::{
@@ -40,8 +41,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-15/tie-1";
-pub const EPOCH: u32 = 15;
+pub(super) const POLICY: &[u8] = b"jag/epoch-16/tie-1";
+pub const EPOCH: u32 = 16;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -108,12 +109,14 @@ pub struct JagMachine {
     pub(super) bus: Arbiter,
     pub(super) cpu: M68000,
     pub(super) av: AvCapture,
+    sideload: Option<Sideload>,
 }
 
 #[derive(Debug)]
 pub enum JagBootError {
     CartridgeLength(usize),
     CdMedia,
+    Sideload(SideloadError),
     MemoryTrack,
     CdSpeedUnavailable,
     State(StateError),
@@ -127,6 +130,7 @@ impl core::fmt::Display for JagBootError {
                 f.write_str("Memory Track requires a Jaguar CD board and cartridge ROM")
             }
             Self::CdMedia => f.write_str("unsupported Jaguar CD media or storage configuration"),
+            Self::Sideload(err) => err.fmt(f),
             Self::CdSpeedUnavailable => {
                 f.write_str("CD speed override requires a qualified Jaguar CD row")
             }
@@ -310,7 +314,11 @@ impl JagMachine {
         run: &mut Execution<'_, X>,
         debug: &mut D,
     ) {
-        if self.params.options.idle_loop_skip
+        let ready_pc = self.pending_ready_pc();
+        // The ready boundary can be a console self-branch, which the skip
+        // would step over without a fetch.
+        if ready_pc.is_none()
+            && self.params.options.idle_loop_skip
             && self.board.state.ipl.level == 0
             && self.cpu.skip_idle_branch_clock(at, inputs, |pc| {
                 self.board.console_self_branch(pc, self.bus.state.memcon1)
@@ -327,37 +335,107 @@ impl JagMachine {
             }
             return;
         }
-        let until = at.saturating_add(1);
-        if self.cpu.now() <= at {
-            let mut port = Port {
-                bus: &mut self.bus,
-                at,
-                debug,
-                pc: if D::ENABLED {
-                    self.cpu.debug_instruction_pc()
-                } else {
-                    None
+        if self.cpu.now() > at {
+            return;
+        }
+        let limit = Limit {
+            until: at.saturating_add(1),
+            steps: u32::MAX,
+        };
+        if let Some(ready_pc) = ready_pc {
+            let mut port = ReadyPort::new(
+                Port {
+                    bus: &mut self.bus,
+                    at,
+                    debug: &mut *debug,
+                    pc: if D::ENABLED {
+                        self.cpu.debug_instruction_pc()
+                    } else {
+                        None
+                    },
                 },
-            };
-            let stop = self.cpu.run(
-                &mut port,
-                inputs,
-                Limit {
-                    until,
-                    steps: u32::MAX,
-                },
+                ready_pc,
             );
-            if stop == top_bus::Stop::Dormant {
-                let next = deadline(
-                    at - at % self.params.grid.m68000_period(),
-                    1,
-                    self.params.grid.m68000_period(),
-                );
-                if next != u64::MAX {
-                    self.cpu.skip_to(next);
-                }
+            let stop = self.cpu.run(&mut port, inputs, limit);
+            if !port.reached() {
+                self.skip_dormant(at, stop);
+                return;
+            }
+            self.apply_sideload();
+        }
+        let mut port = Port {
+            bus: &mut self.bus,
+            at,
+            debug,
+            pc: if D::ENABLED {
+                self.cpu.debug_instruction_pc()
+            } else {
+                None
+            },
+        };
+        let stop = self.cpu.run(&mut port, inputs, limit);
+        self.skip_dormant(at, stop);
+    }
+
+    fn skip_dormant(&mut self, at: u64, stop: top_bus::Stop) {
+        if stop == top_bus::Stop::Dormant {
+            let next = deadline(
+                at - at % self.params.grid.m68000_period(),
+                1,
+                self.params.grid.m68000_period(),
+            );
+            if next != u64::MAX {
+                self.cpu.skip_to(next);
             }
         }
+    }
+
+    /// The upload waits for DRAM to be mapped at zero by the console ROM.
+    fn pending_ready_pc(&self) -> Option<u32> {
+        let state = &self.board.state;
+        self.sideload
+            .as_ref()
+            .filter(|_| !state.sideloaded && state.overlay_done && self.bus.state.memcon1 & 1 != 0)
+            .map(|sideload| sideload.ready_pc)
+    }
+
+    /// Copy the image and BSS and enter it, between two instructions.
+    fn apply_sideload(&mut self) {
+        let Some(sideload) = &self.sideload else {
+            return;
+        };
+        let executable = sideload.executable();
+        let load = executable.load_address() as usize;
+        let written = self.board.dram.write(load, executable.image());
+        debug_assert!(written);
+        let zeros = [0; 256];
+        let mut at = load + executable.image().len();
+        let mut left = executable.bss_len() as usize;
+        while left != 0 {
+            let len = left.min(zeros.len());
+            let written = self.board.dram.write(at, &zeros[..len]);
+            debug_assert!(written);
+            at += len;
+            left -= len;
+        }
+        let entry = executable.entry();
+        let dram = self.board.dram.bytes();
+        let fetch = |address: u32| {
+            let index = address as usize;
+            u16::from_be_bytes([
+                dram.get(index).copied().unwrap_or(0),
+                dram.get(index + 1).copied().unwrap_or(0),
+            ])
+        };
+        self.cpu.debug_apply_registers(
+            &[
+                (DebugRegister::Sr, 0x2700),
+                (DebugRegister::Ssp, 0x20_0000),
+                (DebugRegister::Pc, entry),
+            ],
+            Some((entry, fetch(entry), fetch(entry + 2))),
+        );
+        self.board.state.sideloaded = true;
     }
 
     fn post_and_grant<X: Exec>(
@@ -482,6 +560,38 @@ impl System<Jag> {
         Self::jag_power_on_with_discs(firmware, cartridge, Arc::from([]), seed, instance)
     }
 
+    /// Start a development ROM that will receive an executable upload.
+    ///
+    /// # Errors
+    /// The firmware is a retail row or internal state allocation failed.
+    pub fn jag_power_on_sideload(
+        firmware: Firmware,
+        sideload: Sideload,
+        seed: u64,
+        instance: NonZeroU64,
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
+        if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
+            return Err(JagBootError::CdSpeedUnavailable);
+        }
+        if !development(firmware.console_class) {
+            return Err(JagBootError::Sideload(SideloadError::Firmware));
+        }
+        // Its flash sits behind a cartridge, which an upload never has.
+        if firmware.memory_track.is_some() {
+            return Err(JagBootError::MemoryTrack);
+        }
+        Self::jag_assemble(
+            firmware,
+            None,
+            Arc::from([]),
+            Some(sideload),
+            seed,
+            instance,
+            options,
+        )
+    }
+
     /// Start with an ordered set of admitted discs. The first disc is in the
     /// closed tray. An empty set starts the expansion with a closed empty tray.
     ///
@@ -533,10 +643,23 @@ impl System<Jag> {
         {
             return Err(JagBootError::CdMedia);
         }
+        Self::jag_assemble(firmware, cartridge, discs, None, seed, instance, options)
+    }
+
+    fn jag_assemble(
+        firmware: Firmware,
+        cartridge: Option<Cartridge>,
+        discs: Arc<[CdMedia]>,
+        sideload: Option<Sideload>,
+        seed: u64,
+        instance: NonZeroU64,
+        options: JagOptions,
+    ) -> Result<Self, JagBootError> {
         let params = Parameters::new(
             &firmware,
             cartridge.as_ref(),
             discs.clone(),
+            sideload.as_ref(),
             seed,
             TABLE.fingerprint(),
             options,
@@ -549,6 +672,7 @@ impl System<Jag> {
                 board: Board::new(firmware, cartridge, discs, grid, options.cd_speed),
                 bus: Arbiter::new(grid.system_period().get()),
                 av: AvCapture::default(),
+                sideload,
                 cpu: M68000::power_on(cpu_config(grid), crate::md::initial_main(), 0),
             },
             instance,
@@ -563,6 +687,18 @@ impl System<Jag> {
         .map_err(JagBootError::State)?;
         synced.set_cut(Time::jag(0));
         Ok(Self::new(synced))
+    }
+
+    /// Whether this machine was started as a development sideload.
+    #[must_use]
+    pub fn jag_is_sideload(&self) -> bool {
+        self.machine.sys.sideload.is_some()
+    }
+
+    /// Whether the upload has replaced the console ROM's execution.
+    #[must_use]
+    pub fn jag_sideload_applied(&self) -> bool {
+        self.machine.sys.board.state.sideloaded
     }
 
     #[must_use]

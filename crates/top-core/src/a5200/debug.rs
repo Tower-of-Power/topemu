@@ -60,6 +60,12 @@ impl System<A5200> {
         self.machine.sys.cart.window(address)
     }
 
+    /// Length of the cartridge payload.
+    #[must_use]
+    pub fn a5200_rom_len(&self) -> usize {
+        self.machine.sys.cart.rom().len()
+    }
+
     /// The GTIA, for read-only inspection.
     #[must_use]
     pub fn a5200_gtia(&self) -> &top_gtia::Gtia {
@@ -317,6 +323,14 @@ impl Machine {
         phase: ProbePhase,
     ) {
         let r = self.cpu.registers();
+        let window = match event {
+            ProbeEvent::Insn { pc, .. } => u16::try_from(pc).ok().and_then(|pc| {
+                use top_cart::a5200::Introspect;
+                let window = self.cart.window(pc)?;
+                Some((window.bank, u32::try_from(window.offset).ok()?))
+            }),
+            _ => None,
+        };
         run.a5200_probe(
             &event,
             &Context {
@@ -346,6 +360,7 @@ impl Machine {
                     ProbePhase::Transfer(_, backing) => backing,
                     _ => None,
                 },
+                window,
             },
         );
     }

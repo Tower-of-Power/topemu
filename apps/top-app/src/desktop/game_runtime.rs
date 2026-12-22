@@ -162,7 +162,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_display_list = game.family == top_content::Family::Atari7800
+        let a7800_display_list = game.hardware_family == top_content::Family::Atari7800
             && request
                 .as_ref()
                 .is_some_and(ViewRequest::a7800_display_list);
@@ -176,7 +176,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_cpu_bus = game.family == top_content::Family::Atari7800
+        let a7800_cpu_bus = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_cpu_bus);
         if !status.rewinding && a7800_cpu_bus != game.a7800_cpu_bus_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -188,7 +188,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_memory = game.family == top_content::Family::Atari7800
+        let a7800_memory = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_memory);
         if !status.rewinding && a7800_memory != game.a7800_memory_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -200,7 +200,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_dma_budget = game.family == top_content::Family::Atari7800
+        let a7800_dma_budget = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_dma_budget);
         if !status.rewinding && a7800_dma_budget != game.a7800_dma_budget_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -212,7 +212,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_guest = game.family == top_content::Family::Atari7800
+        let a7800_guest = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_guest);
         if !status.rewinding && a7800_guest != game.a7800_guest_capture {
             let action = top_host_api::WorkspaceCommand::A7800Capture(
@@ -224,7 +224,19 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 Err(error) => super::say(&error.to_string()),
             }
         }
-        let a7800_audio = game.family == top_content::Family::Atari7800
+        let a7800_symbols = game.hardware_family == top_content::Family::Atari7800
+            && request.as_ref().is_some_and(ViewRequest::a7800_symbols);
+        if !status.rewinding && a7800_symbols != game.a7800_symbols_capture {
+            let action = top_host_api::WorkspaceCommand::A7800Capture(
+                top_host_api::A7800Page::Symbols,
+                a7800_symbols,
+            );
+            match game.core.send(Command::Workspace(action)) {
+                Ok(_) => game.a7800_symbols_capture = a7800_symbols,
+                Err(error) => super::say(&error.to_string()),
+            }
+        }
+        let a7800_audio = game.hardware_family == top_content::Family::Atari7800
             && request.as_ref().is_some_and(ViewRequest::a7800_audio);
         if !status.rewinding && a7800_audio != game.a7800_audio_panel {
             let action = top_host_api::WorkspaceCommand::A7800AudioPanel(a7800_audio);
@@ -609,7 +621,7 @@ impl<I: input::InputProvider + Clone + 'static> Desktop<I> {
                 }
                 // The 7800 board stops itself when the BIOS refuses the
                 // cartridge (code 1) or selects the 2600's video (code 2).
-                let a7800_refusal = (game.family == top_content::Family::Atari7800)
+                let a7800_refusal = (game.hardware_family == top_content::Family::Atari7800)
                     .then(|| stop.device_errors.first().map(|fault| fault.code))
                     .flatten();
                 game.reader = None;

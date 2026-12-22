@@ -67,6 +67,7 @@ use top_i18n::t;
 use top_platform_sdl::{CddaStream, SdlAudio, SdlEditorAudio};
 use top_runtime::{
     MasterVolume, NeoGeoBoard,
+    gba_gsf::{GsfAudio, GsfFile, GsfPlayer, GsfTrackMetadata},
     input::InputProvider,
     neogeo_soundtrack::{self, CaptureConfig, CapturedTrack, ProbeCache, ProbeConfig, ProbedTrack},
     nes_nsf::{NsfAudio, NsfFile, NsfPlayer},
@@ -85,6 +86,7 @@ const SECTORS_PER_SECOND: u64 = 75;
 const DEFAULT_PREVIEW_SECS: u32 = 60;
 const MAX_TRACK_SECS: u32 = 600;
 const MAX_SPC_ALBUM_TRACKS: usize = 256;
+const MAX_GSF_ALBUM_TRACKS: usize = 256;
 
 fn ms_to_sectors(ms: u32) -> u32 {
     let sectors = u64::from(ms) * SECTORS_PER_SECOND / 1_000;
@@ -165,6 +167,15 @@ struct SpcTrackEntry {
     path: PathBuf,
 }
 
+/// The `.gsf` and `.minigsf` files of one folder, one track each.
+struct GsfAlbum {
+    paths: Vec<PathBuf>,
+    initial_selected: usize,
+    tracks: Arc<[AudioTrack]>,
+    track_names: Arc<[Option<String>]>,
+    track_subtitles: Arc<[Option<String>]>,
+}
+
 struct SpcAlbum {
     entries: Vec<SpcTrackEntry>,
     initial_selected: usize,
@@ -187,6 +198,7 @@ enum Album {
     NeoGeo(NeoGeoAlbum),
     Spc(SpcAlbum),
     Nsf(NsfAlbum),
+    Gsf(GsfAlbum),
 }
 
 fn collect_spc_in_dir(dir: &Path) -> Vec<PathBuf> {
@@ -306,6 +318,87 @@ fn build_nsf_album(path: PathBuf) -> Result<NsfAlbum, String> {
         path,
         source_label: meta.source_label,
         initial_selected: meta.initial_track,
+        tracks: tracks.into(),
+        track_names: track_names.into(),
+        track_subtitles: track_subtitles.into(),
+    })
+}
+
+fn collect_gsf_in_dir(dir: &Path) -> Vec<PathBuf> {
+    let Ok(listing) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut paths: Vec<PathBuf> = listing
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|entry| entry.path())
+        .filter(|path| crate::library::is_gsf_path(path))
+        .collect();
+    paths.sort_unstable();
+    paths.truncate(MAX_GSF_ALBUM_TRACKS);
+    paths
+}
+
+/// A GSF file's own folder, or a game's companion tracks: `<stem>.minigsf`
+/// or `<stem>.gsf`, then the `<stem>/` folder, then the game's folder.
+fn discover_gsf_paths(source_path: &Path) -> Vec<PathBuf> {
+    let Some(parent) = source_path.parent() else {
+        return Vec::new();
+    };
+    if crate::library::is_gsf_path(source_path) {
+        let mut paths = collect_gsf_in_dir(parent);
+        if !paths.iter().any(|path| path == source_path) {
+            paths.push(source_path.to_path_buf());
+            paths.sort_unstable();
+        }
+        return paths;
+    }
+    if let Some(stem) = source_path.file_stem() {
+        for ext in ["minigsf", "gsf"] {
+            let companion = parent.join(format!("{}.{ext}", stem.to_string_lossy()));
+            if companion.is_file() {
+                return vec![companion];
+            }
+        }
+        let paths = collect_gsf_in_dir(&parent.join(stem));
+        if !paths.is_empty() {
+            return paths;
+        }
+    }
+    collect_gsf_in_dir(parent)
+}
+
+fn build_gsf_album(paths: Vec<PathBuf>, selected_path: Option<&Path>) -> Result<GsfAlbum, String> {
+    let mut admitted = Vec::new();
+    let mut tracks = Vec::new();
+    let mut track_names = Vec::new();
+    let mut track_subtitles = Vec::new();
+    let mut initial_selected = 0_usize;
+    for path in paths {
+        let Ok(meta) = GsfTrackMetadata::from_file(&path) else {
+            continue;
+        };
+        let index = admitted.len();
+        if selected_path.is_some_and(|target| target == path.as_path()) {
+            initial_selected = index;
+        }
+        tracks.push(AudioTrack {
+            number: u8::try_from(index + 1).unwrap_or(u8::MAX),
+            sectors: ms_to_sectors(meta.total_duration_ms()),
+        });
+        track_subtitles.push(meta.subtitle());
+        track_names.push(meta.title.or_else(|| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        }));
+        admitted.push(path);
+    }
+    if admitted.is_empty() {
+        return Err(t!("library-soundtrack-gsf-unreadable"));
+    }
+    Ok(GsfAlbum {
+        paths: admitted,
+        initial_selected,
         tracks: tracks.into(),
         track_names: track_names.into(),
         track_subtitles: track_subtitles.into(),
@@ -495,6 +588,16 @@ enum Playing {
         repeat: bool,
         volume: (MasterVolume, u8),
     },
+    Gsf {
+        // Drop order: detach the SDL callback stream before joining the GSF worker.
+        stream: SdlAudio,
+        audio: GsfAudio,
+        track_index: usize,
+        base_frames: u64,
+        total_frames: u64,
+        repeat: bool,
+        volume: (MasterVolume, u8),
+    },
 }
 
 /// Who may use the audio output now: the arbitration rules in the module
@@ -561,6 +664,7 @@ pub(super) struct Player {
     cached_capture: Option<(usize, CapturedTrack)>,
     paused_spc: Option<(usize, Box<SpcPlayer>)>,
     paused_nsf: Option<(usize, Box<NsfPlayer>)>,
+    paused_gsf: Option<(usize, Box<GsfPlayer>)>,
     album: Option<Album>,
     playback: Option<Playing>,
     view: Soundtrack,
@@ -598,10 +702,14 @@ impl Player {
         true
     }
 
-    /// Stop standalone `.spc` / `.nsf` playback when the player leaves the
+    /// Stop standalone `.spc` / `.nsf` / `.gsf` playback when the player leaves the
     /// Music / Soundtrack tab (#969, #860).
     fn stop_spc_on_leave(&mut self, selected: Option<GameId>) -> bool {
-        if !matches!(self.album, Some(Album::Spc(_) | Album::Nsf(_))) || self.id == selected {
+        if !matches!(
+            self.album,
+            Some(Album::Spc(_) | Album::Nsf(_) | Album::Gsf(_))
+        ) || self.id == selected
+        {
             return false;
         }
         if self.playback.is_none() && !self.view.paused {
@@ -661,6 +769,7 @@ impl Player {
         self.cached_capture = None;
         self.paused_spc = None;
         self.paused_nsf = None;
+        self.paused_gsf = None;
         self.view = browse.view;
         self.view.volume = volume;
         self.view.paused = false;
@@ -795,6 +904,7 @@ impl Player {
     ) -> io::Result<()> {
         let resume_spc = self.paused_spc.take();
         let resume_nsf = self.paused_nsf.take();
+        let held_gba_player = self.paused_gsf.take();
         self.stop();
         self.view.paused = false;
         let Some(album) = &self.album else {
@@ -984,6 +1094,45 @@ impl Player {
                 });
                 Ok(())
             }
+            Album::Gsf(gsf_album) => {
+                let Some(path) = gsf_album.paths.get(index) else {
+                    return Ok(());
+                };
+                let volume = effective_volume(master, self.view.volume);
+                let player = if let Some((paused_idx, player)) = held_gba_player
+                    && paused_idx == index
+                {
+                    player
+                } else {
+                    let load_error = |error: top_runtime::gba_gsf::GsfFileError| {
+                        io::Error::other(t!(
+                            "library-soundtrack-gsf-failed",
+                            detail = error.to_string()
+                        ))
+                    };
+                    let file = GsfFile::from_file(path).map_err(load_error)?;
+                    Box::new(GsfPlayer::new(file).map_err(load_error)?)
+                };
+                let base_frames = player.position_frames();
+                let total_frames = player.total_frames();
+                let (gsf_audio, output) = GsfAudio::spawn_player(player, self.view.repeat, volume)?;
+                let stream = audio.ensure_output()?.attach_48khz(output)?;
+                self.view.playing = true;
+                self.view.loading = false;
+                self.view.seekable = false;
+                self.view.position = samples_to_sectors(base_frames);
+                self.view.message = None;
+                self.playback = Some(Playing::Gsf {
+                    stream,
+                    audio: gsf_audio,
+                    track_index: index,
+                    base_frames,
+                    total_frames,
+                    repeat: self.view.repeat,
+                    volume: (master, self.view.volume),
+                });
+                Ok(())
+            }
         }
     }
 
@@ -1051,6 +1200,15 @@ impl Player {
                 drop(stream);
                 self.paused_nsf = audio.pause_and_take().map(|player| (track_index, player));
             }
+            Some(Playing::Gsf {
+                stream,
+                audio,
+                track_index,
+                ..
+            }) => {
+                drop(stream);
+                self.paused_gsf = audio.pause_and_take().map(|player| (track_index, player));
+            }
             Some(Playing::Disc { .. } | Playing::NeoGeo { .. }) | None => {}
         }
         self.view.playing = false;
@@ -1062,6 +1220,7 @@ impl Player {
         self.playback = None;
         self.paused_spc = None;
         self.paused_nsf = None;
+        self.paused_gsf = None;
         self.view.playing = false;
         self.view.loading = false;
     }
@@ -1080,6 +1239,7 @@ impl Player {
             Transport::Play(index) if index < self.view.tracks.len() => {
                 self.paused_spc = None;
                 self.paused_nsf = None;
+                self.paused_gsf = None;
                 self.view.selected = index;
                 self.view.position = 0;
                 self.start(audio, master, wake)?;
@@ -1120,7 +1280,8 @@ impl Player {
                         stream.seek(start_sample.saturating_add(offset))?;
                         *cursor_base = offset;
                     }
-                    Some(Playing::Spc { .. } | Playing::Nsf { .. }) | None => (),
+                    Some(Playing::Spc { .. } | Playing::Nsf { .. } | Playing::Gsf { .. })
+                    | None => (),
                 }
                 if restart_disc {
                     self.start(audio, master, wake)?;
@@ -1138,6 +1299,10 @@ impl Player {
                         *repeat = self.view.repeat;
                     }
                     Some(Playing::Nsf { audio, repeat, .. }) => {
+                        audio.set_repeat(self.view.repeat)?;
+                        *repeat = self.view.repeat;
+                    }
+                    Some(Playing::Gsf { audio, repeat, .. }) => {
                         audio.set_repeat(self.view.repeat)?;
                         *repeat = self.view.repeat;
                     }
@@ -1348,6 +1513,33 @@ impl Player {
                     ended = true;
                 }
             }
+            Playing::Gsf {
+                audio,
+                base_frames,
+                total_frames,
+                repeat,
+                volume,
+                ..
+            } => {
+                if *volume != (master, self.view.volume) {
+                    audio.set_master_volume(effective_volume(master, self.view.volume));
+                    *volume = (master, self.view.volume);
+                }
+                if *repeat != self.view.repeat {
+                    audio.set_repeat(self.view.repeat)?;
+                    *repeat = self.view.repeat;
+                }
+                let delivered = base_frames.saturating_add(audio.frames_delivered());
+                let pos_frames = if self.view.repeat && *total_frames > 0 {
+                    delivered % *total_frames
+                } else {
+                    delivered.min(*total_frames)
+                };
+                self.view.position = samples_to_sectors(pos_frames);
+                if !self.view.repeat && audio.drained() {
+                    ended = true;
+                }
+            }
         }
         if ended {
             self.stop();
@@ -1476,6 +1668,16 @@ fn receive(
                     view.position = 0;
                     view.seekable = false;
                 }
+                Album::Gsf(gsf) => {
+                    view.tracks = gsf.tracks.clone();
+                    view.track_names = gsf.track_names.clone();
+                    view.track_subtitles = gsf.track_subtitles.clone();
+                    view.track_codes = Arc::default();
+                    view.source_label = Some("GSF".into());
+                    view.selected = gsf.initial_selected;
+                    view.position = 0;
+                    view.seekable = false;
+                }
             }
             view.loading = false;
             view.message = None;
@@ -1539,7 +1741,7 @@ fn name_tracks(
             }
             true
         }
-        Album::Spc(_) | Album::Nsf(_) => false,
+        Album::Spc(_) | Album::Nsf(_) | Album::Gsf(_) => false,
     }
 }
 
@@ -1559,6 +1761,8 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         let is_nsf = crate::library::is_nsf_path(&source.path);
         let is_nes_family =
             matches!(family, Some(Family::Nes | Family::Fds)) && source.member.is_none();
+        let gsf_source = crate::library::is_gsf_path(&source.path);
+        let is_gba = family == Some(Family::GameBoyAdvance) && source.member.is_none();
         let config = &self.config.settings;
         let local = self.library_data.local(id);
         let pack = local
@@ -1588,7 +1792,17 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
                 } else {
                     Vec::new()
                 };
-                let album = if let Some(path) = nsf_path {
+                let gsf_paths = if gsf_source || is_gba {
+                    discover_gsf_paths(&source.path)
+                } else {
+                    Vec::new()
+                };
+                let album = if !gsf_paths.is_empty() {
+                    build_gsf_album(gsf_paths, gsf_source.then_some(source.path.as_path()))
+                        .map(Album::Gsf)
+                } else if gsf_source {
+                    Err(t!("library-soundtrack-gsf-unreadable"))
+                } else if let Some(path) = nsf_path {
                     build_nsf_album(path).map(Album::Nsf)
                 } else if is_nsf {
                     Err("Could not read NSF audio file.".into())

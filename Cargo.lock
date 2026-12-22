@@ -3385,6 +3385,7 @@ dependencies = [
  "top-v810",
  "top-vdp",
  "top-w65c816",
+ "top-ym2151",
  "top-ym2413",
  "top-z80",
 ]
@@ -3830,6 +3831,8 @@ name = "top-runtime"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "crc32fast",
+ "flate2",
  "fs2",
  "getrandom 0.4.3",
  "libc",

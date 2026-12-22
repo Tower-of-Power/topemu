@@ -4,14 +4,13 @@
 use core::ops::ControlFlow;
 
 use top_6502::{AccessKind, Cpu, Direction, Lines, Proposal, Registers, Sally, Timing};
-use top_bus::av::{FrameSink, PcmBatch};
+use top_bus::av::{FrameSink, PixelCode, SourceId, Span};
 use top_maria::{DmaAccess, DmaBus, DmaPass, DmaStep, LINE_CELLS, LineRam, RasterSpan, Zone};
 use top_state::{Pod, Stateful};
 use top_time::A7800Timebase as Clock;
 
 use super::{
     BusMaster, CartridgeInspect, Machine, Stop,
-    audio::RATE,
     decode::{Control, Decode, Target},
     guest::GuestBoardEvent,
     ports::{HOST_SLOTS, InputEdge},
@@ -83,6 +82,10 @@ pub(super) struct BoardState {
     pub(super) dma_grant: Option<u64>,
     #[id(6)]
     pub(super) nmi_edge: bool,
+    #[id(7)]
+    pub(super) maria_selected: bool,
+    #[id(8)]
+    pub(super) handoff: Option<u64>,
 }
 
 /// Resolved DMA target and optional offset into the stripped cartridge payload.
@@ -237,17 +240,31 @@ impl Trace<'_> {
 
 impl Machine {
     pub(super) fn next_frame(&self, from: u64) -> u64 {
+        if self.bus.control.fallback() {
+            let start = self.board.boundary.map_or(0, |b| b.end);
+            return start.saturating_add(u64::from(top_tia::FIELD_WRAP_LIMIT) * Clock::TIA_LINE);
+        }
         let field = self.parameters.timebase.maria_field();
         (from - from % field).saturating_add(field)
     }
 
-    fn normal_boundary(&mut self, at: u64) {
-        if at != 0
-            && at % self.parameters.timebase.maria_field() == 0
-            && self.board.boundary.is_none_or(|b| b.end < at)
-        {
-            self.board.end_frame(at, FrameEnd::MariaField);
-            self.board.tia_selected = self.bus.control.tia_video();
+    fn raster_boundary(&mut self, at: u64) {
+        if at == 0 || self.board.boundary.is_some_and(|b| b.end >= at) {
+            return;
+        }
+        let tia = self.bus.control.tia_video();
+        if self.bus.control.fallback() {
+            if at % Clock::TIA_COLOUR == 0
+                && let Some(boundary) = self.bus.tia.next_boundary(at)
+            {
+                let reason = match boundary.reason {
+                    top_tia::FieldEnd::QualifiedFall => FrameEnd::TiaVsync,
+                    top_tia::FieldEnd::Forced675 => FrameEnd::TiaWrapLimit,
+                };
+                self.board.end_frame(at, reason, boundary.aligned, tia);
+            }
+        } else if at % self.parameters.timebase.maria_field() == 0 {
+            self.board.end_frame(at, FrameEnd::MariaField, true, tia);
         }
     }
 
@@ -284,8 +301,19 @@ impl Machine {
         let hz = self.parameters.timebase.ticks_per_second();
         let present_video = output.as_ref().is_some_and(|sink| sink.wants_pixels());
         let listening = output.as_ref().and_then(|sink| sink.a7800_listening_mask());
+        let stop_on_frame = output
+            .as_ref()
+            .is_some_and(|sink| sink.a7800_stop_after_frame());
+        if present_video && let Some(sink) = output.as_deref_mut() {
+            let source = if self.bus.control.tia_video() {
+                SourceId::Tia
+            } else {
+                SourceId::Maria
+            };
+            sink.a7800_select(from, source);
+        }
         let mut cursor = from;
-        let guns = self.bus.ports.has_gun();
+        let mut guns = self.bus.ports.has_gun();
         // A debugger cut between reads has already processed the other work
         // at the grant edge, including the first held CPU slot.
         if self.maria.dma_bus() == DmaBus::Granted && cursor < trace.target {
@@ -294,57 +322,50 @@ impl Machine {
         }
         let mut tia = cursor
             .saturating_add((Clock::TIA_COLOUR - cursor % Clock::TIA_COLOUR) % Clock::TIA_COLOUR);
+        let mut xm_edge = self.bus.xm.as_ref().map_or(u64::MAX, |xm| xm.next_edge(hz));
         while cursor < trace.target {
-            if self.bus.control.fallback() {
-                self.integrate_audio(cursor, listening, &mut output);
-                return Err((cursor, Stop::Atari2600Mode));
-            }
-            if self.bus.control.tia_video() && present_video {
-                self.integrate_audio(cursor, listening, &mut output);
-                self.normal_boundary(cursor);
-                return Err((cursor, Stop::TiaVideo));
-            }
             let dot = self.maria.next_dot().saturating_mul(Clock::MARIA_DOT);
             let audio = self.mixer.next(hz);
             let cpu = self.board.slot.map_or(0, |slot| slot.next(cursor));
             let input = self.board.inputs[0].map_or(u64::MAX, |edge| edge.at);
-            let at = dot.min(tia).min(audio).min(cpu).min(input);
+            let at = dot.min(tia).min(audio).min(cpu).min(input).min(xm_edge);
             if at >= trace.target {
                 break;
             }
             if at == cpu && !self.slot_fits(at) {
                 self.integrate_audio(at, listening, &mut output);
-                self.normal_boundary(at);
+                self.raster_boundary(at);
                 return Err((at, Stop::TimeExhausted));
             }
 
-            self.normal_boundary(at);
-            self.integrate_audio(at, listening, &mut output);
-            if at == audio {
-                if listening.is_some()
-                    && let Some(sink) = output.as_deref_mut()
-                {
-                    sink.a7800_listening_sample(self.mixer.width(hz));
-                }
-                let (first, sample) = self.mixer.close(hz);
-                if let Some(sink) = output.as_deref_mut() {
-                    sink.pcm(PcmBatch {
-                        first,
-                        rate: RATE,
-                        frames: &[sample],
-                    });
-                }
+            self.raster_boundary(at);
+            if stop_on_frame
+                && self
+                    .board
+                    .boundary
+                    .is_some_and(|b| b.end == at && at > from)
+            {
+                trace.target = at;
+                break;
             }
-            self.apply_inputs(at, &mut trace);
+            self.audio_edge(at, audio, hz, &mut xm_edge, listening, &mut output);
+            if at == input {
+                self.apply_inputs(at, &mut trace);
+                // A swap can plug the light gun in or out.
+                guns = self.bus.ports.has_gun();
+            }
             // The sensor reaches the TIA before a VBLANK write or a read on
             // this edge.
             if guns && at == dot && self.bus.ports.settle_guns() {
                 self.bus.publish_triggers();
             }
             if at == tia {
-                self.bus.clock_tia(at);
+                let code = self.bus.clock_tia(at);
+                self.emit_tia_clock(at, code, present_video, guns, &mut output);
                 self.mixer.tia_level = self.bus.tia.audio.level();
                 tia = tia.saturating_add(Clock::TIA_COLOUR);
+            } else if guns && at == dot && self.bus.control.fallback() {
+                self.bus.ports.repeat_gun_sample();
             }
 
             if at == dot {
@@ -359,7 +380,19 @@ impl Machine {
                     .board
                     .slot
                     .is_some_and(|slot| slot.end == at && slot.wait.is_none());
+            let was_tia = self.bus.control.tia_video();
             self.service_cpu_pins(at, at == cpu, &mut trace);
+            if present_video
+                && was_tia != self.bus.control.tia_video()
+                && let Some(sink) = output.as_deref_mut()
+            {
+                let source = if was_tia {
+                    SourceId::Maria
+                } else {
+                    SourceId::Tia
+                };
+                sink.a7800_select(at, source);
+            }
             if at == dot {
                 self.emit_maria_dot(at, line_ram, &mut output, &mut trace, guns, present_video);
             }
@@ -370,11 +403,12 @@ impl Machine {
                 self.drain_dma(at, line_ram, &mut trace)?;
             }
             cursor = at + 1;
+            if stop_on_frame && self.board.boundary.is_some_and(|b| b.end == cursor) {
+                trace.target = trace.target.min(cursor);
+            }
         }
         self.integrate_audio(trace.target, listening, &mut output);
-        if !self.bus.control.fallback() {
-            self.normal_boundary(trace.target);
-        }
+        self.raster_boundary(trace.target);
         Ok(trace.target)
     }
 
@@ -435,19 +469,22 @@ impl Machine {
         guns: bool,
         present_video: bool,
     ) {
-        let Some(sample) = self.maria.emit_dot(line_ram) else {
+        let Some(mut sample) = self.maria.emit_dot(line_ram) else {
             return;
         };
         let selected = !self.bus.control.tia_video();
-        if guns {
+        self.board.maria_selected |= selected;
+        if self.bus.control.fallback() {
+            sample.code = top_maria::ColourCode::BLANK;
+        } else if guns {
             let shown = selected && self.maria.display_dma();
             self.bus.ports.see(sample.beam, sample.code, shown);
         }
-        if selected
-            && present_video
+        if present_video
+            && (!self.bus.control.fallback() || selected)
             && let Some(sink) = output.as_deref_mut()
         {
-            video::emit(sink, at, sample);
+            video::emit(sink, at, sample, selected);
         }
         let _ = trace.observe(BoardEvent::MariaDot {
             at,
@@ -456,12 +493,45 @@ impl Machine {
         });
     }
 
+    fn emit_tia_clock(
+        &mut self,
+        at: u64,
+        code: PixelCode,
+        present_video: bool,
+        guns: bool,
+        output: &mut Option<&mut dyn FrameSink>,
+    ) {
+        let timing = self.bus.tia.video.timing;
+        let raster = timing.raster();
+        let x = timing.position();
+        let selected = self.bus.control.tia_video();
+        self.board.tia_selected |= selected;
+        if guns && self.bus.control.fallback() {
+            self.bus.ports.see_tia(x, raster, code, selected);
+        }
+        if present_video
+            && (!self.bus.control.fallback() || selected)
+            && let Some(sink) = output.as_deref_mut()
+        {
+            sink.a7800_raster(
+                at - u64::from(x) * Clock::TIA_COLOUR,
+                Span {
+                    raster,
+                    start: at,
+                    period: Clock::TIA_COLOUR,
+                },
+                &[code],
+                selected,
+            );
+        }
+    }
+
     fn apply_inputs(&mut self, at: u64, trace: &mut Trace<'_>) {
         let mut ordinal = 0;
         while let Some(edge) = self.board.inputs[0].filter(|edge| edge.at == at) {
             self.board.inputs.rotate_left(1);
             self.board.inputs[HOST_SLOTS - 1] = None;
-            self.bus.ports.apply(edge, self.bus.riot.port_a_outputs());
+            self.bus.apply_input(edge);
             self.bus.publish_jacks(at);
             self.bus.publish_triggers();
             if trace.callback.is_some() {
@@ -590,7 +660,7 @@ impl Machine {
         let evidence = trace
             .guest
             .then(|| self.guest_cpu_before(slot.decode, proposal));
-        let data = self.transfer(slot.decode, proposal.pin_address, proposal.direction, at);
+        let data = self.transfer_cpu(slot.decode, proposal, at);
         if let Some(evidence) = evidence {
             trace.guest_event(
                 at,
@@ -673,7 +743,10 @@ impl Machine {
         }
         let wait = if self.maria.dma_bus() != DmaBus::Idle {
             Some(CpuWait::Halt)
-        } else if control.maria() && self.maria.wsync_wait() && proposal.would_read_now() {
+        } else if proposal.would_read_now()
+            && (control.maria() && self.maria.wsync_wait()
+                || control.fallback() && self.bus.tia.video.timing.held())
+        {
             Some(CpuWait::Rdy)
         } else {
             None
@@ -740,7 +813,7 @@ impl Machine {
                 && matches!(proposal.direction, Direction::Read))
             .then(|| self.bus.debug_cart_rom(BusMaster::Sally, decode.address))
             .flatten(),
-            selected_bank: self.bus.cart.selected_bank(),
+            selected_bank: self.bus.selected_bank(),
             after_completion,
         }
     }
