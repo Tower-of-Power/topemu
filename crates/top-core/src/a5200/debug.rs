@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Immutable debugger operands and typed observation delivery for the 5200 board.
 
-use top_6502::{Direction, Proposal};
+use top_6502::{AccessKind, Direction, Proposal};
 use top_antic::{Beam, DmaKind};
 use top_bus::Size;
-use top_bus::a5200::{Chip, Context, Detail, Event, Interrupt, Owner, Position};
+use top_bus::a5200::{AccessRole, Chip, Context, Detail, Event, Interrupt, Owner, Position};
 use top_time::Time;
 
 use super::board::{Select, select};
@@ -15,7 +15,33 @@ use super::{
 };
 use crate::{Exec, ProbeEvent, System, exec::Execution};
 
+pub(super) enum ProbePhase {
+    Other,
+    Transfer(AccessKind),
+    End { returning: bool },
+}
+
+fn access_role(kind: AccessKind) -> AccessRole {
+    match kind {
+        AccessKind::Opcode => AccessRole::Opcode,
+        AccessKind::Operand => AccessRole::Operand,
+        AccessKind::DataRead | AccessKind::DataWrite => AccessRole::Data,
+        AccessKind::DummyRead | AccessKind::DummyWrite | AccessKind::DiscardedOpcode => {
+            AccessRole::Dummy
+        }
+        AccessKind::StackPush => AccessRole::StackPush,
+        AccessKind::StackPull => AccessRole::StackPull,
+        AccessKind::Vector => AccessRole::Vector,
+    }
+}
+
 impl System<A5200> {
+    /// Raw character and player/missile storage selected by ANTIC.
+    #[must_use]
+    pub fn a5200_antic_memory_layout(&self) -> top_antic::MemoryLayout {
+        self.machine.sys.antic.debug_memory_layout()
+    }
+
     /// Physical ANTIC position at the exclusive cut.
     #[must_use]
     pub fn a5200_position(&self) -> Position {
@@ -27,6 +53,18 @@ impl System<A5200> {
     pub fn a5200_window(&self, address: u16) -> Option<top_cart::a5200::Window> {
         use top_cart::a5200::Introspect;
         self.machine.sys.cart.window(address)
+    }
+
+    /// Address ranges that the installed cartridge decodes as bank-select writes.
+    #[must_use]
+    pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
+        use top_cart::a5200::Introspect;
+        self.machine
+            .sys
+            .cart
+            .hotspots()
+            .iter()
+            .filter_map(|hotspot| hotspot.on_write.then_some((hotspot.first, hotspot.last)))
     }
 
     /// Whether the next SALLY operation is an opcode fetch.
@@ -157,7 +195,7 @@ impl Machine {
             },
             beam,
             None,
-            false,
+            ProbePhase::Transfer(request.kind),
         );
     }
 
@@ -190,7 +228,7 @@ impl Machine {
         event: ProbeEvent,
         beam: Beam,
         interrupt: Option<Interrupt>,
-        returning: bool,
+        phase: ProbePhase,
     ) {
         let r = self.cpu.registers();
         run.a5200_probe(
@@ -213,7 +251,11 @@ impl Machine {
                     }
                 },
                 interrupt,
-                returning,
+                returning: matches!(phase, ProbePhase::End { returning: true }),
+                access_role: match phase {
+                    ProbePhase::Transfer(kind) => Some(access_role(kind)),
+                    _ => None,
+                },
             },
         );
     }

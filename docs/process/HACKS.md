@@ -129,3 +129,7 @@ before mutating memory or registers, is enabled by default for BLL media,
 disable-able via `LynxConfig::bll_direct_load = false`, bound into launch and
 `File` savestate identity, and unconditionally refused under `Hardcore`,
 `Ranked` and `Verify` integrity claims.
+
+[HACK-0030](../hacks/HACK-0030-jag-idle-loop-skip.md) registers the opt-in
+Jaguar 68000 console-ROM idle-loop shortcut. It suppresses branch fetches,
+changes bus contention and is refused for all integrity claims.

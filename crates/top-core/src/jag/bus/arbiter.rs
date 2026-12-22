@@ -504,7 +504,7 @@ impl Arbiter {
             data: grant.data,
             status,
         });
-        if D::ENABLED && matches!(req.owner, CPU | GPU) {
+        if D::ENABLED && matches!(req.owner, CPU | GPU | DSP) {
             let access = DebugAccess {
                 master: req.owner,
                 address: req.addr,
@@ -518,15 +518,16 @@ impl Arbiter {
                 },
                 status,
                 sequence: Some(req.seq),
-                pc: (req.owner == GPU)
-                    .then(|| board.gpu.debug_bus_pc(req.seq))
-                    .flatten(),
+                pc: risc_bus_pc(board, req.owner, req.seq),
             };
-            debug.push(if req.owner == GPU {
+            debug.push(if matches!(req.owner, GPU | DSP) {
                 DebugEvent::RiscAccess(access)
             } else {
                 DebugEvent::Access(access)
             });
+        }
+        if debug.load_enabled() {
+            debug.push(DebugEvent::BusRelease { end });
         }
         run.event(
             req.owner,
@@ -549,6 +550,19 @@ impl Arbiter {
         );
     }
 
+    pub fn active_request_at(&self) -> Option<u64> {
+        self.state.active.map(|grant| grant.req.ready)
+    }
+
+    pub fn debug_hold(&self, cut: u64) -> (Option<u8>, u64) {
+        if let Some(grant) = self.state.active {
+            (Some(grant.req.owner), cut)
+        } else {
+            // A completed transfer can still own the release tail.
+            (None, cut.max(self.state.release))
+        }
+    }
+
     /// The first tick at which a new grant may start.
     pub fn release(&self) -> u64 {
         self.state.release
@@ -560,6 +574,14 @@ impl Arbiter {
 
     pub fn refresh_deadline(&self) -> Option<u64> {
         self.state.refresh_at
+    }
+}
+
+fn risc_bus_pc(board: &Board, master: u8, sequence: u32) -> Option<u32> {
+    match master {
+        GPU => board.gpu.debug_bus_pc(sequence),
+        DSP => board.jerry.dsp.debug_bus_pc(sequence),
+        _ => None,
     }
 }
 
@@ -580,9 +602,7 @@ fn observe_dram_beat(board: &Board, grant: Grant, status: CycleStatus, debug: &m
                 data: u64::from_be_bytes(beat.data) >> (8 * (8 - beat.len)),
                 status,
                 sequence: Some(req.seq),
-                pc: (req.owner == GPU)
-                    .then(|| board.gpu.debug_bus_pc(req.seq))
-                    .flatten(),
+                pc: risc_bus_pc(board, req.owner, req.seq),
             },
             lanes: beat.lanes,
         });
@@ -699,6 +719,9 @@ impl<D: Capture> Bus for Port<'_, D> {
         let i = usize::from(master);
         if self.bus.state.active.is_some_and(|g| g.req.owner == master) {
             self.bus.state.active = None;
+            if self.debug.load_enabled() {
+                self.debug.push(DebugEvent::BusRelease { end: self.at });
+            }
         }
         self.bus.state.pending[i] = None;
         self.bus.state.receipts[i] = None;

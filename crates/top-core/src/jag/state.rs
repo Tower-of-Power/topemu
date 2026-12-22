@@ -12,7 +12,7 @@ use top_state::{
         MediaPolicy, Medium, PowerOn, Schema, Visitor,
     },
 };
-use top_time::{Ratio, Time};
+use top_time::Time;
 
 use super::{
     Jag, JagMachine, JagStandard, JagTimebase, Profile, blitter,
@@ -57,10 +57,14 @@ pub const DEVICE_CHUNKS: [([u8; 4], [u8; 4]); 14] = [
 /// Canonical audio continuation.
 pub const AUDIO_CHUNK: ([u8; 4], [u8; 4]) = super::jerry::AUDIO_CHUNK;
 
+/// Stable File identity field that includes resolved machine options.
+pub const STATE_SETTINGS: &str = "board, firmware and grid";
+
 pub struct Parameters {
     pub(super) profile: Profile,
     pub(super) grid: JagTimebase,
     pub(super) console: Console,
+    pub(super) options: super::JagOptions,
     eeprom: Option<Part>,
     seed: u64,
     geometry: [u8; 40],
@@ -75,9 +79,10 @@ impl Parameters {
         discs: Arc<[CdMedia]>,
         seed: u64,
         tables: u64,
+        options: super::JagOptions,
     ) -> Self {
-        let grid = JagTimebase::new(firmware.profile.region, Ratio::IDENTITY)
-            .expect("stock Jaguar timebase");
+        let grid = JagTimebase::new(firmware.profile.region, options.clock_scale.ratio())
+            .expect("supported Jaguar timebase");
         let medium = |image: Option<&Image>| {
             image.map_or(
                 Medium {
@@ -109,6 +114,14 @@ impl Parameters {
             .map_or(0, |_| firmware.expansion_class as u8 + 1);
         geometry[4] = if firmware.expansion.is_some() { 2 } else { 0 }; // Butch revision
         geometry[5] = eeprom.map_or(0, |part| part as u8);
+        // Bytes 6 and 7 were zero in stock identity. Off keeps those
+        // bytes and the File identity field layout exactly as before.
+        geometry[6] = options.cd_speed as u8;
+        geometry[7] = if options.idle_loop_skip {
+            super::JagOptions::IDLE_RULES
+        } else {
+            0
+        };
         geometry[8..16].copy_from_slice(&grid.ticks_per_second().to_be_bytes());
         geometry[16..24].copy_from_slice(&grid.system_period().get().to_be_bytes());
         geometry[24..32].copy_from_slice(&tables.to_be_bytes());
@@ -120,6 +133,7 @@ impl Parameters {
             console: firmware.console_class,
             eeprom,
             grid,
+            options,
             seed,
             geometry,
             media,
@@ -159,7 +173,7 @@ impl Parameters {
                     bytes: POLICY,
                 },
                 IdentityField {
-                    name: "board, firmware and grid",
+                    name: STATE_SETTINGS,
                     bytes: &self.geometry,
                 },
             ],
@@ -642,6 +656,7 @@ impl System<Jag> {
             profile: src.profile,
             grid: src.grid,
             console: src.console,
+            options: src.options,
             eeprom: src.eeprom,
             seed: src.seed,
             geometry: src.geometry,

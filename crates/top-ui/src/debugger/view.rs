@@ -23,6 +23,14 @@ pub struct ViewRequest {
 }
 
 impl ViewRequest {
+    /// Whether the Atari 5200 video pages need the field observer.
+    #[must_use]
+    pub fn a5200_video(&self) -> bool {
+        self.tools
+            .as_ref()
+            .is_some_and(super::tools::Request::a5200_video)
+    }
+
     #[must_use]
     pub fn vdp_only(capture: crate::vdp::Capture) -> Self {
         Self {
@@ -50,9 +58,11 @@ impl ViewRequest {
             capture.sample(probe);
         }
         let console = self.console.then(|| probe.kdebug_console()).flatten();
+        let pce_print_address = probe.pce_print_address();
         if !self.cpus && self.windows.is_empty() {
             return View {
                 console,
+                pce_print_address,
                 ..View::default()
             };
         }
@@ -122,6 +132,7 @@ impl ViewRequest {
             editable: probe.editable_spaces(),
             tools: self.tools.and_then(|request| request.capture(probe)),
             console,
+            pce_print_address,
             data,
             memory,
             addresses,
@@ -241,6 +252,7 @@ pub struct View {
     /// The physical views that accept edits, freezes and a search.
     editable: Vec<AddressSpace>,
     pub(super) console: Option<top_host_api::ConsoleView>,
+    pub(super) pce_print_address: Option<top_host_api::PceCodeAddress>,
     cpus: Vec<DebugCpu>,
     /// The session's names for its sources and spaces. Without them a
     /// breakpoint row named its CPU "Unknown source" (reference 334).
@@ -271,6 +283,12 @@ pub struct View {
 }
 
 impl View {
+    /// Whether this workspace offers Jaguar capture tools.
+    #[must_use]
+    pub fn jag_capture_supported(&self) -> bool {
+        self.tool_panels.contains(&super::tools::Panel::JagLoad)
+    }
+
     /// One immutable listing location built solely from the issuing CPU's captured bytes.
     #[must_use]
     pub fn from_event(event: &top_host_api::observe::ObservationRecord) -> Self {

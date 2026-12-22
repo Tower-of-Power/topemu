@@ -354,6 +354,7 @@ pub fn load<S: Stateful>(machine: &mut Synced<S>, slot: &mut Slot<S>) -> Result<
         return Err(StateError::Envelope);
     }
     S::validate_cut(&slot.scalars, machine.sys.config(), slot.cut)?;
+    machine.sys.validate_attachments(&slot.scalars)?;
     let lineage = machine.advance().lineage;
     let mut images = slot.blocks.iter();
     machine.sys.blocks_mut(|b| {
@@ -593,6 +594,7 @@ pub fn decode_checked<S: Stateful>(
     let cut = get_cut(&mut bytes)?;
     machine.sys.get_positional(&mut scratch.0, &mut bytes)?;
     validate(&scratch.0, machine.sys.config(), cut)?;
+    machine.sys.validate_attachments(&scratch.0)?;
     let mut remainder = bytes;
     let mut valid = Ok(());
     machine.sys.blocks(|block| {

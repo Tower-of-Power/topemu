@@ -1,0 +1,325 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Retained CPU issue, strobe, input pin sample, hold and DLI evidence.
+
+use top_core::a7800::BoardEvent;
+use top_host_api::{A7800Page, A7800Probe};
+
+use super::collect::{Capture, Collect, page_capture};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Event(pub BoardEvent);
+
+pub(super) type Collector = Capture<Event>;
+
+/// The capture registered to this workspace page, when subscribed.
+#[must_use]
+pub fn capture(probe: &dyn A7800Probe) -> Option<&Capture<Event>> {
+    page_capture(probe, A7800Page::CpuBus)
+}
+
+impl Collect for Event {
+    const LIMIT: usize = 128 * 1024;
+
+    fn capture(event: BoardEvent) -> Option<Self> {
+        match event {
+            BoardEvent::CpuIssue { .. }
+            | BoardEvent::CpuStrobe { .. }
+            | BoardEvent::CpuHold { .. }
+            | BoardEvent::CpuSample { .. }
+            | BoardEvent::Dli { .. } => Some(Self(event)),
+            _ => None,
+        }
+    }
+}
+
+use alloc::{boxed::Box, vec::Vec};
+use top_core::{
+    CycleKind, CycleStatus, Time,
+    a7800::{BusMaster, DebugPhase, SallyAccessKind, SallyDirection},
+};
+use top_host_api::{
+    AccessKind, AccessPhase, AccessSpace, AddressSpace, CpuAccess, CpuActivity, DebugCpu,
+    DebugError, LastWriter, Probe, Register, Rule, RuleAction, RuleId, RuleSelector, SourceId,
+    StepUnit, StopDetail,
+};
+
+use super::{A7800Session, RuleCapture, Step};
+
+const SALLY: SourceId = SourceId(0);
+const BUS: AddressSpace = AddressSpace(0);
+const CPUS: &[DebugCpu] = &[DebugCpu {
+    source: SALLY,
+    name: "SALLY",
+    address_digits: 4,
+    space: BUS,
+    ram_start: 0x1800,
+}];
+
+pub(super) fn activity(event: BoardEvent, pending: bool) -> Option<CpuActivity> {
+    let BoardEvent::CpuIssue { proposal, .. } = event else {
+        return None;
+    };
+    (!pending).then_some(CpuActivity {
+        access: Some(CpuAccess {
+            address: u32::from(proposal.logical_address),
+            kind: match proposal.direction {
+                SallyDirection::Read if proposal.logical_sync => CycleKind::Fetch,
+                SallyDirection::Read => CycleKind::Read,
+                SallyDirection::Write(_) => CycleKind::Write,
+            },
+            pending: true,
+        }),
+        address_registers: Vec::new(),
+        exception_vector: None,
+        interrupt_accepted: false,
+    })
+}
+
+fn rule_capture(rule: Rule) -> Result<RuleCapture, DebugError> {
+    if rule.source != SALLY {
+        return Err(DebugError::InvalidTarget);
+    }
+    let matcher: Box<super::Predicate> = match &rule.selector {
+        RuleSelector::Instruction { pc } => {
+            let pc = u16::try_from(*pc).map_err(|_| DebugError::InvalidTarget)?;
+            Box::new(move |event| match event {
+                BoardEvent::CpuIssue { proposal, .. }
+                    if proposal.kind == SallyAccessKind::Opcode
+                        && proposal.logical_address == pc =>
+                {
+                    Some((
+                        DebugPhase::Before,
+                        StopDetail::Instruction { pc: u32::from(pc) },
+                    ))
+                }
+                _ => None,
+            })
+        }
+        RuleSelector::Access {
+            space: AccessSpace::Architectural(BUS),
+            addresses,
+            kind,
+            lanes,
+            phase,
+            value,
+            status: None,
+            action: RuleAction::Stop,
+        } if *kind != AccessKind::Execute
+            && *lanes <= 1
+            && (*phase == AccessPhase::Post || value.is_none()) =>
+        {
+            if addresses.is_empty() || *addresses.end() > u64::from(u16::MAX) {
+                return Err(DebugError::InvalidTarget);
+            }
+            let addresses = addresses.clone();
+            let (kind, phase, value) = (*kind, *phase, *value);
+            Box::new(move |event| {
+                let (proposal, sampled) = match (event, phase) {
+                    (BoardEvent::CpuIssue { proposal, .. }, AccessPhase::Pre) => (proposal, None),
+                    (BoardEvent::CpuStrobe { proposal, data, .. }, AccessPhase::Post) => {
+                        (proposal, Some(u64::from(data)))
+                    }
+                    _ => return None,
+                };
+                let actual = match proposal.direction {
+                    SallyDirection::Read => AccessKind::Read,
+                    SallyDirection::Write(_) => AccessKind::Write,
+                };
+                let address = u64::from(proposal.logical_address);
+                if actual != kind
+                    || !addresses.contains(&address)
+                    || value.is_some_and(|want| sampled != Some(want))
+                {
+                    return None;
+                }
+                let cut = match phase {
+                    AccessPhase::Pre => DebugPhase::Before,
+                    AccessPhase::Post => DebugPhase::After,
+                };
+                Some((
+                    cut,
+                    StopDetail::Access {
+                        space: AccessSpace::Architectural(BUS),
+                        address,
+                        kind,
+                        lanes: 1,
+                        phase,
+                        value: sampled,
+                        status: sampled.map(|_| CycleStatus::Ok as u32),
+                    },
+                ))
+            })
+        }
+        _ => return Err(DebugError::Unsupported),
+    };
+    Ok(RuleCapture {
+        original: rule,
+        matches: matcher,
+    })
+}
+
+impl Probe for A7800Session {
+    fn a7800(&self) -> Option<&dyn A7800Probe> {
+        self.admit_debug().ok()?;
+        Some(self)
+    }
+
+    fn open_a7800_debugger(&mut self) -> Result<(), DebugError> {
+        self.open_debugger().map(|_| ())
+    }
+
+    fn set_a7800_capture(&mut self, page: A7800Page, enabled: bool) -> Result<(), DebugError> {
+        self.set_page_capture(page, enabled)
+    }
+
+    fn cpus(&self) -> &[DebugCpu] {
+        CPUS
+    }
+
+    fn sources(&self) -> &[(SourceId, &'static str)] {
+        &[(SALLY, "SALLY"), (SourceId(1), "MARIA")]
+    }
+
+    fn address_spaces(&self) -> &[(AddressSpace, &'static str)] {
+        &[(BUS, "CPU bus")]
+    }
+
+    fn memory_len(&self, space: AddressSpace) -> Option<u64> {
+        (space == BUS).then_some(0x10000)
+    }
+
+    fn field(&self) -> Option<top_host_api::Field<'_>> {
+        self.capture.host_field()
+    }
+
+    fn steps_fields(&self) -> bool {
+        true
+    }
+
+    fn armed(&self) -> bool {
+        self.debugger.as_ref().is_some_and(|debugger| {
+            !debugger.observer.rules.is_empty() || debugger.observer.step.is_some()
+        })
+    }
+
+    fn set_rule(&mut self, rule: Rule) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let capture = rule_capture(rule)?;
+        let debugger = self.debugger();
+        let id = debugger.new_id()?;
+        debugger.observer.rules.insert(id, capture);
+        Ok(id)
+    }
+
+    fn replace_rule(&mut self, old: RuleId, rule: Rule) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let capture = rule_capture(rule)?;
+        let debugger = self.debugger.as_mut().ok_or(DebugError::UnknownRule)?;
+        if !debugger.observer.rules.contains_key(&old) {
+            return Err(DebugError::UnknownRule);
+        }
+        let id = debugger.new_id()?;
+        debugger.observer.rules.remove(&old);
+        debugger.forget_rule(old);
+        debugger.observer.rules.insert(id, capture);
+        Ok(id)
+    }
+
+    fn rules(&self) -> Vec<(RuleId, Rule)> {
+        self.debugger.as_ref().map_or_else(Vec::new, |debugger| {
+            debugger
+                .observer
+                .rules
+                .iter()
+                .map(|(&id, rule)| (id, rule.original.clone()))
+                .collect()
+        })
+    }
+
+    fn clear_rule(&mut self, id: RuleId) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let debugger = self.debugger.as_mut().ok_or(DebugError::UnknownRule)?;
+        if debugger.observer.step.is_some_and(|step| step.id() == id) {
+            debugger.observer.step = None;
+        } else if debugger.observer.rules.remove(&id).is_none() {
+            return Err(DebugError::UnknownRule);
+        }
+        debugger.forget_rule(id);
+        Ok(())
+    }
+
+    fn step(&mut self, unit: StepUnit) -> Result<RuleId, DebugError> {
+        self.admit_debug()?;
+        let start = self.cut();
+        let step = match unit {
+            StepUnit::Field => {
+                let target = self
+                    .system
+                    .a7800_next_frame_cut()
+                    .ok_or(DebugError::Unavailable)?;
+                Step::Field {
+                    id: self.debugger().new_id()?,
+                    target,
+                }
+            }
+            StepUnit::Line | StepUnit::MariaZone | StepUnit::MariaDli => Step::Event {
+                id: self.debugger().new_id()?,
+                unit,
+                start,
+            },
+            _ => return Err(DebugError::Unsupported),
+        };
+        self.debugger().observer.step = Some(step);
+        Ok(step.id())
+    }
+
+    fn pause(&mut self) -> Result<Time, DebugError> {
+        self.admit_debug()?;
+        if let Some(debugger) = &mut self.debugger {
+            debugger.observer.step = None;
+        }
+        Ok(self.cut())
+    }
+
+    fn peek(&self, space: AddressSpace, address: u64, out: &mut [u8]) -> Result<(), DebugError> {
+        self.admit_debug()?;
+        let len = out.len() as u64;
+        if space != BUS || address.checked_add(len).is_none_or(|end| end > 0x10000) {
+            return Err(DebugError::InvalidTarget);
+        }
+        for (byte, at) in out.iter_mut().zip(address..address + len) {
+            *byte = self.system.a7800_peek(
+                BusMaster::Sally,
+                u16::try_from(at).map_err(|_| DebugError::InvalidTarget)?,
+            );
+        }
+        Ok(())
+    }
+
+    fn registers(&self, master: SourceId) -> Result<Vec<Register>, DebugError> {
+        self.admit_debug()?;
+        if master != SALLY {
+            return Err(DebugError::InvalidTarget);
+        }
+        let r = self.system.a7800_registers();
+        Ok([
+            ("PC", 16, r.pc.into()),
+            ("A", 8, r.a.into()),
+            ("X", 8, r.x.into()),
+            ("Y", 8, r.y.into()),
+            ("S", 8, r.s.into()),
+            ("P", 8, r.p.into()),
+        ]
+        .into_iter()
+        .map(|(name, bits, value)| Register { name, bits, value })
+        .collect())
+    }
+
+    fn write(&mut self, _: AddressSpace, _: u64, _: u8, _: u64, _: Time) -> Result<(), DebugError> {
+        Err(DebugError::Unsupported)
+    }
+
+    fn last_writer(&self, _: AddressSpace, _: u64) -> Result<LastWriter, DebugError> {
+        Err(DebugError::Unsupported)
+    }
+}
