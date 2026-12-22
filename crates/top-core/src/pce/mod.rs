@@ -27,7 +27,7 @@ pub use board::{Machine, Pce, PceError, PceHostInput};
 pub use debug::{PceCpuView, PcePeek, PceSpaceInfo};
 pub use decode::PceSpace;
 pub use input::PceButtons;
-pub use profile::{PceBase, PceLinear, PceProfile, PceRegion, PceRevision};
+pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use video::PCE_BLANK;
 

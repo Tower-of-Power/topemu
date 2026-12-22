@@ -1,13 +1,38 @@
 # Atari 5200 open BIOS: what cartridges expect
 
 Research contract for the clean-room replacement of the Atari 5200 monitor
-ROM ([S-A52-BIOSAPI #469]). The open BIOS itself is [I-A52-OPENBIOS #564],
-and this directory is reserved for its project-authored source. The author of
+ROM ([S-A52-BIOSAPI #469]). The project-authored open BIOS lives in this
+directory ([I-A52-OPENBIOS #564]). The author of
 this document is not eligible to implement it.
 
 The text describes behaviour in our own words. The implementer needs this
 file and the [board], [cartridge] and chip specifications. They must not open
 the original ROM, a disassembly of it or an emulator's replacement ROM.
+
+## Building the TopEmu monitor
+
+The MPL-2.0 monitor uses an original font and a tower drawn in a four-colour
+bitmap mode. ANTIC displays the cartridge title and the TopEmu caption in
+the two mode 7 rows specified below.
+
+Build with ca65, ld65 and Python 3. Pass an output path outside the source
+tree.
+
+```sh
+firmware/a5200-open/build.sh /tmp/topemu-5200-monitor.bin
+python3 firmware/a5200-open/check.py /tmp/topemu-5200-monitor.bin
+```
+
+The build already runs the layout checker and verifies the reproducible
+SHA-256 in `sha256`. The built image is generated locally. Map its 2048 bytes
+at `$F800–$FFFF` and start the CPU through the reset vector. The checker
+validates the image layout and fixed bytes. Boot and cartridge compatibility
+require runtime testing.
+
+The implementation used this contract, the in-tree chip, board and cartridge
+specifications, and the project-authored test monitor. No stock BIOS or
+replacement from another emulator was opened, hashed, disassembled or used
+for comparison. No external emulator source or web copies were consulted.
 
 ## Used in
 

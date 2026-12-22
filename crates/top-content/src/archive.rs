@@ -604,8 +604,8 @@ fn missing_member() -> io::Error {
     archive_error("The listed cartridge is missing or has changed. Rescan the game library.")
 }
 
-/// Read the ordinary scan prefix, extending to the full length only for a
-/// candidate whose identity requires a complete digest or a footer probe.
+/// Read the ordinary scan prefix, extending it when cartridge identification
+/// requires a complete digest or the footer.
 ///
 /// # Errors
 /// Returns an I/O error if the requested bytes cannot be read.
@@ -615,6 +615,7 @@ pub fn read_prefix(reader: &mut dyn Read, size: u64) -> io::Result<Vec<u8>> {
     reader.take(count).read_to_end(&mut prefix)?;
     let required = if top_cart::identify::needs_board_digest(&prefix, size)
         || top_cart::a2600::needs_catalogue_digest(size)
+        || top_cart::a5200::needs_full_digest(size)
     {
         size
     } else {
