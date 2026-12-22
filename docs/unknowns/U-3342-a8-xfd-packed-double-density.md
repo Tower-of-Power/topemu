@@ -1,3 +1,10 @@
+---
+system: a8
+component: "XFD double density with short boot sectors"
+question: "Is an XFD of 384 + n * 256 bytes a double-density disk?"
+impact: low
+impact_note: "rare XFD images"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3342 — XFD double density with short boot sectors
 

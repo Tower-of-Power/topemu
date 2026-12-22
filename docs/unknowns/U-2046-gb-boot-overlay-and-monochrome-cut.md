@@ -1,3 +1,10 @@
+---
+system: gb
+component: "Boot ROM overlay"
+question: "What are the absolute monochrome cut times and colour overlay write strobes?"
+impact: medium
+impact_note: affects timing and mapper visibility
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2046 — Monochrome boot cut and colour overlay write strobes
 

@@ -1,3 +1,11 @@
+---
+system: gb
+component: "Game Boy Printer (`MGB-007`)"
+question: "What are the exact `MGB-007` status bits `7..4`, packet/inter-byte timeouts (100 ms vs SameBoy's 256 s), empty-`DATA` prerequisite, partial `DATA`, `sheets`, `palette == $00` and CGB fast-clock behaviour?"
+impact: medium
+impact_note: "Printer error reporting, retry loops and non-standard drivers"
+filed_from: "[Game Boy link, pair, IR and printer spec](../../crates/top-core/src/gb/pair.rs) (issue #769) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2069 — Game Boy Printer status bits 7..4, inactivity timeouts and non-standard command edge cases
 

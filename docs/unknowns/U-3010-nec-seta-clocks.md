@@ -1,3 +1,10 @@
+---
+system: snes
+component: "SETA oscillator and instruction rates"
+question: "What are the effective instruction rates on identified ST010 and ST011 boards?"
+impact: high
+impact_note: "The execution rate fixes mailbox completion and the S-CPU/DSP ordering at exact cuts."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3010 — SETA oscillator and instruction rates
 

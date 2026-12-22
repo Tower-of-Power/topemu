@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND DSP pass-through"
+question: "Which child DSP signals and effects survive pass-through, including across mode changes?"
+impact: high
+impact_note: "Super Mario Kart needs working DSP-1 family hardware through the stack"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3063 — Which XBAND cycle qualifications affect the game DSP?
 

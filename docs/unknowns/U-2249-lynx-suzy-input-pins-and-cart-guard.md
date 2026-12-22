@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy input and cartridge ports"
+question: "Do held directions remap immediately on LEFTHAND changes, how do SWITCHES cart bits track real strobes, and which blind cartridge-write intervals can be interrupted?"
+impact: medium
+impact_note: "Input pins, left-handed remapping and cartridge guard"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2249 — Input pins, left-handed remapping and cartridge guard
 

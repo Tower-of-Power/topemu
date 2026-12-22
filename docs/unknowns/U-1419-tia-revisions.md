@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "TIA board attribution"
+question: "Can a marking reliably predict Junior, 7800 and clone motion or copy timing?"
+impact: low
+impact_note: selecting timing by chip marking alone can give a board the wrong motion or copy behaviour
+---
 # U-1419 — TIA board attribution
 
 **Question** — Can a marking reliably predict Junior, 7800 and clone motion or copy timing?

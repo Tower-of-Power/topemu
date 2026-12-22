@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "Kanji bank population and ROM switching"
+question: "Which Japanese board revisions fit ROM2, and how do bank select, absent ROM and Anvil's high ROM window behave?"
+impact: high
+impact_note: "determines which firmware/board combinations can read Japanese fonts and resume in the correct bank"
+filed_from: "[board spec](../../crates/top-core/src/tdo/board.rs) for #433"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1004 — Kanji bank population and ROM switching
 

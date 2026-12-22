@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X PWM audio"
+question: "What are the exact 32X PWM timing semantics: FIFO service timing, timer-interval derivation per region, DREQ1 rate, and output for over-cycle (out-..."
+impact: high
+impact_note: "PWM streaming is the 32X homebrew audio path"
+---
 # U-0054 — 32X PWM exact timing: FIFO, timer interval, over-cycle widths
 
 - System: `32x`

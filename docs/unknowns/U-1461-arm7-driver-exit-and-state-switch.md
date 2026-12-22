@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ARM7TDMI / Harmony driver"
+question: "How does custom ARM code hand control back to the resident driver (BX to an ARM-state address, LR value), and does the driver use exceptions, so that a native driver model is equivalent to running the real one?"
+impact: medium
+impact_note: "every ARM call crosses this boundary."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1461 — Entry, exit and exceptions between custom code and the resident driver
 

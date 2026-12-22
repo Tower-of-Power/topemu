@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Ricoh indexed stores"
+question: "Which high-byte and data masks survive DMA on each revision?"
+impact: medium
+impact_note: may change mapper writes and diagnostics
+---
 # U-1402 — Ricoh store corruption and an interrupted dummy read
 
 **Question** — Which Ricoh revisions exhibit each SHA/TAS high-byte

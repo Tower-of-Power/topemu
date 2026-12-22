@@ -1,3 +1,10 @@
+---
+system: md
+component: "VDP fill and CPU port arbitration"
+question: "Does clearing DMA enable stop an active VRAM fill, and how long does the CPU data-port write wait?"
+impact: low
+impact_note: "timing only; the XBAND hang is our VDP gap (reference 685, U-0101)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0602 — Does clearing DMA enable stop an active VRAM fill, and when does the CPU get /DTACK?
 

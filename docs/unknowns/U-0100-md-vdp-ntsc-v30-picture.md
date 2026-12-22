@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP vertical timing"
+question: "In NTSC V30, what picture does a television show? (VDP outputs settled on the die model 2026-11-30: no VSYNC, no vertical blanking.)"
+impact: medium
+impact_note: "the counter and the ~30.7 Hz interrupt are specified; the picture is not"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0100 — NTSC V30: what picture a television shows
 
 - System: `md`

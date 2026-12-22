@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Interleave identification"
+question: "Which headerless or oddly sized legacy interleaves can be recognized from independent evidence?"
+impact: medium
+impact_note: "An incorrect permutation produces different program bytes even when reset and map fields look plausible."
+---
 # U-1571 — Interleave identification
 
 ## Question

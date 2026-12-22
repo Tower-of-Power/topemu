@@ -1,3 +1,10 @@
+---
+system: a8
+component: "PORTB inputs"
+question: "How do pull-up population and decay vary across boards and RAM expansion kits?"
+impact: low
+impact_note: affects unused pin readback
+---
 # U-3303 — Unused PORTB input decay on unmeasured Atari boards
 
 **Question** — What cycle ranges and pull-up masks apply to unused PORTB

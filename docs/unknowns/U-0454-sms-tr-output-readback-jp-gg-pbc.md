@@ -1,3 +1,11 @@
+---
+system: sms / gg / pbc
+component: "Controller pins"
+question: "What does TR output read back when the button externally holds it low?"
+impact: medium
+impact_note: output readback
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0454 — TH and TR output readback
 

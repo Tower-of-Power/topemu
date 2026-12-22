@@ -1,3 +1,10 @@
+---
+system: nes
+component: "Early 2A03 / Dendy clones"
+question: "What exact audio differences exist on revisionless RP2A03, RP2A03E, and Dendy UA6527P/UM6561 duty-swapped or ÷16 clone dies?"
+impact: low
+impact_note: "optional early-Famicom and famiclone revision profiles"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1135 — Early revisionless RP2A03 and Dendy / famiclone UA6527P audio variants
 

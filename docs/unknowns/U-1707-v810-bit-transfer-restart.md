@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Bit-string transfer overlap and write checkpoints"
+question: "What exact read/latch/write order does silicon use for overlapping strings, and which word or beat boundaries can commit progress before IRQ?"
+impact: high
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1707 — Bit-string transfer overlap and write checkpoints
 

@@ -1,3 +1,11 @@
+---
+system: mld
+component: "Disc recognition"
+question: "Which status, TOC, VBI and data fields decide whether each PAC BIOS boots Sega software?"
+impact: high
+impact_note: firmware can reject a valid game
+filed_from: "[Mega LD](../../crates/top-core/src/mld/bridge.rs) (reference 791, 2026-12-12)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0862 — Mega LD Disc recognition
 

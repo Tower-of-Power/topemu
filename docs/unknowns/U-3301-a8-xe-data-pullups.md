@@ -1,3 +1,10 @@
+---
+system: a8
+component: "XE data bus"
+question: "Which 65XE and 800XE board revisions fit data-bus pull-ups?"
+impact: medium
+impact_note: affects undriven reads
+---
 # U-3301 — Data-bus pull-ups on 65XE and 800XE board revisions
 
 **Question** — Which 64 KiB XE board revisions and regions fit the data

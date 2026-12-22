@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Neo Geo CD oversized decoder descriptors"
+question: "Does hardware stream more data, truncate or refuse a DMA request whose word count exceeds the decoder byte count or buffer?"
+impact: low
+filed_from: "Neo Geo CD system spec (the NGCD board spec (`crates/top-core/src/ngcd/board.rs`), crates/top-core/src/ngcd/board.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0710 — Neo Geo CD oversized decoder descriptors
 

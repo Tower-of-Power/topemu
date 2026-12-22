@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "DSPP host interface"
+question: "Do upper N-mem/EI host windows mirror or ignore writes, how do `DSPPDMA` (`0x17E0`) and `DSPPGW-step` behave, and is there semaphore synchronization latency?"
+impact: low
+impact_note: "debugger stepping, N-stack DMA and semaphore polling"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1056 — DSPP host memory mirrors, DSPPDMA (0x17E0), DSPPGW-step, and semaphore latency
 

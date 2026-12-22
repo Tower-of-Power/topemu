@@ -1,3 +1,10 @@
+---
+system: a5200, a7800
+component: "NMI pulse inside halted cycles"
+question: "Is an NMI pulse that starts and ends while SALLY has no clock still taken?"
+impact: low
+impact_note: the edge is latched
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1901 — NMI pulse wholly inside halted SALLY cycles
 

@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CLIO interpolation"
+question: "Which coefficients, intermediate widths and rounding rules produce each emitted RGB dot?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1041 — Cornerweight interpolation coefficients and rounding
 
 - **Question** — Which coefficients, intermediate widths and rounding rules produce each emitted RGB dot?

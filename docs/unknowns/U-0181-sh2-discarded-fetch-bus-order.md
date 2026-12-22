@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 fetch queue / external bus"
+question: "Does a fetch discarded by a miss, MA split or exception still complete on the bus if it was already granted? Branch part derived 2026-11-30 (C4)"
+impact: medium
+impact_note: pin order and peer contention
+---
 # U-0181 — Bus order of SH-2 fetches discarded by a redirect
 
 - System: `32x`

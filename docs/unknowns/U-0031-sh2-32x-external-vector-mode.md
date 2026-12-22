@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "SH-2 interrupts (IRL)"
+question: "Does the 32X use the SH-2's external-vector mode (IVECF, vector on D7-D0) at all, or only auto-vectors?"
+impact: low
+impact_note: "no known 32X software uses it"
+---
 # U-0031 — Whether the 32X wires SH-2 external-vector mode
 
 - System: `32x`

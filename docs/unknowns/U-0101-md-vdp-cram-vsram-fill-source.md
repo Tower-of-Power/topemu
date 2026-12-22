@@ -1,3 +1,11 @@
+---
+system: md
+component: "MD VDP DMA fill"
+question: "Which byte or word does a CRAM or VSRAM DMA fill write after the first beat?"
+impact: medium
+impact_note: "the two accurate cores pick different FIFO slots"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0101 — Which word CRAM and VSRAM DMA fill writes
 
 - System: `md`

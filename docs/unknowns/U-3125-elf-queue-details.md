@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "ELF queue details"
+question: "Does `put_at` move the sequential counter, which cycle completes a blocked read, and what does the queue show after a fault?"
+impact: low
+impact_note: "kernels that mix `vcsEndOverblank` with their own byte stream."
+filed_from: "the ELF cartridge implementation (issue #425)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3125 — ELF queue details the specification left open
 

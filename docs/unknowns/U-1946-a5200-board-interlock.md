@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "5200 insertion and power-interlock timing"
+question: "How do the interlock, system reset and supply rails sequence on insertion, removal and short contact interruptions for each board?"
+impact: unrated
+filed_from: "[5200 board](../../crates/top-core/src/a5200/mod.rs) and [cartridge](../../crates/top-cart/src/a5200/mod.rs) specifications (#466)"
+---
 # U-1946 — 5200 insertion and power-interlock timing
 
 ## Question

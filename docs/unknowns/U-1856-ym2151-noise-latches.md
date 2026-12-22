@@ -1,3 +1,11 @@
+---
+system: ym2151
+component: "Noise latches"
+question: "How do the two noise uses sample the LFSR and reset?"
+impact: medium
+impact_note: "Percussion and random vibrato diverge."
+filed_from: "[YM2151 OPM specification](../../crates/top-ym2151/src/lib.rs) (issue #598)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1856 — YM2151 audio and LFO noise latch timing
 

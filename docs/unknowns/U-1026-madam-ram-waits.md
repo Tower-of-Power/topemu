@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CPU RAM timing"
+question: "Which RAM transactions close the open row, and what is each resulting CPU cycle length?"
+impact: high
+filed_from: "[MADAM spec](../../crates/top-madam/src/lib.rs) (issue #439)"
+---
 # U-1026 — CPU RAM row and wait timing across access types
 
 - **Question** — Which RAM transactions close the open row, and what is each resulting CPU cycle length?

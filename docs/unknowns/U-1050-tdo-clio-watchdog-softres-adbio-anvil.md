@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO reset / WDOG / ADBIO"
+question: "Which CLIO registers survive `SOFTRES`/`DIPIR`, what are the watchdog RC constants and `ADBIO` readback rules, and what do Anvil `0x0010..0x0024` extensions do? (Stage 2 contract settled: `AUDIN`/`AUDOUT` reset on `PON`/`ROD` only, not read-clear; retail `WDOG` models a 180-field RC charge dwell -> 189 fields ≈ 3.15 s NTSC total with immediate forced `ADBIO` bit 3 `ROD`; board RC constants and Anvil extensions open.)"
+impact: medium
+impact_note: "cold-boot POST, soft/DIPIR reset paths and Anvil ROMs"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1050 — CLIO watchdog RC timing, SOFTRES register retention, ADBIO readback, and Anvil extensions
 

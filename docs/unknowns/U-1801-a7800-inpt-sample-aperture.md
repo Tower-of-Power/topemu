@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "INPT sample aperture"
+question: "How late in PHI2 can a TIA input change reach SALLY's sampled byte?"
+impact: medium
+impact_note: "Light-gun polling depends on the sample time."
+filed_from: "[Atari 7800 SALLY clock specification](../../crates/top-6502/src/lib.rs) (issue #569)"
+---
 # U-1801 — 7800 INPT sample aperture
 
 **Question** — How close to PHI2 falling can a change at the TIA input reach SALLY's sampled byte, including TIA propagation delay and CPU setup time?

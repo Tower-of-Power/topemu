@@ -1,3 +1,10 @@
+---
+system: a5200, a7800
+component: "SALLY `/HALT` sample point"
+question: "At which edge and with what setup time does the SALLY die sample `/HALT`?"
+impact: low
+impact_note: "ownership is by whole CPU cycle"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1900 — SALLY `/HALT` sample point
 

@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Subcode buffer"
+question: "When are subcode words, STA, SAOR and IRQ6 published, and what do the sync slots read?"
+impact: low
+impact_note: "BIOS-owned; CD+G and diagnostics"
+---
 # U-0213 — Subcode buffer publication, SAOR and IRQ6 phase
 
 - System: `mcd`

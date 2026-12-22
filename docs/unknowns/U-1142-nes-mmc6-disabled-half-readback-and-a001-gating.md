@@ -1,3 +1,11 @@
+---
+system: nes
+component: "MMC6 (`HKROM`)"
+question: "Does reading a disabled 512-byte half return `$00` when the other half is enabled and open bus when both are disabled, and does `$8000.5 = 0` clear `$A001`?"
+impact: medium
+impact_note: "*StarTropics* I/II RAM-protection probes"
+filed_from: "NES tier-1 and tier-2 board research (#513)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1142 — MMC6 disabled-half readback and $8000 bit-5 RAM-enable gating
 

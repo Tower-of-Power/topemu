@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge serial EEPROM"
+question: "Which EEPROM part and straps are on each disputed board, and what does reset do to an in-progress write?"
+impact: medium
+impact_note: wrong part or pin map loses the save
+---
 # U-0162 — EEPROM part, address straps and reset during a write
 
 - System: `md`

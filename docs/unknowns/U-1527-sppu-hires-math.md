@@ -1,3 +1,10 @@
+---
+system: snes
+component: "S-PPU1/S-PPU2"
+question: "What input and math eligibility seed the first sub sample, which half-dot samples a write, and does unconditional window blacking suppress halving?"
+impact: medium
+impact_note: "hires and clipped color fringes."
+---
 # U-1527 — Hires color math and window halving
 
 Confidence: unknown. Filed from [S-SNES-PPU #808](https://github.com/Tower-of-Power/topemu/issues/808). Source pins and confidence for the baseline are in the [S-PPU specification](../../crates/top-sppu/src/lib.rs).

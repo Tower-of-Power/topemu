@@ -1,3 +1,10 @@
+---
+system: a5200 / a7800
+component: "POKEY IRQ aperture"
+question: "When do IRQEN writes qualify an event and change the IRQ pin?"
+impact: high
+impact_note: interrupt races and cycle probes
+---
 # U-1940 — POKEY IRQEN timing at source edges
 
 **Question** — What is the relationship between IRQEN write timing, source

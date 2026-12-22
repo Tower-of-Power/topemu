@@ -1,3 +1,10 @@
+---
+system: pce
+component: "VCE active palette-port contention"
+question: "Which dots are displaced by an active-display palette read or write, and what GRB code is driven during CPU ownership?"
+impact: medium
+impact_note: "raster palette artifacts."
+---
 # U-1631 — VCE active palette-port contention
 
 ## Question

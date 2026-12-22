@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "PCM / CD-DA analogue path"
+question: "What are PCM versus CD-DA gain, filter and clipping on each board?"
+impact: medium
+impact_note: "the DAC width does not set the jack level"
+---
 # U-0232 — PCM versus CD-DA gain and reconstruction per board
 
 - System: `mcd`

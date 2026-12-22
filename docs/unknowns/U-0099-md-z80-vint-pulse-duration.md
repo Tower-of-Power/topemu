@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 interrupt timing"
+question: "How long does the VDP hold the Z80 interrupt line: ~171.5 T, ~176 T, or Exodus's span?"
+impact: medium
+impact_note: "re-entry of a handler that returns inside the pulse"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0099 — How long the VDP holds the Z80 interrupt line
 
 - System: `md`

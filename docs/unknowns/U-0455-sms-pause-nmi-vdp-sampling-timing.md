@@ -1,3 +1,11 @@
+---
+system: sms / gg
+component: "Pause and Start"
+question: "Is physical Pause immediate or sampled at VBlank end on each SMS revision?"
+impact: medium
+impact_note: "NMI timing"
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0455 — Pause NMI sampling
 

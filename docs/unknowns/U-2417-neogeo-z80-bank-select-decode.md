@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Z80 bank select decode"
+question: "Which Z80 I/O addresses select a bank (ports $08..$0B only, or also their mirrors at $18..$1B and above), do the bits above the window width matter, and in which cycle..."
+impact: low
+impact_note: "Only `$08..$0B` read ports select banks"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2417 — Z80 bank select decode
 

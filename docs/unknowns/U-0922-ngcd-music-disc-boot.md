@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: music disc boot
+question: "What minimum authored disc contents boot the music player on stock firmware?"
+impact: high
+impact_note: gates standalone disc export
+filed_from: "[M14 music editor](../adr/0018-music-editor.md)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0922 — Standalone Neo Geo CD music disc boot
 

@@ -1,3 +1,10 @@
+---
+system: md
+component: "ROM loader / cartridge decode"
+question: "Padded power-of-two mirror or whole-image modulo above twice a non-power-of-two size?"
+impact: low
+impact_note: tail reads of trimmed/homebrew images only
+---
 # U-0261 — Non-power-of-two image tail mirroring
 
 - System: `md`

@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA DLI pulse and overhead"
+question: "How far is the NMI edge from the end of the DLL fetch and CPU release, including a DLI on the first entry?"
+impact: medium
+impact_note: "A one-cycle change can move a raster write past a palette deadline or into the next WSYNC interval."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1812 — MARIA DLI pulse and overhead
 
 **Question** — How far is the NMI edge from the end of the DLL fetch and CPU release, including a DLI on the first entry?

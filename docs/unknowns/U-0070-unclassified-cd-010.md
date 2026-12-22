@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Unclassified (known-bugs CD-010)"
+question: "What hardware behaviour (if any) explains this symptom, and in which subsystem does the divergence live? Symptom: Black screen loading the next mat..."
+impact: low
+impact_note: single title, no subsystem hypothesis yet
+---
 # U-0070 — Undiagnosed divergence: Mortal Kombat (Sega CD) [CD-010]
 
 - System: `mcd`

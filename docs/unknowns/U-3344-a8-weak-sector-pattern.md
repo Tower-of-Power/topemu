@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Bytes returned by a weak sector"
+question: "What byte sequence does a weakly recorded region return?"
+impact: low
+impact_note: protections only require the data to change
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3344 — Bytes returned by a weak sector
 

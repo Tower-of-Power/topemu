@@ -1,3 +1,11 @@
+---
+system: a8
+component: cartridge
+question: "Does a CCTL read increment the four-bank counter or immediately disable the cartridge?"
+impact: unrated
+impact_note: "A dummy or DMA read can hide the cartridge while startup code expects the next bank."
+filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
+---
 # U-3352 — Blizzard 32 KiB read counter
 
 ## Question

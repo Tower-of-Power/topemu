@@ -1,3 +1,10 @@
+---
+system: a8
+component: "Silence before and after a CAS tape"
+question: "Should the first data block get a minimum leader, and how long is the tail?"
+impact: low
+impact_note: tapes with short first gaps
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3345 — Silence before and after a CAS tape
 

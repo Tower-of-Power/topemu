@@ -1,3 +1,11 @@
+---
+system: gg
+component: "Serial EEPROM"
+question: "Which signal exposes the GG 93C46 at $8000, does control bit 7 reset the interface, and who drives data bits 7–3 on a read?"
+impact: medium
+impact_note: cartridge saves
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0459 — Game Gear serial EEPROM enable and readback
 

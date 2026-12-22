@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "Pop 'n Bounce dial"
+question: "Which select bits switch each player byte between the dial counter and the joystick, which way does the counter move, and on which bit does the game read the bu..."
+impact: low
+impact_note: "Pop 'n Bounce only"
+filed_from: "Neo Geo MVS specification ([`mvs.rs`](../../crates/top-neogeo/src/mvs.rs), [`rtc.rs`](../../crates/top-neogeo/src/rtc.rs), [`card.rs`](../../crates/top-neogeo/src/card.rs), [`slots.rs`](../../crates/top-neogeo/src/slots.rs); issue #845) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2464 — Pop 'n Bounce dial
 

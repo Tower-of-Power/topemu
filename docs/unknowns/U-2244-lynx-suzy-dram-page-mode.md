@@ -1,3 +1,11 @@
+---
+system: lynx
+component: "Suzy DRAM timing"
+question: "What are the first and successive RAS/CAS cycle prices per Suzy operation, and does MAPCTL sequential disable affect them or only CPU fetch?"
+impact: high
+impact_note: "DRAM page-mode and turnaround per Suzy transaction"
+filed_from: "[Atari Lynx Suzy spec](../../crates/top-suzy/src/lib.rs) (issue #382) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2244 — DRAM page-mode and turnaround per Suzy transaction
 

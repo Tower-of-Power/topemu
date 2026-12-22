@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X VDP / framebuffer"
+question: "What are the 32X VDP's internal timings: framebuffer access cost per mode, line-table handling, autofill duration and FEN assertion time, and conte..."
+impact: high
+impact_note: "frame pacing for every 32X renderer"
+---
 # U-0055 — 32X VDP internals: framebuffer timing, line fill, DMA contention, autofill
 
 - System: `32x`

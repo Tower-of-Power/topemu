@@ -1,3 +1,10 @@
+---
+system: md / pbc
+component: "PBC bus waits and regional timing"
+question: "Does the host stretch Z80 cycles, what happens on overlapping VDP requests, and do the die-model slot phase and blank schedule hold on consoles?"
+impact: medium
+impact_note: "polling loops and raster effects in SMS software on MD"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0503 — PBC bus waits and regional timing
 

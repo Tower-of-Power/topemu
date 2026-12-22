@@ -1,3 +1,10 @@
+---
+system: 3do
+component: "ARM60 ISA corners"
+question: "How does ARM60 silicon execute unallocated `000`/ARMv4 encodings, empty `LDM`/`STM`, `MLA Rd==Rm`, User `SPSR`/`TEQP`, and `MSR` `s`/`x` bits?"
+impact: low
+impact_note: separates real silicon traps from emulator divergences
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1017 — ARM60 silicon behaviour on unallocated encodings and unpredictable corners
 

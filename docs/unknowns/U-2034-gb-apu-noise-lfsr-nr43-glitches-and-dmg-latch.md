@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CH4 noise LFSR"
+question: "What are the exact DMG feedback-latch edges, CH4 trigger alignment delays (including the $0055 seed case), and NR43 mid-flight clock-shift write glitches across DMG, CGB-0..E and AGB?"
+impact: low
+impact_note: "cycle-exact CH4 alignment and NR43 transition tests"
+filed_from: "[Game Boy APU spec and M-GB × M-GBA cross-plan contract](../../crates/top-gb-apu/src/lib.rs) (issues #759 and #462) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2034 — CH4 noise LFSR DMG feedback latch, trigger alignment, and NR43 write glitches
 

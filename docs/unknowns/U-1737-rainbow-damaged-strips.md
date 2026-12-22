@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "HuC6271 (RAINBOW)"
+question: "How does the chip treat a block that runs short, contains a header, finds no header or arrives late: how far does it search, how often does it restart in one strip, does an RLE block react to a marker, and what do unwritten RLE pixels hold?"
+impact: medium
+impact_note: broken or demo streams
+filed_from: "[HuC6271 specification](../../crates/top-huc6271/src/lib.rs) and the [HuC6261 specification](../../crates/top-core/src/pcfx/huc6261.rs) (issue #660) on 2026-12-21"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1737 — Damaged, short and late Rainbow strips
 
