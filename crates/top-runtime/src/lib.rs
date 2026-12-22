@@ -75,7 +75,7 @@ pub use top_core::pce::{
 };
 pub use top_session::pce::{
     PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceSaveDetach, PceSaveDetachReason,
-    PceSaveStore, PceSession, PceViewport, pce_option_schema,
+    PceSaveStore, PceSession, PceViewport, pce_option_schema, pce_save_filename,
 };
 pub use top_session::{
     NEOGEO_BIOS_KEY, NEOGEO_BOARD_KEY, NEOGEO_CONTROLLER_KEY, NEOGEO_CROP_304_KEY,

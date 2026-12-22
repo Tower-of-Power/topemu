@@ -483,6 +483,12 @@ pub struct PreparedPce {
 }
 
 impl PreparedPce {
+    /// The console this card starts on.
+    #[must_use]
+    pub const fn profile(&self) -> top_core::pce::PceProfile {
+        self.profile
+    }
+
     /// Strip the copier header, normalize bit order, apply ordered patches
     /// and resolve the mapper and console strap, once, before launch.
     ///

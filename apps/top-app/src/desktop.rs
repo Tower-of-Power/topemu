@@ -669,9 +669,9 @@ struct Running {
     slots: [Option<slots::Slot>; SLOT_COUNT],
     pending_ra_save: HashMap<SlotNumber, Receiver<Option<Vec<u8>>>>,
     pending: HashMap<u64, Pending>,
-    /// The saves folder of a PC Engine game and which memories its machine
-    /// holds, in [`top_ui::shell::PceSave::ALL`] order.
-    pce_saves: Option<(PathBuf, [bool; 3])>,
+    /// The saves folder of a PC Engine game and the file of each memory its
+    /// machine holds, in [`top_ui::shell::PceSave::ALL`] order.
+    pce_saves: Option<(PathBuf, [Option<String>; 3])>,
     /// The tag of the newest Pause, Resume or step still on its way to the
     /// core, and whether the game is paused once the core takes it. The
     /// published status only moves when the core admits the command, so a

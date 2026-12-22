@@ -940,7 +940,9 @@ fn status_bar<'a>(
         model.cd = game.and_then(|g| g.cd.as_ref()).map(|cd| &cd.reading);
         model.pce_saves = game
             .and_then(|g| g.pce_saves.as_ref())
-            .map_or([false; 3], |(_, memories)| *memories);
+            .map_or([false; 3], |(_, files)| {
+                std::array::from_fn(|i| files[i].is_some())
+            });
         model.mdplus = game
             .and_then(|g| g.mdplus.as_ref())
             .map(|m| (&m.reading, m.warning));

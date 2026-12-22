@@ -30,8 +30,8 @@ use top_content::{
 use top_host_api::{OptionCategory, OptionDef, OptionValue};
 use top_runtime::{
     Clock, PCE_LCD_KEY, PCE_RUN_AHEAD_KEY, PCE_VIEWPORT_KEY, PceAccessories, PceBase,
-    PceLaunchOptions, PceLiveOptions, PceRegion, PceViewport, PreparedPce, PreparedPceCd, Runtime,
-    RuntimeOptions, config::Config,
+    PceLaunchOptions, PceLiveOptions, PceRegion, PceSaveStore, PceViewport, PreparedPce,
+    PreparedPceCd, Runtime, RuntimeOptions, config::Config, pce_save_filename,
 };
 use top_ui::settings::DataFolder;
 
@@ -120,24 +120,33 @@ impl PceStart {
         })
     }
 
-    /// The saves folder, and which memories the machine has: backup RAM, the
-    /// Tennokoe Bank card and the Memory Base 128.
-    pub(super) fn saves(&self) -> (PathBuf, [bool; 3]) {
-        let (disc, bank) = match &self.machine {
+    /// The saves folder, and the file of each memory the machine has, in the
+    /// order of [`PceSaveStore::ALL`]: backup RAM, the Tennokoe Bank card and
+    /// the Memory Base 128.
+    pub(super) fn saves(&self) -> (PathBuf, [Option<String>; 3]) {
+        let (profile, unit, bank) = match &self.machine {
             Machine::Card(prepared) => (
-                false,
+                prepared.profile(),
+                None,
                 matches!(prepared.card().mapper(), Mapper::TennokoeBank),
             ),
-            Machine::Disc(_) => (true, false),
+            Machine::Disc(disc) => (
+                disc.prepared.profile(),
+                Some(disc.prepared.board().unit),
+                false,
+            ),
         };
-        (
-            self.save_dir.clone(),
-            [
-                disc || self.accessories.tennokoe2,
-                bank,
-                self.accessories.memory_base,
-            ],
-        )
+        let present = [
+            unit.is_some() || self.accessories.tennokoe2,
+            bank,
+            self.accessories.memory_base,
+        ];
+        let names = std::array::from_fn(|i| {
+            present[i].then(|| {
+                pce_save_filename(profile.base, profile.region, unit, PceSaveStore::ALL[i])
+            })
+        });
+        (self.save_dir.clone(), names)
     }
 
     /// What a diagnostic log records of a disc start.
