@@ -12,3 +12,6 @@ top-state = { path = "../top-state" }
 
 [lints]
 workspace = true
+
+[package.metadata.top-arch]
+layer = "chip"

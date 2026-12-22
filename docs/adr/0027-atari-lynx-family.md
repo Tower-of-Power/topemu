@@ -38,7 +38,7 @@ Construct standalone `System<Lynx>` in `top_core::lynx` using a static [`Composi
 | `top_audio::lynx` | Deterministic integer 48 kHz rational mixer and resampler (mixer revision 1; §1.5). |
 | `top_session::lynx` | `LynxSession` and `LynxLinkSession`, pacing, confirmed save persistence, movies, cheats, claims gate, presentation (DAC, fixed-point ghosting, rotation/follow-flip), and `LynxSharedObserver`. |
 
-Add `top-mikey` and `top-suzy` to [`tools/arch_lint.py`][arch_lint] when they become executable. Neither `top-mikey` nor `top-suzy` may depend on `top-core`, `top-cart`, `top-content`, `top-session`, or host I/O.
+Declare `layer = "chip"` under `[package.metadata.top-arch]` in the `top-mikey` and `top-suzy` manifests. Neither `top-mikey` nor `top-suzy` may depend on `top-core`, `top-cart`, `top-content`, `top-session`, or host I/O.
 
 Freeze the two retail board profiles under `LynxModel`:
 
@@ -611,7 +611,6 @@ Per [clean-room policy], unknowns record hardware details awaiting silicon/logic
 [schema-lock]: ../../schemas/
 [standalone-ids]: ../../crates/top-core/tests/standalone_ids.rs
 [contributing]: ../../CONTRIBUTING.md
-[arch_lint]: ../../tools/arch_lint.py
 [clean-room policy]: ../process/CLEAN-ROOM.md
 [hacks]: ../process/HACKS.md
 [hack-registry]: ../hacks/REGISTRY.toml
