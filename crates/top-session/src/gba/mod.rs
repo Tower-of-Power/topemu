@@ -20,6 +20,7 @@ use top_host_api::{FieldInfo, FrameLayout, FrameRef, PixelFormat, PortDevice, Ra
 pub mod cards;
 mod debug;
 mod host;
+mod integrity;
 mod movie;
 mod netplay;
 pub mod saves;
@@ -27,6 +28,7 @@ mod state;
 
 pub use debug::{GbaDebugMux, GbaDebugRule};
 pub use host::gba_keys_from_host_buttons;
+pub use integrity::{GbaClaimError, GbaClaimEvidence};
 pub use movie::{GbaMovie, GbaMovieError, GbaMovieEvent, GbaMovieManifest, GbaMutation};
 pub use netplay::{
     GbaConfirmedField, GbaNetplay, GbaNetplayError, GbaNetplayOutcome, GbaNetplayPolicy,
@@ -140,6 +142,8 @@ pub struct GbaSession {
     retained_cut: GbaCut,
     inspected: bool,
     gate: crate::IntegrityGate,
+    qualification: integrity::Qualification,
+    verification: Option<integrity::Verification>,
     info: top_host_api::CoreInfo,
     caps: top_host_api::SessionCaps,
     ports: [PortDevice; 1],
@@ -226,6 +230,7 @@ impl GbaSession {
         if !rtc.is_valid() {
             return Err(GbaConfigError::Cartridge(cart::CartError::InvalidRtcSeed));
         }
+        let qualification = integrity::Qualification::of(&config);
         let system = System::<Gba>::new_gba(config)?;
         let cold = GbaCartInputs {
             save: (!system.gba_backup_bytes().is_empty()).then(|| system.gba_backup_bytes().into()),
@@ -251,6 +256,8 @@ impl GbaSession {
             retained_cut: GbaCut::new(0),
             inspected: false,
             gate: crate::IntegrityGate::default(),
+            qualification,
+            verification: None,
             info: top_host_api::CoreInfo {
                 name: "TopEmu Game Boy Advance".into(),
                 version: env!("CARGO_PKG_VERSION").into(),
@@ -304,9 +311,10 @@ impl GbaSession {
     /// Card records require a verified attachment on the cartridge.
     ///
     /// # Errors
-    /// Refuses invalid input or a session currently replaying a movie.
+    /// Refuses invalid input, a session currently replaying a movie, and
+    /// cable, sensor or card input under an integrity claim.
     pub fn queue_input(&mut self, input: GbaInputEvent) -> Result<(), InputError> {
-        if self.replay.is_some() {
+        if self.replay.is_some() || (self.gate.forced && !integrity::claim_input(input.input)) {
             return Err(InputError::UnsupportedInput);
         }
         self.system.queue_input(input)?;
