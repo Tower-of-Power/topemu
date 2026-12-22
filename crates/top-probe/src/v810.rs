@@ -105,9 +105,105 @@ fn text(i: Instruction, target: Option<u32>) -> String {
     }
 }
 
+/// General register names used in the debugger.
+pub const GPRS: [&str; 32] = [
+    "r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12", "r13", "r14",
+    "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27",
+    "r28", "r29", "r30", "r31",
+];
+
+/// System register ID of PSW.
+pub const PSW_REGISTER: u8 = 5;
+
+/// Named V810 system registers in hardware ID order.
+pub const SYSTEM_REGISTERS: [(u8, &str); 10] = [
+    (0, "EIPC"),
+    (1, "EIPSW"),
+    (2, "FEPC"),
+    (3, "FEPSW"),
+    (4, "ECR"),
+    (5, "PSW"),
+    (6, "PIR"),
+    (7, "TKCW"),
+    (24, "CHCW"),
+    (25, "ADTRE"),
+];
+
+/// Integer and floating-point flags in PSW. FPP instructions use the general
+/// register file for the raw 32-bit operands and results.
+pub const FLAGS: [(&str, u32); 10] = {
+    use top_v810::psw::{CY, FIV, FOV, FPR, FRO, FUD, FZD, OV, S, Z};
+    [
+        ("Z", Z),
+        ("S", S),
+        ("OV", OV),
+        ("CY", CY),
+        ("FPR", FPR),
+        ("FUD", FUD),
+        ("FOV", FOV),
+        ("FZD", FZD),
+        ("FIV", FIV),
+        ("FRO", FRO),
+    ]
+};
+
+#[must_use]
+pub fn general_register(name: &str) -> Option<u8> {
+    let id = name.strip_prefix(['r', 'R'])?.parse::<u8>().ok()?;
+    (id < 32).then_some(id)
+}
+
+#[must_use]
+pub fn system_register(name: &str) -> Option<u8> {
+    SYSTEM_REGISTERS
+        .iter()
+        .find_map(|&(id, reg)| reg.eq_ignore_ascii_case(name).then_some(id))
+}
+
+/// Decode bytes captured in a trace or already available to a debugger.
+#[must_use]
+pub fn decode_bytes(pc: u32, bytes: &[u8]) -> Option<Decoded> {
+    decode(pc, |address| {
+        bytes.get(address.wrapping_sub(pc) as usize).copied()
+    })
+}
+
+/// V810 transfers that affect debugger navigation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlFlow {
+    Call { len: u8 },
+    LinkReturn,
+    ExceptionReturn,
+    Other,
+}
+
+/// Classify the actual words retired by the CPU.
+#[must_use]
+pub const fn control_flow(first: u16, extension: Option<u16>) -> ControlFlow {
+    let second = match extension {
+        Some(word) => word,
+        None => 0,
+    };
+    let decoded = decode_words(first, second);
+    match decoded.op {
+        Op::Jal => ControlFlow::Call {
+            len: decoded.byte_len(),
+        },
+        Op::Jmp if decoded.x() == 31 => ControlFlow::LinkReturn,
+        Op::Reti => ControlFlow::ExceptionReturn,
+        _ => ControlFlow::Other,
+    }
+}
+
+/// A normal or duplexed exception frame is active.
+#[must_use]
+pub const fn exception_active(psw: u32) -> bool {
+    psw & (top_v810::psw::EP | top_v810::psw::NP) != 0
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{decode, listing};
+    use super::{decode, decode_bytes, listing};
 
     #[test]
     fn listing_uses_shared_lengths_and_wraps_addresses() {
@@ -122,5 +218,15 @@ mod tests {
         assert_eq!(rows[2].text, "BR 0x00000004");
         assert_eq!(rows[2].target, Some(4));
         assert!(decode(1, |_| Some(0)).is_none());
+    }
+
+    #[test]
+    fn captured_listing_refuses_a_truncated_extension() {
+        let bytes = [0x00, 0xac, 0x08, 0x00];
+        assert!(decode_bytes(0xffff_fffe, &bytes[..3]).is_none());
+        let row = decode_bytes(0xffff_fffe, &bytes).unwrap();
+        assert_eq!(row.next, 2);
+        assert_eq!(row.target, Some(6));
+        assert_eq!(row.bytes, bytes);
     }
 }

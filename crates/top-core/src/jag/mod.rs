@@ -46,7 +46,7 @@
 //! F00028      VMODE       W         b11:9 PWIDTH (one less than pixel divisor)
 //! F000E0      INT1        R/W       b4:0 pending (R) / enable (W), b12:8 clear (W)
 //! F000E2      INT2        W         Resume normal bus priorities after IRQ service
-//! F02114      G_CTRL      R/W       b0 GO, only permitted host GPU action while locked
+//! F02114      G_CTRL      R/W       b0 GO, starts the GPU at G_PC (note 5)
 //! F10020      JINTCTRL    R/W       b5:0 pending (R) / enable (W), b13:8 clear (W)
 //! F1A150      SCLK        W         b7:0 internal serial clock divider
 //! F1A154      SMODE       W         b0 INTERNAL selects Jerry as serial clock source
@@ -111,16 +111,25 @@
 //!    bytes of RAM from ROM to start the CPU and is weaker evidence for
 //!    overlay behavior. \[1\] \[4\]
 //!
-//! 5. **GPU reset lock.** Reset holds the GPU stopped and locked. Host GPU
-//!    access is blocked except for setting GO. With the lock set, GO starts
-//!    the GPU at the fixed ROM bootstrap address `$FF0008`.
-//!    GO leaves the lock set, and the OP and blitter stay disabled while the
-//!    bootstrap runs. The transition to normal host access and eligibility
-//!    to run the OP and blitter occurs when the console ROM's GPU bootstrap
-//!    completes its startup requirements and releases the lock. Treat the
-//!    release and the return to the configured map as separate events.
-//!    Official at this boundary. U-2802 covers the interlock's observable
-//!    timing and blocked-read data. \[1\]
+//! 5. **GPU reset state, no lock modelled.** Reset stops the GPU with GO
+//!    clear. From the first 68000 cycle the host reads and writes GPU
+//!    registers and local RAM normally, and the OP and blitter may run
+//!    as soon as the program enables or launches them. GO starts the GPU
+//!    at `G_PC`, which resets to `$F03000`; there is no forced start
+//!    address and no completion event. A cold start, a soft reset and a CD
+//!    boot use this same state. No lock flag exists in the machine or in
+//!    savestates. Consensus (Virtual Jaguar, MAME) for the stopped GPU and the
+//!    absence of a lock, single-source (Virtual Jaguar) for the `G_PC` reset
+//!    value; MAME never assigns one at reset. \[4\] \[6\] \[10\]
+//!
+//!    The manual describes a stricter machine: a LOCK bit set by reset
+//!    leaves the GPU invisible to the 68000 except for GO, which executes
+//!    from `$FF0008`, and disables the OP and blitter until requirements
+//!    in the ROM are met. It states that the mechanism is not documented
+//!    further. \[1\] No reference models it, so the difference on real
+//!    boards stays in U-2806 and the first-cycle timing in U-2802.
+//!    The choice does not touch cartridge acceptance: the console ROM still
+//!    runs its own check on the emulated GPU and decides the result (note 6).
 //!
 //! 6. **Retail firmware and cartridge acceptance.** Start the selected
 //!    console ROM from reset, and let it set memory and clocks, run the GPU
@@ -194,7 +203,7 @@
 //! - U-2801 — Physical console ROM mirrors beyond the confirmed 128 KiB
 //!   window. Blocked on hardware. Compare ROM select and address strobes on
 //!   K and M boards during reset and after MEMCON1 configuration.
-//! - U-2802 — Reset-lock readback and first eligible OP/blitter cycle.
+//! - U-2802 — First eligible GPU, OP and blitter bus cycle after reset.
 //!   Blocked on hardware. Observe the stock firmware's startup and first
 //!   GPU, OP and blitter bus activity after reset.
 //! - U-2803 — Retail revision timing and final handoff register state.
@@ -205,9 +214,9 @@
 //! - U-2805 — IPL1 timing across IACK and multiple pending sources. Blocked
 //!   on hardware. Capture IPL1, FC lines and INT1/INT2 writes with two
 //!   independent pending sources.
-//! - U-2806 — Board-visible GPU bootstrap completion. The epoch-1 board
-//!   gates host access and models the fixed start address. Ordinary firmware
-//!   execution needs a verified completion input.
+//! - U-2806 — Hardware reset lock described by the manual. The model has
+//!   none (note 5). Blocked on hardware. Passively observe an ordinary stock
+//!   startup and note the first host access to the GPU.
 //!
 //! ## References
 //!
@@ -243,6 +252,12 @@
 //!
 //! \[9\] [M-JAG plan r2][plan], D3, D4 and D11.
 //!
+//! \[10\] GPU reset and host access. [Virtual Jaguar][vj], same pin as \[4\]:
+//! `src/tom/gpu.c:1274–1300,1451–1560,1822–1900`. [MAME][mamecpu], same
+//! commit as \[6\]: `src/devices/cpu/jaguar/jaguar.cpp:1518–1545` (GO)
+//! and `src/mame/atari/jaguar.cpp:415–462,1074–1086` (GPU halted at reset,
+//! ungated host map).
+//!
 //! [#541]: https://github.com/Tower-of-Power/topemu/issues/541
 //! [#571]: https://github.com/Tower-of-Power/topemu/issues/571
 //! [trm]: https://www.hillsoftware.com/files/atari/jaguar/jag_v8.pdf
@@ -251,6 +266,7 @@
 //! [sectors]: https://asterick.github.io/jag-docs/cdrom/overview.html
 //! [vj]: https://github.com/libretro/virtualjaguar-libretro/tree/128e158ea460cdf0ff76b1341b7ff12f1bc6c78e
 //! [mame]: https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/mame/atari/jaguar.cpp
+//! [mamecpu]: https://github.com/mamedev/mame/blob/492ba87b59b1c76884736f05c209c36cf4d59270/src/devices/cpu/jaguar/jaguar.cpp
 //! [faq]: https://www.atariage.com/Jaguar/faq/index.html?SystemID=JAGUAR
 //! [alpine]: https://www.jagware.org/jag_uploads/dev/glenn_bruner_atarishowroom/alpine.htm
 //! [plan]: https://plans.paulo.dev/p/m-jag-atari-jaguar-e-jaguar-cd-2da3dea0

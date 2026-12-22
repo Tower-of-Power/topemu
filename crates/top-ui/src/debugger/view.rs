@@ -184,6 +184,9 @@ impl WriterView {
 
 struct CpuView {
     history: Option<top_host_api::CallHistory>,
+    navigation: bool,
+    conditional_access: bool,
+    io_mask: u64,
     listing_pc: Option<u32>,
     source: Option<SourceView>,
     branch_step: bool,
@@ -209,8 +212,13 @@ impl CpuView {
         let listing = listing_pc
             .ok_or(DebugError::Unavailable)
             .and_then(|pc| probe.listing(master, pc, LISTING_ROWS));
+        let history = probe.call_history(master);
+        let navigation = history.is_some() || probe.supports_navigation(master);
         Self {
-            history: probe.call_history(master),
+            history,
+            navigation,
+            conditional_access: probe.supports_conditional_access(master),
+            io_mask: probe.io_address_mask(master),
             listing_pc,
             source: probe.source_view(master, current_pc, interleaved),
             branch_step: probe.steps_branch_delay_slot(master),
@@ -315,6 +323,15 @@ impl View {
 impl Probe for View {
     fn call_history(&self, source: SourceId) -> Option<top_host_api::CallHistory> {
         self.cpu(source).ok()?.history.clone()
+    }
+    fn supports_navigation(&self, source: SourceId) -> bool {
+        self.cpu(source).is_ok_and(|view| view.navigation)
+    }
+    fn supports_conditional_access(&self, source: SourceId) -> bool {
+        self.cpu(source).is_ok_and(|view| view.conditional_access)
+    }
+    fn io_address_mask(&self, source: SourceId) -> u64 {
+        self.cpu(source).map_or(0xff, |view| view.io_mask)
     }
     fn cpus(&self) -> &[DebugCpu] {
         &self.cpus

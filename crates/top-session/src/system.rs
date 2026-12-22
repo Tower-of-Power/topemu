@@ -71,6 +71,15 @@ pub trait SessionSystem {
     fn install_cheats(&mut self, _: &top_cheats::Patches) -> top_cheats::Support {
         top_cheats::Support::NONE
     }
+    /// Try to replace cheats at the current session cut. A refusal keeps
+    /// the previously installed set.
+    fn try_install_cheats(
+        &mut self,
+        _: &Self::Staging,
+        patches: &top_cheats::Patches,
+    ) -> Option<top_cheats::Support> {
+        Some(self.install_cheats(patches))
+    }
     /// Apply one field of cheat RAM writes at the current cut.
     /// Returns true when guest RAM changed.
     fn apply_cheats_field(&mut self, _: &top_cheats::Patches) -> bool {
