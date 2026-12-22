@@ -2,22 +2,22 @@
 
 ## Question
 
-How does the chip present 12-bit mode, and the palette offset and transparency in both modes, at the HuC6261 input that it takes over?
+How does the HuC6261 interpret bits 11:9 in full 12-bit mode, and how do video routing, palette offset and transparency interact for each encoding?
 
 ## Why it matters
 
-Both retail discs draw through this path.
+Both retail discs draw through the HuC6261 input selected by Aurora.
 
 ## What the references say
 
-NEC device manual: the chip replaces the lower HuC6270; 9-bit mode emits a palette index with a zero low nibble transparent (`official`). 12-bit output is not described in the text read. PCFXemu overlays host pixels after composition (`single-source`).
+The device manuals specify the lower HuC6270 input, the prescribed HuC6261 R04 value of `0x8000`, low-nibble zero transparency in 9-bit I-C mode, and direct transmission of the 12-bit display field with C12M set and SVD11 even. The indexed setup uses bits 8:0. The HuC6261 chapter gives no decode rule for arbitrary nonzero upper bits. PCFXemu overlays host pixels after composition.
 
-Sources and confidence are listed in [PC-FXGA feasibility](../research/pcfx-fxga-feasibility.md).
+The [Aurora specification](../../crates/top-huc6273/src/lib.rs) identifies the sources and confidence levels.
 
 ## How it could be settled
 
-Read the manual figures for HuC6261 and HuC6273; capture both modes from a card.
+Capture VDATA and resulting palette/priority behavior with different upper bits for fixed low nine bits in each mode.
 
 ## Current implementation choice
 
-Not implemented. Phase G follows the manual.
+None yet. The specification defines the documented behavior.

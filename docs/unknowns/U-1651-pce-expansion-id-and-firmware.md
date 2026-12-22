@@ -19,3 +19,6 @@ Probe FF and F7 before the boot firmware writes anything for each part combinati
 ## Current implementation choice
 
 Use the board signal and mapping contract in board.rs and the CD register contract for detailed device effects. Use actual supplied firmware when identified, with the specified Super System compatibility firmware for selected profiles.
+
+Tennokoe 2 models the $1803 read as a gate-closing strobe with an open
+data bus. The driven byte for a backup-only unit remains unverified.

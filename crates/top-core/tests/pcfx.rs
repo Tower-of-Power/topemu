@@ -5,7 +5,10 @@ use top_bus::av::{AudioSink, AvSink, FieldWriter, PcmBatch, SourceId, SourceLine
 use top_core::{
     Apply, Event, Flow, Inspect, Observer, Play, ProbeEvent, Rewind, RuleMatch, RunOutcome,
     SubmitError, System, TableKind, Time,
-    pcfx::{Pcfx, PcfxBios, PcfxHostEvent, PcfxProfile, PcfxSpace, PcfxWidth, debug},
+    pcfx::{
+        Pcfx, PcfxBios, PcfxHostEvent, PcfxOutput, PcfxProfile, PcfxSpace, PcfxWidth, debug,
+        soundbox::AudioMix,
+    },
 };
 use top_time::PcfxTimebase;
 
@@ -620,4 +623,174 @@ fn eject_recovers_at_the_faulting_sector_edge() {
     core.submit_pcfx(at, PcfxHostEvent::Disc(None)).unwrap();
     run_clock(&mut core, sector);
     assert_eq!(core.pcfx_drive().0, None);
+}
+
+/// Canonical PCM, rewindable so a stop search can discard its overrun.
+#[derive(Default)]
+struct Pcm(Vec<[i16; 2]>);
+
+impl top_bus::av::FrameSink for Pcm {
+    fn span(&mut self, _: top_bus::av::Span, _: &[top_bus::av::PixelCode]) {}
+
+    fn pcm(&mut self, batch: PcmBatch<'_>) {
+        self.0.extend_from_slice(batch.frames);
+    }
+}
+
+impl PcfxOutput for Pcm {
+    type Mark = usize;
+
+    fn mark(&self) -> usize {
+        self.0.len()
+    }
+
+    fn rewind(&mut self, mark: usize) {
+        self.0.truncate(mark);
+    }
+}
+
+/// Stops at the first video event at or after the tick it holds.
+struct StopAtVideo(u64);
+
+impl Observer for StopAtVideo {
+    type Reason = Vec<RuleMatch<()>>;
+    const ENABLED: bool = true;
+
+    fn event(&mut self, _: u8, _: &Event) {}
+    fn apply(&mut self, _: u16, _: &Apply) {}
+
+    fn pcfx_application(&mut self, resource: u16, effect: &Apply) -> Flow<Self::Reason> {
+        if resource == debug::VIDEO_TIMING && effect.at.edge >= self.0 {
+            Flow::Stop(vec![RuleMatch {
+                rule_id: 1,
+                reason: (),
+            }])
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn probe(&mut self, _: &ProbeEvent, _: bool) -> Flow<Self::Reason> {
+        Flow::Continue
+    }
+}
+
+impl Rewind for StopAtVideo {
+    type Mark = ();
+    fn mark(&mut self) {}
+    fn rewind(&mut self, (): &()) {}
+}
+
+/// A full-level PSG DDA voice over a looping one-word ADPCM stream.
+fn boot_sounding() -> System<Pcfx> {
+    let mut core = boot(false);
+    for (port, value) in [
+        (0x102, 0xff),
+        (0x10a, 0xff),
+        (0x108, 0xdf),
+        (0x10c, 0x1f),
+        (0x122, 0x3f),
+        (0x124, 0x3f),
+    ] {
+        io_write(&mut core, 0, port, value);
+    }
+    king_reg(&mut core, 0, 0x0d, 0);
+    io_write(&mut core, 0, 0x606, 4);
+    io_write(&mut core, 0, 0x600, 0x0e);
+    io_write(&mut core, 0, 0x604, 0x7777);
+    king_reg(&mut core, 8, 0x59, 0);
+    king_reg(&mut core, 8, 0x51, 1);
+    king_reg(&mut core, 8, 0x50, 1);
+    core
+}
+
+fn run_pcm(core: &mut System<Pcfx>, clock: u64, pcm: &mut Pcm) {
+    let cut = Time::pcfx(clock * Q + 1);
+    assert_eq!(
+        core.run_pcfx_with_output(&mut Play, cut, pcm),
+        RunOutcome::Reached(cut)
+    );
+}
+
+#[test]
+fn audio_restores_inside_a_partial_batch_and_continues_across_a_stop() {
+    const CUT: u64 = 3_000;
+    const END: u64 = 12_000;
+    // The cut falls between two 48 kHz pairs.
+    assert_ne!((CUT * Q) % PcfxTimebase::SAMPLE, 0);
+    let mut whole = Pcm::default();
+    let mut core = boot_sounding();
+    run_pcm(&mut core, END, &mut whole);
+    assert!(whole.0.iter().any(|&pair| pair != [0, 0]));
+    assert!(core.pcfx_psg().channel(0).unwrap().enabled);
+
+    let mut split = boot_sounding();
+    let mut prefix = Pcm::default();
+    run_pcm(&mut split, CUT, &mut prefix);
+    let mut slot = split.slot();
+    split.save(&mut slot).unwrap();
+    let mut scratch = split.state_scratch();
+    let mut positional = vec![0; split.pcfx_positional_len()];
+    split.pcfx_encode(&mut positional, &mut scratch).unwrap();
+    let mut tools = split.pcfx_file_tools().unwrap();
+    let mut file = vec![0; tools.bound];
+    let len = split.pcfx_save_file(&mut file, &mut tools).unwrap();
+
+    let suffix = |core: &mut System<Pcfx>| {
+        let mut pcm = Pcm::default();
+        run_pcm(core, END, &mut pcm);
+        pcm.0
+    };
+    let expected = whole.0[prefix.0.len()..].to_vec();
+    assert_eq!(suffix(&mut split), expected);
+    split.load(&mut slot).unwrap();
+    assert_eq!(suffix(&mut split), expected);
+    split.pcfx_decode(&positional, &mut scratch).unwrap();
+    assert_eq!(suffix(&mut split), expected);
+    split.pcfx_load_file(&file[..len], &mut tools).unwrap();
+    assert_eq!(suffix(&mut split), expected);
+
+    // A debugger stop keeps exactly the canonical prefix.
+    split.load(&mut slot).unwrap();
+    let mut recovery = split.slot();
+    let mut endpoint = split.slot();
+    let mut inspect = Inspect::trace(StopAtVideo(6_000 * Q), TableKind::Exact);
+    inspect.stopping = true;
+    let mut resumed = Pcm::default();
+    let end = Time::pcfx(END * Q + 1);
+    assert!(matches!(
+        split.run_pcfx_stoppable_with_output(
+            &mut inspect,
+            end,
+            &mut recovery,
+            &mut endpoint,
+            &mut resumed
+        ),
+        RunOutcome::Stopped { .. }
+    ));
+    run_pcm(&mut split, END, &mut resumed);
+    assert_eq!(resumed.0, expected);
+}
+
+#[test]
+fn muting_presents_silence_without_changing_state() {
+    let state = |core: &mut System<Pcfx>| {
+        let (mut scratch, mut cache) = core.hash_tools();
+        core.state_hash(&mut scratch, &mut cache).unwrap()
+    };
+    let mut core = boot_sounding();
+    let mut muted = boot_sounding();
+    let mix = AudioMix {
+        psg: 0,
+        adpcm: 0,
+        line: false,
+    };
+    muted.set_pcfx_audio_mix(mix);
+    assert_eq!(muted.pcfx_audio_mix(), mix);
+    let (mut audible, mut silent) = (Pcm::default(), Pcm::default());
+    run_pcm(&mut core, 6_000, &mut audible);
+    run_pcm(&mut muted, 6_000, &mut silent);
+    assert_eq!(audible.0.len(), silent.0.len());
+    assert!(silent.0.iter().all(|&pair| pair == [0, 0]));
+    assert_eq!(state(&mut core), state(&mut muted));
 }

@@ -451,6 +451,10 @@ pub trait RuntimeSession {
 
     fn detach_save_card(&mut self) {}
 
+    fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
+        None
+    }
+
     fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
         None
     }
@@ -2072,6 +2076,12 @@ impl RuntimeRewind for top_session::PceSession {
 }
 
 impl RuntimeSession for top_session::PceSession {
+    fn pce_session(&mut self) -> Option<&mut top_session::PceSession> {
+        Some(self)
+    }
+    fn take_save_notice(&mut self) -> Option<top_host_api::Effect> {
+        self.take_save_notice()
+    }
     fn core(&mut self) -> &mut dyn CoreSession {
         self
     }

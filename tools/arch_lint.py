@@ -159,6 +159,7 @@ CHIP_CRATES = {
     "top-v810",
     # NEC PC-FX KING: foundation deps only.
     "top-huc6272",
+    "top-huc6273",
     # Atari Jaguar chips (M-JAG): foundation deps only.
     "top-jerry",
     # PC-FX chips (M-PCFX): foundation deps only.

@@ -71,8 +71,9 @@ mod image;
 
 #[cfg(feature = "identify")]
 pub use image::{
-    Digests, EncodingSource, KNOWN_DUMPS, KnownDump, Options, PrepareError, Prepared,
-    encoding_from_reset_vector, known_dump, prepare, reverse_bits, strip_copier_header,
+    Digests, EncodingSource, GAMES_EXPRESS_BLUE, GAMES_EXPRESS_GREEN, KNOWN_DUMPS, KnownDump,
+    Options, PrepareError, Prepared, encoding_from_reset_vector, known_dump, prepare, reverse_bits,
+    strip_copier_header,
 };
 
 /// One physical page, and the unit of every `HuCard` image.

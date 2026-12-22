@@ -424,7 +424,7 @@ mod playback;
 mod transport;
 
 pub use adpcm::AdpcmView;
-pub use board::{CdBoard, CdBoot, CdUnit, FirmwareRole, SuperProvider};
+pub use board::{CdBoard, CdBoot, CdUnit, FirmwareRole, GamesExpressHardwareError, SuperProvider};
 pub use playback::PlayState;
 pub use transport::{BusPhase, CommandRecord};
 pub(super) use transport::{CHUNK, Drive, DriveState, PATH, TrayEvent};

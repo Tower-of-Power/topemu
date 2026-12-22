@@ -24,12 +24,17 @@ mod sound;
 mod state;
 mod video;
 
-pub use board::{Machine, Pce, PceError, PceHostInput};
-pub use debug::{PceCpuView, PcePeek, PcePsgView, PceSpaceInfo};
+pub use board::{Machine, Pce, PceAccessories, PceError, PceHostInput, PceSaveStore};
+pub use debug::{
+    PceCpuView, PcePeek, PcePsgView, PceRasterView, PceSpaceInfo, PceVideoByte, PceVideoView,
+};
 pub use decode::PceSpace;
 pub use input::PceButtons;
 pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
+pub use top_bus::pce_observe::{
+    Address as PceAddress, PceFact, PceObservation, StorageByte, TransferPhase, VideoOwner,
+};
 pub use video::PCE_BLANK;
 
 #[cfg(test)]
