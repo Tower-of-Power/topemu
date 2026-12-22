@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Address masks, depth offsets and step edges"
 question: "How do A2 masking, high Z offsets, final outer steps and DDA signs affect address and pointer readback?"
 impact: medium

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "OP timing"
 question: "Where are bus grants, the pass deadline and GPU release sampled?"
 impact: high

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Reserved decode and illegal sequences"
 question: "What does reserved DSP opcode 62 do, and how do unused fields and forbidden adjacent instructions affect retirement?"
 impact: low

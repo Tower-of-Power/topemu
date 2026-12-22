@@ -37,7 +37,10 @@
 //!    In order these are video, GPU, OP stop, PIT and Jerry. CPU delivery is
 //!    level 2 in the reference. An INT1 enable write can deliver an already
 //!    pending source when its enable changes from 0 to 1. Rewriting an
-//!    unchanged mask alone leaves the CPU request alone. (official \[1],
+//!    unchanged mask alone leaves the CPU request alone. Tom takes a Jerry
+//!    edge only while the Jerry enable is set. A released disc game copies
+//!    the pending bits into the enables and would otherwise start an
+//!    interrupt storm from the CD unit's GPU service. (official \[1],
 //!    single-source (Virtual Jaguar) \[2])
 //!
 //! ## Known unknowns

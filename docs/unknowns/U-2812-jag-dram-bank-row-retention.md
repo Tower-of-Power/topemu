@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "DRAM timing"
 question: "When does Tom close a page across bank swaps, ROM or I/O traffic, initial row access and refresh?"
 impact: medium

@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "OP malformed lists"
 question: "How do invalid type/depth, null or cyclic links, and misaligned headers behave?"
 impact: medium

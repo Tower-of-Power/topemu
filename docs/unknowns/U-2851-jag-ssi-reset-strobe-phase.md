@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Jerry: synchronous serial"
 question: "What do `SCLK` and `SMODE` hold after reset, and which half of a frame has the word strobe high and carries which channel?"
 impact: low

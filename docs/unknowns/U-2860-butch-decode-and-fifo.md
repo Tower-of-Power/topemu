@@ -1,5 +1,5 @@
 ---
-system: jaguar
+system: jag
 component: "Butch bus decode and FIFO phase"
 question: "Which byte lanes and mirrors decode, which accesses consume a FIFO entry, and what happens at empty/full or on a restarted seek? On Butch 1 and Butch 2, capture bus and serial strobes while reading both FIFO ports at byte, word and longword widths, across seek, empty and full."
 impact: high

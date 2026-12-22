@@ -151,8 +151,11 @@
 //!    arbiter's clock and eligible. Ownership can change between memory
 //!    cycles even during a continuous request. An active memory cycle
 //!    runs through its completion, including target waits. Re-arbitrate
-//!    when it releases, retaining preempted requests. The blitter may
-//!    request continuously for an operation. The OP may hold across
+//!    when it releases, retaining preempted requests. The blitter
+//!    requests continuously for an operation, including its internal
+//!    ticks, so an unboosted 68000 waits for the whole blit. Released
+//!    software reprograms the blitter right after a launch without
+//!    polling and depends on that wait. The OP may hold across
 //!    fetch gaps or offer them to lower-ranked requesters with RELEASE.
 //!    The RISC BUS_HOG control can retain a request in external fetch
 //!    gaps. A higher-ranked eligible master can take over at a boundary
