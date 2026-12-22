@@ -449,6 +449,14 @@ impl Core {
             let content = unsafe { Content::read(game, None) };
             return self.load_nes(&content);
         }
+        if super::pcfx::FILTERED {
+            let Some(game) = game else {
+                return false;
+            };
+            // SAFETY: game and any nested pointers are borrowed for this call.
+            let content = unsafe { Content::read(game, None) };
+            return self.load_pcfx(&content);
+        }
         let explicit = options::variable(self.environment, SYSTEM).as_deref() == Some("ngcd");
         let neogeo_explicit =
             options::variable(self.environment, super::neogeo::SYSTEM).as_deref() == Some("neogeo");
@@ -562,7 +570,7 @@ impl Core {
                         "{} signatures found. Using the selected Neo Geo CD system.",
                         ambiguous_disc_label(candidates)
                     ),
-                )
+                );
             }
             DiscIdentification::Ambiguous { candidates } => {
                 return Err(LoadError::AmbiguousDisc(candidates));
