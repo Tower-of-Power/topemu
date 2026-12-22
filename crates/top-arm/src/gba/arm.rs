@@ -66,11 +66,14 @@ impl GbaCpu {
                 ),
                 Class::Branch => {
                     let pc = self.reg(15);
-                    if op & (1 << 24) != 0 {
-                        self.reg_write(14, pc.wrapping_sub(4));
-                    }
                     let offset = (((op & 0x00ff_ffff) << 8) as i32) >> 6;
-                    self.branch(pc.wrapping_add_signed(offset));
+                    let target = pc.wrapping_add_signed(offset);
+                    if op & (1 << 24) != 0 {
+                        let return_pc = pc.wrapping_sub(4);
+                        self.observe_call(bus, edge, target, return_pc);
+                        self.reg_write(14, return_pc);
+                    }
+                    self.branch(target);
                 }
                 Class::Swi => self.exception(bus, Exception::Swi, edge),
                 Class::Undefined => self.exception(bus, Exception::Undefined, edge),

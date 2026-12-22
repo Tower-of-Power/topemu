@@ -206,3 +206,44 @@ error-libretro-load-game = O núcleo libretro não pôde carregar este arquivo. 
 error-libretro-no-core = Nenhum núcleo libretro instalado suporta arquivos .{ $extension }. Adicione um núcleo em Configurações → Núcleos Libretro.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro não é compatível com { -product-name }. { $detail }
+
+## PC Engine CD.
+
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-japan-only = Esta configuração de CD só existe para o PC Engine japonês. Deixe o Console em PC Engine ou Automático.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-super-japan-only = A unidade Super CD-ROM² só foi feita para o PC Engine japonês. Para um TurboGrafx-16, escolha a unidade de CD Duo ou TurboGrafx-CD.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-lt-japan-only = O PC Engine LT é um console japonês. Deixe o Console em PC Engine ou Automático.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-duo-supergrafx = Não existe um Duo com hardware SuperGrafx. Escolha outra unidade de CD ou outro console.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-duo-needs-super-cd = O Arcade Card Duo precisa de uma unidade Super CD-ROM² ou de um Duo. Troque a unidade de CD ou use o Arcade Card Pro.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-turbografx = Os cartões da Games Express não funcionam com a unidade TurboGrafx-CD. Use o Super CD-ROM² ou um Duo.
+# Context: Launch-failure reason: the needed PC Engine CD boot card has no file; $card names it. Room: a paragraph.
+pce-cd-card-missing = { $card } não está entre seus arquivos de BIOS. Adicione em Configurações → BIOS.
+# Context: Launch-failure reason: the chosen boot card file cannot be used; $card names the card, $reason says what is wrong. Room: a paragraph.
+pce-cd-card-invalid = O arquivo escolhido para { $card } não pode ser usado. { $reason }
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-arcade-slot-occupied = O Arcade Card usa o slot de cartão, que já está ocupado.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-start-failed = Não foi possível iniciar o CD de PC Engine com esta configuração.
+# Context: Launch-failure reason: a Games Express card was chosen for a disc of another publisher. Room: a paragraph.
+pce-cd-gex-other-disc = Este disco não é da Games Express. Deixe a System Card de CD em Automático.
+# Context: Launch-failure reason for a PC Engine CD. Room: a paragraph.
+pce-cd-gex-conflicting-disc = Este disco tem dados de inicialização da Games Express e licenciados, então nenhum cartão da Games Express pode ser escolhido para ele.
+# Context: Note in the hardware summary of a started PC Engine CD when the Tennokoe 2 setting is ignored. Room: one line.
+pce-cd-tennokoe-unplugged = O Tennokoe 2 está desconectado: a unidade de CD usa a porta dele.
+# Context: Short notice after a PC Engine save memory was written to a file.
+pce-save-exported = Memória de save exportada
+# Context: Short notice after a PC Engine save memory was replaced by a file.
+pce-save-imported = Memória de save importada
+# Context: Error when a PC Engine save memory cannot take an imported file. Room: a paragraph.
+pce-save-import-refused = A memória de save não foi substituída. Depois de carregar um estado, ou se outro programa mudou o arquivo, inicie o jogo de novo primeiro.
+# Context: Error when a save memory import is refused because Hardcore or integrity mode is on.
+pce-save-import-integrity = Não é possível importar a memória de save no modo Hardcore.
+# Context: Error when a save memory is exported over the file the running game writes.
+pce-save-export-live = Esse é o arquivo em que o jogo em execução salva. Escolha outro nome ou pasta.
+# Context: Error when an imported save file has the wrong length; $expected and $actual are byte counts.
+pce-save-wrong-size = O arquivo tem { $actual } bytes; esta memória de save tem { $expected } bytes.

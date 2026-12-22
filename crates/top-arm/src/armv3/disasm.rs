@@ -133,15 +133,90 @@ fn block_transfer(f: &mut fmt::Formatter<'_>, op: u32, cond: &str) -> fmt::Resul
     write!(f, "}}{}", if bit(op, 22) { "^" } else { "" })
 }
 
+fn condition_suffix(op: u32) -> &'static str {
+    const CONDITIONS: [&str; 16] = [
+        "eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "",
+        "nv",
+    ];
+    CONDITIONS[index4(op, 28)]
+}
+
+/// ARM7TDMI instructions in ARM state, using the GBA execution decoder for
+/// encodings that differ from `ARMv3`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Arm7Instruction {
+    pub opcode: u32,
+    pub address: u32,
+}
+
+impl fmt::Display for Arm7Instruction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use crate::arm::{Class, gba_class_of};
+
+        let op = self.opcode;
+        let cond = condition_suffix(op);
+        if cond == "nv" {
+            return write!(f, ".word {op:#010x}");
+        }
+        match gba_class_of(op) {
+            Class::Undefined => write!(f, ".word {op:#010x}"),
+            Class::Bx => write!(f, "bx{cond} {}", reg(op, 0)),
+            Class::MulLong => {
+                let sign = if bit(op, 22) { "s" } else { "u" };
+                let kind = if bit(op, 21) { "mlal" } else { "mull" };
+                let flags = if bit(op, 20) { "s" } else { "" };
+                write!(
+                    f,
+                    "{sign}{kind}{cond}{flags} {}, {}, {}, {}",
+                    reg(op, 12),
+                    reg(op, 16),
+                    reg(op, 0),
+                    reg(op, 8)
+                )
+            }
+            Class::Half => {
+                let name = match (bit(op, 20), (op >> 5) & 3) {
+                    (false, _) => "strh",
+                    (true, 1) => "ldrh",
+                    (true, 2) => "ldrsb",
+                    (true, _) => "ldrsh",
+                };
+                let pre = bit(op, 24);
+                let sign = if bit(op, 23) { "" } else { "-" };
+                write!(
+                    f,
+                    "{name}{cond} {}, [{}{}",
+                    reg(op, 12),
+                    reg(op, 16),
+                    if pre { "" } else { "]" }
+                )?;
+                if bit(op, 22) {
+                    let offset = ((op >> 4) & 0xf0) | (op & 15);
+                    if offset != 0 || !pre {
+                        write!(f, ", #{sign}{offset:#x}")?;
+                    }
+                } else {
+                    write!(f, ", {sign}{}", reg(op, 0))?;
+                }
+                if pre {
+                    write!(f, "]{}", if bit(op, 21) { "!" } else { "" })?;
+                }
+                Ok(())
+            }
+            _ => ArmInstruction {
+                opcode: op,
+                address: self.address,
+            }
+            .fmt(f),
+        }
+    }
+}
+
 impl fmt::Display for ArmInstruction {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use Armv3Class as C;
-        const CONDITIONS: [&str; 16] = [
-            "eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "",
-            "nv",
-        ];
         let op = self.opcode;
-        let cond = CONDITIONS[index4(op, 28)];
+        let cond = condition_suffix(op);
         let psr = if bit(op, 22) { "spsr" } else { "cpsr" };
         match class_of(op) {
             C::DpImm | C::DpReg => data_processing(f, op, cond),

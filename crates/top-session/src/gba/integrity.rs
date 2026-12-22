@@ -224,7 +224,7 @@ impl GbaSession {
         self.check_claim_entry()?;
         if movie.events.iter().any(|event| match event.mutation {
             GbaMutation::Input(input) => !claim_input(input.input),
-            GbaMutation::Cheats(_) => true,
+            GbaMutation::Cheats(_) | GbaMutation::CheatProgram(_) => true,
         }) {
             return Err(GbaClaimError::Refused(MOVIE));
         }

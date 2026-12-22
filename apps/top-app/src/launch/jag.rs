@@ -8,7 +8,7 @@ use top_runtime::{
     config::Config,
     launch::jag::{
         Board, BootError, Cartridge, CartridgeFormat, CdSpeed, ClockScale, Console, Expansion,
-        Firmware, JagLaunch, JagOptions, JagStandard, Profile, Role,
+        Firmware, JagLaunch, JagOptions, JagStandard, MemoryTrack, Profile, Role,
     },
 };
 use top_ui::settings::DataFolder;
@@ -21,7 +21,9 @@ pub(crate) struct Args {
     console: Option<PathBuf>,
     wave: Option<PathBuf>,
     cd: Option<PathBuf>,
+    cd_eeprom: Option<PathBuf>,
     cart: Option<PathBuf>,
+    memory_track: Option<MemoryTrack>,
     console_kind: Console,
     expansion: Expansion,
     pal: bool,
@@ -44,7 +46,15 @@ impl Args {
                 "--console" => launch.console = Some(value.into()),
                 "--wave" => launch.wave = Some(value.into()),
                 "--cd" => launch.cd = Some(value.into()),
+                "--cd-eeprom" => launch.cd_eeprom = Some(value.into()),
                 "--cart" => launch.cart = Some(value.into()),
+                "--memory-track" => {
+                    launch.memory_track = Some(match value.to_str() {
+                        Some("atmel") => MemoryTrack::At29c010,
+                        Some("amd") => MemoryTrack::Am29f010,
+                        _ => return Err(usage_error()),
+                    });
+                }
                 "--boot" => {
                     launch.console_kind = match value.to_str() {
                         Some("k") => Console::SeriesK,
@@ -94,7 +104,25 @@ impl Args {
                 _ => return Err(usage_error()),
             }
         }
+        if (launch.cd.is_none() && (launch.cd_eeprom.is_some() || launch.memory_track.is_some()))
+            || launch.memory_track.is_some() && launch.cart.is_none()
+        {
+            return Err(usage_error());
+        }
         Ok(launch)
+    }
+
+    fn configure_storage(&self, mut firmware: Firmware) -> io::Result<Firmware> {
+        if let Some(part) = self.memory_track {
+            firmware = firmware.with_memory_track(part);
+        }
+        if let Some(bytes) = read(self.cd_eeprom.as_ref(), "jag-cd-eeprom")? {
+            let seed = bytes.try_into().map_err(|_: Vec<u8>| {
+                io::Error::new(io::ErrorKind::InvalidData, t!("jaguar-cd-eeprom-size"))
+            })?;
+            firmware = firmware.with_cd_eeprom_seed(seed);
+        }
+        Ok(firmware)
     }
 
     pub(crate) fn stage(self, folders: &Folders, config: &Config) -> io::Result<Staged> {
@@ -131,6 +159,7 @@ impl Args {
                 t!("jaguar-cd-speed-unqualified"),
             ));
         }
+        let firmware = self.configure_storage(firmware)?;
         let format = match self.cart.as_ref().and_then(|path| path.extension()) {
             Some(extension) if extension.eq_ignore_ascii_case("j64") => CartridgeFormat::J64,
             _ => CartridgeFormat::Raw,
@@ -151,10 +180,13 @@ impl Args {
         };
         let key = format!("jag-direct-{board_id}-{region}-{cart_id}");
         let saves = folders.path(DataFolder::Saves, config);
+        let memory_track = self.memory_track.map_or("absent", MemoryTrack::save_suffix);
         let save_paths = [
             saves.join(format!("jag-{board_id}-{region}-{cart_id}-eeprom.srm")),
             saves.join(format!("jag-cd-butch2-{region}-eeprom.srm")),
-            saves.join(format!("jag-cd-butch2-{region}-memory-track.srm")),
+            saves.join(format!(
+                "jag-cd-butch2-{region}-memory-track-{memory_track}.srm"
+            )),
         ];
         let states = folders.path(DataFolder::States, config);
         let files = GameFiles {
