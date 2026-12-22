@@ -510,7 +510,10 @@ impl Source {
     }
 
     pub(crate) fn read_gba(&self, choice: FamilyChoice) -> io::Result<(Vec<u8>, Self)> {
-        self.read_kind(ReadKind::Gba(choice), Some(top_core::gba::cart::ROM_MAX as u64))
+        self.read_kind(
+            ReadKind::Gba(choice),
+            Some(top_core::gba::cart::ROM_MAX as u64),
+        )
     }
 
     fn read_kind(&self, kind: ReadKind, max_loose: Option<u64>) -> io::Result<(Vec<u8>, Self)> {

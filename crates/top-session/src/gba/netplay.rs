@@ -205,7 +205,11 @@ impl GbaNetplay {
             return Ok(GbaNetplayOutcome::ResyncRequired);
         }
         if field < self.confirmed {
-            if self.confirmed_inputs.iter().any(|(index, actual)| *index == field && &**actual != input) {
+            if self
+                .confirmed_inputs
+                .iter()
+                .any(|(index, actual)| *index == field && &**actual != input)
+            {
                 self.resync_needed = true;
                 return Ok(GbaNetplayOutcome::ResyncRequired);
             }
@@ -274,7 +278,10 @@ impl GbaNetplay {
             self.session
                 .run_unobserved(None)
                 .map_err(GbaNetplayError::Run)?;
-            let evidence = self.session.adopt_field().ok_or(GbaNetplayError::InvalidFrame)?;
+            let evidence = self
+                .session
+                .adopt_field()
+                .ok_or(GbaNetplayError::InvalidFrame)?;
             Ok((evidence, self.session.state_hash()?))
         })();
         let (evidence, state_hash) = match run {
@@ -329,7 +336,8 @@ impl GbaNetplay {
         for pending in self.pending.drain(..count) {
             self.confirmed = pending.output.index + 1;
             self.confirmed_cut = pending.output.cut;
-            self.confirmed_inputs.push_back((pending.output.index, pending.input));
+            self.confirmed_inputs
+                .push_back((pending.output.index, pending.input));
             if self.confirmed_inputs.len() > self.policy.rollback_fields {
                 self.confirmed_inputs.pop_front();
             }

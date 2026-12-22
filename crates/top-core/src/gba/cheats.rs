@@ -25,20 +25,20 @@ impl Default for PatchList {
 
 impl PatchList {
     fn decode(record: u64) -> Option<RawPatch> {
-        let [a, b, c, d, e, f, g, h] = record.to_le_bytes();
-        let kind = if h & 0x80 == 0 {
+        let bytes = record.to_le_bytes();
+        let kind = if bytes[7] & 0x80 == 0 {
             Target::Ram
         } else {
             Target::Rom
         };
-        let width = match (h >> 4) & 7 {
+        let width = match (bytes[7] >> 4) & 7 {
             1 => Width::Byte,
             2 => Width::Half,
             4 => Width::Word,
             _ => return None,
         };
-        let address = u32::from_le_bytes([e, f, g, h & 0x0f]);
-        let value = u32::from_le_bytes([a, b, c, d]);
+        let address = u32::from_le_bytes(bytes[4..].try_into().ok()?) & 0x0fff_ffff;
+        let value = u32::from_le_bytes(bytes[..4].try_into().ok()?);
         Some(RawPatch {
             kind,
             address,
