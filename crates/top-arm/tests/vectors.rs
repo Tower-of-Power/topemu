@@ -585,8 +585,12 @@ mod gba {
         let mut wanted = case.clone();
         if enters_invalid_mode(case) {
             // GBA-6: an invalid mode selects a cleared bank. The generator of
-            // these vectors kept the old one (U-2603).
+            // these vectors kept the old one (U-2603). A case that starts in
+            // an invalid mode has loaded R13 and R14 of that bank.
             wanted.fin.r[8..15].fill(0);
+            if top_arm::Mode::from_bits(case.initial.cpsr).is_none() {
+                wanted.fin.r[13..15].copy_from_slice(&case.initial.r[13..15]);
+            }
         }
         check_case(&wanted, &actual, &bus.log, &expected, false)
     }
