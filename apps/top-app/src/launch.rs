@@ -2314,7 +2314,10 @@ impl Staged {
             Launch::Snes(snes) => snes.canonical_rom_bytes(),
             Launch::Libretro(hosted) => hosted.rom_bytes.as_deref().unwrap_or(&[]),
             Launch::Nes(nes) => nes.canonical_payload(),
-            Launch::Jag(jag) => jag.cartridge.as_deref().unwrap_or(&[]),
+            Launch::Jag(jag) => jag
+                .cartridge
+                .as_ref()
+                .map_or(&[][..], top_runtime::launch::jag::Cartridge::bytes),
             _ => self.bytes.as_slice(),
         };
         crate::games_index::rom_sha1(bytes)

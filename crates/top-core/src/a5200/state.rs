@@ -325,6 +325,16 @@ impl BoardState {
         Ok(())
     }
 
+    pub(super) fn controller_at(&self, tick: u64, port: u8) -> Pad {
+        let queue = &self.queue[..usize::from(self.queue_len)];
+        let due = queue.partition_point(|event| event.tick <= tick);
+        queue[..due]
+            .iter()
+            .rev()
+            .find(|event| event.port == port && !event.moved)
+            .map_or(self.pads[usize::from(port)], |event| event.pad)
+    }
+
     pub(super) fn next_input(&self) -> u64 {
         if self.queue_len == 0 {
             u64::MAX

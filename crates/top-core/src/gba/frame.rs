@@ -64,6 +64,7 @@ impl AgbPixelSink for PixelOutput<'_> {
 }
 
 /// Session-lent LCD buffers large enough for a full captured field.
+#[derive(Clone)]
 pub struct GbaVideoArena {
     lines: Box<[SourceLine]>,
     spans: Box<[SourceSpan]>,
@@ -156,18 +157,31 @@ impl System<Gba> {
         field: GbaField,
         out: &mut dyn FrameSink,
     ) -> Result<GbaCut, RunError> {
+        self.run_gba_field_prefix(field, GbaCut::new(u64::MAX), out)
+    }
+
+    /// Retain the field ceiling while accepting an earlier caller cut.
+    ///
+    /// # Errors
+    /// Rejects cuts before the current continuation.
+    pub fn run_gba_field_prefix(
+        &mut self,
+        field: GbaField,
+        limit: GbaCut,
+        out: &mut dyn FrameSink,
+    ) -> Result<GbaCut, RunError> {
         let current = self.gba_cut();
         if current < field.start {
             return Err(RunError::PastCut);
         }
-        let target = self.gba_field_target(field);
+        let target = self.gba_field_target(field).min(limit);
         self.check_target(target)?;
         if current == target {
             return Ok(current);
         }
         self.machine.sys.mutation_admitted = false;
         loop {
-            let target = self.gba_field_target(field);
+            let target = self.gba_field_target(field).min(limit);
             let edge = self.machine.sys.next();
             if edge >= target.edge() {
                 self.machine.set_cut(target.into());
