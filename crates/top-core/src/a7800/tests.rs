@@ -148,7 +148,7 @@ fn bios_resolution_requires_the_region_hash() {
         let role = BiosRole::for_region(region);
         assert!(matches!(System::a7800_power_on(config, &[], &[], INSTANCE),
             Err(PowerOnError::BiosMissing(actual)) if actual == role));
-        let bad = vec![0; role.len()];
+        let bad = vec![0; role.image_len()];
         assert!(
             matches!(System::a7800_power_on(config, &[], &[&bad], INSTANCE),
             Err(PowerOnError::BiosWrong(actual)) if actual == role)

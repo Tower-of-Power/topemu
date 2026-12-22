@@ -758,7 +758,7 @@ impl Machine {
         self.bus.control.maria() && asserted
     }
 
-    fn cartridge_irq_low(&self) -> bool {
+    pub(super) fn cartridge_irq_low(&self) -> bool {
         self.bus.sound.fitted()
             && !self.bus.control.fallback()
             && self.bus.cart.irq_low(self.bus.sound.irq())
