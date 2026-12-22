@@ -398,6 +398,15 @@ impl<I: InputProvider + Clone + 'static> Desktop<I> {
         );
     }
 
+    pub(super) fn request_pcfx(&mut self) {
+        self.request_disc(
+            Source::file(launch::pcfx::PLAYER),
+            |config, folders, source, trace| {
+                launch::pcfx::stage(config, folders, source, None, trace)
+            },
+        );
+    }
+
     pub(super) fn request_ngcd(
         &mut self,
         disc: Option<(Source, launch::ngcd::Choice, top_content::DiscFamily)>,

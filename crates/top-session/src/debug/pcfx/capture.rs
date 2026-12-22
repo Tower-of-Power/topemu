@@ -108,6 +108,7 @@ struct Live {
     start: Option<Start>,
     registers: Option<(u32, u64, TraceRegisters)>,
     timing: Option<Timing>,
+    audio_cd: Option<top_host_api::PcfxAudioCdCounters>,
     profiler: Option<Box<Profile>>,
     faults: Option<Faults>,
 }
@@ -149,6 +150,7 @@ impl Capture {
         self.trace.is_some()
             || self.cdl.is_some()
             || self.live.timing.is_some()
+            || self.live.audio_cd.is_some()
             || self.live.profiler.is_some()
             || self.live.faults.is_some()
     }
@@ -235,6 +237,9 @@ impl Capture {
         }
         if let Some(timing) = self.live.timing.as_mut() {
             timing.discontinuity();
+        }
+        if let Some(counters) = &mut self.live.audio_cd {
+            *counters = top_host_api::PcfxAudioCdCounters::default();
         }
         self.clear_faults();
     }
@@ -590,6 +595,35 @@ impl Capture {
         })
     }
 
+    pub(crate) const fn audio_cd_counters(&self) -> Option<top_host_api::PcfxAudioCdCounters> {
+        self.live.audio_cd
+    }
+
+    pub(crate) fn set_audio_cd_tracking(&mut self, enabled: bool) {
+        if enabled {
+            self.live.audio_cd.get_or_insert_default();
+        } else {
+            self.live.audio_cd = None;
+        }
+    }
+
+    pub(super) fn audio_cd_event(&mut self, space: u16, sampled: u32) {
+        if let Some(counters) = &mut self.live.audio_cd {
+            match space {
+                top_core::pcfx::debug::ADPCM_WORDS => {
+                    counters.adpcm_words = counters.adpcm_words.saturating_add(u64::from(sampled));
+                }
+                top_core::pcfx::debug::CDDA_PAIR => {
+                    counters.cdda_pairs = counters.cdda_pairs.saturating_add(1);
+                    counters.cdda_nonzero_pairs = counters
+                        .cdda_nonzero_pairs
+                        .saturating_add(u64::from(sampled));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(crate) fn timing_enabled(&self) -> bool {
         self.live.timing.is_some()
     }
@@ -668,5 +702,40 @@ const fn storage_space(region: PcfxBusRegion) -> Option<AddressSpace> {
         PcfxBusRegion::InternalBackup => Some(PCFX_INTERNAL_BACKUP),
         PcfxBusRegion::FxBmp => Some(PCFX_FXBMP),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod audio_cd_tests {
+    use super::Capture;
+    use top_core::pcfx::debug::{ADPCM_WORDS, CDDA_PAIR};
+    use top_host_api::PcfxAudioCdCounters;
+
+    #[test]
+    fn audio_cd_counts_only_retained_activity_while_enabled() {
+        let mut capture = Capture::default();
+        capture.audio_cd_event(ADPCM_WORDS, 2);
+        assert!(capture.audio_cd_counters().is_none());
+        assert!(!capture.active());
+
+        capture.set_audio_cd_tracking(true);
+        assert!(capture.active());
+        capture.audio_cd_event(ADPCM_WORDS, 2);
+        let mark = capture.mark();
+        capture.audio_cd_event(CDDA_PAIR, 1);
+        capture.rewind(&mark);
+        capture.audio_cd_event(CDDA_PAIR, 0);
+        let counters = capture.audio_cd_counters().unwrap();
+        assert_eq!(counters.adpcm_words, 2);
+        assert_eq!(counters.cdda_pairs, 1);
+        assert_eq!(counters.cdda_nonzero_pairs, 0);
+
+        capture.discontinuity();
+        assert_eq!(
+            capture.audio_cd_counters(),
+            Some(PcfxAudioCdCounters::default())
+        );
+        capture.set_audio_cd_tracking(false);
+        assert!(!capture.active());
     }
 }

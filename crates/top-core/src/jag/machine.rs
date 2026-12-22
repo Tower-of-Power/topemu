@@ -40,8 +40,8 @@ use crate::{
     exec::{Composition, Exec, Execution, Resource, ResourceTable, TableKind},
 };
 
-pub(super) const POLICY: &[u8] = b"jag/epoch-12/tie-1";
-pub const EPOCH: u32 = 12;
+pub(super) const POLICY: &[u8] = b"jag/epoch-13/tie-1";
+pub const EPOCH: u32 = 13;
 
 crate::exec::register_masters!(Slot {
     Cpu,
@@ -114,6 +114,7 @@ pub struct JagMachine {
 pub enum JagBootError {
     CartridgeLength(usize),
     CdMedia,
+    MemoryTrack,
     CdSpeedUnavailable,
     State(StateError),
 }
@@ -122,7 +123,10 @@ impl core::fmt::Display for JagBootError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::CartridgeLength(len) => write!(f, "unsupported Jaguar cartridge size {len}"),
-            Self::CdMedia => f.write_str("unsupported Jaguar CD media set"),
+            Self::MemoryTrack => {
+                f.write_str("Memory Track requires a Jaguar CD board and cartridge ROM")
+            }
+            Self::CdMedia => f.write_str("unsupported Jaguar CD media or storage configuration"),
             Self::CdSpeedUnavailable => {
                 f.write_str("CD speed override requires a qualified Jaguar CD row")
             }
@@ -448,8 +452,8 @@ impl System<Jag> {
     /// closed tray. An empty set starts the expansion with a closed empty tray.
     ///
     /// # Errors
-    /// Refuses discs on the cartridge profile, invalid media geometry or
-    /// a failed state allocation.
+    /// Refuses invalid media geometry, CD storage on an incompatible board
+    /// or a failed state allocation.
     pub fn jag_power_on_with_discs(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -470,7 +474,8 @@ impl System<Jag> {
     /// Start with explicitly resolved Jaguar machine options and ordered media.
     ///
     /// # Errors
-    /// Refuses unqualified speed overrides, invalid media and failed allocation.
+    /// Refuses unqualified speed overrides, invalid CD media or storage,
+    /// and failed allocation.
     pub fn jag_power_on_with_options(
         firmware: Firmware,
         cartridge: Option<Cartridge>,
@@ -482,7 +487,13 @@ impl System<Jag> {
         if options.cd_speed != CdSpeed::Native && !JagOptions::cd_override_available(&firmware) {
             return Err(JagBootError::CdSpeedUnavailable);
         }
-        if discs.len() > usize::from(u16::MAX) - 4
+        if firmware.memory_track.is_some() && (firmware.expansion.is_none() || cartridge.is_none())
+        {
+            return Err(JagBootError::MemoryTrack);
+        }
+        let fixed_media = 4 + usize::from(firmware.cd_eeprom_seed.is_some());
+        if (firmware.expansion.is_none() && firmware.cd_eeprom_seed.is_some())
+            || discs.len() > usize::from(u16::MAX) - fixed_media
             || (firmware.expansion.is_none() && !discs.is_empty())
             || discs.iter().any(|disc| disc.tracks().is_empty())
         {

@@ -265,6 +265,8 @@ shell-menu-companion-disc = Begleit-Disc
 shell-menu-import-backup-ram = Backup-RAM importieren…
 # Context: Game menu item, Mega CD only: writes the console's backup RAM to a file. Room: ~24 characters.
 shell-menu-export-backup-ram = Backup-RAM exportieren…
+# Context: Game menu item, PC-FX only: writes the external backup card to a file; FX-BMP is its product name. Room: ~24 characters.
+shell-menu-export-pcfx-card = FX-BMP exportieren…
 # Context: Help menu check item that switches between the Player and the Developer view. Room: ~24 characters.
 shell-menu-developer-tools = Entwicklerwerkzeuge
 # Context: What a screen reader says about the Developer tools check item. Read by screen readers only.
@@ -989,6 +991,24 @@ shell-chip-hosted-core-version-description = Läuft mit libretro-Kern { $name } 
 # Context: Hosted core chip tooltip appending a serialization note; $base is the description sentence above, $note is the host note. Room: two sentences.
 shell-chip-hosted-core-serialization = { $base } { $note }
 
+## PC-FX audio and CD debugger
+shell-pcfx-audio = SoundBox
+shell-pcfx-cd = KING-CD
+shell-pcfx-data-out = Datenausgabe
+shell-pcfx-message-out = Nachrichtenausgabe
+shell-pcfx-scanning = Suchlauf
+shell-pcfx-adpcm-timing = Nibble-Countdown / nächster Basistakt (halbe Takte)
+shell-pcfx-adpcm-words = Gelesene ADPCM-Wörter
+shell-pcfx-adpcm-word-nibble = Gepuffertes Wort / nächstes Nibble
+shell-pcfx-adpcm-step = Ausstehender Schritt / verbleibende Basistakte
+shell-pcfx-next-audio = Nächster Audiosektor (LBA / MSF)
+shell-pcfx-next-read = Nächster Datensektor (LBA / MSF / verbleibende Takte)
+shell-pcfx-cd-sample = CD-DA-Sampleindex
+shell-pcfx-cdb = SCSI-Befehlsbytes
+shell-pcfx-king-registers = KING-SCSI-Register
+shell-pcfx-cdda-pairs = CD-DA-Paare / Paare ungleich null
+shell-pcfx-scsi-status = SCSI-Status / Sense
+
 shell-pce-audio = PSG / ADPCM
 shell-pce-cd = CD-ROM²
 shell-pce-listening = Stummschalten betrifft nur die Wiedergabe.
@@ -1055,6 +1075,28 @@ shell-pce-arcade = Arcade Card
 shell-pce-arcade-ram = Arcade-Card-RAM
 shell-pce-arcade-ports = Arcade-Card-Ports
 
+## PC Engine debugger symbols and guest output
+
+shell-debugger-pce-step-source = Quelltextschritt
+shell-debugger-pce-step-source-help = Bis zur nächsten Quelltextzeile ausführen und Funktionsaufrufen folgen
+shell-debugger-pce-console = PC-Engine-Debugkonsole
+shell-debugger-pce-break-hint = Datei:Zeile, Label oder Bank:Offset
+shell-debugger-pce-symbols = Symbole
+shell-debugger-pce-symbol-search = Name, Adresse oder Datei
+shell-debugger-pce-symbol-empty = Keine passenden Symbole.
+shell-debugger-pce-symbol-listing = Zum Listing springen
+shell-debugger-pce-symbol-break = Haltepunkt setzen
+shell-debugger-pce-symbol-memory = Im Speicher öffnen
+shell-debugger-pce-copy = Alles kopieren
+shell-debugger-pce-clear = Leeren
+shell-debugger-pce-dropped = { $count } Zeilen verworfen
+shell-debugger-pce-waiting = Warte auf Debugausgabe der PC Engine.
+shell-debugger-pce-print-address = Schreibadresse
+shell-debugger-pce-print-enable = Ausgaberegel aktivieren
+shell-debugger-pce-print-disable = Deaktivieren
+shell-debugger-pce-print-active = Schreibzugriffe auf { $address } ausgeben
+shell-debugger-pce-print-invalid = Eine hexadezimale CPU-Adresse oder Bank:Offset eingeben.
+shell-debugger-pce-console-line = [{ $edge } PCE-Takte] { $text }
 ## PC Engine bus and IRQ timing.
 
 shell-pce-timing = Bus / IRQ

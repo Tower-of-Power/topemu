@@ -71,6 +71,7 @@ pub(crate) const fn shader_key(system: System) -> &'static str {
         System::NeoGeo => "shader.snk.neogeo",
         System::NeoGeoCd => "shader.snk.ngcd",
         System::Tdo => "shader.3do.tdo",
+        System::PcFx => "shader.nec.pcfx",
         System::NeoGeoPocket => "shader.snk.ngp",
         System::NeoGeoPocketColor => "shader.snk.ngpc",
         System::Unidentified => "shader.unidentified",
@@ -278,6 +279,7 @@ pub(crate) const fn system_for_family(family: top_content::Family) -> System {
 pub(crate) struct DesktopOptions {
     ngcd: VideoOptions,
     tdo: VideoOptions,
+    pcfx: VideoOptions,
     md: MdDesktopOptions,
     mars: MdDesktopOptions,
     x32cd: MdDesktopOptions,
@@ -398,6 +400,13 @@ impl Default for DesktopOptions {
             categories: vec![crate::launch::tdo::category(), video_category.clone()],
             shader_context: None,
         };
+        let mut pcfx_rows = crate::launch::pcfx::options();
+        pcfx_rows.push(shader.clone());
+        let pcfx = VideoOptions {
+            rows: pcfx_rows,
+            categories: vec![crate::launch::pcfx::category(), video_category.clone()],
+            shader_context: None,
+        };
         let mut ngcd_rows = crate::launch::ngcd::options().to_vec();
         ngcd_rows.push(shader.clone());
         let ngcd = VideoOptions {
@@ -424,6 +433,7 @@ impl Default for DesktopOptions {
             sc3000: sc_computer,
             ngcd,
             tdo,
+            pcfx,
             a2600,
             a5200,
             gb,
@@ -714,6 +724,7 @@ impl DesktopOptions {
             ),
             System::Snes => (&self.snes, Layout::Snes, None, None, false),
             System::Tdo => (&self.tdo, Layout::Snes, None, None, false),
+            System::PcFx => (&self.pcfx, Layout::PcFx, None, None, false),
             System::NeoGeoCd => (&self.ngcd, Layout::NeoGeoCd, None, None, false),
             System::NeoGeoPocket | System::NeoGeoPocketColor => (
                 &self.ngp,

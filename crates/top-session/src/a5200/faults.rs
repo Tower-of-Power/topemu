@@ -234,7 +234,7 @@ impl Capture {
                 }
             }
             Detail::Bank { address, .. } if self.cpu_effect => {
-                self.switched = Some((address, event.at.edge))
+                self.switched = Some((address, event.at.edge));
             }
             Detail::Reset => {
                 self.handlers.clear();
