@@ -303,6 +303,38 @@ impl PceSession {
 }
 
 impl Probe for PceSession {
+    fn pce_audio_supported(&self) -> bool {
+        true
+    }
+
+    fn pce_cd_supported(&self) -> bool {
+        self.system.pce_cd_board().is_some()
+    }
+
+    fn pce_audio_view(&self) -> Result<top_host_api::PceAudioView, DebugError> {
+        Ok(crate::debug::pce_audio_cd::audio(
+            &self.system,
+            self.psg_muted,
+        ))
+    }
+
+    fn pce_cd_debug(&self) -> Result<top_host_api::PceCdView, DebugError> {
+        crate::debug::pce_audio_cd::cd(&self.system).ok_or(DebugError::Unsupported)
+    }
+
+    fn set_pce_psg_mute(&mut self, muted: [bool; 6]) -> Result<(), DebugError> {
+        self.psg_muted = muted;
+        Ok(())
+    }
+
+    fn set_pce_cd_trace(&mut self, enabled: bool) -> Result<(), DebugError> {
+        if self.system.pce_trace_cd(enabled) {
+            Ok(())
+        } else {
+            Err(DebugError::Unsupported)
+        }
+    }
+
     fn cpus(&self) -> &[DebugCpu] {
         &CPUS
     }

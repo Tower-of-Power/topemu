@@ -163,7 +163,7 @@ fn read_byte(system: &System<Pce>, space: PceSpace, address: u32) -> Option<u8> 
         PceSpace::Timer => 0x1f_ec00,
         PceSpace::Input => 0x1f_f000,
         PceSpace::Interrupt => 0x1f_f400,
-        PceSpace::ArcadePorts => 0x1f_fa00,
+        PceSpace::ArcadePorts => return system.pce_arcade_port(address).map(read),
         _ => return video_byte(system, space, u64::from(address)).map(|byte| byte.value),
     };
     Some(read(system.pce_peek_physical(base + address).value))

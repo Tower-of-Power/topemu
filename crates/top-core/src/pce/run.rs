@@ -887,11 +887,14 @@ impl System<Pce> {
 
         let mut arcade = self.pce_arcade_ram().map(<[u8]>::to_vec);
         let entry = RunMark::take(inspect);
-        let (cut, mut ties) = self.pce_probe_pass(inspect, Pass::Armed, from, target, field);
-        entry.restore(inspect);
-        if let Err(error) = top_state::load(&mut self.machine, recovery) {
-            return RunOutcome::StateError(error);
-        }
+        let (cut, mut ties) = match self.pce_without_debug_output(|system| {
+            let result = system.pce_probe_pass(inspect, Pass::Armed, from, target, field);
+            entry.restore(inspect);
+            top_state::load(&mut system.machine, recovery).map(|()| result)
+        }) {
+            Ok(result) => result,
+            Err(error) => return RunOutcome::StateError(error),
+        };
 
         self.machine.sys.restore_debug_arcade(arcade.as_deref());
 
@@ -912,11 +915,13 @@ impl System<Pce> {
                 saved.copy_from_slice(live);
             }
             let mark = RunMark::take(inspect);
-            let (_, frontier_requests) =
-                self.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
-            ties.extend(frontier_requests);
-            mark.restore(inspect);
-            if let Err(error) = top_state::load(&mut self.machine, endpoint) {
+            if let Err(error) = self.pce_without_debug_output(|system| {
+                let (_, frontier_requests) =
+                    system.pce_probe_pass(inspect, Pass::Ties, cut, Time::pce(cut.edge + 1), None);
+                ties.extend(frontier_requests);
+                mark.restore(inspect);
+                top_state::load(&mut system.machine, endpoint)
+            }) {
                 return RunOutcome::StateError(error);
             }
             self.machine.sys.restore_debug_arcade(arcade.as_deref());

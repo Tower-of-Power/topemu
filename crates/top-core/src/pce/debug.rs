@@ -621,3 +621,127 @@ impl PceVideoView<'_> {
         self.satb.get(start..start + 4)?.try_into().ok()
     }
 }
+
+impl System<Pce> {
+    /// Configure an optional listening mix. Bit n keeps PSG channel n audible.
+    pub fn pce_listen(&mut self, audible: u8) {
+        let cut = self.cut().edge;
+        self.machine.sys.devices.sound.listen(audible & 0x3f, cut);
+    }
+
+    /// Keep debugger output on the retained timeline across a provisional run.
+    pub fn pce_without_debug_output<R>(&mut self, run: impl FnOnce(&mut Self) -> R) -> R {
+        let devices = &mut self.machine.sys.devices;
+        let listening = devices.sound.listening.take();
+        let history = if let super::expansion::Expansion::Cd(cd) = &mut devices.expansion {
+            Some(core::mem::take(&mut cd.drive.debug))
+        } else {
+            None
+        };
+        let result = run(self);
+        let devices = &mut self.machine.sys.devices;
+        devices.sound.listening = listening;
+        if let (Some(history), super::expansion::Expansion::Cd(cd)) =
+            (history, &mut devices.expansion)
+        {
+            cd.drive.debug = history;
+        }
+        result
+    }
+
+    /// Start or stop bounded CD phase and sector history at this cut.
+    pub fn pce_trace_cd(&mut self, enabled: bool) -> bool {
+        let cut = self.cut().edge;
+        let super::expansion::Expansion::Cd(cd) = &mut self.machine.sys.devices.expansion else {
+            return false;
+        };
+        if enabled {
+            cd.drive.debug.trace.get_or_insert_with(Default::default);
+            cd.drive.trace_phase(cut);
+        } else {
+            cd.drive.debug.trace = None;
+        }
+        true
+    }
+
+    #[must_use]
+    pub fn pce_cd_tracing(&self) -> bool {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .is_some_and(|cd| cd.drive.debug.trace.is_some())
+    }
+
+    #[must_use]
+    pub fn pce_cd_transfer(&self) -> Option<super::cd::TransferView> {
+        Some(
+            self.machine
+                .sys
+                .devices
+                .expansion
+                .installed_cd()?
+                .drive
+                .transfer(),
+        )
+    }
+
+    #[must_use]
+    pub fn pce_cd_toc(&self) -> Option<&crate::CdToc> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .drive
+            .disc()
+    }
+
+    #[must_use]
+    pub fn pce_fader(&self) -> (u8, u64) {
+        self.machine.sys.devices.sound.mixer().fader_view()
+    }
+
+    pub fn pce_cd_phases(&self) -> impl Iterator<Item = &super::cd::PhaseRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.drive.debug.trace.as_deref())
+            .into_iter()
+            .flat_map(|trace| trace.phases.iter())
+    }
+
+    pub fn pce_cd_sectors(&self) -> impl Iterator<Item = &super::cd::SectorRecord> {
+        self.machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()
+            .and_then(|cd| cd.drive.debug.trace.as_deref())
+            .into_iter()
+            .flat_map(|trace| trace.sectors.iter())
+    }
+
+    /// Read the Arcade Card port aperture without committing address increments.
+    #[must_use]
+    pub fn pce_arcade_port(&self, offset: u32) -> Option<Read> {
+        if offset >= arcade::REGISTERS_LEN {
+            return None;
+        }
+        let card = self
+            .machine
+            .sys
+            .devices
+            .expansion
+            .installed_cd()?
+            .arcade
+            .as_ref()?;
+        Some(
+            card.peek(arcade::REGISTERS + offset)
+                .map_or(PortRead::OPEN.value, |port| port.value),
+        )
+    }
+}

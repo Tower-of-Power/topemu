@@ -79,6 +79,7 @@ pub struct PceSession {
     lcd_shown: Option<Picture>,
     options: [OptionDef; 3],
     debugger: Box<debug::Debugger>,
+    psg_muted: [bool; 6],
     cheats: Patches,
     devices: [PortDevice; 1],
     info: CoreInfo,
@@ -147,6 +148,7 @@ impl PceSession {
             lcd_shown: None,
             options: pce_option_schema(),
             debugger,
+            psg_muted: [false; 6],
             cheats: Patches::default(),
             devices: [PortDevice {
                 id: PCE_JOYPAD,
@@ -330,6 +332,12 @@ impl PceSession {
     }
 
     fn take_capture(&mut self) -> Option<Capture> {
+        let mask = self
+            .psg_muted
+            .into_iter()
+            .enumerate()
+            .fold(0, |mask, (index, muted)| mask | (u8::from(muted) << index));
+        self.system.pce_listen(0x3f ^ mask);
         self.capture.take().or_else(|| {
             let cut = self.cut();
             Some(Capture::new(cut, self.system.pce_field_info(cut)?.start))
@@ -373,15 +381,17 @@ impl PceSession {
     fn predict(&mut self) -> Option<Picture> {
         let (depth, slot) = self.prediction.as_mut()?;
         let depth = depth.get();
-        crate::run_ahead::with_private_slot(&mut self.system, slot, |system| {
-            for _ in 1..depth {
-                run_capture_step(system, &mut Play, None, &mut ())?;
-            }
-            let start = system.cut();
-            let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
-            run_capture_step(system, &mut Play, None, &mut capture)?;
-            let field = capture.field(system.pce_field_info(start)?);
-            field.info.complete.then(|| Picture::render(&field))
+        self.system.pce_without_debug_output(|system| {
+            crate::run_ahead::with_private_slot(system, slot, |system| {
+                for _ in 1..depth {
+                    run_capture_step(system, &mut Play, None, &mut ())?;
+                }
+                let start = system.cut();
+                let mut capture = Capture::new(start, system.pce_field_info(start)?.start);
+                run_capture_step(system, &mut Play, None, &mut capture)?;
+                let field = capture.field(system.pce_field_info(start)?);
+                field.info.complete.then(|| Picture::render(&field))
+            })
         })?
     }
 }
@@ -656,7 +666,7 @@ impl CoreSession for PceSession {
             out.audio.push(PcmBatch {
                 first: capture.first_pcm,
                 rate: PCM_RATE,
-                frames: &capture.pcm,
+                frames: capture.playback(),
             });
         }
         if ctl.video {
