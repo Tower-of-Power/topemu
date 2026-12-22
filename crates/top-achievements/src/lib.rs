@@ -81,8 +81,8 @@ pub use events::{
     AccountSnapshot, AchievementEvent, AchievementsSnapshot, ConnectionState, SnapshotHandle,
 };
 pub use hosted::{
-    HostedAchievementMemory, HostedMemoryRegion, evaluate_hosted_eligibility,
-    hosted_console_for_core,
+    HostedAchievementMemory, HostedMemoryRegion, HostedMemoryRegionSlice,
+    evaluate_hosted_eligibility, hosted_console_for_core,
 };
 pub use media::{
     CartridgeMedia, ContentIdentity, DiscCdReader, hash_cartridge, hash_disc_path,

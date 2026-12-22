@@ -2,7 +2,7 @@
 system: a8
 component: cartridge
 question: "Do DB 32, Express, Diamond and the SDX families latch CPU and ANTIC reads, and which CCTL addresses mirror the Williams latch?"
-impact: unrated
+impact: medium
 impact_note: "A CPU dummy access and a DMA access can otherwise change the next instruction fetch or interrupt an SDX pass-through mapping."
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---

@@ -2,7 +2,7 @@
 system: a8
 component: cartridge
 question: "Which page appears on cold power-up for each OSS board, and what byte appears when both EPROMs are selected?"
-impact: unrated
+impact: medium
 impact_note: "The startup vectors and reads from the switchable 4 KiB window depend on the result."
 filed_from: "[Atari 8-bit cartridge specification](../../crates/top-cart/src/a8/mod.rs) (issue #1813)"
 ---

@@ -91,7 +91,6 @@ impl System<A5200> {
     }
 
     /// Address ranges that the installed cartridge decodes as bank-select writes.
-    #[must_use]
     pub fn a5200_bank_write_ranges(&self) -> impl Iterator<Item = (u16, u16)> + use<> {
         use top_cart::a5200::Introspect;
         self.machine
