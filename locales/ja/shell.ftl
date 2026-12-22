@@ -1297,3 +1297,27 @@ debug-a7800-symbols = シンボルとソース
 debug-a7800-fetch-address = SALLY アドレス
 debug-a7800-fetch-offset = ROM オフセット
 debug-a7800-fetch-empty = このフィールドの命令フェッチは記録されていません。
+
+## Atari 7800 graphics viewers
+
+debug-a7800-gfx = グラフィックス
+debug-a7800-gfx-unavailable = この時点ではグラフィックスビューアを使用できません。
+debug-a7800-gfx-frame = フレーム
+debug-a7800-gfx-sheet = グラフィックスと文字
+debug-a7800-gfx-palettes = パレット
+debug-a7800-gfx-lines = ラインバッファ
+debug-a7800-gfx-dropped = { $count } 件の記録がキャプチャに収まりませんでした。
+debug-a7800-gfx-objects = オブジェクトの枠
+debug-a7800-gfx-zones = ゾーンの枠
+debug-a7800-gfx-tia = キャプチャした一部のラインは TIA 映像だったため、ここでは黒で表示されます。
+debug-a7800-gfx-wait = キャプチャを開始し、実行またはステップするとフレームが表示されます。
+debug-a7800-gfx-hide = この表示でのみ非表示
+debug-a7800-gfx-show-all = すべて表示
+debug-a7800-gfx-zone = ゾーン { $address }
+debug-a7800-gfx-characters = 文字
+debug-a7800-gfx-address = アドレス
+debug-a7800-gfx-bytes = 幅のバイト数
+debug-a7800-gfx-rows = ライン数
+debug-a7800-gfx-palette = パレット
+debug-a7800-gfx-shown = 表示中
+debug-a7800-gfx-building = 構築中

@@ -191,6 +191,18 @@ impl Maria {
         self.zone
     }
 
+    /// The write mode latched by the last long header. Passive.
+    #[must_use]
+    pub const fn wide_cells(&self) -> bool {
+        self.wide_cells
+    }
+
+    /// The physical Line RAM bank now scanned out. Passive.
+    #[must_use]
+    pub const fn display_bank(&self) -> u8 {
+        self.raster.display_bank as u8
+    }
+
     /// Applies dot-edge pin events before same-timestamp CPU accesses.
     /// This is idempotent until the dot is emitted. A due DLI is available
     /// via [`Self::take_dli`] after same-edge board gating.
