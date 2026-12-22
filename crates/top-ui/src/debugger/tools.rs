@@ -17,6 +17,7 @@ pub(super) mod neo_system;
 mod ngp;
 mod pce_audio_cd;
 mod pce_timing;
+mod pcfx_timing;
 mod profile;
 mod render;
 mod search;
@@ -66,6 +67,7 @@ pub(super) enum Panel {
     LynxEvents,
     /// The Neo Geo family bus and interrupt telemetry.
     NeoBus,
+    PcfxTiming,
     /// The Neo Geo family line × dot event viewer.
     NeoEvents,
     /// The SNES line × dot event viewer.
@@ -144,6 +146,10 @@ pub(super) enum Data {
     Audio(Option<Box<MdAudioDebug>>),
     Gdb,
     A2600(Result<Box<A2600Debug>, DebugError>),
+    PcfxTiming {
+        on: bool,
+        view: Option<Box<top_host_api::pcfx_timing::PcfxTimingView>>,
+    },
     NeoBus {
         on: bool,
         view: Option<Box<NeoBusView>>,
@@ -270,6 +276,9 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.lynx_events_tracking().is_some() {
         panels.push(Panel::LynxEvents);
     }
+    if probe.pcfx_timing_tracking().is_some() {
+        panels.push(Panel::PcfxTiming);
+    }
     if probe.neo_bus_tracking().is_some() {
         panels.push(Panel::NeoBus);
     }
@@ -306,6 +315,7 @@ pub(super) fn panels(probe: &dyn Probe) -> Vec<Panel> {
     if probe.a2600_faults_tracking().is_some()
         || probe.gb_faults_tracking().is_some()
         || probe.lynx_faults_tracking().is_some()
+        || probe.pcfx_faults_tracking().is_some()
     {
         panels.push(Panel::Faults);
     }
@@ -434,6 +444,10 @@ impl Request {
             }
             Panel::Audio => Data::Audio(probe.md_audio_view().ok().map(Box::new)),
             Panel::Gdb => Data::Gdb,
+            Panel::PcfxTiming => Data::PcfxTiming {
+                on: probe.pcfx_timing_tracking()?,
+                view: probe.pcfx_timing_view().ok().map(Box::new),
+            },
             Panel::NeoBus => {
                 let on = probe.neo_bus_tracking()?;
                 // The history is copied only while its panel is open.
@@ -536,6 +550,13 @@ impl Request {
                         view,
                         toggle: Box::new(Action::LynxFaults(!on)),
                         clear: Box::new(Action::ClearLynxFaults),
+                    }
+                } else if let Some(on) = probe.pcfx_faults_tracking() {
+                    Data::GuestFaults {
+                        on,
+                        view: probe.pcfx_faults_view().ok().map(Box::new),
+                        toggle: Box::new(Action::PcfxFaults(!on)),
+                        clear: Box::new(Action::ClearPcfxFaults),
                     }
                 } else {
                     let on = probe.a2600_faults_tracking()?;
@@ -722,6 +743,7 @@ impl Tools {
                 (Panel::Sound, "TIA sound"),
                 (Panel::Riot, "RIOT"),
                 (Panel::NeoBus, "Bus / IRQ"),
+                (Panel::PcfxTiming, "Bus / Cache / IRQ"),
                 (Panel::NeoEvents, "Events"),
                 (Panel::SnesEvents, "Events"),
                 (Panel::Lspc, "LSPC"),
@@ -942,6 +964,13 @@ impl Tools {
                     ui.label("Reading session…");
                 }
                 cmd
+            }
+            (Panel::PcfxTiming, Data::PcfxTiming { on, view }) => {
+                let command = tracking(ui, *on, Action::PcfxTiming, Action::ClearPcfxTiming);
+                if let Some(view) = view {
+                    pcfx_timing::show(ui, view);
+                }
+                command
             }
             (Panel::NeoBus, Data::NeoBus { on, view }) => neo_bus::panel(ui, *on, view.as_deref()),
             (Panel::NeoEvents, Data::NeoEvents { on, view }) => {

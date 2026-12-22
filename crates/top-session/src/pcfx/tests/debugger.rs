@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use top_host_api::{
-    AccessFilter, AccessKind, AccessPhase, AccessSpace, LastWriter, MemorySearchEndian,
+    AccessFilter, AccessKind, AccessPhase, AccessSpace, CdlFlags, LastWriter, MemorySearchEndian,
     MemorySearchFormat, MemorySearchInitial, MemorySearchRefinement, MemorySearchRequest,
     MemorySearchSignedness, MemorySearchWidth, RegisterPoke, Rule, RuleAction, RuleOptions,
     RuleSelector, RuleTrigger, StepUnit, StopDetail, StopReason, WriterOrigin,
@@ -441,4 +441,148 @@ fn backup_writer_resolves_low_lane_cells_and_honors_the_guest_gate() {
     assert_eq!(write.origin, WriterOrigin::Instruction { pc: BASE + 14 });
     assert_eq!(write.value, 7);
     assert_eq!(peek(&session, PCFX_INTERNAL_BACKUP, 1), 7);
+}
+
+#[test]
+fn pcfx_replay_preserves_trace_evictions_cdl_and_timing() {
+    fn enable(session: &mut PcfxSession) {
+        let config = top_host_api::TraceConfig {
+            capacity: 2,
+            cpus: session.trace_cpus(),
+            capture_registers: true,
+        };
+        session.set_trace_logging(Some(config)).unwrap();
+        session
+            .set_cdl_logging(Some(top_host_api::CdlConfig { cpus: config.cpus }))
+            .unwrap();
+        session.set_profiler(true).unwrap();
+        session.set_pcfx_timing(true).unwrap();
+        session.set_pcfx_faults(true).unwrap();
+    }
+
+    let mut plain = accesses();
+    let mut passive = accesses();
+    let mut stepped = accesses();
+    enable(&mut passive);
+    enable(&mut stepped);
+    let at = rule(&mut stepped, RuleSelector::Instruction { pc: BASE + 6 });
+    assert_eq!(stop(&mut stepped).stops[0].rule_id, at);
+    let writes = stepped.cdl_read(PCFX_DRAM, u64::from(RAM), 4).unwrap();
+    assert!(writes.iter().all(|flags| flags.is_empty()));
+    assert_eq!(stepped.trace_log().unwrap().total_recorded, 5);
+    stepped.clear_rule(at).unwrap();
+    let _ = field(&mut stepped);
+    let _ = field(&mut passive);
+    let _ = field(&mut plain);
+
+    let trace = stepped.trace_log().unwrap();
+    assert_eq!(trace, passive.trace_log().unwrap());
+    assert_eq!(trace.total_recorded, 10);
+    assert_eq!(trace.dropped, 8);
+    assert_eq!(trace.entries[0].pc, BASE + 18);
+    assert!(matches!(
+        trace.entries[0].registers,
+        Some(top_host_api::TraceRegisters::V810 { .. })
+    ));
+    assert_eq!(
+        stepped.cdl_summary().unwrap(),
+        passive.cdl_summary().unwrap()
+    );
+    let data = stepped.cdl_read(PCFX_DRAM, u64::from(RAM), 4).unwrap();
+    assert!(
+        data.iter()
+            .all(|flags| *flags == CdlFlags::DATA_READ | CdlFlags::DATA_WRITE)
+    );
+    let code = stepped
+        .cdl_read(crate::pcfx::PCFX_BIOS, u64::from(BASE & 0xf_ffff), 4)
+        .unwrap();
+    assert_eq!(
+        code,
+        [
+            CdlFlags::CODE,
+            CdlFlags::OPERAND,
+            CdlFlags::OPERAND,
+            CdlFlags::OPERAND
+        ]
+    );
+    assert_eq!(
+        stepped.pcfx_timing_view().unwrap(),
+        passive.pcfx_timing_view().unwrap()
+    );
+    assert_eq!(
+        stepped.profiler_view().unwrap(),
+        passive.profiler_view().unwrap()
+    );
+    assert!(stepped.pcfx_faults_view().unwrap().found.is_empty());
+    assert_eq!(stepped.state_hash().unwrap(), plain.state_hash().unwrap());
+}
+
+#[test]
+fn pcfx_profiler_charges_the_callee_and_returns_to_the_caller() {
+    let mut session = program(|asm| {
+        asm.jump_relative(8, true);
+        asm.op16(0x1a, 0, 0); // HALT (return address)
+        asm.op16(0x10, 0, 0);
+        asm.op16(0x10, 9, 2); // MOV 9, r2 (callee entry)
+        asm.op16(0x06, 31, 0); // JMP [lp]
+    });
+    session
+        .step(StepUnit::RunTo {
+            master: PCFX_V810,
+            pc: BASE,
+        })
+        .unwrap();
+    let _ = stop(&mut session);
+    session.set_profiler(true).unwrap();
+    let _ = field(&mut session);
+    let view = session.profiler_view().unwrap();
+    let cpu = view.cpu(PCFX_V810).unwrap();
+    let function = |entry| {
+        cpu.functions
+            .iter()
+            .find(|row| row.entry.pc == entry)
+            .unwrap()
+    };
+    let caller = function(BASE);
+    let subroutine = function(BASE + 8);
+    assert_eq!(caller.self_cost.executions, 2);
+    assert_eq!(caller.inclusive_cost.executions, 4);
+    assert_eq!(subroutine.entries, 1);
+    assert_eq!(subroutine.self_cost.executions, 2);
+    assert_eq!(subroutine.self_cost, subroutine.inclusive_cost);
+}
+
+#[test]
+fn pcfx_guest_detector_requires_fatal_exception_entry() {
+    use top_host_api::guest::{GuestDetail, GuestDiagnosticKind};
+
+    let mut session = program(|asm| asm.op16(0x16, 0, 0)); // Illegal V810 opcode.
+    session.set_pcfx_faults(true).unwrap();
+    session
+        .step(StepUnit::RunTo {
+            master: PCFX_V810,
+            pc: BASE,
+        })
+        .unwrap();
+    let _ = stop(&mut session);
+    session
+        .poke_registers(&[RegisterPoke {
+            master: PCFX_V810,
+            name: "PSW",
+            value: 0x8000, // NP
+        }])
+        .unwrap();
+    let _ = field(&mut session);
+    let view = session.pcfx_faults_view().unwrap();
+    assert_eq!(view.found.len(), 1);
+    assert_eq!(view.found[0].kind, GuestDiagnosticKind::PcfxFatalException);
+    assert_eq!(view.found[0].address, BASE);
+    assert_eq!(
+        view.found[0].detail,
+        GuestDetail::PcfxFatal { code: 0xff90 }
+    );
+    assert_eq!(session.take_guest_diagnostics(), view.found);
+    assert!(session.take_guest_diagnostics().is_empty());
+    session.clear_pcfx_faults().unwrap();
+    assert!(session.pcfx_faults_view().unwrap().found.is_empty());
 }

@@ -11,6 +11,7 @@ pub(super) fn show(
     toggle: Action,
     clear: Action,
 ) -> Option<Action> {
+    let track_ram = !matches!(toggle, Action::PcfxFaults(_));
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -35,7 +36,7 @@ pub(super) fn show(
     let Some(view) = view else {
         return action;
     };
-    if !view.ram_armed {
+    if track_ram && !view.ram_armed {
         ui.weak("Start the detectors before the first instruction to track RAM initialisation.");
     }
     if view.found.is_empty() {

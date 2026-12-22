@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Bounded instruction and function cost accounting for unbanked CPUs.
+
+use alloc::{collections::BTreeMap, vec::Vec};
+use core::cmp::Reverse;
+use top_host_api::{
+    MAX_PROFILE_FUNCTIONS, MAX_PROFILE_PCS, ProfileAddress, ProfileCost, ProfileCpu,
+    ProfileFunction, ProfileLoss, ProfilePc,
+};
+
+#[derive(Clone, Default)]
+pub(super) struct CpuProfile {
+    root: Option<u32>,
+    total: ProfileCost,
+    pcs: BTreeMap<u32, ProfileCost>,
+    functions: BTreeMap<u32, ProfileFunction>,
+    loss: ProfileLoss,
+    resets: u64,
+}
+
+fn add(cost: &mut ProfileCost, ticks: u64) {
+    cost.executions = cost.executions.saturating_add(1);
+    cost.ticks = cost.ticks.saturating_add(ticks);
+}
+
+const fn address(pc: u32) -> ProfileAddress {
+    ProfileAddress { pc, bank: None }
+}
+
+impl CpuProfile {
+    fn function(&mut self, pc: u32) -> Option<&mut ProfileFunction> {
+        if self.functions.len() >= MAX_PROFILE_FUNCTIONS && !self.functions.contains_key(&pc) {
+            return None;
+        }
+        Some(self.functions.entry(pc).or_insert_with(|| ProfileFunction {
+            entry: address(pc),
+            symbol: None,
+            entries: 0,
+            self_cost: ProfileCost::default(),
+            inclusive_cost: ProfileCost::default(),
+            approximate_self: ProfileCost::default(),
+            approximate_inclusive: ProfileCost::default(),
+        }))
+    }
+
+    pub(super) fn entered(&mut self, pc: u32) {
+        if let Some(row) = self.function(pc) {
+            row.entries = row.entries.saturating_add(1);
+        } else {
+            self.loss.omitted_function_entries =
+                self.loss.omitted_function_entries.saturating_add(1);
+        }
+    }
+
+    fn charge(&mut self, pc: u32, ticks: u64, own: bool, inferred: bool) {
+        if let Some(row) = self.function(pc) {
+            add(&mut row.inclusive_cost, ticks);
+            if inferred {
+                add(&mut row.approximate_inclusive, ticks);
+            }
+            if own {
+                add(&mut row.self_cost, ticks);
+                if inferred {
+                    add(&mut row.approximate_self, ticks);
+                }
+            }
+        } else {
+            add(&mut self.loss.omitted_function_inclusive, ticks);
+            if own {
+                add(&mut self.loss.omitted_function_self, ticks);
+            }
+        }
+    }
+
+    pub(super) fn retire(
+        &mut self,
+        instruction: Option<(u32, u64)>,
+        frames: impl IntoIterator<Item = u32>,
+    ) {
+        let Some((pc, ticks)) = instruction else {
+            self.loss.unpaired_boundaries = self.loss.unpaired_boundaries.saturating_add(1);
+            return;
+        };
+        add(&mut self.total, ticks);
+        if self.pcs.len() < MAX_PROFILE_PCS || self.pcs.contains_key(&pc) {
+            add(self.pcs.entry(pc).or_default(), ticks);
+        } else {
+            add(&mut self.loss.omitted_pcs, ticks);
+        }
+        let mut frames = frames.into_iter().peekable();
+        let at_root = frames.peek().is_none();
+        if at_root || self.root.is_some() {
+            let root = *self.root.get_or_insert(pc);
+            self.charge(root, ticks, at_root, true);
+        }
+        while let Some(entry) = frames.next() {
+            self.charge(entry, ticks, frames.peek().is_none(), false);
+        }
+    }
+
+    pub(super) fn abandon_instruction(&mut self) {
+        self.loss.abandoned_starts = self.loss.abandoned_starts.saturating_add(1);
+    }
+
+    pub(super) fn stack_overflow(&mut self) {
+        self.loss.stack_overflows = self.loss.stack_overflows.saturating_add(1);
+        self.discontinuity();
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.root = None;
+        self.resets = self.resets.saturating_add(1);
+    }
+
+    pub(super) fn discontinuity(&mut self) {
+        self.root = None;
+        self.loss.stack_discontinuities = self.loss.stack_discontinuities.saturating_add(1);
+    }
+
+    pub(super) fn view(&self) -> ProfileCpu {
+        let mut pcs: Vec<_> = self
+            .pcs
+            .iter()
+            .map(|(&pc, &cost)| ProfilePc {
+                address: address(pc),
+                cost,
+            })
+            .collect();
+        pcs.sort_unstable_by_key(|row| {
+            (
+                Reverse(row.cost.ticks),
+                Reverse(row.cost.executions),
+                row.address,
+            )
+        });
+        let mut functions: Vec<_> = self.functions.values().cloned().collect();
+        functions.sort_unstable_by_key(|row| {
+            (
+                Reverse(row.self_cost.ticks),
+                Reverse(row.self_cost.executions),
+                row.entry,
+            )
+        });
+        ProfileCpu {
+            total: self.total,
+            pcs,
+            functions,
+            resets: self.resets,
+            loss: self.loss.clone(),
+        }
+    }
+}
