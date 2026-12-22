@@ -37,7 +37,8 @@ pub use profile::{PceBase, PceMapper, PceProfile, PceRegion, PceRevision};
 pub use state::PceFileTools;
 pub use top_bus::pce_observe::{
     AccessSample as PceAccessSample, Address as PceAddress, BankAddress as PceBankAddress,
-    CpuSample as PceCpuSample, PceFact, PceObservation, StorageByte, TransferPhase, VideoOwner,
+    CaptureDetail as PceCaptureDetail, CpuSample as PceCpuSample, PceFact, PceObservation,
+    StorageByte, TransferPhase, VideoOwner,
 };
 pub use video::PCE_BLANK;
 

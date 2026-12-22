@@ -1526,6 +1526,9 @@ pub trait Observer {
     fn wants_pce_capture(&self) -> bool {
         false
     }
+    fn wants_pce_detail(&self, _: pce_observe::CaptureDetail) -> bool {
+        self.wants_pce_capture()
+    }
     fn pce_capture(&mut self, _: u8, _: pce_observe::PceObservation) {}
 
     /// Subscribe to 3DO system telemetry. Default off for existing observers.

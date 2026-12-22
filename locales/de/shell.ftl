@@ -1085,6 +1085,18 @@ shell-pce-timing-accepted = Angenommen
 shell-pce-timing-handler = Handler
 shell-pce-timing-timer = Timer
 
+## PC Engine debugger diagnostics and coverage export.
+
+shell-pce-faults = Programmfehler
+shell-pce-faults-record = Prüfungen aktivieren
+shell-pce-faults-empty = Noch keine Befunde.
+shell-pce-faults-pad = Controller { $clocks } Mastertakte nach der Auswahl gelesen. Üblich sind etwa 27 Takte. Vorkommen { $count }.
+shell-pce-faults-palette = Palettenschreibzugriff während der aktiven Bildausgabe. Auf der Hardware sind Bildstörungen möglich. Vorkommen { $count }.
+shell-pce-faults-block = { $irq } wurde erkannt und während eines Blocktransfers zurückgenommen. Beobachtet für { $clocks } Mastertakte. Vorkommen { $count }.
+shell-pce-cdl-copy = ca65-Quelltext kopieren
+shell-pce-cdl-copied = Bankweise Abdeckung als ca65-Quelltext kopiert.
+shell-pce-cdl-export-error = Die Abdeckung konnte nicht exportiert werden.
+
 ## PC-FX debugger
 
 debug-fx-video = Video
