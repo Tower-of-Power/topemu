@@ -180,7 +180,7 @@ id = "HACK-0021"
 title = "SVP clock multiplier"
 status = "active"
 component = "top-svp"
-issue = 629
+issue = 263
 default = false
 
 [[hacks]]
