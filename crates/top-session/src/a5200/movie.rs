@@ -338,7 +338,11 @@ impl A5200Session {
         Ok(())
     }
 
-    pub(super) fn replay_interval(&mut self, field: A5200Field) -> Result<(), StopReason> {
+    pub(super) fn replay_interval(
+        &mut self,
+        field: A5200Field,
+        retain: bool,
+    ) -> Result<(), StopReason> {
         loop {
             let Some(playback) = &self.staging.playback else {
                 return Ok(());
@@ -360,7 +364,7 @@ impl A5200Session {
                 return Err(stopped(cut, field.target));
             }
             if entry.admission != cut {
-                self.play_interval(field, entry.admission)?;
+                self.play_interval(field, entry.admission, retain)?;
             }
             self.submit(entry.at, entry.input)
                 .map_err(|_| stopped(self.cut(), field.target))?;

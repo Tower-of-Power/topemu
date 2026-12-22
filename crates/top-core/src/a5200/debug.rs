@@ -204,7 +204,8 @@ impl Machine {
                 )
             }
             Select::Bios if request.direction == Direction::Read => {
-                (BIOS_BACKING, u32::from(address) & (BIOS_LEN as u32 - 1), 0)
+                let offset = usize::from(address) & (BIOS_LEN - 1);
+                (BIOS_BACKING, u32::try_from(offset).ok()?, 0)
             }
             _ => return None,
         };

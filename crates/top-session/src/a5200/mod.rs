@@ -828,16 +828,11 @@ impl CoreSession for A5200Session {
         {
             return RunOutcome::Stopped(stopped(from, field.target));
         }
-        if let Err(reason) = self.replay_interval(field) {
+        let retain = ctl.phase != ExecutionPhase::Speculative;
+        if let Err(reason) = self.replay_interval(field, retain) {
             return RunOutcome::Stopped(reason);
         }
-        let mut stop = self
-            .play_interval(
-                field,
-                field.target,
-                ctl.phase != ExecutionPhase::Speculative,
-            )
-            .err();
+        let mut stop = self.play_interval(field, field.target, retain).err();
         if self.cut() != field.target {
             return RunOutcome::Stopped(stop.unwrap_or_else(|| stopped(self.cut(), field.target)));
         }
