@@ -231,7 +231,7 @@ impl System<Gba> {
                     .0
                     .as_ref()
                     .and_then(|cart| cart.cheat_address(patch.address, patch.width))
-                    .ok_or_else(|| {
+                    .ok_or({
                         if line == 0 {
                             GbaCheatError::OutsideRom
                         } else {
@@ -244,7 +244,7 @@ impl System<Gba> {
             }
             let record = op.to_record();
             let len = Operation::record_len(record[0]);
-            let dest = list.records.get_mut(index..index + len).ok_or_else(|| {
+            let dest = list.records.get_mut(index..index + len).ok_or({
                 if line == 0 {
                     GbaCheatError::TooMany
                 } else {

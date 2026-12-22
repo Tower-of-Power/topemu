@@ -282,7 +282,7 @@ fn device_program_runs_in_order_and_survives_file_and_movie_round_trips() {
 
     let mut restored = launch(3);
     restored.load_bytes(StateContext::File, &file).unwrap();
-    for session in [session, replay, restored] {
+    for session in [&session, &replay, &restored] {
         let at = session.cut();
         for (addr, expected) in [
             (0x0200_0000, 0x84),
