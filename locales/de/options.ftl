@@ -646,3 +646,101 @@ option-pce-lcd = GT-LCD-Bildschirm
 option-pce-lcd-off = Aus
 # Context: PC Engine GT screen choice. Room: ~16 characters.
 option-pce-lcd-on = Ein
+
+## Atari 7800.
+
+# Context: Atari 7800 General tab, the television standard of the console. Room: ~24 characters.
+option-a7800-region = TV-Norm
+    .help = Automatisch nutzt die im Spiel vermerkte Norm, sonst NTSC. Jede Norm braucht ihr eigenes BIOS.
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-auto = Automatisch
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-ntsc = NTSC
+# Context: Choice of the Atari 7800 TV standard option. Room: ~28 characters.
+option-a7800-region-pal = PAL
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-1 = Linker Anschluss
+    .help = Was an diesem Anschluss steckt.
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-auto = Nach dem Spiel
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-proline = ProLine-Pad
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-joystick = Atari-Joystick
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-paddles = Atari-Paddles
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-lightgun = XG-1-Lichtpistole
+# Context: Choice of the Atari 7800 left jack option. Room: ~28 characters.
+option-a7800-port-1-none = Nichts
+
+# Context: Atari 7800 Controls tab, the device plugged into a jack. Room: ~24 characters.
+option-a7800-port-2 = Rechter Anschluss
+    .help = Was an diesem Anschluss steckt.
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-auto = Nach dem Spiel
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-proline = ProLine-Pad
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-joystick = Atari-Joystick
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-paddles = Atari-Paddles
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-lightgun = XG-1-Lichtpistole
+# Context: Choice of the Atari 7800 right jack option. Room: ~28 characters.
+option-a7800-port-2-none = Nichts
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-left = Linke Schwierigkeit
+    .help = Der Schwierigkeitsschalter beim Einschalten. Ab Werk steht er auf B (Amateur).
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-b = B (Amateur)
+# Context: Choice of the Atari 7800 left difficulty option. Room: ~28 characters.
+option-a7800-difficulty-left-a = A (Profi)
+
+# Context: Atari 7800 General tab, a console difficulty switch. Room: ~24 characters.
+option-a7800-difficulty-right = Rechte Schwierigkeit
+    .help = Der Schwierigkeitsschalter beim Einschalten. Ab Werk steht er auf B (Amateur).
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-b = B (Amateur)
+# Context: Choice of the Atari 7800 right difficulty option. Room: ~28 characters.
+option-a7800-difficulty-right-a = A (Profi)
+
+# Context: Atari 7800 General tab, speculative run-ahead depth. Room: ~24 characters.
+option-a7800-run-ahead = Run-ahead
+    .help = Zeigt das Bild ein oder zwei Halbbilder voraus, um die Eingabeverzögerung zu verbergen. Jedes Halbbild kostet nochmals dieselbe Rechenzeit.
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-0 = Aus
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-1 = 1 Halbbild
+# Context: Choice of the Atari 7800 run-ahead option. Room: ~28 characters.
+option-a7800-run-ahead-2 = 2 Halbbilder
+
+# Context: Atari 7800 Video tab, how much of the picture to show. Room: ~24 characters.
+option-a7800-crop = Sichtbares Bild
+    .help = Wie viel vom Bild gezeigt wird.
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-stock = Fernseher
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-safe = TV-Safe-Bereich
+# Context: Choice of the Atari 7800 visible picture option. Room: ~28 characters.
+option-a7800-crop-full = Gesamtes Raster
+
+# Context: Atari 7800 Cartridge section, the sound chip on the cartridge. POKEY is a chip name. Room: ~24 characters.
+option-a7800-sound = Soundchip
+    .help = Welchen POKEY das Modul trägt. Nach dem Spiel folgt seinem Header oder der Modul-Datenbank.
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-auto = Nach dem Spiel
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-none = Keiner
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0440 = POKEY bei $0440
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0450 = POKEY bei $0450
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-dual = Zwei POKEYs
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-0800 = POKEY bei $0800
+# Context: Choice of the Atari 7800 sound chip option. Room: ~28 characters.
+option-a7800-sound-pokey-4000 = POKEY bei $4000

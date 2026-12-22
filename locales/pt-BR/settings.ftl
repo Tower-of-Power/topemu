@@ -428,6 +428,10 @@ settings-cartridge-heading = Cartucho
 settings-cartridge-help-neogeo = Auto usa a BIOS mundial MVS MV-1 (ou AES para conjuntos só AES). Variantes de placa indisponíveis explicam por que ainda não iniciam.
 # Context: Cartridge section, Atari 2600 games: help above the bank-switching scheme menu. Room: two lines.
 settings-cartridge-help-a2600 = Auto lê o esquema do catálogo de cartuchos, depois do nome do arquivo e da própria imagem. Escolha um esquema quando o jogo não iniciar ou a imagem quebrar.
+# Context: Cartridge section: the board menu choice that detects the board. Room: ~36 characters.
+settings-cartridge-auto = Auto
+# Context: Cartridge section, Atari 7800 games: help above the board and sound chip menus. POKEY is a chip name. Room: two lines.
+settings-cartridge-help-a7800 = Auto lê a placa do cabeçalho do arquivo ou do banco de dados de cartuchos. Escolha uma placa quando nenhum dos dois a descreve. Chip de som diz qual POKEY o cartucho tem.
 # Context: Cartridge section, Master System family games: help above the board menu. Room: one line.
 settings-cartridge-help-sms = Escolha uma placa de cartucho se você souber qual o jogo usa.
 # Context: Cartridge section: help above the board menu. Room: two lines.
@@ -738,6 +742,10 @@ settings-ngcd-prepare-card-help = Inicia o Universe BIOS em segundo plano para s
 
 # Context: BIOS settings row and launch-failure text: 512-byte stock Atari Lynx boot ROM. Room: ~28 characters.
 settings-bios-slot-lynx-boot = ROM de inicialização do Atari Lynx
+# Context: BIOS page: name of the Atari 7800 NTSC BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-ntsc-bios = BIOS NTSC do Atari 7800
+# Context: BIOS page: name of the Atari 7800 PAL BIOS slot. Room: ~40 characters.
+settings-bios-slot-a7800-pal-bios = BIOS PAL do Atari 7800
 
 ## Famicom Disk System BIOS (Settings → BIOS).
 

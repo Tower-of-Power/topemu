@@ -83,6 +83,36 @@ dialog-libretro-picker-launch = Starten
 dialog-nes-board-title = Modulplatine für { $title } wählen
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = Dieses ältere Modulabbild passt zu mehr als einer Platinenverdrahtung ({ $reason }). Wähle die Platine zum Starten.
+# Context: Title of the dialog asking which cartridge board an Atari 7800 image uses; $title is the game's title. Room: one line.
+dialog-a7800-board-title = Modulplatine für { $title } wählen
+# Context: Body of the Atari 7800 board dialog for a file that does not say which board it uses; $size is the file's size as a plain number. Room: two lines.
+dialog-a7800-board-body = Nichts in dieser Datei ({ $size } KiB) sagt, welche Platine sie nutzt. Wähle eine, um das Spiel zu starten. Die Wahl bleibt für dieses Spiel gespeichert.
+# Context: Body of the Atari 7800 board dialog when the file's header and the cartridge database name different boards. Room: two lines.
+dialog-a7800-board-conflict-body = Der Header der Datei und die Modul-Datenbank nennen verschiedene Platinen. Wähle, welche gelten soll. Die Wahl bleibt für dieses Spiel gespeichert.
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-header = Dem Header der Datei folgen
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-catalogue = Der Modul-Datenbank folgen
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear = Einfaches ROM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-ram16 = Einfaches ROM mit 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame = SuperGame-Bänke
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram16 = SuperGame mit 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram32 = SuperGame mit 32 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-exrom = SuperGame mit zusätzlicher ROM-Bank
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-bankset = Bankset mit einfachem ROM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-bankset = Bankset SuperGame
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-activision = Activision-Bänke
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-absolute = Absolute-Bänke
 
 ## PC Engine card file order dialog (#542).
 

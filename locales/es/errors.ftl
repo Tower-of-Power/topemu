@@ -206,3 +206,28 @@ error-libretro-load-game = El núcleo libretro no pudo cargar este archivo. { $d
 error-libretro-no-core = Ningún núcleo libretro instalado admite archivos .{ $extension }. Añade un núcleo en Ajustes → Núcleos Libretro.
 # Context: Error dialog when a hosted libretro core fails ABI or capability checks; $detail is the technical error text. Room: a paragraph.
 error-libretro-core-incompatible = Este núcleo libretro no es compatible con { -product-name }. { $detail }
+
+## Atari 7800 launch and run failures.
+
+# Context: Launch-failure reason: an Atari 7800 game opened without the console BIOS of its TV standard; $slot names it. Room: a paragraph.
+error-a7800-bios-missing = No se encontró { $slot }. Elígela en Ajustes → BIOS.
+# Context: Launch-failure reason: the file chosen for an Atari 7800 BIOS slot is not that BIOS; $slot names it. Room: a paragraph.
+error-a7800-bios-wrong = El archivo elegido para { $slot } no es esa BIOS. Elige una imagen verificada en Ajustes → BIOS.
+# Context: Launch-failure reason: several files could be an Atari 7800 BIOS; $slot names the slot. Room: a paragraph.
+error-a7800-bios-ambiguous = Más de un archivo de la carpeta de BIOS podría ser { $slot }. Elige uno en Ajustes → BIOS.
+# Context: Launch-failure reason: the file opened as an Atari 7800 game is a BIOS or High Score Cartridge ROM. Room: a paragraph.
+error-a7800-firmware-image = Este archivo es una BIOS de consola o la ROM del High Score Cartridge, no un juego.
+# Context: Launch-failure reason: an Atari 7800 cartridge header is damaged or names unknown hardware. Room: a paragraph.
+error-a7800-header = La cabecera del cartucho está dañada o menciona hardware que { -product-name } no conoce.
+# Context: Launch-failure reason: an Atari 7800 cartridge uses hardware that is not emulated yet. Room: a paragraph.
+error-a7800-unsupported = Este cartucho usa hardware que { -product-name } todavía no admite.
+# Context: Launch-failure reason: nothing says which cartridge board an Atari 7800 file uses. Room: a paragraph.
+error-a7800-board-needed = Nada en este archivo dice qué placa de cartucho usa. Elige una en la sección Cartucho de los ajustes del juego.
+# Context: Launch-failure reason: an Atari 7800 file has a size no supported cartridge board can hold. Room: a paragraph.
+error-a7800-no-layout = Ninguna placa de cartucho admitida por { -product-name } encaja con un archivo de este tamaño.
+# Context: Launch-failure reason: an Atari 7800 file's header and the cartridge database name different boards. Room: a paragraph.
+error-a7800-conflict = La cabecera del archivo y la base de datos de cartuchos no coinciden sobre la placa. Elige una en la sección Cartucho de los ajustes del juego.
+# Context: Error shown when the Atari 7800's own BIOS rejects the cartridge and locks Atari 2600 mode. Room: a paragraph.
+error-a7800-signature-refused = La BIOS de la consola rechazó este cartucho y pasó al modo Atari 2600, así que el juego no puede funcionar. El archivo puede estar dañado o sin firma; solo la BIOS NTSC comprueba una firma.
+# Context: Error shown when a running Atari 7800 game switches the console to Atari 2600 video. Room: a paragraph.
+error-a7800-2600-video = El juego cambió la consola al vídeo de Atari 2600, así que no puede continuar como juego de Atari 7800.

@@ -83,6 +83,36 @@ dialog-libretro-picker-launch = 起動
 dialog-nes-board-title = { $title } のカートリッジ基板を選択
 # Context: Body of the NES / Famicom board ambiguity dialog; $reason explains why the header is ambiguous. Room: two lines.
 dialog-nes-board-body = この旧形式のカートリッジイメージは複数の基板配線に一致します（{ $reason }）。起動する基板を選んでください。
+# Context: Title of the dialog asking which cartridge board an Atari 7800 image uses; $title is the game's title. Room: one line.
+dialog-a7800-board-title = { $title } のカートリッジ基板を選択
+# Context: Body of the Atari 7800 board dialog for a file that does not say which board it uses; $size is the file's size as a plain number. Room: two lines.
+dialog-a7800-board-body = この { $size } KiB のファイルには基板の情報がありません。ゲームを起動する基板を選んでください。選択はこのゲームに保存されます。
+# Context: Body of the Atari 7800 board dialog when the file's header and the cartridge database name different boards. Room: two lines.
+dialog-a7800-board-conflict-body = ファイルのヘッダーとカートリッジデータベースで、このゲームの基板が一致しません。使う方を選んでください。選択はこのゲームに保存されます。
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-header = ファイルのヘッダーに従う
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-catalogue = カートリッジデータベースに従う
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear = フラット ROM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-ram16 = フラット ROM + 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame = SuperGame バンク
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram16 = SuperGame + 16 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-ram32 = SuperGame + 32 KiB RAM
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-exrom = SuperGame + 追加 ROM バンク
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-linear-bankset = バンクセット（フラット ROM）
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-supergame-bankset = バンクセット SuperGame
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-activision = Activision バンク
+# Context: Atari 7800 cartridge board choice, in the board dialog and the Cartridge section. Hardware names (SuperGame, Bankset, Activision, Absolute) stay as they are. Room: ~36 characters.
+a7800-board-absolute = Absolute バンク
 
 ## PC Engine card file order dialog (#542).
 
