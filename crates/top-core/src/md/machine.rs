@@ -645,6 +645,10 @@ const _: () = {
 };
 
 #[derive(Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one value per machine configuration; a box would only add an indirection"
+)]
 enum MediaConfig {
     Native {
         cart: top_cart::CartConfig,
@@ -2630,9 +2634,9 @@ impl System<Md> {
     /// savestate; a command-only P2 state may still be inspected without it.
     /// PCM playback deadlines (end/loop/fade) are device deadlines in
     /// emulated reference ticks, independent of the host mix grid; the
-    /// source is projected onto the mixer as expansion PCM under the
-    /// HACK-0020 gain/hold policy, with no native FM/PSG timing change
-    /// (`crates/top-cart/src/megasd.rs`, behaviour note 10).
+    /// source is projected onto the mixer as expansion PCM with no native
+    /// FM/PSG timing change (`crates/top-cart/src/megasd.rs`, behaviour
+    /// notes 8 and 10).
     ///
     /// # Errors
     /// Refuses a pack fingerprint mismatch, missing canonical identity, invalid

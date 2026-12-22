@@ -126,6 +126,8 @@ Excluded on purpose (settle by document/dump, no console measurement scheduled):
 - [U-0165 — Realtec and unlicensed PCBs](U-0165-md-unlicensed-realtec-pcb.md) (Unlicensed mappers; impact medium — tag `$7E000` against the last 8 KiB)
 - [U-0166 — SMD lane order](U-0166-md-smd-lane-order-copier-variants.md) (Copier format; impact medium — patterned round-trip, no image stored)
 - [U-0167 — Flash-cart command matrix](U-0167-md-flash-cart-command-matrix.md) (Flash carts; impact medium — guest-visible timestamps per board)
+- [U-0531 — MegaSD identification, reset and errors](U-0531-mdplus-identification-reset-errors.md) (MegaSD MD+; impact medium — RAM-resident port, reset and failed-command probe on firmware 1.03 and 1.04)
+- [U-0532 — MegaSD audio timing and mixing](U-0532-mdplus-audio-timing-mix.md) (MegaSD MD+; impact high — command busy time in guest counters plus recorded onset, loop, fade and level tests)
 - [U-0168 — Pier Solar SPI and protection](U-0168-md-pier-solar-spi-protection.md) (Pier Solar; impact medium — pin trace from power-up, no ROM stored)
 - [U-0169 — Paprium retail commands](U-0169-md-paprium-retail-commands.md) (Paprium; impact medium — retail trace kept separate from the public replacement)
 - [U-0170 — I/O revision and bus matrix](U-0170-md-io-revision-bus-matrix.md) (I/O chip registers; impact medium — register-lane ROM per board, cold boot vs reset, with and without Mega CD/32X)
