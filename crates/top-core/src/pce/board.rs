@@ -126,16 +126,25 @@
 //! 5. **Image identity.** This loading policy is prescribed by #486. Strip
 //!    a 512-byte copier header when the input is at least one full 8 KiB
 //!    page plus 512 bytes and length modulo 8192 is 512. Header removal
-//!    precedes alias lookup. Identify CPU-order or reversed encoding by the
-//!    SHA-1 and length of the headerless bytes, using a known alias or the
-//!    explicit encoding selection for unknown input. Reverse the eight
-//!    bits of each byte in a reversed image: wire D0 exchanges with D7,
-//!    D1 with D6, D2 with D5, D3 with D4. Byte addresses stay in the same
-//!    order. Apply the selected patch to CPU-order, headerless content and
-//!    hash that final boot image before constructing address aliases. Region
-//!    strap and dump encoding are independent. Treat a known normalized US
-//!    dump as already in CPU order. No region, title, reset opcode, or
-//!    filename heuristic selects bit reversal (M2, M6, A1).
+//!    precedes alias lookup. Reverse the eight bits of each byte in a
+//!    reversed image: wire D0 exchanges with D7, D1 with D6, D2 with D5, D3
+//!    with D4. Byte addresses stay in the same order. The first of these
+//!    rules that applies decides the bit order, and the loader reports which:
+//!
+//!    1. an explicit user override;
+//!    2. a known SHA-1 and length of the headerless bytes;
+//!    3. the reset vector, bytes 1FFE/1FFF of the first 8 KiB page, little
+//!       endian, when exactly one bit order puts it in E000–FFEF. ROM page 0
+//!       is at logical page 7 at reset and the table starts at FFF6 (#519;
+//!       30 sampled retail dumps, 17 US and 13 Japanese, are all plausible
+//!       in CPU order and none reversed);
+//!    4. otherwise, both orders or neither, the user must choose.
+//!
+//!    Apply the selected patch to CPU-order, headerless content and hash that
+//!    final boot image before constructing address aliases. Region strap and
+//!    dump encoding are independent. A normalized image resolves to CPU
+//!    order again, so it is not reversed twice. Region, title and filename
+//!    never select bit reversal (M2, M6, A1).
 //!
 //! 6. **Linear `HuCard`.** Let `a = 8192 * p + o` in 000000–0FFFFF.
 //!    Select the source byte by this table, using the normalized length
@@ -513,6 +522,8 @@ pub struct Pce;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PceError {
     RomSize,
+    /// The card needs hardware this board does not provide yet.
+    UnsupportedMapper,
     State(StateError),
     Time(PceTimeError),
     Past,
@@ -565,12 +576,12 @@ impl Devices {
 }
 
 impl System<Pce> {
-    /// Build a single-VDC PC Engine from a normalized linear HuCard image.
+    /// Build a single-VDC PC Engine from a normalized HuCard image using the selected mapper.
     /// CPU bootstrap and vector observations are due at the initial cut.
     ///
     /// # Errors
-    /// Rejects an image that cannot populate the selected linear aperture
-    /// or an invalid machine state layout.
+    /// Rejects an image the mapper cannot hold, a mapper without board
+    /// support or an invalid machine state layout.
     pub fn new_pce(
         profile: PceProfile,
         rom: &[u8],
@@ -582,7 +593,7 @@ impl System<Pce> {
     /// Build the original CORE1 fixture with a blank raster and silent mixer.
     ///
     /// # Errors
-    /// Rejects an image that cannot populate the selected linear aperture
+    /// Rejects an image the mapper cannot hold, an unsupported mapper
     /// or an invalid machine state layout.
     pub fn new_pce_core1(
         profile: PceProfile,
@@ -598,7 +609,7 @@ impl System<Pce> {
         instance: NonZeroU64,
         single_video: bool,
     ) -> Result<Self, PceError> {
-        let card = SlotCard::linear(rom, profile.linear).ok_or(PceError::RomSize)?;
+        let card = SlotCard::new(rom, profile.mapper)?;
         let params = Parameters::new(profile, card.bytes(), single_video);
         let fingerprint = params.machine_identity();
         let sys = Machine {

@@ -14,7 +14,7 @@ use top_state::{
 use top_time::{PceTimebase as Grid, Time};
 
 use super::{
-    board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE},
+    board::{self, MASTER, Machine, Pce, PceHostInput, QUEUE, WRAM},
     debug::cpu_timing,
     input::{self, Input, PadState, PceButtons},
     mapper::{self, CardState},
@@ -283,7 +283,13 @@ pub struct PceScalars {
 
 macro_rules! instances {
     ($visit:ident) => {
-        $visit!(card, CardState, mapper::PATH, mapper::CHUNK, VERSION);
+        $visit!(
+            card,
+            CardState,
+            mapper::PATH,
+            mapper::CHUNK,
+            mapper::VERSION
+        );
         $visit!(cpu, Snapshot, CPU_PATH, Cpu::CHUNK, Cpu::VERSION);
         $visit!(input, PadState, input::PATH, input::CHUNK, VERSION);
         $visit!(mix, MixState, sound::PATH, sound::CHUNK, VERSION);
@@ -355,6 +361,7 @@ impl Stateful for Machine {
 
     fn load_scalars(&mut self, s: &PceScalars) {
         let core = &s.core;
+        self.devices.card.load(core.card);
         self.cpu.load_scalars(&core.cpu);
         self.devices.input = Input::Pad(core.input);
         self.devices.sound = Sound::Silent(core.mix);
@@ -369,7 +376,7 @@ impl Stateful for Machine {
     fn validate(s: &PceScalars, config: &Parameters) -> Result<(), StateError> {
         let core = &s.core;
         Cpu::validate(&core.cpu, &())?;
-        if core.card.linear != config.profile.linear as u8
+        if !core.card.fits(config.profile.mapper)
             || core.input.pins > 3
             || s.single.is_some() != config.single_video
         {
@@ -406,6 +413,16 @@ impl Stateful for Machine {
     }
 
     fn blocks<F: FnMut(&MemBlock)>(&self, mut f: F) {
+        const _: () = assert!(MemId::ordered(&[
+            mapper::RAM,
+            WRAM,
+            video::PALETTE,
+            video::VRAM,
+            video::SATB
+        ]));
+        if let Some(ram) = self.devices.card.ram() {
+            f(ram);
+        }
         f(&self.devices.wram);
         if let Some(video) = self.devices.video.chips() {
             video.blocks(f);
@@ -413,6 +430,9 @@ impl Stateful for Machine {
     }
 
     fn blocks_mut<F: FnMut(&mut MemBlock)>(&mut self, mut f: F) {
+        if let Some(ram) = self.devices.card.ram_mut() {
+            f(ram);
+        }
         f(&mut self.devices.wram);
         if let Some(video) = self.devices.video.chips_mut() {
             video.blocks_mut(f);
@@ -559,6 +579,7 @@ impl PceScalars {
                 && board.seq == 0
                 && !board.pending_reset
                 && board.accepted_irq.is_none()
+                && self.core.card.latch == 0
                 && self.core.input.pins == 0
                 && self.core.input.pressed == 0;
         }
@@ -627,6 +648,9 @@ impl PceScalars {
 impl FileMachine for Machine {
     fn visit<V: Visitor>(s: &mut PceScalars, visitor: &mut V) -> Result<(), Error> {
         macro_rules! visit {
+            (card, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
+                visitor.instance($path, &mapper::file_schema(), &mut s.core.card)?;
+            };
             ($field:ident, $ty:ty, $path:expr, $tag:expr, $version:expr) => {
                 visitor.instance(
                     $path,

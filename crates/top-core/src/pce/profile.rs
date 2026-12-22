@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Resolved linear HuCard compositions (ADR-0033 §1).
+//! Resolved HuCard compositions (ADR-0033 §1).
+//!
+//! The region strap is independent of cartridge dump bit order, which the
+//! image loader resolves before construction.
 
-/// Base parts admitted to the linear HuCard profile.
+use super::mapper;
+
+/// Base parts admitted to the HuCard profile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PceBase {
@@ -27,16 +32,11 @@ pub enum PceRevision {
     Huc6280A = 1,
 }
 
-/// Wiring of the linear HuCard aperture.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[repr(u8)]
-pub enum PceLinear {
-    #[default]
-    Split = 0,
-    Flat512K = 1,
-}
+/// Mapper fitted to the card in the slot, already resolved by the loader
+/// (`top_cart::pce::Prepared::mapper`).
+pub use top_cart::pce::Mapper as PceMapper;
 
-/// A base console with one digital pad and a linear HuCard. CORE1 fixtures
+/// A base console with one digital pad and a resolved HuCard mapper. CORE1 fixtures
 /// and single-chip video share this wiring and select their video topology
 /// at construction. Cartridge bytes are already normalized to CPU order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -44,7 +44,7 @@ pub struct PceProfile {
     pub base: PceBase,
     pub region: PceRegion,
     pub revision: PceRevision,
-    pub linear: PceLinear,
+    pub mapper: PceMapper,
     pub boot_seed: u64,
 }
 
@@ -60,7 +60,7 @@ impl PceProfile {
             self.region as u8,
             self.revision as u8,
             self.revision as u8,
-            self.linear as u8,
+            mapper::code(self.mapper),
             1,
             0,
             0,
