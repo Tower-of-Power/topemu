@@ -80,6 +80,7 @@ impl Timing {
     }
 
     pub(super) fn clear(&mut self) {
+        self.live = Live::default();
         self.waits = Ring::default();
         self.instructions = Ring::default();
         self.irqs = Ring::default();

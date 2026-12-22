@@ -5,7 +5,7 @@ use alloc::{collections::BTreeMap, vec::Vec};
 
 use top_core::{
     System,
-    pce::{Pce, PceCpuView, PceRegisters, PceSpace, StorageByte},
+    pce::{Pce, PceBase, PceCpuView, PceRegisters, PceSpace, StorageByte},
 };
 use top_host_api::{
     AddressSpace, AppliedWrite, DebugError, FreezeEntry, MemorySearchRefinement,
@@ -148,7 +148,7 @@ fn read_byte(system: &System<Pce>, space: PceSpace, address: u32) -> Option<u8> 
         }
         PceSpace::Physical => 0,
         PceSpace::Video => {
-            let vdc = if system.pce_profile().dual_video() {
+            let vdc = if system.pce_profile().base == PceBase::SuperGrafx {
                 32
             } else {
                 4

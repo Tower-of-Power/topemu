@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! HuC6280 rule operands at the probe phase.
+//! `HuC6280` rule operands at the probe phase.
 
 use top_core::pce::{PceAddress, PceCpuSample};
 
@@ -9,7 +9,7 @@ use super::{Context, Diagnostic, Expression, ParseError, Selector, Unavailable};
 pub struct PceExpression(Expression);
 
 impl PceExpression {
-    /// Compile with HuC6280 register names and logical/physical storage peeks.
+    /// Compile with `HuC6280` register names and logical/physical storage peeks.
     ///
     /// # Errors
     /// Reports syntax errors and invalid operands.

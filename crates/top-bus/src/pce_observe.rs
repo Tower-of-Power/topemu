@@ -154,7 +154,7 @@ impl BankAddress {
     pub const fn from_physical(address: u32) -> Option<Self> {
         if address < 0x20_0000 {
             Some(Self {
-                bank: (address >> 13) as u8,
+                bank: (address >> 13).to_le_bytes()[0],
                 offset: (address & 0x1fff) as u16,
             })
         } else {

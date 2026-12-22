@@ -412,6 +412,9 @@ pub trait Exec {
         false
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<Self> {}
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.hooks()
+    }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.hooks()
     }
@@ -522,6 +525,9 @@ impl<'a, X: Exec> Exec for SingleStep<'a, X> {
     }
     fn hooks(&self) -> impl crate::profile::Hooks + use<'a, X> {
         self.0.hooks()
+    }
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        self.0.pce_hooks()
     }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         self.0.md_device_hooks()
@@ -749,9 +755,28 @@ pub struct Inspect<O: Observer> {
     pub counters: Counters,
     pub(crate) future: Vec<Hit<O::Reason>>,
     pub(crate) history: Option<DebugHistory>,
+    pce_profile: Option<crate::profile::PceInspectProfile>,
 }
 
 impl<O: Observer> Inspect<O> {
+    /// Attach host profiling to a PC Engine command using the same observer
+    /// and scheduler specialization as an unprofiled inspection.
+    pub fn with_pce_profiling<R>(
+        &mut self,
+        callbacks: Option<crate::profile::Callbacks>,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let save = core::mem::replace(
+            &mut self.pce_profile,
+            callbacks.map(crate::profile::PceInspectProfile::new),
+        );
+        let result = run(self);
+        if let Some(profile) = core::mem::replace(&mut self.pce_profile, save) {
+            profile.finish();
+        }
+        result
+    }
+
     /// Lend the current rules and stop history to another static observer for
     /// one run. A capture can join the existing rules without a second matcher.
     pub fn with_observer<'a, P: Observer<Reason = O::Reason>, R>(
@@ -768,12 +793,14 @@ impl<O: Observer> Inspect<O> {
             counters: core::mem::take(&mut self.counters),
             future: core::mem::take(&mut self.future),
             history: self.history,
+            pce_profile: self.pce_profile.take(),
         };
         let result = run(&mut wrapped);
         self.resume = wrapped.resume;
         self.counters = wrapped.counters;
         self.future = wrapped.future;
         self.history = wrapped.history;
+        self.pce_profile = wrapped.pce_profile;
         result
     }
 
@@ -852,6 +879,9 @@ impl<O: Observer, C: CaptureCause> crate::profile::Hooks for CaptureHooks<'_, O,
 }
 
 impl<O: Observer> Exec for Inspect<O> {
+    fn pce_hooks(&self) -> impl crate::profile::Hooks + '_ {
+        crate::profile::PceInspectHooks(self.pce_profile.as_ref())
+    }
     fn md_device_hooks(&self) -> impl crate::profile::Hooks + '_ {
         CaptureHooks(&self.obs, ())
     }

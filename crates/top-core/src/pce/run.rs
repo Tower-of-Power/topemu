@@ -81,7 +81,7 @@ impl Machine {
         let mut cursor = from;
         loop {
             let at = {
-                let hooks = run.exec.hooks();
+                let hooks = run.exec.pce_hooks();
                 let _guard = hooks.scope(Stage::PceBoard);
                 let mut limit = run.stop_at;
                 if let Some(target) = field {
@@ -112,7 +112,7 @@ impl Machine {
         let reset = master_due && (self.board.cpu_edge.is_none() || self.board.pending_reset);
         if reset {
             if let Some(pins) = self.devices.reset(at) {
-                run.exec.hooks().work(Stage::PceInput, 1);
+                run.exec.pce_hooks().work(Stage::PceInput, 1);
                 fact(run, at, CPU, PceFact::ControllerPins(pins));
             }
             self.board.pending_reset = false;
@@ -120,7 +120,7 @@ impl Machine {
             self.board.accepted_irq = None;
         }
         {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceSound);
             if self.devices.sound.close_output(at, sink) {
                 hooks.work(Stage::PceSound, 1);
@@ -134,7 +134,7 @@ impl Machine {
         self.service_video(run, at, sink);
         self.service_expansion(run, at);
         if at % Grid::PSG == 0 && master_due {
-            let _guard = run.exec.hooks().scope(Stage::PceSound);
+            let _guard = run.exec.pce_hooks().scope(Stage::PceSound);
             self.devices.sound.service_sources(at);
         }
         self.publish_pins(run, at);
@@ -155,14 +155,14 @@ impl Machine {
                 })
             {
                 tray_changed |= cd.apply_tray();
-                run.exec.hooks().work(Stage::PceExpansion, 1);
+                run.exec.pce_hooks().work(Stage::PceExpansion, 1);
                 continue;
             }
             let Some(event) = self.board.take_host(at) else {
                 break;
             };
             let buttons = {
-                let hooks = run.exec.hooks();
+                let hooks = run.exec.pce_hooks();
                 let _guard = hooks.scope(Stage::PceInput);
                 hooks.work(Stage::PceInput, 1);
                 match event.input() {
@@ -198,7 +198,7 @@ impl Machine {
         let due = self.devices.video.next_edge() == at;
         let observe = X::OBSERVED && X::Obs::BUS_STREAMS;
         let (line, status) = {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceVideo);
             if due {
                 hooks.work(Stage::PceVideo, 1);
@@ -265,7 +265,7 @@ impl Machine {
         let wire_due = self.devices.expansion.next_edge() == Some(at);
         let dma_due = self.devices.expansion.dma_edge(CD_DMA) == Some(at);
         if wire_due || dma_due {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let guard = hooks.scope(Stage::PceExpansion);
             let adpcm_write = if X::OBSERVED
                 && X::Obs::BUS_STREAMS
@@ -445,7 +445,7 @@ impl Machine {
             capture(run, CPU, at, PceFact::IrqTimer(!timer));
         }
         let (progress, effect) = {
-            let hooks = run.exec.hooks();
+            let hooks = run.exec.pce_hooks();
             let _guard = hooks.scope(Stage::PceCpu);
             let mut bus = CpuBus::new(&mut self.devices, at, budget);
             let progress = self.cpu.step(&mut bus, budget);
@@ -564,7 +564,7 @@ impl Machine {
             CycleStatus::Ok
         };
         if let Some(pins) = pins {
-            run.exec.hooks().work(Stage::PceInput, 1);
+            run.exec.pce_hooks().work(Stage::PceInput, 1);
             fact(run, at, CPU, PceFact::ControllerPins(pins));
         }
         if X::OBSERVED && X::Obs::BUS_STREAMS {

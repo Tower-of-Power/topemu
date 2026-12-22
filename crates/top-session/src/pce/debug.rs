@@ -5,11 +5,12 @@
 //! coverage. A provisional pass is rewound before the core publishes retained
 //! picture, sound, rule actions or writes.
 
-use alloc::{boxed::Box, format, vec, vec::Vec};
+use alloc::{boxed::Box, format, vec::Vec};
 
 use top_core::{
     Inspect, Observer, ProbeEvent, RunOutcome as Core, StopRequest, StopSite, System, TableKind,
-    pce::{Pce, PceRead, PceSpace},
+    pce::{Pce, PceRead},
+    profile::{Callbacks, Hooks, Stage},
 };
 use top_host_api::{
     AddressSpace, DebugCpu, DebugError, DebugStop, LastWriter, ListingLine, Location, PCE_CPU_NAME,
@@ -19,7 +20,7 @@ use top_host_api::{
 };
 use top_probe::{huc6280, listing::pce::physical_text};
 
-use super::PceSession;
+use super::{PceSession, inspection_pair};
 use crate::system::stopped;
 
 mod memory;
@@ -251,15 +252,20 @@ impl PceSession {
     }
 
     /// Reuse the armed observer's scheduler instantiation for capture-only runs.
-    pub(super) fn run_observed(&mut self, target: Option<Time>) -> Option<Time> {
+    pub(super) fn run_observed(
+        &mut self,
+        target: Option<Time>,
+        profiling: Option<Callbacks>,
+    ) -> Option<Time> {
         let mut capture = self.take_capture()?;
         let exec = &mut self.debugger.exec;
         exec.stopping = false;
         exec.obs.capture_only = true;
-        let outcome = match target {
+        let _scope = profiling.map(|hooks| hooks.scope(Stage::Scheduler));
+        let outcome = exec.with_pce_profiling(profiling, |exec| match target {
             Some(target) => self.system.run_pce(exec, target, &mut capture),
             None => self.system.run_pce_field(exec, &mut capture),
-        };
+        });
         exec.obs.capture_only = false;
         self.capture = Some(capture);
         if let Core::Reached(cut) = outcome {
@@ -276,8 +282,6 @@ impl PceSession {
     ///
     /// # Errors
     /// The stop, when a rule or a step ends the run before the field does.
-    // The same boxed pair of slots as `inspect_to`.
-    #[allow(clippy::large_stack_arrays)]
     pub(super) fn run_armed(&mut self, predicted: Time) -> Result<Option<StopReason>, StopReason> {
         loop {
             let from = self.cut();
@@ -286,7 +290,7 @@ impl PceSession {
             };
             let [recovery, endpoint] = self
                 .inspection_slots
-                .get_or_insert_with(|| Box::new([self.system.slot(), self.system.slot()]))
+                .get_or_insert_with(|| inspection_pair(&self.system))
                 .as_mut();
             self.debugger.exec.stopping = true;
             let outcome = self.system.run_pce_field_stoppable(
