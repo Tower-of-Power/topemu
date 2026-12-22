@@ -15,7 +15,7 @@
 //! See U-1453 for simultaneous clock/data changes on hardware.
 //!
 //! # References
-//! R-IO §11 in `crates/top-core/src/a2600/io.rs`, including Microchip DS20001203 §§4–8.
+//! R-IO §11 in `crates/top-a2600/src/io.rs`, including Microchip DS20001203 §§4–8.
 
 use alloc::{boxed::Box, vec};
 use top_state::{MemBlock, MemClass, MemId, Pod};

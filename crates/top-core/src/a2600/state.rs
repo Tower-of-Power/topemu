@@ -3,21 +3,20 @@ use top_6502::Snapshot;
 use top_state::{
     Form, MemBlock, Pod, Put, Scratch, StateError, Stateful,
     file::{
-        self, Directory, Error, FileMachine, Identity, IdentityField, LoadReport, MediaPolicy,
-        PowerOn, Schema, Visitor,
+        self, Directory, Error, FileMachine, Identity, IdentityField, PowerOn, Schema, Visitor,
     },
 };
 
 use super::{
-    A2600, CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId,
-    InputPins, Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, System, TIA_PATH, Time,
-    Timing, VideoStandard, eeprom,
-    io::{A2600InputChange, Controller, Jack, mates},
-};
-use super::{
     A2600BoardState,
     audio::TiaSound,
     cart::{Geometry, Latches},
+};
+use super::{
+    CART_PATH, COLOUR_TICKS, CPU_PATH, CPU_TICKS, Config, Cpu, Direction, DomainId, InputPins,
+    Lines, M6507, MAX_CUT, Machine, RIOT_PATH, Registers, TIA_PATH, Time, Timing, VideoStandard,
+    eeprom,
+    io::{A2600InputChange, Controller, mates},
 };
 use top_tia::Tia;
 
@@ -59,7 +58,7 @@ pub struct Scalars {
     // Spelled with the crate path so the arch-lint C6 rule can resolve the moved type.
     cart: top_a2600::cart::Latches,
     #[id(6)]
-    jacks: [Jack; 2],
+    jacks: [top_a2600::io::Jack; 2],
     #[id(7)]
     pins: InputPins,
     #[id(8)]
@@ -69,7 +68,7 @@ pub struct Scalars {
 }
 
 impl Machine {
-    fn medium(&self) -> file::Medium {
+    pub(super) fn medium(&self) -> file::Medium {
         file::Medium {
             hash: self.medium.hash,
             len: self.medium.len,
@@ -104,7 +103,11 @@ pub(super) const ELF_FAST_IDENTITY: &[u8] = b"A2600 ELF fast Arm v1";
 pub(super) const FAST_LOAD_AND_ELF_FAST_IDENTITY: &[u8] =
     b"A2600 Supercharger fast tape load v1 + A2600 ELF fast Arm v1";
 
-fn with_identity<T>(config: Config, medium: file::Medium, f: impl FnOnce(&Identity<'_>) -> T) -> T {
+pub(super) fn with_identity<T>(
+    config: Config,
+    medium: file::Medium,
+    f: impl FnOnce(&Identity<'_>) -> T,
+) -> T {
     let bytes = config_bytes(config);
     let fields = [
         IdentityField {
@@ -455,9 +458,9 @@ fn version(tag: [u8; 4]) -> u16 {
 
 /// Reusable File staging and directory for an Atari 2600 console.
 pub struct A2600FileTools {
-    scratch: Scratch<Machine>,
-    directory: Directory,
-    bound: usize,
+    pub(super) scratch: Scratch<Machine>,
+    pub(super) directory: Directory,
+    pub(super) bound: usize,
 }
 
 impl A2600FileTools {
@@ -467,101 +470,11 @@ impl A2600FileTools {
     }
 }
 
-impl System<A2600> {
-    /// # Errors
-    /// Refuses unrepresentable state buffer sizes.
-    pub fn a2600_file_tools(&self) -> Result<A2600FileTools, Error> {
-        let mut scratch = self.state_scratch();
-        let (bound, chunks) = with_identity(
-            self.machine.sys.parameters.config,
-            self.machine.sys.medium(),
-            |id| file::buffer_requirements(&self.machine, id, &mut scratch),
-        )?;
-        Ok(A2600FileTools {
-            scratch,
-            directory: Directory::try_new(chunks)?,
-            bound,
-        })
-    }
-
-    /// # Errors
-    /// Refuses provisional cuts, unregistered schemas or short buffers.
-    pub fn a2600_save_file(
-        &self,
-        out: &mut [u8],
-        tools: &mut A2600FileTools,
-    ) -> Result<usize, Error> {
-        with_identity(
-            self.machine.sys.parameters.config,
-            self.machine.sys.medium(),
-            |id| file::encode(&self.machine, id, out, &mut tools.scratch),
-        )
-    }
-
-    /// # Errors
-    /// Refuses incompatible or malformed images before committing state.
-    pub fn a2600_load_file(
-        &mut self,
-        bytes: &[u8],
-        tools: &mut A2600FileTools,
-    ) -> Result<LoadReport, Error> {
-        let config = self.machine.sys.parameters.config;
-        let medium = self.machine.sys.medium();
-        let report = with_identity(config, medium, |id| {
-            file::decode(
-                &mut self.machine,
-                id,
-                bytes,
-                &mut tools.scratch,
-                &mut tools.directory,
-                MediaPolicy::Require,
-            )
-        })?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(report)
-    }
-
-    #[must_use]
-    pub const fn a2600_positional_len(&self) -> usize {
-        top_state::size_bound(&self.machine)
-    }
-
-    /// # Errors
-    /// Refuses a provisional cut or short buffer.
-    pub fn a2600_encode(
-        &self,
-        out: &mut [u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        top_state::encode(&self.machine, Form::Positional, out, scratch)
-    }
-
-    /// # Errors
-    /// Refuses incompatible or malformed images before committing state.
-    pub fn a2600_decode(
-        &mut self,
-        bytes: &[u8],
-        scratch: &mut Scratch<Machine>,
-    ) -> Result<(), StateError> {
-        if bytes.len() != self.a2600_positional_len() {
-            return Err(StateError::Layout);
-        }
-        top_state::decode_checked(
-            &mut self.machine,
-            Form::Positional,
-            bytes,
-            scratch,
-            Machine::validate_cut,
-        )?;
-        self.debug_epoch = self.debug_epoch.wrapping_add(1);
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use alloc::vec::Vec;
 
+    use super::super::{A2600, System};
     use super::*;
     use crate::a2600::{
         ConsoleSwitch,
