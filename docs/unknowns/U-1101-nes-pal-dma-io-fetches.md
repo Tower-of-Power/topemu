@@ -1,3 +1,10 @@
+---
+system: nes
+component: "RP2A07 DMA at I/O opcode fetches and stop edges"
+question: "Which I/O strobes or split-decoded SoC reads occur during RP2A07 DMA when SYNC is asserted in I/O space, and which explicit or implicit DMC stop windows leave a halt or another fetch?"
+impact: high
+impact_note: "The SYNC gate prevents collisions on ordinary operand reads. Aged-cart diagnostics, illegal execution and DMC phase probes can still distinguish PAL bus behavior."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1101 — RP2A07 DMA at I/O opcode fetches and stop edges
 

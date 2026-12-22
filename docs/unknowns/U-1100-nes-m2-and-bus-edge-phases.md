@@ -1,3 +1,10 @@
+---
+system: nes
+component: "NES M2 and subcycle bus edge phases"
+question: "What are the M2 high/low lengths of identified UA6527P ÷15 parts, and where do board-visible data, select and interrupt sample edges fall relative to M2 and the CPU/PPU master clock?"
+impact: high
+impact_note: "Mapper enables and CPU/PPU register races depend on the ordering of those edges. An edge tied to a finer digital clock phase would affect the resolution selected in ADR #516."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1100 — NES M2 and subcycle bus edge phases
 

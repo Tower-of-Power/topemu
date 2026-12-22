@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge catalogue
+question: "Which accessible, verifiable title SHA-1s cover each mapper absent from the three No-Intro sets?"
+impact: medium
+impact_note: "A per-scheme synthetic test alone may miss electrical differences or startup assumptions in shipped software."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1449 — Representative boot media for absent schemes
 

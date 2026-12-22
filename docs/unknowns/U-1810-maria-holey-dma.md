@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA Holey DMA suppression and cost"
+question: "Does a graphics hole end an object, or merely skip the addressed byte or character, and how much do direct and indirect holes cost?"
+impact: medium
+impact_note: "A wrong hole policy changes both visible overlap and the remaining time on busy scanlines."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1810 — MARIA Holey DMA suppression and cost
 
 **Question** — Does a graphics hole end an object, or merely skip the addressed byte or character, and how much do direct and indirect holes cost?

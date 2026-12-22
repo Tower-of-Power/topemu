@@ -1,3 +1,11 @@
+---
+system: snes
+component: "SA-1 power-on and region"
+question: "What do cold volatile I-RAM/BW-RAM and unmapped `$2200–$23FF` holes read on silicon, and does PAL pin 127 (`Region`) affect anything beyond CIC lockout?"
+impact: low
+impact_note: "uninitialized-RAM reads, stray MMIO probes, and PAL SA-1 boards"
+filed_from: "[SA-1 coprocessor specification](../../crates/top-core/src/snes/chips/sa1.rs) (issue #904) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3007 — Cold power-on RAM/register state, unmapped $2200–$23FF hole readback, and PAL Region pin effects
 

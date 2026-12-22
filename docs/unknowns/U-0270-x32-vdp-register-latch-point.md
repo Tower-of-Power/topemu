@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X VDP register latch"
+question: "At what master-clock offset after HBlank start does the 32X VDP latch its line settings: R4's printed 668, jgenesis's 608 (both \"76 dots\"), or HBlank end?"
+impact: medium
+impact_note: "writes in the 608–668 window change line assignment"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0270 — Exact master-clock point of the 32X VDP register latch after HBlank
 

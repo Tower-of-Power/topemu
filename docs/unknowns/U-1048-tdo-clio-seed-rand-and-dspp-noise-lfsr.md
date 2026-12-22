@@ -1,3 +1,11 @@
+---
+system: tdo
+component: "CLIO RAND / DSPP NOISE"
+question: "What exact LFSR polynomial, width and stepping clock generate CLIO `RAND` (`0x003C`) and DSPP `NOISE` (`0x0EA`/`0x17F0`)?"
+impact: low
+impact_note: "RNG-dependent titles and noise instruments"
+filed_from: "[CLIO](../../crates/top-clio/src/lib.rs) and [DSPP](../../crates/top-dspp/src/lib.rs) specifications (issue #442) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1048 — CLIO SEED/RAND and DSPP NOISE LFSR polynomial and clock rate
 

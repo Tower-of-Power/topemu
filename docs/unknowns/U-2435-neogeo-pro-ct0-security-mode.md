@@ -1,3 +1,11 @@
+---
+system: neogeo
+component: "PRO-CT0 security mode details"
+question: "What does the PRO-CT0 shift register hold at reset, what is on the upper data byte, does it decode the whole window, and does a read clock it?"
+impact: low
+impact_note: "Fatal Fury 2 and Super Sidekicks; MAME pin model"
+filed_from: "[Neo Geo protection spec](../../crates/top-cart/src/neogeo/protection.rs) (issue #843) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2435 — PRO-CT0 security mode details
 

@@ -1,3 +1,11 @@
+---
+system: pcfx
+component: "KING register readback"
+question: "Which unassigned indices and byte or upper-halfword accesses drive data, and what survives a hardware reset?"
+impact: medium
+impact_note: "Firmware and probes can branch on readback before setting every control."
+filed_from: "[KING specification](../../crates/top-huc6272/src/lib.rs) for #655"
+---
 # U-1724 — KING register readback
 
 **Question**

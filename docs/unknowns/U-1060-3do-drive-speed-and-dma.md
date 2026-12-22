@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "CD timing"
+question: "What sector, DMA and interrupt cadence and timeout ranges apply per stock firmware and mechanism?"
+impact: high
+impact_note: boot and streaming timing
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1060 — physical sector cadence, FIFO/DMA service and BIOS timing
 

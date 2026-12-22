@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 rhythm phase"
+question: "Which of the sixteen high-hat / top-cymbal phase origins follows a phase reset?"
+impact: low
+impact_note: hat and cymbal timbre
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0486 — YM2413 high-hat and top-cymbal phase origin
 
 - System: `sms`

@@ -1,3 +1,11 @@
+---
+system: sms
+component: "YM2413 snare ROM"
+question: "Is the snare carrier sustain level 4 or 6?"
+impact: low
+impact_note: snare decay knee
+filed_from: "YM2413 spec (S-SMS-FM, prior discussion) on 2026-12-07"
+---
 # U-0489 — YM2413 snare sustain level
 
 - System: `sms`

@@ -1,3 +1,10 @@
+---
+system: ngp
+component: "Calendar rollover and phase"
+question: "How do $90 high bits, $97 phase, invalid BCD and decade or month rollover behave?"
+impact: medium
+impact_note: clock drift and save restoration
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1321 · Calendar rollover and phase
 

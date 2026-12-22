@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA WSYNC release and NMI"
+question: "When is WAIT sampled or cleared relative to PHI2 and the buffer swap, and what happens to back-to-back writes or an NMI edge while held?"
+impact: medium
+impact_note: "DLI raster kernels can shift a line when the final WSYNC cycle crosses a boundary."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1815 — MARIA WSYNC release and NMI
 
 **Question** — When is WAIT sampled or cleared relative to PHI2 and the buffer swap, and what happens to back-to-back writes or an NMI edge while held?

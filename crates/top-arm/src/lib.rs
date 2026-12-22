@@ -79,7 +79,7 @@
 //!
 //! # Unknowns
 //!
-//! U-1460..U-1499 are reserved for this work (`docs/unknowns/INDEX.md`): ARM7TDMI
+//! U-1460..U-1499 are reserved for this work (`docs/unknowns/RANGES.md`): ARM7TDMI
 //! U-1460..U-1469, LPC2103 U-1470..U-1479, ARM time on the 6507 timeline U-1480..U-1485,
 //! DPC+ U-1486..U-1489, CDF family U-1490..U-1495.
 

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "CD-DA meter"
+question: "Which port toggles the channel and which captures the value, how long is re-latch inhibited, and what sample magnitude is returned?"
+impact: low
+impact_note: "sample displays and polling."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1662: CD-DA sample meter selection and timing
 
 ## Question

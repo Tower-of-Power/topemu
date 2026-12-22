@@ -1,3 +1,10 @@
+---
+system: neogeo
+component: "Board audio mixer"
+question: "What are the calibrated gains and the frequency response of the SSG and FM/ADPCM paths on the AES, the MVS stereo boards and the mono MVS boards, and how does the AES..."
+impact: low
+impact_note: analogue presentation only
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2477 — Board audio mixer
 

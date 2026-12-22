@@ -1,3 +1,11 @@
+---
+system: a7800
+component: "MARIA colour RAM access"
+question: "Which bits does a retail MARIA drive when the CPU reads a palette address, and which active dots does a CPU colour access disturb?"
+impact: medium
+impact_note: "Raster effects and dummy reads can change otherwise unrelated dots."
+filed_from: "[MARIA specification](../../crates/top-maria/src/lib.rs) (issue #572)"
+---
 # U-1804 — MARIA colour RAM access
 
 **Question** — Which bits does a retail MARIA drive when the CPU reads a palette address, and which active dots does a CPU colour access disturb?

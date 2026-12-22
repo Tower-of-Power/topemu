@@ -1,3 +1,10 @@
+---
+system: mcd
+component: "Communication flags and mailboxes"
+question: "How wide is a stale or mixed read during one communication write, as distinct from the two halves of a longword?"
+impact: medium
+impact_note: "Main/Sub protocols that sample during a write"
+---
 # U-0224 — Mega CD communication collision window
 
 - System: `mcd`

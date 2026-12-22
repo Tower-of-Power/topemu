@@ -1,3 +1,10 @@
+---
+system: ngcd
+component: "Undefined VRAM offsets and video-port read lanes"
+question: "Do upper offsets $8800–$FFFF alias fast VRAM, and which register byte lanes and read aliases drive the CD bus?"
+impact: low
+filed_from: "Neo Geo LSPC spec (the LSPC spec (`crates/top-lspc/src/lib.rs`), crates/top-lspc/src/lib.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0731 — Undefined VRAM offsets and video-port read lanes
 

@@ -1,3 +1,11 @@
+---
+system: md / pbc
+component: "VDP byte port"
+question: "On a Mega Drive in SMS mode, where does the next byte written to $BE go after a valid code-10 register command at $BF?"
+impact: medium
+impact_note: palette or tile corruption
+filed_from: "SMS specs"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0411 — PBC data writes after a register command
 

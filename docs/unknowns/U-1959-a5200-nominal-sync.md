@@ -1,3 +1,10 @@
+---
+system: a5200
+component: "Nominal vertical sync"
+question: "Which ANTIC line and colour-clock edges delimit sync on NTSC 5200 boards?"
+impact: low
+impact_note: provisional interval only
+---
 # U-1959 — 5200 nominal vertical sync lines
 
 ## Question

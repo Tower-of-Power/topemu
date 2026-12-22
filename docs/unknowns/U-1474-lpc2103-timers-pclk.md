@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "LPC2103 timers"
+question: "Which timer registers beyond the counter and control registers does cartridge code use, which PCLK divider is in force, and how does it detect the TV standard with the timer?"
+impact: medium
+impact_note: "cartridges that adapt to PAL or NTSC read the timer."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1474 — Timer registers, PCLK divider and TV standard detection
 

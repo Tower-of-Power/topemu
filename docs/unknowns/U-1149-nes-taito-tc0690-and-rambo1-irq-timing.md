@@ -1,3 +1,11 @@
+---
+system: nes
+component: "Taito `TC0690` (`48`) & Tengen `RAMBO-1` (`64`)"
+question: "What are the exact `M2` IRQ propagation delays, `$C000`/`$C001` reload/prescaler quirks, mode-switch clocks, and `K=0` `R0`/`R1` bit-0 masking on retail silicon?"
+impact: medium
+impact_note: "single-scanline status-bar splits in *Flintstones*, *Jetsons*, *Hard Drivin'*, and *Skull & Crossbones*"
+filed_from: "NES tier-1 and tier-2 board research (#805)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1149 — Taito TC0690 (Mapper 48) and Tengen RAMBO-1 (Mapper 64) delayed IRQ timing and quirks
 

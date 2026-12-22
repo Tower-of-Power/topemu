@@ -1,3 +1,11 @@
+---
+system: md
+component: "Z80 bus request"
+question: "Which BUSREQ contract violations actually corrupt RAM or desynchronise the Z80?"
+impact: low
+impact_note: conforming software is unaffected
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0097 — What the BUSREQ misuse warnings actually corrupt
 
 - System: `md`

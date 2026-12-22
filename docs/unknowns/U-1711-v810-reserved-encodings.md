@@ -1,3 +1,10 @@
+---
+system: pcfx
+component: "Ignored operand bits and illegal instruction fetch length"
+question: "Do PC-FX silicon revisions ignore every unused field in the same way, and do reserved primary holes consume an extension bus read before trapping?"
+impact: medium
+filed_from: "[V810 CPU specification](../../crates/top-v810/src/lib.rs) (S-FX-CPU #643)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1711 — Ignored operand bits and illegal instruction fetch length
 

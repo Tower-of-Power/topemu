@@ -1,3 +1,11 @@
+---
+system: ngcd
+component: "Decoder IRQ lifetime"
+question: "Does DECI expire without a STAT3 read, and how are DECI, DTEI, board ack and CDD IRQ phased per board?"
+impact: high
+impact_note: lost sector service
+filed_from: "Neo Geo CD drive and media spec (the NGCD drive spec (`crates/top-core/src/ngcd/drive.rs`), crates/top-core/src/ngcd/drive.rs) on 2026-12-11"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0722 — decoder irq lifetime
 

@@ -1,3 +1,10 @@
+---
+system: jaguar
+component: "Guest-fault evidence"
+question: "Which host GPU SRAM accesses fail, and what observation establishes unseeded USP at entry to user mode?"
+impact: low
+impact_note: "avoids ambiguous developer warnings."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2832 — Evidence for Jaguar guest-fault diagnostics
 

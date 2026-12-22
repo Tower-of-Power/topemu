@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "32X bus contention"
+question: "What are the exact cycle costs of 32X bus contention: dual-SH-2 SDRAM/ROM/framebuffer arbitration, SH-2 ROM reads stalled by the 68K and by RV=1, a..."
+impact: high
+impact_note: "no emulator is a trustworthy 32X timing oracle today"
+---
 # U-0049 — Exact 32X bus contention: dual-SH-2, 68K, ROM RV=1, SDRAM budgets
 
 - System: `32x`

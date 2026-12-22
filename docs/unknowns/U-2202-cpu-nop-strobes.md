@@ -1,3 +1,10 @@
+---
+system: lynx
+component: "CPU NOP bus cycles"
+question: "What address and read strobe does each extra cycle of a multibyte reserved NOP present, and which of these cycles can receive the page-mode discount?"
+impact: medium
+filed_from: "[Lynx CPU specification](../../crates/top-6502/src/lib.rs) (issue #379)"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2202 — Bus strobes of reserved NOPs
 

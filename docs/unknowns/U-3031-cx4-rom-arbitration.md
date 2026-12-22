@@ -1,3 +1,10 @@
+---
+system: snes
+component: "Cx4 host ROM ownership and vector overlay"
+question: "When do busy states gate host PRG and expose the shadow vectors, and what drives reads of the remaining addresses?"
+impact: high
+impact_note: "changes what the S-CPU fetches during Cx4 work."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3031 — Cx4 host ROM ownership and vector overlay
 

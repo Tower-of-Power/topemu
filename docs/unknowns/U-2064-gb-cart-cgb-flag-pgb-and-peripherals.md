@@ -1,3 +1,11 @@
+---
+system: gb
+component: "CGB flag & fact table"
+question: "What exact hardware behaviour occurs for non-standard `$0143` PGB modes (`$88`/`$8C`), and which licensed retail cartridges beyond Pocket Camera support Printer or Link Cable?"
+impact: low
+impact_note: "Edge-case `$0143` test ROMs and completing `printer`/`link` tags in `fact_table.tsv`."
+filed_from: "[Game Boy cartridge](../../crates/top-core/src/gb/cart/mod.rs) and [cartridge resolver](../../crates/top-cart/src/gb/mod.rs) specifications (issue #762) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2064 — CGB header `$0143` PGB modes (`$88`/`$8C`) and incomplete retail printer/link metadata
 

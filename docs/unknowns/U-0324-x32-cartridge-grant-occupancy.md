@@ -1,3 +1,10 @@
+---
+system: 32x
+component: "Cartridge arbitration"
+question: "Can the peer SH use SDRAM during an RV=1 or arbiter-loss cartridge wait?"
+impact: high
+impact_note: "contested ROM changes independent bus occupancy"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-0324 — SH pair-bus occupancy during a cartridge wait
 

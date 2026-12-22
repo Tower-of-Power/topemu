@@ -1,3 +1,11 @@
+---
+system: a2600
+component: "CDF family"
+question: "What stack pointer does custom code start with in CDF and CDFJ ($4000_1FFC in Stella, $4000_1FDC in Gopher2600), and what do the other registers hold?"
+impact: medium
+impact_note: "stack-heavy code may touch the 32 bytes between."
+filed_from: "ARM specification ([`top-arm`](../../crates/top-arm/src/lib.rs), issue #416) on 2026-12-17"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1492 — Entry registers of CDF and CDFJ
 

@@ -1,3 +1,11 @@
+---
+system: md
+component: "MC68000 MOVEM"
+question: "Does a nonempty MOVEM.L from memory read an extra word at the end, or the first address twice?"
+impact: medium
+impact_note: "the extra read has side effects on the VDP and on I/O"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0090 — Where a nonempty MOVEM.L from memory does its extra word read
 
 - System: `md`

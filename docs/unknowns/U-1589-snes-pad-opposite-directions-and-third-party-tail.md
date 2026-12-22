@@ -1,3 +1,11 @@
+---
+system: snes
+component: "Standard pad"
+question: "What opposite-direction contact policy should apply at the input boundary, and should any profile expose third-party pads returning `0` on bit 16+?"
+impact: low
+impact_note: "games sensitive to simultaneous U+D/L+R and pad-presence checks."
+filed_from: "[SNES system specification](../../crates/top-core/src/snes/sys.rs) (S-SNES-SYS #865) on 2026-12-20"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1589 — Standard pad opposite-direction contacts and third-party bit-16+ tail polarity
 

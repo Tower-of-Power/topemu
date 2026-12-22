@@ -1,3 +1,10 @@
+---
+system: a2600
+component: "Console models"
+question: "Did four-switch/Jr. consolidation change anything electrically observable at the jacks?"
+impact: low
+impact_note: would make model a machine config
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1458 — Observable electrical differences between 2600 models
 

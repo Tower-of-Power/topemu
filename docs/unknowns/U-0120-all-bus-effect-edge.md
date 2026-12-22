@@ -1,3 +1,11 @@
+---
+system: all
+component: "Bus cycle effect edge"
+question: "On each bus and target, where does a write become visible and where is read data sampled?"
+impact: high
+impact_note: "every cross-port observation is timed from this edge"
+filed_from: "MD specs and ADR-0002 on 2026-11-29"
+---
 # U-0120 — Where a bus write becomes visible, and where a read is sampled
 
 - System: `all`

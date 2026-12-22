@@ -1,3 +1,10 @@
+---
+system: md
+component: "Cartridge serial EEPROM"
+question: "Does any Mega Drive board fit a Microwire 93Cxx, and on which bits/window?"
+impact: low
+impact_note: "no known MD title needs it"
+---
 # U-0260 — Microwire 93Cxx on any Mega Drive board
 
 - System: `md`

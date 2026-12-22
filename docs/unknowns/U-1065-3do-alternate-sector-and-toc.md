@@ -1,3 +1,10 @@
+---
+system: tdo
+component: "Sector and TOC variants"
+question: "Which alternate sector wire layouts and TOC/lead-out/session replies occur on real drives?"
+impact: medium
+impact_note: "extended reads and mixed-mode media"
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1065 — alternate sector layouts and TOC/session queries
 

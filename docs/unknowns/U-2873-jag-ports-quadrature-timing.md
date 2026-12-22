@@ -1,3 +1,10 @@
+---
+system: jag
+component: controller ports
+question: "What pulse rates do real mice and rotaries produce, where do they rest, and does any program poll without rewriting the row code?"
+impact: low
+impact_note: optional devices
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-2873 — Mouse and rotary timing and rest position
 

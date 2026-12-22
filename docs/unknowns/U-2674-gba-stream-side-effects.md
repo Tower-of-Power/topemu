@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA BIOS stream tails and malformed inputs"
+question: "Which memory accesses and register outputs occur on zero or odd sizes, invalid trees/tokens, overlap and disallowed source regions?"
+impact: medium
+---
 # U-2674 — GBA BIOS stream tails and malformed inputs
 
 ## Question

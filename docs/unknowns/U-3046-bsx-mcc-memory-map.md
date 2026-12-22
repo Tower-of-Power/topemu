@@ -1,3 +1,10 @@
+---
+system: snes
+component: "BS-X MCC memory holes and overlay transitions"
+question: "Which addresses does each PSRAM and memory-hole selector decode, and which previous windows remain visible after changing mode or enable?"
+impact: medium
+impact_note: "A wrong overlay changes the device that receives a read or a write during menu handoff and may affect the pack instead of PSRAM."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3046 — BS-X MCC memory holes and overlay transitions
 

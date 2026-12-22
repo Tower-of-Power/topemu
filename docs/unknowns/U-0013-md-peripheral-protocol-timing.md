@@ -1,3 +1,10 @@
+---
+system: md
+component: "Controller peripherals"
+question: "What are the real-hardware timing tolerances of the 6-button TH protocol, Sega Tap / EA 4-Way Play multitaps, and the Sega Mouse serial protocol?"
+impact: high
+impact_note: homebrew input code breaks emulators here
+---
 # U-0013 — Peripheral protocol timing tolerances (pads, multitaps, mouse)
 
 - System: `md`

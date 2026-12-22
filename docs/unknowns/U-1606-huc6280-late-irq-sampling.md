@@ -1,3 +1,11 @@
+---
+system: pce
+component: "HuC6280 CPU"
+question: "Which sample qualifies timer, IRQ1 and IRQ2 when the source or its mask changes on a terminal bus cycle or during a wait?"
+impact: high
+impact_note: "late interrupt acceptance and acknowledgement."
+filed_from: "[HuC6280 specification](../../crates/top-huc6280/src/lib.rs) (issue #472)"
+---
 # U-1606 — HuC6280 late irq sampling
 
 ## Question

@@ -1,3 +1,11 @@
+---
+system: pce
+component: "Board audio mix"
+question: "What are the normalized PSG, ADPCM and CD-DA gains and frequency responses at line/headphone outputs for each revision?"
+impact: medium
+impact_note: "per-model output fidelity."
+filed_from: "[PC Engine CD-ROM² interface specification](../../crates/top-core/src/pce/cd.rs) (#493)"
+---
 # U-1674: Model-specific normalized CD audio gain
 
 ## Question

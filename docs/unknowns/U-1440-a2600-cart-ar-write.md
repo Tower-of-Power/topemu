@@ -1,3 +1,10 @@
+---
+system: a2600
+component: cartridge
+question: "What drives the latch and delayed write, which window supplies the control read, and when does the tape comparator drive data?"
+impact: high
+impact_note: "An off-by-one write loses loaded data even when the real BIOS decodes a valid tape."
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-1440 — Supercharger address transitions and tape gating
 

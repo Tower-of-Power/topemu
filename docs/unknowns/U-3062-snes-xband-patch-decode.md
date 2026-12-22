@@ -1,3 +1,10 @@
+---
+system: snes
+component: "XBAND patch decode"
+question: "What address width and priority govern comparator, range and transition matches on SNES?"
+impact: high
+impact_note: deterministic patch execution and intact game data
+---
 <!-- SPDX-License-Identifier: MPL-2.0 -->
 # U-3062 — How do SNES XBAND patch comparators resolve overlapping claims?
 

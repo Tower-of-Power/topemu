@@ -1,3 +1,9 @@
+---
+system: gba
+component: "GBA STOP wake and IF timing"
+question: "For each keypad, Game Pak and GPIO SI wake, when do oscillator restart, IF visibility and CPU resume occur? Does an event already active at entry wake STOP?"
+impact: medium
+---
 # U-2671 — GBA STOP wake and IF timing
 
 ## Question
