@@ -250,6 +250,7 @@ struct Live {
 }
 
 /// The desk for linked Game Boy Advances.
+#[allow(clippy::struct_excessive_bools)] // Independent toggles of the desk.
 pub(super) struct LinkDesk {
     pub(super) open: bool,
     count: usize,
