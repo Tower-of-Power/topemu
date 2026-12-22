@@ -56,7 +56,7 @@ impl fmt::Display for Disassembly {
             Load15 | Load15q => ("LOAD", 15),
             Store14 | Store14q => ("STORE", 14),
             Store15 | Store15q => ("STORE", 15),
-            Pack if a == 1 => ("UNPACK", 0),
+            Pack if a != 0 => ("UNPACK", 0),
             Movepc => ("MOVE", 0),
             _ => ("", 0),
         };
