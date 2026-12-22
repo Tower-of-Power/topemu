@@ -37,30 +37,7 @@ impl WatchEditor {
         .id_salt("native access rules")
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if pce {
-                    if ui
-                        .selectable_label(!self.port && !self.native.mpr, "Logical")
-                        .clicked()
-                    {
-                        self.port = false;
-                        self.native.mpr = false;
-                    }
-                    if ui.selectable_label(self.port, "Physical").clicked() {
-                        self.port = true;
-                        self.native.mpr = false;
-                    }
-                    if ui.selectable_label(self.native.mpr, "MPR page").clicked() {
-                        self.port = false;
-                        self.native.mpr = true;
-                    }
-                } else {
-                    ui.selectable_value(&mut self.port, false, "Memory");
-                    if ui.selectable_value(&mut self.port, true, "I/O").clicked()
-                        && self.kind == AccessKind::Execute
-                    {
-                        self.kind = AccessKind::Read;
-                    }
-                }
+                self.select_access_space(ui, pce);
                 ui.selectable_value(&mut self.kind, AccessKind::Read, "Read");
                 ui.selectable_value(&mut self.kind, AccessKind::Write, "Write");
                 if pce || !self.port {
@@ -135,6 +112,33 @@ impl WatchEditor {
         })
         .body_returned
         .flatten()
+    }
+
+    fn select_access_space(&mut self, ui: &mut Ui, pce: bool) {
+        if pce {
+            if ui
+                .selectable_label(!self.port && !self.native.mpr, "Logical")
+                .clicked()
+            {
+                self.port = false;
+                self.native.mpr = false;
+            }
+            if ui.selectable_label(self.port, "Physical").clicked() {
+                self.port = true;
+                self.native.mpr = false;
+            }
+            if ui.selectable_label(self.native.mpr, "MPR page").clicked() {
+                self.port = false;
+                self.native.mpr = true;
+            }
+        } else {
+            ui.selectable_value(&mut self.port, false, "Memory");
+            if ui.selectable_value(&mut self.port, true, "I/O").clicked()
+                && self.kind == AccessKind::Execute
+            {
+                self.kind = AccessKind::Read;
+            }
+        }
     }
 
     fn native_rule(&self, cpu: &DebugCpu, ports: AddressSpace, port_mask: u64) -> Option<Rule> {

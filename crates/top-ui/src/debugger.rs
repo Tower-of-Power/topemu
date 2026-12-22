@@ -1406,6 +1406,28 @@ impl Debugger {
             });
     }
 
+    fn pce_listing_controls(&mut self, ui: &mut Ui, source: SourceId) {
+        ui.horizontal(|ui| {
+            let input = ui.add(
+                TextEdit::singleline(&mut self.pce_listing_address)
+                    .hint_text("Logical or bank:offset")
+                    .desired_width(140.),
+            );
+            let enter = input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
+            if ui.button("Go to listing").clicked() || enter {
+                if let Some(address) = pce_listing_address(&self.pce_listing_address) {
+                    let pc = address.pc();
+                    self.listing_at = Some((source, pc));
+                    self.listing_focus.request(pc);
+                    self.error = None;
+                } else {
+                    self.error =
+                        Some("Enter a logical address or bank:offset in hexadecimal.".into());
+                }
+            }
+        });
+    }
+
     fn listing(
         &mut self,
         ui: &mut Ui,
@@ -1417,24 +1439,7 @@ impl Debugger {
         heading(ui, "Listing");
         let pce = cpu.name == top_host_api::PCE_CPU_NAME;
         if pce {
-            ui.horizontal(|ui| {
-                let input = ui.add(
-                    TextEdit::singleline(&mut self.pce_listing_address)
-                        .hint_text("Logical or bank:offset")
-                        .desired_width(140.),
-                );
-                let enter = input.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
-                if ui.button("Go to listing").clicked() || enter {
-                    if let Some(address) = pce_listing_address(&self.pce_listing_address) {
-                        let pc = address.pc();
-                        self.listing_at = Some((cpu.source, pc));
-                        self.listing_focus.request(pc);
-                    } else {
-                        self.error =
-                            Some("Enter a logical address or bank:offset in hexadecimal.".into());
-                    }
-                }
-            });
+            self.pce_listing_controls(ui, cpu.source);
         }
         let mut start = current.map(|l| l.pc);
         if let Some((source, pc)) = self.listing_at

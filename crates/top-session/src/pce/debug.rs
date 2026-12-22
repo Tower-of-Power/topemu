@@ -17,7 +17,7 @@ use top_host_api::{
     PceCodeAddress, Probe, Register, Rule, RuleHit, RuleId, RuleStatus, SourceId, StepUnit,
     StopDetail, StopReason, Time, parse_pce_bank_address,
 };
-use top_probe::huc6280;
+use top_probe::{huc6280, listing::pce::physical_text};
 
 use super::PceSession;
 use crate::system::stopped;
@@ -185,7 +185,7 @@ fn row(system: &System<Pce>, address: PceCodeAddress) -> (ListingLine, u32) {
         || (1, format!(".db ${:02X}", bytes[0])),
         |row| {
             let text = if matches!(address, PceCodeAddress::Physical(_)) {
-                huc6280::physical_text(&row, physical)
+                physical_text(&row, physical)
             } else {
                 row.text
             };
@@ -402,7 +402,7 @@ impl Probe for PceSession {
         match PceCodeAddress::from_pc(pc)? {
             PceCodeAddress::Logical(pc) => huc6280::decode(pc, bytes, &mpr).map(|row| row.text),
             PceCodeAddress::Physical(physical) => huc6280::decode(physical.offset(), bytes, &mpr)
-                .map(|row| huc6280::physical_text(&row, physical)),
+                .map(|row| physical_text(&row, physical)),
         }
     }
 

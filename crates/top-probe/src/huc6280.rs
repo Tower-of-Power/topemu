@@ -151,27 +151,3 @@ mod tests {
         assert!(!decode(0, &[0x5c], &map).unwrap().opcode.documented);
     }
 }
-
-/// Format a physical row. Relative destinations can be named within the
-/// supplied bank; crossing its edge depends on the logical successor MPR.
-#[must_use]
-pub fn physical_text(row: &Row<'_>, address: top_core::pce::PceBankAddress) -> String {
-    if !matches!(row.opcode.mode, Mode::Rel | Mode::Zr) {
-        return row.text.clone();
-    }
-    let displacement = i8::from_ne_bytes([row.bytes[row.bytes.len() - 1]]);
-    let offset =
-        i32::from(address.offset()) + i32::from(row.opcode.bytes) + i32::from(displacement);
-    let target = u16::try_from(offset)
-        .ok()
-        .and_then(|offset| top_core::pce::PceBankAddress::new(address.bank(), offset))
-        .map_or_else(
-            || format!("{displacement:+}"),
-            |target| format!("${target}"),
-        );
-    if row.opcode.mode == Mode::Zr {
-        format!("{} ${:02X},{target}", row.opcode.mnemonic, row.bytes[1])
-    } else {
-        format!("{} {target}", row.opcode.mnemonic)
-    }
-}

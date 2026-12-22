@@ -19,9 +19,12 @@ use top_host_api::{
     RuleHit, RuleHitCategory, RuleId, RuleOptions, RuleSelector, RuleStatus, RuleTrigger, SourceId,
     StepUnit, StopDetail, WriterOrigin,
 };
-use top_probe::expression::{
-    Unavailable,
-    pce::{PceExpression, PceExpressionContext},
+use top_probe::{
+    expression::{
+        Unavailable,
+        pce::{PceExpression, PceExpressionContext},
+    },
+    symbols::pce::StorageAddress,
 };
 
 pub(super) struct RuleEntry {
@@ -352,7 +355,7 @@ struct RecordedWrite {
 pub(super) struct Writers {
     pub from: Time,
     pub through: Time,
-    bytes: BTreeMap<(top_core::MemId, u32), RecordedWrite>,
+    bytes: BTreeMap<StorageAddress, RecordedWrite>,
 }
 
 impl Writers {
@@ -365,7 +368,7 @@ impl Writers {
     }
 
     pub(super) fn query(&self, storage: StorageByte) -> top_host_api::LastWriter {
-        self.bytes.get(&(storage.id, storage.offset)).map_or(
+        self.bytes.get(&StorageAddress::from(storage)).map_or(
             top_host_api::LastWriter::UnknownBeforeCoverage {
                 from: self.from,
                 through: self.through,
@@ -379,7 +382,7 @@ impl Writers {
     }
 
     pub(super) fn instruction(&self, storage: StorageByte) -> Option<PceResolvedAddress> {
-        self.bytes.get(&(storage.id, storage.offset))?.instruction
+        self.bytes.get(&StorageAddress::from(storage))?.instruction
     }
 
     pub(super) fn record(&mut self, storage: StorageByte, write: AppliedWrite) {
@@ -393,7 +396,7 @@ impl Writers {
     }
 
     fn insert(&mut self, storage: StorageByte, write: RecordedWrite) {
-        self.bytes.insert((storage.id, storage.offset), write);
+        self.bytes.insert(StorageAddress::from(storage), write);
     }
 }
 
