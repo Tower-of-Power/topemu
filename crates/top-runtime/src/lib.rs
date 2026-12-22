@@ -154,6 +154,13 @@ pub enum Command {
     },
     /// Press or flip an Atari 2600 console switch from the next field cut.
     Console(input::ConsoleAction),
+    /// The keys the Atari 5200 on-screen keypad holds on one jack.
+    A5200Keypad {
+        port: u8,
+        keys: u16,
+    },
+    /// How the host drives the Atari 5200 jacks, from the next field.
+    A5200Sticks([input::A5200Stick; input::A5200_JACKS]),
     /// Perform an MVS cabinet or memory-card action on a running Neo Geo cartridge session.
     NeoGeoCabinet(NeoGeoCabinetAction),
     Save {

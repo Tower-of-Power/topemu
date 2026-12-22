@@ -104,6 +104,10 @@ fn the_quick_menu_pauses_a_running_game_and_resume_unpauses_it() {
     flow_pass(&mut app, false, Vec::new());
     let (frame, _) = flow_pass(&mut app, false, Vec::new());
     for item in top_ui::shell::QuickMenuItem::ALL {
+        // Listed only for a console with a keypad.
+        if item == top_ui::shell::QuickMenuItem::Keypad {
+            continue;
+        }
         assert!(
             flow_node(&frame, Role::MenuItem, &item.label()).is_some(),
             "{item:?}"

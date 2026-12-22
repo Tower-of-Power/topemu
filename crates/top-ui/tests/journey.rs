@@ -2154,6 +2154,7 @@ mod settings {
             coprocessor: None,
             sms_family: false,
             a2600_scheme: false,
+            a5200_cartridge: false,
             neogeo_board: false,
             supports_enhanced_psg: false,
             system: None,

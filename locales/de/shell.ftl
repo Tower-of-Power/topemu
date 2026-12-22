@@ -1323,3 +1323,54 @@ debug-a5200-fault-value = Wert { $value }
 debug-a5200-fault-pc = CPU-Befehl { $pc }
 debug-a5200-prompt-observation = Hilf mir zu prüfen, ob dieses Verhalten beim Atari 5200 beabsichtigt ist, und erkläre, was die Konsole dabei tut.
 debug-a5200-prompt-fault = Hilf mir, die Ursache für diese Meldung beim Atari 5200 zu finden, und schlage bei Bedarf eine Änderung vor.
+
+## Atari 5200 (M-A52, ADR-0036 section 6).
+
+# Context: Game menu item and command palette row, Atari 5200 only: shows or hides the on-screen keypad. Room: ~24 characters.
+shell-menu-keypad = Ziffernblock
+# Context: Game menu item and command palette row, Atari 5200 only: opens joystick calibration. Room: ~28 characters.
+shell-menu-calibrate-stick = Joystick kalibrieren…
+# Context: Title of the Atari 5200 on-screen keypad window. Room: ~20 characters.
+keypad-title = Ziffernblock
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-start = Start
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-pause = Pause
+# Context: Atari 5200 keypad key. Room: ~8 characters.
+keypad-reset = Reset
+# Context: Keypad window: tab for the controller in one port of the console; $port is 1 to 4. Room: ~10 characters.
+keypad-port = Port { $port }
+# Context: Screen reader name of a keypad key: $key is the mark on the key, $name is what the game's manual calls it.
+keypad-key-named = { $key }: { $name }
+# Context: Screen reader name of the picture the player chose to show above the keypad.
+keypad-picture-alt = Dein Bild für den Ziffernblock dieses Spiels
+# Context: Keypad window button: opens joystick calibration. Room: ~28 characters.
+keypad-calibrate = Joystick kalibrieren…
+# Context: Keypad window button: picks a PNG file to show above the keys. Room: ~22 characters.
+keypad-choose-picture = Bild wählen…
+# Context: Keypad window button: stops showing the chosen picture. Room: ~22 characters.
+keypad-remove-picture = Bild entfernen
+# Context: Keypad window, help for players using a gamepad. South and East are button positions. Room: two lines.
+keypad-pad-hint = Mit dem Steuerkreuz bewegen. Die untere Taste drückt das Feld und schließt. Die rechte schließt nur.
+# Context: Keypad window: the chosen picture file cannot be shown. Room: two lines.
+keypad-picture-unreadable = Dieses Bild kann nicht angezeigt werden. Wähle eine PNG-Datei.
+# Context: Shown when the chosen keypad picture has a file name that cannot be stored. Room: one or two sentences.
+keypad-picture-name = Dieser Dateiname kann nicht gespeichert werden. Benenne die Datei um und wähle sie erneut.
+# Context: Title of the joystick calibration dialog; $port is the console port, 1 to 4. Room: one line.
+calibration-title = Joystick kalibrieren, Port { $port }
+# Context: Joystick calibration, step 1. Room: two lines.
+calibration-rest = Lass den Stick los und wähle dann Weiter.
+# Context: Joystick calibration, step 2. Room: two lines.
+calibration-circle = Bewege den Stick ein paarmal ganz im Kreis und wähle dann Speichern.
+# Context: Joystick calibration, help for players using a gamepad. South and East are button positions. Room: two lines.
+calibration-pad-hint = Untere Taste: Weiter oder Speichern. Rechte Taste: Abbrechen.
+# Context: Joystick calibration button: go to step 2. Room: ~16 characters.
+calibration-next = Weiter
+# Context: Joystick calibration button: keep what was measured. Room: ~16 characters.
+calibration-save = Speichern
+# Context: Joystick calibration button: go back to step 1. Room: ~18 characters.
+calibration-restart = Neu beginnen
+# Context: Joystick calibration button: forget the measurements and use the standard range. Room: ~18 characters.
+calibration-defaults = Standardwerte
+# Context: Screen reader name of the square that shows where the stick is.
+calibration-plot = Position des Sticks
